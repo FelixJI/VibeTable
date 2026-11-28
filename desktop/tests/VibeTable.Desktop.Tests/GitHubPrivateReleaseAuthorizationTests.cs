@@ -145,6 +145,45 @@ public sealed class GitHubPrivateReleaseAuthorizationTests
     }
 
     [TestMethod]
+    public void RevokeReplaceAndClearCancelTheLifetimeOfExactlyTheirOwnGrants()
+    {
+        var authorizations = new GitHubPrivateReleaseAuthorizations();
+        authorizations.Grant("FelixJI", "repo", Token);
+        authorizations.Grant("FelixJI", "other", ClassicToken);
+        GitHubPrivateReleaseGrant original = authorizations.Find("FelixJI", "repo")!;
+        GitHubPrivateReleaseGrant other = authorizations.Find("FelixJI", "other")!;
+        Assert.IsFalse(original.Lifetime.IsCancellationRequested);
+        Assert.IsFalse(other.Lifetime.IsCancellationRequested);
+
+        // Replacing a grant retires only the previous lifetime of that repository.
+        authorizations.Grant("felixji", "REPO", ClassicToken);
+        Assert.IsTrue(original.Lifetime.IsCancellationRequested, "the download holding the replaced token is cancelled");
+        Assert.IsFalse(other.Lifetime.IsCancellationRequested);
+        GitHubPrivateReleaseGrant replaced = authorizations.Find("FelixJI", "repo")!;
+        Assert.AreEqual(ClassicToken, replaced.Token);
+        Assert.AreNotEqual(original.Lifetime, replaced.Lifetime);
+        Assert.IsFalse(replaced.Lifetime.IsCancellationRequested);
+
+        // Cancellation callbacks run outside the store lock: another thread can
+        // still take the lock while the callback is running.
+        bool ranOutsideLock = false;
+        CancellationTokenRegistration registration = replaced.Lifetime.Register(() =>
+            ranOutsideLock = Task.Run(() => authorizations.Count).Wait(TimeSpan.FromSeconds(10)));
+        Assert.IsTrue(authorizations.Revoke("FELIXJI", "repo"));
+        registration.Dispose();
+        Assert.IsTrue(ranOutsideLock, "the callback must not run while the store lock is held");
+        Assert.IsTrue(replaced.Lifetime.IsCancellationRequested);
+        Assert.IsFalse(other.Lifetime.IsCancellationRequested, "another repository's grant is untouched");
+        Assert.IsNull(authorizations.Find("FelixJI", "repo"));
+
+        authorizations.Clear();
+        Assert.IsTrue(other.Lifetime.IsCancellationRequested, "clearing cancels every remaining lifetime");
+        Assert.AreEqual(0, authorizations.Count);
+        // Nothing persisted: a fresh store starts empty.
+        Assert.AreEqual(0, new GitHubPrivateReleaseAuthorizations().Count);
+    }
+
+    [TestMethod]
     public void TraceReceivesSlugsOnly()
     {
         var trace = new List<string>();

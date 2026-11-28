@@ -20,6 +20,14 @@ internal sealed record GitHubPrivateReleaseGrant(string Owner, string Name)
 {
     internal string Token { get; init; } = "";
 
+    /// <summary>
+    /// Session lifetime of this grant. Revoking, replacing (re-authorizing) or
+    /// clearing the authorization cancels it, and the private download path
+    /// links it into its own token so the in-flight download that holds this
+    /// grant stops instead of continuing with a retired token.
+    /// </summary>
+    internal CancellationToken Lifetime { get; init; }
+
     public string Slug => Owner + "/" + Name;
 
     public override string ToString() => Slug;
@@ -28,13 +36,17 @@ internal sealed record GitHubPrivateReleaseGrant(string Owner, string Name)
 /// <summary>
 /// In-memory, session-only store of private repository grants. Nothing here is
 /// persisted, traced or exposed to the WebView; the host drops it on exit.
+/// Every grant owns a lifetime: removing it cancels that lifetime *outside* the
+/// store lock, so a download being cancelled never runs under the lock.
 /// </summary>
 internal sealed class GitHubPrivateReleaseAuthorizations
 {
+    private sealed record Entry(GitHubPrivateReleaseGrant Grant, CancellationTokenSource Lifetime);
+
     private readonly object _gate = new();
     // GitHub repository slugs are case-insensitive; the grant still names one
     // repository and is only ever sent to api.github.com for that repository.
-    private readonly Dictionary<string, GitHubPrivateReleaseGrant> _grants =
+    private readonly Dictionary<string, Entry> _grants =
         new(StringComparer.OrdinalIgnoreCase);
 
     public int Count
@@ -49,7 +61,7 @@ internal sealed class GitHubPrivateReleaseAuthorizations
             lock (_gate)
             {
                 return _grants.Values
-                    .Select(grant => grant.Slug)
+                    .Select(entry => entry.Grant.Slug)
                     .OrderBy(slug => slug, StringComparer.OrdinalIgnoreCase)
                     .ToArray();
             }
@@ -60,34 +72,71 @@ internal sealed class GitHubPrivateReleaseAuthorizations
     {
         lock (_gate)
         {
-            return _grants.TryGetValue(Key(owner, name), out GitHubPrivateReleaseGrant? grant)
-                ? grant
+            return _grants.TryGetValue(Key(owner, name), out Entry? entry)
+                ? entry.Grant
                 : null;
         }
     }
 
+    /// <summary>Grants or replaces the authorization for exactly one repository.
+    /// A replaced grant gets a fresh lifetime; the previous lifetime is cancelled
+    /// once the lock has been released.</summary>
     internal void Grant(string owner, string name, string token)
     {
-        var grant = new GitHubPrivateReleaseGrant(owner, name) { Token = token };
+        var lifetime = new CancellationTokenSource();
+        var entry = new Entry(
+            new GitHubPrivateReleaseGrant(owner, name) { Token = token, Lifetime = lifetime.Token },
+            lifetime);
+        Entry? previous;
         lock (_gate)
         {
-            _grants[Key(owner, name)] = grant;
+            _grants.TryGetValue(Key(owner, name), out previous);
+            _grants[Key(owner, name)] = entry;
         }
+        Cancel(previous);
     }
 
     internal bool Revoke(string owner, string name)
     {
+        Entry? removed;
+        bool found;
         lock (_gate)
         {
-            return _grants.Remove(Key(owner, name));
+            found = _grants.Remove(Key(owner, name), out removed);
         }
+        Cancel(removed);
+        return found;
     }
 
     public void Clear()
     {
+        List<Entry> removed;
         lock (_gate)
         {
+            removed = _grants.Values.ToList();
             _grants.Clear();
+        }
+        foreach (Entry entry in removed)
+        {
+            Cancel(entry);
+        }
+    }
+
+    // The lifetime source is cancelled but deliberately never disposed: a
+    // download that already captured the grant may still be linking or
+    // registering on it, and Register on a disposed source throws instead of
+    // running the callback immediately. A cancelled source is collected with
+    // the grant. Callback exceptions are not the store's business either: the
+    // cancelled state is set before any callback runs.
+    private static void Cancel(Entry? entry)
+    {
+        if (entry is null) return;
+        try
+        {
+            entry.Lifetime.Cancel();
+        }
+        catch (AggregateException)
+        {
         }
     }
 
@@ -160,8 +209,8 @@ internal sealed class GitHubPrivateReleaseAuthorizationController
             _trace?.Invoke($"GitHub private release authorization granted; repository={reference.Slug}");
             return new GitHubPrivateReleaseAuthorizationResult(
                 true,
-                $"已授权 {reference.Slug}，仅本次会话有效。现在可在插件中心输入 {reference.Slug}、"
-                + "https://github.com/" + reference.Slug + " 或其 Release 地址来安装和更新。");
+                $"已授权 {reference.Slug}，仅本次会话有效（替换旧授权会取消正在进行的该仓库下载）。"
+                + $"现在可在插件中心输入 {reference.Slug}、https://github.com/{reference.Slug} 或其 Release 地址来安装和更新。");
         }
         return new GitHubPrivateReleaseAuthorizationResult(false, error);
     }
@@ -177,7 +226,7 @@ internal sealed class GitHubPrivateReleaseAuthorizationController
             return new GitHubPrivateReleaseAuthorizationResult(false, $"{reference.Slug} 尚未授权。");
         }
         _trace?.Invoke($"GitHub private release authorization revoked; repository={reference.Slug}");
-        return new GitHubPrivateReleaseAuthorizationResult(true, $"已清除 {reference.Slug} 的授权。");
+        return new GitHubPrivateReleaseAuthorizationResult(true, $"已清除 {reference.Slug} 的授权，正在进行的该仓库下载已取消。");
     }
 
     public GitHubPrivateReleaseAuthorizationResult Clear()
@@ -190,7 +239,7 @@ internal sealed class GitHubPrivateReleaseAuthorizationController
         }
         return new GitHubPrivateReleaseAuthorizationResult(
             true,
-            count == 0 ? "当前没有已授权的私有仓库。" : $"已清除 {count} 个仓库的授权。");
+            count == 0 ? "当前没有已授权的私有仓库。" : $"已清除 {count} 个仓库的授权，正在进行的私有仓库下载已取消。");
     }
 
     private static bool TryParseGitHubRepository(
@@ -238,7 +287,9 @@ internal sealed class GitHubPrivateReleaseAuthorizationWindow : Window
         + "（Repository permissions → Contents: Read-only），并只授予需要安装的那个仓库。\n\n"
         + "令牌只保存在本次宿主进程的内存中：不会写入磁盘、偏好设置或日志，网页、插件和 WebView 看不到它。"
         + "它只会作为 Bearer 发送到 api.github.com 的该仓库 Release 元数据与资产 API；"
-        + "私有资产直连官方 API 与其签名 CDN，不经过任何镜像或下载代理。退出 VibeTable 后授权即失效。";
+        + "私有资产直连官方 API 与其签名 CDN，不经过任何镜像或下载代理。退出 VibeTable 后授权即失效。\n\n"
+        + "已授权的仓库始终走官方通道，直到在这里撤销（即使它后来变成了公开仓库）；撤销、替换或清除会取消正在进行的该仓库下载。"
+        + "仓库转为公开后想改用镜像，先撤销它的授权即可。";
 
     private readonly GitHubPrivateReleaseAuthorizationController _controller;
     private readonly TextBox _repositoryBox;

@@ -489,13 +489,23 @@ WebView。远程包下载后仍使用与本地 `.vtplugin` 相同的“检查计
 Repository permissions → Contents: Read-only，仅勾选该仓库）和 `owner/repo`（或该仓库的 GitHub / Release 地址）。规则：
 
 - 令牌精确绑定一个 `owner/repo`（GitHub slug 不区分大小写），只能发往 `https://api.github.com` 的元数据请求与
-  `Accept: application/octet-stream` 的 `/releases/assets/{id}` 资产 API；公共仓库即使存在授权也不带令牌。
+  `Accept: application/octet-stream` 的 `/releases/assets/{id}` 资产 API。**只要某仓存在授权，该仓就始终走官方私有通道直到
+  授权被撤销**——即使该仓后来变成了公开仓库：这是有意的保护（仓库名与签名 URL 不交给任何第三方），宿主不做匿名探测，
+  也不会把已授权仓自动交给镜像或代理。仓库转为公开后想用 ghfast 等镜像，先在原生对话框撤销该仓授权即可恢复公共渠道。
+  未授权的仓库（无论公开或私有）永远不带令牌。
+- 已授权仓的所有请求（带 Bearer 的 API 调用与不带 `Authorization` 的签名 CDN 请求）走专用传输：`HttpClientHandler`
+  显式 `AllowAutoRedirect=false`、`UseProxy=false`（系统/企业代理看不到令牌与签名 URL；`UseProxy=false` 不改变系统代理设置，
+  仅对这一传输生效），也不读取“软件更新”通道；公开仓与 Codeberg 继续使用原有传输。
   资产 API 的 302 目标（签名 `release-assets.githubusercontent.com` 等 GitHub 资产 CDN）请求**不携带** `Authorization`，
   且不再跟随第二跳；CDN 跳转只接受 https 默认端口、无 userinfo/fragment 的 GitHub 资产域，其他目标以
   `PLUGIN_GITHUB_PRIVATE_REDIRECT_REJECTED` 拒绝且不请求。资产 API 唯一允许的带令牌跳转是同 asset id 的官方
   改名/转移（`/repositories/{id}/...` 或 `/repos/{owner}/{repo}/...`，最多 2 跳）。
 - 授权仅保存在宿主本次会话内存中（窗口关闭即清除），可按仓库替换/撤销或“清除全部”；令牌不进入网页、插件、
   日志、trace（只记录 slug）或任何持久化偏好设置，也没有新增 WebView 桥消息。
+- 每份授权有撤销生命周期：撤销、替换（重新授权）或清除会取消该授权的在途下载（下载 token 与该授权的生命周期链接），
+  尤其在收到 metadata 之后不会再拿旧令牌发起新的资产请求；取消以 `PLUGIN_GITHUB_PRIVATE_AUTHORIZATION_REVOKED` 结束，
+  临时包删除、持久配置不变，其他仓库的授权与下载不受影响。取消回调在 store 锁外执行；生命周期源只取消不释放，避免
+  与正在注册的下载竞争。
 - 私有仓库的 metadata 与资产直连 GitHub 官方 API，不读取“软件更新”通道、下载代理或自定义前缀；粘贴的若是
   镜像包裹地址（ghfast.top / ghproxy.net / gh-proxy.com）且命中授权，则以 `PLUGIN_GITHUB_PRIVATE_MIRROR_REJECTED`
   拒绝且不发请求，提示改用官方地址。

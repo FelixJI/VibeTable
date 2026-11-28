@@ -385,7 +385,17 @@ internal sealed class GitHubPluginPackageSource : IGitHubPluginPackageSource
     private readonly bool _ownsHttpClient;
     private readonly HttpClient _authorityHttpClient;
     private readonly bool _ownsAuthorityHttpClient;
+    // Every request of an authorized private repository (Bearer-bearing API
+    // calls and the no-Authorization signed CDN request) uses this transport:
+    // no system or enterprise proxy may see the token or the signed URL, and
+    // the handler itself never follows a redirect (each hop is validated here).
+    private readonly HttpClient _privateHttpClient;
+    private readonly bool _ownsPrivateHttpClient;
     private bool _disposed;
+
+    internal HttpClient AuthorityTransport => _authorityHttpClient;
+
+    internal HttpClient PrivateTransport => _privateHttpClient;
 
     public GitHubPluginPackageSource(
         string downloadRoot,
@@ -406,7 +416,8 @@ internal sealed class GitHubPluginPackageSource : IGitHubPluginPackageSource
         HttpClient httpClient,
         bool ownsHttpClient = false,
         HttpClient? authorityHttpClient = null,
-        Func<string, string, GitHubPrivateReleaseGrant?>? findPrivateGrant = null)
+        Func<string, string, GitHubPrivateReleaseGrant?>? findPrivateGrant = null,
+        HttpClient? privateHttpClient = null)
     {
         _downloadRoot = Path.GetFullPath(
             downloadRoot ?? throw new ArgumentNullException(nameof(downloadRoot)));
@@ -423,6 +434,11 @@ internal sealed class GitHubPluginPackageSource : IGitHubPluginPackageSource
         _authorityHttpClient = authorityHttpClient
             ?? (ownsHttpClient ? CreateAuthorityHttpClient() : _httpClient);
         _ownsAuthorityHttpClient = authorityHttpClient is null && ownsHttpClient;
+        // The private transport exists in production; an injected test client
+        // without an explicit private client serves every role.
+        _privateHttpClient = privateHttpClient
+            ?? (ownsHttpClient ? CreatePrivateHttpClient() : _authorityHttpClient);
+        _ownsPrivateHttpClient = privateHttpClient is null && ownsHttpClient;
         // The dispatcher bounds one whole inspection (download, backend
         // inspection and lease admission) with a single linked token, so no
         // per-request wall clock applies here.
@@ -431,8 +447,13 @@ internal sealed class GitHubPluginPackageSource : IGitHubPluginPackageSource
         {
             _authorityHttpClient.Timeout = Timeout.InfiniteTimeSpan;
         }
+        if (!ReferenceEquals(_privateHttpClient, _httpClient) && !ReferenceEquals(_privateHttpClient, _authorityHttpClient))
+        {
+            _privateHttpClient.Timeout = Timeout.InfiniteTimeSpan;
+        }
         AddUserAgent(_httpClient);
         AddUserAgent(_authorityHttpClient);
+        AddUserAgent(_privateHttpClient);
     }
 
     private static void AddUserAgent(HttpClient client)
@@ -463,7 +484,34 @@ internal sealed class GitHubPluginPackageSource : IGitHubPluginPackageSource
                 + "请在插件中心直接输入 https://github.com/" + reference.Slug + " 或 " + reference.Slug + "。",
                 profile.Error("PRIVATE_MIRROR_REJECTED"));
         }
-        OfficialRelease official = await ReadReleaseAsync(reference, profile, grant, token)
+        if (grant is null)
+        {
+            return await DownloadPublicAsync(reference, profile, token).ConfigureAwait(false);
+        }
+        // The grant's session lifetime is linked into this download: revoking,
+        // replacing or clearing the authorization cancels the in-flight request,
+        // so a retired token never produces a new asset request after metadata.
+        // The linked source is disposed only once this download has fully ended.
+        using var grantLifetime = CancellationTokenSource.CreateLinkedTokenSource(token, grant.Lifetime);
+        try
+        {
+            return await DownloadAuthorizedAsync(reference, profile, grant, grantLifetime.Token)
+                .ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (grant.Lifetime.IsCancellationRequested && !token.IsCancellationRequested)
+        {
+            throw AuthorizationRevoked(reference, profile);
+        }
+    }
+
+    /// <summary>The public channel (every repository without a grant, and
+    /// Codeberg): unchanged by private authorizations.</summary>
+    private async Task<DownloadedPluginPackage> DownloadPublicAsync(
+        RemotePluginReleaseReference reference,
+        PluginReleaseHostProfile profile,
+        CancellationToken token)
+    {
+        OfficialRelease official = await ReadReleaseAsync(reference, profile, null, token)
             .ConfigureAwait(false);
         RemotePluginReleaseDto release = official.Release;
         RemotePluginAssetDto asset = SelectPackageAsset(reference, profile, release);
@@ -476,37 +524,79 @@ internal sealed class GitHubPluginPackageSource : IGitHubPluginPackageSource
         // pasted routes this one GitHub asset download only: persisted
         // preferences are neither read nor changed. Without a pasted mirror,
         // GitHub follows the same user-selected channel as application updates.
-        // An authorized private repository bypasses every mirror and proxy: its
-        // bytes only come from the official asset API and its signed CDN.
-        Uri? downloadUri = null;
-        if (grant is null)
+        Uri directUri = ParseDownloadUri(reference, profile, official, asset);
+        Uri downloadUri = directUri;
+        if (reference.Mirror is not null)
         {
-            Uri directUri = ParseDownloadUri(reference, profile, official, asset);
-            downloadUri = directUri;
-            if (reference.Mirror is not null)
+            downloadUri = new Uri(reference.Mirror + directUri.AbsoluteUri);
+        }
+        else if (profile.Host == PluginReleaseHost.GitHub)
+        {
+            AppPreferences preferences = _readPreferences();
+            try
             {
-                downloadUri = new Uri(reference.Mirror + directUri.AbsoluteUri);
+                downloadUri = UpdateDownloadProxy.Rewrite(
+                    directUri,
+                    preferences.UpdateProxy,
+                    preferences.CustomUpdateProxyUrl);
             }
-            else if (profile.Host == PluginReleaseHost.GitHub)
+            catch (ReleaseUpdateException exception)
             {
-                AppPreferences preferences = _readPreferences();
-                try
-                {
-                    downloadUri = UpdateDownloadProxy.Rewrite(
-                        directUri,
-                        preferences.UpdateProxy,
-                        preferences.CustomUpdateProxyUrl);
-                }
-                catch (ReleaseUpdateException exception)
-                {
-                    throw new GitHubPluginSourceException(
-                        exception.Message,
-                        profile.Error("PROXY_INVALID"),
-                        exception);
-                }
+                throw new GitHubPluginSourceException(
+                    exception.Message,
+                    profile.Error("PROXY_INVALID"),
+                    exception);
             }
         }
+        Uri routedUri = downloadUri;
+        return await CompleteDownloadAsync(
+            reference,
+            release.TagName ?? "",
+            asset.Name ?? "",
+            expectedDigest,
+            profile,
+            (temporary, downloadToken) => DownloadAsync(routedUri, temporary, asset.Size, profile, downloadToken),
+            token).ConfigureAwait(false);
+    }
 
+    /// <summary>The authorized private channel: official API only, every
+    /// request under the grant's token and lifetime, no mirror or proxy.</summary>
+    private async Task<DownloadedPluginPackage> DownloadAuthorizedAsync(
+        RemotePluginReleaseReference reference,
+        PluginReleaseHostProfile profile,
+        GitHubPrivateReleaseGrant grant,
+        CancellationToken token)
+    {
+        OfficialRelease official = await ReadReleaseAsync(reference, profile, grant, token)
+            .ConfigureAwait(false);
+        RemotePluginReleaseDto release = official.Release;
+        RemotePluginAssetDto asset = SelectPackageAsset(reference, profile, release);
+        string expectedDigest = ParseApiDigest(profile, asset.Digest);
+        // Metadata is in hand. If the authorization went away meanwhile, the
+        // retired token must not produce a new asset request.
+        token.ThrowIfCancellationRequested();
+        return await CompleteDownloadAsync(
+            reference,
+            release.TagName ?? "",
+            asset.Name ?? "",
+            expectedDigest,
+            profile,
+            (temporary, downloadToken) => DownloadPrivateAssetAsync(
+                reference, asset, grant, temporary, profile, downloadToken),
+            token).ConfigureAwait(false);
+    }
+
+    /// <summary>Downloads into the cache as a temporary file, verifies the
+    /// authoritative digest and only then publishes the package.</summary>
+    private async Task<DownloadedPluginPackage> CompleteDownloadAsync(
+        RemotePluginReleaseReference reference,
+        string tagName,
+        string assetName,
+        string expectedDigest,
+        PluginReleaseHostProfile profile,
+        Func<string, CancellationToken, Task<string>> download,
+        CancellationToken token)
+    {
         Directory.CreateDirectory(_downloadRoot);
         string destination = Path.Combine(
             _downloadRoot,
@@ -514,15 +604,7 @@ internal sealed class GitHubPluginPackageSource : IGitHubPluginPackageSource
         string temporary = destination + ".download";
         try
         {
-            string actualDigest = grant is not null
-                ? await DownloadPrivateAssetAsync(reference, asset, grant, temporary, profile, token)
-                    .ConfigureAwait(false)
-                : await DownloadAsync(
-                    downloadUri!,
-                    temporary,
-                    asset.Size,
-                    profile,
-                    token).ConfigureAwait(false);
+            string actualDigest = await download(temporary, token).ConfigureAwait(false);
             if (!CryptographicOperations.FixedTimeEquals(
                     Convert.FromHexString(actualDigest),
                     Convert.FromHexString(expectedDigest)))
@@ -535,8 +617,8 @@ internal sealed class GitHubPluginPackageSource : IGitHubPluginPackageSource
             return new DownloadedPluginPackage(
                 destination,
                 reference.Slug,
-                release.TagName ?? "",
-                asset.Name ?? "",
+                tagName,
+                assetName,
                 actualDigest);
         }
         catch
@@ -561,6 +643,12 @@ internal sealed class GitHubPluginPackageSource : IGitHubPluginPackageSource
         if (_ownsAuthorityHttpClient && !ReferenceEquals(_authorityHttpClient, _httpClient))
         {
             _authorityHttpClient.Dispose();
+        }
+        if (_ownsPrivateHttpClient
+            && !ReferenceEquals(_privateHttpClient, _httpClient)
+            && !ReferenceEquals(_privateHttpClient, _authorityHttpClient))
+        {
+            _privateHttpClient.Dispose();
         }
     }
 
@@ -587,10 +675,13 @@ internal sealed class GitHubPluginPackageSource : IGitHubPluginPackageSource
             + $"{Uri.EscapeDataString(reference.Name)}/releases/{releaseSegment}");
         string? redirectedSlug = null;
         bool officialRedirectFollowed = false;
+        // An authorized repository keeps every request on the dedicated private
+        // transport; public and Codeberg metadata keep the authority client.
+        HttpClient client = grant is not null ? _privateHttpClient : _authorityHttpClient;
         for (int hop = 0; ; hop++)
         {
             using var request = CreateAuthorityRequest(uri, profile, grant);
-            HttpResponseMessage response = await _authorityHttpClient.SendAsync(
+            HttpResponseMessage response = await client.SendAsync(
                 request,
                 HttpCompletionOption.ResponseHeadersRead,
                 token).ConfigureAwait(false);
@@ -944,7 +1035,7 @@ internal sealed class GitHubPluginPackageSource : IGitHubPluginPackageSource
                 request.Headers.TryAddWithoutValidation(profile.ApiVersionHeader, profile.ApiVersionValue);
             }
             request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", grant.Token);
-            response = await _authorityHttpClient.SendAsync(
+            response = await _privateHttpClient.SendAsync(
                 request,
                 HttpCompletionOption.ResponseHeadersRead,
                 token).ConfigureAwait(false);
@@ -983,7 +1074,8 @@ internal sealed class GitHubPluginPackageSource : IGitHubPluginPackageSource
                 ?? throw PrivateRedirectRejected(profile);
             using var cdnRequest = new HttpRequestMessage(HttpMethod.Get, cdnUri);
             // Deliberately no Authorization: the signed URL is the credential.
-            using HttpResponseMessage cdnResponse = await _authorityHttpClient.SendAsync(
+            // Still the private transport: no proxy sees the signed URL either.
+            using HttpResponseMessage cdnResponse = await _privateHttpClient.SendAsync(
                 cdnRequest,
                 HttpCompletionOption.ResponseHeadersRead,
                 token).ConfigureAwait(false);
@@ -1044,6 +1136,13 @@ internal sealed class GitHubPluginPackageSource : IGitHubPluginPackageSource
     private static GitHubPluginSourceException PrivateRedirectRejected(PluginReleaseHostProfile profile) => new(
         "GitHub 私有资产下载返回了不受信任的重定向，已拒绝跟随。",
         profile.Error("PRIVATE_REDIRECT_REJECTED"));
+
+    private static GitHubPluginSourceException AuthorizationRevoked(
+        RemotePluginReleaseReference reference,
+        PluginReleaseHostProfile profile) => new(
+        $"GitHub 私有仓库 {reference.Slug} 的授权在下载期间被撤销或替换，本次下载已取消，未用旧令牌发出新的请求；"
+        + "请在插件中心重新检查远程 Release。",
+        profile.Error("PRIVATE_AUTHORIZATION_REVOKED"));
 
     /// <summary>Streams a successful package response into
     /// <paramref name="destination"/>, hashing it and enforcing the metadata
@@ -1233,6 +1332,18 @@ internal sealed class GitHubPluginPackageSource : IGitHubPluginPackageSource
         AllowAutoRedirect = false,
         AutomaticDecompression = DecompressionMethods.All,
     });
+
+    // Authorized private repositories: the Bearer token and the signed CDN URL
+    // never pass through a system or enterprise proxy, and the handler never
+    // follows a redirect on its own (every hop is validated by this class).
+    internal static HttpClientHandler CreatePrivateHandler() => new()
+    {
+        AllowAutoRedirect = false,
+        UseProxy = false,
+        AutomaticDecompression = DecompressionMethods.None,
+    };
+
+    private static HttpClient CreatePrivateHttpClient() => new(CreatePrivateHandler());
 
     private sealed record RemotePluginReleaseDto(
         [property: JsonPropertyName("tag_name")] string? TagName,
