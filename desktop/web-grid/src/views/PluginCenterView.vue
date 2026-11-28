@@ -401,7 +401,7 @@ onBeforeUnmount(() => { cancelPluginPreservation(); service.dispose(); });
           type="button"
           data-testid="plugin-install-github"
           :disabled="!store.projectContextReady || store.busy || !remoteReleaseSource.trim()"
-          title="Release metadata 直连 GitHub / Codeberg 官方 API；GitHub 资产走设置中的下载通道，Codeberg 直连；安装与升级仍需确认"
+          title="Release metadata 直连 GitHub / Codeberg 官方 API，不跟随重定向；GitHub 资产按粘贴镜像或设置中的下载通道下载，Codeberg 直连；安装与升级仍需确认"
           @click="inspectRemoteRelease"
         >
           <NIcon :size="15"><GitBranch /></NIcon> 检查远程 Release

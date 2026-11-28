@@ -520,6 +520,10 @@ export function createHostBridge(options: HostBridgeOptions = {}): HostBridge {
   const updateCheckTimeoutMs = Math.max(timeoutMs, 30_000);
   const updateInstallTimeoutMs = Math.max(timeoutMs, 30 * 60_000);
   const workspaceBootstrapTimeoutMs = Math.max(timeoutMs, 60_000);
+  // Native-bound work (command run, shortcut launch, remote plugin Release
+  // inspection) has a 120-second host budget and always replies; the renderer
+  // waits a little longer so a slow but healthy network keeps the plan id.
+  const nativeBudgetTimeoutMs = Math.max(timeoutMs, 135_000);
   const onDiagnostic = options.onDiagnostic ?? (() => undefined);
   const generateRequestId =
     options.generateRequestId ?? defaultGenerateRequestId;
@@ -945,8 +949,10 @@ export function createHostBridge(options: HostBridgeOptions = {}): HostBridge {
             ? null
           : type === "workspace.v2.request" && isWorkspaceBootstrapRequest(payload)
             ? workspaceBootstrapTimeoutMs
-          : type === "command.run" || type === "shortcut.launch"
-            ? Math.max(timeoutMs, 135_000)
+          : type === "command.run"
+            || type === "shortcut.launch"
+            || type === "plugin.install.github.inspect"
+            ? nativeBudgetTimeoutMs
           : timeoutMs;
     let sent = false;
     const promise = new Promise<unknown>((resolve, reject) => {

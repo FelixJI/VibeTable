@@ -1775,6 +1775,108 @@ public sealed class PluginRequestDispatcherTests
         Assert.IsFalse(File.Exists(packagePath));
     }
 
+    [TestMethod]
+    public async Task RemoteInspectReleasesTheDownloadWhenTheProjectChangesMidDownload()
+    {
+        string downloadedPath = Path.Combine(
+            Path.GetTempPath(), $"vibetable-mid-download-{Guid.NewGuid():N}.vtplugin");
+        PluginProjectContext context = ReadyContext();
+        var reply = new RecordingReplySink();
+        var surfaces = new PluginSurfaceSessionManager();
+        var resources = new PluginWebViewResourceHost(new PluginResourceHost(), surfaces);
+        using var gateway = new FakePluginGateway();
+        PluginRequestDispatcher? dispatcher = null;
+        // The binding is captured before the download; the project switches while
+        // the bytes arrive and the (token-ignoring) download still completes.
+        var github = new FakeGitHubPluginPackageSource(async (repository, _) =>
+        {
+            await Task.Yield();
+            dispatcher!.SetProjectContext(context with { SessionGeneration = context.SessionGeneration + 1 });
+            File.WriteAllText(downloadedPath, "downloaded");
+            return new DownloadedPluginPackage(
+                downloadedPath, repository, "v1.0.0", "plugin.vtplugin", new string('a', 64));
+        });
+        dispatcher = new PluginRequestDispatcher(
+            reply, surfaces, new FakePluginPackageSourcePicker(null), resources,
+            githubSource: github, projectContext: () => context);
+        dispatcher.SetGateway(gateway);
+
+        await dispatcher.DispatchAsync(Request(
+            "plugin.install.github.inspect",
+            "inspect-mid-download-switch",
+            """{"projectKey":"project-1","projectRevision":"1","repository":"owner/repo"}"""));
+
+        Assert.AreEqual("PLUGIN_INSTALL_PLAN_STALE", reply.FailureCode);
+        Assert.IsNull(gateway.InspectRequest);
+        Assert.IsFalse(File.Exists(downloadedPath));
+        dispatcher.Dispose();
+    }
+
+    [TestMethod]
+    public async Task RemoteInspectBudgetExpiryReleasesTheCacheAndBlocksLateAdmission()
+    {
+        string downloadedPath = Path.Combine(
+            Path.GetTempPath(), $"vibetable-inspect-budget-{Guid.NewGuid():N}.vtplugin");
+        File.WriteAllText(downloadedPath, "downloaded");
+        var reply = new RecordingReplySink();
+        var surfaces = new PluginSurfaceSessionManager();
+        var resources = new PluginWebViewResourceHost(new PluginResourceHost(), surfaces);
+        using var gateway = new FakePluginGateway();
+        var pendingPlan = new TaskCompletionSource<PluginRuntimeInstallPlan>(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+        gateway.PendingInspections.Enqueue(pendingPlan);
+        using var dispatcher = new PluginRequestDispatcher(
+            reply, surfaces, new FakePluginPackageSourcePicker(null), resources,
+            githubSource: new FakeGitHubPluginPackageSource(downloadedPath),
+            projectContext: ReadyContext,
+            remoteInspectBudget: TimeSpan.FromMilliseconds(100));
+        dispatcher.SetGateway(gateway);
+
+        Task inspection = dispatcher.DispatchAsync(Request(
+            "plugin.install.github.inspect",
+            "inspect-budget",
+            """{"projectKey":"project-1","projectRevision":"1","repository":"owner/repo"}"""));
+        await gateway.InspectStarted.Task.WaitAsync(TimeSpan.FromSeconds(2));
+        Assert.IsTrue(File.Exists(downloadedPath));
+        // The backend ignores cancellation and answers after the budget: its
+        // plan must neither be admitted nor keep the downloaded cache.
+        await Task.Delay(400);
+        pendingPlan.SetResult(FakePluginGateway.InstallPlan(gateway.InspectRequest!.PlanId, "project-1", "1"));
+        await inspection.WaitAsync(TimeSpan.FromSeconds(2));
+
+        Assert.AreEqual("PLUGIN_INSTALL_INSPECT_TIMEOUT", reply.FailureCode);
+        Assert.IsFalse(File.Exists(downloadedPath));
+    }
+
+    [TestMethod]
+    public async Task RemoteInspectBudgetCancelsAnUnresponsiveDownload()
+    {
+        var reply = new RecordingReplySink();
+        var surfaces = new PluginSurfaceSessionManager();
+        var resources = new PluginWebViewResourceHost(new PluginResourceHost(), surfaces);
+        using var gateway = new FakePluginGateway();
+        var github = new FakeGitHubPluginPackageSource(async (_, token) =>
+        {
+            // Stalls until the budget cancels the linked token.
+            await Task.Delay(Timeout.InfiniteTimeSpan, token);
+            return new DownloadedPluginPackage(
+                "unused", "owner/repo", "v1.0.0", "plugin.vtplugin", new string('a', 64));
+        });
+        using var dispatcher = new PluginRequestDispatcher(
+            reply, surfaces, new FakePluginPackageSourcePicker(null), resources,
+            githubSource: github, projectContext: ReadyContext,
+            remoteInspectBudget: TimeSpan.FromMilliseconds(100));
+        dispatcher.SetGateway(gateway);
+
+        await dispatcher.DispatchAsync(Request(
+            "plugin.install.github.inspect",
+            "inspect-budget-download",
+            """{"projectKey":"project-1","projectRevision":"1","repository":"owner/repo"}"""));
+
+        Assert.AreEqual("PLUGIN_INSTALL_INSPECT_TIMEOUT", reply.FailureCode);
+        Assert.IsNull(gateway.InspectRequest);
+    }
+
     private static HostInstallPlanLease AssertSingle(IReadOnlyList<HostInstallPlanLease> leases)
     {
         Assert.AreEqual(1, leases.Count);
@@ -2516,23 +2618,32 @@ public sealed class PluginRequestDispatcherTests
             => System.Threading.Tasks.Task.FromResult(selectedPath);
     }
 
-    private sealed class FakeGitHubPluginPackageSource(string path)
-        : IGitHubPluginPackageSource
+    private sealed class FakeGitHubPluginPackageSource : IGitHubPluginPackageSource
     {
+        private readonly Func<string, CancellationToken, Task<DownloadedPluginPackage>> _download;
+
         public string? Repository { get; private set; }
 
-        public Task<DownloadedPluginPackage> DownloadAsync(
-            string repository,
-            CancellationToken token)
+        public CancellationToken Token { get; private set; }
+
+        public FakeGitHubPluginPackageSource(string path)
+            : this((repository, _) => Task.FromResult(new DownloadedPluginPackage(
+                path, repository, "v1.0.0", "plugin.vtplugin", new string('a', 64))))
+        {
+        }
+
+        public FakeGitHubPluginPackageSource(
+            Func<string, CancellationToken, Task<DownloadedPluginPackage>> download)
+        {
+            _download = download;
+        }
+
+        public Task<DownloadedPluginPackage> DownloadAsync(string repository, CancellationToken token)
         {
             token.ThrowIfCancellationRequested();
             Repository = repository;
-            return System.Threading.Tasks.Task.FromResult(new DownloadedPluginPackage(
-                path,
-                repository,
-                "v1.0.0",
-                "plugin.vtplugin",
-                new string('a', 64)));
+            Token = token;
+            return _download(repository, token);
         }
 
         public void Dispose() { }

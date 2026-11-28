@@ -613,6 +613,169 @@ public sealed class GitHubPluginPackageSourceTests
         }
     }
 
+    [TestMethod]
+    [DataRow("https://codeberg.org/felix/plugins", HttpStatusCode.Found,
+        "https://codeberg.org/felix/plugins/releases/latest", "PLUGIN_CODEBERG_RELEASE_REDIRECT_REJECTED", 1)]
+    [DataRow("FelixJI/repo", HttpStatusCode.MovedPermanently,
+        "https://evil.example/repos/FelixJI/repo/releases/latest", "PLUGIN_GITHUB_RELEASE_REDIRECT_REJECTED", 1)]
+    [DataRow("FelixJI/repo", HttpStatusCode.MovedPermanently,
+        "http://api.github.com/repositories/1/releases/latest", "PLUGIN_GITHUB_RELEASE_REDIRECT_REJECTED", 1)]
+    [DataRow("FelixJI/repo", HttpStatusCode.MovedPermanently,
+        "https://api.github.com:8443/repositories/1/releases/latest", "PLUGIN_GITHUB_RELEASE_REDIRECT_REJECTED", 1)]
+    [DataRow("FelixJI/repo", HttpStatusCode.MovedPermanently,
+        "https://api.github.com/repositories/1/releases/tags/other", "PLUGIN_GITHUB_RELEASE_REDIRECT_REJECTED", 1)]
+    [DataRow("FelixJI/repo", HttpStatusCode.MovedPermanently,
+        "https://api.github.com/repos/FelixJI/repo/releases/latest?per_page=1", "PLUGIN_GITHUB_RELEASE_REDIRECT_REJECTED", 1)]
+    [DataRow("FelixJI/repo", HttpStatusCode.MovedPermanently,
+        "https://github.com/FelixJI/repo/releases/latest", "PLUGIN_GITHUB_RELEASE_REDIRECT_REJECTED", 1)]
+    // Every hop is official, but the chain exceeds the bounded hop count.
+    [DataRow("FelixJI/repo", HttpStatusCode.TemporaryRedirect,
+        "https://api.github.com/repositories/1/releases/latest", "PLUGIN_GITHUB_RELEASE_REDIRECT_REJECTED", 3)]
+    public async Task MetadataRedirectsAreRefusedWithoutFollowing(
+        string source,
+        HttpStatusCode status,
+        string location,
+        string expectedCode,
+        int expectedRequests)
+    {
+        var handler = new RecordingHandler(request => request.RequestUri!.AbsolutePath
+                .Contains("/releases/download/", StringComparison.Ordinal)
+            ? Bytes(Encoding.UTF8.GetBytes("package"))
+            : new HttpResponseMessage(status)
+            {
+                Headers = { Location = new Uri(location, UriKind.RelativeOrAbsolute) },
+            });
+        using var http = new HttpClient(handler);
+        string root = NewRoot();
+        try
+        {
+            using var packageSource = new GitHubPluginPackageSource(root, () => AppPreferences.Default, http);
+
+            GitHubPluginSourceException exception = await Assert.ThrowsExactlyAsync<GitHubPluginSourceException>(
+                () => packageSource.DownloadAsync(source, CancellationToken.None));
+
+            Assert.AreEqual(expectedCode, exception.Code);
+            // Only the official API endpoint was contacted, never the redirect target.
+            Assert.AreEqual(expectedRequests, handler.Requests.Count);
+            Assert.IsTrue(handler.Requests.All(sent =>
+                sent.RequestUri.Host is "api.github.com" or "codeberg.org"
+                && sent.RequestUri.AbsolutePath.Contains("/releases/", StringComparison.Ordinal)
+                && !sent.RequestUri.AbsolutePath.Contains("/releases/download/", StringComparison.Ordinal)));
+            Assert.AreEqual(0, Directory.GetFiles(root).Length);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [TestMethod]
+    [DataRow("FelixJI/repo", "https://api.github.com/repositories/123/releases/latest", "new-owner/plugins", true)]
+    [DataRow("FelixJI/repo/releases/tag/v1.0.0", "/repositories/123/releases/tags/v1.0.0", "new-owner/plugins", true)]
+    [DataRow("FelixJI/repo", "https://api.github.com/repos/new-owner/plugins/releases/latest", "new-owner/plugins", true)]
+    [DataRow("FelixJI/repo", "https://api.github.com/repos/new-owner/plugins/releases/latest", "other/plugins", false)]
+    // Without the official redirect the canonical coordinates stay untrusted.
+    [DataRow("FelixJI/repo", null, "new-owner/plugins", false)]
+    public async Task CanonicalRepositoryIsTrustedOnlyAfterTheOfficialRenameRedirect(
+        string source,
+        string? location,
+        string canonicalSlug,
+        bool accepted)
+    {
+        byte[] package = Encoding.UTF8.GetBytes("renamed repository package");
+        string digest = Sha256(package);
+        string canonicalDownload = $"https://github.com/{canonicalSlug}/releases/download/v1.0.0/{PackageName}";
+        var handler = new RecordingHandler(request =>
+        {
+            string path = request.RequestUri!.AbsolutePath;
+            if (path.Contains("/releases/download/", StringComparison.Ordinal))
+            {
+                return Bytes(package);
+            }
+            // GitHub answers a renamed or transferred repository once: only the
+            // typed coordinates redirect, the official target serves the release.
+            return location is not null
+                && path.StartsWith("/repos/FelixJI/repo/releases/", StringComparison.Ordinal)
+                ? new HttpResponseMessage(HttpStatusCode.MovedPermanently)
+                {
+                    Headers = { Location = new Uri(location, UriKind.RelativeOrAbsolute) },
+                }
+                : JsonResponse(GitHubRelease(package.Length, digest, canonicalDownload));
+        });
+        using var http = new HttpClient(handler);
+        string root = NewRoot();
+        try
+        {
+            using var packageSource = new GitHubPluginPackageSource(root, () => AppPreferences.Default, http);
+
+            if (!accepted)
+            {
+                GitHubPluginSourceException exception = await Assert.ThrowsExactlyAsync<GitHubPluginSourceException>(
+                    () => packageSource.DownloadAsync(source, CancellationToken.None));
+
+                Assert.AreEqual("PLUGIN_GITHUB_DOWNLOAD_URL_UNTRUSTED", exception.Code);
+                Assert.IsTrue(handler.Requests.All(sent => sent.RequestUri.Host == "api.github.com"));
+                return;
+            }
+
+            using DownloadedPluginPackage downloaded = await packageSource.DownloadAsync(source, CancellationToken.None);
+
+            Assert.AreEqual("FelixJI/repo", downloaded.Repository);
+            Assert.AreEqual(digest, downloaded.Sha256);
+            // Metadata, the one verified official hop, then the canonical package URL.
+            Assert.AreEqual(3, handler.Requests.Count);
+            Assert.AreEqual("api.github.com", handler.Requests[1].RequestUri.Host);
+            Assert.AreEqual(canonicalDownload, handler.Requests[^1].RequestUri.AbsoluteUri);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [TestMethod]
+    [DataRow("https://attachments-eu.example/felix/plugins/releases/download/v1.2.0/" + PackageName + ".sha256")]
+    [DataRow("/attachments/" + CodebergAttachmentUuid)]
+    public async Task CodebergChecksumRedirectsAreRefusedWithoutFollowing(string location)
+    {
+        byte[] package = Encoding.UTF8.GetBytes("codeberg package");
+        string digest = Sha256(package);
+        var handler = new RecordingHandler(request =>
+        {
+            string path = request.RequestUri!.AbsolutePath;
+            if (path.Contains("/api/v1/", StringComparison.Ordinal))
+            {
+                return JsonResponse(CodebergRelease("v1.2.0", CodebergAssets(package, digest, CodebergPackage)));
+            }
+            return path.EndsWith(".sha256", StringComparison.Ordinal)
+                ? new HttpResponseMessage(HttpStatusCode.Found)
+                {
+                    Headers = { Location = new Uri(location, UriKind.RelativeOrAbsolute) },
+                }
+                : Bytes(package);
+        });
+        using var http = new HttpClient(handler);
+        string root = NewRoot();
+        try
+        {
+            using var packageSource = new GitHubPluginPackageSource(root, () => AppPreferences.Default, http);
+
+            GitHubPluginSourceException exception = await Assert.ThrowsExactlyAsync<GitHubPluginSourceException>(
+                () => packageSource.DownloadAsync("https://codeberg.org/felix/plugins", CancellationToken.None));
+
+            Assert.AreEqual("PLUGIN_CODEBERG_CHECKSUM_REDIRECT_REJECTED", exception.Code);
+            // Metadata then the sidecar: the redirect target is never contacted
+            // and the package is not downloaded without its authoritative digest.
+            Assert.AreEqual(2, handler.Requests.Count);
+            Assert.IsTrue(handler.Requests.All(sent => sent.RequestUri.Host == "codeberg.org"));
+            Assert.AreEqual(0, Directory.GetFiles(root).Length);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
     private static string Sha256(byte[] bytes) => Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
 
     private static HttpResponseMessage JsonResponse(string json) => new(HttpStatusCode.OK)

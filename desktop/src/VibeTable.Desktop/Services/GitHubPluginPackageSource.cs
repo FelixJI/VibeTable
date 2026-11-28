@@ -127,6 +127,9 @@ internal sealed record RemotePluginReleaseReference(
 
     public bool IsLatest => Tag is null;
 
+    internal static bool IsValidName(string value) =>
+        NamePattern.IsMatch(value) && value is not ("." or "..");
+
     public static RemotePluginReleaseReference Parse(string? value)
     {
         string candidate = value?.Trim() ?? "";
@@ -196,7 +199,7 @@ internal sealed record RemotePluginReleaseReference(
         string name = segments[1].EndsWith(".git", StringComparison.OrdinalIgnoreCase)
             ? segments[1][..^4]
             : segments[1];
-        if (!NamePattern.IsMatch(name) || name is "." or "..")
+        if (!IsValidName(name))
         {
             throw Invalid();
         }
@@ -322,7 +325,9 @@ internal interface IGitHubPluginPackageSource : IDisposable
     /// Downloads the single formal <c>.vtplugin</c> asset of the remote release
     /// addressed by <paramref name="source"/>: a bare GitHub owner/repo, a
     /// github.com / codeberg.org repository, release or asset URL, or such a
-    /// GitHub URL wrapped by a known download mirror.
+    /// GitHub URL wrapped by a known download mirror. The source applies no
+    /// wall clock of its own: the caller bounds the whole call through
+    /// <paramref name="token"/> and cancellation removes every partial file.
     /// </summary>
     Task<DownloadedPluginPackage> DownloadAsync(
         string source,
@@ -335,11 +340,24 @@ internal sealed class GitHubPluginPackageSource : IGitHubPluginPackageSource
     private const int MetadataLimitBytes = 2 * 1024 * 1024;
     private const int MaxChecksumBytes = 4096;
 
+    /// <summary>GitHub resolves a renamed or transferred repository within one
+    /// or two same-origin API hops; longer chains are never followed.</summary>
+    internal const int MaxOfficialRedirectHops = 2;
+
     private static readonly Regex ChecksumFilePattern = new(
         @"\A([0-9A-Fa-f]{64}) {1,2}\*?([^\r\n]+)\r?\n?\z",
         RegexOptions.CultureInvariant);
     private static readonly Regex CodebergAttachmentPath = new(
         @"^/attachments/[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}/?$",
+        RegexOptions.CultureInvariant);
+    // The only redirect targets the official GitHub API may name for a renamed
+    // or transferred repository: the same release selector under the numeric
+    // repository id or under the canonical owner/repo slug.
+    private static readonly Regex GitHubRepositoryIdReleasePath = new(
+        @"^/repositories/[0-9]+/releases/(?<selector>latest|tags/[^/]+)$",
+        RegexOptions.CultureInvariant);
+    private static readonly Regex GitHubRepositorySlugReleasePath = new(
+        @"^/repos/(?<owner>[^/]+)/(?<name>[^/]+)/releases/(?<selector>latest|tags/[^/]+)$",
         RegexOptions.CultureInvariant);
     private static readonly UTF8Encoding StrictUtf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
 
@@ -347,6 +365,8 @@ internal sealed class GitHubPluginPackageSource : IGitHubPluginPackageSource
     private readonly Func<AppPreferences> _readPreferences;
     private readonly HttpClient _httpClient;
     private readonly bool _ownsHttpClient;
+    private readonly HttpClient _authorityHttpClient;
+    private readonly bool _ownsAuthorityHttpClient;
     private bool _disposed;
 
     public GitHubPluginPackageSource(
@@ -360,7 +380,8 @@ internal sealed class GitHubPluginPackageSource : IGitHubPluginPackageSource
         string downloadRoot,
         Func<AppPreferences> readPreferences,
         HttpClient httpClient,
-        bool ownsHttpClient = false)
+        bool ownsHttpClient = false,
+        HttpClient? authorityHttpClient = null)
     {
         _downloadRoot = Path.GetFullPath(
             downloadRoot ?? throw new ArgumentNullException(nameof(downloadRoot)));
@@ -368,10 +389,31 @@ internal sealed class GitHubPluginPackageSource : IGitHubPluginPackageSource
             ?? throw new ArgumentNullException(nameof(readPreferences));
         _httpClient = httpClient ?? throw new ArgumentNullException(nameof(httpClient));
         _ownsHttpClient = ownsHttpClient;
-        _httpClient.Timeout = TimeSpan.FromSeconds(30);
-        if (!_httpClient.DefaultRequestHeaders.UserAgent.Any())
+        // Authoritative requests (release metadata and the Codeberg .sha256
+        // attachment) never follow redirects on their own; the one bounded
+        // official GitHub hop is validated and followed by this class. An
+        // injected package client without an explicit authority client serves
+        // both roles.
+        _authorityHttpClient = authorityHttpClient
+            ?? (ownsHttpClient ? CreateAuthorityHttpClient() : _httpClient);
+        _ownsAuthorityHttpClient = authorityHttpClient is null && ownsHttpClient;
+        // The dispatcher bounds one whole inspection (download, backend
+        // inspection and lease admission) with a single linked token, so no
+        // per-request wall clock applies here.
+        _httpClient.Timeout = Timeout.InfiniteTimeSpan;
+        if (!ReferenceEquals(_authorityHttpClient, _httpClient))
         {
-            _httpClient.DefaultRequestHeaders.UserAgent.Add(
+            _authorityHttpClient.Timeout = Timeout.InfiniteTimeSpan;
+        }
+        AddUserAgent(_httpClient);
+        AddUserAgent(_authorityHttpClient);
+    }
+
+    private static void AddUserAgent(HttpClient client)
+    {
+        if (!client.DefaultRequestHeaders.UserAgent.Any())
+        {
+            client.DefaultRequestHeaders.UserAgent.Add(
                 new ProductInfoHeaderValue("VibeTable", "1"));
         }
     }
@@ -383,12 +425,13 @@ internal sealed class GitHubPluginPackageSource : IGitHubPluginPackageSource
         ObjectDisposedException.ThrowIf(_disposed, this);
         RemotePluginReleaseReference reference = RemotePluginReleaseReference.Parse(source);
         PluginReleaseHostProfile profile = PluginReleaseHosts.Get(reference.Host);
-        RemotePluginReleaseDto release = await ReadReleaseAsync(reference, profile, token)
+        OfficialRelease official = await ReadReleaseAsync(reference, profile, token)
             .ConfigureAwait(false);
+        RemotePluginReleaseDto release = official.Release;
         RemotePluginAssetDto asset = SelectPackageAsset(reference, profile, release);
-        Uri directUri = ParseDownloadUri(reference, profile, release, asset);
+        Uri directUri = ParseDownloadUri(reference, profile, official, asset);
         string expectedDigest = profile.UsesChecksumSidecar
-            ? await ReadSidecarDigestAsync(reference, profile, release, asset, token)
+            ? await ReadSidecarDigestAsync(reference, profile, official, asset, token)
                 .ConfigureAwait(false)
             : ParseApiDigest(profile, asset.Digest);
 
@@ -468,9 +511,20 @@ internal sealed class GitHubPluginPackageSource : IGitHubPluginPackageSource
         {
             _httpClient.Dispose();
         }
+        if (_ownsAuthorityHttpClient && !ReferenceEquals(_authorityHttpClient, _httpClient))
+        {
+            _authorityHttpClient.Dispose();
+        }
     }
 
-    private async Task<RemotePluginReleaseDto> ReadReleaseAsync(
+    /// <summary>
+    /// Sends one authoritative metadata request with the redirect-free client.
+    /// GitHub answers a renamed or transferred repository with a 301 to the
+    /// same-origin API; only that hop, bounded by
+    /// <see cref="MaxOfficialRedirectHops"/> and checked by this class (never
+    /// by the handler), is followed. Codeberg metadata follows nothing.
+    /// </summary>
+    private async Task<OfficialRelease> ReadReleaseAsync(
         RemotePluginReleaseReference reference,
         PluginReleaseHostProfile profile,
         CancellationToken token)
@@ -481,17 +535,105 @@ internal sealed class GitHubPluginPackageSource : IGitHubPluginPackageSource
         var uri = new Uri(
             $"{profile.ApiBaseUri}/{Uri.EscapeDataString(reference.Owner)}/"
             + $"{Uri.EscapeDataString(reference.Name)}/releases/{releaseSegment}");
-        using var request = new HttpRequestMessage(HttpMethod.Get, uri);
+        string? redirectedSlug = null;
+        bool officialRedirectFollowed = false;
+        for (int hop = 0; ; hop++)
+        {
+            using var request = CreateAuthorityRequest(uri, profile);
+            HttpResponseMessage response = await _authorityHttpClient.SendAsync(
+                request,
+                HttpCompletionOption.ResponseHeadersRead,
+                token).ConfigureAwait(false);
+            if (!IsRedirect(response.StatusCode))
+            {
+                RemotePluginReleaseDto release = await ReadReleaseBodyAsync(response, profile, token)
+                    .ConfigureAwait(false);
+                return new OfficialRelease(release, redirectedSlug, officialRedirectFollowed);
+            }
+            using (response)
+            {
+                if (profile.Host != PluginReleaseHost.GitHub || hop >= MaxOfficialRedirectHops)
+                {
+                    throw RedirectRejected(profile, checksum: false);
+                }
+                uri = NextOfficialReleaseUri(uri, response.Headers.Location, releaseSegment);
+                Match slug = GitHubRepositorySlugReleasePath.Match(uri.AbsolutePath);
+                if (slug.Success)
+                {
+                    redirectedSlug = slug.Groups["owner"].Value + "/" + slug.Groups["name"].Value;
+                }
+                officialRedirectFollowed = true;
+            }
+        }
+    }
+
+    private static HttpRequestMessage CreateAuthorityRequest(Uri uri, PluginReleaseHostProfile profile)
+    {
+        var request = new HttpRequestMessage(HttpMethod.Get, uri);
         request.Headers.Accept.ParseAdd(profile.Accept);
         if (profile.ApiVersionHeader is not null)
         {
             request.Headers.TryAddWithoutValidation(profile.ApiVersionHeader, profile.ApiVersionValue);
         }
-        using HttpResponseMessage response = await _httpClient.SendAsync(
-            request,
-            HttpCompletionOption.ResponseHeadersRead,
-            token).ConfigureAwait(false);
-        if (response.StatusCode == HttpStatusCode.NotFound)
+        return request;
+    }
+
+    /// <summary>The one redirect GitHub may issue for old coordinates: the same
+    /// release selector on the same official API origin, nothing else.</summary>
+    private static Uri NextOfficialReleaseUri(Uri current, Uri? location, string releaseSegment)
+    {
+        PluginReleaseHostProfile gitHub = PluginReleaseHosts.GitHub;
+        if (location is null)
+        {
+            throw RedirectRejected(gitHub, checksum: false);
+        }
+        Uri next = location.IsAbsoluteUri ? location : new Uri(current, location);
+        Match target = GitHubRepositoryIdReleasePath.Match(next.AbsolutePath);
+        if (!target.Success)
+        {
+            target = GitHubRepositorySlugReleasePath.Match(next.AbsolutePath);
+        }
+        if (next.Scheme != Uri.UriSchemeHttps
+            || !next.IsDefaultPort
+            || !string.IsNullOrEmpty(next.UserInfo)
+            || !string.IsNullOrEmpty(next.Query)
+            || !string.IsNullOrEmpty(next.Fragment)
+            || !next.Host.Equals(
+                new Uri(gitHub.ApiBaseUri).Host,
+                StringComparison.OrdinalIgnoreCase)
+            || !target.Success
+            || !string.Equals(target.Groups["selector"].Value, releaseSegment, StringComparison.Ordinal))
+        {
+            throw RedirectRejected(gitHub, checksum: false);
+        }
+        return next;
+    }
+
+    private static bool IsRedirect(HttpStatusCode status) =>
+        status is HttpStatusCode.MovedPermanently
+            or HttpStatusCode.Redirect
+            or HttpStatusCode.SeeOther
+            or HttpStatusCode.TemporaryRedirect
+            or HttpStatusCode.PermanentRedirect;
+
+    private static GitHubPluginSourceException RedirectRejected(
+        PluginReleaseHostProfile profile,
+        bool checksum) => checksum
+        ? new GitHubPluginSourceException(
+            $"{profile.DisplayName} .sha256 附件请求被重定向，已拒绝跟随。",
+            profile.Error("CHECKSUM_REDIRECT_REJECTED"))
+        : new GitHubPluginSourceException(
+            $"{profile.DisplayName} Release metadata 返回了不受信任的重定向，已拒绝跟随。",
+            profile.Error("RELEASE_REDIRECT_REJECTED"));
+
+    private static async Task<RemotePluginReleaseDto> ReadReleaseBodyAsync(
+        HttpResponseMessage response,
+        PluginReleaseHostProfile profile,
+        CancellationToken token)
+    {
+        using (response)
+        {
+            if (response.StatusCode == HttpStatusCode.NotFound)
         {
             throw new GitHubPluginSourceException(
                 $"{profile.DisplayName} 仓库不存在、不可公开访问，或请求的 Release 不存在。",
@@ -533,7 +675,15 @@ internal sealed class GitHubPluginPackageSource : IGitHubPluginPackageSource
                 profile.Error("RELEASE_INVALID"),
                 exception);
         }
+        }
     }
+
+    /// <summary>Official metadata plus the redirect facts that decide whether
+    /// the canonical repository coordinates it names may be trusted.</summary>
+    private sealed record OfficialRelease(
+        RemotePluginReleaseDto Release,
+        string? RedirectedSlug,
+        bool CanonicalRepositoryAllowed);
 
     private static RemotePluginAssetDto SelectPackageAsset(
         RemotePluginReleaseReference reference,
@@ -580,17 +730,18 @@ internal sealed class GitHubPluginPackageSource : IGitHubPluginPackageSource
     /// Codeberg: the unique <c>&lt;asset&gt;.sha256</c> attachment of the same
     /// release is the one authoritative checksum. The API <c>digest</c> field
     /// (empty on Codeberg in practice) is ignored so that a release never has
-    /// two competing checksum sources.
+    /// two competing checksum sources. The attachment is fetched directly from
+    /// the official origin and never through a redirect.
     /// </summary>
     private async Task<string> ReadSidecarDigestAsync(
         RemotePluginReleaseReference reference,
         PluginReleaseHostProfile profile,
-        RemotePluginReleaseDto release,
+        OfficialRelease official,
         RemotePluginAssetDto asset,
         CancellationToken token)
     {
         string checksumName = (asset.Name ?? "") + ".sha256";
-        RemotePluginAssetDto[] candidates = (release.Assets ?? [])
+        RemotePluginAssetDto[] candidates = (official.Release.Assets ?? [])
             .Where(candidate => string.Equals(candidate.Name, checksumName, StringComparison.Ordinal))
             .ToArray();
         if (candidates.Length != 1
@@ -601,7 +752,7 @@ internal sealed class GitHubPluginPackageSource : IGitHubPluginPackageSource
                 "Codeberg Release 必须包含唯一的同名 .sha256 校验附件（不超过 4 KiB）。",
                 profile.Error("CHECKSUM_ASSET_INVALID"));
         }
-        Uri checksumUri = ParseDownloadUri(reference, profile, release, candidates[0]);
+        Uri checksumUri = ParseDownloadUri(reference, profile, official, candidates[0]);
         string content = await DownloadChecksumAsync(checksumUri, profile, token)
             .ConfigureAwait(false);
         Match match = ChecksumFilePattern.Match(content);
@@ -618,10 +769,17 @@ internal sealed class GitHubPluginPackageSource : IGitHubPluginPackageSource
         PluginReleaseHostProfile profile,
         CancellationToken token)
     {
-        using HttpResponseMessage response = await _httpClient.GetAsync(
-            uri,
+        using var request = new HttpRequestMessage(HttpMethod.Get, uri);
+        // Authoritative byte-for-byte digest input: any redirect (same or cross
+        // origin) is refused instead of being followed to a third party.
+        using HttpResponseMessage response = await _authorityHttpClient.SendAsync(
+            request,
             HttpCompletionOption.ResponseHeadersRead,
             token).ConfigureAwait(false);
+        if (IsRedirect(response.StatusCode))
+        {
+            throw RedirectRejected(profile, checksum: true);
+        }
         if (!response.IsSuccessStatusCode)
         {
             throw new GitHubPluginSourceException(
@@ -733,7 +891,7 @@ internal sealed class GitHubPluginPackageSource : IGitHubPluginPackageSource
     private static Uri ParseDownloadUri(
         RemotePluginReleaseReference reference,
         PluginReleaseHostProfile profile,
-        RemotePluginReleaseDto release,
+        OfficialRelease official,
         RemotePluginAssetDto asset)
     {
         if (!Uri.TryCreate(asset.BrowserDownloadUrl, UriKind.Absolute, out Uri? uri)
@@ -743,7 +901,7 @@ internal sealed class GitHubPluginPackageSource : IGitHubPluginPackageSource
             || !string.IsNullOrEmpty(uri.UserInfo)
             || !string.IsNullOrEmpty(uri.Query)
             || !string.IsNullOrEmpty(uri.Fragment)
-            || !IsTrustedAssetPath(reference, profile, release, uri, asset.Name ?? ""))
+            || !IsTrustedAssetPath(reference, profile, official, uri, asset.Name ?? ""))
         {
             throw new GitHubPluginSourceException(
                 $"{profile.DisplayName} Release 返回了不受信任的插件下载地址。",
@@ -755,10 +913,11 @@ internal sealed class GitHubPluginPackageSource : IGitHubPluginPackageSource
     private static bool IsTrustedAssetPath(
         RemotePluginReleaseReference reference,
         PluginReleaseHostProfile profile,
-        RemotePluginReleaseDto release,
+        OfficialRelease official,
         Uri uri,
         string assetName)
     {
+        RemotePluginReleaseDto release = official.Release;
         // Forgejo may answer with either the canonical release path or an
         // opaque /attachments/<uuid> path for the same release asset.
         if (profile.UsesChecksumSidecar && CodebergAttachmentPath.IsMatch(uri.AbsolutePath))
@@ -772,12 +931,36 @@ internal sealed class GitHubPluginPackageSource : IGitHubPluginPackageSource
         // Owner/name match case-insensitively (users may type a lower-case
         // slug); the tag and the file name are exact.
         return segments.Length == 6
-            && segments[0].Equals(reference.Owner, StringComparison.OrdinalIgnoreCase)
-            && segments[1].Equals(reference.Name, StringComparison.OrdinalIgnoreCase)
             && segments[2].Equals("releases", StringComparison.OrdinalIgnoreCase)
             && segments[3].Equals("download", StringComparison.OrdinalIgnoreCase)
             && segments[4].Equals(release.TagName, StringComparison.Ordinal)
-            && segments[5].Equals(assetName, StringComparison.Ordinal);
+            && segments[5].Equals(assetName, StringComparison.Ordinal)
+            && MatchesRepository(segments[0], segments[1], reference, profile, official);
+    }
+
+    /// <summary>
+    /// Without a verified official GitHub redirect the download must name the
+    /// repository the user typed. After GitHub's own rename/transfer redirect
+    /// the official metadata names the canonical repository instead: a
+    /// slug-shaped hop pins it exactly, an id-shaped hop still requires valid
+    /// coordinates. Tag, asset name and digest are checked as before.
+    /// </summary>
+    private static bool MatchesRepository(
+        string owner,
+        string name,
+        RemotePluginReleaseReference reference,
+        PluginReleaseHostProfile profile,
+        OfficialRelease official)
+    {
+        if (!official.CanonicalRepositoryAllowed || profile.Host != PluginReleaseHost.GitHub)
+        {
+            return owner.Equals(reference.Owner, StringComparison.OrdinalIgnoreCase)
+                && name.Equals(reference.Name, StringComparison.OrdinalIgnoreCase);
+        }
+        return official.RedirectedSlug is { } slug
+            ? string.Equals(owner + "/" + name, slug, StringComparison.OrdinalIgnoreCase)
+            : profile.OwnerPattern.IsMatch(owner)
+                && RemotePluginReleaseReference.IsValidName(name);
     }
 
     private static string ParseApiDigest(PluginReleaseHostProfile profile, string? value)
@@ -807,9 +990,19 @@ internal sealed class GitHubPluginPackageSource : IGitHubPluginPackageSource
         $"{profile.DisplayName} 插件 Release metadata 格式无效。",
         profile.Error("RELEASE_INVALID"));
 
+    // Package bytes are verified against the authoritative digest, so the
+    // package client may follow GitHub's CDN redirects and the user's channel.
     private static HttpClient CreateHttpClient() => new(new HttpClientHandler
     {
         AllowAutoRedirect = true,
+        AutomaticDecompression = DecompressionMethods.All,
+    });
+
+    // Release metadata and the Codeberg .sha256 attachment are trusted inputs:
+    // they are only ever read from the official origin they were addressed to.
+    private static HttpClient CreateAuthorityHttpClient() => new(new HttpClientHandler
+    {
+        AllowAutoRedirect = false,
         AutomaticDecompression = DecompressionMethods.All,
     });
 

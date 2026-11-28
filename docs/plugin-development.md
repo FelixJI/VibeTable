@@ -399,7 +399,8 @@ Manifest 只声明实现实际消费的 capability：
 ## 6. 远程 Release 安装契约（GitHub / Codeberg）
 
 VibeTable 插件中心接受以下远程来源，并把原始字符串交给原生宿主解析（renderer 与 WebView
-桥不做任何正则或长度限制，只 trim 首尾空白）：
+桥不做任何正则，只 trim 首尾空白；输入框 `maxlength` 与提交前截断都是 1024 字符，原生宿主同样以
+1024 为上限，超出按 `PLUGIN_GITHUB_REPOSITORY_INVALID` 拒绝）：
 
 - GitHub：`owner/repo`（沿用 latest 正式 Release）、`github.com/owner/repo`、
   `https://github.com/owner/repo`（可带 `.git` 后缀，可跟 `/releases` 或 `/releases/latest`）；
@@ -428,7 +429,8 @@ Release 必须满足：
 4. 资产大小为 1 byte 到 64 MiB；
 5. `browser_download_url` 必须是 https、位于对应 host 的官方域、无账号/查询参数/片段，且路径
    必须是 `<owner>/<repo>/releases/download/<tag>/<name>`（Codeberg 另接受 Forgejo 的
-   `/attachments/<uuid>` 形式）；
+   `/attachments/<uuid>` 形式）。GitHub 仅在官方 API 对旧坐标返回了下文所述的改名/转移跳转并
+   验证通过时，才接受 metadata 给出的 canonical `<owner>/<repo>` 坐标；
 6. 下载字节数与 Release metadata 一致，SHA-256 与下述权威摘要一致；
 7. 下载后仍必须通过 VibeTable 既有包内 manifest、路径和 `integrity.json` 审查。
 
@@ -444,6 +446,25 @@ Release 必须满足：
 ### 下载通道
 
 Release metadata 始终直连官方 API（`api.github.com` 或 `codeberg.org/api/v1`），永远不经过代理。
+权威请求（Release metadata 与 Codeberg 的 `.sha256` 附件）使用禁止自动跳转的独立 HTTP 客户端，
+不跟随任何重定向，第三方或跨域目标永远不会被请求。唯一例外是 GitHub 对改名/转移仓库返回的
+同源 301/302/303/307/308：仅限 `https://api.github.com` 默认端口、最多 2 跳、同一个 release
+selector（`latest` 或 `tags/<tag>`），且目标只能是 `/repositories/{id}/releases/...` 或
+`/repos/{owner}/{repo}/releases/...`；跨域、http、非默认端口、带查询参数、网页域（如
+`github.com/...`）、不同 selector 或超出跳数的链都以 `PLUGIN_GITHUB_RELEASE_REDIRECT_REJECTED`
+拒绝，不会请求目标。只有该官方跳转验证通过后，才信任 metadata 给出的 canonical 仓库坐标
+（tag、资产名、摘要仍照常校验）；未发生官方跳转时其他仓库的坐标仍是 `DOWNLOAD_URL_UNTRUSTED`。
+Codeberg 的 metadata 与 `.sha256` 附件不跟随任何跳转（包括同源），分别以
+`PLUGIN_CODEBERG_RELEASE_REDIRECT_REJECTED` / `PLUGIN_CODEBERG_CHECKSUM_REDIRECT_REJECTED` 拒绝，
+`.sha256` 永远不允许跨域。`.vtplugin` 包字节本身的下载请求仍允许 GitHub CDN、镜像或用户通道的
+正常跳转，最终字节由权威摘要验证。
+
+一次远程检查（metadata、下载、后端检查、入安装租约）在原生侧用单个 120 秒 linked token 限定：
+项目绑定在下载**之前**捕获，预算到期或期间发生项目/网关切换都会取消下载、删除缓存中的临时包，
+并分别以 `PLUGIN_INSTALL_INSPECT_TIMEOUT` / `PLUGIN_INSTALL_PLAN_STALE` 结束；即使后端在预算
+之后才返回计划，也不会被 admit。renderer 对 `plugin.install.github.inspect` 等待 135 秒（略长于
+原生预算，原生总会回复），因此慢速网络不会在普通 30 秒时丢失 planId；超过 135 秒仍无回复才由
+renderer 放弃。
 GitHub `.vtplugin` 资产的下载路由：若用户粘贴的是镜像包裹地址，则**这一次**资产请求实际走该镜像
 （如 `https://ghfast.top/https://github.com/...`），覆盖设置中的下载通道，但不读取也不改写持久化的
 更新代理偏好；否则沿用“设置 → 关于 → 软件更新”中的通道：GitHub 直连、`ghproxy.net`、`gh-proxy.com`

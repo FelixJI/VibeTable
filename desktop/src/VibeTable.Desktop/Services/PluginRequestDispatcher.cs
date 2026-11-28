@@ -43,6 +43,7 @@ public sealed class PluginRequestDispatcher : IDisposable
     private readonly ProductAuthorityEpoch _authority;
     private readonly bool _ownsAuthority;
     private readonly Func<PluginProjectContext, Func<Func<bool>, bool>>? _sharedReadEmitGate;
+    private readonly TimeSpan _remoteInspectBudget;
     private IPluginRpcGateway? _gateway;
     private Action? _gatewayTerminatedHandler;
     private bool _disposed;
@@ -85,7 +86,8 @@ public sealed class PluginRequestDispatcher : IDisposable
         Func<string, string?>? packageCacheRoot = null,
         Func<CancellationToken, Task>? ensureGateway = null,
         Func<PluginProjectContext, Func<Func<bool>, bool>>? sharedReadEmitGate = null,
-        Func<WorkspaceWireScope, string, JsonElement, CancellationToken, Task<JsonElement>>? fieldProtectionRpc = null)
+        Func<WorkspaceWireScope, string, JsonElement, CancellationToken, Task<JsonElement>>? fieldProtectionRpc = null,
+        TimeSpan? remoteInspectBudget = null)
     {
         _reply = reply ?? throw new ArgumentNullException(nameof(reply));
         _surfaces = surfaces ?? throw new ArgumentNullException(nameof(surfaces));
@@ -101,12 +103,22 @@ public sealed class PluginRequestDispatcher : IDisposable
         _authority = authority ?? new ProductAuthorityEpoch();
         _ownsAuthority = authority is null;
         _sharedReadEmitGate = sharedReadEmitGate;
+        _remoteInspectBudget = remoteInspectBudget ?? RemoteInspectBudget;
         _installLeases = new HostInstallPlanLeaseRegistry(_authority);
         _taskRegistry = new HostPluginTaskRegistry(_authority);
     }
 
     public event Action<PluginSurfaceEvent>? SurfaceEventReceived;
     internal HostPluginTaskRegistry Tasks => _taskRegistry;
+
+    /// <summary>
+    /// Wall-clock budget for one native remote inspection: metadata and
+    /// package download, backend inspection and lease admission. Expiry
+    /// releases the cache and reports <c>PLUGIN_INSTALL_INSPECT_TIMEOUT</c>;
+    /// the renderer waits slightly longer so a slow but healthy network never
+    /// loses the admitted plan id.
+    /// </summary>
+    internal static readonly TimeSpan RemoteInspectBudget = TimeSpan.FromSeconds(120);
 
     public static bool Handles(string requestType) =>
         requestType.StartsWith("plugin.", StringComparison.Ordinal);
@@ -596,30 +608,70 @@ public sealed class PluginRequestDispatcher : IDisposable
                 "PLUGIN_GITHUB_SOURCE_UNAVAILABLE",
                 "远程插件来源在当前运行模式下不可用。");
         }
-        DownloadedPluginPackage? download = await _githubSource.DownloadAsync(
-            request.Repository,
-            token).ConfigureAwait(false);
-        try
+        // The project binding is captured before the first byte is downloaded,
+        // so a plan can only ever be admitted for the project that asked for it.
+        HostInstallPlanBinding binding = CapturePluginBinding();
+        // The authority operation lease is the registry's existing cancellation
+        // handle: every gateway or project transition retires its token, which
+        // aborts an in-flight download instead of letting it be admitted later.
+        if (!_authority.TryAcquire(
+                binding.Authority,
+                out ProductAuthorityEpoch.ProductAuthorityOperationLease? authorityLease)
+            || authorityLease is null)
         {
-            HostInstallPlanBinding binding = CapturePluginBinding();
-            string planId = NewInstallPlanId();
-            var plan = await binding.Gateway.InspectInstallAsync(
-                new PluginInspectInstallExecutionParams(
-                    binding.Context.ProjectKey,
-                    binding.Context.ProjectRevision,
-                    download.Path,
-                    planId),
-                token).ConfigureAwait(false);
-            VerifyPlanEcho(plan, planId);
-            plan = await BindPlanTargetAsync(binding, plan, token).ConfigureAwait(false);
-            DownloadedPluginPackage admittedPackage = download;
-            download = null;
-            AdmitInstallPlan(binding, plan, admittedPackage);
-            return plan with { SourceLocation = HostManagedSource };
+            throw StaleInstallPlan();
         }
-        finally
+        using (authorityLease)
+        using (var budget = CancellationTokenSource.CreateLinkedTokenSource(token, authorityLease.Token))
         {
-            download?.Dispose();
+            // One budget covers download, backend inspection and admission.
+            budget.CancelAfter(_remoteInspectBudget);
+            DownloadedPluginPackage? download = null;
+            try
+            {
+                download = await _githubSource.DownloadAsync(request.Repository, budget.Token)
+                    .ConfigureAwait(false);
+                // A transition during the download retired the binding; release
+                // the cache instead of inspecting it for the previous project.
+                budget.Token.ThrowIfCancellationRequested();
+                // The host owns the plan identity: the id is generated here, sent with
+                // the private inspection payload and its echo is verified before the
+                // plan is ever admitted to the lease registry.
+                string planId = NewInstallPlanId();
+                var plan = await binding.Gateway.InspectInstallAsync(
+                    new PluginInspectInstallExecutionParams(
+                        binding.Context.ProjectKey,
+                        binding.Context.ProjectRevision,
+                        download.Path,
+                        planId),
+                    budget.Token).ConfigureAwait(false);
+                VerifyPlanEcho(plan, planId);
+                plan = await BindPlanTargetAsync(binding, plan, budget.Token).ConfigureAwait(false);
+                // A backend that ignored cancellation and answered after the
+                // budget must not get its plan admitted either.
+                budget.Token.ThrowIfCancellationRequested();
+                DownloadedPluginPackage admittedPackage = download;
+                download = null;
+                AdmitInstallPlan(binding, plan, admittedPackage);
+                return plan with { SourceLocation = HostManagedSource };
+            }
+            catch (OperationCanceledException)
+                when (authorityLease.Token.IsCancellationRequested && !token.IsCancellationRequested)
+            {
+                throw StaleInstallPlan();
+            }
+            catch (OperationCanceledException)
+                when (budget.Token.IsCancellationRequested && !token.IsCancellationRequested)
+            {
+                throw new PluginDispatchException(
+                    "PLUGIN_INSTALL_INSPECT_TIMEOUT",
+                    $"远程 Release 检查超过 {_remoteInspectBudget.TotalSeconds:0} 秒预算，已放弃并清理下载缓存，请检查网络后重试。");
+            }
+            finally
+            {
+                // Any path that did not hand the package to a lease releases it.
+                download?.Dispose();
+            }
         }
     }
 
