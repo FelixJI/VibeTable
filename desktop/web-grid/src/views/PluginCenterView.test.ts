@@ -1307,6 +1307,56 @@ describe("PluginCenterView", () => {
     }
   });
 
+  it("points at the native private-repository authorization entry and surfaces the host's 404 hint", async () => {
+    usePluginStore().setProjectContext("local:default", "r2");
+    const posted: unknown[] = [];
+    let listener: ((event: { data: unknown }) => void) | undefined;
+    let sequence = 0;
+    const bridge = createHostBridge({
+      generateRequestId: () => `github-private-${++sequence}`,
+      webview: {
+        postMessage: (message) => {
+          posted.push(message);
+          const request = message as { type: string; requestId: string };
+          if (request.type !== "plugin.install.github.inspect") return;
+          queueMicrotask(() => listener?.({ data: {
+            type: "operation.failed",
+            requestId: request.requestId,
+            payload: {
+              code: "PLUGIN_GITHUB_RELEASE_NOT_FOUND",
+              message: "GitHub 仓库不存在、不可公开访问，或请求的 Release 不存在。私有仓库请先在窗口菜单（Alt+Space）「授权 GitHub 私有插件仓库」中授权。",
+            },
+          } }));
+        },
+        addEventListener: (_type, handler) => { listener = handler; },
+        removeEventListener: () => undefined,
+      },
+    });
+    bridge.start();
+    setHostBridgeForTesting(bridge);
+    const wrapper = mount(PluginCenterView, { props: { autoLoad: false } });
+    try {
+      // The token is never typed here: the entry is native, so the view only
+      // has to make it discoverable and relay the host's own guidance.
+      const hint = wrapper.get('[data-testid="plugin-install-private-hint"]').text();
+      expect(hint).toContain("Alt+Space");
+      expect(hint).toContain("授权 GitHub 私有插件仓库");
+      expect(hint).toContain("404");
+      expect(hint).toContain("不经过镜像或下载代理");
+      expect(wrapper.find('input[type="password"]').exists()).toBe(false);
+
+      await wrapper.get('input[aria-label="远程插件 Release 来源"]').setValue("FelixJI/private-plugin");
+      await wrapper.get('[data-testid="plugin-install-github"]').trigger("click");
+      await flushPromises();
+
+      expect(posted).toMatchObject([{ type: "plugin.install.github.inspect", payload: { repository: "FelixJI/private-plugin" } }]);
+      expect(wrapper.get(".global-error").text()).toContain("授权 GitHub 私有插件仓库");
+    } finally {
+      wrapper.unmount();
+      bridge.stop();
+    }
+  });
+
   it("starts the pre-selected plugin's first audit page even when the pending-cleanup read fails", async () => {
     const posted: { type: string; payload: Record<string, unknown> }[] = [];
     let listener: ((event: { data: unknown }) => void) | undefined;

@@ -414,7 +414,7 @@ VibeTable 插件中心接受以下远程来源，并把原始字符串交给原�
 
 其他 host、非 https、显式非默认端口（如 `github.com:8443`）、带账号/查询参数/片段、非 `.vtplugin` 资产名或
 多余路径段的输入一律以 `PLUGIN_GITHUB_REPOSITORY_INVALID` 拒绝；镜像只能包裹 `https://github.com/...`，
-包裹 Codeberg 或其他 host 同样拒绝。首版不携带任何 token，因此私有仓库不在支持范围内。
+包裹 Codeberg 或其他 host 同样拒绝。公开仓库不需要任何凭据；GitHub 私有仓库按下文“私有仓库授权”在原生侧授权后同样支持。
 
 ### Release 校验
 
@@ -479,6 +479,32 @@ GitHub `.vtplugin` 资产的下载路由：若用户粘贴的是镜像包裹地�
 WebView。远程包下载后仍使用与本地 `.vtplugin` 相同的“检查计划 → 展示权限 → 用户批准 →
 提交安装”事务；若该插件已安装，计划会绑定目标安装并展示权限差异，同样必须由用户明确批准后
 才会发送 `plugin.lifecycle.upgrade`。取消、替换计划、后端重启或退出会释放尚未提交的远程包缓存。
+
+### 私有仓库授权（仅 GitHub）
+
+插件仓可以保持私有。宿主在**原生窗口菜单**提供入口：点击窗口左上角图标或按 `Alt+Space` →「授权 GitHub 私有插件仓库(G)…」
+（与「恢复界面」并列；命令 ID 为 16 对齐的 `0x1010`，`WM_SYSCOMMAND` 的低位标志不影响路由，`RendererRecoveryMenuTests`
+用真实 WPF 窗口和 `SendMessage(WM_SYSCOMMAND)` 验证两项互不串扰）。插件中心“检查远程 Release”下方常驻提示指向该入口。
+对话框不是 OAuth，也不调用 `gh`：用户粘贴自己的 GitHub **细粒度 PAT**（fine-grained personal access token，
+Repository permissions → Contents: Read-only，仅勾选该仓库）和 `owner/repo`（或该仓库的 GitHub / Release 地址）。规则：
+
+- 令牌精确绑定一个 `owner/repo`（GitHub slug 不区分大小写），只能发往 `https://api.github.com` 的元数据请求与
+  `Accept: application/octet-stream` 的 `/releases/assets/{id}` 资产 API；公共仓库即使存在授权也不带令牌。
+  资产 API 的 302 目标（签名 `release-assets.githubusercontent.com` 等 GitHub 资产 CDN）请求**不携带** `Authorization`，
+  且不再跟随第二跳；CDN 跳转只接受 https 默认端口、无 userinfo/fragment 的 GitHub 资产域，其他目标以
+  `PLUGIN_GITHUB_PRIVATE_REDIRECT_REJECTED` 拒绝且不请求。资产 API 唯一允许的带令牌跳转是同 asset id 的官方
+  改名/转移（`/repositories/{id}/...` 或 `/repos/{owner}/{repo}/...`，最多 2 跳）。
+- 授权仅保存在宿主本次会话内存中（窗口关闭即清除），可按仓库替换/撤销或“清除全部”；令牌不进入网页、插件、
+  日志、trace（只记录 slug）或任何持久化偏好设置，也没有新增 WebView 桥消息。
+- 私有仓库的 metadata 与资产直连 GitHub 官方 API，不读取“软件更新”通道、下载代理或自定义前缀；粘贴的若是
+  镜像包裹地址（ghfast.top / ghproxy.net / gh-proxy.com）且命中授权，则以 `PLUGIN_GITHUB_PRIVATE_MIRROR_REJECTED`
+  拒绝且不发请求，提示改用官方地址。
+- 有授权时元数据/资产 API 返回 401/403/404 统一映射为 `PLUGIN_GITHUB_PRIVATE_UNAUTHORIZED`（提示检查令牌权限、
+  有效期与 SSO 授权），不回退到公共渠道；metadata 资产缺少 API `id` 时为 `PLUGIN_GITHUB_PRIVATE_ASSET_INVALID`。
+  未授权的私有仓库仍走公共渠道并以 `PLUGIN_GITHUB_RELEASE_NOT_FOUND` 结束，消息中提示先到窗口菜单授权；
+  Codeberg 目前仅支持公开 Release。
+- 令牌只做形态校验（剥离可选 `Bearer ` 前缀后 8–255 个可见 ASCII、不含空白；classic `ghp_` 与细粒度
+  `github_pat_` 均可），真伪由 GitHub 判定。摘要、tag/资产名、大小与安装/升级确认流程与公开仓库完全相同。
 
 ## 7. 独立插件仓库示例
 

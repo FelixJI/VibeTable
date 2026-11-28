@@ -156,6 +156,8 @@ public sealed class GitHubPluginPackageSourceTests
                 handler.Requests[0].RequestUri.AbsoluteUri);
             Assert.AreEqual("application/vnd.github+json", handler.Requests[0].Accept);
             Assert.AreEqual("2022-11-28", handler.Requests[0].ApiVersion);
+            Assert.IsTrue(handler.Requests.All(request => request.Authorization is null),
+                "the public channel never carries a token");
         }
         finally
         {
@@ -778,6 +780,352 @@ public sealed class GitHubPluginPackageSourceTests
 
     private static string Sha256(byte[] bytes) => Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
 
+    private const string PrivateToken = "github_pat_FAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKE";
+    private const string PrivateAssetApi = "https://api.github.com/repos/FelixJI/repo/releases/assets/4242";
+    private const string SignedCdn =
+        "https://release-assets.githubusercontent.com/github-release-assets/4242/plugin.vtplugin?X-Amz-Signature=fake";
+
+    private static GitHubPrivateReleaseAuthorizations Authorized(params string[] slugs)
+    {
+        var authorizations = new GitHubPrivateReleaseAuthorizations();
+        foreach (string slug in slugs)
+        {
+            string[] parts = slug.Split('/');
+            authorizations.Grant(parts[0], parts[1], PrivateToken);
+        }
+        return authorizations;
+    }
+
+    private static HttpResponseMessage Status(HttpStatusCode status) => new(status)
+    {
+        Content = new StringContent(""),
+    };
+
+    private static HttpResponseMessage Redirect(string location) => new(HttpStatusCode.Found)
+    {
+        Content = new ByteArrayContent([]),
+        Headers = { Location = new Uri(location, UriKind.RelativeOrAbsolute) },
+    };
+
+    private static string PrivateAsset(byte[] package, string digest, string url = RepoDownload) =>
+        Asset(PackageName, package.Length, url, "uploaded", "sha256:" + digest, id: 4242);
+
+    [TestMethod]
+    [DataRow(false)] // 302 → signed CDN URL
+    [DataRow(true)] // direct 200 with the bytes
+    public async Task AuthorizedPrivateRepositoryDownloadsThroughTheOfficialAssetApiOnly(bool direct)
+    {
+        byte[] package = Encoding.UTF8.GetBytes("private plugin package");
+        string digest = Sha256(package);
+        int preferenceReads = 0;
+        var handler = new RecordingHandler(request =>
+        {
+            string path = request.RequestUri!.AbsolutePath;
+            if (path == "/repos/FelixJI/repo/releases/tags/v1.0.0")
+                return JsonResponse(GitHubRelease(package.Length, digest, RepoDownload, assets: PrivateAsset(package, digest)));
+            if (path == "/repos/FelixJI/repo/releases/assets/4242")
+                return direct ? Bytes(package) : Redirect(SignedCdn);
+            Assert.AreEqual("release-assets.githubusercontent.com", request.RequestUri.Host, "unexpected " + request.RequestUri);
+            return Bytes(package);
+        });
+        using var http = new HttpClient(handler);
+        string root = NewRoot();
+        try
+        {
+            using var source = new GitHubPluginPackageSource(
+                root,
+                () => { preferenceReads++; return new AppPreferences(false, false, AppSettingsUpdateProxyOption.GhproxyNet); },
+                http,
+                findPrivateGrant: Authorized("felixji/REPO").Find);
+
+            using DownloadedPluginPackage lease = await source.DownloadAsync(
+                "https://github.com/FelixJI/repo/releases/tag/v1.0.0", CancellationToken.None);
+
+            Assert.AreEqual(digest, lease.Sha256);
+            Assert.AreEqual("v1.0.0", lease.TagName);
+            Assert.AreEqual(PackageName, lease.AssetName);
+            Assert.AreEqual(0, preferenceReads, "private assets never consult the download proxy preference");
+            Assert.AreEqual(direct ? 2 : 3, handler.Requests.Count);
+            SentRequest metadata = handler.Requests[0];
+            Assert.AreEqual("https://api.github.com/repos/FelixJI/repo/releases/tags/v1.0.0", metadata.RequestUri.AbsoluteUri);
+            Assert.AreEqual("Bearer " + PrivateToken, metadata.Authorization);
+            Assert.AreEqual("application/vnd.github+json", metadata.Accept);
+            SentRequest assetApi = handler.Requests[1];
+            Assert.AreEqual(PrivateAssetApi, assetApi.RequestUri.AbsoluteUri);
+            Assert.AreEqual("Bearer " + PrivateToken, assetApi.Authorization);
+            Assert.AreEqual("application/octet-stream", assetApi.Accept);
+            Assert.AreEqual("2022-11-28", assetApi.ApiVersion);
+            if (!direct)
+            {
+                Assert.AreEqual(SignedCdn, handler.Requests[2].RequestUri.AbsoluteUri);
+                Assert.IsNull(handler.Requests[2].Authorization, "the signed CDN request carries no token");
+            }
+            Assert.IsTrue(
+                handler.Requests.All(request => request.Authorization is null || request.RequestUri.Host == "api.github.com"),
+                "the token only ever travels to api.github.com");
+            Assert.IsFalse(File.Exists(lease.Path + ".download"));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [TestMethod]
+    [DataRow("https://evil.example/asset")]
+    [DataRow("http://release-assets.githubusercontent.com/asset")]
+    [DataRow("https://release-assets.githubusercontent.com:8443/asset")]
+    [DataRow("https://user@release-assets.githubusercontent.com/asset")]
+    [DataRow("https://release-assets.githubusercontent.com/asset#fragment")]
+    [DataRow("https://github.com/FelixJI/repo/releases/download/v1.0.0/" + PackageName)]
+    [DataRow("https://api.github.com/repos/FelixJI/repo/releases/assets/9999")]
+    [DataRow("/github-release-assets/4242")]
+    public async Task PrivateAssetRedirectsToUntrustedTargetsAreRefusedWithoutFollowing(string location)
+    {
+        byte[] package = Encoding.UTF8.GetBytes("private plugin package");
+        string digest = Sha256(package);
+        var handler = new RecordingHandler(request =>
+        {
+            if (request.RequestUri!.AbsolutePath.EndsWith("/releases/latest", StringComparison.Ordinal))
+                return JsonResponse(GitHubRelease(package.Length, digest, RepoDownload, assets: PrivateAsset(package, digest)));
+            if (request.RequestUri.AbsoluteUri == PrivateAssetApi) return Redirect(location);
+            throw new InvalidOperationException("unexpected request " + request.RequestUri);
+        });
+        using var http = new HttpClient(handler);
+        string root = NewRoot();
+        try
+        {
+            using var source = new GitHubPluginPackageSource(
+                root, () => AppPreferences.Default, http, findPrivateGrant: Authorized("FelixJI/repo").Find);
+
+            GitHubPluginSourceException exception = await Assert.ThrowsExactlyAsync<GitHubPluginSourceException>(
+                () => source.DownloadAsync("FelixJI/repo", CancellationToken.None));
+
+            Assert.AreEqual("PLUGIN_GITHUB_PRIVATE_REDIRECT_REJECTED", exception.Code);
+            Assert.AreEqual(2, handler.Requests.Count, "metadata and the asset API only; the target is never requested");
+            Assert.AreEqual(0, Directory.GetFiles(root).Length);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [TestMethod]
+    public async Task PrivateAssetCdnSecondHopIsRefused()
+    {
+        byte[] package = Encoding.UTF8.GetBytes("private plugin package");
+        string digest = Sha256(package);
+        var handler = new RecordingHandler(request =>
+        {
+            if (request.RequestUri!.AbsolutePath.EndsWith("/releases/latest", StringComparison.Ordinal))
+                return JsonResponse(GitHubRelease(package.Length, digest, RepoDownload, assets: PrivateAsset(package, digest)));
+            if (request.RequestUri.AbsoluteUri == PrivateAssetApi) return Redirect(SignedCdn);
+            return Redirect("https://objects.githubusercontent.com/second-hop");
+        });
+        using var http = new HttpClient(handler);
+        string root = NewRoot();
+        try
+        {
+            using var source = new GitHubPluginPackageSource(
+                root, () => AppPreferences.Default, http, findPrivateGrant: Authorized("FelixJI/repo").Find);
+
+            GitHubPluginSourceException exception = await Assert.ThrowsExactlyAsync<GitHubPluginSourceException>(
+                () => source.DownloadAsync("FelixJI/repo", CancellationToken.None));
+
+            Assert.AreEqual("PLUGIN_GITHUB_PRIVATE_REDIRECT_REJECTED", exception.Code);
+            Assert.AreEqual(3, handler.Requests.Count, "the CDN's own redirect is not followed");
+            Assert.AreEqual(0, Directory.GetFiles(root).Length);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [TestMethod]
+    public async Task AuthorizedPrivateRepositoryRefusesMirrorWrappedSourcesBeforeAnyRequest()
+    {
+        var handler = new RecordingHandler(request => throw new InvalidOperationException("unexpected request " + request.RequestUri));
+        using var http = new HttpClient(handler);
+        string root = NewRoot();
+        try
+        {
+            using var source = new GitHubPluginPackageSource(
+                root, () => AppPreferences.Default, http, findPrivateGrant: Authorized("FelixJI/repo").Find);
+
+            GitHubPluginSourceException exception = await Assert.ThrowsExactlyAsync<GitHubPluginSourceException>(
+                () => source.DownloadAsync("https://ghfast.top/https://github.com/FelixJI/repo", CancellationToken.None));
+
+            Assert.AreEqual("PLUGIN_GITHUB_PRIVATE_MIRROR_REJECTED", exception.Code);
+            StringAssert.Contains(exception.Message, "FelixJI/repo");
+            Assert.AreEqual(0, handler.Requests.Count);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [TestMethod]
+    [DataRow(HttpStatusCode.Unauthorized)]
+    [DataRow(HttpStatusCode.Forbidden)]
+    [DataRow(HttpStatusCode.NotFound)]
+    public async Task AuthorizedPrivateRepositoryMapsMetadataRejectionsToPrivateUnauthorized(HttpStatusCode status)
+    {
+        var handler = new RecordingHandler(_ => Status(status));
+        using var http = new HttpClient(handler);
+        string root = NewRoot();
+        try
+        {
+            using var source = new GitHubPluginPackageSource(
+                root, () => AppPreferences.Default, http, findPrivateGrant: Authorized("FelixJI/repo").Find);
+
+            GitHubPluginSourceException exception = await Assert.ThrowsExactlyAsync<GitHubPluginSourceException>(
+                () => source.DownloadAsync("FelixJI/repo", CancellationToken.None));
+
+            Assert.AreEqual("PLUGIN_GITHUB_PRIVATE_UNAUTHORIZED", exception.Code);
+            Assert.AreEqual(1, handler.Requests.Count, "no fallback to the public channel");
+            Assert.AreEqual("Bearer " + PrivateToken, handler.Requests[0].Authorization);
+            StringAssert.Contains(exception.Message, "授权 GitHub 私有插件仓库");
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [TestMethod]
+    [DataRow(HttpStatusCode.NotFound)]
+    [DataRow(HttpStatusCode.Forbidden)]
+    public async Task PrivateAssetApiRejectionsMapToPrivateUnauthorized(HttpStatusCode status)
+    {
+        byte[] package = Encoding.UTF8.GetBytes("private plugin package");
+        string digest = Sha256(package);
+        var handler = new RecordingHandler(request =>
+            request.RequestUri!.Host == "api.github.com" && request.RequestUri.AbsolutePath.EndsWith("/releases/latest", StringComparison.Ordinal)
+                ? JsonResponse(GitHubRelease(package.Length, digest, RepoDownload, assets: PrivateAsset(package, digest)))
+                : Status(status));
+        using var http = new HttpClient(handler);
+        string root = NewRoot();
+        try
+        {
+            using var source = new GitHubPluginPackageSource(
+                root, () => AppPreferences.Default, http, findPrivateGrant: Authorized("FelixJI/repo").Find);
+
+            GitHubPluginSourceException exception = await Assert.ThrowsExactlyAsync<GitHubPluginSourceException>(
+                () => source.DownloadAsync("FelixJI/repo", CancellationToken.None));
+
+            Assert.AreEqual("PLUGIN_GITHUB_PRIVATE_UNAUTHORIZED", exception.Code);
+            Assert.AreEqual(2, handler.Requests.Count);
+            Assert.AreEqual(0, Directory.GetFiles(root).Length);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [TestMethod]
+    public async Task AuthorizedPrivateRepositoryRequiresAnApiAssetId()
+    {
+        byte[] package = Encoding.UTF8.GetBytes("private plugin package");
+        string digest = Sha256(package);
+        var handler = new RecordingHandler(_ =>
+            JsonResponse(GitHubRelease(package.Length, digest, RepoDownload, assets: Asset(PackageName, package.Length, RepoDownload, "uploaded", "sha256:" + digest))));
+        using var http = new HttpClient(handler);
+        string root = NewRoot();
+        try
+        {
+            using var source = new GitHubPluginPackageSource(
+                root, () => AppPreferences.Default, http, findPrivateGrant: Authorized("FelixJI/repo").Find);
+
+            GitHubPluginSourceException exception = await Assert.ThrowsExactlyAsync<GitHubPluginSourceException>(
+                () => source.DownloadAsync("FelixJI/repo", CancellationToken.None));
+
+            Assert.AreEqual("PLUGIN_GITHUB_PRIVATE_ASSET_INVALID", exception.Code);
+            Assert.AreEqual(1, handler.Requests.Count, "no unauthenticated fallback to browser_download_url");
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [TestMethod]
+    public async Task UngrantedRepositoryKeepsThePublicChannelAndPointsAtTheNativeAuthorizationEntry()
+    {
+        var handler = new RecordingHandler(_ => Status(HttpStatusCode.NotFound));
+        using var http = new HttpClient(handler);
+        string root = NewRoot();
+        try
+        {
+            using var source = new GitHubPluginPackageSource(
+                root, () => AppPreferences.Default, http, findPrivateGrant: Authorized("FelixJI/other").Find);
+
+            GitHubPluginSourceException exception = await Assert.ThrowsExactlyAsync<GitHubPluginSourceException>(
+                () => source.DownloadAsync("FelixJI/repo", CancellationToken.None));
+
+            Assert.AreEqual("PLUGIN_GITHUB_RELEASE_NOT_FOUND", exception.Code);
+            StringAssert.Contains(exception.Message, "授权 GitHub 私有插件仓库");
+            Assert.IsNull(handler.Requests[0].Authorization, "a grant for another repository never applies");
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [TestMethod]
+    public async Task AuthorizedPrivateRepositoryFollowsOneOfficialRenameHopForTheSameAssetId()
+    {
+        byte[] package = Encoding.UTF8.GetBytes("private plugin package");
+        string digest = Sha256(package);
+        string canonicalDownload = "https://github.com/FelixJI/repo-renamed/releases/download/v1.0.0/" + PackageName;
+        var handler = new RecordingHandler(request =>
+        {
+            string path = request.RequestUri!.AbsolutePath;
+            if (path == "/repos/FelixJI/repo/releases/latest")
+                return Redirect("https://api.github.com/repos/FelixJI/repo-renamed/releases/latest");
+            if (path == "/repos/FelixJI/repo-renamed/releases/latest")
+                return JsonResponse(GitHubRelease(package.Length, digest, canonicalDownload, assets: PrivateAsset(package, digest, canonicalDownload)));
+            if (path == "/repos/FelixJI/repo/releases/assets/4242")
+                return Redirect("https://api.github.com/repos/FelixJI/repo-renamed/releases/assets/4242");
+            if (path == "/repos/FelixJI/repo-renamed/releases/assets/4242")
+                return Redirect(SignedCdn);
+            return Bytes(package);
+        });
+        using var http = new HttpClient(handler);
+        string root = NewRoot();
+        try
+        {
+            using var source = new GitHubPluginPackageSource(
+                root, () => AppPreferences.Default, http, findPrivateGrant: Authorized("FelixJI/repo").Find);
+
+            using DownloadedPluginPackage lease = await source.DownloadAsync("FelixJI/repo", CancellationToken.None);
+
+            Assert.AreEqual(digest, lease.Sha256);
+            Assert.AreEqual(5, handler.Requests.Count);
+            CollectionAssert.AreEqual(
+                new[]
+                {
+                    "https://api.github.com/repos/FelixJI/repo/releases/latest",
+                    "https://api.github.com/repos/FelixJI/repo-renamed/releases/latest",
+                    PrivateAssetApi,
+                    "https://api.github.com/repos/FelixJI/repo-renamed/releases/assets/4242",
+                    SignedCdn,
+                },
+                handler.Requests.Select(request => request.RequestUri.AbsoluteUri).ToArray());
+            CollectionAssert.AreEqual(
+                new string?[] { "Bearer " + PrivateToken, "Bearer " + PrivateToken, "Bearer " + PrivateToken, "Bearer " + PrivateToken, null },
+                handler.Requests.Select(request => request.Authorization).ToArray());
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
     private static HttpResponseMessage JsonResponse(string json) => new(HttpStatusCode.OK)
     {
         Content = new StringContent(json, Encoding.UTF8, "application/json"),
@@ -801,12 +1149,14 @@ public sealed class GitHubPluginPackageSourceTests
         long size,
         string url,
         string? state = null,
-        string? digest = null)
+        string? digest = null,
+        long? id = null)
     {
         string stateJson = state is null ? "" : ",\"state\":\"" + state + "\"";
         string digestJson = digest is null ? "" : ",\"digest\":\"" + digest + "\"";
+        string idJson = id is null ? "" : ",\"id\":" + id.Value.ToString(System.Globalization.CultureInfo.InvariantCulture);
         return $$"""
-            {"name":"{{name}}","size":{{size}}{{stateJson}}{{digestJson}},"browser_download_url":"{{url}}"}
+            {"name":"{{name}}","size":{{size}}{{stateJson}}{{digestJson}}{{idJson}},"browser_download_url":"{{url}}"}
             """;
     }
 
@@ -843,7 +1193,7 @@ public sealed class GitHubPluginPackageSourceTests
         return root;
     }
 
-    private sealed record SentRequest(Uri RequestUri, string? Accept, string? ApiVersion);
+    private sealed record SentRequest(Uri RequestUri, string? Accept, string? ApiVersion, string? Authorization);
 
     private sealed class RecordingHandler(
         Func<HttpRequestMessage, HttpResponseMessage> respond) : HttpMessageHandler
@@ -857,7 +1207,8 @@ public sealed class GitHubPluginPackageSourceTests
             Requests.Add(new SentRequest(
                 request.RequestUri!,
                 request.Headers.Accept.Any() ? string.Join(", ", request.Headers.Accept.Select(media => media.MediaType)) : null,
-                request.Headers.TryGetValues("X-GitHub-Api-Version", out var values) ? values.Single() : null));
+                request.Headers.TryGetValues("X-GitHub-Api-Version", out var values) ? values.Single() : null,
+                request.Headers.Authorization?.ToString()));
             return Task.FromResult(respond(request));
         }
     }

@@ -412,6 +412,9 @@ onBeforeUnmount(() => { cancelPluginPreservation(); service.dispose(); });
         <button class="quiet-button" type="button" data-testid="plugin-install-folder" :disabled="!store.projectContextReady || store.busy" @click="inspectInstall('host-picker:folder')">
           <NIcon :size="15"><PackageOpen /></NIcon> 加载本地文件夹
         </button>
+        <p class="install-hint" data-testid="plugin-install-private-hint">
+          私有 GitHub 仓库：先在窗口菜单（Alt+Space）→「授权 GitHub 私有插件仓库」中用细粒度令牌（Contents: Read-only）授权该仓库，再输入 owner/repo 或 Release 地址；私有仓库直连 GitHub 官方 API，不经过镜像或下载代理。检查返回 404 时也请先完成授权。
+        </p>
       </div>
     </header>
 
@@ -563,6 +566,7 @@ onBeforeUnmount(() => { cancelPluginPreservation(); service.dispose(); });
 .center-header p { margin: 0; color: var(--vt-fg-muted); font-size: 12px; }
 .install-source { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 7px; }
 .install-source input { width: 260px; height: 32px; padding: 0 9px; color: var(--vt-fg); border: 1px solid var(--vt-border); border-radius: 4px; background: var(--vt-bg); }
+.install-source .install-hint { flex-basis: 100%; text-align: right; font-size: 11px; }
 .install-button, .primary-button { display: inline-flex; min-height: 32px; align-items: center; gap: 6px; padding: 0 12px; color: #fff; border: 0; border-radius: 4px; background: var(--vt-color-primary-600); cursor: pointer; }
 .install-button:disabled, .primary-button:disabled { opacity: .5; cursor: default; }
 .global-error { display: flex; gap: 7px; padding: 7px 22px; color: var(--vt-color-danger); border-bottom: 1px solid color-mix(in srgb, var(--vt-color-danger) 22%, var(--vt-border)); background: color-mix(in srgb, var(--vt-color-danger) 7%, var(--vt-bg)); }
