@@ -164,6 +164,31 @@ internal sealed class HostInstallPlanLeaseRegistry
         }
     }
 
+    /// <summary>
+    /// Releases the admitted plans that hold a host-owned remote download.
+    /// A renderer-only recovery reuses this: the sealed renderer that asked
+    /// for those plans can never commit them, so their cache is freed now
+    /// instead of at the next transition. The gateway, the context and the
+    /// shared authority epoch are untouched, as are picker-based local plans.
+    /// Disposal of the released downloads happens outside the lock.
+    /// </summary>
+    public IReadOnlyList<HostInstallPlanLease> RetirePlansWithDownloads()
+    {
+        lock (_gate)
+        {
+            List<HostInstallPlanLease> released = [];
+            foreach (HostInstallPlanLease lease in _leases.Values)
+            {
+                if (lease.Package is not null) released.Add(lease);
+            }
+            foreach (HostInstallPlanLease lease in released)
+            {
+                _leases.Remove(lease.PlanId);
+            }
+            return released;
+        }
+    }
+
     public HostInstallPlanBinding? Capture()
     {
         lock (_gate)
@@ -185,14 +210,19 @@ internal sealed class HostInstallPlanLeaseRegistry
         HostInstallPlanBinding binding,
         PluginRuntimeInstallPlan plan,
         DownloadedPluginPackage? package,
-        out HostInstallPlanLease? replaced)
+        out HostInstallPlanLease? replaced,
+        Func<bool>? admitAllowed = null)
     {
         lock (_gate)
         {
             replaced = null;
             if (!IsCurrentLocked(binding)
                 || plan.ProjectKey != binding.Context.ProjectKey
-                || plan.ProjectRevision != binding.Context.ProjectRevision) return false;
+                || plan.ProjectRevision != binding.Context.ProjectRevision
+                // Evaluated under the registry lock, so a caller that cancels
+                // its handle before draining leases cannot be raced by an
+                // admission that would outlive the drain.
+                || (admitAllowed is { } allowed && !allowed())) return false;
             _leases.Remove(plan.PlanId, out replaced);
             _leases.Add(plan.PlanId, new HostInstallPlanLease(plan, binding, package));
             return true;

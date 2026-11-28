@@ -1877,6 +1877,210 @@ public sealed class PluginRequestDispatcherTests
         Assert.IsNull(gateway.InspectRequest);
     }
 
+    [TestMethod]
+    [DataRow("timeout", "PLUGIN_INSTALL_INSPECT_TIMEOUT")]
+    [DataRow("renderer", "PLUGIN_INSTALL_PLAN_STALE")]
+    public async Task RemoteInspectBudgetStartsBeforeTheColdStartEnsure(
+        string interruption,
+        string expectedCode)
+    {
+        var reply = new RecordingReplySink();
+        var surfaces = new PluginSurfaceSessionManager();
+        var resources = new PluginWebViewResourceHost(new PluginResourceHost(), surfaces);
+        using var gateway = new FakePluginGateway();
+        var ensureStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        CancellationToken ensureToken = default;
+        var github = new FakeGitHubPluginPackageSource("never-downloaded.vtplugin");
+        using var dispatcher = new PluginRequestDispatcher(
+            reply, surfaces, new FakePluginPackageSourcePicker(null), resources,
+            githubSource: github, projectContext: ReadyContext,
+            ensureGateway: token =>
+            {
+                // A cold Python start that never completes on its own.
+                ensureToken = token;
+                ensureStarted.SetResult();
+                return Task.Delay(Timeout.InfiniteTimeSpan, token);
+            },
+            remoteInspectBudget: TimeSpan.FromMilliseconds(100));
+
+        Task inspection = dispatcher.DispatchAsync(Request(
+            "plugin.install.github.inspect",
+            "inspect-cold-start-budget",
+            """{"projectKey":"project-1","projectRevision":"1","repository":"owner/repo"}"""));
+        await ensureStarted.Task.WaitAsync(TimeSpan.FromSeconds(2));
+        if (interruption == "renderer") dispatcher.RetireRendererSurfacesForRecovery();
+        await inspection.WaitAsync(TimeSpan.FromSeconds(2));
+
+        // The same budget and renderer handle govern the cold start itself:
+        // the ensure token is cancelled before any download could begin.
+        Assert.IsTrue(ensureToken.IsCancellationRequested);
+        Assert.AreEqual(expectedCode, reply.FailureCode);
+        Assert.IsNull(github.Repository);
+        Assert.IsNull(gateway.InspectRequest);
+    }
+
+    [TestMethod]
+    public async Task RendererRecoveryDuringRemoteDownloadRetiresItWithoutTouchingTheGateway()
+    {
+        string downloadedPath = Path.Combine(
+            Path.GetTempPath(), $"vibetable-renderer-recovery-{Guid.NewGuid():N}.vtplugin");
+        var reply = new RecordingReplySink();
+        var surfaces = new PluginSurfaceSessionManager();
+        var resources = new PluginWebViewResourceHost(new PluginResourceHost(), surfaces);
+        using var gateway = new FakePluginGateway();
+        var downloadStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var github = new FakeGitHubPluginPackageSource(async (repository, token) =>
+        {
+            await Task.Yield();
+            downloadStarted.SetResult();
+            await Task.Delay(Timeout.InfiniteTimeSpan, token);
+            return new DownloadedPluginPackage(
+                downloadedPath, repository, "v1.0.0", "plugin.vtplugin", new string('a', 64));
+        });
+        using var dispatcher = new PluginRequestDispatcher(
+            reply, surfaces, new FakePluginPackageSourcePicker(@"C:\trusted\clean.vtplugin"), resources,
+            githubSource: github, projectContext: ReadyContext);
+        dispatcher.SetGateway(gateway);
+
+        Task inspection = dispatcher.DispatchAsync(Request(
+            "plugin.install.github.inspect",
+            "inspect-renderer-recovery",
+            """{"projectKey":"project-1","projectRevision":"1","repository":"owner/repo"}"""));
+        await downloadStarted.Task.WaitAsync(TimeSpan.FromSeconds(2));
+
+        dispatcher.RetireRendererSurfacesForRecovery();
+
+        Assert.IsTrue(github.Token.IsCancellationRequested);
+        await inspection.WaitAsync(TimeSpan.FromSeconds(2));
+        Assert.AreEqual("PLUGIN_INSTALL_PLAN_STALE", reply.FailureCode);
+        Assert.IsNull(gateway.InspectRequest);
+
+        // Renderer-only: the Go epoch and the Python transport stay, so the
+        // rebuilt renderer inspects and commits against the same gateway.
+        await dispatcher.DispatchAsync(Request(
+            "plugin.install.inspect",
+            "inspect-after-renderer-recovery",
+            """{"projectKey":"project-1","projectRevision":"1","sourceLocation":"host-picker"}"""));
+        string planId = ((PluginRuntimeInstallPlan)reply.Payload!).PlanId;
+        await dispatcher.DispatchAsync(Request(
+            "plugin.install.commit",
+            "commit-after-renderer-recovery",
+            $$"""{"planId":"{{planId}}","projectRevision":"1"}"""));
+
+        Assert.AreEqual("plugin.install.commit", reply.ResponseType);
+        Assert.IsNull(reply.FailureCode);
+    }
+
+    [TestMethod]
+    public async Task RendererRecoveryReleasesAdmittedRemotePlansButKeepsPickerPlans()
+    {
+        string downloadedPath = Path.Combine(
+            Path.GetTempPath(), $"vibetable-admitted-remote-{Guid.NewGuid():N}.vtplugin");
+        File.WriteAllText(downloadedPath, "downloaded");
+        var reply = new RecordingReplySink();
+        var surfaces = new PluginSurfaceSessionManager();
+        var resources = new PluginWebViewResourceHost(new PluginResourceHost(), surfaces);
+        using var gateway = new FakePluginGateway();
+        using var dispatcher = new PluginRequestDispatcher(
+            reply, surfaces, new FakePluginPackageSourcePicker(@"C:\trusted\clean.vtplugin"), resources,
+            githubSource: new FakeGitHubPluginPackageSource(downloadedPath), projectContext: ReadyContext);
+        dispatcher.SetGateway(gateway);
+
+        await dispatcher.DispatchAsync(Request(
+            "plugin.install.github.inspect",
+            "inspect-admitted-remote",
+            """{"projectKey":"project-1","projectRevision":"1","repository":"owner/repo"}"""));
+        string remotePlanId = ((PluginRuntimeInstallPlan)reply.Payload!).PlanId;
+        await dispatcher.DispatchAsync(Request(
+            "plugin.install.inspect",
+            "inspect-admitted-local",
+            """{"projectKey":"project-1","projectRevision":"1","sourceLocation":"host-picker"}"""));
+        string localPlanId = ((PluginRuntimeInstallPlan)reply.Payload!).PlanId;
+        Assert.IsTrue(File.Exists(downloadedPath));
+
+        dispatcher.RetireRendererSurfacesForRecovery();
+
+        // The remote plan's cache went with its lease; the picker plan, which
+        // owns no download, survives the renderer-only recovery.
+        Assert.IsFalse(File.Exists(downloadedPath));
+        await dispatcher.DispatchAsync(Request(
+            "plugin.install.commit",
+            "commit-retired-remote",
+            $$"""{"planId":"{{remotePlanId}}","projectRevision":"1"}"""));
+        Assert.AreEqual("PLUGIN_INSTALL_PLAN_STALE", reply.FailureCode);
+        Assert.IsNull(gateway.CommitRequest);
+        await dispatcher.DispatchAsync(Request(
+            "plugin.install.commit",
+            "commit-kept-local",
+            $$"""{"planId":"{{localPlanId}}","projectRevision":"1"}"""));
+
+        Assert.AreEqual("plugin.install.commit", reply.ResponseType);
+        Assert.IsNull(reply.FailureCode);
+        Assert.AreEqual(localPlanId, gateway.CommitRequest!.Plan.PlanId);
+    }
+
+    [TestMethod]
+    [DataRow("terminate", false)]
+    [DataRow("clear", false)]
+    // A transport that never observes the token still finishes: the retired
+    // gateway must not be asked to inspect that stale package either.
+    [DataRow("terminate", true)]
+    [DataRow("clear", true)]
+    public async Task SameEpochGatewayRetirementCancelsTheRemoteDownload(
+        string retirement,
+        bool ignoreToken)
+    {
+        string downloadedPath = Path.Combine(
+            Path.GetTempPath(), $"vibetable-retired-gateway-{Guid.NewGuid():N}.vtplugin");
+        var reply = new RecordingReplySink();
+        var surfaces = new PluginSurfaceSessionManager();
+        var resources = new PluginWebViewResourceHost(new PluginResourceHost(), surfaces);
+        using var gateway = new FakePluginGateway();
+        using var replacement = new FakePluginGateway();
+        var downloadStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var retired = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var github = new FakeGitHubPluginPackageSource(async (repository, token) =>
+        {
+            downloadStarted.SetResult();
+            if (ignoreToken)
+            {
+                await retired.Task;
+            }
+            else
+            {
+                await Task.Delay(Timeout.InfiniteTimeSpan, token);
+            }
+            File.WriteAllText(downloadedPath, "downloaded");
+            return new DownloadedPluginPackage(
+                downloadedPath, repository, "v1.0.0", "plugin.vtplugin", new string('a', 64));
+        });
+        using var dispatcher = new PluginRequestDispatcher(
+            reply, surfaces, new FakePluginPackageSourcePicker(null), resources,
+            githubSource: github, projectContext: ReadyContext);
+        dispatcher.SetGateway(gateway);
+
+        Task inspection = dispatcher.DispatchAsync(Request(
+            "plugin.install.github.inspect",
+            "inspect-gateway-retired",
+            """{"projectKey":"project-1","projectRevision":"1","repository":"owner/repo"}"""));
+        await downloadStarted.Task.WaitAsync(TimeSpan.FromSeconds(2));
+
+        // Python-only exit or same-Go-epoch clear: the shared authority epoch
+        // stays alive, so the transport's own handle must cancel the download.
+        if (retirement == "terminate") gateway.RaiseTerminated();
+        else dispatcher.ClearGatewayAfterAuthorityTransition(gateway);
+        Assert.IsTrue(github.Token.IsCancellationRequested);
+        retired.SetResult();
+        await inspection.WaitAsync(TimeSpan.FromSeconds(2));
+
+        Assert.AreEqual("PLUGIN_INSTALL_PLAN_STALE", reply.FailureCode);
+        Assert.IsNull(gateway.InspectRequest);
+        Assert.IsFalse(File.Exists(downloadedPath));
+        // The Go epoch survived: a restarted client is rebound without a transition.
+        dispatcher.SetGatewayAfterAuthorityTransition(replacement, ReadyContext());
+        Assert.IsTrue(dispatcher.HasGateway);
+    }
+
     private static HostInstallPlanLease AssertSingle(IReadOnlyList<HostInstallPlanLease> leases)
     {
         Assert.AreEqual(1, leases.Count);
@@ -2594,6 +2798,7 @@ public sealed class PluginRequestDispatcherTests
                 PostNotification(type, payload);
                 return;
             }
+            FailureCode = null;
             ResponseType = type;
             RequestId = requestId;
             Payload = payload;
