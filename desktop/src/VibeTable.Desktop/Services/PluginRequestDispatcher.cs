@@ -737,7 +737,7 @@ public sealed class PluginRequestDispatcher : IDisposable
             {
                 throw new PluginDispatchException(
                     "PLUGIN_INSTALL_INSPECT_TIMEOUT",
-                    $"远程 Release 检查超过 {_remoteInspectBudget.TotalSeconds:0} 秒预算，已放弃并清理下载缓存，请检查网络后重试。");
+                    $"远程 Release 检查超过 {_remoteInspectBudget.TotalSeconds:0} 秒预算，已放弃检查，请检查网络后重试。");
             }
             finally
             {

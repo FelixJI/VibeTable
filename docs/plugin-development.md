@@ -461,11 +461,11 @@ Codeberg 的 metadata 与 `.sha256` 附件不跟随任何跳转（包括同源�
 
 一次远程检查（Python 冷启动、metadata、下载、后端检查、入安装租约）在原生侧用单个 120 秒 linked token
 限定：预算在首次冷启动 ensure **之前**开始计时（冷启动的最多 30 秒也计入同一窗口），项目绑定在下载
-**之前**捕获。预算到期会取消进行中的步骤、删除缓存中的临时包，并以 `PLUGIN_INSTALL_INSPECT_TIMEOUT`
+**之前**捕获。预算到期会取消进行中的步骤、释放计划并尝试删除缓存中的临时包（文件被占用时可能保留），并以 `PLUGIN_INSTALL_INSPECT_TIMEOUT`
 结束；即使后端在预算之后才返回计划，也不会被 admit。项目/网关切换、Python 单独退出或同 Go epoch
 的网关替换（只 retire gateway、不动共享 epoch）、以及 renderer-only 恢复（`RetireRendererSurfacesForRecovery`）
 都会取消在途远程检查并以 `PLUGIN_INSTALL_PLAN_STALE` 结束，旧 gateway 不会再收到 inspect。renderer-only
-恢复还会释放已 admit 的远程包计划（随租约删除缓存），但保留本地 picker 计划，Go epoch、Python 传输与
+恢复还会释放已 admit 的远程包计划（随租约尝试删除缓存），但保留本地 picker 计划，Go epoch、Python 传输与
 业务任务不受影响。renderer 对 `plugin.install.github.inspect` 等待 135 秒（略长于原生预算，原生总会
 回复），因此慢速网络不会在普通 30 秒时丢失 planId；超过 135 秒仍无回复才由 renderer 放弃。
 GitHub `.vtplugin` 资产的下载路由：若用户粘贴的是镜像包裹地址，则**这一次**资产请求实际走该镜像
