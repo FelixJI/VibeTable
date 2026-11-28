@@ -96,7 +96,7 @@ function retryAuditLoad(): void {
   if (!plugin.value) return;
   void loadAuditPage(plugin.value.pluginId, auditEvents.value.length ? auditNextCursor.value : null);
 }
-const githubRepository = ref("");
+const remoteReleaseSource = ref("");
 const bridge = useHostBridge();
 const pluginPreservationBusy = ref(false);
 const pluginPreservationStatus = ref("");
@@ -259,11 +259,14 @@ async function inspectInstall(sourceToken: "host-picker:package" | "host-picker:
     plannedUpgradePluginId.value = plan.targetInstallationId ? plan.manifest.pluginId : null;
   });
 }
-async function inspectGitHubInstall(): Promise<void> {
-  const repository = githubRepository.value.trim();
-  if (!repository) return;
+async function inspectRemoteRelease(): Promise<void> {
+  const source = remoteReleaseSource.value.trim();
+  if (!source) return;
   await safely(async () => {
-    const plan = await service.inspectGitHubInstall(repository);
+    // The repository field carries whatever the user pasted (owner/repo, a
+    // github.com / codeberg.org release or asset URL, or a mirror-wrapped
+    // GitHub URL); the host resolves and validates it.
+    const plan = await service.inspectGitHubInstall(source);
     plannedUpgradePluginId.value = plan.targetInstallationId ? plan.manifest.pluginId : null;
   });
 }
@@ -385,22 +388,23 @@ onBeforeUnmount(() => { cancelPluginPreservation(); service.dispose(); });
       <div class="install-source">
         <button type="button" class="quiet-button" data-testid="plugin-refresh" :disabled="store.busy" @click="safely(() => service.list())">刷新目录</button>
         <input
-          v-model="githubRepository"
-          aria-label="GitHub 插件仓库"
+          v-model="remoteReleaseSource"
+          aria-label="远程插件 Release 来源"
           autocomplete="off"
-          placeholder="owner/repo"
+          placeholder="owner/repo 或 Release 地址（GitHub / Codeberg）"
+          maxlength="1024"
           spellcheck="false"
-          @keyup.enter="inspectGitHubInstall"
+          @keyup.enter="inspectRemoteRelease"
         />
         <button
           class="quiet-button"
           type="button"
           data-testid="plugin-install-github"
-          :disabled="!store.projectContextReady || store.busy || !githubRepository.trim()"
-          title="Release metadata 直连 GitHub，.vtplugin 使用设置中的下载通道"
-          @click="inspectGitHubInstall"
+          :disabled="!store.projectContextReady || store.busy || !remoteReleaseSource.trim()"
+          title="Release metadata 直连 GitHub / Codeberg 官方 API，不跟随重定向；GitHub 资产按粘贴镜像或设置中的下载通道下载，Codeberg 直连；安装与升级仍需确认"
+          @click="inspectRemoteRelease"
         >
-          <NIcon :size="15"><GitBranch /></NIcon> 从 GitHub 检查
+          <NIcon :size="15"><GitBranch /></NIcon> 检查远程 Release
         </button>
         <button class="install-button" type="button" data-testid="plugin-install-package" :disabled="!store.projectContextReady || store.busy" @click="inspectInstall('host-picker:package')">
           <NIcon :size="15"><Upload /></NIcon> 选择 .vtplugin
@@ -408,6 +412,9 @@ onBeforeUnmount(() => { cancelPluginPreservation(); service.dispose(); });
         <button class="quiet-button" type="button" data-testid="plugin-install-folder" :disabled="!store.projectContextReady || store.busy" @click="inspectInstall('host-picker:folder')">
           <NIcon :size="15"><PackageOpen /></NIcon> 加载本地文件夹
         </button>
+        <p class="install-hint" data-testid="plugin-install-private-hint">
+          私有 GitHub 仓库：先在窗口菜单（Alt+Space）→「授权 GitHub 私有插件仓库」中用细粒度令牌（Contents: Read-only）授权该仓库，再输入 owner/repo 或 Release 地址；私有仓库直连 GitHub 官方 API，不经过镜像或下载代理。检查返回 404 时也请先完成授权。
+        </p>
       </div>
     </header>
 
@@ -559,6 +566,7 @@ onBeforeUnmount(() => { cancelPluginPreservation(); service.dispose(); });
 .center-header p { margin: 0; color: var(--vt-fg-muted); font-size: 12px; }
 .install-source { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 7px; }
 .install-source input { width: 260px; height: 32px; padding: 0 9px; color: var(--vt-fg); border: 1px solid var(--vt-border); border-radius: 4px; background: var(--vt-bg); }
+.install-source .install-hint { flex-basis: 100%; text-align: right; font-size: 11px; }
 .install-button, .primary-button { display: inline-flex; min-height: 32px; align-items: center; gap: 6px; padding: 0 12px; color: #fff; border: 0; border-radius: 4px; background: var(--vt-color-primary-600); cursor: pointer; }
 .install-button:disabled, .primary-button:disabled { opacity: .5; cursor: default; }
 .global-error { display: flex; gap: 7px; padding: 7px 22px; color: var(--vt-color-danger); border-bottom: 1px solid color-mix(in srgb, var(--vt-color-danger) 22%, var(--vt-border)); background: color-mix(in srgb, var(--vt-color-danger) 7%, var(--vt-bg)); }

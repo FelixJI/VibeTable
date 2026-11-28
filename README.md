@@ -51,7 +51,7 @@ VibeTable 将 WPF/WebView2 界面、Python BFF 和固定版本的 PocketBase sid
 | 文档工作区 | 文档版本、发布、修订历史，以及与业务记录的本地关联 |
 | 实时更新 | 本地 sidecar SSE 更新、断线续传和事件去重 |
 | 版本与恢复 | 工作区级 Snapshot、文件修订树、完整性验证和可审计恢复 |
-| 插件应用 | API 3.x 隔离页面支持授权查询、实时失效通知、带行保护的写入计划、导入导出与宿主界面服务；保存由 Host 确认，支持本地包、开发目录和公共 GitHub Release |
+| 插件应用 | API 3.x 隔离页面支持授权查询、实时失效通知、带行保护的写入计划、导入导出与宿主界面服务；保存由 Host 确认，支持本地包、开发目录和公开的 GitHub / Codeberg Release |
 
 ### 用插件构建简化 ERP
 
@@ -260,7 +260,7 @@ changelog PR。不要直接编辑多个版本源、手打正式 tag 或手建 Re
 - [面向初学者的源码阅读指南](docs/source-reading-guide.md)
 - [跨进程 seam 索引](docs/architecture/interprocess-seams.md)
 - [质量门禁说明](docs/quality-gates.md)
-- [插件开发、打包与 GitHub Release 安装](docs/plugin-development.md)
+- [插件开发、打包与 Release 网址安装](docs/plugin-development.md)
 - [Plugin API 3.x 参考与调用示例](docs/plugin-api.md)
 - [插件 UI 规范：主题、布局、表单与状态反馈](docs/plugin-ui.md)
 - [简化 ERP：商品、客户、订单](examples/plugins/simple-erp/README.md)
