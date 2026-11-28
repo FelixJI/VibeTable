@@ -440,7 +440,8 @@ public sealed class PluginRequestDispatcher : IDisposable
             {
                 PluginProjectContext? context = _projectContext();
                 if (context is null) throw new PluginDispatchException("PLUGIN_NOT_READY", "Plugin project context is unavailable.");
-                await _ensureGateway(remoteScope?.Token ?? token).ConfigureAwait(false);
+                Task startup = _ensureGateway(remoteScope?.Token ?? token);
+                await (remoteScope is null ? startup : startup.WaitAsync(remoteScope.Token)).ConfigureAwait(false);
                 if (context != _projectContext()) throw StaleTask();
             }
             IPluginRpcGateway? gateway = CaptureGatewayOrNull();
@@ -518,7 +519,7 @@ public sealed class PluginRequestDispatcher : IDisposable
                 "Plugin install plan is stale for the current project session.",
                 "PLUGIN_INSTALL_PLAN_STALE");
         }
-        catch (OperationCanceledException) when (remoteScope is not null)
+        catch (OperationCanceledException) when (remoteScope?.Token.IsCancellationRequested == true)
         {
             // The budget expired during gateway start-up, before any download.
             _reply.PostOperationFailed(
@@ -709,9 +710,9 @@ public sealed class PluginRequestDispatcher : IDisposable
                         binding.Context.ProjectRevision,
                         download.Path,
                         planId),
-                    token).ConfigureAwait(false);
+                    token).WaitAsync(token).ConfigureAwait(false);
                 VerifyPlanEcho(plan, planId);
-                plan = await BindPlanTargetAsync(binding, plan, token).ConfigureAwait(false);
+                plan = await BindPlanTargetAsync(binding, plan, token).WaitAsync(token).ConfigureAwait(false);
                 // A backend that ignored cancellation and answered after the
                 // budget must not get its plan admitted either.
                 token.ThrowIfCancellationRequested();

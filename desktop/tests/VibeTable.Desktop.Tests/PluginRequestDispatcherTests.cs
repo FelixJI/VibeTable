@@ -1838,14 +1838,11 @@ public sealed class PluginRequestDispatcherTests
             """{"projectKey":"project-1","projectRevision":"1","repository":"owner/repo"}"""));
         await gateway.InspectStarted.Task.WaitAsync(TimeSpan.FromSeconds(2));
         Assert.IsTrue(File.Exists(downloadedPath));
-        // The backend ignores cancellation and answers after the budget: its
-        // plan must neither be admitted nor keep the downloaded cache.
-        await Task.Delay(400);
-        pendingPlan.SetResult(FakePluginGateway.InstallPlan(gateway.InspectRequest!.PlanId, "project-1", "1"));
+        // The host releases the cache before an unresponsive backend finishes its frame.
         await inspection.WaitAsync(TimeSpan.FromSeconds(2));
-
         Assert.AreEqual("PLUGIN_INSTALL_INSPECT_TIMEOUT", reply.FailureCode);
         Assert.IsFalse(File.Exists(downloadedPath));
+        pendingPlan.SetResult(FakePluginGateway.InstallPlan(gateway.InspectRequest!.PlanId, "project-1", "1"));
     }
 
     [TestMethod]
@@ -1878,6 +1875,7 @@ public sealed class PluginRequestDispatcherTests
     }
 
     [TestMethod]
+    [DataRow("backend", "PLUGIN_OPERATION_FAILED")]
     [DataRow("timeout", "PLUGIN_INSTALL_INSPECT_TIMEOUT")]
     [DataRow("renderer", "PLUGIN_INSTALL_PLAN_STALE")]
     public async Task RemoteInspectBudgetStartsBeforeTheColdStartEnsure(
@@ -1899,7 +1897,9 @@ public sealed class PluginRequestDispatcherTests
                 // A cold Python start that never completes on its own.
                 ensureToken = token;
                 ensureStarted.SetResult();
-                return Task.Delay(Timeout.InfiniteTimeSpan, token);
+                return interruption == "backend"
+                    ? Task.FromCanceled(new CancellationToken(canceled: true))
+                    : Task.Delay(Timeout.InfiniteTimeSpan, token);
             },
             remoteInspectBudget: TimeSpan.FromMilliseconds(100));
 
@@ -1913,7 +1913,7 @@ public sealed class PluginRequestDispatcherTests
 
         // The same budget and renderer handle govern the cold start itself:
         // the ensure token is cancelled before any download could begin.
-        Assert.IsTrue(ensureToken.IsCancellationRequested);
+        Assert.AreEqual(interruption != "backend", ensureToken.IsCancellationRequested);
         Assert.AreEqual(expectedCode, reply.FailureCode);
         Assert.IsNull(github.Repository);
         Assert.IsNull(gateway.InspectRequest);
