@@ -486,7 +486,7 @@ export function createSurfaceClient(surfaceToken: string, transport?: SurfaceTra
           try {
             // The Host acknowledgement settles the cancellation itself; it is never
             // treated as a terminal state of the worker.
-            try { await requestCancellation(); } catch (error) { if (!terminal) throw error; }
+            await requestCancellation();
             // Track to a stable terminal so status() records the terminal and releases
             // the handle exactly once; a cancel-only caller therefore cannot pin the
             // task slots. A failed poll surfaces here and keeps the handle owned — no
@@ -503,6 +503,11 @@ export function createSurfaceClient(surfaceToken: string, transport?: SurfaceTra
             // A terminal tracked by any path stays sticky: the resolved promise persists.
             if (terminal !== undefined) { settled = true; return; }
             throw new PluginCapabilityError("plugin_surface_closed", "Plugin surface closed before the DataIO terminal receipt.");
+          } catch (error) {
+            // A concurrent status can confirm a terminal between a failed poll
+            // (or acknowledgement) and this consumer's continuation.
+            if (!terminal) throw error;
+            settled = true;
           } finally { if (!settled) { cancelling = undefined; cancellationRequest = undefined; } }
         })();
       },

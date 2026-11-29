@@ -456,3 +456,19 @@ test("a concurrently confirmed terminal wins over a rejected cancel acknowledgem
   assert.equal(wire.calls.filter(call => call.method === "data.export.start").length, 1);
   client.dispose();
 });
+
+test("a confirmed terminal settles cancel even when its own status poll just failed", async () => {
+  const wire = channel(); const client = sdk.createSurfaceClient("s", wire);
+  const pending = client.data.export({ collection: "t", fields: ["f"], format: "csv", suggestedName: "out.csv" });
+  wire.reply({ taskId: "owned" }); const task = await pending;
+  const cancellation = task.cancel(); wire.reply({ cancelRequested: true }); await tick();
+  const poll = wire.calls.at(-1);
+  const confirmation = task.status(); const concurrent = wire.calls.at(-1);
+  const result = { rowsWritten: 1, outputDisplayName: "out.csv" };
+  wire.replyTo(poll, undefined, { code: "plugin_transport_failed" });
+  wire.replyTo(concurrent, { taskId: "owned", state: "succeeded", progress: { done: 1, total: 1, message: "" }, result });
+  await cancellation;
+  assert.equal((await confirmation).state, "succeeded");
+  assert.deepEqual(await task.result(), result);
+  client.dispose();
+});
