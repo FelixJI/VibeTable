@@ -738,6 +738,65 @@ async def test_copied_workspace_owns_only_current_root_packages(
     assert {member.name: member.read_bytes() for member in old_cache.iterdir()} == original
 
 
+@pytest.mark.parametrize("transition", ["upgrade", "uninstall"])
+async def test_installation_without_revisions_releases_only_its_local_package(
+    tmp_path: Path, transition: str
+) -> None:
+    store = InMemoryPluginStore()
+    old_cache, local_cache = tmp_path / "original", tmp_path / "current"
+    original = _service(store, package_cache=old_cache)
+    source = tmp_path / "reader"
+    _write_plugin(source)
+    plan = await original.inspect_install(
+        project_key="local:default", project_revision="r1", source_location=str(source), plan_id="p"
+    )
+    installed = await original.commit_install(
+        project_key=plan.project_key, project_revision="r1", plan=plan
+    )
+    project, plugin = installed.project_key, installed.plugin_id
+    # Older catalogs may have an installation snapshot without a package revision row.
+    assert await store.delete_package_revisions(project, plugin) == 1
+    shutil.copytree(old_cache, local_cache)
+    (original_member,) = old_cache.iterdir()
+    original_bytes = original_member.read_bytes()
+    service = _service(store, package_cache=local_cache)
+    if transition == "uninstall":
+        await service.uninstall(
+            project_key=project,
+            plugin_id=plugin,
+            cleanup_private_settings=False,
+            installation_id=installed.installation_id or "",
+            expected_revision=installed.revision,
+        )
+        assert await store.get_installation(project, plugin) is None
+    else:
+        replacement = tmp_path / "replacement"
+        _write_plugin(replacement, version="2.0.0")
+        upgrade = await service.inspect_install(
+            project_key=project,
+            project_revision="r1",
+            source_location=str(replacement),
+            plan_id="p2",
+        )
+        current = await service.upgrade(
+            project_key=project, plugin_id=plugin, project_revision="r1", plan=upgrade
+        )
+        assert current.installation_id == installed.installation_id
+        assert [
+            (row.package_hash, row.state)
+            for row in await store.list_package_revisions(project, plugin)
+        ] == [(upgrade.package_hash, "current")]
+        with pytest.raises(ValueError, match="rollback package is unavailable"):
+            await service.rollback(project_key=project, plugin_id=plugin)
+        assert LocalPluginPackageLifecycle(local_cache).is_available(upgrade.package_hash)
+    assert original_member.read_bytes() == original_bytes
+    assert not LocalPluginPackageLifecycle(local_cache).is_available(installed.package_hash)
+    assert [event.event_type for event in await store.list_audit(project, plugin)] == [
+        "install",
+        transition,
+    ]
+
+
 async def test_uninstall_reports_cleanup_failure_only_for_the_owned_member(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:

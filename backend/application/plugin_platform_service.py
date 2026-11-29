@@ -210,29 +210,21 @@ class PluginPlatformService:
             plugin_id,
             installation_id=plan.target_installation_id or "",
             expected_revision=plan.target_revision or 0,
-        ):
-            return await self._upgrade(
-                project_key=project_key,
-                plugin_id=plugin_id,
-                plan=plan,
-                project_revision=project_revision,
-            )
+        ) as current:
+            return await self._upgrade(current, plan, project_revision)
 
     async def _upgrade(
-        self, *, project_key: str, plugin_id: str, plan: InstallPlan, project_revision: str
+        self, current: PluginSnapshot, plan: InstallPlan, project_revision: str
     ) -> PluginSnapshot:
         self._verify_execution_identity(
             plan,
-            project_key=project_key,
-            plugin_id=plugin_id,
+            project_key=current.project_key,
+            plugin_id=current.plugin_id,
             project_revision=project_revision,
         )
         validate_install_plan(plan)
         self._recheck_plan_source(plan)
-        previous_hashes = [
-            item.package_hash
-            for item in await self._store.list_package_revisions(project_key, plugin_id)
-        ]
+        previous_hashes = await self._installed_package_hashes(current)
         retained_path = self._package_lifecycle.retain(
             source_location=plan.source_location,
             expected_hash=plan.package_hash,
@@ -241,8 +233,8 @@ class PluginPlatformService:
             snapshot = await self._store.commit_upgrade(
                 plan,
                 package_revision=PluginPackageRevision(
-                    project_key=project_key,
-                    plugin_id=plugin_id,
+                    project_key=current.project_key,
+                    plugin_id=current.plugin_id,
                     version=plan.manifest.version,
                     package_hash=plan.package_hash,
                     local_path=retained_path,
@@ -325,14 +317,17 @@ class PluginPlatformService:
             plugin_id,
             installation_id=installation_id,
             expected_revision=expected_revision,
-        ):
-            return await self._uninstall(
-                project_key=project_key,
-                plugin_id=plugin_id,
+        ) as current:
+            retained_hashes = await self._installed_package_hashes(current)
+            result = await self._registry.uninstall(
+                project_key,
+                plugin_id,
                 cleanup_private_settings=cleanup_private_settings,
                 installation_id=installation_id,
                 expected_revision=expected_revision,
             )
+            await self._cleanup_unreferenced_packages(retained_hashes)
+            return result
 
     async def set_enabled_execution(
         self,
@@ -364,28 +359,10 @@ class PluginPlatformService:
                 expected_revision=expected_revision,
             )
 
-    async def _uninstall(
-        self,
-        *,
-        project_key: str,
-        plugin_id: str,
-        cleanup_private_settings: bool,
-        installation_id: str,
-        expected_revision: int,
-    ) -> UninstallResult:
-        retained_hashes = [
-            revision.package_hash
-            for revision in await self._store.list_package_revisions(project_key, plugin_id)
-        ]
-        result = await self._registry.uninstall(
-            project_key,
-            plugin_id,
-            cleanup_private_settings=cleanup_private_settings,
-            installation_id=installation_id,
-            expected_revision=expected_revision,
-        )
-        await self._cleanup_unreferenced_packages(retained_hashes)
-        return result
+    async def _installed_package_hashes(self, current: PluginSnapshot) -> list[str]:
+        # An imported installation can be the only record naming the current package.
+        revisions = await self._store.list_package_revisions(current.project_key, current.plugin_id)
+        return [current.package_hash, *(revision.package_hash for revision in revisions)]
 
     @asynccontextmanager
     async def _lifecycle(
