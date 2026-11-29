@@ -161,10 +161,11 @@ test("a missing terminal releases its capture without repeating the write", asyn
 
 test("S48 copies the committed audit ledger only after close and registers its new root before reopening", async () => {
   await using fixture = await fs.mkdtempDisposable(path.join(tmpdir(), "s48-relocation-"));
-  const source = path.join(fixture.path, "workspace");
-  const target = path.join(fixture.path, "relocated");
+  const fixtureRoot = await fs.realpath(fixture.path);
+  const source = path.join(fixtureRoot, "workspace");
+  const target = path.join(fixtureRoot, "relocated");
   const state = { workspaceId: "798886c8-c86e-4d79-9571-8b86801238f8", workspaceRoot: source, sessionEpoch: 4 };
-  const statePath = path.join(fixture.path, "seed-state.json");
+  const statePath = path.join(fixtureRoot, "seed-state.json");
   const metadata = path.join(source, ".vibetable");
   await fs.mkdir(path.join(metadata, "audit"), { recursive: true });
   await fs.writeFile(path.join(metadata, "workspace.json"), JSON.stringify({ workspaceId: state.workspaceId }));
@@ -195,7 +196,7 @@ test("S48 copies the committed audit ledger only after close and registers its n
           return { result: { state: "closed", sessionEpoch: 4, workspaceId: null } };
         }
         assert.equal(method, "workspace.register");
-        selectedRoot = (await fs.readFile(path.join(fixture.path, "workspace-root.txt"), "utf8")).trim();
+        selectedRoot = (await fs.readFile(path.join(fixtureRoot, "workspace-root.txt"), "utf8")).trim();
         assert.equal(selectedRoot, target);
         for (const root of [source, target]) {
           using audit = new DatabaseSync(ledgerPath(root), { readOnly: true });
@@ -212,7 +213,7 @@ test("S48 copies the committed audit ledger only after close and registers its n
       },
     };
     const relocate = () => relocateApplicationWorkspace(page,
-      { check(name, passed) { assert.ok(passed, name); } }, { controlsDir: fixture.path }, helpers, state, statePath);
+      { check(name, passed) { assert.ok(passed, name); } }, { controlsDir: fixtureRoot }, helpers, state, statePath);
     await assert.rejects(relocate(), /closed/);
     assert.equal(await fs.stat(target).catch(error => error.code), "ENOENT");
     assert.deepEqual(await relocate(), { target, session });
