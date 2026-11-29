@@ -88,6 +88,11 @@ func (kernel *Kernel) recalculateComputed(ctx context.Context, request Request) 
 			return fmt.Errorf("clock data revision exhausted")
 		}
 		var changed []string
+		versions := relatedcomputation.NewSourceReader()
+		batchCtx := ctx
+		if batch, ok := kernel.formulas.(MaterializationBatch); ok {
+			batchCtx = batch.BeginMaterialization(ctx, request.TableID)
+		}
 		for _, operation := range request.Operations {
 			if err := ctx.Err(); err != nil {
 				return err
@@ -97,7 +102,7 @@ func (kernel *Kernel) recalculateComputed(ctx context.Context, request Request) 
 				return err
 			}
 			previous := record.FieldsData()
-			values, err := kernel.formulas.Calculate(ctx, app, definition, record)
+			values, err := kernel.formulas.Calculate(batchCtx, app, definition, record)
 			if err != nil {
 				return err
 			}
@@ -108,7 +113,7 @@ func (kernel *Kernel) recalculateComputed(ctx context.Context, request Request) 
 			if err != nil {
 				return err
 			}
-			stored, err := relatedcomputation.WrapValues(ctx, app, request.TableID,
+			stored, err := versions.WrapValues(ctx, app, request.TableID,
 				definition.Snapshot.Fields, int64(record.GetInt(relatedcomputation.RowRevisionField)), values)
 			if err != nil {
 				return err

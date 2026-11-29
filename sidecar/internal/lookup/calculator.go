@@ -70,17 +70,32 @@ func (calculator *Calculator) Calculate(
 	var err error
 	if selected := formula.EvaluationFields(ctx); selected != nil {
 		ids := map[string]bool{}
+		var fieldToCalculate v2.FieldDefinition
 		for _, field := range definition.Snapshot.Fields {
 			if field.Lookup != nil && selected[field.Identity.FieldID] {
 				ids[field.Identity.FieldID] = true
+				fieldToCalculate = field
 			}
 		}
 		if len(ids) == 0 {
 			return map[string]any{}, nil
 		}
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		cache, _ := ctx.Value(aggregateBatchKey{}).(*aggregateBatch)
+		key, reuse := cache.key(definition, fieldToCalculate, record, len(ids))
+		if reuse {
+			if value, ok := cache.values[key]; ok {
+				return map[string]any{fieldToCalculate.Identity.PhysicalName: value}, nil
+			}
+		}
 		batch, batchErr := calculator.CalculateCellsBatch(ctx, app, definition, []*core.Record{record}, ids)
 		err = batchErr
 		cells = batch[record.Id]
+		if cell, ok := cells[fieldToCalculate.Identity.PhysicalName]; reuse && ok && err == nil && cell.State == "ok" && len(cache.values) < 256 {
+			cache.values[key] = cell.Value
+		}
 	} else {
 		cells, err = calculator.calculateCells(ctx, app, definition, record)
 	}

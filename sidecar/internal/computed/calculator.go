@@ -6,6 +6,7 @@ import (
 
 	"github.com/pocketbase/pocketbase/core"
 	"github.com/vibetable/vibetable/sidecar/internal/formula"
+	"github.com/vibetable/vibetable/sidecar/internal/mutation"
 	"github.com/vibetable/vibetable/sidecar/internal/relatedcomputation"
 	"github.com/vibetable/vibetable/sidecar/internal/schemaexecution"
 )
@@ -31,6 +32,15 @@ func New(calculators ...Calculator) *Composite {
 		}
 	}
 	return &Composite{calculators: filtered}
+}
+
+func (composite *Composite) BeginMaterialization(ctx context.Context, tableID string) context.Context {
+	for _, calculator := range composite.calculators {
+		if batch, ok := calculator.(mutation.MaterializationBatch); ok {
+			ctx = batch.BeginMaterialization(ctx, tableID)
+		}
+	}
+	return ctx
 }
 
 func (composite *Composite) Calculate(
