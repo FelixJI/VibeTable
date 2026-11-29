@@ -48,6 +48,110 @@ public sealed class PluginSurfaceFilesTests
     }
 
     [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task DatasetExportExpiryPreservesFileAndReleasesGrant(bool duringFinalWrite)
+    {
+        await using var f = new Fixture();
+        var clock = new ManualTimeProvider();
+        f.Api.DatasetClock = clock;
+        string id = (await f.Call("dataset.open", """{"contract":"vibetable.plugin-dataset.v1","sources":[]}""")).GetProperty("result").GetProperty("datasetId").GetString()!;
+        f.AfterPick = () =>
+        {
+            if (!duringFinalWrite) { clock.Advance(TimeSpan.FromMinutes(5)); return; }
+            // After the picker the Host authorizes grant issuance, the write,
+            // then the atomic finish. Advance time during that last round trip.
+            int calls = 0;
+            void OnAuthorize()
+            {
+                if (++calls == 3) clock.Advance(TimeSpan.FromMinutes(5));
+                else f.Http.AfterAuthorize = OnAuthorize;
+            }
+            f.Http.AfterAuthorize = OnAuthorize;
+        };
+        var response = await f.Call("dataset.export", JsonSerializer.Serialize(new { datasetId = id, collection = "orders", suggestedName = "synthetic.csv" }));
+        Assert.AreEqual("plugin_dataset_stale", response.GetProperty("error").GetProperty("code").GetString());
+        Assert.AreEqual("old", File.ReadAllText(f.Target));
+        Assert.AreEqual(0, f.Leases);
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task DatasetExportCancellationSettlesAtTheNativeCommitBoundary(bool afterCommit)
+    {
+        await using var f = new Fixture();
+        const string exportId = "dataset-export-cancel";
+        int nativeActions = 0;
+        f.NativeFileAction = action =>
+        {
+            // Grant and transfer admission precede the native replacement.
+            if (++nativeActions != 3) { action(); return; }
+            if (afterCommit) action();
+            var cancelled = f.Call("request.cancel", JsonSerializer.Serialize(new { requestId = exportId })).GetAwaiter().GetResult();
+            Assert.IsTrue(cancelled.GetProperty("result").GetProperty("cancelRequested").GetBoolean());
+            if (!afterCommit) action();
+        };
+        string id = (await f.Call("dataset.open", """{"contract":"vibetable.plugin-dataset.v1","sources":[]}""")).GetProperty("result").GetProperty("datasetId").GetString()!;
+        var reply = await f.CallWithId("dataset.export", JsonSerializer.Serialize(new { datasetId = id, collection = "orders", suggestedName = "synthetic.csv" }), exportId);
+        if (afterCommit)
+        {
+            Assert.IsTrue(reply.GetProperty("result").GetProperty("committed").GetBoolean());
+            Assert.AreEqual("\"id\",\"amount\"\r\n\"a\",\"9007199254740993.01\"\r\n\"b\",\"0.01\"\r\n", File.ReadAllText(f.Target));
+        }
+        else
+        {
+            Assert.AreEqual("plugin_cancel_requested", reply.GetProperty("error").GetProperty("code").GetString());
+            Assert.AreEqual("old", File.ReadAllText(f.Target));
+            var summary = await f.Call("dataset.summary", JsonSerializer.Serialize(new { datasetId = id, collection = "orders" }));
+            Assert.AreEqual("plugin_dataset_stale", summary.GetProperty("error").GetProperty("code").GetString());
+        }
+        Assert.AreEqual(0, f.Leases);
+        Assert.AreEqual(0, Directory.GetFiles(f.Root, ".vibetable-*.tmp").Length);
+    }
+
+    [TestMethod]
+    [DataRow("before")]
+    [DataRow("after")]
+    [DataRow("receipt-failure")]
+    public async Task DatasetExportSettlesTheNativeOutcomeWhenTheBindingOrReceiptChanges(string interruption)
+    {
+        await using var f = new Fixture();
+        var context = new PluginRuntimeCommandContext("vibetable.command-context.v1", f.Surface.ProjectKey, "orders",
+            [], null, "zh-CN", "dark", "comfortable", JsonSerializer.SerializeToElement(new { id = "local-user" }), "1.0");
+        void Bind(PluginRuntimeCommandContext current) =>
+            f.Surfaces.BindActiveCollection(f.Surface.ProjectKey, f.Surface.PluginId, f.Surface.ActionId, current);
+        Bind(context);
+        int nativeActions = 0;
+        f.NativeFileAction = action =>
+        {
+            if (++nativeActions != 3) { action(); return; }
+            if (interruption == "before") Bind(context with { Collection = "notes" });
+            action();
+            if (interruption == "after") Bind(context with { Collection = "notes" });
+            if (interruption == "receipt-failure") throw new IOException("Synthetic failure after native replacement.");
+        };
+        string id = (await f.Call("dataset.open", """{"contract":"vibetable.plugin-dataset.v1","sources":[]}""")).GetProperty("result").GetProperty("datasetId").GetString()!;
+        var response = await f.Call("dataset.export", JsonSerializer.Serialize(new { datasetId = id, collection = "orders", suggestedName = "synthetic.csv" }));
+
+        if (interruption == "before")
+        {
+            Assert.AreEqual("plugin_session_stale", response.GetProperty("error").GetProperty("code").GetString());
+            Assert.AreEqual("old", File.ReadAllText(f.Target));
+            Bind(context);
+            var summary = await f.Call("dataset.summary", JsonSerializer.Serialize(new { datasetId = id, collection = "orders" }));
+            Assert.AreEqual("plugin_dataset_stale", summary.GetProperty("error").GetProperty("code").GetString());
+        }
+        else
+        {
+            Assert.IsTrue(response.GetProperty("result").GetProperty("committed").GetBoolean());
+            Assert.AreEqual("\"id\",\"amount\"\r\n\"a\",\"9007199254740993.01\"\r\n\"b\",\"0.01\"\r\n", File.ReadAllText(f.Target));
+        }
+        Assert.AreEqual(0, f.Leases);
+        Assert.AreEqual(0, Directory.GetFiles(f.Root, ".vibetable-*.tmp").Length);
+    }
+
+    [TestMethod]
     public async Task DatasetCsvUsesTheDisplayedRowsAndNativeCancellationOrStalePreservesTarget()
     {
         await using var f = new Fixture();
@@ -1167,6 +1271,7 @@ public sealed class PluginSurfaceFilesTests
             .Select(value => (string?)value.GetType().GetProperty("Outcome", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.GetValue(value)).ToArray();
         internal int GrantCount => ((System.Collections.IDictionary)typeof(HostSessionFileBroker)
             .GetField("_grants", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.GetValue(Broker)!).Count;
+        internal Action<Action>? NativeFileAction;
         internal Action? AfterNativeCommit;
         internal bool NativeConfirmation;
         internal bool IoRunning;
@@ -1194,7 +1299,11 @@ public sealed class PluginSurfaceFilesTests
             Surfaces.BindIdentity(surface.SurfaceToken, _context, 1, "3.x", "1.0.0", "save", "write", "ui/index.html", installationId: "installation");
             Surfaces.TryGet(surface.SurfaceToken, out var bound); Surface = bound!;
             _generation = new ProductSidecarGenerationSnapshot(this, 1, new PocketBaseAdminContext(new Uri("http://127.0.0.1:1/bootstrap"), new Uri("http://127.0.0.1:1/"), "X-VibeTable-Session", "synthetic"), new ProductSidecarIdentity("11111111-1111-4111-8111-111111111111", 7, 1, "claim"), [], action => action());
-            Broker = new HostSessionFileBroker(() => { Interlocked.Increment(ref Leases); return new WorkspaceRequestEpochLease(new WorkspaceWireScope { Scope = "workspace", WorkspaceId = Guid.Parse("11111111-1111-4111-8111-111111111111"), SessionEpoch = 7, OperationId = Guid.NewGuid(), Sequence = 1 }, CancellationToken.None, () => Interlocked.Decrement(ref Leases)); }, action => { action(); if (File.ReadAllText(Target) == "new") { var after = AfterNativeCommit; AfterNativeCommit = null; after?.Invoke(); } });
+            Broker = new HostSessionFileBroker(() => { Interlocked.Increment(ref Leases); return new WorkspaceRequestEpochLease(new WorkspaceWireScope { Scope = "workspace", WorkspaceId = Guid.Parse("11111111-1111-4111-8111-111111111111"), SessionEpoch = 7, OperationId = Guid.NewGuid(), Sequence = 1 }, CancellationToken.None, () => Interlocked.Decrement(ref Leases)); }, action =>
+            {
+                if (NativeFileAction is null) action(); else NativeFileAction(action);
+                if (File.ReadAllText(Target) == "new") { var after = AfterNativeCommit; AfterNativeCommit = null; after?.Invoke(); }
+            });
             Api = new(Surfaces, _tasks, () => _generation, this, Http, files: () => Broker, fileHost: this, pickFile: pick => Task.FromResult(pick()), dataIo: () => new(Broker, StartIo, _ => _status, CancelPort, (_, token) => IoWaitTerminal?.Invoke(token) ?? Task.CompletedTask));
         }
         private async Task<JsonElement> CancelPort(string id, CancellationToken token)
