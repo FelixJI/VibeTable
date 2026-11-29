@@ -49,12 +49,14 @@ public sealed class DocumentRequestControllerTests
             dispatch: queue.Dispatch);
 
         Task pending = controller.DispatchAsync(Request(
-            "document.dragOutRequested", """{"handle":"document-handle"}"""));
+            "document.dragOutRequested", """{"handle":"document-handle","originId":"drag-origin"}"""));
         Assert.IsEmpty(sink.Replies);
         queue.RunNext();
         await pending;
 
-        AssertFailure(sink.Replies.Single(), "DOCUMENT_DRAG_OUT_FAILED");
+        FakeWebReplySink.Reply reply = sink.Replies.Single();
+        AssertFailure(reply, "DOCUMENT_DRAG_OUT_FAILED");
+        Assert.AreEqual("drag-origin", ReadString(reply.Payload, "originId"));
     }
 
     [TestMethod]
@@ -141,10 +143,11 @@ public sealed class DocumentRequestControllerTests
             commands,
             dragOut: path => draggedPath = path);
 
-        await controller.DispatchAsync(Request("document.importRequested", "{}"));
+        await controller.DispatchAsync(Request(
+            "document.importRequested", """{"originId":"import-origin"}"""));
         await controller.DispatchAsync(Request(
             "document.relinkRequested",
-            """{"handle":"document-handle"}"""));
+            """{"handle":"document-handle","originId":"relink-origin"}"""));
         await controller.DispatchAsync(Request(
             "document.dragOutRequested",
             """{"handle":"document-handle"}"""));
@@ -161,6 +164,8 @@ public sealed class DocumentRequestControllerTests
                 .Where(reply => reply.Type == "document.workspaceChanged")
                 .Select(reply => ReadString(reply.Payload, "reason"))
                 .ToArray());
+        Assert.AreEqual("import-origin", ReadString(sink.Replies[0].Payload, "originId"));
+        Assert.AreEqual("relink-origin", ReadString(sink.Replies[1].Payload, "originId"));
     }
 
     [TestMethod]
@@ -181,6 +186,7 @@ public sealed class DocumentRequestControllerTests
         FakeWebReplySink.Reply changed = sink.Replies.Single(reply =>
             reply.Type == "document.workspaceChanged");
         Assert.AreEqual(100, ReadInt32(changed.Payload, "affectedCount"));
+        Assert.IsFalse(JsonSerializer.SerializeToElement(changed.Payload).TryGetProperty("originId", out _));
     }
 
     [TestMethod]
@@ -201,7 +207,7 @@ public sealed class DocumentRequestControllerTests
 
         await controller.DispatchAsync(Request(
             "document.externalDropRequested",
-            "{}"));
+            """{"originId":"drop-origin"}"""));
 
         Assert.HasCount(2, commands.HostImports);
         Assert.AreEqual(
@@ -210,6 +216,8 @@ public sealed class DocumentRequestControllerTests
         var failure = (DocumentOperationFailedPayload)sink.Replies[1].Payload!;
         Assert.AreEqual("源文件已失效。", failure.Message);
         Assert.AreEqual("DOCUMENT_SOURCE_INVALID", failure.Code);
+        Assert.AreEqual("drop-origin", ReadString(sink.Replies[0].Payload, "originId"));
+        Assert.AreEqual("drop-origin", ReadString(failure, "originId"));
     }
 
     [TestMethod]
@@ -236,6 +244,7 @@ public sealed class DocumentRequestControllerTests
         await controller.DispatchAsync(Request("document.rawRequested", "{}"));
 
         AssertFailure(sink.Replies[0], "DOCUMENT_DROP_OBJECTS_MISSING");
+        Assert.IsFalse(JsonSerializer.SerializeToElement(sink.Replies[0].Payload).TryGetProperty("originId", out _));
         AssertFailure(sink.Replies[1], "BAD_PAYLOAD");
         Assert.AreEqual("operation.failed", sink.Replies[2].Type);
         Assert.AreEqual("UNKNOWN_TYPE", ReadString(sink.Replies[2].Payload, "code"));

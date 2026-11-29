@@ -371,12 +371,84 @@ describe("document workspace bridge integration", () => {
     ] as DocumentWorkspaceIntent[]) service.dispatch(intent);
     await flushPromises();
 
-    expect(notify).toHaveBeenCalledWith("document.importRequested", { scope: { kind: "global" } });
-    expect(notify).toHaveBeenCalledWith("document.dragOutRequested", { handle: "drag-1" });
-    expect(notify).toHaveBeenCalledWith("document.relinkRequested", { handle: "relink-1" });
+    const originId = notify.mock.calls[0]?.[1].originId;
+    expect(originId).toEqual(expect.any(String));
+    expect(notify).toHaveBeenCalledWith("document.importRequested", { scope: { kind: "global" }, originId });
+    expect(notify).toHaveBeenCalledWith("document.dragOutRequested", { handle: "drag-1", originId });
+    expect(notify).toHaveBeenCalledWith("document.relinkRequested", { handle: "relink-1", originId });
     expect(request).toHaveBeenCalledWith("document.openRequested", { entryHandle: "entry-1" });
     expect(request).toHaveBeenCalledWith("document.revealRequested", { entryHandle: "entry-1" });
     expect(useDocumentWorkspaceStore()).toMatchObject({ phase: "failed", lastError: "preview.offline" });
+  });
+
+  it.each(["switch", "remount"])("ignores retired native document notifications after %s", async (retirement) => {
+    const handlers = new Map<string, (payload: never) => void>();
+    const notify = vi.fn<(type: string, payload: { originId?: string }) => void>();
+    const request = vi.fn(async () => ({
+      entries: [entry()], nextCursor: null, topologyRevision: 1,
+    }));
+    setHostBridgeForTesting({
+      notify,
+      request,
+      on: vi.fn((type: string, handler: (payload: never) => void) => {
+        handlers.set(type, handler);
+        return () => handlers.delete(type);
+      }),
+    } as unknown as HostBridge);
+
+    openWorkspace("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", 1);
+    let scope = effectScope();
+    let service = scope.run(useDocumentWorkspaceService)!;
+    const importIntent = { type: "document.importRequested", scope: { kind: "global" } } as const;
+    service.dispatch(importIntent);
+    const retiredOriginId = notify.mock.lastCall![1].originId ?? "retired-origin";
+
+    try {
+      if (retirement === "switch") {
+        openWorkspace("bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", 2);
+      } else {
+        scope.stop();
+        vi.mocked(crypto.randomUUID).mockReturnValueOnce("bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb");
+        scope = effectScope();
+        service = scope.run(useDocumentWorkspaceService)!;
+      }
+      service.dispatch({
+        type: "document.listRequested", scope: { kind: "global" },
+        authority: "workspace", query: defaultDocumentQuery(),
+      });
+      await flushPromises();
+
+      const store = useDocumentWorkspaceStore();
+      handlers.get("document.operationFailed")?.({
+        message: "retired native failure", code: "DOCUMENT_IMPORT_FAILED", originId: retiredOriginId,
+      } as never);
+      expect(store).toMatchObject({ phase: "ready", lastError: null, lastErrorCode: null });
+
+      handlers.get("document.workspaceChanged")?.({
+        reason: "import", affectedCount: 1, originId: retiredOriginId,
+      } as never);
+      expect(request).toHaveBeenCalledTimes(1);
+      expect(store.entries).toHaveLength(1);
+
+      service.dispatch(importIntent);
+      const { originId } = notify.mock.lastCall![1];
+      expect(originId).toEqual(expect.any(String));
+      expect(originId).not.toBe(retiredOriginId);
+      handlers.get("document.workspaceChanged")?.({
+        reason: "import", affectedCount: 1, originId,
+      } as never);
+      await flushPromises();
+      expect(request).toHaveBeenCalledTimes(2);
+
+      handlers.get("document.operationFailed")?.({
+        message: "current native failure", code: "DOCUMENT_IMPORT_FAILED", originId,
+      } as never);
+      expect(store).toMatchObject({
+        phase: "failed", lastError: "current native failure", lastErrorCode: "DOCUMENT_IMPORT_FAILED",
+      });
+    } finally {
+      scope.stop();
+    }
   });
 
   it("completes, rejects, cancels, and fails revision diff operations", async () => {

@@ -114,12 +114,19 @@ export function useDocumentWorkspaceService(): {
   let lastScope: DocumentWorkspaceScope = { kind: "global" };
   let lastListQuery: FileDocumentQuery | null = null;
   let listGeneration = 0;
+  const instanceId = crypto.randomUUID();
   // Advanced only when this instance stops owning the shared store: a
   // workspace epoch rotation or scope disposal. Ordinary list refreshes do
   // not advance it, so a same-workspace preview failure still surfaces.
   let ownerEpoch = 0;
   let disposed = false;
   let ownedDiffGeneration: number | undefined;
+  function currentOriginId(): string {
+    return `${instanceId}:${ownerEpoch}`;
+  }
+  function ownsNotification(originId: string | undefined): boolean {
+    return !disposed && (originId === undefined || originId === currentOriginId());
+  }
   function retire(): void {
     ownerEpoch += 1;
     listGeneration += 1;
@@ -201,21 +208,18 @@ export function useDocumentWorkspaceService(): {
           return;
         }
         case "document.importRequested":
-          bridge.notify(intent.type, { scope: intent.scope });
+          bridge.notify(intent.type, { scope: intent.scope, originId: currentOriginId() });
           return;
         case "document.externalDropRequested": {
+          const payload = { scope: intent.scope, originId: currentOriginId() };
           const sentWithFiles = intent.files.length > 0 &&
-            bridge.notifyWithAdditionalObjects(
-              intent.type,
-              { scope: intent.scope },
-              intent.files,
-            );
-          if (!sentWithFiles) bridge.notify(intent.type, { scope: intent.scope });
+            bridge.notifyWithAdditionalObjects(intent.type, payload, intent.files);
+          if (!sentWithFiles) bridge.notify(intent.type, payload);
           return;
         }
         case "document.dragOutRequested":
         case "document.relinkRequested":
-          bridge.notify(intent.type, { handle: intent.handle });
+          bridge.notify(intent.type, { handle: intent.handle, originId: currentOriginId() });
           return;
         case "document.openRequested":
         case "document.previewRequested":
@@ -274,7 +278,8 @@ export function useDocumentWorkspaceService(): {
     }
   }
 
-  const unsubscribeChanged = bridge.on("document.workspaceChanged", () => {
+  const unsubscribeChanged = bridge.on("document.workspaceChanged", (payload) => {
+    if (!ownsNotification(payload?.originId)) return;
     void execute({
       type: "document.listRequested",
       scope: lastScope,
@@ -289,6 +294,7 @@ export function useDocumentWorkspaceService(): {
     }, true);
   });
   const unsubscribeFailed = bridge.on("document.operationFailed", (payload) => {
+    if (!ownsNotification(payload.originId)) return;
     store.setFailed(payload.message, payload.code ?? null);
   });
 
