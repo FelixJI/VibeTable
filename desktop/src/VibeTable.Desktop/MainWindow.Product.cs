@@ -83,6 +83,11 @@ public partial class MainWindow : Window
     private ShellBootstrapResult? _shellBootstrapResult;
     private TrayIconController? _trayIcon;
     private RendererRecoveryMenu? _rendererRecoveryMenu;
+    private NativeSystemMenuEntry? _githubAuthorizationMenu;
+    private GitHubPrivateReleaseAuthorizationWindow? _githubAuthorization;
+    // Session-only GitHub private release grants; handed to the package source
+    // and dropped on close so no token outlives the window.
+    private readonly GitHubPrivateReleaseAuthorizations _githubPrivateReleases = new();
     private bool _explicitExitRequested;
     private bool _nativeCloseDrainPending;
     private bool _nativeCloseDrainCompleted;
@@ -364,7 +369,8 @@ public partial class MainWindow : Window
             _pluginResources,
             new GitHubPluginPackageSource(
                 Path.Combine(_productDataRoot, "plugin-downloads"),
-                () => _appPreferencesService.Read()),
+                () => _appPreferencesService.Read(),
+                _githubPrivateReleases),
             message => _readiness?.Trace(message),
             () => PluginProjectContext.FromSession(_workspaceSessions.Current),
             productAuthority,
@@ -553,6 +559,14 @@ public partial class MainWindow : Window
                 (System.Windows.Interop.HwndSource?)System.Windows.PresentationSource.FromVisual(this)
                     ?? throw new InvalidOperationException("无法绑定原生界面恢复菜单。"),
                 _viewModel.RecoverRendererCommand);
+            // Native entry for GitHub private repository authorization: the
+            // token is typed into a WPF PasswordBox, never into the WebView.
+            SourceInitialized += (_, _) => _githubAuthorizationMenu = new NativeSystemMenuEntry(
+                (System.Windows.Interop.HwndSource?)System.Windows.PresentationSource.FromVisual(this)
+                    ?? throw new InvalidOperationException("无法绑定 GitHub 私有仓库授权菜单。"),
+                NativeSystemMenuEntry.GitHubAuthorizationCommandId,
+                NativeSystemMenuEntry.GitHubAuthorizationLabel,
+                ShowGitHubPrivateReleaseAuthorization);
             Loaded += OnLoaded;
             Closing += OnClosing;
             Closed += OnClosed;
@@ -1151,6 +1165,33 @@ public partial class MainWindow : Window
 
     private void ManagePluginsFromNativeChrome() => PostHostPluginChrome("manage");
 
+    /// <summary>
+    /// Native-only entry (window system menu) for GitHub private repository
+    /// authorization. The modal WPF dialog owns the PasswordBox; the WebView
+    /// never sees the token and no bridge message exists for it. The trace
+    /// only ever receives repository slugs.
+    /// </summary>
+    private void ShowGitHubPrivateReleaseAuthorization()
+    {
+        if (Volatile.Read(ref _closing) != 0 || Dispatcher.HasShutdownStarted)
+        {
+            return;
+        }
+        if (_githubAuthorization is not null && _githubAuthorization.IsLoaded)
+        {
+            _githubAuthorization.Activate();
+            return;
+        }
+        _githubAuthorization = new GitHubPrivateReleaseAuthorizationWindow(
+            _githubPrivateReleases,
+            message => _readiness?.Trace(message))
+        {
+            Owner = this,
+        };
+        _githubAuthorization.Closed += (_, _) => _githubAuthorization = null;
+        _githubAuthorization.ShowDialog();
+    }
+
     private void PostHostPluginChrome(string action)
     {
         if (!_router.IsReady)
@@ -1451,6 +1492,8 @@ public partial class MainWindow : Window
     {
         if (Interlocked.Exchange(ref _closing, 1) != 0) return;
         _rendererRecoveryMenu?.Dispose();
+        _githubAuthorizationMenu?.Dispose();
+        _githubPrivateReleases.Clear();
         _webBridge.Realtime.Retire();
         _appearance.ProjectionChanged -= OnAppearanceProjectionChanged;
         HostThemeResources.Remove(Application.Current.Resources);

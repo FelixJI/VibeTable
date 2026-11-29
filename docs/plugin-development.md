@@ -396,30 +396,125 @@ Manifest 只声明实现实际消费的 capability：
   成功，也不连接真实业务库。取消、进度、权限、未知提交等新链保障由 surface 测试与产品
   E2E 验证，离线 helper 不替代真实 Host 的 task registry。
 
-## 6. GitHub Release 安装契约
+## 6. 远程 Release 安装契约（GitHub / Codeberg）
 
-VibeTable 插件中心支持输入 `owner/repo` 或标准 `https://github.com/owner/repo` 地址，从公共
-GitHub 仓库的 latest 正式 Release 检查插件。首版不携带 GitHub token，因此私有仓库不在
-支持范围内。
+VibeTable 插件中心接受以下远程来源，并把原始字符串交给原生宿主解析（renderer 与 WebView
+桥不做任何正则，只 trim 首尾空白；输入框 `maxlength` 与提交前截断都是 1024 字符，原生宿主同样以
+1024 为上限，超出按 `PLUGIN_GITHUB_REPOSITORY_INVALID` 拒绝）：
+
+- GitHub：`owner/repo`（沿用 latest 正式 Release）、`github.com/owner/repo`、
+  `https://github.com/owner/repo`（可带 `.git` 后缀，可跟 `/releases` 或 `/releases/latest`）；
+- GitHub 固定 Release 或资产：`.../releases/tag/<tag>`、`.../releases/download/<tag>/<name>.vtplugin`、
+  `.../releases/latest/download/<name>.vtplugin`；
+- 被 `https://ghfast.top/`、`https://ghproxy.net/` 或 `https://gh-proxy.com/` 包裹的上述
+  `https://github.com/...` 地址（只接受一层包裹，内层必须是 https 的 github.com 地址）；
+- Codeberg（公共 Forgejo）：`codeberg.org/owner/repo`、`https://codeberg.org/owner/repo`，以及与
+  GitHub 相同的 `/releases`、`/releases/latest`、`/releases/tag/<tag>`、
+  `/releases/download/<tag>/<name>.vtplugin`、`/releases/latest/download/<name>.vtplugin` 形态。
+
+其他 host、非 https、显式非默认端口（如 `github.com:8443`）、带账号/查询参数/片段、非 `.vtplugin` 资产名或
+多余路径段的输入一律以 `PLUGIN_GITHUB_REPOSITORY_INVALID` 拒绝；镜像只能包裹 `https://github.com/...`，
+包裹 Codeberg 或其他 host 同样拒绝。公开仓库不需要任何凭据；GitHub 私有仓库按下文“私有仓库授权”在原生侧授权后同样支持。
+
+### Release 校验
 
 Release 必须满足：
 
-1. 不是 draft 或 prerelease，并有 tag 与发布时间；
-2. 正好包含一个状态为 `uploaded`、扩展名为 `.vtplugin` 的资产；
-3. 资产大小为 1 byte 到 64 MiB；
-4. GitHub API 为该资产提供合法的 `sha256:` digest；
-5. `browser_download_url` 是 `https://github.com/...`；
-6. 下载字节数与 Release metadata 一致，SHA-256 与 API digest 一致；
+1. 不是 draft 或 prerelease，并有 tag 与发布时间（GitHub 与 Forgejo 的 `published_at` 都是 ISO 8601 /
+   RFC 3339 字符串；数字或其他形式视为 metadata 无效）；
+2. 请求了 tag 时，返回的 `tag_name` 必须与请求完全一致，否则 `PLUGIN_GITHUB_TAG_MISMATCH` /
+   `PLUGIN_CODEBERG_TAG_MISMATCH`；
+3. 正好包含一个扩展名为 `.vtplugin` 的资产（GitHub 还要求 `state == "uploaded"`），请求了
+   文件名时必须与唯一资产一致，否则 `*_ASSET_NAME_MISMATCH`；
+4. 资产大小为 1 byte 到 64 MiB；
+5. `browser_download_url` 必须是 https、位于对应 host 的官方域、无账号/查询参数/片段，且路径
+   必须是 `<owner>/<repo>/releases/download/<tag>/<name>`（Codeberg 另接受 Forgejo 的
+   `/attachments/<uuid>` 形式）。GitHub 仅在官方 API 对旧坐标返回了下文所述的改名/转移跳转并
+   验证通过时，才接受 metadata 给出的 canonical `<owner>/<repo>` 坐标；
+6. 下载字节数与 Release metadata 一致，SHA-256 与下述权威摘要一致；
 7. 下载后仍必须通过 VibeTable 既有包内 manifest、路径和 `integrity.json` 审查。
 
-Release metadata 始终直连 `api.github.com`。`.vtplugin` 资产使用“设置 → 关于 → 软件更新”
-中相同的下载通道：GitHub 直连、`ghproxy.net`、`gh-proxy.com` 或自定义 HTTPS 前缀。
-第三方代理可能看到 GitHub 下载 URL；无论选择哪个通道，VibeTable 都会用直连 GitHub API
-返回的 digest 验证最终字节。
+### 权威摘要
 
-插件中心只把仓库坐标交给原生宿主，不接受任意下载 URL，也不会把本机缓存路径暴露给
+- GitHub：资产必须带合法的 `sha256:<64 hex>` `digest`（缺失则 `PLUGIN_GITHUB_DIGEST_INVALID`）。
+- Codeberg：Forgejo API 没有 `digest` 字段，因此以同一 Release 内**唯一**的 `<name>.vtplugin.sha256`
+  附件为唯一权威摘要（不叠加第二套校验）：该附件大小为 1 byte 到 4 KiB，下载地址必须满足与资产相同的
+  官方域信任规则，内容必须严格是一行 `sha256sum` 文本（`<64 hex><空格 或 *><文件名>`，可带一个结尾换行，
+  严格 UTF-8），且文件名必须与资产名逐字相同；否则分别以 `PLUGIN_CODEBERG_CHECKSUM_ASSET_INVALID`、
+  `PLUGIN_CODEBERG_CHECKSUM_INVALID` 拒绝。仅依赖 API digest 不是受支持的发布方式。
+
+### 下载通道
+
+Release metadata 始终直连官方 API（`api.github.com` 或 `codeberg.org/api/v1`），永远不经过代理。
+权威请求（Release metadata 与 Codeberg 的 `.sha256` 附件）使用禁止自动跳转的独立 HTTP 客户端，
+不跟随任何重定向，第三方或跨域目标永远不会被请求。唯一例外是 GitHub 对改名/转移仓库返回的
+同源 301/302/303/307/308：仅限 `https://api.github.com` 默认端口、最多 2 跳、同一个 release
+selector（`latest` 或 `tags/<tag>`），且目标只能是 `/repositories/{id}/releases/...` 或
+`/repos/{owner}/{repo}/releases/...`；跨域、http、非默认端口、带查询参数、网页域（如
+`github.com/...`）、不同 selector 或超出跳数的链都以 `PLUGIN_GITHUB_RELEASE_REDIRECT_REJECTED`
+拒绝，不会请求目标。只有该官方跳转验证通过后，才信任 metadata 给出的 canonical 仓库坐标
+（tag、资产名、摘要仍照常校验）；未发生官方跳转时其他仓库的坐标仍是 `DOWNLOAD_URL_UNTRUSTED`。
+Codeberg 的 metadata 与 `.sha256` 附件不跟随任何跳转（包括同源），分别以
+`PLUGIN_CODEBERG_RELEASE_REDIRECT_REJECTED` / `PLUGIN_CODEBERG_CHECKSUM_REDIRECT_REJECTED` 拒绝，
+`.sha256` 永远不允许跨域。`.vtplugin` 包字节本身的下载请求仍允许 GitHub CDN、镜像或用户通道的
+正常跳转，最终字节由权威摘要验证。
+
+一次远程检查（Python 冷启动、metadata、下载、后端检查、入安装租约）在原生侧用单个 120 秒 linked token
+限定：预算在首次冷启动 ensure **之前**开始计时（冷启动的最多 30 秒也计入同一窗口），项目绑定在下载
+**之前**捕获。预算到期会取消进行中的步骤、释放计划并尝试删除缓存中的临时包（文件被占用时可能保留），并以 `PLUGIN_INSTALL_INSPECT_TIMEOUT`
+结束；即使后端在预算之后才返回计划，也不会被 admit。项目/网关切换、Python 单独退出或同 Go epoch
+的网关替换（只 retire gateway、不动共享 epoch）、以及 renderer-only 恢复（`RetireRendererSurfacesForRecovery`）
+都会取消在途远程检查并以 `PLUGIN_INSTALL_PLAN_STALE` 结束，旧 gateway 不会再收到 inspect。renderer-only
+恢复还会释放已 admit 的远程包计划（随租约尝试删除缓存），但保留本地 picker 计划，Go epoch、Python 传输与
+业务任务不受影响。renderer 对 `plugin.install.github.inspect` 等待 135 秒（略长于原生预算，原生总会
+回复），因此慢速网络不会在普通 30 秒时丢失 planId；超过 135 秒仍无回复才由 renderer 放弃。
+GitHub `.vtplugin` 资产的下载路由：若用户粘贴的是镜像包裹地址，则**这一次**资产请求实际走该镜像
+（如 `https://ghfast.top/https://github.com/...`），覆盖设置中的下载通道，但不读取也不改写持久化的
+更新代理偏好；否则沿用“设置 → 关于 → 软件更新”中的通道：GitHub 直连、`ghproxy.net`、`gh-proxy.com`
+或自定义 HTTPS 前缀。Codeberg 的资产与 `.sha256` 附件始终直连，不使用 GitHub 代理。第三方代理
+可能看到 GitHub 下载 URL；无论走哪条路由，VibeTable 都会用官方 API（或 Codeberg 同 Release 的
+`.sha256` 附件）给出的摘要验证最终字节。
+
+插件中心只把来源字符串交给原生宿主，不接受任意下载 URL，也不会把本机缓存路径暴露给
 WebView。远程包下载后仍使用与本地 `.vtplugin` 相同的“检查计划 → 展示权限 → 用户批准 →
-提交安装”事务；取消、替换计划、后端重启或退出会释放尚未提交的远程包缓存。
+提交安装”事务；若该插件已安装，计划会绑定目标安装并展示权限差异，同样必须由用户明确批准后
+才会发送 `plugin.lifecycle.upgrade`。取消、替换计划、后端重启或退出会释放尚未提交的远程包缓存。
+
+### 私有仓库授权（仅 GitHub）
+
+插件仓可以保持私有。宿主在**原生窗口菜单**提供入口：点击窗口左上角图标或按 `Alt+Space` →「授权 GitHub 私有插件仓库(G)…」
+（与「恢复界面」并列；命令 ID 为 16 对齐的 `0x1010`，`WM_SYSCOMMAND` 的低位标志不影响路由，`RendererRecoveryMenuTests`
+用真实 WPF 窗口和 `SendMessage(WM_SYSCOMMAND)` 验证两项互不串扰）。插件中心“检查远程 Release”下方常驻提示指向该入口。
+对话框不是 OAuth，也不调用 `gh`：用户粘贴自己的 GitHub **细粒度 PAT**（fine-grained personal access token，
+Repository permissions → Contents: Read-only，仅勾选该仓库）和 `owner/repo`（或该仓库的 GitHub / Release 地址）。规则：
+
+- 令牌精确绑定一个 `owner/repo`（GitHub slug 不区分大小写），只能发往 `https://api.github.com` 的元数据请求与
+  `Accept: application/octet-stream` 的 `/releases/assets/{id}` 资产 API。**只要某仓存在授权，该仓就始终走官方私有通道直到
+  授权被撤销**——即使该仓后来变成了公开仓库：这是有意的保护（仓库名与签名 URL 不交给任何第三方），宿主不做匿名探测，
+  也不会把已授权仓自动交给镜像或代理。仓库转为公开后想用 ghfast 等镜像，先在原生对话框撤销该仓授权即可恢复公共渠道。
+  未授权的仓库（无论公开或私有）永远不带令牌。
+- 已授权仓的所有请求（带 Bearer 的 API 调用与不带 `Authorization` 的签名 CDN 请求）走专用传输：`HttpClientHandler`
+  显式 `AllowAutoRedirect=false`、`UseProxy=false`（系统/企业代理看不到令牌与签名 URL；`UseProxy=false` 不改变系统代理设置，
+  仅对这一传输生效），也不读取“软件更新”通道；公开仓与 Codeberg 继续使用原有传输。
+  资产 API 的 302 目标（签名 `release-assets.githubusercontent.com` 等 GitHub 资产 CDN）请求**不携带** `Authorization`，
+  且不再跟随第二跳；CDN 跳转只接受 https 默认端口、无 userinfo/fragment 的 GitHub 资产域，其他目标以
+  `PLUGIN_GITHUB_PRIVATE_REDIRECT_REJECTED` 拒绝且不请求。资产 API 唯一允许的带令牌跳转是同 asset id 的官方
+  改名/转移（`/repositories/{id}/...` 或 `/repos/{owner}/{repo}/...`，最多 2 跳）。
+- 授权仅保存在宿主本次会话内存中（窗口关闭即清除），可按仓库替换/撤销或“清除全部”；令牌不进入网页、插件、
+  日志、trace（只记录 slug）或任何持久化偏好设置，也没有新增 WebView 桥消息。
+- 每份授权有撤销生命周期：撤销、替换（重新授权）或清除会取消该授权的在途下载（下载 token 与该授权的生命周期链接），
+  尤其在收到 metadata 之后不会再拿旧令牌发起新的资产请求；取消以 `PLUGIN_GITHUB_PRIVATE_AUTHORIZATION_REVOKED` 结束，
+  临时包删除、持久配置不变，其他仓库的授权与下载不受影响。取消回调在 store 锁外执行；生命周期源只取消不释放，避免
+  与正在注册的下载竞争。
+- 私有仓库的 metadata 与资产直连 GitHub 官方 API，不读取“软件更新”通道、下载代理或自定义前缀；粘贴的若是
+  镜像包裹地址（ghfast.top / ghproxy.net / gh-proxy.com）且命中授权，则以 `PLUGIN_GITHUB_PRIVATE_MIRROR_REJECTED`
+  拒绝且不发请求，提示改用官方地址。
+- 有授权时元数据/资产 API 返回 401/403/404 统一映射为 `PLUGIN_GITHUB_PRIVATE_UNAUTHORIZED`（提示检查令牌权限、
+  有效期与 SSO 授权），不回退到公共渠道；metadata 资产缺少 API `id` 时为 `PLUGIN_GITHUB_PRIVATE_ASSET_INVALID`。
+  未授权的私有仓库仍走公共渠道并以 `PLUGIN_GITHUB_RELEASE_NOT_FOUND` 结束，消息中提示先到窗口菜单授权；
+  Codeberg 目前仅支持公开 Release。
+- 令牌只做形态校验（剥离可选 `Bearer ` 前缀后 8–255 个可见 ASCII、不含空白；classic `ghp_` 与细粒度
+  `github_pat_` 均可），真伪由 GitHub 判定。摘要、tag/资产名、大小与安装/升级确认流程与公开仓库完全相同。
 
 ## 7. 独立插件仓库示例
 

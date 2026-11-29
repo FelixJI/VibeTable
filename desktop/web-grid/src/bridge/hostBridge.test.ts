@@ -1004,6 +1004,60 @@ describe("HostBridge", () => {
     bridge.stop();
   });
 
+  it("keeps a remote plugin Release inspection pending for the native budget and delivers its late plan", async () => {
+    vi.useFakeTimers();
+    const bridge = createHostBridge({
+      webview,
+      timeoutMs: 30_000,
+      generateRequestId: () => "plugin-inspect-remote",
+    });
+    bridge.start();
+
+    const pending = bridge.request("plugin.install.github.inspect", {
+      projectKey: "local:default",
+      projectRevision: "r2",
+      repository: "FelixJI/repo",
+    });
+    let settled = false;
+    void pending.then(
+      () => { settled = true; },
+      () => { settled = true; },
+    );
+    // The native host bounds download + inspection at 120 s and always replies;
+    // a slow but healthy network must not lose the plan id at the ordinary 30 s.
+    await vi.advanceTimersByTimeAsync(100_000);
+    expect(settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(34_999);
+    expect(settled).toBe(false);
+    webview.emit({
+      type: "plugin.install.github.inspect",
+      requestId: "plugin-inspect-remote",
+      payload: {
+        planId: "plan-slow-network",
+        projectKey: "local:default",
+        projectRevision: "r2",
+        sourceType: "package",
+        sourceLocation: "host-managed",
+        packageHash: "sha256:slow",
+        manifest: { pluginId: "weread", version: "1.3.0", apiVersion: "3.0", permissions: [] },
+        schemas: {},
+      },
+    });
+    await expect(pending).resolves.toMatchObject({ planId: "plan-slow-network" });
+
+    // Beyond the native budget the renderer still stops waiting on its own.
+    const abandoned = bridge.request("plugin.install.github.inspect", {
+      projectKey: "local:default",
+      projectRevision: "r2",
+      repository: "FelixJI/repo",
+    });
+    void abandoned.catch(() => undefined);
+    await vi.advanceTimersByTimeAsync(135_001);
+    await expect(abandoned).rejects.toMatchObject({ name: "BridgeTimeoutError" });
+
+    bridge.stop();
+  });
+
   it("allows only the closed workspace v2 request type and correlates its reply", async () => {
     const bridge = createHostBridge({
       webview,

@@ -43,8 +43,21 @@ public sealed class PluginRequestDispatcher : IDisposable
     private readonly ProductAuthorityEpoch _authority;
     private readonly bool _ownsAuthority;
     private readonly Func<PluginProjectContext, Func<Func<bool>, bool>>? _sharedReadEmitGate;
+    private readonly TimeSpan _remoteInspectBudget;
     private IPluginRpcGateway? _gateway;
     private Action? _gatewayTerminatedHandler;
+    // Cancellation handle of the attached Python transport, guarded by
+    // _gatewayGate. A Python-only exit or a same-Go-epoch replacement retires
+    // only the gateway, not the shared authority epoch, so this is the token
+    // that stops their in-flight remote downloads. It carries no timer and is
+    // never disposed: a concurrent inspection may still be linking to it.
+    private CancellationTokenSource? _gatewayLifetime;
+    // Cancellation handle of the sealed renderer's remote inspections. A
+    // renderer-only recovery swaps and cancels it: the in-flight downloads
+    // belong to a renderer that can no longer receive their plans, while the
+    // Go epoch, the Python transport and business tasks stay alive. Like the
+    // gateway handle it is never disposed.
+    private CancellationTokenSource _rendererLifetime = new();
     private bool _disposed;
 
     public PluginRequestDispatcher(
@@ -85,7 +98,8 @@ public sealed class PluginRequestDispatcher : IDisposable
         Func<string, string?>? packageCacheRoot = null,
         Func<CancellationToken, Task>? ensureGateway = null,
         Func<PluginProjectContext, Func<Func<bool>, bool>>? sharedReadEmitGate = null,
-        Func<WorkspaceWireScope, string, JsonElement, CancellationToken, Task<JsonElement>>? fieldProtectionRpc = null)
+        Func<WorkspaceWireScope, string, JsonElement, CancellationToken, Task<JsonElement>>? fieldProtectionRpc = null,
+        TimeSpan? remoteInspectBudget = null)
     {
         _reply = reply ?? throw new ArgumentNullException(nameof(reply));
         _surfaces = surfaces ?? throw new ArgumentNullException(nameof(surfaces));
@@ -101,12 +115,22 @@ public sealed class PluginRequestDispatcher : IDisposable
         _authority = authority ?? new ProductAuthorityEpoch();
         _ownsAuthority = authority is null;
         _sharedReadEmitGate = sharedReadEmitGate;
+        _remoteInspectBudget = remoteInspectBudget ?? RemoteInspectBudget;
         _installLeases = new HostInstallPlanLeaseRegistry(_authority);
         _taskRegistry = new HostPluginTaskRegistry(_authority);
     }
 
     public event Action<PluginSurfaceEvent>? SurfaceEventReceived;
     internal HostPluginTaskRegistry Tasks => _taskRegistry;
+
+    /// <summary>
+    /// Wall-clock budget for one native remote inspection: metadata and
+    /// package download, backend inspection and lease admission. Expiry
+    /// releases the cache and reports <c>PLUGIN_INSTALL_INSPECT_TIMEOUT</c>;
+    /// the renderer waits slightly longer so a slow but healthy network never
+    /// loses the admitted plan id.
+    /// </summary>
+    internal static readonly TimeSpan RemoteInspectBudget = TimeSpan.FromSeconds(120);
 
     public static bool Handles(string requestType) =>
         requestType.StartsWith("plugin.", StringComparison.Ordinal);
@@ -133,6 +157,7 @@ public sealed class PluginRequestDispatcher : IDisposable
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
             _gateway = gateway;
+            _gatewayLifetime = new CancellationTokenSource();
             _gatewayTerminatedHandler = () => OnGatewayTerminated(gateway);
             gateway.Terminated += _gatewayTerminatedHandler;
         }
@@ -177,6 +202,20 @@ public sealed class PluginRequestDispatcher : IDisposable
             _prewarmPausedContext = context;
         }
         _resourceHost.CloseAllSurfaces();
+        // The renderer that asked for remote inspections is gone: cancel their
+        // in-flight downloads, then release the remote packages behind
+        // admitted plans. The Go epoch, the Python transport and business
+        // tasks are deliberately untouched. The handle is cancelled before the
+        // drain and admission re-checks it under the registry lock, so no
+        // remote plan outlives this recovery.
+        CancellationTokenSource rendererLifetime;
+        lock (_gatewayGate)
+        {
+            rendererLifetime = _rendererLifetime;
+            _rendererLifetime = new CancellationTokenSource();
+        }
+        rendererLifetime.Cancel();
+        ReleaseLeases(_installLeases.RetirePlansWithDownloads());
     }
 
     internal void SetProjectContextAfterAuthorityTransition(PluginProjectContext? context)
@@ -197,6 +236,7 @@ public sealed class PluginRequestDispatcher : IDisposable
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         ArgumentNullException.ThrowIfNull(request);
+        RemoteInspectionScope? remoteScope = null;
         try
         {
             string? protectionMethod = request.Type switch
@@ -387,11 +427,21 @@ public sealed class PluginRequestDispatcher : IDisposable
                 }
                 throw RetiredExecution();
             }
+            // One remote inspection budget starts before the cold-start
+            // ensure: gateway start-up, download, backend inspection and
+            // admission share the same window, so the renderer's slightly
+            // longer wait never expires first. The renderer handle is taken
+            // now, so a recovery during start-up still retires this request.
+            if (request.Type == "plugin.install.github.inspect")
+            {
+                remoteScope = BeginRemoteInspection(token);
+            }
             if (_ensureGateway is not null)
             {
                 PluginProjectContext? context = _projectContext();
                 if (context is null) throw new PluginDispatchException("PLUGIN_NOT_READY", "Plugin project context is unavailable.");
-                await _ensureGateway(token).ConfigureAwait(false);
+                Task startup = _ensureGateway(remoteScope?.Token ?? token);
+                await (remoteScope is null ? startup : startup.WaitAsync(remoteScope.Token)).ConfigureAwait(false);
                 if (context != _projectContext()) throw StaleTask();
             }
             IPluginRpcGateway? gateway = CaptureGatewayOrNull();
@@ -427,7 +477,7 @@ public sealed class PluginRequestDispatcher : IDisposable
                 "plugin.install.inspect" => await InspectInstallAsync(
                     Read<PluginInspectInstallParams>(request.Payload), token).ConfigureAwait(false),
                 "plugin.install.github.inspect" => await InspectGitHubInstallAsync(
-                    Read<PluginGitHubInspectParams>(request.Payload), token).ConfigureAwait(false),
+                    Read<PluginGitHubInspectParams>(request.Payload), remoteScope!).ConfigureAwait(false),
                 "plugin.lifecycle.rollback" => await RollbackAsync(
                     gateway, Read<PluginRollbackParams>(request.Payload), token).ConfigureAwait(false),
                 "plugin.lifecycle.uninstall" => await UninstallAsync(
@@ -461,6 +511,22 @@ public sealed class PluginRequestDispatcher : IDisposable
                 "Plugin request was cancelled.",
                 "PLUGIN_REQUEST_CANCELLED");
         }
+        catch (OperationCanceledException) when (remoteScope is { RendererRetired: true })
+        {
+            // Renderer-only recovery while the gateway was still starting.
+            _reply.PostOperationFailed(
+                request.RequestId,
+                "Plugin install plan is stale for the current project session.",
+                "PLUGIN_INSTALL_PLAN_STALE");
+        }
+        catch (OperationCanceledException) when (remoteScope?.Token.IsCancellationRequested == true)
+        {
+            // The budget expired during gateway start-up, before any download.
+            _reply.PostOperationFailed(
+                request.RequestId,
+                $"远程插件服务启动超过 {_remoteInspectBudget.TotalSeconds:0} 秒预算，请稍后重试。",
+                "PLUGIN_INSTALL_INSPECT_TIMEOUT");
+        }
         catch (Exception ex)
         {
             SafeTrace(() => Trace.TraceError(DiagnosticEvent.Failure(
@@ -474,6 +540,10 @@ public sealed class PluginRequestDispatcher : IDisposable
                 request.RequestId,
                 "Plugin operation failed.",
                 "PLUGIN_OPERATION_FAILED");
+        }
+        finally
+        {
+            remoteScope?.Dispose();
         }
     }
 
@@ -588,39 +658,132 @@ public sealed class PluginRequestDispatcher : IDisposable
 
     private async Task<PluginRuntimeInstallPlan> InspectGitHubInstallAsync(
         PluginGitHubInspectParams request,
-        CancellationToken token)
+        RemoteInspectionScope scope)
     {
         if (_githubSource is null)
         {
             throw new PluginDispatchException(
                 "PLUGIN_GITHUB_SOURCE_UNAVAILABLE",
-                "GitHub 插件来源在当前运行模式下不可用。");
+                "远程插件来源在当前运行模式下不可用。");
         }
-        DownloadedPluginPackage? download = await _githubSource.DownloadLatestAsync(
-            request.Repository,
-            token).ConfigureAwait(false);
-        try
+        // The project binding is captured before the first byte is downloaded,
+        // so a plan can only ever be admitted for the project that asked for it.
+        HostInstallPlanBinding binding = CapturePluginBinding();
+        // A Python-only exit or a same-Go-epoch replacement retires only the
+        // transport: the registry's gateway generation is observed through the
+        // transport's own handle, so the download stops and never reaches it.
+        CancellationTokenSource? gatewayLifetime = CaptureGatewayLifetime(binding.Gateway);
+        // The authority operation lease is the registry's existing cancellation
+        // handle: every gateway or project transition retires its token, which
+        // aborts an in-flight download instead of letting it be admitted later.
+        if (gatewayLifetime is null
+            || !_authority.TryAcquire(
+                binding.Authority,
+                out ProductAuthorityEpoch.ProductAuthorityOperationLease? authorityLease)
+            || authorityLease is null)
         {
-            HostInstallPlanBinding binding = CapturePluginBinding();
-            string planId = NewInstallPlanId();
-            var plan = await binding.Gateway.InspectInstallAsync(
-                new PluginInspectInstallExecutionParams(
-                    binding.Context.ProjectKey,
-                    binding.Context.ProjectRevision,
-                    download.Path,
-                    planId),
-                token).ConfigureAwait(false);
-            VerifyPlanEcho(plan, planId);
-            plan = await BindPlanTargetAsync(binding, plan, token).ConfigureAwait(false);
-            DownloadedPluginPackage admittedPackage = download;
-            download = null;
-            AdmitInstallPlan(binding, plan, admittedPackage);
-            return plan with { SourceLocation = HostManagedSource };
+            throw StaleInstallPlan();
         }
-        finally
+        using (authorityLease)
+        // The scope already carries the outer token, the renderer handle and
+        // the budget started before the cold-start ensure; this link adds the
+        // authority epoch and the transport and is the only token used below.
+        using (var linked = CancellationTokenSource.CreateLinkedTokenSource(
+            scope.Token, authorityLease.Token, gatewayLifetime.Token))
         {
-            download?.Dispose();
+            CancellationToken token = linked.Token;
+            DownloadedPluginPackage? download = null;
+            try
+            {
+                download = await _githubSource.DownloadAsync(request.Repository, token)
+                    .ConfigureAwait(false);
+                // A transition during the download retired the binding; release
+                // the cache instead of inspecting it for the previous project.
+                token.ThrowIfCancellationRequested();
+                // The host owns the plan identity: the id is generated here, sent with
+                // the private inspection payload and its echo is verified before the
+                // plan is ever admitted to the lease registry.
+                string planId = NewInstallPlanId();
+                var plan = await binding.Gateway.InspectInstallAsync(
+                    new PluginInspectInstallExecutionParams(
+                        binding.Context.ProjectKey,
+                        binding.Context.ProjectRevision,
+                        download.Path,
+                        planId),
+                    token).WaitAsync(token).ConfigureAwait(false);
+                VerifyPlanEcho(plan, planId);
+                plan = await BindPlanTargetAsync(binding, plan, token).WaitAsync(token).ConfigureAwait(false);
+                // A backend that ignored cancellation and answered after the
+                // budget must not get its plan admitted either.
+                token.ThrowIfCancellationRequested();
+                DownloadedPluginPackage admittedPackage = download;
+                download = null;
+                AdmitInstallPlan(binding, plan, admittedPackage, () => !scope.RendererRetired);
+                return plan with { SourceLocation = HostManagedSource };
+            }
+            catch (OperationCanceledException) when (scope.RendererRetired && !scope.Outer.IsCancellationRequested)
+            {
+                // Renderer-only recovery: nobody is left to receive this plan.
+                throw StaleInstallPlan();
+            }
+            catch (OperationCanceledException)
+                when ((authorityLease.Token.IsCancellationRequested || gatewayLifetime.IsCancellationRequested)
+                    && !scope.Outer.IsCancellationRequested)
+            {
+                throw StaleInstallPlan();
+            }
+            catch (OperationCanceledException)
+                when (token.IsCancellationRequested && !scope.Outer.IsCancellationRequested)
+            {
+                throw new PluginDispatchException(
+                    "PLUGIN_INSTALL_INSPECT_TIMEOUT",
+                    $"远程 Release 检查超过 {_remoteInspectBudget.TotalSeconds:0} 秒预算，已放弃检查，请检查网络后重试。");
+            }
+            finally
+            {
+                // Any path that did not hand the package to a lease releases it.
+                download?.Dispose();
+            }
         }
+    }
+
+    private RemoteInspectionScope BeginRemoteInspection(CancellationToken token)
+    {
+        CancellationTokenSource rendererLifetime;
+        lock (_gatewayGate)
+        {
+            rendererLifetime = _rendererLifetime;
+        }
+        return new RemoteInspectionScope(token, rendererLifetime, _remoteInspectBudget);
+    }
+
+    /// <summary>
+    /// One in-flight remote inspection: the renderer handle taken when the
+    /// request arrived and the single wall-clock budget, which starts before
+    /// the cold-start ensure so gateway start-up, download, backend inspection
+    /// and admission share one window. Renderer-only recovery, a Python-only
+    /// exit and a same-epoch replacement all cancel it without touching Go.
+    /// </summary>
+    private sealed class RemoteInspectionScope : IDisposable
+    {
+        public RemoteInspectionScope(
+            CancellationToken outer,
+            CancellationTokenSource rendererLifetime,
+            TimeSpan budget)
+        {
+            Outer = outer;
+            RendererLifetime = rendererLifetime;
+            Cancellation = CancellationTokenSource.CreateLinkedTokenSource(outer, rendererLifetime.Token);
+            Cancellation.CancelAfter(budget);
+        }
+
+        public CancellationToken Outer { get; }
+        public CancellationTokenSource RendererLifetime { get; }
+        public CancellationTokenSource Cancellation { get; }
+        public CancellationToken Token => Cancellation.Token;
+        public bool RendererRetired => RendererLifetime.IsCancellationRequested;
+
+        public void Dispose() => Cancellation.Dispose();
     }
 
     private static string NewInstallPlanId()
@@ -1288,21 +1451,33 @@ public sealed class PluginRequestDispatcher : IDisposable
     {
         // Package plans belong to this Python transport; surface business tasks do not.
         ReleaseLeases(_installLeases.RetireGateway(gateway));
+        CancellationTokenSource? lifetime;
+        lock (_gatewayGate)
+        {
+            lifetime = ReferenceEquals(_gateway, gateway) ? _gatewayLifetime : null;
+        }
+        lifetime?.Cancel();
     }
 
     private void DetachGateway(IPluginRpcGateway? expected = null)
     {
         IPluginRpcGateway? gateway;
+        CancellationTokenSource? lifetime;
         lock (_gatewayGate)
         {
             if (expected is not null && !ReferenceEquals(_gateway, expected)) return;
             gateway = _gateway;
             _gateway = null;
+            lifetime = _gatewayLifetime;
+            _gatewayLifetime = null;
         }
         if (gateway is not null)
         {
             ReleaseLeases(_installLeases.ClearGatewayAfterAuthorityTransition(gateway));
         }
+        // Same Go epoch or not, the detached transport must not receive a
+        // late remote inspection.
+        lifetime?.Cancel();
         if (gateway is null)
         {
             return;
@@ -1330,14 +1505,15 @@ public sealed class PluginRequestDispatcher : IDisposable
     private void AdmitInstallPlan(
         HostInstallPlanBinding binding,
         PluginRuntimeInstallPlan plan,
-        DownloadedPluginPackage? package)
+        DownloadedPluginPackage? package,
+        Func<bool>? admitAllowed = null)
     {
         if (plan.BlockingReasons is { Count: > 0 })
         {
             package?.Dispose();
             return;
         }
-        if (!_installLeases.TryAdmit(binding, plan, package, out HostInstallPlanLease? replaced))
+        if (!_installLeases.TryAdmit(binding, plan, package, out HostInstallPlanLease? replaced, admitAllowed))
         {
             // Nothing was admitted and Python keeps no plan, so the orphaned
             // download is the only resource to release.
@@ -1399,6 +1575,16 @@ public sealed class PluginRequestDispatcher : IDisposable
     private IPluginRpcGateway? CaptureGatewayOrNull()
     {
         lock (_gatewayGate) return _gateway;
+    }
+
+    /// <summary>The cancellation handle of the binding's own transport, or null
+    /// when that gateway was already detached or replaced.</summary>
+    private CancellationTokenSource? CaptureGatewayLifetime(IPluginRpcGateway gateway)
+    {
+        lock (_gatewayGate)
+        {
+            return ReferenceEquals(_gateway, gateway) ? _gatewayLifetime : null;
+        }
     }
 
     internal sealed class PluginDispatchException : Exception
