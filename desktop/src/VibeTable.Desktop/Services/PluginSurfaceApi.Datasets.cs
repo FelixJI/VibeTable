@@ -11,7 +11,9 @@ internal sealed partial class PluginSurfaceApi
     private readonly Timer _datasetExpiry;
     private sealed record Dataset(JsonElement Content, JsonElement Validation, DateTimeOffset Expires, string RequestId);
 
-    private async Task<(string Handle, object Result)> OpenDatasetAsync(PluginSurfaceSession surface, SurfaceState state, string requestId, JsonElement parameters, CancellationToken token)
+    private async Task<(string Handle, Dataset Dataset, object Result)> OpenDatasetAsync(
+        ProductSidecarGenerationSnapshot generation, PluginSurfaceSession surface, SurfaceState state,
+        string requestId, JsonElement parameters, CancellationToken token)
     {
         ExactFile(parameters, "contract", "sources");
         lock (_datasetGate) CheckDatasetCapacity(state);
@@ -34,7 +36,6 @@ internal sealed partial class PluginSurfaceApi
             if (overhead > MaxBytes || source.GetProperty("items").EnumerateArray().Any(row => ReplyBytes(row) > MaxBytes - overhead))
                 throw Error("plugin_dataset_limit");
         }
-        var generation = _generation() ?? throw Error("plugin_session_stale");
         if (!generation.TryUseCurrent(() => _surfaces.TryUseCurrent(surface, () =>
         {
             lock (_datasetGate)
@@ -45,7 +46,7 @@ internal sealed partial class PluginSurfaceApi
                 return state.Datasets.TryAdd(handle, dataset);
             }
         }))) throw Error("plugin_session_stale");
-        return (handle, opened);
+        return (handle, dataset, opened);
     }
 
     private void CheckDatasetCapacity(SurfaceState state)
@@ -84,6 +85,26 @@ internal sealed partial class PluginSurfaceApi
     private bool LiveDataset(SurfaceState state, string handle, Dataset dataset) =>
         dataset.Expires > DatasetClock.GetUtcNow() && state.Datasets.TryGetValue(handle, out var current) && ReferenceEquals(current, dataset);
 
+    private void UseDatasetOwner(ProductSidecarGenerationSnapshot generation, PluginSurfaceSession surface,
+        SurfaceState state, string handle, Dataset? dataset, CancellationToken token, Action? action = null)
+    {
+        token.ThrowIfCancellationRequested();
+        if (generation.TryUseCurrent(() => _surfaces.TryUseCurrent(surface, () =>
+        {
+            lock (_datasetGate)
+            {
+                token.ThrowIfCancellationRequested();
+                if (state.Lifetime.IsCancellationRequested) return false;
+                if (dataset is null || !LiveDataset(state, handle, dataset)) throw Error("plugin_dataset_stale");
+                token.ThrowIfCancellationRequested();
+                action?.Invoke();
+                return true;
+            }
+        }))) return;
+        token.ThrowIfCancellationRequested();
+        throw Error("plugin_session_stale");
+    }
+
     // Subsequent request IDs can contain up to 128 UTF-16 units, each encoded as six ASCII bytes.
     private static int DatasetFrameBytes(object result) => Encoding.UTF8.GetByteCount(Reply("", result)) + 128 * 6;
 
@@ -97,20 +118,27 @@ internal sealed partial class PluginSurfaceApi
     private static int DatasetPageOverhead(string handle, JsonElement source, JsonElement versions) =>
         DatasetFrameBytes(DatasetPage(handle, source, versions, [], Math.Max(1000, source.GetProperty("items").GetArrayLength())));
 
-    private async Task<object?> UseDatasetAsync(PluginSurfaceSession surface, SurfaceState state, string method, JsonElement parameters, CancellationToken token)
+    private static (string Handle, Dataset Dataset) ReadDataset(SurfaceState state, string method, JsonElement parameters)
     {
         if (method == "dataset.page") ExactFile(parameters, "datasetId", "collection", "offset", "pageSize");
         else if (method == "dataset.export") ExactFile(parameters, "datasetId", "collection", "suggestedName");
         else ExactFile(parameters, "datasetId", "collection");
         string handle = parameters.GetProperty("datasetId").GetString() ?? throw Error("plugin_capability_invalid");
         if (!state.Datasets.TryGetValue(handle, out var dataset)) throw Error("plugin_dataset_stale");
+        return (handle, dataset);
+    }
+
+    private async Task<object?> UseDatasetAsync(ProductSidecarGenerationSnapshot generation, PluginSurfaceSession surface,
+        SurfaceState state, string method, (string Handle, Dataset Dataset) owner, JsonElement parameters, CancellationToken token)
+    {
+        var (handle, dataset) = owner;
         await ValidateDatasetAsync(surface, state, handle, dataset, token);
         string collection = parameters.GetProperty("collection").GetString() ?? throw Error("plugin_capability_invalid");
         JsonElement source = dataset.Content.GetProperty("sources").EnumerateArray().FirstOrDefault(item => item.GetProperty("collection").GetString() == collection);
         if (source.ValueKind != JsonValueKind.Object) throw Error("plugin_read_denied");
         var versions = dataset.Content.GetProperty("versions");
         if (method == "dataset.summary") return DatasetSummary(handle, source, versions);
-        if (method == "dataset.export") return await ExportDatasetAsync(surface, state, handle, dataset, source, parameters, token);
+        if (method == "dataset.export") return await ExportDatasetAsync(generation, surface, state, handle, dataset, source, parameters, token);
         int offset = parameters.GetProperty("offset").GetInt32(), size = parameters.GetProperty("pageSize").GetInt32();
         var rows = source.GetProperty("items");
         if (offset < 0 || offset > rows.GetArrayLength() || size < 1 || size > 200) throw Error("plugin_capability_invalid");
@@ -127,27 +155,20 @@ internal sealed partial class PluginSurfaceApi
         return DatasetPage(handle, source, versions, page, end == rows.GetArrayLength() ? null : end);
     }
 
-    private async Task<object?> ExportDatasetAsync(PluginSurfaceSession surface, SurfaceState state, string handle, Dataset dataset, JsonElement source, JsonElement parameters, CancellationToken token)
+    private async Task<object?> ExportDatasetAsync(ProductSidecarGenerationSnapshot generation, PluginSurfaceSession surface,
+        SurfaceState state, string handle, Dataset dataset, JsonElement source, JsonElement parameters, CancellationToken token)
     {
         if (!source.GetProperty("complete").GetBoolean()) throw Error("plugin_dataset_pending");
         // The broker may keep a settled grant after the dataset is released.
         var owner = new WeakReference<Dataset>(dataset);
-        void UseDatasetOwner(Action action)
+        void UseFileOwner(Action action)
         {
-            lock (_datasetGate)
-            {
-                token.ThrowIfCancellationRequested();
-                if (!owner.TryGetTarget(out var current) || !LiveDataset(state, handle, current))
-                {
-                    RemoveDataset(state, handle);
-                    throw Error("plugin_dataset_stale");
-                }
-                action();
-            }
+            owner.TryGetTarget(out var current);
+            UseDatasetOwner(generation, surface, state, handle, current, token, action);
         }
 
         var picked = await HandleFileAsync(surface, state, "file.pickWrite", JsonSerializer.SerializeToElement(new
-        { suggestedName = parameters.GetProperty("suggestedName").GetString(), mediaType = "text/csv" }), token, UseDatasetOwner);
+        { suggestedName = parameters.GetProperty("suggestedName").GetString(), mediaType = "text/csv" }), token, UseFileOwner);
         if (picked is null) return null;
         string grant = JsonSerializer.SerializeToElement(picked).GetProperty("grantId").GetString()!;
         if (!_surfaceFiles.TryGetValue(surface.SurfaceToken, out var ownedFiles) || !ownedFiles.TryGetValue(grant, out var file)) throw Error("plugin_session_stale");

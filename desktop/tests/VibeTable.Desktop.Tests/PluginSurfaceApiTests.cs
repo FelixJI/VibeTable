@@ -92,6 +92,52 @@ public sealed class PluginSurfaceApiTests
     }
 
     [TestMethod]
+    [DataRow("dataset.page", "expire", "plugin_dataset_stale")]
+    [DataRow("dataset.summary", "rebind", "plugin_session_stale")]
+    [DataRow("dataset.page", "cancel", "plugin_cancel_requested")]
+    public async Task DatasetRechecksTheOwnerAfterPreparingTheReply(string method, string interruption, string expectedCode)
+    {
+        using var f = new Fixture();
+        var clock = new ManualTimeProvider();
+        f.Api.DatasetClock = clock;
+        var context = new PluginRuntimeCommandContext("vibetable.command-context.v1", f.Context.ProjectKey, "orders",
+            [], null, "zh-CN", "dark", "comfortable", JsonSerializer.SerializeToElement(new { id = "local-user" }), "1.0");
+        void Bind(PluginRuntimeCommandContext current) =>
+            f.Surfaces.BindActiveCollection(f.Context.ProjectKey, f.Surface.PluginId, f.Surface.ActionId, current);
+        Bind(context);
+        string id = (await f.Call("dataset.open", DatasetRequest)).GetProperty("result").GetProperty("datasetId").GetString()!;
+        string summary = JsonSerializer.Serialize(new { datasetId = id, collection = "orders" });
+        string page = JsonSerializer.Serialize(new { datasetId = id, collection = "orders", offset = 0, pageSize = 200 });
+        string raw = f.Wire(method, method == "dataset.page" ? page : summary);
+        using var request = JsonDocument.Parse(raw);
+        string requestId = request.RootElement.GetProperty("requestId").GetString()!;
+        f.Http.AfterReadMethod = "dataset.validate";
+        f.Http.AfterCommitRead = () =>
+        {
+            int checks = 0;
+            f.BeforeGenerationUse = () =>
+            {
+                // The authority call checks its connection first. Interrupt the final reply check.
+                if (++checks != 2) return;
+                f.BeforeGenerationUse = null;
+                if (interruption == "expire") clock.Advance(TimeSpan.FromMinutes(5));
+                else if (interruption == "rebind") Bind(context with { Collection = "notes" });
+                else
+                {
+                    var cancelled = f.Call("request.cancel", JsonSerializer.Serialize(new { requestId })).GetAwaiter().GetResult();
+                    Assert.IsTrue(cancelled.GetProperty("result").GetProperty("cancelRequested").GetBoolean());
+                }
+            };
+        };
+
+        using var reply = JsonDocument.Parse(await f.Api.HandleAsync(f.Surface.SurfaceToken, f.Source, raw));
+        Assert.AreEqual(expectedCode, Code(reply.RootElement));
+        f.Http.AfterCommitRead = null;
+        Bind(context);
+        Assert.AreEqual("plugin_dataset_stale", Code(await f.Call("dataset.summary", summary)));
+    }
+
+    [TestMethod]
     [DataRow("{}")]
     [DataRow("{\"valid\":false}")]
     [DataRow("{\"valid\":false,\"valid\":true}")]
@@ -2402,6 +2448,7 @@ public sealed class PluginSurfaceApiTests
             Tasks.SetWorkspaceContext(next);
         }
         private bool _generationCurrent = true;
+        internal Action? BeforeGenerationUse { get; set; }
         private ProductSidecarGenerationSnapshot? _generation;
         private readonly ProductAuthorityEpoch _authority = new();
         private string? _taskId;
@@ -2420,7 +2467,11 @@ public sealed class PluginSurfaceApiTests
             _generation = new ProductSidecarGenerationSnapshot(this, 1,
                 new PocketBaseAdminContext(new Uri("http://127.0.0.1:1/bootstrap"), new Uri("http://127.0.0.1:1/"), "X-VibeTable-Session", "private-test-secret"),
                 new ProductSidecarIdentity(Guid.ParseExact(Context.ProjectKey["local:".Length..], "N").ToString("D"), Context.SessionGeneration, 1, "claim"), [],
-                action => _generationCurrent && action());
+                action =>
+                {
+                    BeforeGenerationUse?.Invoke();
+                    return _generationCurrent && action();
+                });
             Api = new(Surfaces, Tasks, () => _generation, this, Http,
                 preparePrint: (surface, _, token) => PreparePrint(surface, token),
                 showPrint: () => { Prints++; OnPrint?.Invoke(); },

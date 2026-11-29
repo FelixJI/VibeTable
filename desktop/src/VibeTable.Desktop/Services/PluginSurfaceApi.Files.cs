@@ -72,12 +72,12 @@ internal sealed partial class PluginSurfaceApi
             string runId = "plugin-file-" + Guid.NewGuid().ToString("N");
             JsonElement descriptor = await broker.IssueAsync(path, write, runId, token,
                 write ? parameters.GetProperty("mediaType").GetString() : "application/octet-stream",
-                action => generation.TryUseCurrent(() => _surfaces.TryUseCurrent(surface, () =>
+                action =>
                 {
-                    if (state.Lifetime.IsCancellationRequested) return false;
-                    if (useOwner is null) action(); else useOwner(action);
-                    return true;
-                }))).ConfigureAwait(false);
+                    if (useOwner is not null) { useOwner(action); return true; }
+                    return generation.TryUseCurrent(() => _surfaces.TryUseCurrent(surface, () =>
+                    { if (state.Lifetime.IsCancellationRequested) return false; action(); return true; }));
+                }).ConfigureAwait(false);
             string id = descriptor.GetProperty("grantId").GetString()!;
             var file = new SurfaceFile(broker, runId, id, write, surface.SurfaceToken, datasetOwned: useOwner is not null);
             // Retire may race the await; no orphan grant may enter a replacement surface.
@@ -135,11 +135,17 @@ internal sealed partial class PluginSurfaceApi
         }
         catch (Exception error)
         {
+            // The native outcome survives an error after replacement, including a lost acknowledgement.
+            if (submitting && active.DatasetOwned && active.Transfer is { } transfer
+                && await active.Broker.WasWriteCommittedAsync(transfer))
+            {
+                active.Complete = true;
+                return JsonSerializer.SerializeToElement(new { committed = true });
+            }
             owned.TryRemove(grantId, out _);
             await RevokeSurfaceFileAsync(active);
-            // The broker checks cancellation before the native replacement.
             bool datasetRejected = active.DatasetOwned && error is
-                OperationCanceledException or PluginSurfacePolicyException { Code: "plugin_dataset_stale" };
+                OperationCanceledException or PluginSurfacePolicyException { Code: "plugin_dataset_stale" or "plugin_session_stale" };
             if (submitting && !datasetRejected) throw Error("plugin_commit_unknown");
             throw;
         }

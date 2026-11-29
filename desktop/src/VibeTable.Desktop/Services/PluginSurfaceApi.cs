@@ -72,8 +72,7 @@ internal sealed partial class PluginSurfaceApi : IDisposable
         ApiRequest? request = null;
         bool admitted = false;
         string? createdCursor = null;
-        string? createdDataset = null;
-        string? usedDataset = null;
+        (string Handle, Dataset Dataset)? replyDataset = null;
         string? createdSnapshot = null;
         string? usedSnapshot = null;
         try
@@ -88,7 +87,7 @@ internal sealed partial class PluginSurfaceApi : IDisposable
             if (request.Contract != Contract) throw Error("plugin_api_unsupported");
             if (request.SurfaceToken != frameToken || string.IsNullOrWhiteSpace(requestId) || requestId.Length > 128)
                 throw Error("plugin_source_denied");
-            PluginSurfaceSession surface = CurrentSurface(frameToken, source);
+            PluginSurfaceSession surface = CurrentSurface(frameToken, source, out var requestGeneration);
             state = _states.GetOrAdd(frameToken, _ => new SurfaceState(surface));
             if (!_surfaces.IsActive(frameToken)) { RetireState(frameToken); throw Error("plugin_source_denied"); }
             // A surface prepared in background has no active collection until the user
@@ -176,14 +175,16 @@ internal sealed partial class PluginSurfaceApi : IDisposable
             switch (request.Method)
             {
                 case "dataset.open":
-                    (createdDataset, result) = await OpenDatasetAsync(surface, state, requestId, request.Params, deadline.Token);
+                    var openedDataset = await OpenDatasetAsync(requestGeneration, surface, state, requestId, request.Params, deadline.Token);
+                    replyDataset = (openedDataset.Handle, openedDataset.Dataset);
+                    result = openedDataset.Result;
                     break;
                 case "dataset.page":
                 case "dataset.summary":
                 case "dataset.export":
-                    if (request.Params.ValueKind == JsonValueKind.Object && request.Params.TryGetProperty("datasetId", out var datasetId)
-                        && datasetId.ValueKind == JsonValueKind.String) usedDataset = datasetId.GetString();
-                    result = await UseDatasetAsync(surface, state, request.Method, request.Params, deadline.Token);
+                    var datasetOwner = ReadDataset(state, request.Method, request.Params);
+                    replyDataset = datasetOwner;
+                    result = await UseDatasetAsync(requestGeneration, surface, state, request.Method, datasetOwner, request.Params, deadline.Token);
                     if (request.Method == "dataset.export" && result is JsonElement datasetReceipt && datasetReceipt.TryGetProperty("committed", out var savedDataset) && savedDataset.GetBoolean()) committed = true;
                     break;
                 case "snapshot.open":
@@ -473,18 +474,22 @@ internal sealed partial class PluginSurfaceApi : IDisposable
                     }
                 default: throw Error("plugin_api_unsupported");
             }
-            if (!committed && (request.Method == "data.query" || request.Method.StartsWith("dataset.", StringComparison.Ordinal) || request.Method.StartsWith("snapshot.", StringComparison.Ordinal))) deadline.Token.ThrowIfCancellationRequested();
-            if (!committed && !printOpened) CurrentSurface(frameToken, source);
+            if (!committed && (request.Method == "data.query" || request.Method.StartsWith("snapshot.", StringComparison.Ordinal))) deadline.Token.ThrowIfCancellationRequested();
+            if (!committed && !printOpened && replyDataset is null) CurrentSurface(frameToken, source);
             string response = request.Method is "file.read" or "attachments.read"
                 ? ReadBlockReply(requestId, result) : Reply(requestId, result);
             if (Encoding.UTF8.GetByteCount(response) > MaxBytes) throw Error("plugin_message_too_large");
+            if (!committed && replyDataset is { } owner)
+                UseDatasetOwner(requestGeneration, surface, state, owner.Handle, owner.Dataset, deadline.Token);
             return response;
         }
         catch (Exception ex)
         {
             if (createdCursor is not null) state?.Cursors.TryRemove(createdCursor, out _);
-            if (state is not null && createdDataset is not null) RemoveDataset(state, createdDataset);
-            if (state is not null && usedDataset is not null && ex is OperationCanceledException) RemoveDataset(state, usedDataset);
+            if (state is not null && replyDataset is { } owner
+                && (request?.Method == "dataset.open" || ex is OperationCanceledException
+                    or PluginSurfacePolicyException { Code: "plugin_dataset_stale" or "plugin_session_stale" }))
+                RemoveDataset(state, owner.Handle);
             if (createdSnapshot is not null) state?.Snapshots.TryRemove(createdSnapshot, out _);
             // A cancellation that landed between the endorsed slice and its delivery ends the
             // existing handle too: a page the plugin never received is not re-served from it.
@@ -532,7 +537,9 @@ internal sealed partial class PluginSurfaceApi : IDisposable
         return null;
     }
 
-    private PluginSurfaceSession CurrentSurface(string token, string source)
+    private PluginSurfaceSession CurrentSurface(string token, string source) => CurrentSurface(token, source, out _);
+
+    private PluginSurfaceSession CurrentSurface(string token, string source, out ProductSidecarGenerationSnapshot currentGeneration)
     {
         if (!_surfaces.TryGet(token, out var surface) || surface is null || surface.ApiVersion != "3.x"
             || surface.Context is null || string.IsNullOrWhiteSpace(surface.InstallationId) || !IsSameDocumentSource(surface.DocumentUri, source)) throw Error("plugin_source_denied");
@@ -540,6 +547,7 @@ internal sealed partial class PluginSurfaceApi : IDisposable
         if (generation is null || generation.Identity.SessionEpoch != surface.Context.SessionGeneration
             || $"local:{Guid.Parse(generation.Identity.WorkspaceId):N}" != surface.ProjectKey
             || !generation.TryUseCurrent(() => true)) throw Error("plugin_session_stale");
+        currentGeneration = generation;
         return surface;
     }
 
