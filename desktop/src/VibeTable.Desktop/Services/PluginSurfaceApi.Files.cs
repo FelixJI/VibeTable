@@ -10,13 +10,15 @@ internal sealed partial class PluginSurfaceApi
     private readonly INativeProductFileHost? _fileHost;
     private readonly Func<Func<string?>, Task<string?>>? _pickFile;
     private readonly ConcurrentDictionary<string, ConcurrentDictionary<string, SurfaceFile>> _surfaceFiles = new();
-    private sealed class SurfaceFile(HostSessionFileBroker broker, string runId, string grantId, bool write, string surfaceToken)
+    private sealed class SurfaceFile(HostSessionFileBroker broker, string runId, string grantId, bool write,
+        string surfaceToken, bool datasetOwned = false)
     {
         internal HostSessionFileBroker Broker { get; } = broker;
         internal string RunId { get; } = runId;
         internal string GrantId { get; } = grantId;
         internal bool Write { get; } = write;
         internal string SurfaceToken { get; } = surfaceToken;
+        internal bool DatasetOwned { get; } = datasetOwned;
         internal SemaphoreSlim Gate { get; } = new(1);
         internal string? Transfer { get; set; }
         internal bool Complete { get; set; }
@@ -77,7 +79,7 @@ internal sealed partial class PluginSurfaceApi
                     return true;
                 }))).ConfigureAwait(false);
             string id = descriptor.GetProperty("grantId").GetString()!;
-            var file = new SurfaceFile(broker, runId, id, write, surface.SurfaceToken);
+            var file = new SurfaceFile(broker, runId, id, write, surface.SurfaceToken, datasetOwned: useOwner is not null);
             // Retire may race the await; no orphan grant may enter a replacement surface.
             if (!generation.TryUseCurrent(() => _surfaces.TryUseCurrent(surface, () =>
                 !state.Lifetime.IsCancellationRequested && owned.Count < 8 && owned.TryAdd(id, file))))
@@ -135,7 +137,10 @@ internal sealed partial class PluginSurfaceApi
         {
             owned.TryRemove(grantId, out _);
             await RevokeSurfaceFileAsync(active);
-            if (submitting && error is not PluginSurfacePolicyException { Code: "plugin_dataset_stale" }) throw Error("plugin_commit_unknown");
+            // The broker checks cancellation before the native replacement.
+            bool datasetRejected = active.DatasetOwned && error is
+                OperationCanceledException or PluginSurfacePolicyException { Code: "plugin_dataset_stale" };
+            if (submitting && !datasetRejected) throw Error("plugin_commit_unknown");
             throw;
         }
         finally { active.Gate.Release(); }

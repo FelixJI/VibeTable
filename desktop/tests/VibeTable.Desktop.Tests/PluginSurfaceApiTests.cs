@@ -70,6 +70,28 @@ public sealed class PluginSurfaceApiTests
     }
 
     [TestMethod]
+    public async Task DatasetRejectsValidationAfterTheSurfaceBindsADifferentCollection()
+    {
+        using var f = new Fixture();
+        var context = new PluginRuntimeCommandContext("vibetable.command-context.v1", f.Context.ProjectKey, "orders",
+            [], null, "zh-CN", "dark", "comfortable", JsonSerializer.SerializeToElement(new { id = "local-user" }), "1.0");
+        void Bind(PluginRuntimeCommandContext current) =>
+            f.Surfaces.BindActiveCollection(f.Context.ProjectKey, f.Surface.PluginId, f.Surface.ActionId, current);
+        Bind(context);
+        string id = (await f.Call("dataset.open", DatasetRequest)).GetProperty("result").GetProperty("datasetId").GetString()!;
+        f.Http.OnCall = (call, _) =>
+        {
+            if (call.GetProperty("method").GetString() == "dataset.validate") Bind(context with { Collection = "notes" });
+            return Task.CompletedTask;
+        };
+        string parameters = JsonSerializer.Serialize(new { datasetId = id, collection = "orders" });
+        Assert.AreEqual("plugin_session_stale", Code(await f.Call("dataset.summary", parameters)));
+        f.Http.OnCall = null;
+        Bind(context);
+        Assert.AreEqual("plugin_dataset_stale", Code(await f.Call("dataset.summary", parameters)));
+    }
+
+    [TestMethod]
     [DataRow("{}")]
     [DataRow("{\"valid\":false}")]
     [DataRow("{\"valid\":false,\"valid\":true}")]

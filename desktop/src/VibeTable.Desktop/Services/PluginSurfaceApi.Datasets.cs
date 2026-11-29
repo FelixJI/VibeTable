@@ -73,6 +73,7 @@ internal sealed partial class PluginSurfaceApi
             if (!LiveDataset(state, handle, dataset)) throw Error("plugin_dataset_stale");
             var reply = await CallAsync(surface, "dataset.validate", dataset.Validation, token);
             token.ThrowIfCancellationRequested();
+            if (!_surfaces.TryUseCurrent(surface, () => true)) throw Error("plugin_session_stale");
             if (!LiveDataset(state, handle, dataset) || reply.ValueKind != JsonValueKind.Object
                 || !reply.TryGetProperty("valid", out var valid) || valid.ValueKind != JsonValueKind.True
                 || reply.EnumerateObject().Count(property => property.NameEquals("valid")) != 1) throw Error("plugin_dataset_stale");
@@ -129,11 +130,14 @@ internal sealed partial class PluginSurfaceApi
     private async Task<object?> ExportDatasetAsync(PluginSurfaceSession surface, SurfaceState state, string handle, Dataset dataset, JsonElement source, JsonElement parameters, CancellationToken token)
     {
         if (!source.GetProperty("complete").GetBoolean()) throw Error("plugin_dataset_pending");
+        // The broker may keep a settled grant after the dataset is released.
+        var owner = new WeakReference<Dataset>(dataset);
         void UseDatasetOwner(Action action)
         {
             lock (_datasetGate)
             {
-                if (!LiveDataset(state, handle, dataset))
+                token.ThrowIfCancellationRequested();
+                if (!owner.TryGetTarget(out var current) || !LiveDataset(state, handle, current))
                 {
                     RemoveDataset(state, handle);
                     throw Error("plugin_dataset_stale");
