@@ -109,6 +109,29 @@ func (installation pluginInstallation) grant(table, active string) *pluginReadGr
 	return installation.grantFor(table, active, "read", "query")
 }
 
+// explicitReadGrant merges read+query entries naming the table or its active
+// alias. A wildcard entry neither denies nor extends the explicitly granted fields.
+func (installation pluginInstallation) explicitReadGrant(table, active string) *pluginReadGrant {
+	var merged *pluginReadGrant
+	for _, grant := range installation.grants() {
+		if grant.Collection != table && !(grant.Collection == "$active" && table == active) {
+			continue
+		}
+		if !pluginHas(grant.Operations, "read") || !pluginHas(grant.Operations, "query") || pluginHas(grant.Fields, "*") || pluginHas(grant.Fields, "$configured") {
+			continue
+		}
+		if merged == nil {
+			merged = &pluginReadGrant{Collection: table, Operations: []string{"read", "query"}, outputFields: installation.ModelOutputFields, Fields: []string{}}
+		}
+		for _, field := range grant.Fields {
+			if !pluginHas(merged.Fields, field) {
+				merged.Fields = append(merged.Fields, field)
+			}
+		}
+	}
+	return merged
+}
+
 func (installation pluginInstallation) grantFor(table, active string, operations ...string) *pluginReadGrant {
 	var merged *pluginReadGrant
 	for _, grant := range installation.grants() {

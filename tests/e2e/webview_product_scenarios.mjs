@@ -12305,7 +12305,7 @@ const scenarios = {
 
   "55-plugin-surface-outputs": (page, recorder, _network, runtime) => runPluginSurfaceOutputs(page, recorder, runtime, { waitForShell, createSimpleTable, createV2Field, applyProductMutation, rawBridgeRequest }),
   "56-plugin-transactions": (page, recorder, _network, runtime) => runPluginTransactions(page, recorder, runtime, { waitForShell, rawBridgeRequest }, capacityFixture),
-  "57-plugin-datasets": (page, recorder, _network, runtime) => runPluginDatasets(page, recorder, runtime, { waitForShell, rawBridgeRequest, applyProductMutation }),
+  "57-plugin-datasets": (page, recorder, _network, runtime) => runPluginDatasets(page, recorder, runtime, { waitForShell, rawBridgeRequest, applyProductMutation, createV2Field }),
   "58-plugin-integration-evidence": (page, recorder, _network, runtime) => runPluginIntegration(page, recorder, runtime, { waitForShell, createSimpleTable, createV2Field, applyProductMutation, rawBridgeRequest }),
 
 };
