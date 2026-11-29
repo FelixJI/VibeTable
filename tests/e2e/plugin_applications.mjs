@@ -228,8 +228,50 @@ export async function exerciseApplicationConfirmationExpiry(page, frame, recorde
       && unchanged(confirmedAudit, await audit()), { repeated, receipt, task: confirmedTask });
 }
 
+export async function relocateApplicationWorkspace(page, recorder, runtime, helpers, state, statePath) {
+  const runRoot = await fs.realpath(path.dirname(statePath));
+  const source = await fs.realpath(state.workspaceRoot);
+  const managed = path.join(runRoot, "host", "local-data", "shell", "workspaces");
+  recorder.check("source is the seeded picker or managed workspace in this run",
+    path.relative(path.join(runRoot, "workspace"), source) === ""
+      || (path.relative(managed, path.dirname(source)) === "" && path.basename(source) === state.workspaceId));
+  const center = page.getByTestId("workspace-center");
+  const card = center.locator("article").filter({ has: page.getByTestId("workspace-delete-" + state.workspaceId) });
+  await helpers.openWorkspaceCenterFromSwitcher(page);
+  await card.getByText(state.workspaceRoot, { exact: true }).waitFor({ state: "visible" });
+  const closed = await helpers.replicaUiMethod(page, recorder, "workspace.close", () =>
+    center.getByRole("button", { name: /关闭当前工作区|Close current workspace/ }).click());
+  recorder.check("original workspace epoch is closed before copying its audit and package data",
+    closed.result.state === "closed" && closed.result.workspaceId === null
+      && closed.result.sessionEpoch === state.sessionEpoch, { closed: closed.result });
+
+  const target = path.join(runRoot, "relocated");
+  await fs.cp(source, target, { recursive: true, force: false, errorOnExist: true,
+    async filter(entry) {
+      if ((await fs.lstat(entry)).isSymbolicLink()) throw new Error("unexpected link in synthetic workspace");
+      return true;
+    },
+  });
+  const manifest = JSON.parse(await fs.readFile(path.join(target, ".vibetable", "workspace.json"), "utf8"));
+  recorder.check("offline workspace copy preserves the original UUID", manifest.workspaceId === state.workspaceId);
+  await fs.writeFile(path.join(runtime.controlsDir, "workspace-root.txt"), target + "\n");
+  await page.getByTestId("workspace-connect").click();
+  const registered = await helpers.replicaUiMethod(page, recorder, "workspace.register",
+    () => page.getByTestId("workspace-flow-confirm").click());
+  recorder.check("picker registers the existing workspace under its original UUID",
+    registered.result.status === "registered" && registered.result.workspaceId === state.workspaceId);
+  await card.getByText(target, { exact: true }).waitFor({ state: "visible" });
+  const { session } = await helpers.activateWorkspaceThroughUi(page, {
+    method: "workspace.open", waitForHydration: true,
+    activate: () => card.getByRole("button", { name: /E2E Product Workspace/ }).click(),
+  });
+  recorder.check("registered copy reopens writable under the original UUID at a fresh epoch",
+    session.workspaceId === state.workspaceId && session.sessionEpoch > closed.result.sessionEpoch && session.writable);
+  return { target, session };
+}
+
 async function verifyRelocatedUpgrade(page, recorder, runtime, helpers, state, statePath, current) {
-  const { listRetainedPluginPackages, replicaUiMethod, activateWorkspaceThroughUi,
+  const { listRetainedPluginPackages,
     beginBridgeMessageCapture, waitForCapturedBridgeMessage } = helpers;
   const original = await listRetainedPluginPackages(state.workspaceRoot);
   const bytes = new Map(await Promise.all(original.packages.map(async name =>
@@ -240,29 +282,7 @@ async function verifyRelocatedUpgrade(page, recorder, runtime, helpers, state, s
   const oldest = member(state.packageHash), previous = member(current.packageHash);
   recorder.check("source has distinct current and rollback archives before relocation",
     oldest !== previous && bytes.has(oldest) && bytes.has(previous));
-  const target = path.join(path.dirname(statePath), "relocated");
-  await fs.mkdir(target);
-  await fs.writeFile(path.join(runtime.controlsDir, "workspace-root.txt"), target + "\n");
-  await page.getByTestId("nav-settings").click();
-  await page.getByTestId("settings-nav-storage").click();
-  const preview = await replicaUiMethod(page, recorder, "workspace.storage.preview",
-    () => page.getByTestId("workspace-storage-relocate-preview").click());
-  recorder.check("relocation plan binds the selected synthetic roots to the same UUID",
-    preview.result.workspaceId === state.workspaceId && preview.result.action === "relocate"
-      && path.relative(state.workspaceRoot, preview.result.source.selectedRoot) === ""
-      && path.relative(target, preview.result.target.selectedRoot) === "");
-  await page.getByTestId("workspace-storage-confirmation").locator("input").fill("E2E Product Workspace");
-  const applied = await replicaUiMethod(page, recorder, "workspace.storage.apply",
-    () => page.getByTestId("workspace-storage-relocate-apply").click());
-  recorder.check("storage relocation commits the registered workspace copy",
-    applied.result.status === "applied" && applied.result.workspaceId === state.workspaceId);
-  await page.getByTestId("nav-home").click();
-  const card = page.getByTestId("workspace-center").getByRole("button", { name: /E2E Product Workspace/ });
-  const { session } = await activateWorkspaceThroughUi(page, {
-    method: "workspace.open", waitForHydration: true, activate: () => card.click(),
-  });
-  recorder.check("relocated workspace reopens the original UUID at a fresh epoch",
-    session.workspaceId === state.workspaceId && session.sessionEpoch > state.sessionEpoch);
+  const { target, session } = await relocateApplicationWorkspace(page, recorder, runtime, helpers, state, statePath);
   await page.getByTestId("nav-tables").click();
   await helpers.selectTable(page, "Application Tasks");
   await selectPlugin(page, A);
