@@ -680,8 +680,9 @@ def test_bootstrap_runs_npm_with_the_locked_node_toolchain(
         and env["PATH"].split(automation_project.os.pathsep)[:2] == [str(npm_bin), str(node.parent)]
         for _command, env in npm_calls
     )
-    # Bootstrap no longer installs the race-only w64devkit; the race lanes and
-    # the serial release smoke install it at their consumption points.
+    # Bootstrap never installs w64devkit; the race lanes, the E2E shards that
+    # prepare the native UIA observer (S42 native document helper included),
+    # the quality lane and the serial release smoke install it where consumed.
     assert (("install-w64devkit",), None) not in observed
 
 
@@ -1488,7 +1489,10 @@ def test_artifacts_directory_is_explicit_and_repository_relative(
     ("lane", "expected"),
     [
         ("core", ["bootstrap", "npm-ci", "npm-ci", "npm-ci", "npm-ci", "npm-ci", "npm-ci"]),
-        ("quality", ["bootstrap", "npm-ci", "npm-ci", "npm-ci", "npm-ci", "npm-ci", "npm-ci"]),
+        (
+            "quality",
+            ["bootstrap", "w64devkit", "npm-ci", "npm-ci", "npm-ci", "npm-ci", "npm-ci", "npm-ci"],
+        ),
         ("race-a", ["w64devkit"]),
         ("race-b", ["w64devkit"]),
         ("race-c", ["w64devkit"]),
@@ -1499,7 +1503,7 @@ def test_artifacts_directory_is_explicit_and_repository_relative(
         ("race-h", ["w64devkit"]),
         ("resilience", ["uv-sync", "npm-ci", "npm-ci", "npm-ci", "npm-ci"]),
         ("data-io", ["uv-sync", "npm-ci"]),
-        ("file-io", ["uv-sync", "npm-ci", "npm-ci", "npm-ci"]),
+        ("file-io", ["w64devkit", "uv-sync", "npm-ci", "npm-ci", "npm-ci"]),
         ("release", []),
     ],
 )
@@ -1563,6 +1567,7 @@ def test_resilience_prepare_restores_the_example_plugins_its_e2e_rebuilds(
     )
     monkeypatch.setattr(automation_project, "_run", record_run)
 
+    monkeypatch.setattr(automation_project, "_install_w64devkit", lambda: None)
     automation_project._prepare_smoke_lane("resilience")
 
     assert observed == [

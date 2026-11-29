@@ -1090,13 +1090,13 @@ def test_uia_document_text_returns_documents_only_from_a_complete_frame(
         return SimpleNamespace(stdout=frame)
 
     with monkeypatch.context() as patch:
-        patch.setattr(runner, "_native_uia_observer_prepared", True)
+        patch.setattr(runner, "_native_document_observer_prepared", True)
         patch.setattr(runner.subprocess, "run", capture)
         documents = runner._DocumentNativeWindows.__new__(
             runner._DocumentNativeWindows
         ).document_text(7)
     # The complete hidden observer must exit 0 before its unchanged frame is parsed.
-    assert captured["command"] == [str(runner.NATIVE_UIA_OBSERVER_EXE), "7"]
+    assert captured["command"] == [str(runner.NATIVE_DOCUMENT_OBSERVER_EXE), "7"]
     assert captured["timeout"] == 5
     assert captured["check"] is True
     assert captured["creationflags"] == subprocess.CREATE_NO_WINDOW
@@ -1110,7 +1110,7 @@ def test_uia_document_text_rejects_legacy_json_output(
         return SimpleNamespace(stdout='[{"name":"a.txt","text":"legacy"}]')
 
     with monkeypatch.context() as patch:
-        patch.setattr(runner, "_native_uia_observer_prepared", True)
+        patch.setattr(runner, "_native_document_observer_prepared", True)
         patch.setattr(runner.subprocess, "run", capture)
         with pytest.raises(ValueError, match="not a single VIBETABLE_UIA1 frame"):
             runner._DocumentNativeWindows.__new__(runner._DocumentNativeWindows).document_text(7)
@@ -1132,7 +1132,7 @@ def test_uia_document_text_never_parses_a_complete_frame_from_nonzero_exit(
         parsed = True
         return []
 
-    monkeypatch.setattr(runner, "_native_uia_observer_prepared", True)
+    monkeypatch.setattr(runner, "_native_document_observer_prepared", True)
     monkeypatch.setattr(runner.subprocess, "run", fail)
     monkeypatch.setattr(runner, "_parse_uia_document_frame", parse)
     with pytest.raises(subprocess.CalledProcessError):
@@ -1147,8 +1147,13 @@ def test_native_uia_preparation_builds_current_sources_once_and_rejects_stale_ou
     output = tmp_path / "observer/output/NativeUiaObserver.exe"
     output.parent.mkdir(parents=True)
     output.write_bytes(b"stale executable")
+    native_output = output.with_name("NativeDocumentObserver.exe")
+    native_output.write_bytes(b"native executable")
     commands = []
     monkeypatch.setattr(runner, "_resolve_executable", lambda name, **_kwargs: name)
+    compiler = tmp_path / "g++.exe"
+    compiler.touch()
+    monkeypatch.setattr("qa.next._resolve", lambda _name: str(tmp_path / "gcc.exe"))
 
     def build(command, **kwargs):
         commands.append(command)
@@ -1158,23 +1163,36 @@ def test_native_uia_preparation_builds_current_sources_once_and_rejects_stale_ou
 
     monkeypatch.setattr(runner, "NATIVE_UIA_OBSERVER_DIRECTORY", tmp_path / "observer")
     monkeypatch.setattr(runner, "NATIVE_UIA_OBSERVER_EXE", output)
+    monkeypatch.setattr(runner, "NATIVE_DOCUMENT_OBSERVER_EXE", native_output)
     monkeypatch.setattr(runner, "_native_uia_observer_prepared", False)
+    monkeypatch.setattr(runner, "_native_document_observer_prepared", False)
     monkeypatch.setattr(runner.subprocess, "run", build)
     if failed:
         with pytest.raises(subprocess.CalledProcessError):
             runner._prepare_native_uia_observer()
+        with pytest.raises(subprocess.CalledProcessError):
+            runner._prepare_native_document_observer()
         with pytest.raises(OSError, match="not prepared"):
             runner._DocumentNativeWindows.__new__(runner._DocumentNativeWindows).document_text(7)
     else:
         runner._prepare_native_uia_observer()
         runner._prepare_native_uia_observer()
-    assert len(commands) == 1
+        runner._prepare_native_document_observer()
+        runner._prepare_native_document_observer()
+    assert len(commands) == 2
     assert commands[0][:3] == ["dotnet", "build", str(runner.NATIVE_UIA_OBSERVER_PROJECT)]
     assert "-p:RestoreLockedMode=true" in commands[0]
     assert commands[0][commands[0].index("--artifacts-path") + 1] == str(
         tmp_path / "observer/artifacts"
     )
+    if not failed:
+        # The native S42 document helper is compiled from current sources with
+        # the pinned w64devkit g++ in the same preparation; it is never launched.
+        assert commands[1][0] == str(compiler)
+        assert commands[1][commands[1].index("-o") + 1] == str(runner.NATIVE_DOCUMENT_OBSERVER_EXE)
+        assert str(runner.NATIVE_DOCUMENT_OBSERVER_SOURCE) in commands[1]
     assert runner._native_uia_observer_prepared is (not failed)
+    assert runner._native_document_observer_prepared is (not failed)
 
 
 @pytest.mark.parametrize("failed", [False, True])
@@ -1196,7 +1214,10 @@ def test_acceptance_prepares_uia_before_native_scenario_and_fails_closed_on_buil
         return _passing_scenario_result(scenario)
 
     _patch_acceptance_preflight(monkeypatch, run_scenario=scenario)
-    monkeypatch.setattr(runner, "_prepare_native_uia_observer", prepare)
+    if scenario_id == "42-file-document-native-operations":
+        monkeypatch.setattr(runner, "_prepare_native_document_observer", prepare)
+    else:
+        monkeypatch.setattr(runner, "_prepare_native_uia_observer", prepare)
     code, report = runner.run_product_acceptance(
         package_root=tmp_path / "package",
         evidence_root=tmp_path / "evidence",
@@ -3884,6 +3905,7 @@ def _patch_acceptance_preflight(
     monkeypatch.setattr(runner.shutil, "which", lambda _name: "node")
     monkeypatch.setattr(runner, "run_scenario", run_scenario)
     monkeypatch.setattr(runner, "_prepare_native_uia_observer", lambda: None)
+    monkeypatch.setattr(runner, "_prepare_native_document_observer", lambda: None)
     if host_presentation_restart is not None:
         monkeypatch.setattr(
             runner,
@@ -6845,12 +6867,12 @@ def test_native_document_provider_reads_owned_edit_with_precompiled_observer(
     monkeypatch: pytest.MonkeyPatch, startup_delay_ms: int
 ) -> None:
     # Preparation builds current sources once; it never launches/prewarms the observer.
-    runner._prepare_native_uia_observer()
+    runner._prepare_native_document_observer()
     run = subprocess.run
     captured = {}
 
     def observe(command, **kwargs):
-        assert command == [str(runner.NATIVE_UIA_OBSERVER_EXE), str(hwnd)]
+        assert command == [str(runner.NATIVE_DOCUMENT_OBSERVER_EXE), str(hwnd)]
         assert kwargs["timeout"] == 5
         assert kwargs["check"] is True
         assert kwargs["creationflags"] == subprocess.CREATE_NO_WINDOW
@@ -6899,7 +6921,7 @@ def test_native_document_provider_reads_owned_edit_with_precompiled_observer(
 @pytest.mark.skipif(runner.os.name != "nt", reason="Windows UIA owned rejection fixture")
 @pytest.mark.parametrize("mode", ["multiple", "absent"])
 def test_native_document_observer_rejects_ambiguous_or_absent_owned_provider(mode: str) -> None:
-    runner._prepare_native_uia_observer()
+    runner._prepare_native_document_observer()
     with _owned_native_uia_window(_native_edit_fixture_command(mode=mode)) as (native, hwnd):
         if mode == "multiple":
             with pytest.raises(subprocess.CalledProcessError) as caught:
@@ -7060,6 +7082,7 @@ internal sealed class EmptyBoundsButtonPeer(EmptyBoundsButton owner) : ButtonAut
 def test_native_document_observer_rejects_over_limit_value_pattern(
     native_value_only_fixture: Path, tmp_path: Path
 ) -> None:
+    runner._prepare_native_document_observer()
     runner._prepare_native_uia_observer()
     with _owned_native_uia_window([str(native_value_only_fixture)]) as (native, hwnd):
         with pytest.raises(subprocess.CalledProcessError) as caught:

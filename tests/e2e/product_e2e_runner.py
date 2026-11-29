@@ -41,7 +41,13 @@ CDP_TIMEOUT_SECONDS = 60.0
 NATIVE_UIA_OBSERVER_PROJECT = ROOT / "qa/native-uia-observer/NativeUiaObserver.csproj"
 NATIVE_UIA_OBSERVER_DIRECTORY = ROOT / "build/qa/native-uia-observer"
 NATIVE_UIA_OBSERVER_EXE = NATIVE_UIA_OBSERVER_DIRECTORY / "output/NativeUiaObserver.exe"
+# The S42 Shell-open document read is the only cold-critical observer: a native
+# UI Automation COM helper (w64devkit g++ + the SDK's uiautomationclient.h, no
+# CLR/WPF assembly set and no managed client-side provider registration).
+NATIVE_DOCUMENT_OBSERVER_SOURCE = ROOT / "qa/native-uia-observer/document_observer.cpp"
+NATIVE_DOCUMENT_OBSERVER_EXE = NATIVE_UIA_OBSERVER_DIRECTORY / "output/NativeDocumentObserver.exe"
 _native_uia_observer_prepared = False
+_native_document_observer_prepared = False
 NORMAL_CLOSE_CONTROL_FILE = "host-normal-close.request"
 LIFECYCLE_EXIT_TIMEOUT_SECONDS = 35.0
 # One correlated budget bounds the S42 DoPreview result AND helper window
@@ -1517,8 +1523,58 @@ def _prepare_native_uia_observer() -> None:
         str(NATIVE_UIA_OBSERVER_EXE.parent),
         "--nologo",
     ]
+    _build_observer(command, NATIVE_UIA_OBSERVER_EXE, "build")
+    _native_uia_observer_prepared = True
+
+
+def _prepare_native_document_observer() -> None:
+    from qa.next import _resolve
+
+    global _native_document_observer_prepared
+    if _native_document_observer_prepared:
+        return
+    NATIVE_DOCUMENT_OBSERVER_EXE.parent.mkdir(parents=True, exist_ok=True)
+    compiler = Path(_resolve("gcc")).with_name("g++.exe")
+    if not compiler.is_file():
+        from scripts.automation_project import _install_w64devkit, _w64devkit_gcc
+
+        _install_w64devkit()
+        compiler = _w64devkit_gcc().with_name("g++.exe")
+    native_command = [
+        str(compiler),
+        "-std=c++17",
+        "-O2",
+        "-Wall",
+        "-Wextra",
+        "-Werror",
+        "-static",
+        "-o",
+        str(NATIVE_DOCUMENT_OBSERVER_EXE),
+        str(NATIVE_DOCUMENT_OBSERVER_SOURCE),
+        "-lole32",
+        "-loleaut32",
+        "-lcrypt32",
+        "-luuid",
+    ]
+    _build_observer(
+        native_command,
+        NATIVE_DOCUMENT_OBSERVER_EXE,
+        "build-native",
+        {
+            **os.environ,
+            "PATH": str(compiler.parent) + os.pathsep + os.environ.get("PATH", ""),
+            "COMPILER_PATH": str(compiler.parent),
+        },
+    )
+    _native_document_observer_prepared = True
+
+
+def _build_observer(
+    command: list[str], output: Path, log: str, env: dict[str, str] | None = None
+) -> None:
     result = subprocess.run(
         command,
+        env=env,
         cwd=ROOT,
         capture_output=True,
         text=True,
@@ -1527,13 +1583,16 @@ def _prepare_native_uia_observer() -> None:
         timeout=120,
         creationflags=subprocess.CREATE_NO_WINDOW,
     )
-    (NATIVE_UIA_OBSERVER_DIRECTORY / "build.stdout.log").write_text(result.stdout, encoding="utf-8")
-    (NATIVE_UIA_OBSERVER_DIRECTORY / "build.stderr.log").write_text(result.stderr, encoding="utf-8")
-    if result.returncode != 0:
+    (NATIVE_UIA_OBSERVER_DIRECTORY / f"{log}.stdout.log").write_text(
+        result.stdout, encoding="utf-8"
+    )
+    (NATIVE_UIA_OBSERVER_DIRECTORY / f"{log}.stderr.log").write_text(
+        result.stderr, encoding="utf-8"
+    )
+    if result.returncode:
         raise subprocess.CalledProcessError(result.returncode, command)
-    if not NATIVE_UIA_OBSERVER_EXE.is_file():
-        raise OSError("native UIA observer build did not produce its executable")
-    _native_uia_observer_prepared = True
+    if not output.is_file():
+        raise OSError(f"UIA observer build did not produce {output.name}")
 
 
 class _DocumentNativeWindows:
@@ -1813,10 +1872,10 @@ class _DocumentNativeWindows:
     def document_text(self, hwnd: int) -> list[dict[str, str]]:
         # Only a newly observed HWND enters the precompiled QA observer.
         # Preparation builds current sources; this 5s path never builds or prewarms.
-        if not _native_uia_observer_prepared:
+        if not _native_document_observer_prepared:
             raise OSError("native UIA observer was not prepared before the Shell action")
         result = subprocess.run(
-            [str(NATIVE_UIA_OBSERVER_EXE), str(hwnd)],
+            [str(NATIVE_DOCUMENT_OBSERVER_EXE), str(hwnd)],
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -3773,36 +3832,37 @@ def run_product_acceptance(
     # point. Unstarted and running scenarios stay explicit failed entries, so a
     # completed subset can never be mistaken for a passing run.
     write_aggregate(report_path, audit=audit, results=results)
-    native_observer_error: str | None = None
-    if any(
-        scenario.id
-        in {
-            "11-plugin-mutation",
-            "16-dashboard-lifecycle",
-            "17-interface-lifecycle",
-            "35-data-io-interoperability",
-            "46-dashboard-native-output",
-            "42-file-document-native-operations",
-            "48-plugin-applications",
-            "49-plugin-application-security",
-            "50-plugin-headless-budget",
-            "51-plugin-application-commit-unknown",
-            "52-plugin-capability-services",
-            "53-record-manager",
-            "54-plugin-models",
-            "55-plugin-surface-outputs",
-            "56-plugin-transactions",
-            "57-plugin-datasets",
-            "58-plugin-integration-evidence",
-        }
-        for scenario in scenarios
+    managed_observer_scenarios = {
+        "11-plugin-mutation",
+        "16-dashboard-lifecycle",
+        "17-interface-lifecycle",
+        "35-data-io-interoperability",
+        "46-dashboard-native-output",
+        "48-plugin-applications",
+        "49-plugin-application-security",
+        "50-plugin-headless-budget",
+        "51-plugin-application-commit-unknown",
+        "52-plugin-capability-services",
+        "53-record-manager",
+        "54-plugin-models",
+        "55-plugin-surface-outputs",
+        "56-plugin-transactions",
+        "57-plugin-datasets",
+        "58-plugin-integration-evidence",
+    }
+    preparation_errors: dict[str, str] = {}
+    for required_by, prepare in (
+        (managed_observer_scenarios, _prepare_native_uia_observer),
+        ({"42-file-document-native-operations"}, _prepare_native_document_observer),
     ):
-        try:
-            _prepare_native_uia_observer()
-        except (OSError, subprocess.SubprocessError) as exception:
-            native_observer_error = (
-                f"native UIA observer preparation failed: {type(exception).__name__}"
-            )
+        if any(scenario.id in required_by for scenario in scenarios):
+            try:
+                prepare()
+            except (OSError, subprocess.SubprocessError) as exception:
+                for scenario_id in required_by:
+                    preparation_errors[scenario_id] = (
+                        f"native UIA observer preparation failed: {exception}"
+                    )
     for index, scenario in enumerate(scenarios):
         results[index] = _failure_result(
             scenario,
@@ -3812,33 +3872,11 @@ def run_product_acceptance(
         write_aggregate(report_path, audit=audit, results=results)
         print(f"[product-e2e] scenario {scenario.id} start", flush=True)
         scenario_started = time.monotonic()
-        if (
-            scenario.id
-            in {
-                "11-plugin-mutation",
-                "16-dashboard-lifecycle",
-                "17-interface-lifecycle",
-                "35-data-io-interoperability",
-                "46-dashboard-native-output",
-                "42-file-document-native-operations",
-                "48-plugin-applications",
-                "49-plugin-application-security",
-                "50-plugin-headless-budget",
-                "51-plugin-application-commit-unknown",
-                "52-plugin-capability-services",
-                "53-record-manager",
-                "54-plugin-models",
-                "55-plugin-surface-outputs",
-                "56-plugin-transactions",
-                "57-plugin-datasets",
-                "58-plugin-integration-evidence",
-            }
-            and native_observer_error is not None
-        ):
+        if scenario.id in preparation_errors:
             result = _failure_result(
                 scenario,
                 code="NATIVE_UIA_OBSERVER_PREPARATION_FAILED",
-                message=native_observer_error,
+                message=preparation_errors[scenario.id],
             )
         elif scenario.id in _PERSISTENT_RESTART_SEED_FIELDS:
             result = _run_host_presentation_restart_acceptance(

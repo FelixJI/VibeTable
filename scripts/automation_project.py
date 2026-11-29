@@ -613,6 +613,10 @@ def release_smoke() -> None:
 def _prepare_smoke_lane(lane: str) -> None:
     if lane in {"core", "quality"}:
         bootstrap()
+        # The quality lane runs the real-window native document observer tests,
+        # which compile the S42 helper with the pinned w64devkit g++.
+        if lane == "quality":
+            _install_w64devkit()
         if _candidate_prepare_mode():
             node_env = _node_environment()
             for project in NPM_PROJECTS[1:]:
@@ -628,6 +632,8 @@ def _prepare_smoke_lane(lane: str) -> None:
     elif lane in {"data-io", "file-io"}:
         # QA52 compiles its real SDK fixture in the file-io shard; restore its
         # locked compiler/bundler here rather than relying on another lane.
+        if lane == "file-io":
+            _install_w64devkit()
         _run("uv", "sync", "--frozen", "--group", "dev", "--group", "build")
         node_env = _node_environment()
         _run("npm", "ci", cwd=REPO_ROOT / "desktop" / "web-grid", env=node_env)

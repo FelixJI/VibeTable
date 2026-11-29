@@ -360,8 +360,9 @@ func TestPluginSurfaceDataVersionsOneTransactionReadsOnlyMetadataInsideIt(t *tes
 }
 
 func TestPluginSurfaceDataVersionsFortyTablesAndBatchLimits(t *testing.T) {
-	f := newVersionsFixture(t, 40)
-	result, code := f.call(t, f.pb, versionsRequest(f.sources("id"), nil))
+	f := newVersionsFixture(t, pluginVersionsMaxSources)
+	forty := f.sources("id")[:40]
+	result, code := f.call(t, f.pb, versionsRequest(forty, nil))
 	if code != "" {
 		t.Fatal(code)
 	}
@@ -369,7 +370,7 @@ func TestPluginSurfaceDataVersionsFortyTablesAndBatchLimits(t *testing.T) {
 	if len(versions) != 40 {
 		t.Fatalf("versions: %+v", result["versions"])
 	}
-	for _, table := range f.tables {
+	for _, table := range f.tables[:40] {
 		if version := versionsOf(t, result, table.id); version.Schema == "" || version.Data != 0 {
 			t.Fatalf("table %s: %+v", table.id, version)
 		}
@@ -451,7 +452,7 @@ func TestPluginSurfaceDataVersionsFortyTablesAndBatchLimits(t *testing.T) {
 		t.Fatalf("complete fresh prior version reported stale: %+v %q", echoed, code)
 	}
 	// The whole 40-source vector survives a verbatim wire round trip.
-	if echoed, code := f.call(t, f.pb, versionsEchoRequest(f.sources("id"), result)); code != "" || fmt.Sprint(echoed["stale"]) != "[]" {
+	if echoed, code := f.call(t, f.pb, versionsEchoRequest(forty, result)); code != "" || fmt.Sprint(echoed["stale"]) != "[]" {
 		t.Fatalf("verbatim 40-source round trip reported stale: %+v %q", echoed, code)
 	}
 	for _, raw := range []string{
@@ -471,15 +472,14 @@ func TestPluginSurfaceDataVersionsFortyTablesAndBatchLimits(t *testing.T) {
 		}
 	}
 	// The exact upper bound is admitted: 64 sources, each projecting its own granted column.
-	bounded := newVersionsFixture(t, pluginVersionsMaxSources)
-	limit := make([]pluginVersionsSource, 0, len(bounded.tables))
-	for _, table := range bounded.tables {
+	limit := make([]pluginVersionsSource, 0, len(f.tables))
+	for _, table := range f.tables {
 		limit = append(limit, pluginVersionsSource{Collection: table.id, Fields: []string{"id", table.secretID}})
 	}
-	if result, code = bounded.call(t, bounded.pb, versionsRequest(limit, nil)); code != "" || len(result["versions"].(map[string]pluginDatasetVersion)) != pluginVersionsMaxSources {
+	if result, code = f.call(t, f.pb, versionsRequest(limit, nil)); code != "" || len(result["versions"].(map[string]pluginDatasetVersion)) != pluginVersionsMaxSources {
 		t.Fatalf("64 sources: %+v %q", result["versions"], code)
 	}
-	if result, code = bounded.call(t, bounded.pb, versionsEchoRequest(limit, result)); code != "" || fmt.Sprint(result["stale"]) != "[]" {
+	if result, code = f.call(t, f.pb, versionsEchoRequest(limit, result)); code != "" || fmt.Sprint(result["stale"]) != "[]" {
 		t.Fatalf("64-source verbatim round trip: %+v %q", result, code)
 	}
 }
