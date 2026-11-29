@@ -163,6 +163,13 @@ export async function runPluginDatasets(page, recorder, runtime, helpers) {
       assert.ok(opened.sources.every(source => !source.fields.includes(extension.fieldId)));
     }, { extensionField: extension.fieldId });
   const detail = await action("dataset-pages");
+  verify("each actual page receipt belongs to the opened dataset and source versions", () => {
+    assert.equal(detail.receipts.length, 2);
+    for (const receipt of detail.receipts) {
+      assert.equal(receipt.datasetId, opened.datasetId);
+      assert.deepEqual(receipt.versions, opened.versions);
+    }
+  }, { receipts: detail.receipts, openedVersions: opened.versions });
   recorder.check("both pages match the displayed dataset and sum exactly to 1000 cents", detail.datasetId === opened.datasetId
     && JSON.stringify(detail.versions) === JSON.stringify(opened.versions) && detail.pages === 2 && detail.rows.length === 201
     && new Set(detail.rows.map(row => row.id)).size === 201 && exactSyntheticCents(detail.rows, lines.fields.amount) === "1000", { pages: detail.pages });

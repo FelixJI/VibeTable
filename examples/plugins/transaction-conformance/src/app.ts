@@ -121,9 +121,15 @@ document.querySelector("#dataset-pages")!.addEventListener("click", () => void s
   if (!dataset || !datasetModel) throw new Error("先打开数据集");
   const collection = datasetModel.bindings.lines.tableId;
   const rows = [];
-  let offset: number | null = 0, pages = 0;
-  do { const page = await dataset.page(collection, offset); rows.push(...page.items); offset = page.nextOffset; pages++; } while (offset !== null);
-  return { datasetId: dataset.datasetId, versions: dataset.versions, rows, pages };
+  const receipts = [];
+  let offset: number | null = 0;
+  do {
+    const page = await dataset.page(collection, offset);
+    receipts.push({ datasetId: page.datasetId, versions: page.versions });
+    rows.push(...page.items);
+    offset = page.nextOffset;
+  } while (offset !== null);
+  return { datasetId: dataset.datasetId, versions: dataset.versions, rows, pages: receipts.length, receipts };
 }));
 document.querySelector("#dataset-export")!.addEventListener("click", () => void show(async () => {
   if (!dataset || !datasetModel) throw new Error("先打开数据集");
