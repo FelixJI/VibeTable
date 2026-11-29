@@ -372,3 +372,103 @@ test("a shared cancel acknowledgement failure is observable and an explicit canc
   await recovered;
   client.dispose();
 });
+
+test("DataIO explicit recovery polls only the owned task and coalesces concurrent results", async () => {
+  const wire = channel(); const client = sdk.createSurfaceClient("s", wire);
+  const starting = client.data.export({ collection: "t", fields: ["f"], format: "csv", suggestedName: "out.csv" });
+  wire.reply({ taskId: "owned" }); const task = await starting;
+  const progress = { done: 1, total: 1, message: "" };
+  const result = { rowsWritten: 1, outputDisplayName: "out.csv" };
+  const receipt = { taskId: "owned", state: "succeeded", progress, result };
+  const first = task.result(); assert.equal(task.result(), first);
+  wire.reply(undefined, { code: "plugin_transport_failed" });
+  await assert.rejects(first, error => error.code === "plugin_transport_failed");
+  for (const invalid of [{ taskId: "another" }, { state: "unrecognized" }, { progress: { ...progress, done: -1 } },
+    { result: undefined }, { result: { planId: "import" } }]) {
+    const retry = task.result();
+    wire.reply({ ...receipt, ...invalid });
+    await assert.rejects(retry, error => error.code === "plugin_capability_invalid");
+  }
+  const late = task.status(); const lateRequest = wire.calls.at(-1);
+  const confirmed = task.status(); wire.reply(receipt);
+  assert.deepEqual((await confirmed).result, result);
+  wire.replyTo(lateRequest, { ...receipt, state: "cancelled", result: undefined });
+  assert.equal((await late).state, "succeeded");
+  const count = wire.calls.length;
+  client.dispose();
+  assert.deepEqual(await task.result(AbortSignal.abort()), result);
+  assert.equal(wire.calls.length, count);
+  assert.equal(wire.calls.filter(call => call.method === "data.export.start").length, 1);
+  assert.ok(wire.calls.slice(1).every(call => call.method === "data.io.status" && call.params.taskId === "owned"));
+});
+
+test("an export-shaped import receipt remains recoverable, including previews with invalid rows", async () => {
+  const wire = channel(); const client = sdk.createSurfaceClient("s", wire);
+  const starting = client.data.previewImport({ collection: "t", schemaRevision: "schema_1" });
+  wire.reply({ taskId: "preview" }); const task = await starting;
+  const receipt = { taskId: "preview", state: "succeeded", progress: { done: 1, total: 1, message: "" } };
+  const first = task.result(); wire.reply({ ...receipt, result: { rowsWritten: 0, outputDisplayName: "out.csv" } });
+  await assert.rejects(first, error => error.code === "plugin_capability_invalid");
+  const preview = { planId: null, affectedCount: 0, summary: { totalRows: 1, validRows: 0, errorRows: 1 }, rows: [] };
+  for (const malformed of [
+    { ...preview, summary: { totalRows: 1, validRows: 9, errorRows: 1 } },
+    { ...preview, rows: [{ sourceRow: 0, values: {}, diagnostics: [] }] },
+    { ...preview, rows: [{ sourceRow: 1, values: {}, diagnostics: [{}] }] },
+  ]) {
+    const invalid = task.status(); wire.reply({ ...receipt, result: malformed });
+    await assert.rejects(invalid, error => error.code === "plugin_capability_invalid");
+  }
+  const retry = task.result(); wire.reply({ ...receipt, result: preview });
+  assert.deepEqual(await retry, preview);
+  assert.equal(wire.calls.filter(call => call.method === "data.import.start").length, 1);
+  client.dispose();
+});
+
+test("DataIO rejects malformed starts and cancel acknowledgements without losing the owned task", async () => {
+  const wire = channel(); const client = sdk.createSurfaceClient("s", wire);
+  const start = () => client.data.export({ collection: "t", fields: ["f"], format: "csv", suggestedName: "out.csv" });
+  for (const malformed of [{}, { taskId: "  " }, false]) {
+    const pending = start(); wire.reply(malformed);
+    await assert.rejects(pending, error => error.code === "plugin_capability_invalid");
+  }
+  const pending = start(); wire.reply({ taskId: "owned" }); const task = await pending;
+  const bad = task.cancel(); wire.reply({});
+  await assert.rejects(bad, error => error.code === "plugin_capability_invalid");
+  assert.equal(wire.calls.at(-1).method, "data.io.cancel");
+  const retry = task.cancel(); wire.reply({ cancelRequested: false }); await tick();
+  wire.reply({ taskId: "owned", state: "cancelled", progress: { done: 0, total: 0, message: "" } });
+  await retry;
+  await assert.rejects(task.result(), error => error.code === "plugin_cancel_requested");
+  client.dispose();
+});
+
+test("a concurrently confirmed terminal wins over a rejected cancel acknowledgement", async () => {
+  const wire = channel(); const client = sdk.createSurfaceClient("s", wire);
+  const pending = client.data.export({ collection: "t", fields: ["f"], format: "csv", suggestedName: "out.csv" });
+  wire.reply({ taskId: "owned" }); const task = await pending;
+  const cancelling = task.cancel(); const ack = wire.calls.at(-1);
+  const result = task.result(AbortSignal.abort());
+  const confirming = task.status(); const status = wire.calls.at(-1);
+  const saved = { rowsWritten: 1, outputDisplayName: "out.csv" };
+  wire.replyTo(ack, undefined, { code: "plugin_transport_failed" });
+  wire.replyTo(status, { taskId: "owned", state: "succeeded", progress: { done: 1, total: 1, message: "" }, result: saved });
+  await cancelling; assert.deepEqual(await result, saved); assert.deepEqual((await confirming).result, saved);
+  assert.equal(wire.calls.filter(call => call.method === "data.export.start").length, 1);
+  client.dispose();
+});
+
+test("a confirmed terminal settles cancel even when its own status poll just failed", async () => {
+  const wire = channel(); const client = sdk.createSurfaceClient("s", wire);
+  const pending = client.data.export({ collection: "t", fields: ["f"], format: "csv", suggestedName: "out.csv" });
+  wire.reply({ taskId: "owned" }); const task = await pending;
+  const cancellation = task.cancel(); wire.reply({ cancelRequested: true }); await tick();
+  const poll = wire.calls.at(-1);
+  const confirmation = task.status(); const concurrent = wire.calls.at(-1);
+  const result = { rowsWritten: 1, outputDisplayName: "out.csv" };
+  wire.replyTo(poll, undefined, { code: "plugin_transport_failed" });
+  wire.replyTo(concurrent, { taskId: "owned", state: "succeeded", progress: { done: 1, total: 1, message: "" }, result });
+  await cancellation;
+  assert.equal((await confirmation).state, "succeeded");
+  assert.deepEqual(await task.result(), result);
+  client.dispose();
+});

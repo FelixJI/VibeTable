@@ -105,7 +105,11 @@ export async function runCapabilityServices(page, recorder, runtime, helpers) {
     await confirm("approved", "import-approved");
     const importedRows = await authority();
     recorder.check("approved import writes both actual source rows", ["import-one", "import-two"].every(value => importedRows.some(row => row[table.field.physicalName] === value)));
+    const priorPickers = evidence.nativePickers.length;
     const exported = await nativeCall("export", "export");
+    recorder.check("an interrupted result recovers the original native export with one start and picker",
+      exported.interrupted === "plugin_transport_failed" && exported.starts === 1 && evidence.nativePickers.length === priorPickers + 1
+      && exported.status.taskId === exported.taskId && exported.result.rowsWritten === importedRows.length, { exported });
     const csv = await fs.readFile(path.join(runtime.controlsDir, "52-export.csv"), "utf8");
     evidence.export = { csv, receipt: exported };
     // The exported header is the authorized plugin field ID the fixture requested via data.export.

@@ -39,7 +39,15 @@ async function execute(action: string, value: string = "") {
   if (action === "pickRead") { held = await api.file.pickRead(); return held ? { grantId: held.grantId, displayName: held.displayName } : null; }
   if (action === "write") { const grant = await api.file.pickWrite({ suggestedName: "52-output.bin", mediaType: "application/octet-stream" }); if (!grant) return null; await grant.write(new TextEncoder().encode("VIBETABLE_483_LITERAL_FILE\n")); return { displayName: grant.displayName }; }
   if (action === "previewImport") { const task = await api.data.previewImport({ collection: description.collection, schemaRevision: description.schemaRevision, columnMapping: [{ sourceColumn: "Text", targetField: field }] }); if (!task) return null; const progress: unknown[] = []; const result = await task.result(undefined, item => progress.push(item)); if (result.planId) preview = { planId: result.planId, affectedCount: result.affectedCount }; return { taskId: task.taskId, status: await task.status(), progress, result }; }
-  if (action === "export") { const task = await api.data.export({ collection: description.collection, fields: [field], format: "csv", suggestedName: "52-export.csv" }); if (!task) return null; return { result: await task.result(), status: await task.status() }; }
+  if (action === "export") {
+    const before = observed.exportStarts();
+    const task = await api.data.export({ collection: description.collection, fields: [field], format: "csv", suggestedName: "52-export.csv" });
+    if (!task) return null;
+    observed.failNextStatus();
+    const interrupted = await code(() => task.result());
+    const result = await task.result();
+    return { taskId: task.taskId, interrupted, starts: observed.exportStarts() - before, result, status: await task.status() };
+  }
   if (action === "prepare") {
     const rows = await query(), first = rows.items[0];
     const operations = value === "create" ? [{ kind: "create" as const, values: { [field]: "plugin-created" } }]
