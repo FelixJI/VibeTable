@@ -99,8 +99,8 @@ func executePluginDataset(ctx context.Context, tx core.App, source *queryschema.
 			return nil, pluginDataError("plugin_capability_invalid")
 		}
 		seen[r.Collection] = true
-		grant := installed.grant(r.Collection, active)
-		if grant == nil || pluginHas(grant.Fields, "*") || pluginHas(grant.Fields, "$configured") {
+		grant := installed.explicitReadGrant(r.Collection, active)
+		if grant == nil {
 			return nil, pluginDataError("plugin_read_denied")
 		}
 		// Dataset bindings are explicit canonical fields: extensions never join implicitly.
@@ -136,7 +136,7 @@ func executePluginDataset(ctx context.Context, tx core.App, source *queryschema.
 		}
 		authorize := pluginComputedAuthorizer(table, scoped.names, "plugin_dataset_computed_unsupported", func(field v2.FieldDefinition) error {
 			target := field.Relation.TargetTableID
-			targetGrant := installed.grant(target, active)
+			targetGrant := installed.explicitReadGrant(target, active)
 			if targetGrant == nil {
 				return pluginDataError("plugin_read_denied")
 			}
