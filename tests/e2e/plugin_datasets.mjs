@@ -110,6 +110,17 @@ export async function runPluginDatasets(page, recorder, runtime, helpers) {
   const applied = await finish();
   verify("receipt commits exactly the 200 lines, 200 allocations and original head backlink from preview",
     () => assertDatasetSeedReceipt(applied, seed, expectedEffects), transactionBoundaryDetails(applied, applied?.receipt?.rows));
+  const { heads: header, lines, allocations } = bindings;
+  await page.getByTestId("plugin-app-return").click();
+  await page.getByTestId("nav-tables").click();
+  const linesRow = page.getByTestId("sidebar-table-list").locator('[data-table-id="' + lines.tableId + '"]');
+  await linesRow.getByRole("button", { name: /合成业务行/ }).click();
+  await linesRow.locator('button[aria-current="page"]').waitFor({ timeout: 30000 });
+  const extension = await helpers.createV2Field(page, lines.tableId, "合成通配扩展金额", "text");
+  const lineId = prior.applied.newIds.lines.l;
+  const extensionValue = "42.42";
+  await helpers.applyProductMutation(page, lines.tableId, [{ kind: "update", recordId: lineId, values: { [extension.physicalName]: extensionValue } }], "dataset-active-wildcard-extension");
+  frame = await openApplication(page, "com.vibetable.examples.transaction-conformance", "open-transactions");
   const authority = {};
   for (const [entity, binding] of Object.entries(bindings)) {
     const schema = await helpers.rawBridgeRequest(page, "schema.getTable", { tableId: binding.tableId });
@@ -125,8 +136,15 @@ export async function runPluginDatasets(page, recorder, runtime, helpers) {
   }
   verify("public authority has exactly 1/201/201 rows with all forward and reciprocal links and exact amounts",
     () => assertDatasetSeedAuthority(authority, seed, prior.applied), { rows: Object.fromEntries(Object.entries(authority).map(([entity, rows]) => [entity, rows.length])) });
+  await frame.locator("#dataset-extension-field").fill(extension.fieldId);
+  const denied = await action("dataset-extension");
+  verify("the active model table's wildcard permits ordinary query and denies dataset projection, filter, grouping and sum",
+    () => {
+      assert.equal(denied.collection, lines.tableId);
+      assert.deepEqual(denied.items, [{ id: lineId, [extension.fieldId]: extensionValue }]);
+      assert.equal(denied.code, "plugin_read_denied");
+    }, { denied });
   const opened = await action("dataset");
-  const lines = prior.model.bindings.lines, allocations = prior.model.bindings.allocations;
   const lineSummary = opened.summaries.find(item => item.collection === lines.tableId);
   const allocationSummary = opened.summaries.find(item => item.collection === allocations.tableId);
   recorder.check("same three-table dataset has >one page in both detail sources", opened.sources.length === 3
@@ -134,6 +152,16 @@ export async function runPluginDatasets(page, recorder, runtime, helpers) {
     && opened.sources.find(item => item.collection === allocations.tableId).filteredRows === 201, { opened });
   recorder.check("line and allocation exact totals both equal authoritative 10.00", lineSummary.summary.sums[0].value === "10.00"
     && allocationSummary.summary.sums[0].value === "10.00" && lineSummary.summary.complete && allocationSummary.summary.complete, { lineSummary, allocationSummary });
+  verify("all three summaries retain the opened dataset versions and exclude the extension field",
+    () => {
+      assert.equal(opened.summaries.length, 3);
+      for (const summary of opened.summaries) {
+        assert.equal(summary.datasetId, opened.datasetId);
+        assert.deepEqual(summary.versions, opened.versions);
+        assert.ok(summary.summary.sums.every(sum => sum.field !== extension.fieldId));
+      }
+      assert.ok(opened.sources.every(source => !source.fields.includes(extension.fieldId)));
+    }, { extensionField: extension.fieldId });
   const detail = await action("dataset-pages");
   recorder.check("both pages match the displayed dataset and sum exactly to 1000 cents", detail.datasetId === opened.datasetId
     && JSON.stringify(detail.versions) === JSON.stringify(opened.versions) && detail.pages === 2 && detail.rows.length === 201
@@ -152,7 +180,6 @@ export async function runPluginDatasets(page, recorder, runtime, helpers) {
   recorder.check("CSV save acknowledges the same displayed dataset and versions", saved.committed && saved.datasetId === opened.datasetId
     && saved.rowsWritten === detail.rows.length && JSON.stringify(saved.versions) === JSON.stringify(opened.versions), { saved });
   await fs.writeFile(path.join(runtime.controlsDir, "57-dataset-proof.json"), JSON.stringify({ fields: ["id", lines.fields.amount, lines.fields.head], amountField: lines.fields.amount, rows: detail.rows, datasetId: opened.datasetId, versions: opened.versions, saved }, null, 2));
-  const header = prior.model.bindings.heads;
   const schema = await helpers.rawBridgeRequest(page, "schema.getTable", { tableId: header.tableId });
   const code = schema.payload.fields.find(field => field.identity.fieldId === header.fields.code).identity.physicalName;
   await helpers.applyProductMutation(page, header.tableId, [{ kind: "update", recordId: prior.applied.newIds.heads.h, values: { [code]: "SYNTHETIC-CHANGED" } }], "dataset-concurrent-update");
@@ -170,6 +197,6 @@ export async function runPluginDatasets(page, recorder, runtime, helpers) {
     await action("dataset");
   }
   recorder.check("repeated remounts can reopen a current dataset", await frame.locator("#dataset-state").innerText() === "current");
-  await fs.writeFile(path.join(runtime.evidenceDir, "57-datasets.json"), JSON.stringify({ model: prior.model, seed, transaction: applied, authority, opened, detail, saved, stale, staleExport, refreshed }, null, 2));
+  await fs.writeFile(path.join(runtime.evidenceDir, "57-datasets.json"), JSON.stringify({ model: prior.model, seed, transaction: applied, authority, denied, opened, detail, saved, stale, staleExport, refreshed }, null, 2));
   await page.screenshot({ path: path.join(runtime.evidenceDir, "57-datasets.png"), fullPage: true });
 }
