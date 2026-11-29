@@ -584,7 +584,7 @@ describe("document workspace bridge integration", () => {
     expect(store).toMatchObject({ phase: "ready", lastError: null });
   });
 
-  it("releases the previous workspace's diff session by its exact id without failing the next page", async () => {
+  it.each(["switch", "dispose"])("releases the old diff session after %s without failing the next page", async (retirement) => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
     openWorkspace("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", 1);
     const sessionId = "55555555-5555-4555-8555-555555555555";
@@ -611,7 +611,8 @@ describe("document workspace bridge integration", () => {
       return Promise.resolve({ entries: [entry({ entryHandle: listedHandle })], nextCursor: null, topologyRevision: 1 });
     });
     setHostBridgeForTesting({ request, on: vi.fn(() => () => undefined) } as unknown as HostBridge);
-    const service = useDocumentWorkspaceService();
+    const scope = effectScope();
+    let service = scope.run(() => useDocumentWorkspaceService())!;
     service.dispatch({ type: "document.listRequested", scope: { kind: "global" },
       authority: "workspace", query: defaultDocumentQuery() });
     await flushPromises();
@@ -622,9 +623,12 @@ describe("document workspace bridge integration", () => {
     expect(store.diffPhase).toBe("ready");
     expect(store.diffResult?.session?.sessionId).toBe(sessionId);
 
-    // The store's epoch reset drops the page and fires the release for the
-    // exact old session; the next workspace then loads on top of it.
-    openWorkspace("bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", 2);
+    if (retirement === "dispose") {
+      scope.stop();
+      service = useDocumentWorkspaceService();
+    } else {
+      openWorkspace("bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", 2);
+    }
     expect(request).toHaveBeenCalledWith("document.diffCloseRequested", { sessionId });
     listedHandle = "workspace-b-handle";
     service.dispatch({ type: "document.listRequested", scope: { kind: "global" },

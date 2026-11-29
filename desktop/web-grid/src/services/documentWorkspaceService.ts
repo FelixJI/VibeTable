@@ -119,6 +119,7 @@ export function useDocumentWorkspaceService(): {
   // not advance it, so a same-workspace preview failure still surfaces.
   let ownerEpoch = 0;
   let disposed = false;
+  let ownedDiffGeneration: number | undefined;
   function retire(): void {
     ownerEpoch += 1;
     listGeneration += 1;
@@ -128,7 +129,7 @@ export function useDocumentWorkspaceService(): {
     lastScope = { kind: "global" };
     lastListQuery = null;
   });
-  watch(() => store.diffResult?.session?.sessionId, (next, old) => {
+  const stopWatchingDiff = watch(() => store.diffResult?.session?.sessionId, (next, old) => {
     if (old && old !== next) void releaseDiffSession(old);
   }, { flush: "sync" });
 
@@ -137,7 +138,7 @@ export function useDocumentWorkspaceService(): {
       await bridge.request("document.diffCloseRequested", { sessionId });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      if (epoch === ownerEpoch) store.setFailed(message);
+      if (!disposed && epoch === ownerEpoch) store.setFailed(message);
       else console.warn(`[document-workspace-service] retired diff session release failed:`
         + ` ${message} (${sessionId})`);
     }
@@ -147,6 +148,7 @@ export function useDocumentWorkspaceService(): {
     if (store.diffPageBusy) return;
     const epoch = ownerEpoch;
     const generation = store.currentDiffGeneration();
+    ownedDiffGeneration = generation;
     store.diffPageBusy = true;
     const request = { sessionId, cursor, limit };
     try {
@@ -227,6 +229,7 @@ export function useDocumentWorkspaceService(): {
             intent.expectedEffectiveRevisionId,
             intent.operationId,
           );
+          ownedDiffGeneration = generation;
           try {
             const raw = await bridge.request(intent.type, {
               entryHandle: intent.entryHandle,
@@ -266,7 +269,7 @@ export function useDocumentWorkspaceService(): {
       }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      if (epoch === ownerEpoch) store.setFailed(message);
+      if (!disposed && epoch === ownerEpoch) store.setFailed(message);
       else console.warn(`[document-workspace-service] retired ${intent.type} failed: ${message}`);
     }
   }
@@ -293,6 +296,12 @@ export function useDocumentWorkspaceService(): {
     onScopeDispose(() => {
       disposed = true;
       retire();
+      stopWatchingDiff();
+      if (ownedDiffGeneration === store.currentDiffGeneration()) {
+        const sessionId = store.diffResult?.session?.sessionId;
+        store.cancelDiff();
+        if (sessionId) void releaseDiffSession(sessionId);
+      }
       unregisterEpochReset();
       unsubscribeChanged();
       unsubscribeFailed();
