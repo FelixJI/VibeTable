@@ -35,7 +35,7 @@ internal sealed partial class PluginSurfaceApi
     }
 
     private async Task<object?> HandleFileAsync(PluginSurfaceSession surface, SurfaceState state,
-        string method, JsonElement parameters, CancellationToken token)
+        string method, JsonElement parameters, CancellationToken token, Action<Action>? useOwner = null)
     {
         if (_files is null || _fileHost is null || _pickFile is null) throw Error("plugin_api_unsupported");
         var owned = SurfaceMap(surface, state, _surfaceFiles);
@@ -71,7 +71,11 @@ internal sealed partial class PluginSurfaceApi
             JsonElement descriptor = await broker.IssueAsync(path, write, runId, token,
                 write ? parameters.GetProperty("mediaType").GetString() : "application/octet-stream",
                 action => generation.TryUseCurrent(() => _surfaces.TryUseCurrent(surface, () =>
-                { if (state.Lifetime.IsCancellationRequested) return false; action(); return true; }))).ConfigureAwait(false);
+                {
+                    if (state.Lifetime.IsCancellationRequested) return false;
+                    if (useOwner is null) action(); else useOwner(action);
+                    return true;
+                }))).ConfigureAwait(false);
             string id = descriptor.GetProperty("grantId").GetString()!;
             var file = new SurfaceFile(broker, runId, id, write, surface.SurfaceToken);
             // Retire may race the await; no orphan grant may enter a replacement surface.
@@ -127,11 +131,11 @@ internal sealed partial class PluginSurfaceApi
             active.Complete = true;
             return receipt;
         }
-        catch
+        catch (Exception error)
         {
             owned.TryRemove(grantId, out _);
             await RevokeSurfaceFileAsync(active);
-            if (submitting) throw Error("plugin_commit_unknown");
+            if (submitting && error is not PluginSurfacePolicyException { Code: "plugin_dataset_stale" }) throw Error("plugin_commit_unknown");
             throw;
         }
         finally { active.Gate.Release(); }

@@ -73,6 +73,7 @@ internal sealed partial class PluginSurfaceApi : IDisposable
         bool admitted = false;
         string? createdCursor = null;
         string? createdDataset = null;
+        string? usedDataset = null;
         string? createdSnapshot = null;
         string? usedSnapshot = null;
         try
@@ -119,7 +120,7 @@ internal sealed partial class PluginSurfaceApi : IDisposable
                 // Cancel before scanning: allocation may finish between the Pending lookup and this request.
                 // The query checks its token before publishing; an already delivered handle is reclaimed here.
                 foreach (var pair in state.Cursors.Where(pair => pair.Value.RequestId == target)) state.Cursors.TryRemove(pair.Key, out _);
-                foreach (var pair in state.Datasets.Where(pair => pair.Value.RequestId == target)) state.Datasets.TryRemove(pair.Key, out _);
+                foreach (var pair in state.Datasets.Where(pair => pair.Value.RequestId == target)) RemoveDataset(state, pair.Key);
                 foreach (var pair in state.Snapshots.Where(pair => pair.Value.RequestId == target)) state.Snapshots.TryRemove(pair.Key, out _);
                 return Reply(requestId, new { cancelRequested = true });
             }
@@ -157,7 +158,7 @@ internal sealed partial class PluginSurfaceApi : IDisposable
             }
             if (request.Method == "dataset.release")
             {
-                state.Datasets.TryRemove(ReadHandle(request.Params, "datasetId"), out _);
+                RemoveDataset(state, ReadHandle(request.Params, "datasetId"));
                 return Reply(requestId, new { released = true });
             }
             if (request.Method == "snapshot.release")
@@ -180,6 +181,8 @@ internal sealed partial class PluginSurfaceApi : IDisposable
                 case "dataset.page":
                 case "dataset.summary":
                 case "dataset.export":
+                    if (request.Params.ValueKind == JsonValueKind.Object && request.Params.TryGetProperty("datasetId", out var datasetId)
+                        && datasetId.ValueKind == JsonValueKind.String) usedDataset = datasetId.GetString();
                     result = await UseDatasetAsync(surface, state, request.Method, request.Params, deadline.Token);
                     if (request.Method == "dataset.export" && result is JsonElement datasetReceipt && datasetReceipt.TryGetProperty("committed", out var savedDataset) && savedDataset.GetBoolean()) committed = true;
                     break;
@@ -480,7 +483,8 @@ internal sealed partial class PluginSurfaceApi : IDisposable
         catch (Exception ex)
         {
             if (createdCursor is not null) state?.Cursors.TryRemove(createdCursor, out _);
-            if (createdDataset is not null) state?.Datasets.TryRemove(createdDataset, out _);
+            if (state is not null && createdDataset is not null) RemoveDataset(state, createdDataset);
+            if (state is not null && usedDataset is not null && ex is OperationCanceledException) RemoveDataset(state, usedDataset);
             if (createdSnapshot is not null) state?.Snapshots.TryRemove(createdSnapshot, out _);
             // A cancellation that landed between the endorsed slice and its delivery ends the
             // existing handle too: a page the plugin never received is not re-served from it.

@@ -58,7 +58,12 @@ internal sealed partial class PluginSurfaceApi
     {
         foreach (var state in _states.Values)
             foreach (var pair in state.Datasets)
-                if (pair.Value.Expires <= DatasetClock.GetUtcNow()) state.Datasets.TryRemove(pair.Key, out _);
+                if (pair.Value.Expires <= DatasetClock.GetUtcNow()) RemoveDataset(state, pair.Key);
+    }
+
+    private void RemoveDataset(SurfaceState state, string handle)
+    {
+        lock (_datasetGate) state.Datasets.TryRemove(handle, out _);
     }
 
     private async Task ValidateDatasetAsync(PluginSurfaceSession surface, SurfaceState state, string handle, Dataset dataset, CancellationToken token)
@@ -69,9 +74,10 @@ internal sealed partial class PluginSurfaceApi
             var reply = await CallAsync(surface, "dataset.validate", dataset.Validation, token);
             token.ThrowIfCancellationRequested();
             if (!LiveDataset(state, handle, dataset) || reply.ValueKind != JsonValueKind.Object
-                || !reply.TryGetProperty("valid", out var valid) || valid.ValueKind != JsonValueKind.True) throw Error("plugin_dataset_stale");
+                || !reply.TryGetProperty("valid", out var valid) || valid.ValueKind != JsonValueKind.True
+                || reply.EnumerateObject().Count(property => property.NameEquals("valid")) != 1) throw Error("plugin_dataset_stale");
         }
-        catch { state.Datasets.TryRemove(handle, out _); throw; }
+        catch { RemoveDataset(state, handle); throw; }
     }
 
     private bool LiveDataset(SurfaceState state, string handle, Dataset dataset) =>
@@ -123,8 +129,21 @@ internal sealed partial class PluginSurfaceApi
     private async Task<object?> ExportDatasetAsync(PluginSurfaceSession surface, SurfaceState state, string handle, Dataset dataset, JsonElement source, JsonElement parameters, CancellationToken token)
     {
         if (!source.GetProperty("complete").GetBoolean()) throw Error("plugin_dataset_pending");
+        void UseDatasetOwner(Action action)
+        {
+            lock (_datasetGate)
+            {
+                if (!LiveDataset(state, handle, dataset))
+                {
+                    RemoveDataset(state, handle);
+                    throw Error("plugin_dataset_stale");
+                }
+                action();
+            }
+        }
+
         var picked = await HandleFileAsync(surface, state, "file.pickWrite", JsonSerializer.SerializeToElement(new
-        { suggestedName = parameters.GetProperty("suggestedName").GetString(), mediaType = "text/csv" }), token);
+        { suggestedName = parameters.GetProperty("suggestedName").GetString(), mediaType = "text/csv" }), token, UseDatasetOwner);
         if (picked is null) return null;
         string grant = JsonSerializer.SerializeToElement(picked).GetProperty("grantId").GetString()!;
         if (!_surfaceFiles.TryGetValue(surface.SurfaceToken, out var ownedFiles) || !ownedFiles.TryGetValue(grant, out var file)) throw Error("plugin_session_stale");

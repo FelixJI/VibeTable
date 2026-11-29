@@ -42,7 +42,7 @@ public sealed class PluginSurfaceApiTests
 
         foreach (string token in new[] { first, "9007199254740993.02" })
         {
-            f.Http.DatasetResultBody = DatasetBody.Replace(token, new string('<', 180000), StringComparison.Ordinal);
+            f.Http.DatasetResultBody = DatasetBody.Replace(token, string.Concat(Enumerable.Repeat("😀", 90000)), StringComparison.Ordinal);
             Assert.AreEqual("plugin_dataset_limit", Code(await f.Call("dataset.open", DatasetRequest)));
         }
     }
@@ -72,6 +72,7 @@ public sealed class PluginSurfaceApiTests
     [TestMethod]
     [DataRow("{}")]
     [DataRow("{\"valid\":false}")]
+    [DataRow("{\"valid\":false,\"valid\":true}")]
     [DataRow("{\"valid\":\"true\"}")]
     public async Task DatasetRequiresPositiveValidationAndRetiresUnendorsedHandle(string validation)
     {
