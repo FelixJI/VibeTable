@@ -38,6 +38,40 @@ export interface SurfaceIoStatus<T> {
   /** Host-supplied stable terminal reason; never internal plan or grant details. */
   readonly error?: { readonly code: string; readonly message: string };
 }
+function isObject(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function isCount(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
+function isExportResult(value: unknown): value is { rowsWritten: number; outputDisplayName: string } {
+  return isObject(value) && isCount(value.rowsWritten) && typeof value.outputDisplayName === "string" && value.outputDisplayName.length > 0;
+}
+
+function isImportResult(value: unknown): value is SurfaceImportPreview {
+  if (!isObject(value) || !isObject(value.summary) || !isCount(value.affectedCount) || !Array.isArray(value.rows)) return false;
+  const { totalRows, validRows, errorRows } = value.summary;
+  if (!isCount(totalRows) || !isCount(validRows) || !isCount(errorRows)) return false;
+  if (errorRows > 0 ? value.planId !== null || value.affectedCount !== 0 : typeof value.planId !== "string" || value.planId.length === 0) return false;
+  return value.rows.every((row: unknown) => isObject(row) && isCount(row.sourceRow) && isObject(row.values)
+    && Array.isArray(row.diagnostics) && row.diagnostics.every(isObject));
+}
+
+function isIoStatus<T>(value: unknown, taskId: string, accepts: (result: unknown) => result is T): value is SurfaceIoStatus<T> {
+  if (!isObject(value) || value.taskId !== taskId || !isObject(value.progress)) return false;
+  const { done, total, message } = value.progress;
+  if (!isCount(done) || !isCount(total) || typeof message !== "string") return false;
+  if (value.error != null && (!isObject(value.error) || typeof value.error.code !== "string" || typeof value.error.message !== "string")) return false;
+  if (value.outcome != null && value.outcome !== "unknown") return false;
+  switch (value.state) {
+    case "succeeded": return value.outcome == null && value.error == null && accepts(value.result);
+    case "failed": case "aborted": case "cancelled": case "queued": case "running": return true;
+    default: return false;
+  }
+}
+
 export interface SurfaceIoTask<T> {
   readonly taskId: string;
   status(): Promise<SurfaceIoStatus<T>>;
@@ -389,7 +423,7 @@ export function createSurfaceClient(surfaceToken: string, transport?: SurfaceTra
       } };
     } finally { pickingFiles--; }
   }
-  async function startIo<T>(method: string, params: unknown): Promise<SurfaceIoTask<T> | null> {
+  async function startIo<T>(method: string, params: unknown, accepts: (result: unknown) => result is T): Promise<SurfaceIoTask<T> | null> {
     if (ioTasks.size + ioStarting >= 8) throw new PluginCapabilityError("plugin_concurrency_limit", "Too many DataIO tasks.");
     ioStarting++;
     let started: { taskId: string } | null;
@@ -405,14 +439,31 @@ export function createSurfaceClient(surfaceToken: string, transport?: SurfaceTra
       if (closed) return Promise.reject(new PluginCapabilityError("plugin_surface_closed", "Plugin surface closed."));
       // Share the acknowledgement without taking over result()'s progress polling.
       return cancellationRequest ??= call<void>("data.io.cancel", { taskId: started.taskId }).catch(error => {
-        cancellationRequest = undefined; throw error;
+        cancellationRequest = undefined;
+        if (!terminal) throw error;
       });
     };
     const task: SurfaceIoTask<T> = {
       taskId: started.taskId,
-      status: async () => { if (terminal) return terminal;
-        const status = await call<SurfaceIoStatus<T>>("data.io.status", { taskId: started.taskId });
-        if (status.state !== "queued" && status.state !== "running") { terminal = status; ioTasks.delete(started.taskId); } return status; },
+      status: async () => {
+        if (terminal) return terminal;
+        let status: unknown;
+        try {
+          status = await call<unknown>("data.io.status", { taskId: started.taskId });
+        } catch (error) {
+          if (terminal) return terminal;
+          throw error;
+        }
+        if (terminal) return terminal;
+        if (!isIoStatus(status, started.taskId, accepts)) {
+          throw new PluginCapabilityError("plugin_capability_invalid", "Invalid DataIO status receipt.");
+        }
+        if (status.state !== "queued" && status.state !== "running") {
+          terminal = status;
+          ioTasks.delete(started.taskId);
+        }
+        return status;
+      },
       cancel: () => {
         if (terminal) return Promise.resolve();
         return cancelling ??= (async (): Promise<void> => {
@@ -459,11 +510,9 @@ export function createSurfaceClient(surfaceToken: string, transport?: SurfaceTra
           catch (error) { if (method === "data.export.start" && closed) throw new PluginCapabilityError("plugin_commit_unknown", "Surface closed before output receipt; no automatic replay."); throw error; }
           if (progress) { try { progress(status.progress); } catch { /* Progress callbacks do not own task execution. */ } }
           if (status.state === "succeeded") {
-            ioTasks.delete(started.taskId);
             return status.result as T;
           }
           if (status.state !== "queued" && status.state !== "running") {
-            ioTasks.delete(started.taskId);
             // The Host's terminal receipt carries a stable error code (for example
             // plugin_plan_limit); keep it and fall back only when it is absent.
             const code = status.state === "aborted" || status.outcome === "unknown" ? "plugin_commit_unknown"
@@ -473,7 +522,7 @@ export function createSurfaceClient(surfaceToken: string, transport?: SurfaceTra
           }
           await new Promise<void>(resolve => setTimeout(resolve, 100));
         }
-      })(),
+      })().finally(() => { running = undefined; }),
     };
     ioTasks.set(started.taskId, task);
     return task;
@@ -560,9 +609,9 @@ export function createSurfaceClient(surfaceToken: string, transport?: SurfaceTra
         // silently normalized as updates until the authoritative mint rejects it.
         if ((request.mode ?? "create_only") === "upsert" && (typeof request.upsertKey !== "string" || request.upsertKey === ""))
           throw new PluginCapabilityError("plugin_capability_invalid", "Upsert imports require a non-empty upsertKey.");
-        return startIo("data.import.start", { ...request, mode: request.mode ?? "create_only", upsertKey: request.upsertKey ?? null, columnMapping: request.columnMapping ?? [] });
+        return startIo("data.import.start", { ...request, mode: request.mode ?? "create_only", upsertKey: request.upsertKey ?? null, columnMapping: request.columnMapping ?? [] }, isImportResult);
       },
-      export: request => startIo("data.export.start", { ...request, query: request.query ?? {} }),
+      export: request => startIo("data.export.start", { ...request, query: request.query ?? {} }, isExportResult),
       versions: createSurfaceVersions(call),
       openSnapshot: (request, signal) => snapshots.open(request, signal) },
     file: { pickRead: options => pick(false, { mediaTypes: options?.mediaTypes ?? [] }) as Promise<ReadGrant | null>,

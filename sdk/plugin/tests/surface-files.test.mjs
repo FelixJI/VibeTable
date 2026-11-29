@@ -372,3 +372,46 @@ test("a shared cancel acknowledgement failure is observable and an explicit canc
   await recovered;
   client.dispose();
 });
+
+test("DataIO explicit recovery polls only the owned task and coalesces concurrent results", async () => {
+  const wire = channel(); const client = sdk.createSurfaceClient("s", wire);
+  const starting = client.data.export({ collection: "t", fields: ["f"], format: "csv", suggestedName: "out.csv" });
+  wire.reply({ taskId: "owned" }); const task = await starting;
+  const progress = { done: 1, total: 1, message: "" };
+  const result = { rowsWritten: 1, outputDisplayName: "out.csv" };
+  const receipt = { taskId: "owned", state: "succeeded", progress, result };
+  const first = task.result(); assert.equal(task.result(), first);
+  wire.reply(undefined, { code: "plugin_transport_failed" });
+  await assert.rejects(first, error => error.code === "plugin_transport_failed");
+  for (const invalid of [{ taskId: "another" }, { state: "unrecognized" }, { progress: { ...progress, done: -1 } },
+    { result: undefined }, { result: { planId: "import" } }]) {
+    const retry = task.result();
+    wire.reply({ ...receipt, ...invalid });
+    await assert.rejects(retry, error => error.code === "plugin_capability_invalid");
+  }
+  const late = task.status(); const lateRequest = wire.calls.at(-1);
+  const confirmed = task.status(); wire.reply(receipt);
+  assert.deepEqual((await confirmed).result, result);
+  wire.replyTo(lateRequest, { ...receipt, state: "cancelled", result: undefined });
+  assert.equal((await late).state, "succeeded");
+  const count = wire.calls.length;
+  client.dispose();
+  assert.deepEqual(await task.result(AbortSignal.abort()), result);
+  assert.equal(wire.calls.length, count);
+  assert.equal(wire.calls.filter(call => call.method === "data.export.start").length, 1);
+  assert.ok(wire.calls.slice(1).every(call => call.method === "data.io.status" && call.params.taskId === "owned"));
+});
+
+test("an export-shaped import receipt remains recoverable, including previews with invalid rows", async () => {
+  const wire = channel(); const client = sdk.createSurfaceClient("s", wire);
+  const starting = client.data.previewImport({ collection: "t", schemaRevision: "schema_1" });
+  wire.reply({ taskId: "preview" }); const task = await starting;
+  const receipt = { taskId: "preview", state: "succeeded", progress: { done: 1, total: 1, message: "" } };
+  const first = task.result(); wire.reply({ ...receipt, result: { rowsWritten: 0, outputDisplayName: "out.csv" } });
+  await assert.rejects(first, error => error.code === "plugin_capability_invalid");
+  const preview = { planId: null, affectedCount: 0, summary: { totalRows: 1, validRows: 0, errorRows: 1 }, rows: [] };
+  const retry = task.result(); wire.reply({ ...receipt, result: preview });
+  assert.deepEqual(await retry, preview);
+  assert.equal(wire.calls.filter(call => call.method === "data.import.start").length, 1);
+  client.dispose();
+});
