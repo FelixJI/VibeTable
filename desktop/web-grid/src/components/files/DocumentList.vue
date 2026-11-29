@@ -11,7 +11,8 @@ import {
 } from "@lucide/vue";
 import { computed, nextTick, ref, watch, type Component } from "vue";
 import type { DocumentEntry } from "@/stores/documentWorkspaceStore";
-import { t } from "@/i18n";
+import { currentLocale, t } from "@/i18n";
+import { useSystemTimeZone } from "@/composables/useSystemTimeZone";
 
 const props = defineProps<{
   entries: readonly DocumentEntry[];
@@ -29,6 +30,11 @@ const emit = defineEmits<{
 }>();
 
 const listElement = ref<HTMLElement | null>(null);
+const selected = computed(() => new Set(props.selectedHandles));
+const timeZone = useSystemTimeZone();
+const revisionTimeFormat = computed(() => new Intl.DateTimeFormat(undefined, {
+  dateStyle: "medium", timeStyle: "short", timeZone: timeZone.value,
+}));
 const focusedHandle = ref<string | null>(null);
 const rovingHandle = computed(() => {
   if (focusedHandle.value && props.entries.some(
@@ -93,7 +99,7 @@ function formatSize(bytes: number): string {
 }
 
 function formatRevisionTime(value: string): string {
-  return new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" }).format(new Date(value));
+  return revisionTimeFormat.value.format(new Date(value));
 }
 
 function onKeydown(event: KeyboardEvent, entry: DocumentEntry, index: number): void {
@@ -154,14 +160,15 @@ function onDragStart(event: DragEvent, entry: DocumentEntry, index: number): voi
     <button
       v-for="(entry, index) in entries"
       :key="entry.entryHandle"
+      v-memo="[entry, index, selected.has(entry.entryHandle), entry.entryHandle === rovingHandle, currentLocale, revisionTimeFormat]"
       type="button"
       role="row"
       class="document-row"
       :class="{
-        'document-row--selected': selectedHandles.includes(entry.entryHandle),
+        'document-row--selected': selected.has(entry.entryHandle),
         'document-row--missing': !['available', 'remote'].includes(entry.availability),
       }"
-      :aria-selected="selectedHandles.includes(entry.entryHandle)"
+      :aria-selected="selected.has(entry.entryHandle)"
       :tabindex="entry.entryHandle === rovingHandle ? 0 : -1"
       :draggable="entry.capabilities.includes('dragOut')"
       :title="entry.capabilities.includes('dragOut') ? t('files.dragOut.hint') : undefined"
@@ -209,6 +216,8 @@ function onDragStart(event: DragEvent, entry: DocumentEntry, index: number): voi
 }
 .document-head > span, .document-row > span { padding: 0 10px; }
 .document-row {
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto 40px;
   width: 100%;
   min-height: 40px;
   padding: 0;
