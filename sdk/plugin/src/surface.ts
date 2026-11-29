@@ -47,16 +47,23 @@ function isCount(value: unknown): value is number {
 }
 
 function isExportResult(value: unknown): value is { rowsWritten: number; outputDisplayName: string } {
-  return isObject(value) && isCount(value.rowsWritten) && typeof value.outputDisplayName === "string" && value.outputDisplayName.length > 0;
+  return isObject(value) && isCount(value.rowsWritten) && typeof value.outputDisplayName === "string" && value.outputDisplayName.length <= 256;
+}
+
+function isImportDiagnostic(value: unknown): boolean {
+  return isObject(value) && typeof value.sheet === "string" && isCount(value.row) && value.row > 0
+    && isCount(value.column) && value.column > 0 && (value.severity === "error" || value.severity === "warning")
+    && typeof value.code === "string" && value.code.length > 0 && typeof value.message === "string"
+    && value.message.length > 0 && typeof value.originalValue === "string";
 }
 
 function isImportResult(value: unknown): value is SurfaceImportPreview {
   if (!isObject(value) || !isObject(value.summary) || !isCount(value.affectedCount) || !Array.isArray(value.rows)) return false;
   const { totalRows, validRows, errorRows } = value.summary;
-  if (!isCount(totalRows) || !isCount(validRows) || !isCount(errorRows)) return false;
+  if (!isCount(totalRows) || !isCount(validRows) || !isCount(errorRows) || validRows + errorRows !== totalRows) return false;
   if (errorRows > 0 ? value.planId !== null || value.affectedCount !== 0 : typeof value.planId !== "string" || value.planId.length === 0) return false;
-  return value.rows.every((row: unknown) => isObject(row) && isCount(row.sourceRow) && isObject(row.values)
-    && Array.isArray(row.diagnostics) && row.diagnostics.every(isObject));
+  return value.rows.every((row: unknown) => isObject(row) && isCount(row.sourceRow) && row.sourceRow > 0 && isObject(row.values)
+    && Array.isArray(row.diagnostics) && row.diagnostics.every(isImportDiagnostic));
 }
 
 function isIoStatus<T>(value: unknown, taskId: string, accepts: (result: unknown) => result is T): value is SurfaceIoStatus<T> {
@@ -426,10 +433,14 @@ export function createSurfaceClient(surfaceToken: string, transport?: SurfaceTra
   async function startIo<T>(method: string, params: unknown, accepts: (result: unknown) => result is T): Promise<SurfaceIoTask<T> | null> {
     if (ioTasks.size + ioStarting >= 8) throw new PluginCapabilityError("plugin_concurrency_limit", "Too many DataIO tasks.");
     ioStarting++;
-    let started: { taskId: string } | null;
-    try { started = await call<{ taskId: string } | null>(method, params); } finally { ioStarting--; }
-    if (!started) return null;
-    if (closed) { release("data.io.cancel", { taskId: started.taskId }); throw new PluginCapabilityError("plugin_surface_closed", "Plugin surface closed."); }
+    let receipt: unknown;
+    try { receipt = await call<unknown>(method, params); } finally { ioStarting--; }
+    if (receipt === null) return null;
+    if (!isObject(receipt) || typeof receipt.taskId !== "string" || !receipt.taskId.trim() || ioTasks.has(receipt.taskId)) {
+      throw new PluginCapabilityError("plugin_capability_invalid", "Invalid DataIO start receipt.");
+    }
+    const taskId = receipt.taskId;
+    if (closed) { release("data.io.cancel", { taskId }); throw new PluginCapabilityError("plugin_surface_closed", "Plugin surface closed."); }
     let running: Promise<T> | undefined;
     let cancelling: Promise<void> | undefined;
     let cancellationRequest: Promise<void> | undefined;
@@ -438,29 +449,33 @@ export function createSurfaceClient(surfaceToken: string, transport?: SurfaceTra
       if (terminal) return Promise.resolve();
       if (closed) return Promise.reject(new PluginCapabilityError("plugin_surface_closed", "Plugin surface closed."));
       // Share the acknowledgement without taking over result()'s progress polling.
-      return cancellationRequest ??= call<void>("data.io.cancel", { taskId: started.taskId }).catch(error => {
+      return cancellationRequest ??= call<unknown>("data.io.cancel", { taskId }).then(reply => {
+        if (!isObject(reply) || typeof reply.cancelRequested !== "boolean") {
+          throw new PluginCapabilityError("plugin_capability_invalid", "Invalid DataIO cancellation receipt.");
+        }
+      }).catch(error => {
         cancellationRequest = undefined;
         if (!terminal) throw error;
       });
     };
     const task: SurfaceIoTask<T> = {
-      taskId: started.taskId,
+      taskId,
       status: async () => {
         if (terminal) return terminal;
         let status: unknown;
         try {
-          status = await call<unknown>("data.io.status", { taskId: started.taskId });
+          status = await call<unknown>("data.io.status", { taskId });
         } catch (error) {
           if (terminal) return terminal;
           throw error;
         }
         if (terminal) return terminal;
-        if (!isIoStatus(status, started.taskId, accepts)) {
+        if (!isIoStatus(status, taskId, accepts)) {
           throw new PluginCapabilityError("plugin_capability_invalid", "Invalid DataIO status receipt.");
         }
         if (status.state !== "queued" && status.state !== "running") {
           terminal = status;
-          ioTasks.delete(started.taskId);
+          ioTasks.delete(taskId);
         }
         return status;
       },
@@ -471,14 +486,14 @@ export function createSurfaceClient(surfaceToken: string, transport?: SurfaceTra
           try {
             // The Host acknowledgement settles the cancellation itself; it is never
             // treated as a terminal state of the worker.
-            await requestCancellation();
+            try { await requestCancellation(); } catch (error) { if (!terminal) throw error; }
             // Track to a stable terminal so status() records the terminal and releases
             // the handle exactly once; a cancel-only caller therefore cannot pin the
             // task slots. A failed poll surfaces here and keeps the handle owned — no
             // silent stop, no fake release, no retry loop and no extra budget: one
             // poll is in flight at a time. The coalesced promise resets so a later
             // explicit cancel() restarts the tracking after a reported failure.
-            while (!closed && terminal === undefined && ioTasks.has(started.taskId)) {
+            while (!closed && terminal === undefined && ioTasks.has(taskId)) {
               const status = await task.status();
               if (status.state !== "queued" && status.state !== "running") { settled = true; return; }
               await new Promise<void>(resolve => setTimeout(resolve, 100));
@@ -501,13 +516,21 @@ export function createSurfaceClient(surfaceToken: string, transport?: SurfaceTra
               // The cancel acknowledgement follows the same export-closure mapping as the status
               // poll: an export whose terminal receipt never arrived stays unknown
               // instead of surfacing the raw transport closure.
-              if (method === "data.export.start" && closed) throw new PluginCapabilityError("plugin_commit_unknown", "Surface closed before output receipt; no automatic replay.");
-              throw error;
+              if (!terminal) {
+                if (method === "data.export.start" && closed) throw new PluginCapabilityError("plugin_commit_unknown", "Surface closed before output receipt; no automatic replay.");
+                throw error;
+              }
             }
           }
           let status: SurfaceIoStatus<T>;
           try { status = await task.status(); }
-          catch (error) { if (method === "data.export.start" && closed) throw new PluginCapabilityError("plugin_commit_unknown", "Surface closed before output receipt; no automatic replay."); throw error; }
+          catch (error) {
+            if (!terminal) {
+              if (method === "data.export.start" && closed) throw new PluginCapabilityError("plugin_commit_unknown", "Surface closed before output receipt; no automatic replay.");
+              throw error;
+            }
+            status = terminal;
+          }
           if (progress) { try { progress(status.progress); } catch { /* Progress callbacks do not own task execution. */ } }
           if (status.state === "succeeded") {
             return status.result as T;
@@ -524,7 +547,7 @@ export function createSurfaceClient(surfaceToken: string, transport?: SurfaceTra
         }
       })().finally(() => { running = undefined; }),
     };
-    ioTasks.set(started.taskId, task);
+    ioTasks.set(taskId, task);
     return task;
   }
   async function readAttachment(attachmentId: string): Promise<Uint8Array> {
