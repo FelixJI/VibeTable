@@ -28,7 +28,7 @@ type pluginStoreRequest struct {
 	ItemKey                string          `json:"itemKey"`
 	Payload                json.RawMessage `json:"payload"`
 	ExpectedRevision       *int64          `json:"expectedRevision"`
-	LocalPath              string          `json:"localPath"`
+	PackageHash            string          `json:"packageHash"`
 	Plan                   json.RawMessage `json:"plan"`
 	PackageRevision        json.RawMessage `json:"packageRevision"`
 }
@@ -106,8 +106,8 @@ func pluginStoreFields(operation string) (map[string]bool, bool) {
 		keys = []string{"projectKey", "pluginId"}
 	case "get_private_setting":
 		keys = []string{"projectKey", "pluginId", "itemKey"}
-	case "is_package_path_referenced":
-		keys = []string{"localPath"}
+	case "is_package_hash_referenced":
+		keys = []string{"packageHash"}
 	case "save_installation":
 		keys, write = []string{"projectKey", "pluginId", "payload", "expectedRevision"}, true
 	case "save_private_setting":
@@ -160,8 +160,8 @@ func callPluginStore(ctx context.Context, service *pluginstore.Service, body plu
 		return service.DeletePackageRevision(ctx, body.ProjectKey, body.PluginID, body.ItemKey)
 	case "delete_package_revisions":
 		return service.DeletePackageRevisions(ctx, body.ProjectKey, body.PluginID)
-	case "is_package_path_referenced":
-		return service.IsPackagePathReferenced(ctx, body.LocalPath)
+	case "is_package_hash_referenced":
+		return service.IsPackageHashReferenced(ctx, body.PackageHash)
 	case "get_private_setting":
 		return service.GetPrivateSetting(ctx, body.ProjectKey, body.PluginID, body.ItemKey)
 	case "save_private_setting":

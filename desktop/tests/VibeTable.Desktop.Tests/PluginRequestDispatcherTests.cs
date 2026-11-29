@@ -2544,7 +2544,14 @@ public sealed class PluginRequestDispatcherTests
             Assert.IsFalse(serialized.Contains(packageRoot, StringComparison.OrdinalIgnoreCase));
 
             Directory.CreateDirectory(currentCacheRoot);
-            File.Copy(retained, PluginRetainedPackage.PathFor(currentCacheRoot, gateway.CatalogSnapshot.PackageHash)!);
+            string localArchive = PluginRetainedPackage.PathFor(currentCacheRoot, gateway.CatalogSnapshot.PackageHash)!;
+            Directory.CreateDirectory(localArchive);
+            await dispatcher.DispatchAsync(Request(
+                "plugin.catalog.list", "catalog-relocated-directory",
+                """{"projectKey":"project-1"}"""));
+            Assert.IsFalse(JsonSerializer.Serialize(reply.Payload).Contains("surfaceToken", StringComparison.Ordinal));
+            Directory.Delete(localArchive);
+            File.Copy(retained, localArchive);
             await dispatcher.DispatchAsync(Request(
                 "plugin.catalog.list", "catalog-relocated-retained",
                 """{"projectKey":"project-1"}"""));

@@ -195,7 +195,8 @@ public sealed class PluginResourceHost
                 "The requested plugin resource kind is not allowed.");
         }
 
-        if (File.Exists(revision.PackageRoot))
+        if (string.Equals(Path.GetExtension(revision.PackageRoot), ".vtplugin", StringComparison.OrdinalIgnoreCase)
+            || File.Exists(revision.PackageRoot))
         {
             return OpenArchive(revision.PackageRoot, normalized);
         }
@@ -333,7 +334,7 @@ public sealed class PluginResourceHost
     private static PluginResourceResponse OpenArchive(string archivePath, string normalized)
     {
         if (!string.Equals(Path.GetExtension(archivePath), ".vtplugin", StringComparison.OrdinalIgnoreCase)
-            || (File.GetAttributes(archivePath) & FileAttributes.ReparsePoint) != 0)
+            || !PluginRetainedPackage.IsLocalArchive(archivePath))
         {
             throw Policy(
                 "PLUGIN_RESOURCE_ARCHIVE_INVALID",

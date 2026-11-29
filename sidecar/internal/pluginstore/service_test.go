@@ -435,20 +435,33 @@ func TestPrivateSettingCAS(t *testing.T) {
 	}
 }
 
-func TestPackageRevisionPathReference(t *testing.T) {
+func TestInstallationOnlyPackageHashReference(t *testing.T) {
+	service := newTestService(t)
+	ctx := context.Background()
+	snapshot := loadFrozenOracleCase(t, "install-snapshot")
+	if _, err := service.SaveInstallation(ctx, snapshot, nil); err != nil {
+		t.Fatal(err)
+	}
+	referenced, err := service.IsPackageHashReferenced(ctx, jsonText(snapshot, "packageHash"))
+	if err != nil || !referenced {
+		t.Fatalf("installation-only hash referenced = %v err = %v", referenced, err)
+	}
+}
+
+func TestPackageRevisionHashReference(t *testing.T) {
 	service := newTestService(t)
 	ctx := context.Background()
 	revision := replaceJSON(t, loadFrozenOracleCase(t, "package-revision-persisted"), map[string]any{"localPath": "C:/cache/x.vtplugin"})
 	if _, err := service.SavePackageRevision(ctx, revision); err != nil {
 		t.Fatalf("save package revision: %v", err)
 	}
-	referenced, err := service.IsPackagePathReferenced(ctx, "C:/cache/x.vtplugin")
+	referenced, err := service.IsPackageHashReferenced(ctx, jsonText(revision, "packageHash"))
 	if err != nil || !referenced {
 		t.Fatalf("referenced = %v err = %v", referenced, err)
 	}
-	referenced, err = service.IsPackagePathReferenced(ctx, "C:/cache/other.vtplugin")
+	referenced, err = service.IsPackageHashReferenced(ctx, "another-package")
 	if err != nil || referenced {
-		t.Fatalf("other path referenced = %v err = %v", referenced, err)
+		t.Fatalf("other hash referenced = %v err = %v", referenced, err)
 	}
 	removed, err := service.DeletePackageRevisions(ctx, service.ProjectKey(), "com.example.reader")
 	if err != nil || removed != 1 {

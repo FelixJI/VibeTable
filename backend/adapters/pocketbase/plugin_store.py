@@ -168,9 +168,9 @@ class PocketBasePluginStore:
         )
         return _integer(result, "package revisions deletion")
 
-    async def is_package_path_referenced(self, local_path: str) -> bool:
-        result = await self._call("is_package_path_referenced", {"localPath": local_path})
-        return _boolean(result, "package path reference")
+    async def is_package_hash_referenced(self, package_hash: str) -> bool:
+        result = await self._call("is_package_hash_referenced", {"packageHash": package_hash})
+        return _boolean(result, "package hash reference")
 
     async def get_private_setting(
         self,

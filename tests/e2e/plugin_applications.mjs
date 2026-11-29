@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { runApplicationPrint } from "./plugin_application_print.mjs";
@@ -224,6 +225,69 @@ export async function exerciseApplicationConfirmationExpiry(page, frame, recorde
     repeated.error === "plugin_plan_stale"
       && unchanged(confirmedTask, await task(fresh.taskId)) && unchanged(confirmedRows, await rows())
       && unchanged(confirmedAudit, await audit()), { repeated, receipt, task: confirmedTask });
+}
+
+async function verifyRelocatedUpgrade(page, recorder, runtime, helpers, state, statePath, current) {
+  const { listRetainedPluginPackages, replicaUiMethod, activateWorkspaceThroughUi,
+    beginBridgeMessageCapture, waitForCapturedBridgeMessage } = helpers;
+  const original = await listRetainedPluginPackages(state.workspaceRoot);
+  const bytes = new Map(await Promise.all(original.packages.map(async name =>
+    [name, await fs.readFile(path.join(original.cacheDirectory, name))])));
+  const member = hash => execFileSync(runtime.pythonExecutable,
+    ["-c", "from backend.infrastructure.plugin_package_lifecycle import _compact_package_digest;import sys;print(_compact_package_digest(sys.argv[1])+'.vtplugin')", hash],
+    { encoding: "utf8", windowsHide: true }).trim();
+  const oldest = member(state.packageHash), previous = member(current.packageHash);
+  recorder.check("source has distinct current and rollback archives before relocation",
+    oldest !== previous && bytes.has(oldest) && bytes.has(previous));
+  const target = path.join(path.dirname(statePath), "relocated");
+  await fs.mkdir(target);
+  await fs.writeFile(path.join(runtime.controlsDir, "workspace-root.txt"), target + "\n");
+  await page.getByTestId("nav-settings").click();
+  await page.getByTestId("settings-nav-storage").click();
+  const preview = await replicaUiMethod(page, recorder, "workspace.storage.preview",
+    () => page.getByTestId("workspace-storage-relocate-preview").click());
+  recorder.check("relocation plan binds the selected synthetic roots to the same UUID",
+    preview.result.workspaceId === state.workspaceId && preview.result.action === "relocate"
+      && path.relative(state.workspaceRoot, preview.result.source.selectedRoot) === ""
+      && path.relative(target, preview.result.target.selectedRoot) === "");
+  await page.getByTestId("workspace-storage-confirmation").locator("input").fill("E2E Product Workspace");
+  const applied = await replicaUiMethod(page, recorder, "workspace.storage.apply",
+    () => page.getByTestId("workspace-storage-relocate-apply").click());
+  recorder.check("storage relocation commits the registered workspace copy",
+    applied.result.status === "applied" && applied.result.workspaceId === state.workspaceId);
+  await page.getByTestId("nav-home").click();
+  const card = page.getByTestId("workspace-center").getByRole("button", { name: /E2E Product Workspace/ });
+  const { session } = await activateWorkspaceThroughUi(page, {
+    method: "workspace.open", waitForHydration: true, activate: () => card.click(),
+  });
+  recorder.check("relocated workspace reopens the original UUID at a fresh epoch",
+    session.workspaceId === state.workspaceId && session.sessionEpoch > state.sessionEpoch);
+  await page.getByTestId("nav-tables").click();
+  await helpers.selectTable(page, "Application Tasks");
+  await selectPlugin(page, A);
+  await fs.writeFile(path.join(runtime.controlsDir, "plugin-source.txt"), path.join(runtime.controlsDir, "app-upgrade-v3.vtplugin") + "\n");
+  await beginBridgeMessageCapture(page, ["plugin.install.inspect", "operation.failed"]);
+  await page.getByTestId("plugin-upgrade").click();
+  const inspected = await waitForCapturedBridgeMessage(page, 30000);
+  recorder.check("relocated upgrade inspection targets the copied installation",
+    inspected.type === "plugin.install.inspect" && inspected.payload.targetInstallationId === current.installationId
+      && inspected.payload.targetRevision === current.revision && inspected.payload.manifest.version === "3.0.0");
+  const upgraded = await commitInspectedApplicationUpgrade(page, inspected.payload, helpers);
+  const latest = member(upgraded.packageHash);
+  const retained = await listRetainedPluginPackages(target);
+  recorder.check("relocated v3 keeps v2 for rollback and prunes v1 locally",
+    upgraded.installationId === current.installationId && upgraded.revision === current.revision + 1
+      && retained.packages.includes(latest) && retained.packages.includes(previous)
+      && !retained.packages.includes(oldest));
+  const checkOriginal = async transition => {
+    const remaining = await listRetainedPluginPackages(state.workspaceRoot);
+    const intact = await Promise.all(remaining.packages.map(async name =>
+      bytes.get(name)?.equals(await fs.readFile(path.join(original.cacheDirectory, name)))));
+    recorder.check("original workspace archives survive " + transition,
+      remaining.packages.length === bytes.size && intact.every(Boolean));
+  };
+  await checkOriginal("relocated upgrade");
+  return { target, session, latest, previous, checkOriginal };
 }
 
 export async function exerciseApplicationWorkspaceIsolation(page, recorder, runtime, helpers, state, originalFrame) {
@@ -546,6 +610,8 @@ export async function runPluginApplications(page, recorder, runtime, helpers, st
   await acknowledgeExpectedBridgeFailure(page, incompatible);
   const unchanged = (await rawBridgeRequest(page, "plugin.catalog.list", { projectKey: state.projectKey })).payload.find(item => item.pluginId === A);
   recorder.check("failed upgrade preserves original complete snapshot", unchanged.packageHash === upgraded.packageHash && unchanged.revision === upgraded.revision, { unchanged });
+  const relocated = await verifyRelocatedUpgrade(page, recorder, runtime, helpers, state, statePath, upgraded);
+  state.sessionEpoch = relocated.session.sessionEpoch;
   frame = await openApplication(page);
   recorder.check("upgrade preserves private settings", await frame.evaluate(() => call("storage.get", { key: "scope" })) === "plugin-a");
   const retiredToken = await frame.evaluate(() => window.name);
@@ -559,11 +625,8 @@ export async function runPluginApplications(page, recorder, runtime, helpers, st
   const stale = await frame.evaluate(async old => { try { await call("context.read", {}, old); return "accepted"; } catch (e) { return e.code; } }, retiredToken);
   recorder.check("disable/re-enable does not revive a retired token", stale === "plugin_source_denied", { stale });
   await page.getByTestId("plugin-app-return").click();
-  const retained = await listRetainedPluginPackages(state.workspaceRoot);
-  // Package identity determines the single compact cache member through the existing contract.
-  const { execFileSync } = await import("node:child_process");
-  const member = execFileSync(runtime.pythonExecutable, ["-c", "from backend.infrastructure.plugin_package_lifecycle import _compact_package_digest;import sys;print(_compact_package_digest(sys.argv[1])+'.vtplugin')", upgraded.packageHash], { encoding: "utf8", windowsHide: true }).trim();
-  const cached = path.join(retained.cacheDirectory, member), withheld = cached + ".withheld";
+  const retained = await listRetainedPluginPackages(relocated.target);
+  const cached = path.join(retained.cacheDirectory, relocated.latest), withheld = cached + ".withheld";
   await fs.rename(cached, withheld);
   try {
     await page.getByTestId("nav-plugins").click();
@@ -580,6 +643,11 @@ export async function runPluginApplications(page, recorder, runtime, helpers, st
   await page.getByTestId(APP(A)).waitFor({ state: "hidden" });
   const rows = await rawBridgeRequest(page, "query.page", { tableId: state.tableId, query: { filters: [], sorts: [], offset: 0, limit: 10 } });
   recorder.check("uninstall retains business table and committed records", rows.payload.rows.length === 1 && Object.values(rows.payload.rows[0]).includes("native-approved"), { rows });
+  await relocated.checkOriginal("relocated uninstall");
+  const afterUninstall = await listRetainedPluginPackages(relocated.target);
+  recorder.check("uninstall removes only the copied plugin's current and rollback archives",
+    JSON.stringify(afterUninstall.packages) === JSON.stringify(retained.packages.filter(name =>
+      name !== relocated.latest && name !== relocated.previous)));
   await verifyOtherWorkspaceAfterLifecycle(page, recorder, helpers, state);
   frame = await openApplication(page, B);
   await runApplicationPrint(page, frame, recorder, runtime, () => openApplication(page, B));

@@ -365,23 +365,23 @@ func (service *Service) ListPackageRevisions(
 	return result, nil
 }
 
-func (service *Service) IsPackagePathReferenced(
-	ctx context.Context,
-	localPath string,
-) (bool, error) {
-	if localPath == "" {
-		return false, requestError("plugin.request_invalid", "localPath is required", nil)
+func (service *Service) IsPackageHashReferenced(ctx context.Context, packageHash string) (bool, error) {
+	if packageHash == "" {
+		return false, requestError("plugin.request_invalid", "packageHash is required", nil)
 	}
-	rows, err := service.list(ctx, KindRevision, "", "")
+	// Historical installation-only records can still use their retained package.
+	// A revision's item key is its validated packageHash, independent of localPath.
+	var referenced bool
+	err := service.app.DB().NewQuery(
+		"SELECT EXISTS(SELECT 1 FROM {{" + recordsCollection + "}} WHERE " +
+			"(kind={:revision} AND item_key={:hash}) OR " +
+			"(kind={:installation} AND json_extract(payload_json, '$.packageHash')={:hash}))",
+	).Bind(dbx.Params{"revision": KindRevision, "installation": KindInstallation, "hash": packageHash}).
+		WithContext(ctx).Row(&referenced)
 	if err != nil {
-		return false, err
+		return false, storageError()
 	}
-	for _, row := range rows {
-		if jsonText(row.Payload, "localPath") == localPath {
-			return true, nil
-		}
-	}
-	return false, nil
+	return referenced, nil
 }
 
 func (service *Service) GetPrivateSetting(
