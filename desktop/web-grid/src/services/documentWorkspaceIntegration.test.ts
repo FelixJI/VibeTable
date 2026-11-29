@@ -533,8 +533,14 @@ describe("document workspace bridge integration", () => {
       expectedEffectiveRevisionId: valid.session.effectiveRevisionId });
     service.dispatch({ type: "document.diffCancelRequested", entryHandle: "entry-1", operationId: "late" });
     await flushPromises();
+    const phaseBeforeCleanup = store.phase;
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    request.mockRejectedValueOnce(new Error("retired diff close failed"));
     finishLate(valid);
     await flushPromises();
+    expect(store.phase).toBe(phaseBeforeCleanup);
+    expect(store.lastError).toBeNull();
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining("retired diff close failed"));
     expect(store.diffResult).toBeNull();
     expect(store.diffPhase).toBe("idle");
     expect(request).toHaveBeenCalledWith("document.diffCloseRequested", { sessionId: valid.session.sessionId });

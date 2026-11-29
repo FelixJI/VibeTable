@@ -140,13 +140,12 @@ export function useDocumentWorkspaceService(): {
     if (old && old !== next) void releaseDiffSession(old);
   }, { flush: "sync" });
 
-  async function releaseDiffSession(sessionId: string, epoch = ownerEpoch): Promise<void> {
+  async function releaseDiffSession(sessionId: string): Promise<void> {
     try {
       await bridge.request("document.diffCloseRequested", { sessionId });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      if (!disposed && epoch === ownerEpoch) store.setFailed(message);
-      else console.warn(`[document-workspace-service] retired diff session release failed:`
+      console.warn(`[document-workspace-service] retired diff session release failed:`
         + ` ${message} (${sessionId})`);
     }
   }
@@ -243,7 +242,7 @@ export function useDocumentWorkspaceService(): {
             });
             const result = parseDocumentDiffSessionResult(raw);
             if (epoch !== ownerEpoch || !store.completeDiff(generation, result)) {
-              if (result.outcome === "ready") await releaseDiffSession(result.session.sessionId, epoch);
+              if (result.outcome === "ready") await releaseDiffSession(result.session.sessionId);
             } else if (result.outcome === "ready") {
               await readPage(result.session.sessionId, null, 50);
             }
