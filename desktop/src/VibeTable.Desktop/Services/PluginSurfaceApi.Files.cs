@@ -10,13 +10,15 @@ internal sealed partial class PluginSurfaceApi
     private readonly INativeProductFileHost? _fileHost;
     private readonly Func<Func<string?>, Task<string?>>? _pickFile;
     private readonly ConcurrentDictionary<string, ConcurrentDictionary<string, SurfaceFile>> _surfaceFiles = new();
-    private sealed class SurfaceFile(HostSessionFileBroker broker, string runId, string grantId, bool write, string surfaceToken)
+    private sealed class SurfaceFile(HostSessionFileBroker broker, string runId, string grantId, bool write,
+        string surfaceToken, bool datasetOwned = false)
     {
         internal HostSessionFileBroker Broker { get; } = broker;
         internal string RunId { get; } = runId;
         internal string GrantId { get; } = grantId;
         internal bool Write { get; } = write;
         internal string SurfaceToken { get; } = surfaceToken;
+        internal bool DatasetOwned { get; } = datasetOwned;
         internal SemaphoreSlim Gate { get; } = new(1);
         internal string? Transfer { get; set; }
         internal bool Complete { get; set; }
@@ -35,7 +37,7 @@ internal sealed partial class PluginSurfaceApi
     }
 
     private async Task<object?> HandleFileAsync(PluginSurfaceSession surface, SurfaceState state,
-        string method, JsonElement parameters, CancellationToken token)
+        string method, JsonElement parameters, CancellationToken token, Action<Action>? useOwner = null)
     {
         if (_files is null || _fileHost is null || _pickFile is null) throw Error("plugin_api_unsupported");
         var owned = SurfaceMap(surface, state, _surfaceFiles);
@@ -70,10 +72,14 @@ internal sealed partial class PluginSurfaceApi
             string runId = "plugin-file-" + Guid.NewGuid().ToString("N");
             JsonElement descriptor = await broker.IssueAsync(path, write, runId, token,
                 write ? parameters.GetProperty("mediaType").GetString() : "application/octet-stream",
-                action => generation.TryUseCurrent(() => _surfaces.TryUseCurrent(surface, () =>
-                { if (state.Lifetime.IsCancellationRequested) return false; action(); return true; }))).ConfigureAwait(false);
+                action =>
+                {
+                    if (useOwner is not null) { useOwner(action); return true; }
+                    return generation.TryUseCurrent(() => _surfaces.TryUseCurrent(surface, () =>
+                    { if (state.Lifetime.IsCancellationRequested) return false; action(); return true; }));
+                }).ConfigureAwait(false);
             string id = descriptor.GetProperty("grantId").GetString()!;
-            var file = new SurfaceFile(broker, runId, id, write, surface.SurfaceToken);
+            var file = new SurfaceFile(broker, runId, id, write, surface.SurfaceToken, datasetOwned: useOwner is not null);
             // Retire may race the await; no orphan grant may enter a replacement surface.
             if (!generation.TryUseCurrent(() => _surfaces.TryUseCurrent(surface, () =>
                 !state.Lifetime.IsCancellationRequested && owned.Count < 8 && owned.TryAdd(id, file))))
@@ -127,11 +133,20 @@ internal sealed partial class PluginSurfaceApi
             active.Complete = true;
             return receipt;
         }
-        catch
+        catch (Exception error)
         {
+            // The native outcome survives an error after replacement, including a lost acknowledgement.
+            if (submitting && active.DatasetOwned && active.Transfer is { } transfer
+                && await active.Broker.WasWriteCommittedAsync(transfer))
+            {
+                active.Complete = true;
+                return JsonSerializer.SerializeToElement(new { committed = true });
+            }
             owned.TryRemove(grantId, out _);
             await RevokeSurfaceFileAsync(active);
-            if (submitting) throw Error("plugin_commit_unknown");
+            bool datasetRejected = active.DatasetOwned && error is
+                OperationCanceledException or PluginSurfacePolicyException { Code: "plugin_dataset_stale" or "plugin_session_stale" };
+            if (submitting && !datasetRejected) throw Error("plugin_commit_unknown");
             throw;
         }
         finally { active.Gate.Release(); }

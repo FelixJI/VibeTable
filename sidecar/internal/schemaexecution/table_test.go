@@ -11,13 +11,12 @@ import (
 	"time"
 
 	"github.com/pocketbase/dbx"
-	"github.com/pocketbase/pocketbase"
 	"github.com/pocketbase/pocketbase/core"
 	"github.com/vibetable/vibetable/sidecar/internal/fieldchange"
 	v2 "github.com/vibetable/vibetable/sidecar/internal/schema/v2"
 	"github.com/vibetable/vibetable/sidecar/internal/schemacore"
 	"github.com/vibetable/vibetable/sidecar/internal/schemaexecution"
-	"github.com/vibetable/vibetable/sidecar/migrations"
+	_ "github.com/vibetable/vibetable/sidecar/migrations"
 )
 
 func TestDescribeBindsAuthoritativeV2SnapshotToPhysicalTable(t *testing.T) {
@@ -464,18 +463,20 @@ func createTestExecutionField(
 	return receipt
 }
 
-func newTestApp(t *testing.T) *pocketbase.PocketBase {
+func newTestApp(t *testing.T) *core.BaseApp {
 	t.Helper()
-	app := pocketbase.NewWithConfig(pocketbase.Config{
-		DefaultDataDir: t.TempDir(), HideStartBanner: true,
-	})
-	migrations.Register(app)
+	app := core.NewBaseApp(core.BaseAppConfig{DataDir: t.TempDir()})
 	if err := app.Bootstrap(); err != nil {
 		t.Fatal(err)
 	}
+	// PocketBase's asynchronous log writes can outlive the fixture's database.
+	app.Settings().Logs.MaxDays = 0
 	t.Cleanup(func() {
-		if err := app.ResetBootstrapState(); err != nil {
-			t.Errorf("ResetBootstrapState(): %v", err)
+		event := &core.TerminateEvent{App: app}
+		if err := app.OnTerminate().Trigger(event, func(event *core.TerminateEvent) error {
+			return event.App.ResetBootstrapState()
+		}); err != nil {
+			t.Errorf("terminate fixture: %v", err)
 		}
 	})
 	if err := app.RunAllMigrations(); err != nil {
