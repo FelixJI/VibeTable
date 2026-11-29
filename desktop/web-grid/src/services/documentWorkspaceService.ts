@@ -114,26 +114,47 @@ export function useDocumentWorkspaceService(): {
   let lastScope: DocumentWorkspaceScope = { kind: "global" };
   let lastListQuery: FileDocumentQuery | null = null;
   let listGeneration = 0;
-  const unregisterEpochReset = registerWorkspaceEpochReset("document-workspace-service", () => {
+  // Advanced only when this instance stops owning the shared store: a
+  // workspace epoch rotation or scope disposal. Ordinary list refreshes do
+  // not advance it, so a same-workspace preview failure still surfaces.
+  let ownerEpoch = 0;
+  let disposed = false;
+  function retire(): void {
+    ownerEpoch += 1;
     listGeneration += 1;
+  }
+  const unregisterEpochReset = registerWorkspaceEpochReset("document-workspace-service", () => {
+    retire();
     lastScope = { kind: "global" };
     lastListQuery = null;
   });
   watch(() => store.diffResult?.session?.sessionId, (next, old) => {
-    if (old && old !== next) void bridge.request("document.diffCloseRequested", { sessionId: old })
-      .catch(error => store.setFailed(error instanceof Error ? error.message : String(error)));
+    if (old && old !== next) void releaseDiffSession(old);
   }, { flush: "sync" });
+
+  async function releaseDiffSession(sessionId: string, epoch = ownerEpoch): Promise<void> {
+    try {
+      await bridge.request("document.diffCloseRequested", { sessionId });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      if (epoch === ownerEpoch) store.setFailed(message);
+      else console.warn(`[document-workspace-service] retired diff session release failed:`
+        + ` ${message} (${sessionId})`);
+    }
+  }
 
   async function readPage(sessionId: string, cursor: string | null, limit: number): Promise<void> {
     if (store.diffPageBusy) return;
+    const epoch = ownerEpoch;
     const generation = store.currentDiffGeneration();
     store.diffPageBusy = true;
     const request = { sessionId, cursor, limit };
     try {
       const raw = await bridge.request("document.diffPageRequested", request);
+      if (epoch !== ownerEpoch) return;
       store.completeDiffPage(generation, parseDocumentDiffChangePageResult(raw, request));
     } catch (error) {
-      if (store.failDiff(generation, error instanceof Error ? error.message : String(error))) {
+      if (epoch === ownerEpoch && store.failDiff(generation, error instanceof Error ? error.message : String(error))) {
         store.diffPageBusy = false;
         await bridge.request("document.diffCloseRequested", { sessionId });
       }
@@ -141,6 +162,12 @@ export function useDocumentWorkspaceService(): {
   }
 
   async function execute(intent: DocumentWorkspaceIntent, preserveSelection = false): Promise<void> {
+    // A disposed instance never starts host work again.
+    if (disposed) return;
+    // Store side effects belong to the epoch that issued the intent: a rotated
+    // epoch keeps awaiting its host request but loses the right to write the
+    // shared store, so only the current owner updates the page.
+    const epoch = ownerEpoch;
     try {
       switch (intent.type) {
         case "document.listRequested": {
@@ -208,12 +235,13 @@ export function useDocumentWorkspaceService(): {
               expectedEffectiveRevisionId: intent.expectedEffectiveRevisionId,
             });
             const result = parseDocumentDiffSessionResult(raw);
-            if (!store.completeDiff(generation, result)) {
-              if (result.outcome === "ready") await bridge.request("document.diffCloseRequested", { sessionId: result.session.sessionId });
+            if (epoch !== ownerEpoch || !store.completeDiff(generation, result)) {
+              if (result.outcome === "ready") await releaseDiffSession(result.session.sessionId, epoch);
             } else if (result.outcome === "ready") {
               await readPage(result.session.sessionId, null, 50);
             }
           } catch (error) {
+            if (epoch !== ownerEpoch) return;
             store.failDiff(
               generation,
               error instanceof Error ? error.message : String(error),
@@ -237,7 +265,9 @@ export function useDocumentWorkspaceService(): {
           return;
       }
     } catch (error) {
-      store.setFailed(error instanceof Error ? error.message : String(error));
+      const message = error instanceof Error ? error.message : String(error);
+      if (epoch === ownerEpoch) store.setFailed(message);
+      else console.warn(`[document-workspace-service] retired ${intent.type} failed: ${message}`);
     }
   }
 
@@ -261,7 +291,8 @@ export function useDocumentWorkspaceService(): {
 
   if (getCurrentScope()) {
     onScopeDispose(() => {
-      listGeneration += 1;
+      disposed = true;
+      retire();
       unregisterEpochReset();
       unsubscribeChanged();
       unsubscribeFailed();
