@@ -97,13 +97,39 @@ document.querySelector("#dataset")!.addEventListener("click", () => void show(as
     return { datasetId: dataset.datasetId, versions: dataset.versions, sources: dataset.sources, summaries };
   } catch (error) { await releaseDataset(); throw error; }
 }));
+document.querySelector("#dataset-extension")!.addEventListener("click", () => void show(async () => {
+  const { collection } = await client.context.read();
+  const field = document.querySelector<HTMLInputElement>("#dataset-extension-field")!.value;
+  if (!collection || !field) throw new Error("需要活动表和扩展字段 ID");
+  const query = { contract: "vibetable.plugin-query.v2" as const, collection, fields: ["id", field],
+    filters: [{ field, operator: "is_not_null" as const }] };
+  const { items } = await client.data.query(query);
+  let attempted: SurfaceDataset;
+  try {
+    attempted = await client.dataset.open({
+      contract: "vibetable.plugin-dataset.v1",
+      sources: [{ query, groupBy: [field], sums: [{ field, storage: "decimalText", scale: 2, digits: 38 }] }],
+    });
+  } catch (error) {
+    if (!(error instanceof Error) || !("code" in error)) throw error;
+    return { collection, items, code: error.code };
+  }
+  await attempted.release();
+  return { collection, items, code: null };
+}));
 document.querySelector("#dataset-pages")!.addEventListener("click", () => void show(async () => {
   if (!dataset || !datasetModel) throw new Error("先打开数据集");
   const collection = datasetModel.bindings.lines.tableId;
   const rows = [];
-  let offset: number | null = 0, pages = 0;
-  do { const page = await dataset.page(collection, offset); rows.push(...page.items); offset = page.nextOffset; pages++; } while (offset !== null);
-  return { datasetId: dataset.datasetId, versions: dataset.versions, rows, pages };
+  const receipts = [];
+  let offset: number | null = 0;
+  do {
+    const page = await dataset.page(collection, offset);
+    receipts.push({ datasetId: page.datasetId, versions: page.versions });
+    rows.push(...page.items);
+    offset = page.nextOffset;
+  } while (offset !== null);
+  return { datasetId: dataset.datasetId, versions: dataset.versions, rows, pages: receipts.length, receipts };
 }));
 document.querySelector("#dataset-export")!.addEventListener("click", () => void show(async () => {
   if (!dataset || !datasetModel) throw new Error("先打开数据集");
