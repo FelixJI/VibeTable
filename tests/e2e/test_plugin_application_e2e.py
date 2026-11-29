@@ -18,8 +18,13 @@ from tests.e2e.plugin_application_packages import prepare_application_packages
 def test_application_packages_have_real_worker_free_entry_members(tmp_path: Path) -> None:
     prepare_application_packages(tmp_path)
     packages = sorted(tmp_path.glob("*.vtplugin"))
-    assert len(packages) == 4
-    identities = set()
+    expected = {
+        "app-a": ("com.vibetable.e2e.application-a", "1.0.0"),
+        "app-b": ("com.vibetable.e2e.application-b", "1.0.0"),
+        "app-upgrade": ("com.vibetable.e2e.application-a", "2.0.0"),
+        "app-upgrade-v3": ("com.vibetable.e2e.application-a", "3.0.0"),
+    }
+    assert {package.stem for package in packages} == set(expected) | {"app-incompatible"}
     for package in packages:
         if package.stem == "app-incompatible":
             with pytest.raises(PluginPackageError, match="exceeds host"):
@@ -35,10 +40,8 @@ def test_application_packages_have_real_worker_free_entry_members(tmp_path: Path
                 assert manifest["permissions"]["files"] == ["pickRead"]
             else:
                 assert manifest["permissions"]["files"] == []
-            identities.add((manifest["pluginId"], manifest["version"]))
+            assert (manifest["pluginId"], manifest["version"]) == expected[package.stem]
         assert inspected.manifest is not None
-    assert ("com.vibetable.e2e.application-b", "1.0.0") in identities
-    assert ("com.vibetable.e2e.application-a", "2.0.0") in identities
 
 
 @pytest.mark.parametrize(

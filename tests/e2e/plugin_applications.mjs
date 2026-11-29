@@ -127,7 +127,8 @@ async function headless(page, id, actionId) {
 }
 
 export async function exerciseApplicationConfirmationExpiry(page, frame, recorder, runtime, helpers, state) {
-  const { rawBridgeRequest, beginBridgeMessageCapture, waitForCapturedBridgeMessage } = helpers;
+  const { rawBridgeRequest, beginBridgeMessageCapture, waitForCapturedBridgeMessage,
+    nativeInput = nativePluginInput } = helpers;
   const rows = async () => (await rawBridgeRequest(page, "query.page", {
     tableId: state.tableId, query: { filters: [], sorts: [], offset: 0, limit: 10 },
   })).payload.rows;
@@ -177,7 +178,7 @@ export async function exerciseApplicationConfirmationExpiry(page, frame, recorde
 
   const original = await rows();
   const expired = await begin("must-not-commit-after-expiry");
-  const observed = await nativePluginInput(runtime, "observe", "plugin-confirm-approve", "confirm");
+  const observed = await nativeInput(runtime, "observe", "plugin-confirm-approve", "confirm");
   const expiresAt = expired.pending.expiresAt * 1000;
   recorder.check("real native confirmation retains the product's full 120 second validity",
     observed.status === "completed" && Number.isFinite(expiresAt) && expiresAt - expired.began >= 120000,
@@ -194,7 +195,7 @@ export async function exerciseApplicationConfirmationExpiry(page, frame, recorde
       && expiredAudit.filter(event => event.eventType === "action" && event.runId === expired.runId
         && event.outcome === "failed" && event.errorCode === "plugin_timeout").length === 1,
     { expiredReceipt, task: expiredTask, events: expiredAudit, original });
-  const lateNative = await nativePluginInput(runtime, "click", "plugin-confirm-approve", "confirm");
+  const lateNative = await nativeInput(runtime, "click", "plugin-confirm-approve", "confirm");
   const late = await rawBridgeRequest(page, "plugin.interaction.resolve", {
     runId: expired.runId, interactionId: expired.pending.interactionId, decision: "approved",
   });
@@ -209,7 +210,7 @@ export async function exerciseApplicationConfirmationExpiry(page, frame, recorde
   const fresh = await begin("native-approved");
   recorder.check("expiry recovery requests a fresh plan and confirmation", fresh.planId !== expired.planId
     && fresh.pending.interactionId !== expired.pending.interactionId);
-  const approved = await nativePluginInput(runtime, "click", "plugin-confirm-approve", "approved");
+  const approved = await nativeInput(runtime, "click", "plugin-confirm-approve", "approved");
   const receipt = await terminal();
   const confirmedTask = await task(fresh.taskId);
   const confirmedRows = await rows();
