@@ -6,6 +6,7 @@ namespace VibeTable.Desktop.Services;
 internal sealed partial class PluginSurfaceApi
 {
     private const int DatasetBytes = 512 * 1024;
+    internal TimeProvider DatasetClock { get; set; } = TimeProvider.System;
     private readonly object _datasetGate = new();
     private readonly Timer _datasetExpiry;
     private sealed record Dataset(JsonElement Content, JsonElement Validation, DateTimeOffset Expires, string RequestId);
@@ -13,15 +14,26 @@ internal sealed partial class PluginSurfaceApi
     private async Task<(string Handle, object Result)> OpenDatasetAsync(PluginSurfaceSession surface, SurfaceState state, string requestId, JsonElement parameters, CancellationToken token)
     {
         ExactFile(parameters, "contract", "sources");
-        lock (_datasetGate)
-            if (state.Datasets.Count >= 2 || _states.Values.Sum(item => item.Datasets.Count) >= 8) throw Error("plugin_dataset_limit");
+        lock (_datasetGate) CheckDatasetCapacity(state);
         JsonElement content = await CallAsync(surface, "dataset.open", parameters, token);
         if (Encoding.UTF8.GetByteCount(content.GetRawText()) > DatasetBytes || content.GetProperty("contract").GetString() != "vibetable.plugin-dataset.v1") throw Error("plugin_dataset_limit");
         var validation = JsonSerializer.SerializeToElement(new { contract = "vibetable.plugin-dataset.v1", sources = content.GetProperty("scope"), versions = content.GetProperty("versions") });
         var summaries = content.GetProperty("sources").EnumerateArray().Select(item => new
         { collection = item.GetProperty("collection"), fields = item.GetProperty("fields"), computedFields = item.GetProperty("computedFields"), filteredRows = item.GetProperty("filteredRows"), totalRows = item.GetProperty("totalRows"), complete = item.GetProperty("complete") }).ToArray();
         string handle = Guid.NewGuid().ToString("N");
-        var dataset = new Dataset(content, validation, DateTimeOffset.UtcNow.AddMinutes(5), requestId);
+        var versions = content.GetProperty("versions");
+        var dataset = new Dataset(content, validation, DatasetClock.GetUtcNow().AddMinutes(5), requestId);
+        var opened = new { contract = "vibetable.plugin-dataset.v1", datasetId = handle, versions, sources = summaries, expiresAt = dataset.Expires };
+        if (DatasetFrameBytes(opened) > MaxBytes) throw Error("plugin_dataset_limit");
+        try { EncodeCall(surface, "dataset.validate", validation, Guid.NewGuid().ToString("N"), null, null, null); }
+        catch (PluginSurfacePolicyException e) when (e.Code == "plugin_message_too_large") { throw Error("plugin_dataset_limit"); }
+        foreach (var source in content.GetProperty("sources").EnumerateArray())
+        {
+            if (DatasetFrameBytes(DatasetSummary(handle, source, versions)) > MaxBytes) throw Error("plugin_dataset_limit");
+            int overhead = DatasetPageOverhead(handle, source, versions);
+            if (overhead > MaxBytes || source.GetProperty("items").EnumerateArray().Any(row => ReplyBytes(row) > MaxBytes - overhead))
+                throw Error("plugin_dataset_limit");
+        }
         var generation = _generation() ?? throw Error("plugin_session_stale");
         if (!generation.TryUseCurrent(() => _surfaces.TryUseCurrent(surface, () =>
         {
@@ -29,31 +41,54 @@ internal sealed partial class PluginSurfaceApi
             {
                 token.ThrowIfCancellationRequested();
                 if (state.Lifetime.IsCancellationRequested) return false;
-                if (state.Datasets.Count >= 2 || _states.Values.Sum(item => item.Datasets.Count) >= 8) throw Error("plugin_dataset_limit");
+                CheckDatasetCapacity(state);
                 return state.Datasets.TryAdd(handle, dataset);
             }
         }))) throw Error("plugin_session_stale");
-        return (handle, new { contract = "vibetable.plugin-dataset.v1", datasetId = handle, versions = content.GetProperty("versions"), sources = summaries, expiresAt = dataset.Expires });
+        return (handle, opened);
+    }
+
+    private void CheckDatasetCapacity(SurfaceState state)
+    {
+        SweepDatasets();
+        if (state.Datasets.Count >= 2 || _states.Values.Sum(item => item.Datasets.Count) >= 8) throw Error("plugin_dataset_limit");
     }
 
     private void SweepDatasets()
     {
         foreach (var state in _states.Values)
             foreach (var pair in state.Datasets)
-                if (pair.Value.Expires <= DateTimeOffset.UtcNow) state.Datasets.TryRemove(pair.Key, out _);
+                if (pair.Value.Expires <= DatasetClock.GetUtcNow()) state.Datasets.TryRemove(pair.Key, out _);
     }
 
     private async Task ValidateDatasetAsync(PluginSurfaceSession surface, SurfaceState state, string handle, Dataset dataset, CancellationToken token)
     {
         try
         {
-            if (dataset.Expires <= DateTimeOffset.UtcNow || !state.Datasets.TryGetValue(handle, out var current) || !ReferenceEquals(current, dataset)) throw Error("plugin_dataset_stale");
-            await CallAsync(surface, "dataset.validate", dataset.Validation, token);
+            if (!LiveDataset(state, handle, dataset)) throw Error("plugin_dataset_stale");
+            var reply = await CallAsync(surface, "dataset.validate", dataset.Validation, token);
             token.ThrowIfCancellationRequested();
-            if (!state.Datasets.TryGetValue(handle, out current) || !ReferenceEquals(current, dataset)) throw Error("plugin_dataset_stale");
+            if (!LiveDataset(state, handle, dataset) || reply.ValueKind != JsonValueKind.Object
+                || !reply.TryGetProperty("valid", out var valid) || valid.ValueKind != JsonValueKind.True) throw Error("plugin_dataset_stale");
         }
         catch { state.Datasets.TryRemove(handle, out _); throw; }
     }
+
+    private bool LiveDataset(SurfaceState state, string handle, Dataset dataset) =>
+        dataset.Expires > DatasetClock.GetUtcNow() && state.Datasets.TryGetValue(handle, out var current) && ReferenceEquals(current, dataset);
+
+    // Subsequent request IDs can contain up to 128 UTF-16 units, each encoded as six ASCII bytes.
+    private static int DatasetFrameBytes(object result) => Encoding.UTF8.GetByteCount(Reply("", result)) + 128 * 6;
+
+    private static object DatasetSummary(string handle, JsonElement source, JsonElement versions) =>
+        new { datasetId = handle, collection = source.GetProperty("collection"), versions, complete = source.GetProperty("summary").GetProperty("complete"), summary = source.GetProperty("summary") };
+
+    private static object DatasetPage(string handle, JsonElement source, JsonElement versions, IEnumerable<JsonElement> items, int? nextOffset) =>
+        new { datasetId = handle, collection = source.GetProperty("collection"), items, nextOffset, versions, complete = source.GetProperty("complete") };
+
+    // The wider of the final null and any valid next offset bounds the fixed portion of every page.
+    private static int DatasetPageOverhead(string handle, JsonElement source, JsonElement versions) =>
+        DatasetFrameBytes(DatasetPage(handle, source, versions, [], Math.Max(1000, source.GetProperty("items").GetArrayLength())));
 
     private async Task<object?> UseDatasetAsync(PluginSurfaceSession surface, SurfaceState state, string method, JsonElement parameters, CancellationToken token)
     {
@@ -66,13 +101,23 @@ internal sealed partial class PluginSurfaceApi
         string collection = parameters.GetProperty("collection").GetString() ?? throw Error("plugin_capability_invalid");
         JsonElement source = dataset.Content.GetProperty("sources").EnumerateArray().FirstOrDefault(item => item.GetProperty("collection").GetString() == collection);
         if (source.ValueKind != JsonValueKind.Object) throw Error("plugin_read_denied");
-        if (method == "dataset.summary") return new { datasetId = handle, collection, versions = dataset.Content.GetProperty("versions"), complete = source.GetProperty("summary").GetProperty("complete"), summary = source.GetProperty("summary") };
+        var versions = dataset.Content.GetProperty("versions");
+        if (method == "dataset.summary") return DatasetSummary(handle, source, versions);
         if (method == "dataset.export") return await ExportDatasetAsync(surface, state, handle, dataset, source, parameters, token);
         int offset = parameters.GetProperty("offset").GetInt32(), size = parameters.GetProperty("pageSize").GetInt32();
         var rows = source.GetProperty("items");
         if (offset < 0 || offset > rows.GetArrayLength() || size < 1 || size > 200) throw Error("plugin_capability_invalid");
-        int end = Math.Min(offset + size, rows.GetArrayLength());
-        return new { datasetId = handle, collection, items = rows.EnumerateArray().Skip(offset).Take(size), nextOffset = end == rows.GetArrayLength() ? (int?)null : end, versions = dataset.Content.GetProperty("versions"), complete = source.GetProperty("complete") };
+        int remaining = MaxBytes - DatasetPageOverhead(handle, source, versions);
+        var page = new List<JsonElement>(size);
+        foreach (var row in rows.EnumerateArray().Skip(offset).Take(size))
+        {
+            int bytes = ReplyBytes(row) + (page.Count == 0 ? 0 : 1);
+            if (bytes > remaining) break;
+            remaining -= bytes;
+            page.Add(row);
+        }
+        int end = offset + page.Count;
+        return DatasetPage(handle, source, versions, page, end == rows.GetArrayLength() ? null : end);
     }
 
     private async Task<object?> ExportDatasetAsync(PluginSurfaceSession surface, SurfaceState state, string handle, Dataset dataset, JsonElement source, JsonElement parameters, CancellationToken token)

@@ -48,6 +48,20 @@ public sealed class PluginSurfaceFilesTests
     }
 
     [TestMethod]
+    public async Task DatasetExportExpiryAfterPickerPreservesFileAndReleasesGrant()
+    {
+        await using var f = new Fixture();
+        var clock = new ManualTimeProvider();
+        f.Api.DatasetClock = clock;
+        string id = (await f.Call("dataset.open", """{"contract":"vibetable.plugin-dataset.v1","sources":[]}""")).GetProperty("result").GetProperty("datasetId").GetString()!;
+        f.AfterPick = () => clock.Advance(TimeSpan.FromMinutes(5));
+        var response = await f.Call("dataset.export", JsonSerializer.Serialize(new { datasetId = id, collection = "orders", suggestedName = "synthetic.csv" }));
+        Assert.AreEqual("plugin_dataset_stale", response.GetProperty("error").GetProperty("code").GetString());
+        Assert.AreEqual("old", File.ReadAllText(f.Target));
+        Assert.AreEqual(0, f.Leases);
+    }
+
+    [TestMethod]
     public async Task DatasetCsvUsesTheDisplayedRowsAndNativeCancellationOrStalePreservesTarget()
     {
         await using var f = new Fixture();

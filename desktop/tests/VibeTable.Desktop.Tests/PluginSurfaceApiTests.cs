@@ -21,6 +21,70 @@ public sealed class PluginSurfaceApiTests
     private const string SnapshotRequest = """{"contract":"vibetable.plugin-snapshot.v1","sources":[{"query":{"contract":"vibetable.plugin-query.v2","collection":"orders","fields":["id","amount"]}},{"query":{"contract":"vibetable.plugin-query.v2","collection":"notes","fields":["body"]}}]}""";
 
     [TestMethod]
+    public async Task DatasetPagesRespectEncodedBytesAndResumeAtFirstUnservedRow()
+    {
+        using var f = new Fixture();
+        const string first = "9007199254740993.01", second = "0.01";
+        string a = string.Concat(Enumerable.Repeat("中😀", 57000));
+        string b = string.Concat(Enumerable.Repeat("😀", 26000));
+        // Keep the upstream corpus below 512 KiB; combined escaped rows exceed a 1 MiB bridge frame.
+        f.Http.DatasetResultBody = DatasetBody.Replace("\"" + first + "\"", "\"" + a + "\"", StringComparison.Ordinal)
+            .Replace("\"" + second + "\"", "\"" + b + "\"", StringComparison.Ordinal);
+        string id = (await f.Call("dataset.open", DatasetRequest)).GetProperty("result").GetProperty("datasetId").GetString()!;
+        async Task<JsonElement> Page(int offset) => (await f.Call("dataset.page", JsonSerializer.Serialize(new { datasetId = id, collection = "orders", offset, pageSize = 200 }))).GetProperty("result");
+        var page = await Page(0);
+        Assert.AreEqual(1, page.GetProperty("nextOffset").GetInt32());
+        Assert.AreEqual(a, page.GetProperty("items").EnumerateArray().Single().GetProperty("amount").GetString());
+        var last = await Page(1);
+        Assert.AreEqual(JsonValueKind.Null, last.GetProperty("nextOffset").ValueKind);
+        Assert.AreEqual(b, last.GetProperty("items").EnumerateArray().Single().GetProperty("amount").GetString());
+        Assert.IsTrue((await f.Call("dataset.summary", JsonSerializer.Serialize(new { datasetId = id, collection = "orders" }))).TryGetProperty("result", out _));
+
+        foreach (string token in new[] { first, "9007199254740993.02" })
+        {
+            f.Http.DatasetResultBody = DatasetBody.Replace(token, new string('<', 180000), StringComparison.Ordinal);
+            Assert.AreEqual("plugin_dataset_limit", Code(await f.Call("dataset.open", DatasetRequest)));
+        }
+    }
+
+    [TestMethod]
+    public async Task DatasetExpiresDuringValidationAndAdmissionImmediatelyReclaimsCapacity()
+    {
+        using var f = new Fixture();
+        var clock = new ManualTimeProvider();
+        f.Api.DatasetClock = clock;
+        async Task<string> Open() => (await f.Call("dataset.open", DatasetRequest)).GetProperty("result").GetProperty("datasetId").GetString()!;
+        await Open(); await Open();
+        clock.Advance(TimeSpan.FromMinutes(5));
+        string id = await Open();
+        f.Http.OnCall = (call, _) =>
+        {
+            if (call.GetProperty("method").GetString() == "dataset.validate") clock.Advance(TimeSpan.FromMinutes(5));
+            return Task.CompletedTask;
+        };
+        string parameters = JsonSerializer.Serialize(new { datasetId = id, collection = "orders", offset = 0, pageSize = 200 });
+        Assert.AreEqual("plugin_dataset_stale", Code(await f.Call("dataset.page", parameters)));
+        int calls = f.Http.Calls.Count;
+        Assert.AreEqual("plugin_dataset_stale", Code(await f.Call("dataset.page", parameters)));
+        Assert.AreEqual(calls, f.Http.Calls.Count);
+    }
+
+    [TestMethod]
+    [DataRow("{}")]
+    [DataRow("{\"valid\":false}")]
+    [DataRow("{\"valid\":\"true\"}")]
+    public async Task DatasetRequiresPositiveValidationAndRetiresUnendorsedHandle(string validation)
+    {
+        using var f = new Fixture();
+        string id = (await f.Call("dataset.open", DatasetRequest)).GetProperty("result").GetProperty("datasetId").GetString()!;
+        f.Http.DatasetValidationBody = validation;
+        string parameters = JsonSerializer.Serialize(new { datasetId = id, collection = "orders" });
+        Assert.AreEqual("plugin_dataset_stale", Code(await f.Call("dataset.summary", parameters)));
+        f.Http.DatasetValidationBody = """{"valid":true}""";
+        Assert.AreEqual("plugin_dataset_stale", Code(await f.Call("dataset.summary", parameters)));
+    }
+
+    [TestMethod]
     public async Task DatasetUnknownAmountKeepsBothSummaryCompletenessSignalsFalse()
     {
         using var f = new Fixture();
@@ -2410,6 +2474,7 @@ public sealed class PluginSurfaceApiTests
         internal string? SnapshotValidationCode { get; set; }
         internal string? SnapshotOpenCode { get; set; }
         internal string DatasetResultBody { get; set; } = DatasetBody;
+        internal string DatasetValidationBody { get; set; } = """{"valid":true}""";
         internal string? DatasetValidationCode { get; set; }
         internal string? VersionsResultBody { get; set; }
         internal string? VersionsErrorCode { get; set; }
@@ -2473,7 +2538,7 @@ public sealed class PluginSurfaceApiTests
             string result = method switch
             {
                 "dataset.open" => DatasetResultBody,
-                "dataset.validate" => """{"valid":true}""",
+                "dataset.validate" => DatasetValidationBody,
                 "snapshot.open" => SnapshotResultBody,
                 "snapshot.validate" => SnapshotValidationBody ?? JsonSerializer.Serialize(new
                 {
