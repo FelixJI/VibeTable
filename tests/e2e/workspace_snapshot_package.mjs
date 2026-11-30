@@ -301,10 +301,12 @@ export async function resumeWorkspaceSnapshotPackage(page, recorder, runtime, he
   await page.getByTestId("plugin-app-return").click();
 
   // Source workspace: untouched by the import and the restore.
-  const back = await helpers.activateRestartedWorkspace(page, seed.workspaceId);
+  const { result: sourceSession } = await helpers.rawWorkspaceV2Request(page, "workspace.switch", {
+    targetWorkspaceId: seed.workspaceId, openMode: "writable",
+  });
   recorder.check("cold Host switches back to the source workspace at a fresh epoch",
-    back.switched.result?.workspaceId === seed.workspaceId && back.switched.result.sessionEpoch > seed.sessionEpoch,
-  { seedEpoch: seed.sessionEpoch, switched: back.switched.result });
+    sourceSession?.workspaceId === seed.workspaceId && sourceSession.sessionEpoch > switched.result.sessionEpoch,
+  { previousEpoch: switched.result.sessionEpoch, sourceSession });
   const source = await catalogEntry(page, helpers, seed.projectKey);
   const sourceRetained = await retainedPackages(await registeredWorkspaceRoot(runtime.dataRoot, seed.workspaceId));
   const sourceAudit = await auditEvents(page, helpers, seed.projectKey);
@@ -316,7 +318,7 @@ export async function resumeWorkspaceSnapshotPackage(page, recorder, runtime, he
     && Boolean(lifecycleEvent(sourceAudit, "install", seed.rollbackPackageHash) && lifecycleEvent(sourceAudit, "upgrade", plugin.packageHash))
     && sourceAudit.every(event => event.projectKey === seed.projectKey), { source, sourceRetained, sourceAudit });
   frame = await openApplication(page, SNAPSHOT_PLUGIN, ACTION);
-  const reopened = JSON.parse(await frame.locator("#result").innerText());
+  const { result: reopened } = await frameCall(frame, "model.read");
   const sourceStored = await frameCall(frame, "storage.get", { key: seed.setting.key });
   recorder.check("source application still reads its completed model and private setting",
     reopened.status === "completed" && isDeepStrictEqual(reopened.bindings, seed.model.bindings)
@@ -330,7 +332,7 @@ export async function resumeWorkspaceSnapshotPackage(page, recorder, runtime, he
       entry, progress, retained, restored, retainedAfter, stored, staleStatus,
     },
     source: {
-      workspaceId: seed.workspaceId, sessionEpoch: back.switched.result.sessionEpoch,
+      workspaceId: seed.workspaceId, sessionEpoch: sourceSession.sessionEpoch,
       entry: source, retained: sourceRetained, reopened, stored: sourceStored,
     },
   }, null, 2));
@@ -339,7 +341,7 @@ export async function resumeWorkspaceSnapshotPackage(page, recorder, runtime, he
     importedProjectKey: seed.importedProjectKey,
     importedSessionEpoch: switched.result.sessionEpoch,
     workspaceId: seed.workspaceId,
-    sessionEpoch: back.switched.result.sessionEpoch,
+    sessionEpoch: sourceSession.sessionEpoch,
     projectKey: seed.projectKey,
   };
 }

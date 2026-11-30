@@ -100,8 +100,15 @@ async function coldScene(t, fault = "") {
         packageHash: plugin.packageHash, version: plugin.version } };
     },
     async activateRestartedWorkspace(_page, workspaceId) {
+      assert.equal(workspaceId, IMPORTED);
       state.switches.push(workspaceId);
-      return { start: {}, switched: { result: { workspaceId, sessionEpoch: (workspaceId === IMPORTED ? 9 : 5) + 3 } } };
+      return { start: {}, switched: { result: { workspaceId, sessionEpoch: 12 } } };
+    },
+    async rawWorkspaceV2Request(_page, method, params) {
+      assert.equal(method, "workspace.switch");
+      assert.deepEqual(params, { targetWorkspaceId: SOURCE, openMode: "writable" });
+      state.switches.push(SOURCE);
+      return { result: { workspaceId: SOURCE, sessionEpoch: 13 } };
     },
   };
   const chain = (label, behaviour = {}) => {
@@ -117,6 +124,7 @@ async function coldScene(t, fault = "") {
           addEventListener: (_t, listener) => listeners.add(listener), removeEventListener: (_t, listener) => listeners.delete(listener),
           postMessage: message => {
             const reply = message.method === "storage.get" ? { requestId: message.requestId, result: SNAPSHOT_SETTING.value }
+              : message.method === "model.read" ? { requestId: message.requestId, result: { status: "completed", bindings: BINDINGS } }
               : { requestId: message.requestId, error: { code: "plugin_plan_stale" } };
             queueMicrotask(() => { for (const listener of listeners) listener({ data: reply }); });
           } } } };
@@ -167,7 +175,7 @@ test("cold resume restores the imported package through the upgrade entry and pr
   assert.equal(reopened.imported.staleStatus.error.code, "plugin_plan_stale");
   assert.deepEqual(reopened.source.retained.packages, ["aaa.vtplugin", "bbb.vtplugin"]);
   assert.equal(result.importedWorkspaceId, IMPORTED);
-  assert.equal(result.sessionEpoch, 8);
+  assert.equal(result.sessionEpoch, 13);
 });
 
 for (const [fault, expected] of [

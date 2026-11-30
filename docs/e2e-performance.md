@@ -26,7 +26,9 @@
 - 结果：52/52 passed、0 failed、0 skipped。
 - 当前 manifest gap：5（`54-plugin-models`、`55-plugin-surface-outputs`、`56-plugin-transactions`、`57-plugin-datasets`、`58-plugin-integration-evidence`）。
 - 当前 manifest surplus：无。
-- 当前 manifest changed：1（`49-plugin-application-security`）。
+- 当前 manifest changed：2（`15-workspace-snapshot-package`、`49-plugin-application-security`）。
+
+S15 在工作区切换与快照包导入基础上增加了带插件状态的冷启动验收。它检查目标模型绑定、私有设置和缺包恢复，并验证源工作区保留的原包。
 
 S49 随顶部原生栏移除，改为真实 WebView 应用/恢复侧栏截图，并保存原生菜单输入、系统对比度回执及 CPU 前后进程证据；该证据形式尚待后续同候选完整 CI 验证。下方 main 样本的通过事实保留，不将其视为新证据契约已闭合。
 

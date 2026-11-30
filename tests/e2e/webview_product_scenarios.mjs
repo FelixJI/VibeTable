@@ -10053,7 +10053,7 @@ function legacyLayoutHelpers() {
     createV2Field, waitForAttachmentList, verifyLegacySidecarRecovery };
 }
 function snapshotPackageHelpers() {
-  return { rawBridgeRequest, beginBridgeMessageCapture, waitForCapturedBridgeMessage, activateRestartedWorkspace };
+  return { rawBridgeRequest, rawWorkspaceV2Request, beginBridgeMessageCapture, waitForCapturedBridgeMessage, activateRestartedWorkspace };
 }
 async function scenario16(page, recorder, _network, runtime) {
   return seedLegacyLayoutProduct(page, recorder, runtime, legacyLayoutHelpers());
