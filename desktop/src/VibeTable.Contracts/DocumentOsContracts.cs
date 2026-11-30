@@ -8,4 +8,12 @@ namespace VibeTable.Contracts;
 /// </summary>
 public sealed record DocumentOperationFailedPayload(
     [property: JsonPropertyName("message")] string Message,
-    [property: JsonPropertyName("code")] string? Code = null);
+    [property: JsonPropertyName("code")] string? Code = null,
+    [property: JsonPropertyName("originId"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    string? OriginId = null);
+
+public sealed record DocumentWorkspaceChangedPayload(
+    [property: JsonPropertyName("reason")] string Reason,
+    [property: JsonPropertyName("affectedCount")] int AffectedCount,
+    [property: JsonPropertyName("originId"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    string? OriginId = null);

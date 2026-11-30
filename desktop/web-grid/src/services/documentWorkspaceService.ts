@@ -114,33 +114,71 @@ export function useDocumentWorkspaceService(): {
   let lastScope: DocumentWorkspaceScope = { kind: "global" };
   let lastListQuery: FileDocumentQuery | null = null;
   let listGeneration = 0;
-  const unregisterEpochReset = registerWorkspaceEpochReset("document-workspace-service", () => {
+  const instanceId = crypto.randomUUID();
+  // Advanced only when this instance stops owning the shared store: a
+  // workspace epoch rotation or scope disposal. Ordinary list refreshes do
+  // not advance it, so a same-workspace preview failure still surfaces.
+  let ownerEpoch = 0;
+  let disposed = false;
+  let ownedDiffGeneration: number | undefined;
+  let ownedDiffSessionId: string | undefined;
+  function currentOriginId(): string {
+    return `${instanceId}:${ownerEpoch}`;
+  }
+  function ownsNotification(originId: string | undefined): boolean {
+    return !disposed && (originId === undefined || originId === currentOriginId());
+  }
+  function retire(): void {
+    ownerEpoch += 1;
     listGeneration += 1;
+  }
+  const unregisterEpochReset = registerWorkspaceEpochReset("document-workspace-service", () => {
+    retire();
     lastScope = { kind: "global" };
     lastListQuery = null;
   });
-  watch(() => store.diffResult?.session?.sessionId, (next, old) => {
-    if (old && old !== next) void bridge.request("document.diffCloseRequested", { sessionId: old })
-      .catch(error => store.setFailed(error instanceof Error ? error.message : String(error)));
+  const stopWatchingDiff = watch(() => store.diffResult?.session?.sessionId, (next, old) => {
+    if (old && old !== next && old === ownedDiffSessionId) {
+      ownedDiffSessionId = undefined;
+      void releaseDiffSession(old);
+    }
   }, { flush: "sync" });
 
+  async function releaseDiffSession(sessionId: string): Promise<void> {
+    try {
+      await bridge.request("document.diffCloseRequested", { sessionId });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      console.warn(`[document-workspace-service] retired diff session release failed:`
+        + ` ${message} (${sessionId})`);
+    }
+  }
+
   async function readPage(sessionId: string, cursor: string | null, limit: number): Promise<void> {
-    if (store.diffPageBusy) return;
+    if (store.diffPageBusy || store.diffResult?.session?.sessionId !== sessionId) return;
+    const epoch = ownerEpoch;
     const generation = store.currentDiffGeneration();
     store.diffPageBusy = true;
     const request = { sessionId, cursor, limit };
     try {
       const raw = await bridge.request("document.diffPageRequested", request);
+      if (epoch !== ownerEpoch) return;
       store.completeDiffPage(generation, parseDocumentDiffChangePageResult(raw, request));
     } catch (error) {
-      if (store.failDiff(generation, error instanceof Error ? error.message : String(error))) {
+      if (epoch === ownerEpoch && store.failDiff(generation, error instanceof Error ? error.message : String(error))) {
         store.diffPageBusy = false;
-        await bridge.request("document.diffCloseRequested", { sessionId });
       }
     }
   }
 
   async function execute(intent: DocumentWorkspaceIntent, preserveSelection = false): Promise<void> {
+    // A disposed instance never starts host work again.
+    if (disposed) return;
+    // Store side effects belong to the epoch that issued the intent: a rotated
+    // epoch keeps awaiting its host request but loses the right to write the
+    // shared store, so only the current owner updates the page.
+    const epoch = ownerEpoch;
+    let cancelGeneration: number | null | undefined;
     try {
       switch (intent.type) {
         case "document.listRequested": {
@@ -172,21 +210,18 @@ export function useDocumentWorkspaceService(): {
           return;
         }
         case "document.importRequested":
-          bridge.notify(intent.type, { scope: intent.scope });
+          bridge.notify(intent.type, { scope: intent.scope, originId: currentOriginId() });
           return;
         case "document.externalDropRequested": {
+          const payload = { scope: intent.scope, originId: currentOriginId() };
           const sentWithFiles = intent.files.length > 0 &&
-            bridge.notifyWithAdditionalObjects(
-              intent.type,
-              { scope: intent.scope },
-              intent.files,
-            );
-          if (!sentWithFiles) bridge.notify(intent.type, { scope: intent.scope });
+            bridge.notifyWithAdditionalObjects(intent.type, payload, intent.files);
+          if (!sentWithFiles) bridge.notify(intent.type, payload);
           return;
         }
         case "document.dragOutRequested":
         case "document.relinkRequested":
-          bridge.notify(intent.type, { handle: intent.handle });
+          bridge.notify(intent.type, { handle: intent.handle, originId: currentOriginId() });
           return;
         case "document.openRequested":
         case "document.previewRequested":
@@ -200,6 +235,7 @@ export function useDocumentWorkspaceService(): {
             intent.expectedEffectiveRevisionId,
             intent.operationId,
           );
+          ownedDiffGeneration = generation;
           try {
             const raw = await bridge.request(intent.type, {
               entryHandle: intent.entryHandle,
@@ -208,12 +244,14 @@ export function useDocumentWorkspaceService(): {
               expectedEffectiveRevisionId: intent.expectedEffectiveRevisionId,
             });
             const result = parseDocumentDiffSessionResult(raw);
-            if (!store.completeDiff(generation, result)) {
-              if (result.outcome === "ready") await bridge.request("document.diffCloseRequested", { sessionId: result.session.sessionId });
+            if (epoch !== ownerEpoch || !store.completeDiff(generation, result)) {
+              if (result.outcome === "ready") await releaseDiffSession(result.session.sessionId);
             } else if (result.outcome === "ready") {
+              ownedDiffSessionId = result.session.sessionId;
               await readPage(result.session.sessionId, null, 50);
             }
           } catch (error) {
+            if (epoch !== ownerEpoch) return;
             store.failDiff(
               generation,
               error instanceof Error ? error.message : String(error),
@@ -221,27 +259,38 @@ export function useDocumentWorkspaceService(): {
           }
           return;
         }
-        case "document.diffCancelRequested":
-          store.cancelDiff();
+        case "document.diffCancelRequested": {
+          const target = store.diffTarget;
+          cancelGeneration = null;
+          if (target?.entryHandle === intent.entryHandle && target.operationId === intent.operationId) {
+            store.cancelDiff();
+            cancelGeneration = store.currentDiffGeneration();
+          }
           await bridge.request(intent.type, {
             entryHandle: intent.entryHandle,
             operationId: intent.operationId,
           });
           return;
+        }
         case "document.diffPageRequested":
           await readPage(intent.sessionId, intent.cursor, intent.limit);
           return;
         case "document.diffCloseRequested":
-          store.cancelDiff();
-          await bridge.request(intent.type, { sessionId: intent.sessionId });
+          if (store.diffResult?.session?.sessionId === intent.sessionId) store.cancelDiff();
           return;
       }
     } catch (error) {
-      store.setFailed(error instanceof Error ? error.message : String(error));
+      const message = error instanceof Error ? error.message : String(error);
+      if (!disposed && epoch === ownerEpoch && (cancelGeneration === undefined || cancelGeneration === store.currentDiffGeneration())) {
+        store.setFailed(message);
+      } else {
+        console.warn(`[document-workspace-service] retired ${intent.type} failed: ${message}`);
+      }
     }
   }
 
-  const unsubscribeChanged = bridge.on("document.workspaceChanged", () => {
+  const unsubscribeChanged = bridge.on("document.workspaceChanged", (payload) => {
+    if (!ownsNotification(payload?.originId)) return;
     void execute({
       type: "document.listRequested",
       scope: lastScope,
@@ -256,12 +305,19 @@ export function useDocumentWorkspaceService(): {
     }, true);
   });
   const unsubscribeFailed = bridge.on("document.operationFailed", (payload) => {
+    if (!ownsNotification(payload.originId)) return;
     store.setFailed(payload.message, payload.code ?? null);
   });
 
   if (getCurrentScope()) {
     onScopeDispose(() => {
-      listGeneration += 1;
+      disposed = true;
+      retire();
+      stopWatchingDiff();
+      if (ownedDiffGeneration === store.currentDiffGeneration()) {
+        store.cancelDiff();
+        if (ownedDiffSessionId) void releaseDiffSession(ownedDiffSessionId);
+      }
       unregisterEpochReset();
       unsubscribeChanged();
       unsubscribeFailed();

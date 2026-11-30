@@ -66,18 +66,21 @@ public sealed class DocumentRequestController
             "document.dragOutRequested";
 
     public Task DispatchAsync(RoutedWebRequest request)
-        => request.Type switch
+    {
+        string? originId = ReadString(request.Payload, "originId");
+        return request.Type switch
         {
-            "document.importRequested" => ImportFromPickerAsync(),
-            "document.externalDropRequested" => ImportExternalDropAsync(),
-            "document.relinkRequested" => RelinkAsync(request.Payload),
-            "document.dragOutRequested" => DragOutAsync(request.Payload),
+            "document.importRequested" => ImportFromPickerAsync(originId),
+            "document.externalDropRequested" => ImportExternalDropAsync(originId),
+            "document.relinkRequested" => RelinkAsync(request.Payload, originId),
+            "document.dragOutRequested" => DragOutAsync(request.Payload, originId),
             _ => RejectUnknownAsync(request),
         };
+    }
 
-    private async Task ImportFromPickerAsync()
+    private async Task ImportFromPickerAsync(string? originId)
     {
-        IWorkspaceDocumentCommands? workspace = RequireWorkspace();
+        IWorkspaceDocumentCommands? workspace = RequireWorkspace(originId);
         if (workspace is null)
             return;
         try
@@ -85,28 +88,28 @@ public sealed class DocumentRequestController
             WorkspaceDocumentImportResult? result = await workspace
                 .ImportFromPickerAsync(_sessionToken());
             if (result is not null)
-                PostWorkspaceChanged("import", 1);
+                PostWorkspaceChanged("import", 1, originId);
         }
         catch (OperationCanceledException)
         {
         }
         catch (Exception exception)
         {
-            PostFailure(exception, "DOCUMENT_IMPORT_FAILED");
+            PostFailure(exception, "DOCUMENT_IMPORT_FAILED", originId);
         }
     }
 
-    private async Task ImportExternalDropAsync()
+    private async Task ImportExternalDropAsync(string? originId)
     {
         IReadOnlyList<string> paths = _nativePaths();
         if (paths.Count == 0)
         {
             PostFailure(
                 "拖入请求没有携带有效的原生文件对象。",
-                "DOCUMENT_DROP_OBJECTS_MISSING");
+                "DOCUMENT_DROP_OBJECTS_MISSING", originId);
             return;
         }
-        IWorkspaceDocumentCommands? workspace = RequireWorkspace();
+        IWorkspaceDocumentCommands? workspace = RequireWorkspace(originId);
         if (workspace is null)
             return;
 
@@ -119,7 +122,7 @@ public sealed class DocumentRequestController
                 imported++;
             }
             if (imported > 0)
-                PostWorkspaceChanged("import", imported);
+                PostWorkspaceChanged("import", imported, originId);
         }
         catch (OperationCanceledException)
         {
@@ -127,20 +130,20 @@ public sealed class DocumentRequestController
         catch (Exception exception)
         {
             if (imported > 0)
-                PostWorkspaceChanged("import", imported);
-            PostFailure(exception, "DOCUMENT_IMPORT_FAILED");
+                PostWorkspaceChanged("import", imported, originId);
+            PostFailure(exception, "DOCUMENT_IMPORT_FAILED", originId);
         }
     }
 
-    private async Task RelinkAsync(JsonElement payload)
+    private async Task RelinkAsync(JsonElement payload, string? originId)
     {
-        IWorkspaceDocumentCommands? workspace = RequireWorkspace();
+        IWorkspaceDocumentCommands? workspace = RequireWorkspace(originId);
         if (workspace is null)
             return;
         string? handle = ReadString(payload, "handle");
         if (string.IsNullOrWhiteSpace(handle))
         {
-            PostFailure("缺少文档授权。", "BAD_PAYLOAD");
+            PostFailure("缺少文档授权。", "BAD_PAYLOAD", originId);
             return;
         }
         try
@@ -148,26 +151,26 @@ public sealed class DocumentRequestController
             WorkspaceDocumentRelinkResult? result = await workspace
                 .RelinkFromPickerAsync(handle, _sessionToken());
             if (result is not null)
-                PostWorkspaceChanged("relink", 1);
+                PostWorkspaceChanged("relink", 1, originId);
         }
         catch (OperationCanceledException)
         {
         }
         catch (Exception exception)
         {
-            PostFailure(exception, "DOCUMENT_RELINK_FAILED");
+            PostFailure(exception, "DOCUMENT_RELINK_FAILED", originId);
         }
     }
 
-    private async Task DragOutAsync(JsonElement payload)
+    private async Task DragOutAsync(JsonElement payload, string? originId)
     {
-        IWorkspaceDocumentCommands? workspace = RequireWorkspace();
+        IWorkspaceDocumentCommands? workspace = RequireWorkspace(originId);
         if (workspace is null)
             return;
         string? handle = ReadString(payload, "handle");
         if (string.IsNullOrWhiteSpace(handle))
         {
-            PostFailure("缺少文档授权。", "BAD_PAYLOAD");
+            PostFailure("缺少文档授权。", "BAD_PAYLOAD", originId);
             return;
         }
         CancellationToken cancellationToken = default;
@@ -189,28 +192,28 @@ public sealed class DocumentRequestController
         }
         catch (Exception exception)
         {
-            PostFailure(exception, "DOCUMENT_DRAG_OUT_FAILED");
+            PostFailure(exception, "DOCUMENT_DRAG_OUT_FAILED", originId);
         }
     }
 
-    private IWorkspaceDocumentCommands? RequireWorkspace()
+    private IWorkspaceDocumentCommands? RequireWorkspace(string? originId)
     {
         IWorkspaceDocumentCommands? workspace = _workspace();
         if (workspace is null)
         {
             PostFailure(
                 "文档工作区尚未连接。",
-                "DOCUMENT_WORKSPACE_UNAVAILABLE");
+                "DOCUMENT_WORKSPACE_UNAVAILABLE", originId);
         }
         return workspace;
     }
 
-    private void PostWorkspaceChanged(string reason, int affectedCount)
+    private void PostWorkspaceChanged(string reason, int affectedCount, string? originId)
         => _reply.PostNotification(
             "document.workspaceChanged",
-            new { reason, affectedCount });
+            new DocumentWorkspaceChangedPayload(reason, affectedCount, originId));
 
-    private void PostFailure(Exception exception, string fallbackCode)
+    private void PostFailure(Exception exception, string fallbackCode, string? originId)
     {
         string message = exception switch
         {
@@ -224,13 +227,13 @@ public sealed class DocumentRequestController
             DocumentCapabilityException value => value.Code,
             _ => fallbackCode,
         };
-        PostFailure(message, code);
+        PostFailure(message, code, originId);
     }
 
-    private void PostFailure(string message, string code)
+    private void PostFailure(string message, string code, string? originId)
         => _reply.PostNotification(
             "document.operationFailed",
-            new DocumentOperationFailedPayload(message, code));
+            new DocumentOperationFailedPayload(message, code, originId));
 
     private Task RejectUnknownAsync(RoutedWebRequest request)
     {

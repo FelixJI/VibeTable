@@ -33,6 +33,28 @@ const entry = (patch: Record<string, unknown> = {}) => ({
   ...patch,
 });
 
+/**
+ * A deferred whose settlement reaches an awaiting continuation one microtask
+ * later than an already-resolved promise does, so a test can settle it and
+ * then change ownership in the window before the stale continuation runs.
+ */
+function lateDeferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason: unknown) => void;
+  const settled = new Promise<T>((res, rej) => { resolve = res; reject = rej; });
+  return { promise: settled.then((value) => value), resolve, reject };
+}
+
+function openWorkspace(workspaceId: string, sessionEpoch: number): void {
+  const session = useWorkspaceSessionStore();
+  session.configureCapabilities(["workspace.session.v2"]);
+  session.applySession({
+    contractVersion: "2.0", workspaceId, sessionEpoch,
+    state: "openedWritable", openMode: "writable", writable: true,
+    provisional: false, phase: "idle", errorCode: null,
+  });
+}
+
 describe("document workspace bridge integration", () => {
   beforeEach(() => {
     setActivePinia(createPinia());
@@ -349,12 +371,84 @@ describe("document workspace bridge integration", () => {
     ] as DocumentWorkspaceIntent[]) service.dispatch(intent);
     await flushPromises();
 
-    expect(notify).toHaveBeenCalledWith("document.importRequested", { scope: { kind: "global" } });
-    expect(notify).toHaveBeenCalledWith("document.dragOutRequested", { handle: "drag-1" });
-    expect(notify).toHaveBeenCalledWith("document.relinkRequested", { handle: "relink-1" });
+    const originId = notify.mock.calls[0]?.[1].originId;
+    expect(originId).toEqual(expect.any(String));
+    expect(notify).toHaveBeenCalledWith("document.importRequested", { scope: { kind: "global" }, originId });
+    expect(notify).toHaveBeenCalledWith("document.dragOutRequested", { handle: "drag-1", originId });
+    expect(notify).toHaveBeenCalledWith("document.relinkRequested", { handle: "relink-1", originId });
     expect(request).toHaveBeenCalledWith("document.openRequested", { entryHandle: "entry-1" });
     expect(request).toHaveBeenCalledWith("document.revealRequested", { entryHandle: "entry-1" });
     expect(useDocumentWorkspaceStore()).toMatchObject({ phase: "failed", lastError: "preview.offline" });
+  });
+
+  it.each(["switch", "remount"])("ignores retired native document notifications after %s", async (retirement) => {
+    const handlers = new Map<string, (payload: never) => void>();
+    const notify = vi.fn<(type: string, payload: { originId?: string }) => void>();
+    const request = vi.fn(async () => ({
+      entries: [entry()], nextCursor: null, topologyRevision: 1,
+    }));
+    setHostBridgeForTesting({
+      notify,
+      request,
+      on: vi.fn((type: string, handler: (payload: never) => void) => {
+        handlers.set(type, handler);
+        return () => handlers.delete(type);
+      }),
+    } as unknown as HostBridge);
+
+    openWorkspace("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", 1);
+    let scope = effectScope();
+    let service = scope.run(useDocumentWorkspaceService)!;
+    const importIntent = { type: "document.importRequested", scope: { kind: "global" } } as const;
+    service.dispatch(importIntent);
+    const retiredOriginId = notify.mock.lastCall![1].originId ?? "retired-origin";
+
+    try {
+      if (retirement === "switch") {
+        openWorkspace("bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", 2);
+      } else {
+        scope.stop();
+        vi.mocked(crypto.randomUUID).mockReturnValueOnce("bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb");
+        scope = effectScope();
+        service = scope.run(useDocumentWorkspaceService)!;
+      }
+      service.dispatch({
+        type: "document.listRequested", scope: { kind: "global" },
+        authority: "workspace", query: defaultDocumentQuery(),
+      });
+      await flushPromises();
+
+      const store = useDocumentWorkspaceStore();
+      handlers.get("document.operationFailed")?.({
+        message: "retired native failure", code: "DOCUMENT_IMPORT_FAILED", originId: retiredOriginId,
+      } as never);
+      expect(store).toMatchObject({ phase: "ready", lastError: null, lastErrorCode: null });
+
+      handlers.get("document.workspaceChanged")?.({
+        reason: "import", affectedCount: 1, originId: retiredOriginId,
+      } as never);
+      expect(request).toHaveBeenCalledTimes(1);
+      expect(store.entries).toHaveLength(1);
+
+      service.dispatch(importIntent);
+      const { originId } = notify.mock.lastCall![1];
+      expect(originId).toEqual(expect.any(String));
+      expect(originId).not.toBe(retiredOriginId);
+      handlers.get("document.workspaceChanged")?.({
+        reason: "import", affectedCount: 1, originId,
+      } as never);
+      await flushPromises();
+      expect(request).toHaveBeenCalledTimes(2);
+
+      handlers.get("document.operationFailed")?.({
+        message: "current native failure", code: "DOCUMENT_IMPORT_FAILED", originId,
+      } as never);
+      expect(store).toMatchObject({
+        phase: "failed", lastError: "current native failure", lastErrorCode: "DOCUMENT_IMPORT_FAILED",
+      });
+    } finally {
+      scope.stop();
+    }
   });
 
   it("completes, rejects, cancels, and fails revision diff operations", async () => {
@@ -439,8 +533,14 @@ describe("document workspace bridge integration", () => {
       expectedEffectiveRevisionId: valid.session.effectiveRevisionId });
     service.dispatch({ type: "document.diffCancelRequested", entryHandle: "entry-1", operationId: "late" });
     await flushPromises();
+    const phaseBeforeCleanup = store.phase;
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    request.mockRejectedValueOnce(new Error("retired diff close failed"));
     finishLate(valid);
     await flushPromises();
+    expect(store.phase).toBe(phaseBeforeCleanup);
+    expect(store.lastError).toBeNull();
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining("retired diff close failed"));
     expect(store.diffResult).toBeNull();
     expect(store.diffPhase).toBe("idle");
     expect(request).toHaveBeenCalledWith("document.diffCloseRequested", { sessionId: valid.session.sessionId });
@@ -483,5 +583,261 @@ describe("document workspace bridge integration", () => {
       phase: "failed",
       lastError: "document.listLoaded returned a non-canonical documentId",
     });
+  });
+
+  it("keeps the next workspace ready when a preview failure settled before the rotation lands after its list", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    openWorkspace("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", 1);
+    const late = lateDeferred<unknown>();
+    let listedHandle = "workspace-a-handle";
+    const request = vi.fn((type: string) => type === "document.previewRequested"
+      ? late.promise
+      : Promise.resolve({ entries: [entry({ entryHandle: listedHandle })], nextCursor: null, topologyRevision: 1 }));
+    setHostBridgeForTesting({ request, on: vi.fn(() => () => undefined) } as unknown as HostBridge);
+    const service = useDocumentWorkspaceService();
+    service.dispatch({ type: "document.listRequested", scope: { kind: "global" },
+      authority: "workspace", query: defaultDocumentQuery() });
+    await flushPromises();
+    service.dispatch({ type: "document.previewRequested", entryHandle: "workspace-a-handle" });
+
+    // The host has already rejected, but the awaiting continuation has not
+    // run yet. Ownership changes inside that window, and workspace B's list
+    // settles before the stale continuation gets its turn.
+    late.reject(new Error("preview.timedOut"));
+    openWorkspace("bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", 2);
+    listedHandle = "workspace-b-handle";
+    service.dispatch({ type: "document.listRequested", scope: { kind: "global" },
+      authority: "workspace", query: defaultDocumentQuery() });
+    await flushPromises();
+
+    const store = useDocumentWorkspaceStore();
+    expect(store.entries.map((item) => item.entryHandle)).toEqual(["workspace-b-handle"]);
+    expect(store).toMatchObject({ phase: "ready", lastError: null, lastErrorCode: null });
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(String(warn.mock.calls[0]?.[0])).toContain("document.previewRequested");
+    expect(String(warn.mock.calls[0]?.[0])).toContain("preview.timedOut");
+
+    // The live owner in workspace B still reports its own failure.
+    request.mockImplementationOnce(() => Promise.reject(new Error("preview.offline")));
+    service.dispatch({ type: "document.previewRequested", entryHandle: "workspace-b-handle" });
+    await flushPromises();
+    expect(store).toMatchObject({ phase: "failed", lastError: "preview.offline" });
+    expect(warn).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps a new instance's page ready when a disposed instance's late reveal failure lands after it", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const late = lateDeferred<unknown>();
+    let listedHandle = "first-handle";
+    const request = vi.fn((type: string) => type === "document.revealRequested"
+      ? late.promise
+      : Promise.resolve({ entries: [entry({ entryHandle: listedHandle })], nextCursor: null, topologyRevision: 1 }));
+    setHostBridgeForTesting({ request, on: vi.fn(() => () => undefined) } as unknown as HostBridge);
+    const scope = effectScope();
+    const retired = scope.run(() => useDocumentWorkspaceService())!;
+    retired.dispatch({ type: "document.listRequested", scope: { kind: "global" },
+      authority: "workspace", query: defaultDocumentQuery() });
+    await flushPromises();
+    retired.dispatch({ type: "document.revealRequested", entryHandle: "first-handle" });
+
+    late.reject(new Error("reveal.io"));
+    scope.stop();
+    const current = useDocumentWorkspaceService();
+    listedHandle = "second-handle";
+    current.dispatch({ type: "document.listRequested", scope: { kind: "global" },
+      authority: "workspace", query: defaultDocumentQuery() });
+    await flushPromises();
+
+    const store = useDocumentWorkspaceStore();
+    expect(store.entries.map((item) => item.entryHandle)).toEqual(["second-handle"]);
+    expect(store).toMatchObject({ phase: "ready", lastError: null });
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(String(warn.mock.calls[0]?.[0])).toContain("document.revealRequested");
+
+    // A disposed instance starts no further host work against the shared store.
+    const calls = request.mock.calls.length;
+    retired.dispatch({ type: "document.openRequested", entryHandle: "first-handle" });
+    await flushPromises();
+    expect(request).toHaveBeenCalledTimes(calls);
+    expect(store).toMatchObject({ phase: "ready", lastError: null });
+  });
+
+  it.each(["switch", "dispose"])("releases the old diff session after %s without failing the next page", async (retirement) => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    openWorkspace("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", 1);
+    const sessionId = "55555555-5555-4555-8555-555555555555";
+    const historicalRevisionId = "33333333-3333-4333-8333-333333333333";
+    const effectiveRevisionId = "22222222-2222-4222-8222-222222222222";
+    const lateClose = lateDeferred<unknown>();
+    let listedHandle = "workspace-a-handle";
+    const request = vi.fn((type: string) => {
+      if (type === "document.diffRequested") return Promise.resolve({
+        outcome: "ready", failure: null,
+        session: {
+          contractVersion: "2.0", sessionId, entryHandle: "workspace-a-handle",
+          historicalRevisionId, effectiveRevisionId,
+          format: "text", provider: "builtIn", fidelity: "structural",
+          summary: { totalChangeGroups: 0, rawRevisionCount: 0, insertions: 0, deletions: 0,
+            replacements: 0, moves: 0, formattingChanges: 0, tableChanges: 0, commentChanges: 0, otherChanges: 0 },
+          coverage: { truncated: false, areas: [{ area: "visibleText", status: "covered" }] },
+          warnings: [], canOpenComparisonArtifact: false, canExportComparisonArtifact: false,
+        },
+      });
+      if (type === "document.diffPageRequested") return Promise.resolve({ outcome: "ready", failure: null,
+        page: { sessionId, changes: [], nextCursor: null } });
+      if (type === "document.diffCloseRequested") return lateClose.promise;
+      return Promise.resolve({ entries: [entry({ entryHandle: listedHandle })], nextCursor: null, topologyRevision: 1 });
+    });
+    setHostBridgeForTesting({ request, on: vi.fn(() => () => undefined) } as unknown as HostBridge);
+    const scope = effectScope();
+    let service = scope.run(() => useDocumentWorkspaceService())!;
+    service.dispatch({ type: "document.listRequested", scope: { kind: "global" },
+      authority: "workspace", query: defaultDocumentQuery() });
+    await flushPromises();
+    service.dispatch({ type: "document.diffRequested", entryHandle: "workspace-a-handle", operationId: "op-1",
+      historicalRevisionId, expectedEffectiveRevisionId: effectiveRevisionId });
+    await flushPromises();
+    const store = useDocumentWorkspaceStore();
+    expect(store.diffPhase).toBe("ready");
+    expect(store.diffResult?.session?.sessionId).toBe(sessionId);
+
+    if (retirement === "dispose") {
+      scope.stop();
+      service = useDocumentWorkspaceService();
+    } else {
+      openWorkspace("bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", 2);
+    }
+    expect(request).toHaveBeenCalledWith("document.diffCloseRequested", { sessionId });
+    listedHandle = "workspace-b-handle";
+    service.dispatch({ type: "document.listRequested", scope: { kind: "global" },
+      authority: "workspace", query: defaultDocumentQuery() });
+    await flushPromises();
+    lateClose.reject(new Error("diffClose.io"));
+    await flushPromises();
+
+    expect(store.entries.map((item) => item.entryHandle)).toEqual(["workspace-b-handle"]);
+    expect(store).toMatchObject({ phase: "ready", lastError: null, diffPhase: "idle", diffResult: null });
+    expect(request.mock.calls.filter(([type]) => type === "document.diffCloseRequested")).toEqual([
+      ["document.diffCloseRequested", { sessionId }],
+    ]);
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(String(warn.mock.calls[0]?.[0])).toContain(sessionId);
+    expect(String(warn.mock.calls[0]?.[0])).toContain("diffClose.io");
+  });
+
+  it.each(["close", "page failure"])("releases a diff once after %s without affecting the next session", async (retirement) => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const previousSessionId = "55555555-5555-4555-8555-555555555555";
+    const nextSessionId = "66666666-6666-4666-8666-666666666666";
+    const historicalRevisionId = "33333333-3333-4333-8333-333333333333";
+    const effectiveRevisionId = "22222222-2222-4222-8222-222222222222";
+    const lateClose = lateDeferred<unknown>();
+    const request = vi.fn(async (type: string, payload: { entryHandle?: string; sessionId?: string; cursor?: string | null }) => {
+      if (type === "document.diffRequested") return {
+        outcome: "ready", failure: null,
+        session: {
+          contractVersion: "2.0", sessionId: payload.entryHandle === "previous" ? previousSessionId : nextSessionId,
+          entryHandle: payload.entryHandle, historicalRevisionId, effectiveRevisionId,
+          format: "text", provider: "builtIn", fidelity: "structural",
+          summary: { totalChangeGroups: 0, rawRevisionCount: 0, insertions: 0, deletions: 0,
+            replacements: 0, moves: 0, formattingChanges: 0, tableChanges: 0, commentChanges: 0, otherChanges: 0 },
+          coverage: { truncated: false, areas: [{ area: "visibleText", status: "covered" }] },
+          warnings: [], canOpenComparisonArtifact: false, canExportComparisonArtifact: false,
+        },
+      };
+      if (type === "document.diffPageRequested") {
+        if (payload.cursor !== null) throw new Error("diffPage.io");
+        return { outcome: "ready", failure: null, page: { sessionId: payload.sessionId, changes: [], nextCursor: null } };
+      }
+      if (type === "document.diffCloseRequested" && payload.sessionId === previousSessionId) return lateClose.promise;
+      return { entries: [entry({ entryHandle: "next" })], nextCursor: null, topologyRevision: 1 };
+    });
+    setHostBridgeForTesting({ request, on: vi.fn(() => () => undefined) } as unknown as HostBridge);
+    const scope = effectScope();
+    const service = scope.run(useDocumentWorkspaceService)!;
+    const store = useDocumentWorkspaceStore();
+    const compare = (entryHandle: string) => service.dispatch({
+      type: "document.diffRequested", entryHandle, operationId: entryHandle, historicalRevisionId,
+      expectedEffectiveRevisionId: effectiveRevisionId,
+    });
+
+    try {
+      compare("previous");
+      await flushPromises();
+      expect(store.diffResult?.session?.sessionId).toBe(previousSessionId);
+      if (retirement === "close") {
+        service.dispatch({ type: "document.diffCloseRequested", sessionId: previousSessionId });
+        expect(store.diffPhase).toBe("idle");
+      } else {
+        service.dispatch({ type: "document.diffPageRequested", sessionId: previousSessionId, cursor: "next", limit: 50 });
+        await flushPromises();
+        expect(store).toMatchObject({ diffPhase: "failed", diffError: "diffPage.io", diffPageBusy: false });
+      }
+
+      service.dispatch({ type: "document.listRequested", scope: { kind: "global" },
+        authority: "workspace", query: defaultDocumentQuery() });
+      await flushPromises();
+      compare("next");
+      await flushPromises();
+      lateClose.reject(new Error("diffClose.io"));
+      await flushPromises();
+      expect(store).toMatchObject({ phase: "ready", lastError: null, diffPhase: "ready", diffError: null });
+      expect(store.diffResult?.session?.sessionId).toBe(nextSessionId);
+      expect(warn).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("diffClose.io"));
+
+      const calls = request.mock.calls.length;
+      service.dispatch({ type: "document.diffCloseRequested", sessionId: previousSessionId });
+      service.dispatch({ type: "document.diffPageRequested", sessionId: previousSessionId, cursor: "next", limit: 50 });
+      await flushPromises();
+      expect(request.mock.calls).toHaveLength(calls);
+      expect(store.diffResult?.session?.sessionId).toBe(nextSessionId);
+    } finally {
+      scope.stop();
+    }
+    expect(request.mock.calls.filter(([type]) => type === "document.diffCloseRequested")).toEqual([
+      ["document.diffCloseRequested", { sessionId: previousSessionId }],
+      ["document.diffCloseRequested", { sessionId: nextSessionId }],
+    ]);
+  });
+
+  it("isolates a superseded diff cancellation while still reporting the current cancellation failure", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const previousCancel = lateDeferred<unknown>();
+    const request = vi.fn((type: string, payload: { entryHandle: string }) => {
+      if (type === "document.diffRequested") return new Promise(() => undefined);
+      if (payload.entryHandle === "previous") return previousCancel.promise;
+      return Promise.reject(new Error("current cancellation failed"));
+    });
+    setHostBridgeForTesting({ request, on: vi.fn(() => () => undefined) } as unknown as HostBridge);
+    const scope = effectScope();
+    const service = scope.run(useDocumentWorkspaceService)!;
+    const store = useDocumentWorkspaceStore();
+    store.setPage([], null, 1, false);
+    const compare = (handle: string) => service.dispatch({
+      type: "document.diffRequested", entryHandle: handle, operationId: handle,
+      historicalRevisionId: "33333333-3333-4333-8333-333333333333",
+      expectedEffectiveRevisionId: "22222222-2222-4222-8222-222222222222",
+    });
+    const cancel = (entryHandle: string) => service.dispatch({
+      type: "document.diffCancelRequested", entryHandle, operationId: entryHandle,
+    });
+
+    try {
+      compare("previous");
+      cancel("previous");
+      expect(store.diffPhase).toBe("idle");
+      compare("next");
+      previousCancel.reject(new Error("old cancellation failed"));
+      await flushPromises();
+      expect(store).toMatchObject({ phase: "ready", lastError: null, diffPhase: "busy" });
+      expect(store.diffTarget?.entryHandle).toBe("next");
+      expect(warn).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("old cancellation failed"));
+
+      cancel("next");
+      await flushPromises();
+      expect(store).toMatchObject({ phase: "failed", lastError: "current cancellation failed", diffPhase: "idle" });
+    } finally {
+      scope.stop();
+    }
   });
 });
