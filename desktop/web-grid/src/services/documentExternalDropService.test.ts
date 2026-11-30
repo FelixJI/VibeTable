@@ -33,7 +33,7 @@ describe("document external drop transport", () => {
     expect(envelope).toEqual({
       type: "document.externalDropRequested",
       nativeObjects: true,
-      payload: { scope: { kind: "global" } },
+      payload: { scope: { kind: "global" }, originId: expect.any(String) },
     });
     expect(JSON.stringify(envelope)).not.toMatch(/confidential|xlsx|private contents|path|base64/i);
     expect(objects).toEqual([file]);
@@ -56,7 +56,10 @@ describe("document external drop transport", () => {
 
     expect(postMessage).toHaveBeenCalledWith({
       type: "document.externalDropRequested",
-      payload: { scope: { kind: "record", collection: "orders", itemId: 7 } },
+      payload: {
+        scope: { kind: "record", collection: "orders", itemId: 7 },
+        originId: expect.any(String),
+      },
     });
     expect(JSON.stringify(postMessage.mock.calls)).not.toMatch(/fallback\.pdf|ignored|path|base64/i);
   });

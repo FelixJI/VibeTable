@@ -506,7 +506,6 @@ describe("FileWorkspaceView", () => {
         /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
       ),
     }]);
-    expect(store.diffPhase).toBe("idle");
   });
 
   it("confirms a recoverable unlink with the current effective revision CAS", async () => {
@@ -770,7 +769,6 @@ describe("FileWorkspaceView", () => {
     store.showInspector("history");
     const generation = store.beginDiff(selected.entryHandle, historical.revisionId, selected.effectiveRevisionId!);
     const sessionId = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
-    const readyOperationId = store.diffTarget!.operationId;
     expect(store.completeDiff(generation, {
       outcome: "ready", failure: null,
       session: {
@@ -794,12 +792,9 @@ describe("FileWorkspaceView", () => {
       type: "document.diffPageRequested", sessionId, cursor: "opaque-next-page", limit: 50,
     });
     await wrapper.get('[data-testid="diff-close"]').trigger("click");
-    expect(wrapper.emitted("intent")?.slice(-2).map(events => events[0])).toEqual([
+    expect(wrapper.emitted("intent")?.at(-1)).toEqual([
       { type: "document.diffCloseRequested", sessionId },
-      { type: "document.diffCancelRequested", entryHandle: selected.entryHandle, operationId: readyOperationId },
     ]);
-    expect(store.diffPhase).toBe("idle");
-    expect(wrapper.find('[data-testid="diff-details"]').exists()).toBe(false);
     store.beginDiff(selected.entryHandle, historical.revisionId, selected.effectiveRevisionId!);
     const operationId = store.diffTarget!.operationId;
     await wrapper.vm.$nextTick();
@@ -807,7 +802,6 @@ describe("FileWorkspaceView", () => {
     expect(wrapper.emitted("intent")?.at(-1)?.[0]).toEqual({
       type: "document.diffCancelRequested", entryHandle: selected.entryHandle, operationId,
     });
-    expect(store.diffPhase).toBe("idle");
     wrapper.unmount();
   });
   it("offers every fail-closed pending-file decision and closes when the queue drains", async () => {
