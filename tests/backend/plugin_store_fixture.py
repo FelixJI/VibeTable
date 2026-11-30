@@ -150,8 +150,10 @@ class InMemoryPluginStore:
             del self._revisions[key]
         return len(keys)
 
-    async def is_package_path_referenced(self, local_path: str) -> bool:
-        return any(item.local_path == local_path for item in self._revisions.values())
+    async def is_package_hash_referenced(self, package_hash: str) -> bool:
+        return any(item.package_hash == package_hash for item in self._revisions.values()) or any(
+            item.package_hash == package_hash for item in self._installations.values()
+        )
 
     async def save_private_setting(
         self,

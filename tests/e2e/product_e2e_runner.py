@@ -163,6 +163,24 @@ _PERSISTENT_RESTART_SEED_FIELDS: Mapping[str, tuple[str, ...]] = {
     ),
     "44-file-restore-crash": ("workspaceId", "restoreCrash"),
     "54-plugin-models": ("workspaceId", "sessionEpoch", "projectKey", "bindings", "userData"),
+    "15-workspace-snapshot-package": (
+        "workspaceId",
+        "projectKey",
+        "sessionEpoch",
+        "importedWorkspaceId",
+        "importedProjectKey",
+        "importedWorkspaceRoot",
+        "importedSessionEpoch",
+        "pluginId",
+        "installationId",
+        "version",
+        "packageHash",
+        "rollbackPackageHash",
+        "revision",
+        "setting",
+        "model",
+        "sourceRetainedPackages",
+    ),
 }
 
 
@@ -389,6 +407,7 @@ def _reserve_port() -> int:
 _NODE_FREE_HOST_SCENARIOS = frozenset(
     {
         "11-plugin-mutation",
+        "15-workspace-snapshot-package",
         "47-plugin-surface-api",
         "48-plugin-applications",
         "49-plugin-application-security",
@@ -2436,6 +2455,7 @@ def _run_node_runner_guarded(
                 handled_plugin_native_ids.add(native_id)
                 if "--scenario" not in command or command[command.index("--scenario") + 1] not in {
                     "11-plugin-mutation",
+                    "15-workspace-snapshot-package",
                     "16-dashboard-lifecycle",
                     "17-interface-lifecycle",
                     "46-dashboard-native-output",
@@ -2459,6 +2479,7 @@ def _run_node_runner_guarded(
                 elif command[command.index("--scenario") + 1] == "54-plugin-models" or (
                     command[command.index("--scenario") + 1]
                     in {
+                        "15-workspace-snapshot-package",
                         "56-plugin-transactions",
                         "57-plugin-datasets",
                         "58-plugin-integration-evidence",
@@ -3222,6 +3243,10 @@ def run_scenario(
         from tests.e2e.plugin_model_packages import prepare_model_packages
 
         prepare_model_packages(controls_dir)
+    if scenario.id == "15-workspace-snapshot-package":
+        from tests.e2e.plugin_model_packages import prepare_snapshot_packages
+
+        prepare_snapshot_packages(controls_dir)
 
     if scenario.id == "55-plugin-surface-outputs":
         from tests.e2e.plugin_surface_outputs import prepare_output_package
@@ -3834,6 +3859,7 @@ def run_product_acceptance(
     write_aggregate(report_path, audit=audit, results=results)
     managed_observer_scenarios = {
         "11-plugin-mutation",
+        "15-workspace-snapshot-package",
         "16-dashboard-lifecycle",
         "17-interface-lifecycle",
         "35-data-io-interoperability",

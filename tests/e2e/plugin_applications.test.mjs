@@ -1,6 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { assertSidebarPluginReachable, commitInspectedApplicationUpgrade, installPluginUpgradeCaptureInPage } from "./plugin_applications.mjs";
+import fs from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { relocateApplicationWorkspace, assertSidebarPluginReachable, commitInspectedApplicationUpgrade, installPluginUpgradeCaptureInPage } from "./plugin_applications.mjs";
 import { captureCompletedInPage, waitForCapturedBridgeMessage } from "./bridge_capture_wait.mjs";
 
 test("recovered shell waits for the catalog-backed sidebar application before asserting reachability", async () => {
@@ -153,4 +157,68 @@ test("a missing terminal releases its capture without repeating the write", asyn
     assert.equal(f.reads(), 0); assert.equal(f.outbound.length, 1);
     assert.equal(f.listeners.size, 0); assert.equal(f.webview.postMessage, f.originalPost);
   } finally { delete globalThis.window; }
+});
+
+test("S48 copies the committed audit ledger only after close and registers its new root before reopening", async () => {
+  await using fixture = await fs.mkdtempDisposable(path.join(tmpdir(), "s48-relocation-"));
+  const fixtureRoot = await fs.realpath(fixture.path);
+  const source = path.join(fixtureRoot, "workspace");
+  const target = path.join(fixtureRoot, "relocated");
+  const state = { workspaceId: "798886c8-c86e-4d79-9571-8b86801238f8", workspaceRoot: source, sessionEpoch: 4 };
+  const statePath = path.join(fixtureRoot, "seed-state.json");
+  const metadata = path.join(source, ".vibetable");
+  await fs.mkdir(path.join(metadata, "audit"), { recursive: true });
+  await fs.writeFile(path.join(metadata, "workspace.json"), JSON.stringify({ workspaceId: state.workspaceId }));
+  const ledgerPath = root => path.join(root, ".vibetable", "audit", "ledger.db");
+  const ledger = new DatabaseSync(ledgerPath(source));
+  let closed = false;
+  try {
+    ledger.exec("PRAGMA journal_mode=WAL; CREATE TABLE events(id INTEGER); BEGIN IMMEDIATE; INSERT INTO events VALUES(42)");
+    const methods = [];
+    let selectedRoot = source;
+    const page = {
+      getByTestId() { return this; }, locator() { return this; }, filter() { return this; },
+      getByRole() { return this; }, async click() {},
+      getByText(expected) { return { async waitFor() { assert.equal(expected, selectedRoot); } }; },
+    };
+    const session = { workspaceId: state.workspaceId, sessionEpoch: 5, writable: true };
+    const helpers = {
+      async openWorkspaceCenterFromSwitcher() {},
+      async replicaUiMethod(_page, _recorder, method, click) {
+        methods.push(method);
+        await click();
+        if (method === "workspace.close") {
+          assert.equal(await fs.stat(target).catch(error => error.code), "ENOENT");
+          if (methods.length === 1) return { result: { state: "switching", sessionEpoch: 4 } };
+          ledger.exec("COMMIT");
+          ledger.close();
+          closed = true;
+          return { result: { state: "closed", sessionEpoch: 4, workspaceId: null } };
+        }
+        assert.equal(method, "workspace.register");
+        selectedRoot = (await fs.readFile(path.join(fixtureRoot, "workspace-root.txt"), "utf8")).trim();
+        assert.equal(selectedRoot, target);
+        for (const root of [source, target]) {
+          using audit = new DatabaseSync(ledgerPath(root), { readOnly: true });
+          assert.equal(audit.prepare("SELECT id FROM events").get().id, 42);
+        }
+        const manifest = JSON.parse(await fs.readFile(path.join(target, ".vibetable", "workspace.json"), "utf8"));
+        return { result: { status: "registered", workspaceId: manifest.workspaceId } };
+      },
+      async activateWorkspaceThroughUi(_page, { method, activate }) {
+        methods.push(method);
+        assert.equal(selectedRoot, target);
+        await activate();
+        return { session };
+      },
+    };
+    const relocate = () => relocateApplicationWorkspace(page,
+      { check(name, passed) { assert.ok(passed, name); } }, { controlsDir: fixtureRoot }, helpers, state, statePath);
+    await assert.rejects(relocate(), /closed/);
+    assert.equal(await fs.stat(target).catch(error => error.code), "ENOENT");
+    assert.deepEqual(await relocate(), { target, session });
+    assert.deepEqual(methods, ["workspace.close", "workspace.close", "workspace.register", "workspace.open"]);
+  } finally {
+    if (!closed) ledger.close();
+  }
 });

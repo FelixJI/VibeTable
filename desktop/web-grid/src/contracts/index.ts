@@ -2620,11 +2620,16 @@ export interface DocumentListRequestedPayload {
 }
 
 
-export interface DocumentImportRequestedPayload {
+interface NativeDocumentOperationOrigin {
+  /** Opaque renderer service/epoch marker echoed by the host on native document notices. */
+  readonly originId?: string;
+}
+
+export interface DocumentImportRequestedPayload extends NativeDocumentOperationOrigin {
   readonly scope: DocumentBridgeScope;
 }
 
-export interface DocumentOpaqueHandlePayload {
+export interface DocumentOpaqueHandlePayload extends NativeDocumentOperationOrigin {
   readonly handle: string;
 }
 
@@ -2683,12 +2688,12 @@ export interface DocumentActionCompletedPayload {
   readonly action: "open" | "preview" | "reveal";
 }
 
-export interface DocumentOperationFailedPayload {
+export interface DocumentOperationFailedPayload extends NativeDocumentOperationOrigin {
   readonly message: string;
   readonly code?: string | null;
 }
 
-export interface DocumentWorkspaceChangedPayload {
+export interface DocumentWorkspaceChangedPayload extends NativeDocumentOperationOrigin {
   readonly reason:
     | "import"
     | "relink"

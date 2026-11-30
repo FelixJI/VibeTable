@@ -427,6 +427,11 @@ func previewSurfaceModel(ctx context.Context, app core.App, workspace string, in
 			}
 			// Resuming uses the original accepted plan and canonical identities.
 			prior, err := loadModelPreview(ctx, app, workspace, input, s.RequestID)
+			if errors.Is(err, errImportedModelPreview) {
+				// Plan afresh from the imported, already committed bindings.
+				plan.Bindings = modelPublicState(s).Bindings
+				break
+			}
 			if err != nil {
 				return plan, err
 			}
@@ -626,16 +631,26 @@ func modelAudit(input pluginSurfaceAPIRequest, installed pluginSurfaceInstallati
 	raw, _ := json.Marshal(map[string]any{"eventId": id, "projectKey": input.ProjectKey, "pluginId": input.PluginID, "pluginVersion": installed.Version, "packageHash": installed.PackageHash, "eventType": kind, "outcome": "succeeded", "actor": "local-user", "startedAt": time.Now().UTC().Truncate(time.Second).Format(time.RFC3339), "details": detail})
 	return raw
 }
+
+var errImportedModelPreview = pluginDataError("plugin_plan_stale")
+
 func loadModelPreview(ctx context.Context, app core.App, workspace string, input pluginSurfaceAPIRequest, id string) (modelPreview, error) {
 	raw, err := pluginstore.New(app, workspace).GetAudit(ctx, input.ProjectKey, input.PluginID, id+":preview")
 	var event struct {
-		Details modelPreview `json:"details"`
+		EventType string       `json:"eventType"`
+		Details   modelPreview `json:"details"`
 	}
 	if err != nil {
 		return event.Details, err
 	}
 	if len(raw) == 0 || json.Unmarshal(raw, &event) != nil {
 		return event.Details, pluginDataError("plugin_plan_stale")
+	}
+	if event.EventType == "snapshot.history.model.preview" {
+		return modelPreview{}, errImportedModelPreview
+	}
+	if event.EventType != "model.preview" {
+		return modelPreview{}, pluginDataError("plugin_plan_stale")
 	}
 	return event.Details, nil
 }

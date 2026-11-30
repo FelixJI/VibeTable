@@ -1246,7 +1246,8 @@ public sealed class PluginRequestDispatcher : IDisposable
     {
         string? localPackage = PluginRetainedPackage.PathFor(cacheRoot, snapshot.PackageHash);
         bool registered = UsesSurfaceApi(snapshot.Manifest) && snapshot.BlockingReasons is not { Count: > 0 }
-            && snapshot.Status == "enabled" && localPackage is not null && _resourceHost.TryRegisterInstalled(
+            && snapshot.Status == "enabled" && localPackage is not null && PluginRetainedPackage.IsLocalArchive(localPackage)
+            && _resourceHost.TryRegisterInstalled(
             snapshot.ProjectKey,
             snapshot.PluginId,
             localPackage,

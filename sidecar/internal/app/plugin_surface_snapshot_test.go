@@ -1456,7 +1456,7 @@ func TestPluginSurfaceSnapshotWildcardGrantsNeverAuthorizeOrdinarySources(t *tes
 	f.input.ActiveCollection = table.id
 }
 
-// snapshotGrant 是快照唯一的授权依据：并集解析到该表（表自身条目，以及该表为活动表时的 $active 条目，
+// explicitReadGrant 是快照和数据集的明确字段授权依据：并集解析到该表（表自身条目，以及该表为活动表时的 $active 条目，
 // 与 grantFor 一致）、明确字段且同时含 read 与 query 的授权条目；含 * 或 $configured 的条目、缺少 query 的
 // 条目整体忽略，其中独有的字段也不补权；普通读取的合并授权不受影响。
 func TestPluginSnapshotGrantSkipsOnlyWildcardFieldEntries(t *testing.T) {
@@ -1473,17 +1473,17 @@ func TestPluginSnapshotGrantSkipsOnlyWildcardFieldEntries(t *testing.T) {
 	installed.ModelGrants = []pluginReadGrant{{Collection: "items", Operations: operations, Fields: []string{"id", "name"}}}
 	// items 是活动表：$active 的显式字段、表自身的显式字段与模型授权并集；通配条目与缺少 query 的条目不参与，
 	// 混合通配条目里独有的字段也不补权。
-	grant := installed.snapshotGrant("items", "items")
+	grant := installed.explicitReadGrant("items", "items")
 	if grant == nil || grant.Collection != "items" || len(grant.Fields) != 4 || !pluginHas(grant.Fields, "active_read") || !pluginHas(grant.Fields, "id") || !pluginHas(grant.Fields, "private_read") || !pluginHas(grant.Fields, "name") || pluginHas(grant.Fields, "*") || pluginHas(grant.Fields, "active_wildcard_only") || pluginHas(grant.Fields, "table_wildcard_only") || !pluginHas(grant.Operations, "read") || !pluginHas(grant.Operations, "query") {
 		t.Fatalf("explicit union on the active table: %+v", grant)
 	}
 	// items 不再是活动表（或没有活动表）：$active 条目不再解析到它，只剩表自身与模型的显式字段。
 	for _, active := range []string{"other", ""} {
-		if grant := installed.snapshotGrant("items", active); grant == nil || len(grant.Fields) != 3 || pluginHas(grant.Fields, "active_read") || !pluginHas(grant.Fields, "name") {
+		if grant := installed.explicitReadGrant("items", active); grant == nil || len(grant.Fields) != 3 || pluginHas(grant.Fields, "active_read") || !pluginHas(grant.Fields, "name") {
 			t.Fatalf("explicit union with active %q: %+v", active, grant)
 		}
 	}
-	if installed.snapshotGrant("other", "items") != nil {
+	if installed.explicitReadGrant("other", "items") != nil {
 		t.Fatal("a grant for another table resolved")
 	}
 	// 普通读取的合并授权保持既有：仍含 $active 的 * 、混合通配条目里独有的字段与全部显式字段。
@@ -1497,11 +1497,11 @@ func TestPluginSnapshotGrantSkipsOnlyWildcardFieldEntries(t *testing.T) {
 	if merged := installed.grant("items", "items"); merged == nil || !pluginHas(merged.Fields, "*") {
 		t.Fatalf("wildcard-only read grant: %+v", merged)
 	}
-	if grant := installed.snapshotGrant("items", "items"); grant != nil {
+	if grant := installed.explicitReadGrant("items", "items"); grant != nil {
 		t.Fatalf("wildcard-only snapshot grant: %+v", grant)
 	}
 	installed.Manifest.Permissions.Data = nil
-	if installed.grant("items", "items") != nil || installed.snapshotGrant("items", "items") != nil {
+	if installed.grant("items", "items") != nil || installed.explicitReadGrant("items", "items") != nil {
 		t.Fatal("a grant without any entry resolved")
 	}
 }

@@ -254,6 +254,7 @@ CSV 仅对这些字段解封 computed envelope；普通 JSON 即使含 `fresh`�
 
 全部源合计最多 2000 行、每源 16 字段/8 汇总/2 分组字段。SQLite 在数据跨驱动前量测投影字节；
 完整 Go JSON（范围、版本、明细和分组汇总）还必须≤512 KiB，超限拒绝开集，不返回截断的完整结果。
+Host 按桥接 JSON 的实际编码为每页预留回包空间。多字节内容可能使每页少于请求行数，调用方沿 `nextOffset` 继续读取。单行、摘要或校验请求超过帧预算时，开集返回 `plugin_dataset_limit`。
 Host 每页面最多 2 个（后台预热帧每帧 1 个，4 帧合计不超过全局）、全局最多 8 个快照，5 分钟到期；每页最多 200 行。每次 page/summary/export
 均由 Go 核验安装、权限闭包及全部来源版本；并发 CRUD、schema、clock 或 computed 变化报
 `plugin_dataset_stale`。请明确标记旧展示失效，并由用户显式重开数据集，不拼接新旧页。

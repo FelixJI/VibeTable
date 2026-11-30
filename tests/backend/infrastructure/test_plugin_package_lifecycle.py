@@ -7,6 +7,8 @@ import json
 import os
 from pathlib import Path
 
+import pytest
+
 from backend.infrastructure.plugin_package_lifecycle import LocalPluginPackageLifecycle
 
 
@@ -66,11 +68,63 @@ def test_local_lifecycle_inspects_retains_and_discards_package(tmp_path: Path) -
     assert retained_inspection.package_hash == inspected.package_hash
     assert retained.name == f"{compact}.vtplugin"
     assert lifecycle.retained_location(inspected.package_hash) == retained_location
-    assert lifecycle.is_available(retained_location)
+    assert lifecycle.is_available(inspected.package_hash)
 
-    lifecycle.discard(retained_location)
+    lifecycle.discard(inspected.package_hash)
 
-    assert not lifecycle.is_available(retained_location)
+    assert not lifecycle.is_available(inspected.package_hash)
+
+
+@pytest.mark.parametrize("invalid_hash", ["ab" * 32, "sha256:" + "AB" * 32, "sha256:01"])
+def test_noncanonical_identity_cannot_name_a_retained_package(
+    tmp_path: Path, invalid_hash: str
+) -> None:
+    lifecycle = LocalPluginPackageLifecycle(tmp_path / "cache")
+    with pytest.raises(ValueError, match="invalid retained package identity"):
+        lifecycle.retained_location(invalid_hash)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows junction and case-insensitive filesystem")
+def test_current_cache_rejects_junction_ancestors_and_supports_case(
+    tmp_path: Path,
+) -> None:
+    import _winapi
+
+    source = tmp_path / "reader"
+    _write_plugin(source)
+    expected = tmp_path / "original"
+    real = LocalPluginPackageLifecycle(expected / "cache")
+    inspected = real.inspect(str(source))
+    member = Path(real.retain(source_location=str(source), expected_hash=inspected.package_hash))
+    assert LocalPluginPackageLifecycle(expected / "CACHE").is_available(inspected.package_hash)
+    alias = tmp_path / "relocated"
+    _winapi.CreateJunction(str(expected), str(alias))
+    linked = LocalPluginPackageLifecycle(alias / "cache")
+    with pytest.raises(ValueError, match="reparse"):
+        linked.is_available(inspected.package_hash)
+    with pytest.raises(ValueError, match="reparse"):
+        linked.discard(inspected.package_hash)
+    with pytest.raises(ValueError, match="reparse"):
+        linked.retain(source_location=str(source), expected_hash=inspected.package_hash)
+    assert member.is_file()
+
+
+def test_current_cache_surfaces_unlink_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    package_hash = "sha256:" + "ab" * 32
+    lifecycle = LocalPluginPackageLifecycle(tmp_path)
+    member = Path(lifecycle.retained_location(package_hash))
+    member.write_bytes(b"synthetic")
+
+    def denied(path: Path, *, missing_ok: bool = False) -> None:
+        assert path == member
+        raise PermissionError("synthetic sharing violation")
+
+    monkeypatch.setattr(Path, "unlink", denied)
+    with pytest.raises(PermissionError, match="sharing violation"):
+        lifecycle.discard(package_hash)
+    assert member.read_bytes() == b"synthetic"
 
 
 def test_local_lifecycle_retains_package_under_deep_windows_cache_path(tmp_path: Path) -> None:
@@ -98,6 +152,6 @@ def test_local_lifecycle_retains_package_under_deep_windows_cache_path(tmp_path:
     assert len(str((cache / f"{compact}.vtplugin").resolve())) > 260
     if os.name == "nt":
         assert retained_location.startswith("\\\\?\\")
-    assert lifecycle.is_available(retained_location)
+    assert lifecycle.is_available(inspected.package_hash)
     assert lifecycle.inspect(retained_location).package_hash == inspected.package_hash
     assert not any(Path(retained_location).parent.glob(".tmp-*.vtplugin"))

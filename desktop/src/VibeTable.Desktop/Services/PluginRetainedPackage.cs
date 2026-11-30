@@ -25,6 +25,19 @@ internal static class PluginRetainedPackage
         return Path.Combine(Path.GetFullPath(cacheRoot), new string(encoded[..count]) + ".vtplugin");
     }
 
+    internal static bool IsLocalArchive(string path)
+    {
+        var file = new FileInfo(path);
+        if (!file.Exists || (file.Attributes & FileAttributes.ReparsePoint) != 0)
+            return false;
+        for (var parent = file.Directory; parent is not null; parent = parent.Parent)
+        {
+            if (!parent.Exists || (parent.Attributes & FileAttributes.ReparsePoint) != 0)
+                return false;
+        }
+        return true;
+    }
+
     // Verify bytes from this same retained read handle before the caller rewinds and copies.
     internal static Task VerifyAsync(FileStream source, string packageHash, CancellationToken token) =>
         PluginPackageVerificationProcess.VerifyAsync(source, packageHash, token);

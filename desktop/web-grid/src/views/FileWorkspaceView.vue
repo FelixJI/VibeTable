@@ -292,11 +292,12 @@ function compareFileRevision(entry: DocumentEntry, revision: FileRevisionV2): vo
 }
 
 function cancelFileDiff(): void {
-  if (store.diffResult?.outcome === "ready") service.closeDiff(store.diffResult.session.sessionId);
+  if (store.diffResult?.outcome === "ready") {
+    service.closeDiff(store.diffResult.session.sessionId);
+    return;
+  }
   const target = store.diffTarget;
-  if (!target) return;
-  service.cancelDiff(target.entryHandle, target.operationId);
-  store.cancelDiff();
+  if (target) service.cancelDiff(target.entryHandle, target.operationId);
 }
 
 function isExternalFileDrag(event: DragEvent): boolean {

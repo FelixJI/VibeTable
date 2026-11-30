@@ -1,12 +1,9 @@
 import assert from "node:assert/strict";
-import fs from "node:fs/promises";
 import test from "node:test";
+import { exerciseApplicationConfirmationExpiry } from "./plugin_applications.mjs";
 
 // These tests guard orchestration and failure assertions. Only the real S48
 // packaged WPF run qualifies the native confirmation, timer, and Go authority.
-const source = await fs.readFile(new URL("./plugin_applications.mjs", import.meta.url), "utf8");
-const body = source.slice(source.indexOf("export async function exerciseApplicationConfirmationExpiry"),
-  source.indexOf("export async function exerciseApplicationWorkspaceIsolation")).replace(/^export /u, "").trim();
 const A = "com.vibetable.e2e.application-a";
 
 function harness(options = {}) {
@@ -74,6 +71,7 @@ function harness(options = {}) {
     return { status: "completed" };
   };
   const helpers = {
+    nativeInput,
     async beginBridgeMessageCapture(_page, types) { assert.deepEqual(types, ["plugin.interaction.requested"]); },
     async waitForCapturedBridgeMessage() { return structuredClone(captured); },
     async rawBridgeRequest(_page, method, params) {
@@ -84,9 +82,8 @@ function harness(options = {}) {
       return { type: method, payload: { status: options.lateApproval ? "resolved" : "expired" } };
     },
   };
-  const run = new Function("nativePluginInput", "A", `return (${body});`)(nativeInput, A);
   return { submissions, inputs, checks, waits, rows, async run() {
-    try { await run(page, frame, { check(name, passed) { assert.ok(passed, name); checks.push(name); } }, {}, helpers, state); }
+    try { await exerciseApplicationConfirmationExpiry(page, frame, { check(name, passed) { assert.ok(passed, name); checks.push(name); } }, {}, helpers, state); }
     finally { Date.now = originalNow; globalThis.window = originalWindow; globalThis.call = originalCall; }
   } };
 }

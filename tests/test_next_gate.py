@@ -3053,6 +3053,12 @@ def _prepare_complete_product_reports(
                 phase_root.mkdir(parents=True)
                 for filename in filenames:
                     (phase_root / filename).write_bytes(b"synthetic model qualification evidence")
+        if "15-workspace-snapshot-package" in selected[stage]:
+            for phase, filenames in S15_PHASE_EVIDENCE.items():
+                phase_root = run_root / "15-workspace-snapshot-package" / phase / "20260817T010204Z"
+                phase_root.mkdir(parents=True)
+                for filename in filenames:
+                    (phase_root / filename).write_bytes(b"synthetic snapshot package evidence")
         if "39-file-workflow-combination" in selected[stage]:
             for phase, filenames in S39_SCREENSHOTS.items():
                 phase_root = run_root / "39-file-workflow-combination" / phase / "20260817T010204Z"
@@ -4350,6 +4356,58 @@ def test_plugin_application_restart_archives_current_sidebar_and_native_confirma
     (run / scenario_id / "resume/20261027T050001Z/48-application-sidebar.png").unlink()
     with pytest.raises(ValueError, match=r"48-application-sidebar\.png"):
         next_gate.persist_product_e2e_evidence(run.parent, tmp_path / "missing-sidebar")
+
+
+S15_PHASE_EVIDENCE = {
+    "seed": (
+        "15-snapshot-package-seed.json",
+        "54-model-native-create.png",
+        "15-workspace-snapshot-package-trace.zip",
+    ),
+    "resume": (
+        "15-snapshot-package-reopened.json",
+        "15-imported-plugin-catalog.png",
+        "15-source-workspace-preserved.png",
+        "15-workspace-snapshot-package-trace.zip",
+    ),
+}
+
+
+def test_workspace_snapshot_package_archives_imported_plugin_catalog_and_source_preservation(
+    tmp_path: Path,
+) -> None:
+    scenario_id = "15-workspace-snapshot-package"
+    run = tmp_path / "source" / "20261027T050000Z"
+    run.mkdir(parents=True)
+    (run / "product-e2e-report.json").write_text(
+        json.dumps(
+            {"status": "passed", "scenarios": [{"scenario": scenario_id, "status": "passed"}]}
+        ),
+        encoding="utf-8",
+    )
+    expected = {"product-e2e-report.json"}
+    for phase, names in S15_PHASE_EVIDENCE.items():
+        directory = run / scenario_id / phase / "20261027T050001Z"
+        directory.mkdir(parents=True)
+        for name in names:
+            (directory / name).write_bytes(f"{phase}:{name}".encode())
+            expected.add(f"{scenario_id}/{phase}/{directory.name}/{name}")
+        (directory / "model-conformance.vtplugin").write_bytes(b"host-local package archive")
+        (directory / "workspace-snapshot.vtsnapshot").write_bytes(b"exported package")
+        (directory / "workspace.db").write_bytes(b"private workspace")
+
+    retained = next_gate.persist_product_e2e_evidence(run.parent, tmp_path / "destination")
+    assert retained is not None
+    assert {
+        file.relative_to(retained).as_posix() for file in retained.rglob("*") if file.is_file()
+    } == expected
+    # The imported catalog and the preserved source need their own cold Host surfaces.
+    (run / scenario_id / "resume/20261027T050001Z/15-imported-plugin-catalog.png").unlink()
+    with pytest.raises(ValueError, match=r"15-imported-plugin-catalog\.png"):
+        next_gate.persist_product_e2e_evidence(run.parent, tmp_path / "missing-catalog")
+    (run / scenario_id / "seed/20261027T050001Z/54-model-native-create.png").unlink()
+    with pytest.raises(ValueError, match=r"54-model-native-create\.png"):
+        next_gate.persist_product_e2e_evidence(run.parent, tmp_path / "missing-native")
 
 
 def test_scenario_screenshots_preserve_partial_failed_evidence(tmp_path: Path) -> None:

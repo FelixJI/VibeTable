@@ -130,7 +130,7 @@
   {
     "id": "15-workspace-snapshot-package",
     "title": "工作区切换与快照包",
-    "requirement": "通过真实 Workspace Center 创建并打开第二个工作区，再由 switcher 完成工作区切换并拒绝旧 session epoch；通过真实 Snapshot UI 创建、open-as-new、导出与导入快照包，损坏快照包必须稳定失败。",
+    "requirement": "通过真实 Workspace Center 创建并打开第二个工作区，再由 switcher 完成工作区切换并拒绝旧 session epoch；在已安装 API 3.x 插件（含 current/rollback 修订、私有设置与已完成模型绑定）的源工作区通过真实 Snapshot UI 创建、open-as-new、导出与导入快照包为新 UUID，损坏快照包必须稳定失败；真实冷启动后导入工作区保留插件安装修订、设置与模型审计语义且不复制本机包，经真实升级入口恢复后私有设置与模型修订语义正确，且源工作区保全。",
     "capabilities": [
       "workspace.lifecycle",
       "snapshot.package"

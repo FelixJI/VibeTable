@@ -176,8 +176,8 @@ async def test_revision_delete_operations_are_exact_and_idempotent() -> None:
     ):
         await store.save_package_revision(revision)
 
-    assert await store.is_package_path_referenced("packages/1.0.0.vtplugin")
-    assert not await store.is_package_path_referenced("packages/missing.vtplugin")
+    assert await store.is_package_hash_referenced("sha256:1.0.0")
+    assert not await store.is_package_hash_referenced("sha256:missing")
     assert await store.delete_package_revision(
         "local:default",
         "com.example.summary",

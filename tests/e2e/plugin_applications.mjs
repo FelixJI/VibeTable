@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { runApplicationPrint } from "./plugin_application_print.mjs";
@@ -126,7 +127,8 @@ async function headless(page, id, actionId) {
 }
 
 export async function exerciseApplicationConfirmationExpiry(page, frame, recorder, runtime, helpers, state) {
-  const { rawBridgeRequest, beginBridgeMessageCapture, waitForCapturedBridgeMessage } = helpers;
+  const { rawBridgeRequest, beginBridgeMessageCapture, waitForCapturedBridgeMessage,
+    nativeInput = nativePluginInput } = helpers;
   const rows = async () => (await rawBridgeRequest(page, "query.page", {
     tableId: state.tableId, query: { filters: [], sorts: [], offset: 0, limit: 10 },
   })).payload.rows;
@@ -176,7 +178,7 @@ export async function exerciseApplicationConfirmationExpiry(page, frame, recorde
 
   const original = await rows();
   const expired = await begin("must-not-commit-after-expiry");
-  const observed = await nativePluginInput(runtime, "observe", "plugin-confirm-approve", "confirm");
+  const observed = await nativeInput(runtime, "observe", "plugin-confirm-approve", "confirm");
   const expiresAt = expired.pending.expiresAt * 1000;
   recorder.check("real native confirmation retains the product's full 120 second validity",
     observed.status === "completed" && Number.isFinite(expiresAt) && expiresAt - expired.began >= 120000,
@@ -193,7 +195,7 @@ export async function exerciseApplicationConfirmationExpiry(page, frame, recorde
       && expiredAudit.filter(event => event.eventType === "action" && event.runId === expired.runId
         && event.outcome === "failed" && event.errorCode === "plugin_timeout").length === 1,
     { expiredReceipt, task: expiredTask, events: expiredAudit, original });
-  const lateNative = await nativePluginInput(runtime, "click", "plugin-confirm-approve", "confirm");
+  const lateNative = await nativeInput(runtime, "click", "plugin-confirm-approve", "confirm");
   const late = await rawBridgeRequest(page, "plugin.interaction.resolve", {
     runId: expired.runId, interactionId: expired.pending.interactionId, decision: "approved",
   });
@@ -208,7 +210,7 @@ export async function exerciseApplicationConfirmationExpiry(page, frame, recorde
   const fresh = await begin("native-approved");
   recorder.check("expiry recovery requests a fresh plan and confirmation", fresh.planId !== expired.planId
     && fresh.pending.interactionId !== expired.pending.interactionId);
-  const approved = await nativePluginInput(runtime, "click", "plugin-confirm-approve", "approved");
+  const approved = await nativeInput(runtime, "click", "plugin-confirm-approve", "approved");
   const receipt = await terminal();
   const confirmedTask = await task(fresh.taskId);
   const confirmedRows = await rows();
@@ -224,6 +226,89 @@ export async function exerciseApplicationConfirmationExpiry(page, frame, recorde
     repeated.error === "plugin_plan_stale"
       && unchanged(confirmedTask, await task(fresh.taskId)) && unchanged(confirmedRows, await rows())
       && unchanged(confirmedAudit, await audit()), { repeated, receipt, task: confirmedTask });
+}
+
+export async function relocateApplicationWorkspace(page, recorder, runtime, helpers, state, statePath) {
+  const runRoot = await fs.realpath(path.dirname(statePath));
+  const source = await fs.realpath(state.workspaceRoot);
+  const managed = path.join(runRoot, "host", "local-data", "shell", "workspaces");
+  recorder.check("source is the seeded picker or managed workspace in this run",
+    path.relative(path.join(runRoot, "workspace"), source) === ""
+      || (path.relative(managed, path.dirname(source)) === "" && path.basename(source) === state.workspaceId));
+  const center = page.getByTestId("workspace-center");
+  const card = center.locator("article").filter({ has: page.getByTestId("workspace-delete-" + state.workspaceId) });
+  await helpers.openWorkspaceCenterFromSwitcher(page);
+  await card.getByText(state.workspaceRoot, { exact: true }).waitFor({ state: "visible" });
+  const closed = await helpers.replicaUiMethod(page, recorder, "workspace.close", () =>
+    center.getByRole("button", { name: /关闭当前工作区|Close current workspace/ }).click());
+  recorder.check("original workspace epoch is closed before copying its audit and package data",
+    closed.result.state === "closed" && closed.result.workspaceId === null
+      && closed.result.sessionEpoch === state.sessionEpoch, { closed: closed.result });
+
+  const target = path.join(runRoot, "relocated");
+  await fs.cp(source, target, { recursive: true, force: false, errorOnExist: true,
+    async filter(entry) {
+      if ((await fs.lstat(entry)).isSymbolicLink()) throw new Error("unexpected link in synthetic workspace");
+      return true;
+    },
+  });
+  const manifest = JSON.parse(await fs.readFile(path.join(target, ".vibetable", "workspace.json"), "utf8"));
+  recorder.check("offline workspace copy preserves the original UUID", manifest.workspaceId === state.workspaceId);
+  await fs.writeFile(path.join(runtime.controlsDir, "workspace-root.txt"), target + "\n");
+  await page.getByTestId("workspace-connect").click();
+  const registered = await helpers.replicaUiMethod(page, recorder, "workspace.register",
+    () => page.getByTestId("workspace-flow-confirm").click());
+  recorder.check("picker registers the existing workspace under its original UUID",
+    registered.result.status === "registered" && registered.result.workspaceId === state.workspaceId);
+  await card.getByText(target, { exact: true }).waitFor({ state: "visible" });
+  const { session } = await helpers.activateWorkspaceThroughUi(page, {
+    method: "workspace.open", waitForHydration: true,
+    activate: () => card.getByRole("button", { name: /E2E Product Workspace/ }).click(),
+  });
+  recorder.check("registered copy reopens writable under the original UUID at a fresh epoch",
+    session.workspaceId === state.workspaceId && session.sessionEpoch > closed.result.sessionEpoch && session.writable);
+  return { target, session };
+}
+
+async function verifyRelocatedUpgrade(page, recorder, runtime, helpers, state, statePath, current) {
+  const { listRetainedPluginPackages,
+    beginBridgeMessageCapture, waitForCapturedBridgeMessage } = helpers;
+  const original = await listRetainedPluginPackages(state.workspaceRoot);
+  const bytes = new Map(await Promise.all(original.packages.map(async name =>
+    [name, await fs.readFile(path.join(original.cacheDirectory, name))])));
+  const member = hash => execFileSync(runtime.pythonExecutable,
+    ["-c", "from backend.infrastructure.plugin_package_lifecycle import _compact_package_digest;import sys;print(_compact_package_digest(sys.argv[1])+'.vtplugin')", hash],
+    { encoding: "utf8", windowsHide: true }).trim();
+  const oldest = member(state.packageHash), previous = member(current.packageHash);
+  recorder.check("source has distinct current and rollback archives before relocation",
+    oldest !== previous && bytes.has(oldest) && bytes.has(previous));
+  const { target, session } = await relocateApplicationWorkspace(page, recorder, runtime, helpers, state, statePath);
+  await page.getByTestId("nav-tables").click();
+  await helpers.selectTable(page, "Application Tasks");
+  await selectPlugin(page, A);
+  await fs.writeFile(path.join(runtime.controlsDir, "plugin-source.txt"), path.join(runtime.controlsDir, "app-upgrade-v3.vtplugin") + "\n");
+  await beginBridgeMessageCapture(page, ["plugin.install.inspect", "operation.failed"]);
+  await page.getByTestId("plugin-upgrade").click();
+  const inspected = await waitForCapturedBridgeMessage(page, 30000);
+  recorder.check("relocated upgrade inspection targets the copied installation",
+    inspected.type === "plugin.install.inspect" && inspected.payload.targetInstallationId === current.installationId
+      && inspected.payload.targetRevision === current.revision && inspected.payload.manifest.version === "3.0.0");
+  const upgraded = await commitInspectedApplicationUpgrade(page, inspected.payload, helpers);
+  const latest = member(upgraded.packageHash);
+  const retained = await listRetainedPluginPackages(target);
+  recorder.check("relocated v3 keeps v2 for rollback and prunes v1 locally",
+    upgraded.installationId === current.installationId && upgraded.revision === current.revision + 1
+      && retained.packages.includes(latest) && retained.packages.includes(previous)
+      && !retained.packages.includes(oldest));
+  const checkOriginal = async transition => {
+    const remaining = await listRetainedPluginPackages(state.workspaceRoot);
+    const intact = await Promise.all(remaining.packages.map(async name =>
+      bytes.get(name)?.equals(await fs.readFile(path.join(original.cacheDirectory, name)))));
+    recorder.check("original workspace archives survive " + transition,
+      remaining.packages.length === bytes.size && intact.every(Boolean));
+  };
+  await checkOriginal("relocated upgrade");
+  return { target, session, latest, previous, checkOriginal };
 }
 
 export async function exerciseApplicationWorkspaceIsolation(page, recorder, runtime, helpers, state, originalFrame) {
@@ -546,6 +631,8 @@ export async function runPluginApplications(page, recorder, runtime, helpers, st
   await acknowledgeExpectedBridgeFailure(page, incompatible);
   const unchanged = (await rawBridgeRequest(page, "plugin.catalog.list", { projectKey: state.projectKey })).payload.find(item => item.pluginId === A);
   recorder.check("failed upgrade preserves original complete snapshot", unchanged.packageHash === upgraded.packageHash && unchanged.revision === upgraded.revision, { unchanged });
+  const relocated = await verifyRelocatedUpgrade(page, recorder, runtime, helpers, state, statePath, upgraded);
+  state.sessionEpoch = relocated.session.sessionEpoch;
   frame = await openApplication(page);
   recorder.check("upgrade preserves private settings", await frame.evaluate(() => call("storage.get", { key: "scope" })) === "plugin-a");
   const retiredToken = await frame.evaluate(() => window.name);
@@ -559,11 +646,8 @@ export async function runPluginApplications(page, recorder, runtime, helpers, st
   const stale = await frame.evaluate(async old => { try { await call("context.read", {}, old); return "accepted"; } catch (e) { return e.code; } }, retiredToken);
   recorder.check("disable/re-enable does not revive a retired token", stale === "plugin_source_denied", { stale });
   await page.getByTestId("plugin-app-return").click();
-  const retained = await listRetainedPluginPackages(state.workspaceRoot);
-  // Package identity determines the single compact cache member through the existing contract.
-  const { execFileSync } = await import("node:child_process");
-  const member = execFileSync(runtime.pythonExecutable, ["-c", "from backend.infrastructure.plugin_package_lifecycle import _compact_package_digest;import sys;print(_compact_package_digest(sys.argv[1])+'.vtplugin')", upgraded.packageHash], { encoding: "utf8", windowsHide: true }).trim();
-  const cached = path.join(retained.cacheDirectory, member), withheld = cached + ".withheld";
+  const retained = await listRetainedPluginPackages(relocated.target);
+  const cached = path.join(retained.cacheDirectory, relocated.latest), withheld = cached + ".withheld";
   await fs.rename(cached, withheld);
   try {
     await page.getByTestId("nav-plugins").click();
@@ -580,6 +664,11 @@ export async function runPluginApplications(page, recorder, runtime, helpers, st
   await page.getByTestId(APP(A)).waitFor({ state: "hidden" });
   const rows = await rawBridgeRequest(page, "query.page", { tableId: state.tableId, query: { filters: [], sorts: [], offset: 0, limit: 10 } });
   recorder.check("uninstall retains business table and committed records", rows.payload.rows.length === 1 && Object.values(rows.payload.rows[0]).includes("native-approved"), { rows });
+  await relocated.checkOriginal("relocated uninstall");
+  const afterUninstall = await listRetainedPluginPackages(relocated.target);
+  recorder.check("uninstall removes only the copied plugin's current and rollback archives",
+    JSON.stringify(afterUninstall.packages) === JSON.stringify(retained.packages.filter(name =>
+      name !== relocated.latest && name !== relocated.previous)));
   await verifyOtherWorkspaceAfterLifecycle(page, recorder, helpers, state);
   frame = await openApplication(page, B);
   await runApplicationPrint(page, frame, recorder, runtime, () => openApplication(page, B));
