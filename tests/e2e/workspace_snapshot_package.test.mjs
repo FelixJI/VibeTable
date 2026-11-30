@@ -104,11 +104,11 @@ async function coldScene(t, fault = "") {
       state.switches.push(workspaceId);
       return { start: {}, switched: { result: { workspaceId, sessionEpoch: 12 } } };
     },
-    async rawWorkspaceV2Request(_page, method, params) {
-      assert.equal(method, "workspace.switch");
-      assert.deepEqual(params, { targetWorkspaceId: SOURCE, openMode: "writable" });
+    async switchWorkspaceByName(_page, name, minimumEpoch) {
+      assert.equal(name, "E2E Product Workspace");
+      assert.equal(minimumEpoch, 12);
       state.switches.push(SOURCE);
-      return { result: { workspaceId: SOURCE, sessionEpoch: 13 } };
+      return { payload: { session: { workspaceId: SOURCE, sessionEpoch: 13 } } };
     },
   };
   const chain = (label, behaviour = {}) => {

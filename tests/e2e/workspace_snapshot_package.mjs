@@ -301,9 +301,8 @@ export async function resumeWorkspaceSnapshotPackage(page, recorder, runtime, he
   await page.getByTestId("plugin-app-return").click();
 
   // Source workspace: untouched by the import and the restore.
-  const { result: sourceSession } = await helpers.rawWorkspaceV2Request(page, "workspace.switch", {
-    targetWorkspaceId: seed.workspaceId, openMode: "writable",
-  });
+  const sourceReturn = await helpers.switchWorkspaceByName(page, "E2E Product Workspace", switched.result.sessionEpoch);
+  const sourceSession = sourceReturn.payload.session;
   recorder.check("cold Host switches back to the source workspace at a fresh epoch",
     sourceSession?.workspaceId === seed.workspaceId && sourceSession.sessionEpoch > switched.result.sessionEpoch,
   { previousEpoch: switched.result.sessionEpoch, sourceSession });
