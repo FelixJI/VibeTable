@@ -686,7 +686,7 @@ func TestInvoiceAuthorityExplicitSelfOwnerPath(t *testing.T) {
 	preview := result.(transactionPreview)
 	result, err = f.call("transaction.commit", map[string]any{"requestId": preview.RequestID})
 	applied, ok := result.(transactionResult)
-	if err != nil || !ok || !validTransactionResult(applied, f.workspace, f.input.InstallationID, preview.RequestID) {
+	if err != nil || !ok || !applied.ValidFor(f.workspace, f.input.InstallationID, preview.RequestID) {
 		t.Fatalf("invoice did not produce an applied receipt: %v", err)
 	}
 	row, _ := regressionRow(t, f, "invoices", applied.NewIDs["invoices"]["blue"])

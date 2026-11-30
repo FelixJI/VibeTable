@@ -62,6 +62,38 @@ def test_model_upgrade_keeps_three_table_mapping_fixture_and_adds_capacity_only_
     assert json.loads(source.read_text(encoding="utf-8")) == original
 
 
+def test_snapshot_revision_only_bumps_the_version_of_the_same_model_declaration(
+    tmp_path: Path, monkeypatch
+) -> None:
+    source = models.ROOT / "examples/plugins/model-conformance/manifest.json"
+    original = json.loads(source.read_text(encoding="utf-8"))
+    granted = {**original, "permissions": {**original["permissions"], "privateStorage": True}}
+    built: list[dict] = []
+    archives: dict[str, dict] = {}
+
+    def build_example(_source: Path, controls: Path, name: str, *, manifest: dict) -> None:
+        target = controls / name
+        target.mkdir()
+        (target / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+        built.append(json.loads((target / "manifest.json").read_text(encoding="utf-8")))
+        pack(target, controls / f"{name}.vtplugin")
+
+    def pack(target: Path, archive: Path) -> None:
+        archives[archive.name] = json.loads((target / "manifest.json").read_text(encoding="utf-8"))
+
+    monkeypatch.setattr(models, "_pack_example", build_example)
+    monkeypatch.setattr(models, "pack_plugin", pack)
+    models.prepare_snapshot_packages(tmp_path)
+    assert built == [granted]
+    assert set(archives) == {"model-conformance.vtplugin", "model-revision.vtplugin"}
+    assert archives["model-conformance.vtplugin"] == granted
+    assert granted["permissions"]["model"] == original["permissions"]["model"]
+    revision = dict(archives["model-revision.vtplugin"])
+    assert revision.pop("version") == "1.1.0"
+    assert revision == {key: value for key, value in granted.items() if key != "version"}
+    assert json.loads(source.read_text(encoding="utf-8")) == original
+
+
 def test_capacity_manifest_is_written_before_the_ordinary_cli_build(
     tmp_path: Path, monkeypatch
 ) -> None:

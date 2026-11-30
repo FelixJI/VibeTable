@@ -14,8 +14,16 @@ import (
 	"github.com/pocketbase/pocketbase/core"
 	pbtypes "github.com/pocketbase/pocketbase/tools/types"
 	"github.com/vibetable/vibetable/sidecar/internal/auditledger"
-	"github.com/vibetable/vibetable/sidecar/internal/workspacedb"
 )
+
+// ImportedCompletionsSchema stores business completion facts without any
+// authority epoch, claim or recovery revision.
+const ImportedCompletionsSchema = `CREATE TABLE IF NOT EXISTS workspace_v2_imported_completions (
+    workspace_id TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    identity TEXT NOT NULL,
+    PRIMARY KEY(workspace_id, kind, identity)
+)`
 
 // ErrBusinessReplay is returned only after a verified read-only replay. The
 // coordinator aborts its prepared intent; the runtime may consume the exact
@@ -106,7 +114,7 @@ func EnsurePocketBaseReceiptTable(ctx context.Context, app core.App) error {
 	if err != nil {
 		return err
 	}
-	_, err = app.DB().NewQuery(workspacedb.ImportedCompletionsSchema).WithContext(ctx).Execute()
+	_, err = app.DB().NewQuery(ImportedCompletionsSchema).WithContext(ctx).Execute()
 	return err
 }
 
