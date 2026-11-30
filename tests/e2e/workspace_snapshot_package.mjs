@@ -208,7 +208,7 @@ export async function captureImportedSnapshotWorkspace(page, recorder, runtime, 
   const retained = await retainedPackages(importedWorkspaceRoot);
   const audit = await auditEvents(page, helpers, importedProjectKey);
   recorder.check("the imported workspace keeps the installation revision but has no local package or usable application surface",
-    sameInstallation(entry, plugin) && entry.status === "enabled" && action?.surfaceToken === null
+    sameInstallation(entry, plugin) && entry.status === "enabled" && action && !Object.hasOwn(action, "surfaceToken")
     && retained.packages.length === 0, { entry, action, retained });
   recorder.check("the imported plugin audit is rebound to the new workspace and keeps the completed model progress",
     audit.length > 0 && audit.every(event => event.projectKey === importedProjectKey)
@@ -254,7 +254,7 @@ export async function resumeWorkspaceSnapshotPackage(page, recorder, runtime, he
   const importedRoot = await registeredWorkspaceRoot(runtime.dataRoot, seed.importedWorkspaceId);
   const retained = await retainedPackages(seed.importedWorkspaceRoot);
   recorder.check("cold catalog keeps the imported installation revision without a local package",
-    sameInstallation(entry, plugin) && entry.status === "enabled" && action?.surfaceToken === null
+    sameInstallation(entry, plugin) && entry.status === "enabled" && action && !Object.hasOwn(action, "surfaceToken")
     && importedRoot === seed.importedWorkspaceRoot && retained.packages.length === 0, { entry, action, retained });
   const audit = await auditEvents(page, helpers, seed.importedProjectKey);
   const progress = completedProgress(audit, seed.model.requestId);

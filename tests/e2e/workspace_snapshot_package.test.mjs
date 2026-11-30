@@ -59,8 +59,6 @@ async function coldScene(t, fault = "") {
   const entry = projectKey => ({
     pluginId: SNAPSHOT_PLUGIN, projectKey, installationId: plugin.installationId, revision: plugin.revision,
     packageHash: plugin.packageHash, version: plugin.version, status: "enabled", sourceLocation: "host-managed",
-    manifest: { pluginId: SNAPSHOT_PLUGIN, version: plugin.version,
-      actions: [{ actionId: "open-model", surfaceToken: fault === "registered" && projectKey === seed.importedProjectKey ? "tok" : null }] },
   });
   const progress = (projectKey, revision = 2) => ({ eventType: "model.progress", projectKey, packageHash: plugin.packageHash,
     details: { requestId: "req_model", status: "completed", installationId: plugin.installationId, installationRevision: revision, bindings: BINDINGS } });
@@ -77,8 +75,10 @@ async function coldScene(t, fault = "") {
     "plugin.catalog.list": ({ projectKey }) => [{
       ...entry(projectKey),
       revision: projectKey === seed.importedProjectKey && state.restored ? 3 : plugin.revision,
-      manifest: { pluginId: SNAPSHOT_PLUGIN, version: plugin.version, actions: [{ actionId: "open-model",
-        surfaceToken: projectKey === keyOf(SOURCE) || state.restored || fault === "registered" ? "tok" : null }] },
+      manifest: { pluginId: SNAPSHOT_PLUGIN, version: plugin.version, actions: [
+        projectKey === keyOf(SOURCE) || state.restored || fault === "registered"
+          ? { actionId: "open-model", surfaceToken: "tok" } : { actionId: "open-model" },
+      ] },
     }],
     "plugin.audit.list": ({ projectKey }) => auditFor(projectKey),
     "schema.getTable": ({ tableId }) => ({ tableId, fields: Object.values(BINDINGS).flatMap(binding => Object.values(binding.fields))
