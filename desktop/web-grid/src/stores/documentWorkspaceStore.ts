@@ -142,23 +142,30 @@ export const useDocumentWorkspaceStore = defineStore("documentWorkspace", () => 
       labels[entry.documentId] = entry.displayName;
     }
     documentLabels.value = labels;
-    const merged = append
-      ? [...entries.value.filter((current) =>
-          !next.some((candidate) => candidate.documentId === current.documentId)), ...next]
-      : next;
-    const rebindHandle = (handle: string | null): string | null => {
-      const previous = entries.value.find((entry) => entry.entryHandle === handle);
-      if (!previous) return null;
-      return merged.find((entry) => entry.documentId === previous.documentId
-        && entry.authority === previous.authority)?.entryHandle ?? null;
-    };
-    const selected = preserveSelection
-      ? selectedHandles.value.map(rebindHandle).filter((handle): handle is string => handle !== null)
-      : selectedHandles.value;
-    const primary = preserveSelection ? rebindHandle(primaryHandle.value) : primaryHandle.value;
-    const anchor = preserveSelection && selectionAnchor.value !== null
-      ? rebindHandle(visibleEntries.value[selectionAnchor.value]?.entryHandle ?? null)
-      : null;
+    let merged = next;
+    if (append) {
+      const incomingIds = new Set(next.map(entry => entry.documentId));
+      merged = [...entries.value.filter(entry => !incomingIds.has(entry.documentId)), ...next];
+    }
+    let selected = selectedHandles.value;
+    let primary = primaryHandle.value;
+    let anchor: string | null = null;
+    if (preserveSelection) {
+      const previousByHandle = new Map(entries.value.map(entry => [entry.entryHandle, entry]));
+      const currentById = new Map(merged.map(entry => [entry.documentId, entry]));
+      const rebind = (handle: string | null): string | null => {
+        if (handle === null) return null;
+        const previous = previousByHandle.get(handle);
+        if (!previous) return null;
+        const current = currentById.get(previous.documentId);
+        return current?.authority === previous.authority ? current.entryHandle : null;
+      };
+      selected = selected.map(rebind).filter((handle): handle is string => handle !== null);
+      primary = rebind(primary);
+      if (selectionAnchor.value !== null) {
+        anchor = rebind(visibleEntries.value[selectionAnchor.value]?.entryHandle ?? null);
+      }
+    }
     const target = diffTarget.value;
     if (target) {
       const current = merged.find((entry) => entry.entryHandle === target.entryHandle);

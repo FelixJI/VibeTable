@@ -2,7 +2,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { mount } from "@vue/test-utils";
 import DocumentList from "./DocumentList.vue";
 import type { DocumentEntry } from "@/stores/documentWorkspaceStore";
-import { t } from "@/i18n";
+import { getLocale, setLocale, t } from "@/i18n";
+import { nextTick } from "vue";
 
 function entry(entryHandle: string, capabilities: DocumentEntry["capabilities"] = []): DocumentEntry {
   return {
@@ -62,6 +63,30 @@ describe("DocumentList", () => {
     await first.trigger("keydown", { key: "ArrowUp" });
     expect(document.activeElement).toBe(first.element);
     expect(select).toHaveBeenCalledTimes(2);
+  });
+
+  it("updates translated status, selection and keyboard index on reused file rows", async () => {
+    const previousLocale = getLocale();
+    const first = { ...entry("a"), availability: "missing" as const };
+    const second = entry("b");
+    const wrapper = mount(DocumentList, {
+      props: { entries: [first, second], selectedHandles: [], primaryHandle: null },
+    });
+    try {
+      const row = wrapper.get('[data-testid="document-row-a"]');
+      setLocale(previousLocale === "zh-CN" ? "en-US" : "zh-CN");
+      await nextTick();
+      expect(row.text()).toContain(t("files.missing"));
+      await wrapper.setProps({
+        entries: [second, first], selectedHandles: ["a"], primaryHandle: "a",
+      });
+      expect(row.attributes("aria-selected")).toBe("true");
+      await row.trigger("keydown", { key: "ArrowUp" });
+      expect(wrapper.emitted("select")).toEqual([[0, { toggle: false, range: false }]]);
+    } finally {
+      wrapper.unmount();
+      setLocale(previousLocale);
+    }
   });
 
   it("aligns an eligible drag target before emitting one opaque drag intent", async () => {

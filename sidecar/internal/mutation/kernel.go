@@ -112,6 +112,12 @@ type FormulaCalculator interface {
 	) (map[string]any, error)
 }
 
+// MaterializationBatch binds optional calculator state to one derived-only
+// transaction. Ordinary edits can change source values between rows.
+type MaterializationBatch interface {
+	BeginMaterialization(context.Context, string) context.Context
+}
+
 type Publisher interface {
 	Publish(ctx context.Context, event DataChangedEvent) error
 }

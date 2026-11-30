@@ -37,6 +37,41 @@ func smallCalculationChainData() calculationChainData {
 	return data
 }
 
+func TestRecalculationSharesEqualLookupOperandsWithinOneTransaction(t *testing.T) {
+	instant := time.Date(2026, 9, 29, 12, 0, 0, 0, time.UTC)
+	ctx := formula.WithEvaluationTime(t.Context(), instant)
+	data := smallCalculationChainData()
+	data.Main[0].Key = "many"
+	f := newCalculationChainFixture(t, ctx, data)
+	definition, err := schemaapi.New(f.app).Describe(ctx, f.main.TableID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	counts := observeCalculationChainQueries(t, f)
+	var ops []mutation.Operation
+	for i := range data.Main {
+		ops = append(ops, mutation.Operation{Kind: mutation.OperationUpdate, RecordID: &data.Main[i].ID, Values: map[string]any{}})
+	}
+	for _, key := range []string{"first", "next"} {
+		counts.sourceSQL = map[string]int{}
+		request := mutationRequest(f.main.TableID, definition.Snapshot.SchemaRevision, key, ops...)
+		request.Actor = mutation.Actor{Type: "system", ID: "formula-fanout"}
+		selected := formula.WithEvaluationFields(ctx, map[string]bool{f.directLookup.Identity.FieldID: true})
+		if _, err := f.kernel.RecalculateComputed(selected, request); err != nil {
+			t.Fatal(err)
+		}
+		var scans int
+		for statement, count := range counts.sourceSQL {
+			if strings.Contains(statement, " AS matches FROM ") {
+				scans += count
+			}
+		}
+		if scans != 2 {
+			t.Fatalf("matched the source %d times for two distinct operands in transaction %s", scans, key)
+		}
+	}
+}
+
 func calculationChainJobs(t *testing.T, f *calculationChainFixture) *jobs.Service {
 	t.Helper()
 	service := jobs.New(f.app, nil)

@@ -170,22 +170,31 @@ func WrapValues(
 	sourceRevision int64,
 	values map[string]any,
 ) (map[string]any, error) {
+	return NewSourceReader().WrapValues(ctx, app, tableID, fields, sourceRevision, values)
+}
+
+// WrapValues shares field versions across a derived-only batch while binding
+// each output to its own row revision. Ordinary writers use the standalone call.
+func (reader *SourceReader) WrapValues(ctx context.Context, app core.App, tableID string,
+	fields []v2.FieldDefinition, sourceRevision int64, values map[string]any,
+) (map[string]any, error) {
 	result := make(map[string]any, len(values))
 	for name, value := range values {
 		field, ok := computedField(fields, name)
 		if !ok {
 			return nil, fmt.Errorf("computed field %q is unavailable", name)
 		}
-		expectation, err := ExpectationFor(
-			ctx, app, tableID, fields, field.Identity.FieldID, sourceRevision,
-		)
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		version, err := reader.fieldVersion(ctx, app, tableID, fields, field)
 		if err != nil {
 			return nil, err
 		}
 		envelope := Ready(value, CellVersion{
-			DefinitionVersion:   expectation.DefinitionVersion,
-			SourceDataRevision:  expectation.SourceDataRevision,
-			DependencyWatermark: expectation.DependencyWatermark,
+			DefinitionVersion:   version.definitionVersion,
+			SourceDataRevision:  sourceRevision,
+			DependencyWatermark: version.dependencyWatermark,
 		})
 		raw, err := json.Marshal(envelope)
 		if err != nil {
