@@ -53,6 +53,10 @@ class PluginStore(Protocol):
     async def list_audit(self, project_key: str, plugin_id: str) -> list[PluginAuditEvent]: ...
 
 
+class PluginStoreConflictError(Exception):
+    """The shared catalog definitively rejected an expected revision."""
+
+
 class PluginRegistryError(Exception):
     def __init__(self, message: str, *, code: str) -> None:
         super().__init__(message)
@@ -280,6 +284,7 @@ __all__ = [
     "PluginRegistry",
     "PluginRegistryError",
     "PluginStore",
+    "PluginStoreConflictError",
     "build_installation_snapshot",
     "lifecycle_audit_event",
     "validate_install_plan",

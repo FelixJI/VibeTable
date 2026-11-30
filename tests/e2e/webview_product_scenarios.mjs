@@ -12635,6 +12635,7 @@ async function main() {
             activateRestartedWorkspace, selectTable, acknowledgeExpectedBridgeFailure,
             openWorkspaceCenterFromSwitcher, beginWritableWorkspaceBootstrapCapture, switchWorkspaceByName,
             beginBridgeMessageCapture, waitForCapturedBridgeMessage, listRetainedPluginPackages,
+            replicaUiMethod, activateWorkspaceThroughUi,
           }, args.state);
           if (args.scenario === "54-plugin-models") return runPluginModels(candidate, checks, runtime, { waitForShell, rawBridgeRequest, beginBridgeMessageCapture, waitForCapturedBridgeMessage, activateRestartedWorkspace, applyProductMutation, createV2Field }, args.state);
           return resumeNaturalRetentionAging(candidate, checks, args.state);

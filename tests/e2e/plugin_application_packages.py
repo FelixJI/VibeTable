@@ -18,6 +18,7 @@ def prepare_application_packages(controls: Path) -> None:
         ("app-a", "com.vibetable.e2e.application-a", "1.0.0", False, False),
         ("app-b", "com.vibetable.e2e.application-b", "1.0.0", False, False),
         ("app-upgrade", "com.vibetable.e2e.application-a", "2.0.0", True, False),
+        ("app-upgrade-v3", "com.vibetable.e2e.application-a", "3.0.0", True, False),
         ("app-incompatible", "com.vibetable.e2e.application-a", "3.0.0", True, True),
     ):
         target = controls / name

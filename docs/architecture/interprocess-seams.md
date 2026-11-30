@@ -208,7 +208,8 @@ Go outbox 发布 `plugin.catalog.changed`，Host 在当前 epoch、gateway gener
 包的 source/localPath 字段不授予执行或资源能力：Host 只按既有 packageHash/Base32 规则定位当前
 runtime data root 的 `state/plugin-packages/*.vtplugin`，缺本机保留包时不生成资源链接；重新定位后
 使用新 runtime root。Python 包安装前复用既有包检查校验预期 packageHash。Host 保留确认、文件 grant
-与 surface token 能力；隐藏升级/回滚/卸载未开放为公开 RPC。
+与 surface token 能力。公开插件管理支持升级和卸载，回滚仅供内部调用。Python 回滚和清理均按当前缓存根与
+packageHash 定位保留包。Go 按包身份核对当前引用，提交结果未知时保留候选包。
 
 ## 插件安装计划与固定平台进程（L9）
 

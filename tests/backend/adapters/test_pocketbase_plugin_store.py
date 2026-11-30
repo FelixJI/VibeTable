@@ -191,7 +191,7 @@ async def test_identity_and_item_key_operations_use_frozen_fields() -> None:
         cleanup_private_settings=True,
     )
     removed = await store.delete_package_revisions("local:default", "com.example.summary")
-    referenced = await store.is_package_path_referenced("cache/abc.vtplugin")
+    referenced = await store.is_package_hash_referenced("sha256:package")
 
     assert (deleted, removed, referenced) == (True, 2, False)
     assert client.calls == [
@@ -209,7 +209,7 @@ async def test_identity_and_item_key_operations_use_frozen_fields() -> None:
             "delete_package_revisions",
             {"projectKey": "local:default", "pluginId": "com.example.summary"},
         ),
-        ("is_package_path_referenced", {"localPath": "cache/abc.vtplugin"}),
+        ("is_package_hash_referenced", {"packageHash": "sha256:package"}),
     ]
 
 

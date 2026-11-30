@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import logging
 import uuid
 from collections.abc import AsyncIterator
@@ -14,6 +13,7 @@ from backend.application.plugin_package_lifecycle import PluginPackageLifecycle
 from backend.application.plugin_registry import (
     PluginRegistry,
     PluginRegistryError,
+    PluginStoreConflictError,
     validate_install_plan,
 )
 from backend.contracts.plugin import (
@@ -79,7 +79,7 @@ class PluginStorePort(Protocol):
 
     async def delete_package_revisions(self, project_key: str, plugin_id: str) -> int: ...
 
-    async def is_package_path_referenced(self, local_path: str) -> bool: ...
+    async def is_package_hash_referenced(self, package_hash: str) -> bool: ...
 
 
 class PluginPlatformService:
@@ -159,6 +159,12 @@ class PluginPlatformService:
         validate_install_plan(plan)
         if plan.target_installation_id is not None or plan.target_revision is not None:
             raise ValueError("upgrade plan cannot be committed as a new installation")
+        async with self._lifecycle_gates.setdefault(
+            (project_key, plan.manifest.plugin_id), asyncio.Lock()
+        ):
+            return await self._install(plan)
+
+    async def _install(self, plan: InstallPlan) -> PluginSnapshot:
         self._recheck_plan_source(plan)
         retained_path = self._package_lifecycle.retain(
             source_location=plan.source_location,
@@ -181,14 +187,11 @@ class PluginPlatformService:
                     state="current",
                 ),
             )
-        except Exception as commit_error:
-            # Cleanup must never mask the original commit failure: if the
-            # shared catalog cannot answer the reference query, the cached
-            # package is kept (the safest outcome) and the original error is
-            # re-raised unchanged.
-            with contextlib.suppress(Exception):
-                await self._delete_package_if_unreferenced(retained_path)
-            raise commit_error
+        except PluginRegistryError, PluginStoreConflictError:
+            # A catalog rejection is definitive. A transport failure can race
+            # an in-flight commit, even when an immediate read sees no reference.
+            await self._cleanup_unreferenced_packages([plan.package_hash])
+            raise
         return installed
 
     async def upgrade(
@@ -207,29 +210,21 @@ class PluginPlatformService:
             plugin_id,
             installation_id=plan.target_installation_id or "",
             expected_revision=plan.target_revision or 0,
-        ):
-            return await self._upgrade(
-                project_key=project_key,
-                plugin_id=plugin_id,
-                plan=plan,
-                project_revision=project_revision,
-            )
+        ) as current:
+            return await self._upgrade(current, plan, project_revision)
 
     async def _upgrade(
-        self, *, project_key: str, plugin_id: str, plan: InstallPlan, project_revision: str
+        self, current: PluginSnapshot, plan: InstallPlan, project_revision: str
     ) -> PluginSnapshot:
         self._verify_execution_identity(
             plan,
-            project_key=project_key,
-            plugin_id=plugin_id,
+            project_key=current.project_key,
+            plugin_id=current.plugin_id,
             project_revision=project_revision,
         )
         validate_install_plan(plan)
         self._recheck_plan_source(plan)
-        previous_paths = [
-            item.local_path
-            for item in await self._store.list_package_revisions(project_key, plugin_id)
-        ]
+        previous_hashes = await self._installed_package_hashes(current)
         retained_path = self._package_lifecycle.retain(
             source_location=plan.source_location,
             expected_hash=plan.package_hash,
@@ -238,8 +233,8 @@ class PluginPlatformService:
             snapshot = await self._store.commit_upgrade(
                 plan,
                 package_revision=PluginPackageRevision(
-                    project_key=project_key,
-                    plugin_id=plugin_id,
+                    project_key=current.project_key,
+                    plugin_id=current.plugin_id,
                     version=plan.manifest.version,
                     package_hash=plan.package_hash,
                     local_path=retained_path,
@@ -247,12 +242,10 @@ class PluginPlatformService:
                     state="current",
                 ),
             )
-        except Exception:
-            # Only this retained candidate may be reclaimed, and only after a
-            # fresh authority reference read. Cleanup cannot mask the original error.
-            await self._cleanup_unreferenced_packages([retained_path])
+        except PluginRegistryError, PluginStoreConflictError:
+            await self._cleanup_unreferenced_packages([plan.package_hash])
             raise
-        await self._cleanup_unreferenced_packages(previous_paths)
+        await self._cleanup_unreferenced_packages(previous_hashes)
         return snapshot
 
     async def rollback(self, *, project_key: str, plugin_id: str) -> PluginSnapshot:
@@ -279,16 +272,9 @@ class PluginPlatformService:
         )
         if current_revision is None or rollback_revision is None:
             raise ValueError("plugin rollback package is unavailable")
-        rollback_path = rollback_revision.local_path
-        if not self._package_lifecycle.is_available(rollback_path):
-            # 数据根迁移（标准⇄便携或便携目录移动）后，历史修订持久化的绝对
-            # local_path 会指向旧缓存位置。缓存按内容寻址，改按当前缓存根与
-            # package_hash 重算保留包位置；仍不存在才视为缺失。
-            relocated = self._package_lifecycle.retained_location(rollback_revision.package_hash)
-            if self._package_lifecycle.is_available(relocated):
-                rollback_path = relocated
-            else:
-                raise ValueError("plugin rollback package is missing")
+        if not self._package_lifecycle.is_available(rollback_revision.package_hash):
+            raise ValueError("plugin rollback package is missing")
+        rollback_path = self._package_lifecycle.retained_location(rollback_revision.package_hash)
         inspected = self._package_lifecycle.inspect(rollback_path)
         if (
             inspected.package_hash != rollback_revision.package_hash
@@ -314,7 +300,7 @@ class PluginPlatformService:
         snapshot = await self._store.commit_rollback(
             plan, package_revision=rollback_revision.model_copy(update={"state": "current"})
         )
-        await self._cleanup_unreferenced_packages([item.local_path for item in revisions])
+        await self._cleanup_unreferenced_packages([item.package_hash for item in revisions])
         return snapshot
 
     async def uninstall(
@@ -331,14 +317,17 @@ class PluginPlatformService:
             plugin_id,
             installation_id=installation_id,
             expected_revision=expected_revision,
-        ):
-            return await self._uninstall(
-                project_key=project_key,
-                plugin_id=plugin_id,
+        ) as current:
+            retained_hashes = await self._installed_package_hashes(current)
+            result = await self._registry.uninstall(
+                project_key,
+                plugin_id,
                 cleanup_private_settings=cleanup_private_settings,
                 installation_id=installation_id,
                 expected_revision=expected_revision,
             )
+            await self._cleanup_unreferenced_packages(retained_hashes)
+            return result
 
     async def set_enabled_execution(
         self,
@@ -370,28 +359,10 @@ class PluginPlatformService:
                 expected_revision=expected_revision,
             )
 
-    async def _uninstall(
-        self,
-        *,
-        project_key: str,
-        plugin_id: str,
-        cleanup_private_settings: bool,
-        installation_id: str,
-        expected_revision: int,
-    ) -> UninstallResult:
-        retained_paths = [
-            revision.local_path
-            for revision in await self._store.list_package_revisions(project_key, plugin_id)
-        ]
-        result = await self._registry.uninstall(
-            project_key,
-            plugin_id,
-            cleanup_private_settings=cleanup_private_settings,
-            installation_id=installation_id,
-            expected_revision=expected_revision,
-        )
-        await self._cleanup_unreferenced_packages(retained_paths)
-        return result
+    async def _installed_package_hashes(self, current: PluginSnapshot) -> list[str]:
+        # An imported installation can be the only record naming the current package.
+        revisions = await self._store.list_package_revisions(current.project_key, current.plugin_id)
+        return [current.package_hash, *(revision.package_hash for revision in revisions)]
 
     @asynccontextmanager
     async def _lifecycle(
@@ -446,23 +417,17 @@ class PluginPlatformService:
         ):
             raise ValueError("plugin source changed after inspection")
 
-    async def _cleanup_unreferenced_packages(self, previous_paths: list[str]) -> None:
-        # Metadata pruning is atomic in Go. Local deletion is limited to exact
-        # previous revision paths and a fresh authority reference check.
-        for path in set(previous_paths):
+    async def _cleanup_unreferenced_packages(self, package_hashes: list[str]) -> None:
+        for package_hash in set(package_hashes):
             try:
-                await self._delete_package_if_unreferenced(path)
+                if not await self._store.is_package_hash_referenced(package_hash):
+                    self._package_lifecycle.discard(package_hash)
             except Exception:
                 # A committed package switch must never look retryable because
                 # local disk cleanup failed; preserve the cache and evidence.
                 logging.getLogger(__name__).warning(
-                    "Plugin local cache cleanup deferred", exc_info=True
+                    "Plugin local cache cleanup deferred for %s", package_hash, exc_info=True
                 )
-
-    async def _delete_package_if_unreferenced(self, path: str) -> None:
-        if await self._store.is_package_path_referenced(path):
-            return
-        self._package_lifecycle.discard(path)
 
 
 __all__ = ["PluginPlatformService"]

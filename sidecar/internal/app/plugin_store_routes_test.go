@@ -97,7 +97,12 @@ func TestPluginPrivateHTTPMatchesWorkerShapeAndPublicOwnerUsesDurableGate(t *tes
 		t.Fatal("committed plugin event was not published")
 	}
 	before := f.state(t)
+	reference := call(map[string]any{"operation": "is_package_hash_referenced", "packageHash": snapshot["packageHash"]})
+	if reference.Code != http.StatusOK || strings.TrimSpace(reference.Body.String()) != "true" {
+		t.Fatalf("installed hash reference: %d %s", reference.Code, reference.Body)
+	}
 	for _, body := range []map[string]any{
+		{"operation": "is_package_hash_referenced", "localPath": "old-cache/member.vtplugin"},
 		{"operation": "list_installations", "projectKey": "local:foreign"},
 		{"operation": "list_installations", "projectKey": service.ProjectKey(), "sourcePath": "C:/untrusted/plugins.db"},
 		{"operation": "save_installation", "projectKey": service.ProjectKey(), "pluginId": "other.plugin", "payload": snapshot, "expectedRevision": 1},

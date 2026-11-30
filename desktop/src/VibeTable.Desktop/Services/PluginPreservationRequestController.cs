@@ -206,8 +206,7 @@ internal sealed class PluginPreservationRequestController
                 diagnostics.Add($"{hash}: original package is not available on this device.");
                 continue;
             }
-            if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0
-                || (File.GetAttributes(Path.GetDirectoryName(path)!) & FileAttributes.ReparsePoint) != 0)
+            if (!PluginRetainedPackage.IsLocalArchive(path))
                 throw new IOException("Package cache must not resolve through a link.");
             await using var source = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read,
                 64 * 1024, useAsync: true);

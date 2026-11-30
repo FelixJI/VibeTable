@@ -2,9 +2,6 @@
 
 from __future__ import annotations
 
-
-class PluginStoreConflictError(Exception):
-    pass
-
+from backend.application.plugin_registry import PluginStoreConflictError
 
 __all__ = ["PluginStoreConflictError"]
