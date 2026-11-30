@@ -79,3 +79,34 @@ def prepare_model_packages(controls: Path) -> None:
     upgrade["permissions"]["model"]["entities"].extend(capacity_entities())
     manifest_path.write_text(json.dumps(upgrade, ensure_ascii=False), encoding="utf-8")
     pack_plugin(target, controls / "model-upgrade.vtplugin")
+
+
+def snapshot_manifest() -> dict:
+    """The repository model example plus its private storage grant."""
+    manifest = json.loads(
+        (ROOT / "examples/plugins/model-conformance/manifest.json").read_text(encoding="utf-8")
+    )
+    manifest["permissions"]["privateStorage"] = True
+    return manifest
+
+
+def prepare_snapshot_packages(controls: Path) -> None:
+    """S15: one API 3.x model plugin with private storage and a same-declaration revision.
+
+    The revision only bumps the package version, so the current/rollback pair keeps
+    one identical model declaration and a completed binding stays bound to the
+    revision that is current when the workspace snapshot package is exported.
+    """
+    manifest = snapshot_manifest()
+    _pack_example(
+        ROOT / "examples/plugins/model-conformance",
+        controls,
+        "model-conformance",
+        manifest=manifest,
+    )
+    target = controls / "model-conformance"
+    revision = {**manifest, "version": "1.1.0"}
+    (target / "manifest.json").write_text(
+        json.dumps(revision, ensure_ascii=False), encoding="utf-8"
+    )
+    pack_plugin(target, controls / "model-revision.vtplugin")

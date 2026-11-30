@@ -89,10 +89,15 @@ func TestTransactionCalculatesOnlyAfterAllInputClocksAdvance(t *testing.T) {
 
 func newTransactionFixture(t *testing.T, storage ...string) *transactionFixture {
 	t.Helper()
+	return newTransactionFixtureOn(t, schemaProductStore(t), storage...)
+}
+
+func newTransactionFixtureOn(t *testing.T, pb *pocketbase.PocketBase, storage ...string) *transactionFixture {
+	t.Helper()
 	integerUnits := len(storage) > 0 && storage[0] == "integerUnits"
 	delivery := len(storage) > 0 && strings.HasPrefix(storage[0], "delivery")
 	nullable := len(storage) > 0 && strings.HasPrefix(storage[0], "nullable-")
-	pb, workspace, input, domain := modelFixture(t)
+	pb, workspace, input, domain := modelFixtureOn(t, pb)
 	input = changeInstalledModel(t, pb, workspace, input, func(m *pluginmodel.Declaration) {
 		m.Entities = []pluginmodel.Entity{
 			{Key: "headers", Label: "合成单头", Operations: []string{"read", "query", "create", "update", "delete"}, Fields: []pluginmodel.Field{{Key: "code", Label: "单号", Type: v2.LogicalText}, {Key: "amount", Label: "金额", Type: v2.LogicalText}, {Key: "lines", Label: "明细", Type: v2.LogicalRelation, Relation: &pluginmodel.Relation{Entity: "lines", Field: "header", Cardinality: "many"}}}},
@@ -332,11 +337,11 @@ func TestTransactionThreeTablesAndDurableResult(t *testing.T) {
 		t.Fatal(err)
 	}
 	result := raw.(transactionResult)
-	if !validTransactionResult(result, f.workspace, f.input.InstallationID, p.RequestID) {
+	if !result.ValidFor(f.workspace, f.input.InstallationID, p.RequestID) {
 		t.Fatal("successful result is incomplete")
 	}
 	for _, invalid := range []transactionResult{{}, {Contract: result.Contract, WorkspaceID: f.workspace, InstallationID: f.input.InstallationID, RequestID: p.RequestID, Status: "applied"}} {
-		if validTransactionResult(invalid, f.workspace, f.input.InstallationID, p.RequestID) {
+		if invalid.ValidFor(f.workspace, f.input.InstallationID, p.RequestID) {
 			t.Fatal("partial result accepted as complete success")
 		}
 	}

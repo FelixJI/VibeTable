@@ -5151,6 +5151,7 @@ def test_bridge_recovery_and_workspace_wire_contracts_use_the_locked_node_runtim
         runner.NODE_RUNNER.with_name("plugin_applications.test.mjs"),
         runner.NODE_RUNNER.with_name("plugin_surface_api.test.mjs"),
         runner.NODE_RUNNER.with_name("plugin_models.test.mjs"),
+        runner.NODE_RUNNER.with_name("workspace_snapshot_package.test.mjs"),
         runner.NODE_RUNNER.with_name("plugin_surface_outputs.test.mjs"),
         runner.NODE_RUNNER.with_name("plugin_transactions.test.mjs"),
         runner.NODE_RUNNER.with_name("plugin_datasets.test.mjs"),
@@ -6002,7 +6003,9 @@ def test_plugin_host_restart_seed_missing_plugin_identity_is_invalid(
     assert not (tmp_path / "evidence" / scenario.id / "persistent" / "seed-state.json").exists()
 
 
-@pytest.mark.parametrize("scenario_id", ["11-plugin-mutation", "54-plugin-models"])
+@pytest.mark.parametrize(
+    "scenario_id", ["11-plugin-mutation", "54-plugin-models", "15-workspace-snapshot-package"]
+)
 def test_plugin_host_restart_acceptance_is_selected_only_for_its_scenarios(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, scenario_id: str
 ) -> None:

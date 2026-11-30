@@ -1786,6 +1786,19 @@ def persist_product_e2e_evidence(
                 if not copied and item["status"] == "passed":
                     raise ValueError(f"passing S42 report lacks native evidence: {filename}")
         phase_evidence = {
+            "15-workspace-snapshot-package": {
+                "seed": (
+                    "15-snapshot-package-seed.json",
+                    "54-model-native-create.png",
+                    "15-workspace-snapshot-package-trace.zip",
+                ),
+                "resume": (
+                    "15-snapshot-package-reopened.json",
+                    "15-imported-plugin-catalog.png",
+                    "15-source-workspace-preserved.png",
+                    "15-workspace-snapshot-package-trace.zip",
+                ),
+            },
             "54-plugin-models": {
                 "seed": (
                     "54-models.json",
@@ -1974,6 +1987,7 @@ def persist_product_e2e_evidence(
             "44-file-restore-crash",
             "48-plugin-applications",
             "54-plugin-models",
+            "15-workspace-snapshot-package",
         }:
             for phase in ("seed", "resume"):
                 phase_root = scenario_source / phase
@@ -2008,6 +2022,14 @@ def persist_product_e2e_evidence(
                             "48-plugin-print-dialog-opened.png",
                             "48-plugin-print-preview-second.png",
                             "48-plugin-print-preview-navigation.png",
+                        ):
+                            _copy_if_file(phase_run / filename, retained / filename)
+                    if scenario_id == "15-workspace-snapshot-package":
+                        for filename in (
+                            "15-snapshot-package-seed.json",
+                            "15-snapshot-package-reopened.json",
+                            "15-imported-plugin-catalog.png",
+                            "15-source-workspace-preserved.png",
                         ):
                             _copy_if_file(phase_run / filename, retained / filename)
                     if scenario_id == "44-file-restore-crash":

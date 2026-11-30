@@ -53,15 +53,7 @@ type transactionPreview struct {
 	Declaration          transactionrules.Declaration `json:"declaration"`
 	NewIDs               map[string]map[string]string `json:"newIds"`
 }
-type transactionResult struct {
-	Contract       string                       `json:"contract"`
-	WorkspaceID    string                       `json:"workspaceId"`
-	InstallationID string                       `json:"installationId"`
-	RequestID      string                       `json:"requestId"`
-	Status         string                       `json:"status"`
-	NewIDs         map[string]map[string]string `json:"newIds"`
-	Receipt        mutation.PlanReceipt         `json:"receipt"`
-}
+type transactionResult = pluginstore.TransactionResult
 
 var errTransactionReplay = errors.New("transaction replay")
 
@@ -82,18 +74,6 @@ func transactionAuthorize(input pluginSurfaceAPIRequest, workspace string) func(
 		}
 		return nil
 	}
-}
-
-func validTransactionResult(result transactionResult, workspace, installation, request string) bool {
-	if result.Contract != transactionrules.Contract || result.WorkspaceID != workspace || result.InstallationID != installation || result.RequestID != request || result.Status != "applied" || result.Receipt.Status != "applied" || result.Receipt.ChangeSetID == "" || len(result.Receipt.Rows) == 0 || len(result.Receipt.EmittedEvents) == 0 {
-		return false
-	}
-	for _, row := range result.Receipt.Rows {
-		if row.TableID == "" || row.RecordID == "" || row.Revision == "" || row.Digest == "" || result.Receipt.Revisions[row.TableID] == "" {
-			return false
-		}
-	}
-	return true
 }
 
 func transactionUnknown(id string) map[string]any {
@@ -121,12 +101,19 @@ func loadTransactionEvent(ctx context.Context, app core.App, workspace string, i
 			return err
 		}
 		var event struct {
-			Details json.RawMessage `json:"details"`
+			EventType string          `json:"eventType"`
+			Details   json.RawMessage `json:"details"`
 		}
-		if json.Unmarshal(raw, &event) != nil || mutation.DecodeStrict(event.Details, target) != nil {
+		if json.Unmarshal(raw, &event) != nil {
 			return pluginDataError("transaction.result_corrupt")
 		}
-		if result, ok := target.(*transactionResult); kind == "result" && ok && validTransactionResult(*result, workspace, input.InstallationID, id) {
+		if event.EventType == "snapshot.history.transaction."+kind {
+			return nil
+		}
+		if event.EventType != "transaction."+kind || mutation.DecodeStrict(event.Details, target) != nil {
+			return pluginDataError("transaction.result_corrupt")
+		}
+		if result, ok := target.(*transactionResult); kind == "result" && ok && result.ValidFor(workspace, input.InstallationID, id) {
 			if err := authorizeTransactionRecovery(ctx, tx, workspace, input, installed, *result); err != nil {
 				return err
 			}
@@ -443,7 +430,7 @@ func executeSurfaceTransaction(ctx context.Context, app core.App, kernel *mutati
 				return err
 			}
 			if found {
-				if !validTransactionResult(result, workspace, input.InstallationID, preview.RequestID) {
+				if !result.ValidFor(workspace, input.InstallationID, preview.RequestID) {
 					return pluginDataError("transaction.unknown")
 				}
 				if replay := writecoordinator.ReplayedBusinessWrite(ctx, "plugin.transaction.commit", preview.RequestID); replay != nil {
@@ -488,7 +475,7 @@ func executeSurfaceTransaction(ctx context.Context, app core.App, kernel *mutati
 		defer cancel()
 		if _, authErr := surfaceInstallation(recovery, app, workspace, input); authErr == nil {
 			var persisted transactionResult
-			if found, readErr := loadTransactionEvent(recovery, app, workspace, input, preview.RequestID, "result", &persisted); readErr == nil && found && validTransactionResult(persisted, workspace, input.InstallationID, preview.RequestID) {
+			if found, readErr := loadTransactionEvent(recovery, app, workspace, input, preview.RequestID, "result", &persisted); readErr == nil && found && persisted.ValidFor(workspace, input.InstallationID, preview.RequestID) {
 				return persisted, nil
 			}
 		}
@@ -577,7 +564,7 @@ func prepareSurfaceTransaction(ctx context.Context, app core.App, workspace stri
 			return nil, err
 		}
 		if found {
-			if !validTransactionResult(result, workspace, input.InstallationID, request.RequestID) {
+			if !result.ValidFor(workspace, input.InstallationID, request.RequestID) {
 				return transactionUnknown(request.RequestID), nil
 			}
 			if request.Plan != nil {

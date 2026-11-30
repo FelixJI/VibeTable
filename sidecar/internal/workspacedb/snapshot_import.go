@@ -9,16 +9,9 @@ import (
 	"fmt"
 
 	"github.com/vibetable/vibetable/sidecar/internal/auditledger"
+	"github.com/vibetable/vibetable/sidecar/internal/pluginstore"
+	"github.com/vibetable/vibetable/sidecar/internal/writecoordinator"
 )
-
-// ImportedCompletionsSchema stores business completion facts without any
-// authority epoch, claim or recovery revision.
-const ImportedCompletionsSchema = `CREATE TABLE IF NOT EXISTS workspace_v2_imported_completions (
-    workspace_id TEXT NOT NULL,
-    kind TEXT NOT NULL,
-    identity TEXT NOT NULL,
-    PRIMARY KEY(workspace_id, kind, identity)
-)`
 
 type sqliteSerializer interface{ Serialize() ([]byte, error) }
 
@@ -70,7 +63,7 @@ func PrepareImportedSnapshot(ctx context.Context, raw []byte, sourceWorkspaceID,
 		return nil, err
 	}
 	defer transaction.Rollback()
-	if _, err := transaction.ExecContext(ctx, ImportedCompletionsSchema); err != nil {
+	if _, err := transaction.ExecContext(ctx, writecoordinator.ImportedCompletionsSchema); err != nil {
 		return nil, err
 	}
 	var foreignCompletions int
@@ -91,6 +84,9 @@ func PrepareImportedSnapshot(ctx context.Context, raw []byte, sourceWorkspaceID,
 		if _, err := transaction.ExecContext(ctx, "DELETE FROM "+table); err != nil {
 			return nil, err
 		}
+	}
+	if err := pluginstore.RebindSnapshot(ctx, transaction, sourceWorkspaceID, targetWorkspaceID); err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrSnapshotDatabaseInvalid, err)
 	}
 	if err := transaction.Commit(); err != nil {
 		return nil, err

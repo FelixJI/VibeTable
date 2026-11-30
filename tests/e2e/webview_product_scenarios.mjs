@@ -15,6 +15,7 @@ import { exerciseSdkExamples } from "./plugin_sdk_examples.mjs";
 import { runPluginApplications, runHeadlessBudget, commitInspectedApplicationUpgrade } from "./plugin_applications.mjs";
 import { runApplicationSecurity, selectExpectedPluginSecurityConsoleEntries } from "./plugin_application_security.mjs";
 import { runPluginSurfaceApi } from "./plugin_surface_api.mjs";
+import { seedSnapshotPluginWorkspace, captureImportedSnapshotWorkspace, sourceRetainedSnapshotPackages, resumeWorkspaceSnapshotPackage } from "./workspace_snapshot_package.mjs";
 import fs from "node:fs/promises";
 import { execFileSync } from "node:child_process";
 import fsSync from "node:fs";
@@ -9819,6 +9820,13 @@ async function scenario15(page, recorder, _network, runtime) {
   const originalSession = await page.evaluate(
     () => window.__vibetableE2EBridgeDiagnostics?.workspaceSession ?? null,
   );
+  // Seed the API 3.x plugin catalog (current/rollback revisions, private setting,
+  // completed model binding) through the real entry points before the snapshot
+  // journey; the resume phase proves the imported semantics after a cold Host.
+  const snapshotHelpers = snapshotPackageHelpers();
+  const plugin = await seedSnapshotPluginWorkspace(page, recorder, runtime, snapshotHelpers, originalSession);
+  // Leave the plugin center for the ordinary snapshot journey.
+  await page.getByTestId("nav-home").click();
   await openWorkspaceCenterFromSwitcher(page);
   await page.getByTestId("workspace-create").click();
   const modal = page.getByTestId("workspace-flow-modal");
@@ -9937,11 +9945,15 @@ async function scenario15(page, recorder, _network, runtime) {
       && openedBootstrap.payload.session.sessionEpoch > sourceEpoch,
   { sourceSession: switchedSession, openedSession: openedBootstrap.payload.session });
 
-  await switchWorkspaceByName(
+  const sourceReturn = await switchWorkspaceByName(
     page,
     "E2E Product Workspace",
     openedBootstrap.payload.session.sessionEpoch,
   );
+  recorder.check("returning to the source workspace keeps the seeded plugin catalog current",
+    sourceReturn.payload.session.workspaceId === originalSession.workspaceId
+      && sourceReturn.payload.session.sessionEpoch > openedBootstrap.payload.session.sessionEpoch,
+  { sourceSession: sourceReturn.payload.session });
   await page.getByTestId("nav-settings").click();
   await page.getByTestId("settings-nav-versions").click();
   await fs.writeFile(packagePath, "corrupt snapshot package\n", "utf8");
@@ -9983,10 +9995,32 @@ async function scenario15(page, recorder, _network, runtime) {
     importedBootstrap.payload.session.workspaceId !== switchedSession.workspaceId
       && importedBootstrap.payload.session.sessionEpoch > beforeImport,
   { importedSession: importedBootstrap.payload.session });
+  const imported = await captureImportedSnapshotWorkspace(page, recorder, runtime, snapshotHelpers,
+    { plugin, importedSession: importedBootstrap.payload.session });
+  const sourceRetainedPackages = await sourceRetainedSnapshotPackages(runtime, originalSession);
+  await fs.writeFile(path.join(runtime.evidenceDir, "15-snapshot-package-seed.json"), JSON.stringify({
+    plugin, imported, sourceRetainedPackages, sourceEpoch: sourceReturn.payload.session.sessionEpoch,
+    createdSnapshotId, importedSession: importedBootstrap.payload.session,
+  }, null, 2));
   await page.screenshot({
     path: path.join(runtime.evidenceDir, "15-workspace-snapshot-package.png"),
     fullPage: true,
   });
+  return {
+    workspaceId: originalSession.workspaceId,
+    projectKey: plugin.projectKey,
+    sessionEpoch: sourceReturn.payload.session.sessionEpoch,
+    pluginId: plugin.pluginId,
+    installationId: plugin.installationId,
+    version: plugin.version,
+    packageHash: plugin.packageHash,
+    rollbackPackageHash: plugin.rollbackPackageHash,
+    revision: plugin.revision,
+    setting: plugin.setting,
+    model: plugin.model,
+    ...imported,
+    sourceRetainedPackages,
+  };
 }
 
 async function verifyLegacySidecarRecovery(page, recorder, runtime, tableId) {
@@ -10017,6 +10051,9 @@ function legacyLayoutHelpers() {
   return { waitForShell, createSimpleTable, applyProductMutation, rawBridgeRequest,
     activateRestartedWorkspace, selectTable, acknowledgeExpectedBridgeFailure, requestStorageProof,
     createV2Field, waitForAttachmentList, verifyLegacySidecarRecovery };
+}
+function snapshotPackageHelpers() {
+  return { rawBridgeRequest, switchWorkspaceByName, beginBridgeMessageCapture, waitForCapturedBridgeMessage, activateRestartedWorkspace };
 }
 async function scenario16(page, recorder, _network, runtime) {
   return seedLegacyLayoutProduct(page, recorder, runtime, legacyLayoutHelpers());
@@ -12610,7 +12647,7 @@ async function main() {
             waitForCapturedBridgeMessage, captureRestoreCrashCheckpoint: runtime.captureRestoreCrashCheckpoint,
           });
         }
-        if (["48-plugin-applications", "54-plugin-models"].includes(args.scenario)) return scenarios[args.scenario](candidate, checks, network, runtime);
+        if (["48-plugin-applications", "54-plugin-models", "15-workspace-snapshot-package"].includes(args.scenario)) return scenarios[args.scenario](candidate, checks, network, runtime);
         return seedNaturalRetentionAging(candidate, checks);
       }
       : args["persistent-phase"] === "resume"
@@ -12638,6 +12675,7 @@ async function main() {
             replicaUiMethod, activateWorkspaceThroughUi,
           }, args.state);
           if (args.scenario === "54-plugin-models") return runPluginModels(candidate, checks, runtime, { waitForShell, rawBridgeRequest, beginBridgeMessageCapture, waitForCapturedBridgeMessage, activateRestartedWorkspace, applyProductMutation, createV2Field }, args.state);
+          if (args.scenario === "15-workspace-snapshot-package") return resumeWorkspaceSnapshotPackage(candidate, checks, runtime, snapshotPackageHelpers(), args.state);
           return resumeNaturalRetentionAging(candidate, checks, args.state);
         }
         : scenarios[args.scenario];
