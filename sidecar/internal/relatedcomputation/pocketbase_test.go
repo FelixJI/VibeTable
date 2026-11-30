@@ -74,6 +74,14 @@ func TestExpectationRejectsCancelledInvalidAndUnavailableComputedDefinitions(t *
 		LogicalType: v2.LogicalFormula, Formula: &v2.FormulaSpec{},
 	}
 	fields = append(fields, formula)
+	reader := relatedcomputation.NewSourceReader()
+	values := map[string]any{"formula": 42}
+	if wrapped, err := reader.WrapValues(cancelled, app, "tbl_orders", fields, 1, values); !errors.Is(err, context.Canceled) || wrapped != nil {
+		t.Fatalf("cancelled materialization returned %v, %v", wrapped, err)
+	}
+	if wrapped, err := reader.WrapValues(context.Background(), app, "tbl_orders", fields, 1, values); err == nil || wrapped != nil {
+		t.Fatalf("materialization without authoritative metadata returned %v, %v", wrapped, err)
+	}
 	if _, err := relatedcomputation.ExpectationFor(context.Background(), app, "tbl_orders", fields, "fld_formula", 1); err == nil {
 		t.Fatal("formula without authoritative metadata was accepted")
 	}
