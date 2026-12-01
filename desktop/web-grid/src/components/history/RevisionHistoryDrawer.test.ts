@@ -1,9 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { flushPromises, mount, type VueWrapper } from "@vue/test-utils";
 import { createPinia, setActivePinia } from "pinia";
-import { NDrawer } from "naive-ui";
+import { NDatePicker, NDrawer, NSelect } from "naive-ui";
 import RevisionHistoryDrawer from "./RevisionHistoryDrawer.vue";
 import { useRevisionHistoryStore } from "@/stores/revisionHistoryStore";
+import { parseWorkspaceV2Reply } from "@/contracts/workspaceV2Bridge";
 import type { HistoryPage, RestorePreview } from "@/contracts";
 
 const mounted: VueWrapper[] = [];
@@ -61,6 +62,32 @@ describe("RevisionHistoryDrawer", () => {
   });
   afterEach(() => {
     for (const wrapper of mounted.splice(0)) wrapper.unmount();
+  });
+
+  it("combines audit filters, resets pagination and clears the whole selection", async () => {
+    const store = useRevisionHistoryStore();
+    store.open({ scope: "table" });
+    store.receivePage(page);
+    const wrapper = mountDrawer();
+    await flushPromises();
+    const select = (id: string) => wrapper.findAllComponents(NSelect).find(item => item.attributes("data-testid") === id)!;
+    select("history-action-filter").vm.$emit("update:value", ["update"]);
+    select("history-field-filter").vm.$emit("update:value", "status");
+    const range = [Date.UTC(2026, 5, 1), Date.UTC(2026, 5, 7)];
+    wrapper.getComponent(NDatePicker).vm.$emit("update:value", range);
+    await wrapper.get('[data-testid="history-actor-filter"] input').setValue("user-2");
+    const record = wrapper.get('[data-testid="history-record-filter"] input');
+    await record.setValue("row-3");
+    await record.trigger("keyup.enter");
+    expect(store.query).toMatchObject({
+      actions: ["update"], field: "status", dateFrom: "2026-06-01T00:00:00.000Z",
+      dateTo: "2026-06-07T00:00:00.000Z", actorId: "user-2", recordId: "row-3",
+    });
+    expect(wrapper.emitted("reload")).toHaveLength(4);
+    const clear = wrapper.findAll("button").find(item => item.attributes("aria-label")?.includes("清除"))!;
+    await clear.trigger("click");
+    expect(store.isFiltered).toBe(false);
+    expect(wrapper.emitted("reload")).toHaveLength(5);
   });
 
   it("renders a dense Activity group with per-record adjacent diffs", async () => {
@@ -253,6 +280,53 @@ describe("RevisionHistoryDrawer", () => {
     store.failLoad("网络异常", "transport_error");
     await wrapper.vm.$nextTick();
     expect(wrapper.find('[data-testid="history-error"]').exists()).toBe(true);
+  });
+
+  it("keeps a restore preview blocked when the host reports a missing relationship target", async () => {
+    const store = useRevisionHistoryStore();
+    const scope = { scope: "cell", itemId: "42", field: "customer" } as const;
+    store.open(scope);
+    store.beginPreview({ itemId: "42", revisionId: "r1", field: "customer" });
+    const reply = parseWorkspaceV2Reply({
+      wire: { scope: "workspace", workspaceId: "11111111-1111-4111-8111-111111111111",
+        sessionEpoch: 7, operationId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", sequence: 12 },
+      ok: true, method: "history.previewRestore", error: null,
+      result: {
+        ...scope, collection: "orders", targetRevision: "r1", currentHash: "current",
+        schemaRevision: "schema", scalarChanges: [], relationChanges: [{
+          field: "customer", kind: "m2o", relatedCollection: "customers", relatedItemId: "b",
+          displayValue: null, beforeItemId: "a", afterItemId: "b", beforeDisplayValue: "当前客户",
+          afterDisplayValue: "已删除客户", targetAvailable: false,
+        }],
+        diagnostics: [{ field: "customer", classification: "relation_unsafe", severity: "error",
+          code: "target_missing", message: "目标记录已经删除" }],
+        token: "preview-token", expiresAt: "2099-01-01T00:00:00Z", canApply: false, restorableFields: [],
+      },
+    });
+    if (!reply.ok || reply.method !== "history.previewRestore") throw new Error("预期得到历史恢复预览");
+    store.receivePreview(reply.result);
+    const wrapper = mountDrawer();
+    await flushPromises();
+    expect(wrapper.get(".diff-row.relation .before").text()).toBe("当前客户");
+    expect(wrapper.get(".diff-row.relation .after").text()).not.toContain("已删除客户");
+    expect(wrapper.get(".diagnostics").text()).toContain("目标记录已经删除");
+    expect(wrapper.get('[data-testid="restore-confirm"]').attributes("disabled")).toBeDefined();
+    expect(wrapper.emitted("apply")).toBeUndefined();
+  });
+
+  it.each([
+    ["restore_conflict", "数据已在预览后发生变化"],
+    ["restore_token_expired", "恢复预览已过期"],
+    ["restore_no_fields", "没有可安全写回的字段"],
+  ])("keeps apply disabled and shows an actionable reason after %s", async (reason, message) => {
+    const store = useRevisionHistoryStore();
+    store.open({ scope: "cell", itemId: "42", field: "status" });
+    store.beginPreview({ itemId: "42", revisionId: "r1", field: "status" });
+    store.failRestore("backend diagnostic", reason);
+    const wrapper = mountDrawer();
+    await flushPromises();
+    expect(wrapper.get('[data-testid="restore-error"]').text()).toContain(message);
+    expect(wrapper.get('[data-testid="restore-confirm"]').attributes("disabled")).toBeDefined();
   });
 
   it("shows current-to-target preview and requires explicit confirmation", async () => {

@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { createPinia, setActivePinia } from "pinia";
 import { DOMWrapper, mount } from "@vue/test-utils";
-import { NRadioGroup } from "naive-ui";
+import { NInputNumber, NRadioGroup, NSelect } from "naive-ui";
 import SettingsView from "./SettingsView.vue";
 import WorkspaceCenter from "@/components/workspace/WorkspaceCenter.vue";
 import WorkspaceProtectionSettings from "@/components/settings/WorkspaceProtectionSettings.vue";
@@ -348,6 +348,60 @@ describe("workspace protection UI capability gates", () => {
     wrapper.unmount();
   });
 
+  it("registers a connected workspace using the host-selected directory", async () => {
+    useWorkspaceSessionStore().configureCapabilities(["workspace.session.v2"]);
+    const wrapper = mount(WorkspaceCenter, { attachTo: document.body });
+    try {
+      const trigger = wrapper.get('[data-testid="workspace-connect"]');
+      await trigger.trigger("click");
+      document.querySelector<HTMLButtonElement>('[data-testid="workspace-flow-confirm"]')!.click();
+      await wrapper.vm.$nextTick();
+      expect(wrapper.emitted("action")).toEqual([[
+        { method: "workspace.register", params: { selectedRootGrant: "host-picker://workspace-root" } },
+      ]]);
+      expect(document.activeElement).toBe(trigger.element);
+    } finally {
+      wrapper.unmount();
+    }
+  });
+
+  it.each(["workspace center", "snapshot timeline"] as const)(
+    "discards a cancelled encrypted package inspection from %s", async surface => {
+      useWorkspaceSessionStore().configureCapabilities(["workspace.session.v2", "snapshot.package.v2"]);
+      const protection = useWorkspaceProtectionStore();
+      const isCenter = surface === "workspace center";
+      const wrapper = isCenter
+        ? mount(WorkspaceCenter, { attachTo: document.body })
+        : mount(WorkspaceProtectionSettings, { props: { mode: "versions" }, attachTo: document.body });
+      const triggerId = isCenter ? "workspace-import-package" : "snapshot-import";
+      const prefix = isCenter ? "workspace" : "snapshot";
+      try {
+        const trigger = wrapper.get(`[data-testid="${triggerId}"]`);
+        await trigger.trigger("click");
+        protection.setSnapshotPackagePlan({
+          planId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", trusted: false,
+          workspaceId: "11111111-1111-4111-8111-111111111111",
+          sourceSnapshotId: "22222222-2222-4222-8222-222222222222",
+          snapshotCount: 2, encrypted: true, verified: false, expiresAt: "2099-01-01T00:00:00Z",
+        });
+        await wrapper.vm.$nextTick();
+        const input = document.querySelector<HTMLInputElement>(`[data-testid="${prefix}-import-credential"] input`)!;
+        const apply = document.querySelector<HTMLButtonElement>(`[data-testid="${prefix}-import-apply"]`)!;
+        expect(apply.disabled).toBe(true);
+        await new DOMWrapper(input).setValue("local-test-password");
+        expect(apply.disabled).toBe(false);
+        const cancel = Array.from(apply.parentElement!.querySelectorAll("button")).find(item => item.textContent.includes("取消"))!;
+        cancel.click();
+        await wrapper.vm.$nextTick();
+        expect(protection.snapshotPackagePlan).toBeNull();
+        expect(wrapper.emitted("action")).toHaveLength(1);
+        expect(document.activeElement).toBe(trigger.element);
+      } finally {
+        wrapper.unmount();
+      }
+    },
+  );
+
   it("imports a recovery package from Workspace Center with no open workspace", async () => {
     const session = useWorkspaceSessionStore();
     const protection = useWorkspaceProtectionStore();
@@ -444,6 +498,55 @@ describe("workspace protection UI capability gates", () => {
       },
     });
     wrapper.unmount();
+  });
+
+  it("inspects the snapshot selected by keyboard and pins that exact catalog revision", async () => {
+    const protection = useWorkspaceProtectionStore();
+    const items = [
+      readySnapshot({ note: "初始" }),
+      readySnapshot({ snapshotId: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", integrity: "repairing", logicalSize: 2 ** 30 }),
+      readySnapshot({ snapshotId: "cccccccc-cccc-4ccc-8ccc-cccccccccccc", integrity: "corrupt", logicalSize: 2 ** 20, pinned: false, catalogRevision: 18 }),
+    ];
+    protection.setSnapshots(items);
+    const wrapper = mount(WorkspaceProtectionSettings, { props: { mode: "versions" }, attachTo: document.body });
+    try {
+      const rows = wrapper.findAll('[data-snapshot-index]');
+      await rows[0]!.trigger("click");
+      await rows[0]!.trigger("keydown", { key: "ArrowDown" });
+      expect(document.activeElement).toBe(rows[1]!.element);
+      await rows[1]!.trigger("keydown", { key: "End" });
+      expect(rows[2]!.attributes("aria-selected")).toBe("true");
+      expect(wrapper.emitted("action")?.at(-1)?.[0]).toEqual({ method: "snapshot.inspect", params: { snapshotId: items[2]!.snapshotId } });
+      await wrapper.get(".detail-title button").trigger("click");
+      expect(wrapper.emitted("action")?.at(-1)?.[0]).toEqual({
+        method: "snapshot.update", params: { snapshotId: items[2]!.snapshotId, action: "pin", expectedCatalogRevision: 18 },
+      });
+      await rows[2]!.trigger("keydown", { key: "ArrowUp" });
+      await rows[1]!.trigger("keydown", { key: "Home" });
+      expect(document.activeElement).toBe(rows[0]!.element);
+    } finally {
+      wrapper.unmount();
+    }
+  });
+
+  it("moves conflict selection by keyboard and inspects the clicked conflict", async () => {
+    const protection = useWorkspaceProtectionStore();
+    const ids = ["aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"];
+    protection.setConflictSets(ids.map(conflictId => ({ conflictId, state: "pending", createdAt: "2026-07-28T09:00:00Z", itemCount: 1 })));
+    const wrapper = mount(ConflictCenterView, { attachTo: document.body });
+    try {
+      const rows = wrapper.findAll('[role="option"]');
+      await rows[0]!.trigger("keydown", { key: "End" });
+      expect(document.activeElement).toBe(rows[1]!.element);
+      expect(rows[1]!.attributes("aria-selected")).toBe("true");
+      await rows[1]!.trigger("keydown", { key: "ArrowUp" });
+      await rows[0]!.trigger("keydown", { key: "ArrowDown" });
+      await rows[1]!.trigger("keydown", { key: "Home" });
+      await rows[0]!.trigger("click");
+      expect(wrapper.emitted("action")?.at(-1)?.[0]).toEqual({ method: "conflict.inspect", params: { conflictId: ids[0] } });
+    } finally {
+      wrapper.unmount();
+    }
   });
 
   it("renders the snapshot timeline as the only versions surface", async () => {
@@ -1472,6 +1575,37 @@ describe("workspace protection UI capability gates", () => {
       { method: "retention.get", params: {} },
       { method: "retention.status", params: {} },
     ]);
+  });
+
+  it("submits custom snapshot buckets and file-history limits together with the policy revision", async () => {
+    const protection = useWorkspaceProtectionStore();
+    protection.setRetention({
+      contractVersion: "2.0", policyRevision: 4, snapshotDays: 90, snapshotCount: 30,
+      snapshotBuckets: ["smart"], fileRevisionDays: 30, fileRevisionCount: 100,
+      fileRevisionBuckets: ["weekly"], trashMonths: 3, repositoryLimitBytes: null,
+    });
+    const settings = mount(WorkspaceProtectionSettings, { props: { mode: "storage" } });
+    try {
+      const label = (text: string) => settings.findAll(".retention-grid label")
+        .find(item => item.text().startsWith(text))!;
+      label("快照保留方式").getComponent(NSelect).vm.$emit("update:value", "custom");
+      await settings.vm.$nextTick();
+      expect(settings.find('[data-testid="smart-retention-rules"]').exists()).toBe(false);
+      label("快照时间分桶").getComponent(NSelect).vm.$emit("update:value", ["daily", "monthly"]);
+      label("快照最长保留天数").getComponent(NInputNumber).vm.$emit("update:value", 365);
+      label("至少保留快照数").getComponent(NInputNumber).vm.$emit("update:value", 50);
+      label("文件修订天数").getComponent(NInputNumber).vm.$emit("update:value", 60);
+      label("文件修订数量").getComponent(NInputNumber).vm.$emit("update:value", 80);
+      await settings.vm.$nextTick();
+      await settings.get('[data-testid="retention-save"]').trigger("click");
+      expect(settings.emitted("action")?.at(-1)?.[0]).toEqual({
+        method: "retention.update", params: { expectedRevision: 4, snapshotDays: 365, snapshotCount: 50,
+          snapshotBuckets: ["daily", "monthly"], fileRevisionDays: 60, fileRevisionCount: 80,
+          fileRevisionBuckets: ["weekly"], repositoryLimitBytes: null },
+      });
+    } finally {
+      settings.unmount();
+    }
   });
 
   it("shows the existing policy on remount and restores defaults through the save flow", async () => {

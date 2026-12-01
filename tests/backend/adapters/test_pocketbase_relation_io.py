@@ -14,7 +14,7 @@ from backend.adapters.pocketbase.relation_io import (
     RelationIoError,
 )
 from backend.application.paste_service import ApplyPasteResult
-from backend.contracts.data_io import ImportPlanRow
+from backend.contracts.data_io import ImportPlanRow, ImportRelationResolution
 from backend.contracts.data_profile import CollectionProfile
 from tests.backend.schema_v2_fixtures import field_v2, snapshot_v2
 
@@ -44,6 +44,7 @@ def _page(rows: list[dict[str, Any]], *, clock_period: str | None = None) -> Que
 class FakeProductClient:
     def __init__(self) -> None:
         self.query_calls: list[dict[str, Any]] = []
+        self.query_rows: list[dict[str, str]] = [{"id": "contract-1"}]
         self.lookup_calls: list[dict[str, Any]] = []
         self.schema_revision = "schema-1"
 
@@ -77,7 +78,7 @@ class FakeProductClient:
         query: dict[str, Any],
     ) -> QueryPageResult:
         self.query_calls.append({"table_id": table_id, "query": query})
-        return _page([{"id": "contract-1"}])
+        return _page(self.query_rows)
 
     async def describe_lookups(self, table_id: str) -> dict[str, Any]:
         assert table_id == "orders"
@@ -279,3 +280,55 @@ async def test_lookup_export_rejects_catalog_revision_drift() -> None:
 
     assert error.value.code == "lookup_revision_mismatch"
     assert client.lookup_calls == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ambiguous", [False, True])
+async def test_relation_upsert_requires_one_revision_guarded_target(ambiguous: bool) -> None:
+    bulk = FakeBulk()
+    client = FakeProductClient()
+    client.query_rows = [{"id": "order-1", "__vibetableRevision": "rev-7"}]
+    if ambiguous:
+        client.query_rows.append({"id": "order-2"})
+    provider = PocketBaseRelationImportProvider(client=client, bulk=bulk)
+    row = ImportPlanRow(
+        source_row=2,
+        values={"number": "SO-12", "contract": "CT-4"},
+        relation_resolutions=[
+            ImportRelationResolution(
+                target_field="contract",
+                relation_id="orders_contract",
+                match_field="number",
+                source_value="CT-4",
+                state="matched",
+                matched_primary_key="contract-4",
+            )
+        ],
+    )
+    attempt = provider.apply_chunk(
+        collection="orders",
+        profile=CollectionProfile(
+            collection="orders",
+            fields=["id", "number", "contract"],
+            archive_field=None,
+            date_updated_field=None,
+        ),
+        rows=[row],
+        mode="upsert",
+        upsert_key="number",
+        idempotency_key="import-1",
+    )
+    if ambiguous:
+        with pytest.raises(RelationIoError) as error:
+            await attempt
+        assert error.value.code == "import_upsert_key_not_unique"
+        assert not bulk.calls
+    else:
+        result = await attempt
+        assert result.updated_row_keys == ["order-1"]
+        (request,) = bulk.calls
+        assert request["row_revisions"] == {"order-1": "rev-7"}
+        (change,) = request["rows"]
+        assert change.target_row_key == "order-1"
+        assert change.changes["contract"]["after"] == "contract-4"
+        assert row.values["contract"] == "CT-4"

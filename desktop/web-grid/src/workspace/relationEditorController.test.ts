@@ -203,6 +203,58 @@ function setup(service: RelationEditorServicePort, overrides: SetupOverrides = {
 describe("relationEditorController", () => {
   beforeEach(() => setActivePinia(createPinia()));
 
+  it("清除单选关联时保留冲突前的值，重试提交后才清空单元格", async () => {
+    const old = { collection: "customers", itemId: "c1", label: "客户一" };
+    const updateSingle = vi.fn<RelationEditorServicePort["updateSingle"]>()
+      .mockResolvedValueOnce({ outcome: "conflict", current: old, schemaRevision: "schema", requestId: "1" })
+      .mockResolvedValueOnce({ outcome: "committed", current: null, schemaRevision: "schema", requestId: "2" });
+    const { controller, table, scope } = setup(servicePort({
+      searchTargets: vi.fn(async () => ({ items: [old], total: 1 })), updateSingle,
+    }));
+    table.applyRelationValue("row-1", "customer", old);
+    await controller.dispatch({ type: "editor.open", rowKey: "row-1", field: "customer", descriptor, value: old });
+    await controller.dispatch({ type: "target.clear" });
+    expect(controller.state).toMatchObject({ show: true, applying: false, error: "changed" });
+    expect(table.allRows[0]?.customer).toEqual(old);
+    await controller.dispatch({ type: "target.clear" });
+    expect(updateSingle).toHaveBeenLastCalledWith("orders.customer", "row-1", null);
+    expect(table.allRows[0]?.customer).toBeNull();
+    expect(controller.state.show).toBe(false);
+    scope.stop();
+  });
+
+  it("新建多选目标后先保存草稿，提交失败时允许保留选择并重试", async () => {
+    const target = { collection: "customers", itemId: "c2", label: "客户二" };
+    const canonical = { ...target, label: "客户 002" };
+    const relations = useRelationLookupStore();
+    const applyDraft = vi.fn<RelationEditorServicePort["applyDraft"]>()
+      .mockRejectedValueOnce(new Error("连接中断"))
+      .mockResolvedValueOnce({ outcome: "committed", current: [canonical], schemaRevision: "schema", requestId: "2" });
+    const { controller, table, scope } = setup(servicePort({
+      searchTargets: vi.fn(async () => ({ items: [], total: 0 })),
+      loadDraft: async (relationId, sourceItemId) => {
+        relations.openDraft(relationId, sourceItemId, []);
+        return { delta: { relationId, sourceItemId, expectedSchemaRevision: "schema",
+          adds: [], removes: [], idempotencyKey: "operation" }, current: [], diagnostics: [], canApply: true };
+      },
+      createTarget: vi.fn(async () => ({ outcome: "committed" as const, target, requestId: "1" })),
+      applyDraft,
+    }));
+    await controller.dispatch({ type: "editor.open", rowKey: "row-1", field: "customer",
+      descriptor: { ...descriptor, kind: "m2m" }, value: [] });
+    await controller.dispatch({ type: "target.create", label: target.label });
+    expect(controller.state.query).toBe(target.label);
+    expect(relations.draft?.selected).toEqual([target]);
+    await controller.dispatch({ type: "draft.apply" });
+    expect(controller.state).toMatchObject({ show: true, applying: false, error: "连接中断" });
+    expect(table.allRows[0]?.customer).toBeNull();
+    expect(relations.draft?.selected).toEqual([target]);
+    await controller.dispatch({ type: "draft.apply" });
+    expect(table.allRows[0]?.customer).toEqual([canonical]);
+    expect(controller.state.show).toBe(false);
+    scope.stop();
+  });
+
   it("关闭编辑器后丢弃尚未完成的目标搜索响应", async () => {
     const pending = deferred<RelationSearchResult>();
     const service = servicePort({
@@ -414,6 +466,53 @@ describe("relationEditorController", () => {
     expect(table.allRows[0]?.customer).toEqual(canonical);
     expect(controller.state.show).toBe(false);
     scope.stop();
+  });
+
+  it("嵌套关联检索失败后仍可重试，完整创建无法关联时可取消返回源表", async () => {
+    const region = { ...descriptor, relationId: "customers.region", sourceCollection: "customers",
+      relatedCollection: "regions", fieldRef: "region" };
+    const option = { collection: "regions", itemId: "north", label: "华北" };
+    const service = servicePort({
+      describeCollection: vi.fn(async () => ({
+        collection: "customers", primaryKey: "id", primaryDisplayFieldId: "customer-name",
+        columns: [], normalizedRelations: [region], schemaRevision: "customers-1",
+        permissionRevision: "p", capabilityHash: "c", lookupRevision: "l",
+      })),
+      searchTargets: vi.fn(async request => {
+        if (request.query === "未连接") throw new Error("连接失败");
+        return request.relationId === region.relationId ? { items: [option], total: 1 } : { items: [], total: 0 };
+      }),
+      attachExistingTarget: vi.fn().mockRejectedValue(new Error("无法关联新客户")),
+    });
+    const { controller, table, workspace, reportError, scope } = setup(service, {
+      getTableDefinition: vi.fn(async () => ({ ...customerDefinition,
+        fields: [...customerDefinition.fields, field("fld-region", "region", "地区", "relation")],
+      })),
+    });
+    try {
+      await controller.dispatch({ type: "editor.open", rowKey: "row-1", field: "customer",
+        descriptor: { ...descriptor, relatedCollection: "customers" }, value: null });
+      await flushPromises();
+      expect(controller.state.targetRelationOptions.region).toEqual([option]);
+      await controller.dispatch({ type: "target.searchNested", field: "region", query: "未连接" });
+      expect(controller.state.error).toBe("连接失败");
+      await controller.dispatch({ type: "target.searchNested", field: "region", query: "华北" });
+      expect(controller.state.targetRelationOptions.region).toEqual([option]);
+      expect(controller.state.targetRelationLoading.region).toBe(false);
+      await controller.dispatch({ type: "target.openFullEditor" });
+      expect(workspace.currentTable).toBe("customers");
+      await controller.dispatch({ type: "pending.complete", result: {
+        rowKey: "new-customer", row: { name: "新客户" },
+        revision: { databaseSessionId: "session", schemaRevision: "customers-1", dataRevision: 2 },
+      } });
+      expect(reportError).toHaveBeenCalledWith("无法关联新客户");
+      await controller.dispatch({ type: "pending.cancel" });
+      expect(workspace.currentTable).toBe("orders");
+      expect(controller.pendingCreation.value).toBeNull();
+      expect(table.allRows[0]?.customer).not.toEqual(expect.objectContaining({ itemId: "new-customer" }));
+    } finally {
+      scope.stop();
+    }
   });
 
   it("通过完整创建接口写入目标字段并把规范关联值应用回源记录", async () => {

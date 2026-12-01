@@ -24,6 +24,18 @@ const lookup: LookupDefinition = {
 };
 
 describe("relation / Lookup grid renderers", () => {
+  it("renders authority diagnostics in place of stale relation labels and restricted lookup values", () => {
+    const diagnostic = { severity: "error" as const, code: "target.unavailable", message: "目标表已不可用" };
+    const staleCell = { getValue: () => ({ state: "ok", value: "旧合同", provenance: [] }) };
+    const broken = relationFormatter({ ...relation, state: "invalid", diagnostics: [diagnostic] })(staleCell);
+    expect(broken.title).toBe(diagnostic.message);
+    expect(broken.querySelector(".vt-relation-token")).toBeNull();
+    const restricted = lookupFormatter({ ...lookup, state: "restricted", diagnostics: [diagnostic] }, true)(staleCell);
+    expect(restricted.querySelector("[title]")?.getAttribute("title")).toBe(diagnostic.message);
+    expect(restricted.textContent).not.toContain("旧合同");
+    expect(relationFormatter(relation)({ getValue: () => null }).textContent).toBe("—");
+  });
+
   it("formats scalar numeric lookup results through the shared column display (SUM-like)", () => {
     const node = lookupFormatter(lookup, true, null, undefined, undefined, columnDisplay)({
       getValue: () => ({ state: "ok", value: 1234.56789, provenance: [] }),

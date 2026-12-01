@@ -1011,6 +1011,28 @@ describe("buildEditEventHandlers (Task M3)", () => {
    * value; cellEdited retrieves it and forwards (rowKey, column, oldValue,
    * newValue) to onCellEdited.
    */
+  it("rolls an out-of-range edit back and sends the next valid edit using the original value", () => {
+    const onCellEdited = vi.fn();
+    const onValidationError = vi.fn();
+    const handlers = buildEditEventHandlers([{ name: "quantity", storageName: "quantity", dataType: "integer",
+      editable: true, nullable: false, primaryKey: false, editor: { kind: "number", storage: "integer" },
+      validation: [{ kind: "range", minValue: 1, maxValue: 9 }],
+    }], onCellEdited, onValidationError)!;
+    let value: unknown = 4;
+    const cell = { getField: () => "quantity", getRow: () => ({ getData: () => ({ rowKey: "order-1" }) }),
+      getValue: () => value, setValue: (next: unknown) => { value = next; } };
+    handlers.cellEditing(cell);
+    value = 0;
+    handlers.cellEdited(cell);
+    expect(value).toBe(4);
+    expect(onValidationError).toHaveBeenCalledWith("order-1", "quantity", expect.stringContaining("1"));
+    expect(onCellEdited).not.toHaveBeenCalled();
+    handlers.cellEditing(cell);
+    value = 5;
+    handlers.cellEdited(cell);
+    expect(onCellEdited).toHaveBeenCalledWith("order-1", "quantity", 4, 5, null);
+  });
+
   it("captures oldValue in cellEditing and forwards (rk, col, old, new) in cellEdited", () => {
     const onCellEdited = vi.fn();
     const handlers = buildEditEventHandlers(undefined, onCellEdited);

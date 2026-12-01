@@ -360,6 +360,19 @@ describe("workspaceTableInteractionController", () => {
     document.body.removeChild(button);
   });
 
+  it("超出单元格上限的剪贴板可以取消，期间不会提交部分内容", async () => {
+    const { controller, dependencies, pasteService } = setup(null);
+    useWorkspaceStore().selectTable("orders");
+    vi.mocked(dependencies.readClipboard).mockResolvedValue(Array(10_001).fill("值").join("\t"));
+    await controller.dispatch({ type: "menu.paste" });
+    expect(usePasteStore().phase).toBe("overflow");
+    expect(pasteService.preview).not.toHaveBeenCalled();
+    await controller.dispatch({ type: "paste.cancel" });
+    expect(usePasteStore().phase).toBe("idle");
+    expect(useUiStore().pastePanelOpen).toBe(false);
+    expect(pasteService.apply).not.toHaveBeenCalled();
+  });
+
   it("确认粘贴只消费 store token，并为本次 apply 创建新幂等键", async () => {
     const { controller, pasteService } = setup(null);
     useWorkspaceStore().selectTable("orders");
@@ -388,6 +401,21 @@ describe("workspaceTableInteractionController", () => {
       token: "paste-token",
       idempotencyKey: "operation-1",
     });
+  });
+
+  it("取消建表和删除表都丢弃对话框目标，稍后确认不会误删", async () => {
+    const { controller, dependencies, tableAdminService } = setup(null);
+    useUiStore().openCreate();
+    await controller.dispatch({ type: "table.cancelCreate" });
+    expect(useUiStore().createModalOpen).toBe(false);
+    await controller.dispatch({ type: "table.requestDelete", table: "orders" });
+    expect(dependencies.ui.deleteTarget).toBe("orders");
+    await controller.dispatch({ type: "table.cancelDelete" });
+    await controller.dispatch({ type: "table.delete" });
+    expect(dependencies.ui.deleteTarget).toBeNull();
+    expect(useUiStore().deleteModalOpen).toBe(false);
+    expect(tableAdminService.createTable).not.toHaveBeenCalled();
+    expect(tableAdminService.deleteTable).not.toHaveBeenCalled();
   });
 
   it("表创建、删除请求与确认都通过表管理 seam", async () => {

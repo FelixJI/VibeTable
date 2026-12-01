@@ -9,6 +9,42 @@ namespace VibeTable.Desktop.Tests;
 public sealed class WorkspaceStorageBrokerTests
 {
     [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task RestartAfterATornOrExpiredMovePlanKeepsTheRegisteredFiles(bool expired)
+    {
+        using var topology = new WorkspaceRegistryTopologyTestContext("vibetable-interrupted-move-");
+        var entry = topology.AddDirectWorkspace("Documents");
+        string target = Path.Combine(topology.Root, "new-location");
+        string sourceFile = Path.Combine(entry.SelectedRoot, "files", "draft.txt");
+        File.WriteAllText(sourceFile, "original");
+        await using var sessions = new WorkspaceSessionManager(topology.Registry, new TestRuntimeFactory());
+        var broker = new WorkspaceStorageBroker(topology.Registry, sessions, topology.Policy, topology.ProductDataRoot);
+        var preview = await broker.PreviewAsync(JsonSerializer.SerializeToElement(new
+        {
+            workspaceId = entry.WorkspaceId, action = "relocate", targetMode = "direct", selectedRootGrant = "host-path-grant://test",
+        }), target, CancellationToken.None);
+        var planId = preview.GetProperty("planId").GetGuid();
+        string path = Path.Combine(topology.ProductDataRoot, "workspace-storage-plans", $"{planId:D}.json");
+        if (expired)
+        {
+            var plan = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(path))!.AsObject();
+            plan["expiresAt"] = DateTimeOffset.UnixEpoch;
+            File.WriteAllText(path, plan.ToJsonString());
+        }
+        else File.WriteAllText(path, "{");
+
+        var restarted = new WorkspaceStorageBroker(topology.Registry, sessions, topology.Policy, topology.ProductDataRoot);
+        var error = await Assert.ThrowsExactlyAsync<WorkspaceRegistryException>(() =>
+            restarted.ApplyAsync(JsonSerializer.SerializeToElement(new { planId, confirmation = entry.DisplayName }), CancellationToken.None));
+        Assert.AreEqual(expired ? "workspace.storage_plan_stale" : "workspace.storage_plan_corrupt", error.Code);
+        Assert.AreEqual(!expired, File.Exists(path));
+        Assert.AreEqual("original", File.ReadAllText(sourceFile));
+        Assert.AreEqual(entry.SelectedRoot, topology.Registry.List().Single().SelectedRoot);
+        Assert.IsFalse(Directory.Exists(target));
+    }
+
+    [TestMethod]
     public async Task RelocationPlanSurvivesBrokerRestartAndUpdatesRegistry()
     {
         string root = Path.Combine(
@@ -312,7 +348,9 @@ public sealed class WorkspaceStorageBrokerTests
     }
 
     [TestMethod]
-    public async Task CrashAfterVerifiedCopyResumesWithoutPublishingStaleSource()
+    [DataRow("after-copy", false)]
+    [DataRow("after-registry-publish", true)]
+    public async Task RelocationResumesAcrossCopyAndRegistryPublication(string checkpoint, bool published)
     {
         string root = Path.Combine(
             Path.GetTempPath(),
@@ -335,7 +373,7 @@ public sealed class WorkspaceStorageBrokerTests
                 Path.Combine(source, "files", "durable.txt"),
                 "durable");
             registry.Register(Entry(layout, source));
-            var crash = new ThrowOnceCheckpoint("after-copy");
+            var crash = new ThrowOnceCheckpoint(checkpoint);
             var first = new WorkspaceStorageBroker(
                 registry,
                 sessions,
@@ -354,7 +392,7 @@ public sealed class WorkspaceStorageBrokerTests
                 () => first.ApplyAsync(apply, CancellationToken.None));
 
             Assert.AreEqual(
-                Path.GetFullPath(source),
+                Path.GetFullPath(published ? target : source),
                 registry.List().Single().SelectedRoot);
             Assert.AreEqual(
                 "durable",

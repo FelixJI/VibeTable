@@ -1,5 +1,6 @@
 import { flushPromises } from "@vue/test-utils";
-import { nextTick } from "vue";
+import { nextTick, shallowRef } from "vue";
+import { createTabulatorInteractionAdapter } from "./workspaceTableInteractionController";
 import { describe, expect, it, vi } from "vitest";
 
 import { BridgeOperationError, type HostBridge } from "@/bridge/hostBridge";
@@ -407,6 +408,24 @@ describe("structured cell dialog controller", () => {
     secondTrigger.remove();
   });
 
+  it("can reopen an attachment list after a malformed reply and recover from a stale download", async () => {
+    const request = vi.fn().mockResolvedValueOnce({ attachments: null })
+      .mockResolvedValueOnce({ attachments: [file("latest")] })
+      .mockRejectedValueOnce(new BridgeOperationError({ code: "ATTACHMENT_CONTEXT_INVALID", message: "stale" }))
+      .mockResolvedValueOnce({ outcome: "saved" });
+    const { controller } = setup(request as HostBridge["request"]);
+    const open = { type: "attachment.open" as const, rowKey: "row-1", column: attachmentColumn };
+    await controller.dispatch(open);
+    expect(controller.state.attachment.error).toBe("workspace.attachment.invalidResponse");
+    await controller.dispatch(open);
+    expect(controller.state.attachment.error).toBeNull();
+    expect(controller.state.attachment.files.map(item => item.storedName)).toEqual(["latest"]);
+    await controller.dispatch({ type: "attachment.download", storedName: "latest" });
+    expect(controller.state.attachment.error).toBe("workspace.attachment.staleRow");
+    await controller.dispatch({ type: "attachment.download", storedName: "latest" });
+    expect(controller.state.attachment.error).toBeNull();
+  });
+
   it("binds mutations and native actions to the current authority revision", async () => {
     const request = vi.fn(async (type: string) => {
       if (type === "file.list") return { attachments: [file("stored")] };
@@ -678,6 +697,38 @@ describe("structured cell dialog controller", () => {
     } finally {
       dialogFocus.dispose();
       trigger.remove();
+    }
+  });
+
+  it("starts editing a selected grid cell on typing and keeps native text input focused", async () => {
+    const fixture = installRealTabulatorDomFixture();
+    const name = { name: "name", title: "名称", dataType: "text", editable: true, nullable: true } as const;
+    const page: TablePage = {
+      table: "items", columns: [name], rows: [{ rowKey: "row-1", name: "原值" }],
+      offset: 0, limit: 100, totalRows: 1, mode: "remote",
+    };
+    const grid = createGrid(fixture.host, page, { editSchema: [{
+      ...name, storageName: "name", primaryKey: false, editor: { kind: "text" }, validation: [],
+    }] });
+    try {
+      await vi.waitFor(() => expect(fixture.host.querySelector('.tabulator-cell[tabulator-field="name"]')).not.toBeNull());
+      const selection = createTabulatorInteractionAdapter(shallowRef(grid));
+      selection.selectAll();
+      expect(selection.readActiveRange()).toMatchObject({ fields: ["name"], rows: [{ rowKey: "row-1" }] });
+      fixture.host.dispatchEvent(new KeyboardEvent("keydown", { key: "x", bubbles: true }));
+      await vi.waitFor(() => {
+        const editor = fixture.host.querySelector<HTMLInputElement>(".tabulator-cell input");
+        expect(editor).not.toBeNull();
+        expect(document.activeElement).toBe(editor);
+        expect(editor?.selectionEnd).toBe("原值".length);
+      });
+      const editor = document.activeElement as HTMLInputElement;
+      editor.setSelectionRange(1, 1);
+      editor.dispatchEvent(new KeyboardEvent("keydown", { key: "y", bubbles: true }));
+      expect(editor.selectionStart).toBe(1);
+    } finally {
+      grid.destroy?.();
+      fixture.restore();
     }
   });
 
