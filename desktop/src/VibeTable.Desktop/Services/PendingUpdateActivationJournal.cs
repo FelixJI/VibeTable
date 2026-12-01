@@ -33,8 +33,6 @@ internal static class PendingUpdateActivationJournal
     private const string ConfirmedState = "confirmed";
     private const string PointerFileName = ".VibeTable.Next.update-pending.json";
     private const string LockFileName = ".VibeTable.Next.update-pending.lock";
-    private static readonly Encoding Utf8NoBom =
-        new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
     private static readonly JsonSerializerOptions WebJson =
         new(JsonSerializerDefaults.Web);
     private static readonly HashSet<string> VersionOnePointerProperties =
@@ -265,6 +263,9 @@ internal static class PendingUpdateActivationJournal
                     cleanupStage);
                 if (pending.State == ConfirmedState)
                 {
+                    // The cleanup worker waits for the updater, then acquires this lock
+                    // and revalidates the journal and plan before deleting anything.
+                    claim.Dispose();
                     legacy.ResumeConfirmedCleanup();
                     bool completed = legacy.Completion.GetAwaiter().GetResult();
                     return new UpdateActivationStartupResolution(
@@ -1478,9 +1479,17 @@ internal static class PendingUpdateActivationJournal
             FileShare.None,
             bufferSize: 4096,
             FileOptions.WriteThrough);
-        using var writer = new StreamWriter(stream, Utf8NoBom, bufferSize: 4096, leaveOpen: true);
-        writer.Write(JsonSerializer.Serialize(pending, WebJson));
-        writer.Flush();
+        if (pending.SchemaVersion == 1)
+        {
+            var legacy = JsonSerializer.SerializeToElement(pending, WebJson).EnumerateObject()
+                .Where(property => VersionOnePointerProperties.Contains(property.Name))
+                .ToDictionary(property => property.Name, property => property.Value);
+            JsonSerializer.Serialize(stream, legacy, WebJson);
+        }
+        else
+        {
+            JsonSerializer.Serialize(stream, pending, WebJson);
+        }
         stream.Flush(flushToDisk: true);
     }
 

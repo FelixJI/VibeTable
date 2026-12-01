@@ -9,6 +9,55 @@ namespace VibeTable.Desktop.Tests;
 public sealed class UpdateRecoveryProcessAdapterTests
 {
     [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task RecoveryStartsTheChildInItsPackageDirectoryWithTheOriginalArguments(bool rollbackWorker)
+    {
+        DirectoryInfo? repository = new(AppContext.BaseDirectory);
+        while (repository is not null && !File.Exists(Path.Combine(repository.FullName, ".node-version")))
+            repository = repository.Parent;
+        Assert.IsNotNull(repository);
+        string version = File.ReadAllText(Path.Combine(repository.FullName, ".node-version")).Trim();
+        string node = Path.Combine(repository.FullName, ".tools", "node", $"node-v{version}-win-x64", "node.exe");
+        string package = Directory.CreateTempSubdirectory("vibetable recovery ").FullName;
+        string receipt = Path.Combine(package, "received.json");
+        string[] expected = ["", "旧版 工作区", "path with spaces\\", "literal\"quote"];
+        const string script = """
+            const fs = require('node:fs');
+            fs.writeFileSync('received.tmp', JSON.stringify(process.argv.slice(1)));
+            const path = require('node:path');
+            const dir = process.cwd();
+            process.chdir(require('node:os').tmpdir());
+            fs.renameSync(path.join(dir, 'received.tmp'), path.join(dir, 'received.json'));
+            """;
+        string[] arguments = ["-e", script, "--", .. expected];
+        var adapter = new WindowsUpdateRecoveryProcessAdapter();
+        try
+        {
+            if (rollbackWorker)
+            {
+                using var group = adapter.StartRollbackWorker(new UpdateRollbackLaunch(node, package, arguments));
+                Assert.IsTrue((await adapter.WaitForOwnedProcessGroupExitAsync(
+                    group, TimeSpan.FromSeconds(10), CancellationToken.None)).GroupEmpty);
+            }
+            else
+            {
+                adapter.StartRestoredPackage(new UpdateRestoredPackageLaunch(node, package, arguments));
+            }
+
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            while (!File.Exists(receipt))
+                await Task.Delay(TimeSpan.FromMilliseconds(25), timeout.Token);
+            CollectionAssert.AreEqual(expected,
+                System.Text.Json.JsonSerializer.Deserialize<string[]>(await File.ReadAllTextAsync(receipt)));
+        }
+        finally
+        {
+            Directory.Delete(package, recursive: true);
+        }
+    }
+
+    [TestMethod]
     public void RetainedUnassignedGroupKeepsBothOwnershipHandlesUntilDisposed()
     {
         var job = new Microsoft.Win32.SafeHandles.SafeFileHandle(

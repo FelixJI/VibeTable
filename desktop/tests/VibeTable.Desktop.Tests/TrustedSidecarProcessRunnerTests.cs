@@ -7,6 +7,27 @@ namespace VibeTable.Desktop.Tests;
 public sealed class TrustedSidecarProcessRunnerTests
 {
     [TestMethod]
+    [DataRow("expected receipt", 0)]
+    [DataRow("different receipt", 1)]
+    public async Task TrustedHelperReceivesInputThroughItsPipeAndReturnsItsOwnExitStatus(string input, int expectedExit)
+    {
+        var start = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "findstr.exe"))
+        {
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardInput = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+        };
+        start.ArgumentList.Add("/x");
+        start.ArgumentList.Add("/c:expected receipt");
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var result = await new TrustedSidecarProcessRunner().RunAsync(start, input + Environment.NewLine, timeout.Token);
+        Assert.AreEqual(expectedExit, result.ExitCode);
+        Assert.AreEqual(expectedExit == 0 ? input : "", result.StandardOutput.TrimEnd());
+    }
+
+    [TestMethod]
     public async Task CancellationDoesNotReturnUntilKilledHelperHasExited()
     {
         var process = new DelayedExitProcess();

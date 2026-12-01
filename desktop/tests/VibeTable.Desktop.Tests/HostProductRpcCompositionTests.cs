@@ -15,6 +15,180 @@ namespace VibeTable.Desktop.Tests;
 public sealed class HostProductRpcCompositionTests
 {
     [TestMethod]
+    [DataRow(true)]
+    [DataRow(false)]
+    public async Task PreservationReplacesTheSelectedFileOnlyAfterACompleteSnapshot(bool valid)
+    {
+        await using var fixture = await Fixture.OpenAsync(useTestPolicy: false);
+        var binding = fixture.Factory.CaptureHostProductRpcBinding()!;
+        using var gateway = binding.CreateGateway(fixture.Leases, fixture.Http);
+        var broker = gateway.EnableHostFiles();
+        var session = fixture.Session;
+        var scope = new WorkspaceWireScope
+        {
+            Scope = "workspace", WorkspaceId = session.WorkspaceId!.Value, SessionEpoch = session.SessionEpoch,
+            OperationId = Guid.NewGuid(), Sequence = 1,
+        };
+        var sink = new FakeWebReplySink();
+        string target = Path.Combine(Path.GetTempPath(), $"vibetable-preserve-{Guid.NewGuid():N}.zip");
+        byte[] previous = [1, 2, 3];
+        File.WriteAllBytes(target, previous);
+        try
+        {
+            var controller = new PluginPreservationRequestController(sink, fixture.Leases, () => gateway, () => broker,
+                () => PluginProjectContext.FromSession(fixture.Session), _ => null, () => target);
+            fixture.Http.Result = JsonSerializer.SerializeToElement(new
+            {
+                contractVersion = "2.0", snapshotRevision = valid ? "9" : "changed", recordId = "",
+                kind = "", itemKey = "", revision = "", chunk = "", recordDone = false,
+                collectionDone = true, nextAfterRecordId = "", nextRecordOffset = 0,
+            });
+            await controller.DispatchAsync(new RoutedWebRequest("pluginPreservation.exportRequested", "preserve",
+                JsonSerializer.SerializeToElement(new { pluginId = "sample-plugin", installationId = Guid.NewGuid(), installationRevision = 1 }),
+                "{}", scope));
+            var reply = sink.Replies.Single();
+            Assert.AreEqual("preserve", reply.RequestId);
+            if (valid)
+            {
+                Assert.AreEqual("pluginPreservation.exportCompleted", reply.Type, JsonSerializer.Serialize(reply.Payload));
+                using var archive = System.IO.Compression.ZipFile.OpenRead(target);
+                using var manifestStream = archive.GetEntry("preservation.json")!.Open();
+                using var manifest = JsonDocument.Parse(manifestStream);
+                Assert.AreEqual(0, manifest.RootElement.GetProperty("missingPackages").GetInt32());
+                using var recordStream = archive.GetEntry("records.json")!.Open();
+                using var records = JsonDocument.Parse(recordStream);
+                Assert.AreEqual(0, records.RootElement.GetArrayLength());
+            }
+            else
+            {
+                Assert.AreEqual("operation.failed", reply.Type);
+                Assert.AreEqual("PLUGIN_PRESERVATION_FAILED", JsonSerializer.SerializeToElement(reply.Payload).GetProperty("code").GetString());
+                CollectionAssert.AreEqual(previous, File.ReadAllBytes(target));
+            }
+        }
+        finally { File.Delete(target); }
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task ProtectionSyncWaitsForIndependentReplicaConfirmation(bool verifyReplica)
+    {
+        await using var fixture = await Fixture.OpenAsync(mode: WorkspaceOpenMode.Writable,
+            workspaceMethods: ["snapshot.request", "replica.synchronize", "replica.status"]);
+        var port = new WorkspaceProductSessionPort(fixture.Factory, fixture.Sessions, fixture.Leases);
+        var protection = new SidecarWorkspaceProtectionHook(fixture.Factory, port.ReserveHostSequence);
+        var id = port.CurrentSession.WorkspaceId!.Value;
+        var epoch = port.CurrentSession.SessionEpoch;
+        var issued = new List<(string Method, ulong Sequence)>();
+        bool firstStatus = true;
+        fixture.Http.WorkspaceResult = call =>
+        {
+            var wire = call.GetProperty("wire");
+            Assert.AreEqual(id, wire.GetProperty("workspaceId").GetGuid());
+            Assert.AreEqual(epoch, wire.GetProperty("sessionEpoch").GetUInt64());
+            string method = call.GetProperty("method").GetString()!;
+            issued.Add((method, wire.GetProperty("sequence").GetUInt64()));
+            Guid operationId = wire.GetProperty("operationId").GetGuid();
+            switch (method)
+            {
+                case "snapshot.request":
+                    Assert.AreEqual("foreground", call.GetProperty("params").GetProperty("urgency").GetString());
+                    return JsonSerializer.SerializeToElement(new { state = "ready", operationId, snapshotId = Guid.NewGuid(), mutationRevision = 36 });
+                case "replica.synchronize":
+                    return JsonSerializer.SerializeToElement(new { state = "queued", operationId });
+                case "replica.status":
+                    bool pending = firstStatus;
+                    firstStatus = false;
+                    return JsonSerializer.SerializeToElement(new
+                    {
+                        coordinationStrength = "advisory", syncState = pending ? "pending" : verifyReplica ? "replicated" : "failed",
+                        pendingSync = pending,
+                    });
+                default:
+                    throw new AssertFailedException("Unexpected protection operation " + method);
+            }
+        };
+
+        if (verifyReplica)
+        {
+            ulong revision = await protection.ProtectAndSynchronizeAsync(id, epoch, "storage-maintenance", CancellationToken.None);
+            Assert.AreEqual(36UL, revision);
+        }
+        else
+        {
+            var error = await Assert.ThrowsExactlyAsync<WorkspaceRegistryException>(() =>
+                protection.ProtectAndSynchronizeAsync(id, epoch, "storage-maintenance", CancellationToken.None));
+            Assert.AreEqual("workspace.replica_sync_failed", error.Code);
+        }
+
+        CollectionAssert.AreEqual(new[] { "snapshot.request", "replica.synchronize", "replica.status", "replica.status" },
+            issued.Select(call => call.Method).ToArray());
+        CollectionAssert.AreEqual(issued.Select(call => call.Sequence).Distinct().Order().ToArray(),
+            issued.Select(call => call.Sequence).ToArray());
+        await port.CloseAsync("done", CancellationToken.None);
+        Assert.IsNull(port.CurrentSession.WorkspaceId);
+    }
+
+    [TestMethod]
+    [DataRow(true)]
+    [DataRow(false)]
+    public async Task MaintenanceRestartReopensTheSameWorkspaceAndRetiresItsPreviousGateway(bool restored)
+    {
+        await using var fixture = await Fixture.OpenAsync(useTestPolicy: false);
+        var port = new WorkspaceProductSessionPort(fixture.Factory, fixture.Sessions, fixture.Leases);
+        var original = port.CurrentSession;
+        var id = original.WorkspaceId!.Value;
+        var previous = fixture.Factory.CaptureHostProductRpcBinding()!;
+        using var retiredGateway = previous.CreateGateway(fixture.Leases, fixture.Http);
+        var reopened = restored
+            ? await port.RestartAfterRestoreAsync(id, original.SessionEpoch, CancellationToken.None)
+            : await port.RestartAfterHostMaintenanceAsync(id, original.SessionEpoch, CancellationToken.None);
+
+        Assert.AreEqual(id, reopened.WorkspaceId);
+        Assert.AreEqual(original.OpenMode, reopened.OpenMode);
+        Assert.IsTrue(reopened.SessionEpoch > original.SessionEpoch);
+        await Assert.ThrowsExactlyAsync<BackendUnavailableException>(() =>
+            retiredGateway.ListTablesAsync(Json("{}"), CancellationToken.None));
+        var stale = await Assert.ThrowsExactlyAsync<WorkspaceRegistryException>(() =>
+            port.RestartAfterRestoreAsync(id, original.SessionEpoch, CancellationToken.None));
+        Assert.AreEqual("workspace.session_stale", stale.Code);
+        using var current = fixture.Factory.CaptureHostProductRpcBinding()!.CreateGateway(fixture.Leases, fixture.Http);
+        var listed = await current.ListTablesAsync(Json("{}"), CancellationToken.None);
+        Assert.AreEqual("orders", listed.GetProperty("tables")[0].GetString());
+    }
+
+    [TestMethod]
+    public async Task RestartedSidecarRebindsProductRpcBeforeAnnouncingRecovery()
+    {
+        await using var fixture = await Fixture.OpenAsync(useTestPolicy: false);
+        var binding = new ControlledSidecarBinding();
+        using var lifecycle = new ProductSidecarGatewayLifecycle(fixture.Factory, binding,
+            snapshot => new ProductSidecarHttpGateway(snapshot.Context, snapshot.Identity, snapshot.Registrations, fixture.Http));
+        fixture.Factory.RegisterProductSidecarGatewayLifecycle(lifecycle);
+        var original = fixture.Factory.CaptureProductSidecarGeneration()!;
+        Assert.IsTrue(await lifecycle.TryReplaceAsync(original, CancellationToken.None));
+        var old = binding.Current;
+        Assert.IsNotNull(old);
+        var ready = new TaskCompletionSource<IProductSidecarRpcForwarder?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        fixture.Factory.RecoveryFailed += error => ready.TrySetException(error);
+        fixture.Factory.ClientReady += () => ready.TrySetResult(binding.Current);
+
+        await fixture.Sidecar.StopAsync(CancellationToken.None);
+        Assert.IsNull(binding.Current);
+        await fixture.Sidecar.StartAsync(CancellationToken.None);
+        var replacement = await ready.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.IsNotNull(replacement);
+        Assert.AreNotSame(old, replacement);
+        Assert.IsFalse(lifecycle.Clear(original));
+        Assert.AreSame(replacement, binding.Current);
+        var current = fixture.Factory.CaptureHostProductRpcBinding()!;
+        using var gateway = current.CreateGateway(fixture.Leases, fixture.Http);
+        var catalog = await gateway.ListTablesAsync(Json("{}"), CancellationToken.None);
+        Assert.AreEqual("orders", catalog.GetProperty("tables")[0].GetString());
+    }
+
+    [TestMethod]
     public async Task RealtimeAndFreshCatalogUseGoWhileTheActualPythonSupervisorIsStopped()
     {
         await using var fixture = await Fixture.OpenAsync();
@@ -1025,9 +1199,11 @@ public sealed class HostProductRpcCompositionTests
         }
 
         internal static async Task<Fixture> OpenAsync(bool useTestPolicy = true, Action? beforePythonStart = null,
-            IWorkspaceProtectionHook? protection = null, WorkspaceOpenMode mode = WorkspaceOpenMode.ReadOnly)
+            IWorkspaceProtectionHook? protection = null, WorkspaceOpenMode mode = WorkspaceOpenMode.ReadOnly,
+            IReadOnlyList<string>? workspaceMethods = null)
         {
             var fixture = new Fixture(useTestPolicy, beforePythonStart, protection);
+            fixture.Http.WorkspaceMethods = workspaceMethods ?? [];
             try
             {
                 WorkspaceLayoutResult layout = WorkspaceLayout.Create(Path.Combine(fixture._root, "workspace"),
@@ -1069,6 +1245,8 @@ public sealed class HostProductRpcCompositionTests
     private sealed class HttpPeer(
         IReadOnlyList<ProductSidecarRegistration> registrations) : HttpMessageHandler
     {
+        internal IReadOnlyList<string> WorkspaceMethods { get; set; } = [];
+        internal Func<JsonElement, JsonElement>? WorkspaceResult { get; set; }
         internal Stream? RealtimeSource { get; set; }
         internal IDictionary<string, string> Environment { get; set; } = null!;
         internal int ProductCalls { get; private set; }
@@ -1099,7 +1277,7 @@ public sealed class HostProductRpcCompositionTests
                     sessionEpoch = ulong.Parse(Environment["VIBETABLE_WORKSPACE_SESSION_EPOCH"]),
                     fenceEpoch = ulong.Parse(Environment["VIBETABLE_WORKSPACE_FENCE_EPOCH"]),
                     claimId = Environment["VIBETABLE_WORKSPACE_CLAIM_ID"],
-                    rpcMethods = registrations.Select(registration => registration.Method).ToArray(),
+                    rpcMethods = registrations.Select(registration => registration.Method).Concat(WorkspaceMethods).ToArray(),
                     registrations = registrations.Select(registration => new
                     {
                         method = registration.Method,
@@ -1135,7 +1313,7 @@ public sealed class HostProductRpcCompositionTests
                 jsonrpc = "2.0",
                 id = call.GetProperty("id"),
                 wire = call.GetProperty("wire"),
-                result = Result,
+                result = WorkspaceResult?.Invoke(call) ?? Result,
             }));
         }
         private static HttpResponseMessage Reply(JsonElement result) => new(HttpStatusCode.OK)

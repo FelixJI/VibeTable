@@ -7,6 +7,119 @@ namespace VibeTable.Desktop.Tests;
 [TestClass]
 public sealed class NativeProductFileRequestControllerTests
 {
+    [STATestMethod]
+    [DataRow(true)]
+    [DataRow(false)]
+    public void WindowsAttachmentPreviewUsesMaterializedBytesInsideAnIsolatedDirectory(bool supported)
+    {
+        var root = Directory.CreateTempSubdirectory("vibetable-attachment-preview-");
+        var owner = new System.Windows.Window();
+        try
+        {
+            var sink = new FakeWebReplySink();
+            var gateway = new FakeProductFileGateway();
+            using var preview = new RecordingPreview(supported);
+            var host = new WindowsNativeProductFileHost(owner, () => [], null, root.FullName, preview);
+            gateway.AttachmentSaved = target => File.WriteAllText(target, "attachment contents");
+            var controller = Controller(sink, gateway, host);
+            var operation = controller.DispatchAsync(Request("file.previewRequested",
+                AttachmentPayload(includeDigest: false, storedName: "stored.txt", originalName: @"..\attachment.txt")));
+            owner.Dispatcher.Invoke(() => { }, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+            operation.WaitAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult();
+            string path = gateway.AttachmentSaves.Single().GetProperty("outputPath").GetString()!;
+            Assert.AreEqual(root.FullName, Path.GetDirectoryName(path));
+            StringAssert.EndsWith(Path.GetFileName(path), "-attachment.txt");
+            Assert.AreEqual(path, preview.Checked);
+            Assert.AreEqual(supported ? "attachment contents" : null, preview.OpenedText);
+            var reply = sink.Replies.Single();
+            Assert.AreEqual("request-file.previewRequested", reply.RequestId);
+            var result = JsonSerializer.SerializeToElement(reply.Payload);
+            Assert.AreEqual(supported ? "opened" : "unavailable", result.GetProperty("outcome").GetString());
+            Assert.IsFalse(result.TryGetProperty("path", out _));
+        }
+        finally { owner.Close(); root.Delete(recursive: true); }
+    }
+
+    [STATestMethod]
+    public async Task HostSelectedFilesRemainUsableForTableImportExportAndAttachmentDownload()
+    {
+        var root = Directory.CreateTempSubdirectory("vibetable-native-file-selection-");
+        var owner = new System.Windows.Window();
+        try
+        {
+            string source = Path.Combine(root.FullName, "source.csv");
+            string export = Path.Combine(root.FullName, "export.csv");
+            string attachment = Path.Combine(root.FullName, "report.txt");
+            File.WriteAllText(source, "category,count");
+            foreach (var (control, path) in new[] { ("import-source.txt", source), ("export-target.txt", export),
+                ("attachment-target.txt", attachment) })
+                File.WriteAllText(Path.Combine(root.FullName, control), path);
+            using var preview = new RecordingPreview(false);
+            var host = new WindowsNativeProductFileHost(owner, () => [source], root.FullName, root.FullName, preview);
+            var sink = new FakeWebReplySink();
+            var gateway = new FakeProductFileGateway { AttachmentSaved = path => File.WriteAllText(path, "downloaded") };
+            var controller = Controller(sink, gateway, host);
+            await controller.DispatchAsync(Request("data.importSourceRequested", "{}"));
+            await controller.DispatchAsync(Request("data.exportTargetRequested", """{"format":"csv","defaultName":"requested.csv"}"""));
+            await controller.DispatchAsync(Request("file.uploadRequested", AttachmentPayload(includeDigest: true)));
+            await controller.DispatchAsync(Request("file.downloadRequested", AttachmentPayload(includeDigest: false, storedName: "saved.txt")));
+
+            var imported = gateway.ImportRegistrations.Single();
+            Assert.AreEqual(source, imported.GetProperty("path").GetString());
+            Assert.AreEqual(new FileInfo(source).Length, imported.GetProperty("sizeBytes").GetInt64());
+            Assert.AreEqual(export, gateway.ExportRegistrations.Single().GetProperty("path").GetString());
+            Assert.AreEqual(source, gateway.AttachmentChanges.Single().GetProperty("hostPaths")[0].GetString());
+            Assert.AreEqual("downloaded", File.ReadAllText(attachment));
+            Assert.AreEqual("saved", JsonSerializer.SerializeToElement(sink.Replies.Last().Payload).GetProperty("outcome").GetString());
+
+        }
+        finally { owner.Close(); root.Delete(recursive: true); }
+    }
+
+    [STATestMethod]
+    public void MissingBundledPreviewHostReportsARepairableFailureForTheMaterializedAttachment()
+    {
+        var root = Directory.CreateTempSubdirectory("vibetable-preview-repair-");
+        var owner = new System.Windows.Window();
+        try
+        {
+            var resolver = new ShellPreviewHandlerResolver(_ => "{228B0866-D0C2-40D3-B8D7-D8457F4DDA44}");
+            using var preview = new ShellDocumentPreview(resolver, root.FullName);
+            var host = new WindowsNativeProductFileHost(owner, () => [], null, root.FullName, preview);
+            var sink = new FakeWebReplySink();
+            var gateway = new FakeProductFileGateway { AttachmentSaved = path => File.WriteAllText(path, "notes") };
+            var controller = Controller(sink, gateway, host);
+
+            var request = controller.DispatchAsync(Request("file.previewRequested",
+                AttachmentPayload(includeDigest: false, storedName: "file.txt", originalName: "notes.txt")));
+            owner.Dispatcher.Invoke(() => { }, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+            request.WaitAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult();
+
+            var reply = sink.Replies.Single();
+            Assert.AreEqual("request-file.previewRequested", reply.RequestId);
+            AssertFailure(reply, "PREVIEW_HOST_CREATE_FAILED");
+            var payload = JsonSerializer.SerializeToElement(reply.Payload);
+            Assert.IsFalse(payload.EnumerateObject().Any(property => property.Value.ValueKind == JsonValueKind.String
+                && property.Value.GetString()!.Contains(root.FullName)), "Native filesystem paths must stay inside the host.");
+            Assert.IsFalse(JsonSerializer.Serialize(reply.Payload).Contains(root.FullName));
+            Assert.AreEqual("notes", File.ReadAllText(gateway.AttachmentSaves.Single().GetProperty("outputPath").GetString()!));
+        }
+        finally { owner.Close(); root.Delete(recursive: true); }
+    }
+
+    private sealed class RecordingPreview(bool supported) : ILocalDocumentPreview
+    {
+        public string? Checked { get; private set; }
+        public string? OpenedText { get; private set; }
+        public bool CanPreview(string path)
+        {
+            Checked = path;
+            return supported;
+        }
+        public void Show(string path) => OpenedText = File.ReadAllText(path);
+        public void Dispose() { }
+    }
+
     [TestMethod]
     public async Task UploadMaterializesTrustedPathsAndCorrelatesRpcResult()
     {
@@ -674,6 +787,7 @@ public sealed class NativeProductFileRequestControllerTests
         public Exception? AttachmentChangeFailure { get; init; }
         public Exception? AttachmentSaveFailure { get; init; }
         public Action? AttachmentSaveCallback { get; init; }
+        public Action<string>? AttachmentSaved { get; set; }
         public List<JsonElement> ImportRegistrations { get; } = [];
         public List<JsonElement> ExportRegistrations { get; } = [];
         public List<JsonElement> AttachmentChanges { get; } = [];
@@ -710,6 +824,7 @@ public sealed class NativeProductFileRequestControllerTests
             CancellationToken cancellationToken)
         {
             AttachmentSaves.Add(parameters.Clone());
+            AttachmentSaved?.Invoke(parameters.GetProperty("outputPath").GetString()!);
             AttachmentSaveCallback?.Invoke();
             return AttachmentSaveFailure is null
                 ? Success()

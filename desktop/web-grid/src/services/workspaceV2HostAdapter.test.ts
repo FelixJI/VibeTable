@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { mount } from "@vue/test-utils";
 import { nextTick } from "vue";
 import ConflictCenterView from "@/views/ConflictCenterView.vue";
@@ -842,6 +844,65 @@ describe("workspace v2 production host adapter", () => {
     expect(applyPayload.wire).toMatchObject({ scope: "global" });
     expect(useWorkspaceProtectionStore().storage?.location)
       .toBe("E:\\Workspaces\\Quarter");
+  });
+
+  it("reloads the restored document tree, then retires the session on close", async () => {
+    const documentId = "22222222-2222-4222-8222-222222222222";
+    const historicalRevisionId = "66666666-6666-4666-8666-666666666666";
+    const restoredRevisionId = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+    const fake = fakeBridge(payload => {
+      switch (payload.method) {
+        case "fileHistory.restore":
+          return { revisionId: restoredRevisionId, revisionOrdinal: 4, localSequence: null, formalVersion: 4 };
+        case "fileHistory.readTree":
+          return { documentId, effectiveRevisionId: restoredRevisionId, revisions: [] };
+        case "workspace.close":
+          return { workspaceId: null, sessionEpoch: 8, state: "closed" };
+        default:
+          throw new Error(`unexpected request ${payload.method}`);
+      }
+    });
+    const { port } = createWorkspaceV2HostAdapter(fake.bridge);
+    const session = useWorkspaceSessionStore();
+    session.configureCapabilities(bootstrap().capabilities);
+    session.applySession(bootstrap().session);
+    const protection = useWorkspaceProtectionStore();
+    await port.request({ method: "fileHistory.restore", params: {
+      documentId, historicalRevisionId, expectedEffectiveRevisionId: "33333333-3333-4333-8333-333333333333",
+    } });
+    await vi.waitFor(() => expect(protection.fileTrees[documentId]?.effectiveRevisionId).toBe(restoredRevisionId));
+    expect(fake.request.mock.calls.map(([, payload]) => payload.method)).toEqual(["fileHistory.restore", "fileHistory.readTree"]);
+    await port.request({ method: "workspace.close", params: { reason: "user" } });
+    expect(session.activeWorkspaceId).toBeNull();
+    expect(session.writable).toBe(false);
+  });
+
+  it("projects catalog session and snapshot events only for the active epoch", () => {
+    const catalog = JSON.parse(readFileSync(resolve(import.meta.dirname,
+      "../../../../contracts/v2/fixtures/rpc-catalog.json"), "utf8")) as {
+        eventCases: Array<{ topic: string; wire: { sessionEpoch: number; sequence: number }; payload: Record<string, unknown> }>;
+      };
+    const fake = fakeBridge();
+    createWorkspaceV2HostAdapter(fake.bridge);
+    const pending = { conflictId: "first", itemId: "item", path: "orders", kind: "table", state: "pending",
+      localSummary: "local", replicaSummary: "replica", baseSummary: "base", dependencies: [], selected: null };
+    fake.handlers.get("workspace.v2.bootstrap")!({ ...bootstrap(), conflicts: [pending, { ...pending, conflictId: "second" }] });
+    const project = fake.handlers.get("workspace.v2.event")!;
+    const sessionEvent = catalog.eventCases.find(entry => entry.topic === "workspace.session.changed")!;
+    const snapshotEvent = catalog.eventCases.find(entry => entry.topic === "snapshot.changed")!;
+    const protection = useWorkspaceProtectionStore();
+    const session = useWorkspaceSessionStore();
+    project({ ...sessionEvent, payload: { ...sessionEvent.payload, state: "openedReadOnly" } });
+    expect(session).toMatchObject({ sessionState: "openedReadOnly", writable: false });
+    const changed = { ...snapshotEvent, payload: { ...snapshotEvent.payload,
+      snapshotId: SNAPSHOT_ID, integrity: "corrupt" } };
+    project({ ...changed, wire: { ...snapshotEvent.wire, sessionEpoch: 6 } });
+    expect(protection.snapshots[0]?.integrity).toBe("verified");
+    project(changed);
+    expect(protection.snapshots[0]?.integrity).toBe("corrupt");
+    const conflict = catalog.eventCases.find(entry => entry.topic === "conflict.changed")!;
+    project({ ...conflict, payload: { conflictId: "second", state: "resolved" } });
+    expect(protection.conflicts.map(item => [item.conflictId, item.state])).toEqual([["first", "pending"], ["second", "resolved"]]);
   });
 
   it("projects replica.changed into live storage health and verification", () => {

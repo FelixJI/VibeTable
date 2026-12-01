@@ -188,6 +188,7 @@ public static class HostBridgeCatalog
         "table.rowsInserted",
         "task.changed",
         "update.check",
+        "update.downloadProgress",
         "update.install",
         "workspace.v2.bootstrap",
         "workspace.v2.event",

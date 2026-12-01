@@ -16,6 +16,7 @@ import changelog from "@/generated/changelog.json";
 
 describe("SettingsView", () => {
   const backupRequest = vi.fn();
+  const subscribe = vi.fn();
 
   beforeEach(() => {
     localStorage.clear();
@@ -25,6 +26,7 @@ describe("SettingsView", () => {
     useWorkspaceSessionStore().sessionState = "openedWritable";
     useWorkspaceSessionStore().writable = true;
     backupRequest.mockReset();
+    subscribe.mockReset().mockReturnValue(() => {});
     let appPreferences = {
       minimizeToTrayOnClose: false,
       startWithWindows: false,      portableMode: false,
@@ -91,6 +93,10 @@ describe("SettingsView", () => {
     });
     setHostBridgeForTesting({
       request: backupRequest,
+      requestWithHandle: (type: string, payload: unknown) => ({
+        requestId: "install-1", sent: true, promise: backupRequest(type, payload),
+      }),
+      on: subscribe,
     } as unknown as HostBridge);
   });
 
@@ -368,6 +374,82 @@ describe("SettingsView", () => {
     await wrapper.get('[data-testid="install-update-button"]').trigger("click");
     await flushPromises();
     expect(backupRequest).toHaveBeenCalledWith("update.install", {});
+  });
+
+  it("blocks checking and installing a previous candidate until the proxy save settles", async () => {
+    let wrapper = mount(SettingsView);
+    await wrapper.get('[data-testid="settings-nav-about"]').trigger("click");
+    await flushPromises();
+    await wrapper.get('[data-testid="check-update-button"]').trigger("click");
+    await flushPromises();
+    let finishSave!: () => void;
+    backupRequest.mockReturnValueOnce(new Promise<void>((resolve) => { finishSave = resolve; }));
+    const proxy = wrapper.findAllComponents(NSelect)
+      .find((select) => select.attributes("data-testid") === "update-proxy-select")!;
+    proxy.vm.$emit("update:value", "ghProxyCom");
+    await wrapper.vm.$nextTick();
+    expect(wrapper.get('[data-testid="check-update-button"]').attributes("disabled")).toBeDefined();
+    expect(wrapper.get('[data-testid="install-update-button"]').attributes("disabled")).toBeDefined();
+
+    wrapper.unmount();
+    wrapper = mount(SettingsView);
+    await wrapper.get('[data-testid="settings-nav-about"]').trigger("click");
+    await flushPromises();
+    expect(wrapper.get('[data-testid="install-update-button"]').attributes("disabled")).toBeDefined();
+    await wrapper.get('[data-testid="install-update-button"]').trigger("click");
+    expect(backupRequest).not.toHaveBeenCalledWith("update.install", {});
+    finishSave();
+    await flushPromises();
+    expect(wrapper.find('[data-testid="install-update-button"]').exists()).toBe(false);
+    expect(wrapper.get('[data-testid="check-update-button"]').attributes("disabled")).toBeUndefined();
+  });
+
+  it("restores the active download on returning to settings and clears failed progress on retry", async () => {
+    let wrapper = mount(SettingsView);
+    await wrapper.get('[data-testid="settings-nav-about"]').trigger("click");
+    await flushPromises();
+    await wrapper.get('[data-testid="check-update-button"]').trigger("click");
+    await flushPromises();
+    const unsubscribe = vi.fn();
+    subscribe.mockReturnValue(unsubscribe);
+    let failInstall!: (error: Error) => void;
+    backupRequest.mockReturnValueOnce(new Promise((_, reject) => { failInstall = reject; }));
+    await wrapper.get('[data-testid="install-update-button"]').trigger("click");
+    const progress = wrapper.get("progress");
+    expect(progress.attributes("value")).toBeUndefined();
+    const [event, notify] = subscribe.mock.lastCall!;
+    expect(event).toBe("update.downloadProgress");
+    notify({ requestId: "stale", downloadedBytes: 8, totalBytes: 10 });
+    await wrapper.vm.$nextTick();
+    expect(progress.attributes("value")).toBeUndefined();
+    notify({ requestId: "install-1", downloadedBytes: 4, totalBytes: 10 });
+    await wrapper.vm.$nextTick();
+    expect(progress.attributes("value")).toBe("4");
+    expect(wrapper.text()).toContain("40%");
+    wrapper.unmount();
+    notify({ requestId: "install-1", downloadedBytes: 7, totalBytes: 10 });
+    wrapper = mount(SettingsView);
+    await wrapper.get('[data-testid="settings-nav-about"]').trigger("click");
+    expect(wrapper.get("progress").attributes("value")).toBe("7");
+    expect(wrapper.get('[data-testid="install-update-button"]').attributes("disabled")).toBeDefined();
+    expect(backupRequest.mock.calls.filter(([type]) => type === "update.install")).toHaveLength(1);
+    notify({ requestId: "install-1", downloadedBytes: 10, totalBytes: 10 });
+    await wrapper.vm.$nextTick();
+    expect(wrapper.text()).toContain("正在校验");
+    failInstall(new Error("下载校验失败"));
+    await flushPromises();
+    expect(unsubscribe).toHaveBeenCalledOnce();
+    expect(wrapper.find("progress").exists()).toBe(false);
+    expect(wrapper.text()).toContain("下载校验失败");
+
+    let finishRetry!: () => void;
+    backupRequest.mockReturnValueOnce(new Promise<void>((resolve) => { finishRetry = resolve; }));
+    await wrapper.get('[data-testid="install-update-button"]').trigger("click");
+    expect(wrapper.get("progress").attributes("value")).toBeUndefined();
+    finishRetry();
+    await flushPromises();
+    expect(wrapper.find("progress").exists()).toBe(false);
+    expect(wrapper.text()).toContain("正在重启");
   });
 
   it("aligns the interface density control with the other general settings", () => {

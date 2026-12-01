@@ -33,6 +33,121 @@ public sealed class WorkspaceDocumentOsAdapterTests
     }
 
     [TestMethod]
+    public async Task RecordAndGlobalListsKeepSeparateScopesAndForwardTheRequestedCursor()
+    {
+        using var directory = new TemporaryDirectory();
+        JsonElement? sent = null;
+        using var handler = new RecordingHandler(request =>
+        {
+            using var body = JsonDocument.Parse(request.Content!.ReadAsStringAsync().GetAwaiter().GetResult());
+            sent = body.RootElement.GetProperty("params").Clone();
+            return RpcSuccess(body.RootElement, """{"documents":[],"nextCursor":"next-page","topologyRevision":17}""");
+        });
+        using var gateway = Gateway(handler);
+        using var adapter = Adapter(directory.Path, gateway, [WorkspaceDocumentOsAdapter.QueryDocumentsMethod]);
+        var sink = new FakeWebReplySink();
+        var controller = new DocumentBrowseRequestController(sink);
+        controller.SetWorkspace(adapter);
+
+        await controller.DispatchAsync(Request("document.listRequested", "record",
+            """{"authority":"workspace","scope":{"kind":"record","collection":"orders","itemId":123}}"""));
+        var record = (DocumentListPayload)sink.Replies.Single().Payload!;
+        Assert.AreEqual("orders", record.Collection);
+        Assert.AreEqual("123", record.ItemId);
+        Assert.IsEmpty(record.Entries);
+        Assert.IsNull(sent);
+
+        await controller.DispatchAsync(Request("document.listRequested", "invalid",
+            """{"authority":"workspace","scope":{"kind":"global"},"query":{"unexpected":true}}"""));
+        var failure = sink.Replies.Last();
+        Assert.AreEqual("operation.failed", failure.Type);
+        Assert.AreEqual("FILE_QUERY_INVALID", JsonSerializer.SerializeToElement(failure.Payload).GetProperty("code").GetString());
+        Assert.IsNull(sent);
+
+        var query = DocumentQueryInput.Default with { Limit = 12, Cursor = "previous-page" };
+        await controller.DispatchAsync(Request("document.listRequested", "continued",
+            JsonSerializer.Serialize(new { authority = "workspace", scope = new { kind = "global" }, query })));
+        Assert.AreEqual("document.listLoaded", sink.Replies.Last().Type);
+        Assert.IsTrue(JsonElement.DeepEquals(JsonSerializer.SerializeToElement(query), sent!.Value));
+        var global = (DocumentListPayload)sink.Replies.Last().Payload!;
+        Assert.AreEqual("next-page", global.NextCursor);
+        Assert.AreEqual(17UL, global.TopologyRevision);
+        Assert.IsNull(global.Collection);
+    }
+
+    [TestMethod]
+    public async Task ListedDocumentActionsRecheckBothTheFileAndTheIssuedHandle()
+    {
+        using var directory = new TemporaryDirectory();
+        string file = Path.Combine(Directory.CreateDirectory(Path.Combine(directory.Path, "files")).FullName, "notes.txt");
+        File.WriteAllText(file, "fixture notes");
+        using var handler = new RecordingHandler(request =>
+        {
+            using var body = JsonDocument.Parse(request.Content!.ReadAsStringAsync().GetAwaiter().GetResult());
+            return RpcSuccess(body.RootElement, DocumentQueryResult(FileDocumentSummary("notes.txt", 3)));
+        });
+        using var gateway = Gateway(handler);
+        var actions = new RecordingDocumentActions();
+        using var adapter = Adapter(directory.Path, gateway, [WorkspaceDocumentOsAdapter.QueryDocumentsMethod], actions: actions);
+        var sink = new FakeWebReplySink();
+        var controller = new DocumentBrowseRequestController(sink);
+        controller.SetWorkspace(adapter);
+        await controller.DispatchAsync(Request("document.listRequested", "list", """{"authority":"workspace","scope":{"kind":"global"}}"""));
+        var entry = ((DocumentListPayload)sink.Replies.Single().Payload!).Entries.Single();
+        string payload = JsonSerializer.Serialize(new { entryHandle = entry.EntryHandle });
+
+        await controller.DispatchAsync(Request("document.openRequested", "open", payload));
+        await controller.DispatchAsync(Request("document.revealRequested", "reveal", payload));
+        CollectionAssert.AreEqual(new[] { ("open", file), ("reveal", file) }, actions.Executed);
+        Assert.AreEqual("document.actionCompleted", sink.Replies.Last().Type);
+        Assert.AreEqual("reveal", JsonSerializer.SerializeToElement(sink.Replies.Last().Payload).GetProperty("action").GetString());
+
+        await controller.DispatchAsync(Request("document.previewRequested", "preview", payload));
+        Assert.AreEqual("DOCUMENT_CAPABILITY_DENIED", JsonSerializer.SerializeToElement(sink.Replies.Last().Payload).GetProperty("code").GetString());
+        File.Delete(file);
+        await controller.DispatchAsync(Request("document.openRequested", "removed", payload));
+        Assert.AreEqual("DOCUMENT_MISSING", JsonSerializer.SerializeToElement(sink.Replies.Last().Payload).GetProperty("code").GetString());
+        File.WriteAllText(file, "replacement notes");
+        controller.RotateCapabilityEpoch();
+        await controller.DispatchAsync(Request("document.openRequested", "retired", payload));
+        Assert.AreEqual("DOCUMENT_HANDLE_INVALID", JsonSerializer.SerializeToElement(sink.Replies.Last().Payload).GetProperty("code").GetString());
+        Assert.HasCount(2, actions.Executed);
+    }
+
+    private sealed class RecordingDocumentActions : ILocalDocumentActions
+    {
+        public List<(string Action, string Path)> Executed { get; } = [];
+        public void Open(string fullPath) => Executed.Add(("open", fullPath));
+        public void Reveal(string fullPath) => Executed.Add(("reveal", fullPath));
+    }
+
+    [TestMethod]
+    public async Task ClosedComparisonCanBeClosedAgainAndItsPageIsReportedExpired()
+    {
+        using var directory = new TemporaryDirectory();
+        using var handler = new RecordingHandler(_ => throw new AssertFailedException("An expired comparison must not fetch data."));
+        using var gateway = Gateway(handler);
+        using var adapter = Adapter(directory.Path, gateway, [], new FakeEpochLeaseSource(),
+            new InspectingDiffEngine(), Path.Combine(directory.Path, "diff"));
+        var sink = new FakeWebReplySink();
+        var controller = new DocumentBrowseRequestController(sink);
+        controller.SetWorkspace(adapter);
+        var sessionId = Guid.NewGuid();
+        string closePayload = JsonSerializer.Serialize(new { sessionId });
+        await controller.DispatchAsync(Request("document.diffCloseRequested", "closed", closePayload));
+        await controller.DispatchAsync(Request("document.diffCloseRequested", "closed-again", closePayload));
+        await controller.DispatchAsync(Request("document.diffPageRequested", "page", JsonSerializer.Serialize(
+            new { sessionId, cursor = (string?)null, limit = 10 })));
+
+        CollectionAssert.AreEqual(
+            new[] { "document.diffCloseCompleted", "document.diffCloseCompleted", "document.diffPageCompleted" },
+            sink.Replies.Select(reply => reply.Type).ToArray());
+        var page = (DocumentDiffChangePageResult)sink.Replies.Last().Payload!;
+        Assert.AreEqual(DocumentDiffPageFailure.SessionExpired, page.Failure);
+        Assert.IsNull(page.Page);
+    }
+
+    [TestMethod]
     public async Task DocumentListJoinsTheReplacementWorkspaceGenerationAfterTransportFailure()
     {
         using var directory = new TemporaryDirectory();
@@ -396,7 +511,63 @@ public sealed class WorkspaceDocumentOsAdapterTests
     }
 
     [TestMethod]
-    public async Task ImportUsesOneShotSidecarGrantAndNeverCopiesInDesktop()
+    [DataRow(true)]
+    [DataRow(false)]
+    public async Task RelinkingAMissingDocumentBindsSelectionToListedRevision(bool matchingResponse)
+    {
+        using var directory = new TemporaryDirectory();
+        string replacement = Path.Combine(directory.Path, "replacement.txt");
+        await File.WriteAllTextAsync(replacement, "restored content");
+        int relinks = 0;
+        using var handler = new RecordingHandler(request =>
+        {
+            using var body = JsonDocument.Parse(request.Content!.ReadAsStringAsync().GetAwaiter().GetResult());
+            var rpc = body.RootElement;
+            if (rpc.GetProperty("method").GetString() == WorkspaceDocumentOsAdapter.QueryDocumentsMethod)
+                return RpcSuccess(rpc, DocumentQueryResult(FileDocumentSummary("lost.txt", 3)));
+            Assert.AreEqual(WorkspaceDocumentOsAdapter.RelinkDocumentMethod, rpc.GetProperty("method").GetString());
+            var parameters = rpc.GetProperty("params");
+            Assert.AreEqual(DocumentId, parameters.GetProperty("documentId").GetGuid());
+            Assert.AreEqual(RevisionId, parameters.GetProperty("expectedEffectiveRevisionId").GetGuid());
+            using var grant = JsonDocument.Parse(DecodeGrant(request));
+            Assert.AreEqual("file-relink", grant.RootElement.GetProperty("purpose").GetString());
+            Assert.AreEqual(replacement, grant.RootElement.GetProperty("path").GetString());
+            relinks++;
+            return RpcSuccess(rpc, FileDocument(matchingResponse ? "lost.txt" : "other.txt", 4));
+        });
+        using var gateway = Gateway(handler);
+        var picker = new RecordingPicker();
+        using var adapter = Adapter(directory.Path, gateway,
+            [WorkspaceDocumentOsAdapter.QueryDocumentsMethod, WorkspaceDocumentOsAdapter.RelinkDocumentMethod],
+            picker: picker);
+        var missing = (await adapter.ListGlobalAsync(CancellationToken.None)).Entries.Single();
+
+        var cancelled = await adapter.RelinkFromPickerAsync(missing.EntryHandle, CancellationToken.None);
+
+        Assert.IsNull(cancelled);
+        Assert.AreEqual((DocumentFilePickPurpose.RelinkMissing, "lost.txt"), picker.Last);
+        Assert.AreEqual(0, relinks);
+        picker.Selected = replacement;
+        if (matchingResponse)
+        {
+            var result = await adapter.RelinkFromPickerAsync(missing.EntryHandle, CancellationToken.None);
+            Assert.IsNotNull(result);
+            Assert.AreEqual(DocumentId, result.DocumentId);
+            Assert.AreEqual(WorkspaceId, result.WorkspaceId);
+        }
+        else
+        {
+            var error = await Assert.ThrowsExactlyAsync<DocumentFileOperationException>(() =>
+                adapter.RelinkFromPickerAsync(missing.EntryHandle, CancellationToken.None));
+            Assert.AreEqual("DOCUMENT_MUTATION_INVALID", error.Code);
+        }
+        Assert.AreEqual(1, relinks);
+    }
+
+    [TestMethod]
+    [DataRow(true)]
+    [DataRow(false)]
+    public async Task ImportUsesOneShotSidecarGrantAndNeverCopiesInDesktop(bool usePicker)
     {
         using var directory = new TemporaryDirectory();
         string workspaceRoot = Path.Combine(directory.Path, "workspace");
@@ -438,12 +609,12 @@ public sealed class WorkspaceDocumentOsAdapterTests
         using WorkspaceDocumentOsAdapter adapter = Adapter(
             workspaceRoot,
             gateway,
-            [WorkspaceDocumentOsAdapter.ImportDocumentMethod]);
+            [WorkspaceDocumentOsAdapter.ImportDocumentMethod], picker: new RecordingPicker { Selected = source });
 
-        WorkspaceDocumentImportResult result =
-            await adapter.ImportFromHostPathAsync(
-                source,
-                CancellationToken.None);
+        WorkspaceDocumentImportResult? result = usePicker
+            ? await adapter.ImportFromPickerAsync(CancellationToken.None)
+            : await adapter.ImportFromHostPathAsync(source, CancellationToken.None);
+        Assert.IsNotNull(result);
 
         Assert.AreEqual(WorkspaceId, result.WorkspaceId);
         Assert.AreEqual("report.txt", result.RelativePath);
@@ -1495,7 +1666,9 @@ public sealed class WorkspaceDocumentOsAdapterTests
         IReadOnlyCollection<string> methods,
         IWorkspaceHostEpochLeaseSource? epochs = null,
         IDocumentDiffEngine? engine = null,
-        string? diffRoot = null)
+        string? diffRoot = null,
+        ILocalDocumentFilePicker? picker = null,
+        ILocalDocumentActions? actions = null)
     {
         var binding = new WorkspaceDocumentBinding(
             WorkspaceId,
@@ -1507,9 +1680,9 @@ public sealed class WorkspaceDocumentOsAdapterTests
         return new WorkspaceDocumentOsAdapter(
             () => binding,
             new DocumentCapabilityStore(),
-            new NoopActions(),
+            actions ?? new NoopActions(),
             new NoopPreview(),
-            new NoopPicker(),
+            picker ?? new NoopPicker(),
             epochs,
             engine,
             diffRoot);
@@ -1667,6 +1840,20 @@ public sealed class WorkspaceDocumentOsAdapterTests
         public void Show(string fullPath) { }
         public void Dispose() => Release.TrySetResult();
     }
+    private sealed class RecordingPicker : ILocalDocumentFilePicker
+    {
+        internal string? Selected { get; set; }
+        internal (DocumentFilePickPurpose Purpose, string? Name) Last { get; private set; }
+
+        public Task<string?> PickFileAsync(DocumentFilePickPurpose purpose, string? suggestedFileName,
+            CancellationToken token)
+        {
+            token.ThrowIfCancellationRequested();
+            Last = (purpose, suggestedFileName);
+            return Task.FromResult(Selected);
+        }
+    }
+
     private sealed class NoopPicker : ILocalDocumentFilePicker
     {
         public Task<string?> PickFileAsync(

@@ -1996,6 +1996,54 @@ public sealed class PluginSurfaceApiTests
         Assert.AreEqual("a", NativePluginModelWindow.SuggestedId(logical, [choices[0]], "fieldId", null, true));
     }
 
+    [STATestMethod]
+    public void ChangingARelatedTableWithdrawsBothSuggestionsUntilTheCatalogRecovers()
+    {
+        static object Entity(string key, string field, string target, string reciprocal, string cardinality) => new
+        {
+            key, label = key, fields = new[] { new { key = field, label = field, type = "relation", relation = new { entity = target, field = reciprocal, cardinality } } },
+        };
+        static JsonElement Schema(string id, string fieldId, string name, string target, string reverse, string cardinality)
+            => JsonSerializer.SerializeToElement(new { tableId = id, fields = new[] { new {
+                fieldId, displayName = name, logicalType = "relation", targetTableId = target, reciprocalFieldId = reverse, cardinality,
+            } } });
+        var catalog = JsonSerializer.SerializeToElement(new
+        {
+            model = new { entities = new[] { Entity("orders", "items", "lines", "order", "many"), Entity("lines", "order", "orders", "items", "one") } },
+            tables = new[] { "orders", "lines", "unavailable" }.Select(id => new { tableId = id, displayName = id, schemaRevision = "r1" }),
+        });
+        var schemas = new Dictionary<string, JsonElement>
+        {
+            ["orders"] = Schema("orders", "order_items", "items", "lines", "line_order", "many"),
+            ["lines"] = Schema("lines", "line_order", "order", "orders", "order_items", "one"),
+        };
+        using var lifetime = new CancellationTokenSource();
+        var window = NativePluginModelWindow.CreateMappingWindow(catalog, (id, _, _) => schemas.TryGetValue(id, out var schema)
+            ? Task.FromResult(schema) : Task.FromException<JsonElement>(new IOException("Catalog retired")), lifetime);
+        try
+        {
+            var layout = (DockPanel)window.Content;
+            var body = ((StackPanel)((ScrollViewer)layout.Children[1]).Content).Children;
+            ComboBox Find(string id) => body.OfType<ComboBox>().Single(box => AutomationProperties.GetAutomationId(box) == id);
+            var table = Find("PluginModelTable_lines");
+            var orders = Find("PluginModelField_orders_items");
+            var lines = Find("PluginModelField_lines_order");
+            Assert.AreEqual(0, orders.SelectedIndex);
+            Assert.AreEqual(0, lines.SelectedIndex);
+
+            table.SelectedIndex = 2;
+            Assert.IsTrue(table.IsEnabled);
+            Assert.IsNull(orders.SelectedItem);
+            Assert.IsNull(lines.SelectedItem);
+            Assert.IsTrue(body.OfType<TextBlock>().Any(text => text.Text.Contains("lines → unavailable")));
+
+            table.SelectedIndex = 1;
+            Assert.AreEqual(0, orders.SelectedIndex);
+            Assert.AreEqual(0, lines.SelectedIndex);
+        }
+        finally { window.Close(); }
+    }
+
     [TestMethod]
     public void NativeRelationSuggestionsRequireOneCompatiblePhysicalPair()
     {

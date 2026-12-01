@@ -725,6 +725,9 @@ export const messages: Record<string, string> = {
   "settings.update.betweenVersions": "两个版本之间的更新日志",
   "settings.update.downloadSize": "下载大小",
   "settings.update.notesEmpty": "此版本未提供更新说明。",
+  "settings.update.downloading": "正在下载更新包",
+  "settings.update.preparing": "下载完成，正在校验并准备安装",
+  "settings.update.restarting": "正在重启以应用更新",
   "settings.update.install": "下载、校验并重启更新",
 
   "status.databaseOpening": "正在连接数据库…",

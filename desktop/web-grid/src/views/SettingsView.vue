@@ -47,11 +47,10 @@ import { useRuntimeDiagnosticsService } from "@/services/runtimeDiagnosticsServi
 import type {
   AppPreferences,
   AppPreferencesUpdate,
-  UpdateProxyId,
 } from "@/contracts/appPreferencesContracts";
 import { useAppPreferencesService } from "@/services/appPreferencesService";
 import { useThemeProjectionService } from "@/services/themeProjectionService";
-import type { ReleaseUpdateCheckResult } from "@/contracts/releaseUpdateContracts";
+import { storeToRefs } from "pinia";
 import { useReleaseUpdateService } from "@/services/releaseUpdateService";
 import ReleaseNoteBody from "@/components/settings/ReleaseNoteBody.vue";
 import { buildReleaseNoteSections } from "@/components/settings/releaseNoteMarkdown";
@@ -100,9 +99,8 @@ const themeProjection = useThemeProjectionService();
 const themePhase = ref<"idle" | "saving">("idle");
 const themeError = ref<string | null>(null);
 const releaseUpdateService = useReleaseUpdateService();
-const releaseUpdate = ref<ReleaseUpdateCheckResult | null>(null);
-const releaseUpdatePhase = ref<"idle" | "checking" | "installing">("idle");
-const releaseUpdateError = ref<string | null>(null);
+const { releaseUpdate, releaseUpdatePhase, releaseUpdateError, downloadProgress } =
+  storeToRefs(releaseUpdateService);
 const changelogEntries = changelog.entries as readonly ChangelogEntry[];
 // generated/changelog.json 顶层 version 是本地更新记录所属版本（当前版本的
 // 全部条目）；由 scripts/changelog.py 生成，不在此处虚构逐条历史版本。
@@ -251,43 +249,14 @@ async function saveTheme(value: string | number | null): Promise<void> {
   }
 }
 
-async function selectUpdateProxy(value: UpdateProxyId): Promise<void> {
-  await updateAppPreferences({ updateProxy: value });
-  releaseUpdate.value = null;
-  releaseUpdateError.value = null;
-}
-
-async function saveCustomUpdateProxy(value: string): Promise<void> {
-  await updateAppPreferences({ customUpdateProxyUrl: value });
-  releaseUpdate.value = null;
-  releaseUpdateError.value = null;
-}
-
-async function checkForReleaseUpdate(): Promise<void> {
-  if (releaseUpdatePhase.value !== "idle") return;
-  releaseUpdatePhase.value = "checking";
-  releaseUpdateError.value = null;
+async function saveUpdateProxy(patch: AppPreferencesUpdate): Promise<void> {
+  if (appPreferencesPhase.value !== "idle" || releaseUpdatePhase.value !== "idle") return;
+  releaseUpdatePhase.value = "savingProxy";
   try {
-    releaseUpdate.value = await releaseUpdateService.check();
-  } catch (error) {
-    releaseUpdateError.value = error instanceof Error
-      ? error.message
-      : t("settings.update.checkFailed");
+    await updateAppPreferences(patch);
+    releaseUpdate.value = null;
+    releaseUpdateError.value = null;
   } finally {
-    releaseUpdatePhase.value = "idle";
-  }
-}
-
-async function installReleaseUpdate(): Promise<void> {
-  if (releaseUpdatePhase.value !== "idle") return;
-  releaseUpdatePhase.value = "installing";
-  releaseUpdateError.value = null;
-  try {
-    await releaseUpdateService.install();
-  } catch (error) {
-    releaseUpdateError.value = error instanceof Error
-      ? error.message
-      : t("settings.update.installFailed");
     releaseUpdatePhase.value = "idle";
   }
 }
@@ -704,8 +673,8 @@ function setCalendarName(name: string): void {
                 size="small"
                 data-testid="check-update-button"
                 :loading="releaseUpdatePhase === 'checking'"
-                :disabled="releaseUpdatePhase === 'installing'"
-                @click="checkForReleaseUpdate"
+                :disabled="appPreferencesPhase !== 'idle' || releaseUpdatePhase !== 'idle'"
+                @click="releaseUpdateService.check()"
               >
                 {{ t("settings.update.check") }}
               </NButton>
@@ -721,7 +690,7 @@ function setCalendarName(name: string): void {
                 :value="appPreferences.updateProxy"
                 :options="updateProxyOptions"
                 :disabled="appPreferencesPhase !== 'idle' || releaseUpdatePhase !== 'idle'"
-                @update:value="selectUpdateProxy"
+                @update:value="saveUpdateProxy({ updateProxy: $event })"
               />
             </div>
             <NInput
@@ -730,7 +699,7 @@ function setCalendarName(name: string): void {
               :value="appPreferences.customUpdateProxyUrl"
               :placeholder="t('settings.update.proxyPlaceholder')"
               :disabled="appPreferencesPhase !== 'idle' || releaseUpdatePhase !== 'idle'"
-              @change="saveCustomUpdateProxy"
+              @change="saveUpdateProxy({ customUpdateProxyUrl: $event })"
             />
             <NAlert type="info" :show-icon="true" class="proxy-disclosure">
               {{ t("settings.update.proxyDisclosure") }}
@@ -784,14 +753,26 @@ function setCalendarName(name: string): void {
                   type="primary"
                   data-testid="install-update-button"
                   :loading="releaseUpdatePhase === 'installing'"
-                  :disabled="!releaseUpdate.canInstall || releaseUpdatePhase !== 'idle'"
-                  @click="installReleaseUpdate"
+                  :disabled="!releaseUpdate.canInstall || appPreferencesPhase !== 'idle' || releaseUpdatePhase !== 'idle'"
+                  @click="releaseUpdateService.install()"
                 >
                   <template #icon><NIcon><Download /></NIcon></template>
                   {{ t("settings.update.install") }}
                 </NButton>
               </template>
             </div>
+            <div v-if="releaseUpdatePhase === 'installing'" class="update-download">
+              <label>
+                {{ downloadProgress && downloadProgress.downloadedBytes === downloadProgress.totalBytes
+                  ? t("settings.update.preparing") : t("settings.update.downloading") }}
+                <progress :value="downloadProgress?.downloadedBytes" :max="downloadProgress?.totalBytes" />
+              </label>
+              <small v-if="downloadProgress">
+                {{ Math.floor(downloadProgress.downloadedBytes * 100 / downloadProgress.totalBytes) }}%
+                · {{ formatDownloadSize(downloadProgress.downloadedBytes) }} / {{ formatDownloadSize(downloadProgress.totalBytes) }}
+              </small>
+            </div>
+            <p v-else-if="releaseUpdatePhase === 'restarting'" role="status">{{ t("settings.update.restarting") }}</p>
           </section>
           <section class="changelog-card" data-testid="about-changelog">
             <div class="changelog-heading">
@@ -1089,6 +1070,9 @@ header p { margin: 0; color: var(--vt-fg-muted); }
 .update-heading small, .update-proxy-row small, .release-notes-heading small, .release-notes-list time { color: var(--vt-fg-muted); }
 .update-proxy-select { width: min(260px, 46%); }
 .proxy-disclosure { font-size: var(--vt-font-caption); }
+.update-download, .update-download label { display: grid; gap: 4px; }
+.update-download progress { width: 100%; accent-color: var(--vt-fg-accent); }
+.update-download small { color: var(--vt-fg-muted); font-variant-numeric: tabular-nums; }
 .update-result { display: flex; flex-direction: column; gap: 14px; padding-top: 2px; }
 .update-version-line > div { display: flex; align-items: center; gap: 6px; }
 .release-notes-list {

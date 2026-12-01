@@ -141,6 +141,57 @@ public sealed class ReleaseUpdateServiceTests
     }
 
     [TestMethod]
+    public async Task CoordinatorPreventsConcurrentInstallationAndReleasesAdmissionAfterCancellationOrFailure()
+    {
+        string digest = new('a', 64);
+        string json = $$"""
+            [{"tag_name":"v1.1.0","name":"Update","published_at":"2026-01-01T00:00:00Z","html_url":"https://github.com/FelixJI/VibeTable/releases/tag/v1.1.0","draft":false,"prerelease":false,"assets":[
+                {"name":"VibeTable-v1.1.0-win-x64.zip","state":"uploaded","size":10,"digest":"sha256:{{digest}}","browser_download_url":"https://github.com/download/archive"},
+                {"name":"VibeTable-v1.1.0-win-x64.zip.sha256","state":"uploaded","size":90,"browser_download_url":"https://github.com/download/checksum"}]}]
+            """;
+        using var releaseHttp = new HttpClient(new DelegateHandler((_, _) => JsonResponse(json)));
+        using var stalled = new StalledChecksumHandler();
+        using var stageHttp = new HttpClient(stalled);
+        var coordinator = new ReleaseUpdateCoordinator(
+            CreateInstalledPackage("1.0.0"), "1.0.0",
+            new GitHubReleaseUpdateClient(releaseHttp), new ReleasePackageStager(stageHttp));
+        var available = await coordinator.CheckAsync(AppPreferences.Default, CancellationToken.None);
+        Assert.IsTrue(available.UpdateAvailable && available.CanInstall);
+        using var cancellation = new CancellationTokenSource();
+        Task first = coordinator.LaunchUpdateAsync(cancellation.Token);
+        await stalled.Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        ReleaseUpdateException duplicate = await Assert.ThrowsExactlyAsync<ReleaseUpdateException>(
+            () => coordinator.LaunchUpdateAsync(CancellationToken.None));
+        Assert.AreEqual("UPDATE_INSTALL_IN_PROGRESS", duplicate.Code);
+        cancellation.Cancel();
+        await Assert.ThrowsAsync<OperationCanceledException>(() => first);
+
+        Assert.IsEmpty(Directory.GetDirectories(Root(), ".VibeTable.Next.update-*"));
+        for (int attempt = 0; attempt < 2; attempt++)
+        {
+            ReleaseUpdateException failure = await Assert.ThrowsExactlyAsync<ReleaseUpdateException>(
+                () => coordinator.LaunchUpdateAsync(CancellationToken.None));
+            Assert.AreEqual("UPDATE_CHECKSUM_DOWNLOAD_FAILED", failure.Code);
+            Assert.IsEmpty(Directory.GetDirectories(Root(), ".VibeTable.Next.update-*"));
+        }
+    }
+
+    private sealed class StalledChecksumHandler : HttpMessageHandler
+    {
+        public TaskCompletionSource Started { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        protected override async Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            if (Started.TrySetResult())
+            {
+                await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+            }
+            return new HttpResponseMessage(HttpStatusCode.ServiceUnavailable);
+        }
+    }
+
+    [TestMethod]
     public void ProxyRewritingRequiresHttpsAndKeepsGitHubAsTheSourceUrl()
     {
         var direct = new Uri(
@@ -173,7 +224,7 @@ public sealed class ReleaseUpdateServiceTests
             {
                 Content = request.RequestUri!.AbsoluteUri.EndsWith(".sha256", StringComparison.Ordinal)
                     ? new StringContent($"{digest}  VibeTable-v1.1.0-win-x64.zip\n", Encoding.UTF8)
-                    : new ByteArrayContent(archive),
+                    : new StreamContent(new ChunkedArchiveStream(archive)),
             }));
         var stager = new ReleasePackageStager(http);
         var candidate = new ReleaseUpdateCandidate(
@@ -187,17 +238,160 @@ public sealed class ReleaseUpdateServiceTests
             [],
             false);
 
+        var received = new List<long>();
         string planPath = await stager.StageAsync(
             candidate,
             installRoot,
             "1.0.0",
             123,
-            CancellationToken.None);
+            CancellationToken.None,
+            (bytes, size) =>
+            {
+                Assert.AreEqual(archive.LongLength, size);
+                received.Add(bytes);
+            });
+        Assert.AreEqual(0L, received[0]);
+        Assert.IsTrue(received.Count > 2);
+        Assert.AreEqual(archive.LongLength, received[^1]);
+        CollectionAssert.AreEqual(received.Distinct().Order().ToArray(), received.ToArray());
         UpdateApplyPlan plan = UpdateProcessCommand.ReadAndValidatePlan(planPath);
 
         Assert.AreEqual("1.1.0", plan.TargetVersion);
         Assert.IsTrue(File.Exists(Path.Combine(plan.SourceRoot, "VibeTable.Next.exe")));
         Assert.AreEqual("user", File.ReadAllText(Path.Combine(installRoot, "user-data.db")));
+    }
+
+    [TestMethod]
+    [DataRow(true)]
+    [DataRow(false)]
+    public async Task StagerTimesOutWhileReadingResponseBodiesAndCanRetry(bool stallChecksum)
+    {
+        byte[] archive = CreatePackageArchive("1.1.0");
+        string digest = Convert.ToHexString(SHA256.HashData(archive)).ToLowerInvariant();
+        var candidate = new ReleaseUpdateCandidate(
+            new StableReleaseVersion(1, 1, 0), "VibeTable-v1.1.0-win-x64.zip",
+            new Uri("https://github.com/update.zip"), new Uri("https://github.com/update.zip.sha256"),
+            digest, archive.Length, "https://github.com/release", [], false);
+        var stalled = new StalledBodyStream(stallChecksum ? 100 : archive.Length);
+        bool firstAttempt = true;
+        using var http = new HttpClient(new DelegateHandler((request, _) =>
+        {
+            bool checksum = request.RequestUri == candidate.ChecksumUri;
+            HttpContent content = firstAttempt && checksum == stallChecksum
+                ? new StreamContent(stalled)
+                : checksum ? new StringContent($"{digest}  {candidate.AssetName}\n") : new ByteArrayContent(archive);
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = content };
+        }));
+        var clock = new ManualTimeProvider();
+        var stager = new ReleasePackageStager(http, clock);
+        string installRoot = CreateInstalledPackage("1.0.0");
+        Task<string> transfer = stager.StageAsync(candidate, installRoot, "1.0.0", 123, CancellationToken.None);
+        await stalled.Reading.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        clock.Advance(TimeSpan.FromMinutes(30));
+        ReleaseUpdateException timeout = await Assert.ThrowsExactlyAsync<ReleaseUpdateException>(
+            () => transfer.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.AreEqual("UPDATE_DOWNLOAD_TIMEOUT", timeout.Code);
+        Assert.IsEmpty(Directory.GetDirectories(Root(), ".VibeTable.Next.update-*"));
+
+        firstAttempt = false;
+        string plan = await stager.StageAsync(candidate, installRoot, "1.0.0", 123, CancellationToken.None);
+        Assert.AreEqual("1.1.0", UpdateProcessCommand.ReadAndValidatePlan(plan).TargetVersion);
+    }
+
+    private sealed class StalledBodyStream(int size) : MemoryStream(new byte[size])
+    {
+        public TaskCompletionSource Reading { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            Reading.TrySetResult();
+            await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+            return 0;
+        }
+    }
+
+    [TestMethod]
+    [DataRow("http", "UPDATE_DOWNLOAD_FAILED")]
+    [DataRow("length", "UPDATE_DOWNLOAD_SIZE_MISMATCH")]
+    [DataRow("truncated", "UPDATE_DOWNLOAD_SIZE_MISMATCH")]
+    [DataRow("oversize", "UPDATE_DOWNLOAD_SIZE_MISMATCH")]
+    [DataRow("digest", "UPDATE_DOWNLOAD_DIGEST_MISMATCH")]
+    [DataRow("retainedEvidence", "UPDATE_DOWNLOAD_DIGEST_MISMATCH")]
+    [DataRow("checksumEncoding", "UPDATE_CHECKSUM_INVALID")]
+    [DataRow("checksumLength", "UPDATE_CHECKSUM_INVALID")]
+    [DataRow("checksumStream", "UPDATE_CHECKSUM_INVALID")]
+    public async Task BrokenTransferOnlyDiscardsItsOwnDownloadAndARetryStagesSuccessfully(
+        string failure, string expectedCode)
+    {
+        byte[] package = CreatePackageArchive("1.1.0");
+        string digest = Convert.ToHexString(SHA256.HashData(package)).ToLowerInvariant();
+        var candidate = new ReleaseUpdateCandidate(
+            new StableReleaseVersion(1, 1, 0), "VibeTable-v1.1.0-win-x64.zip",
+            new Uri("https://github.com/package.zip"), new Uri("https://github.com/package.zip.sha256"),
+            digest, package.Length, "https://github.com/release", [], false);
+        string target = CreateInstalledPackage("1.0.0");
+        string otherStage = Path.Combine(Root(), ".VibeTable.Next.update-earlier", "backup");
+        Directory.CreateDirectory(otherStage);
+        string previousBackup = Path.Combine(otherStage, "release.json");
+        File.WriteAllText(previousBackup, ReleaseJson("0.9.0"));
+        bool retry = false;
+        using var http = new HttpClient(new DelegateHandler((request, _) =>
+        {
+            if (request.RequestUri == candidate.ChecksumUri)
+            {
+                HttpContent checksum = (retry ? "" : failure) switch
+                {
+                    "checksumEncoding" => new ByteArrayContent([0xff]),
+                    "checksumLength" => new ByteArrayContent(new byte[4097]),
+                    "checksumStream" => new StreamContent(new UnmeasuredStream(new byte[4097])),
+                    _ => new StringContent($"{digest}  {candidate.AssetName}\n"),
+                };
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = checksum };
+            }
+            if (!retry && failure == "http") return new HttpResponseMessage(HttpStatusCode.BadGateway);
+            HttpContent body = (retry ? "" : failure) switch
+            {
+                "length" => new ByteArrayContent(package[..^1]),
+                "truncated" => new StreamContent(new UnmeasuredStream(package[..^1])),
+                "oversize" => new StreamContent(new UnmeasuredStream([.. package, 0])),
+                "digest" or "retainedEvidence" => new ByteArrayContent(new byte[package.Length]),
+                _ => new ByteArrayContent(package),
+            };
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = body };
+        }));
+        var stager = new ReleasePackageStager(http);
+        string? retained = null;
+        void KeepEvidence(long receivedBytes, long totalBytes)
+        {
+            if (failure != "retainedEvidence" || receivedBytes != totalBytes) return;
+            string stage = Directory.GetDirectories(Root(), ".VibeTable.Next.update-1.1.0-*").Single();
+            retained = Path.Combine(stage, "diagnostics.txt");
+            File.WriteAllText(retained, "existing evidence");
+        }
+        ReleaseUpdateException exception = await Assert.ThrowsExactlyAsync<ReleaseUpdateException>(
+            () => stager.StageAsync(candidate, target, "1.0.0", 123, CancellationToken.None, KeepEvidence));
+        Assert.AreEqual(expectedCode, exception.Code);
+        if (failure == "retainedEvidence")
+        {
+            Assert.IsNotNull(retained);
+            Assert.AreEqual("existing evidence", File.ReadAllText(retained));
+            Assert.IsFalse(File.Exists(Path.Combine(Path.GetDirectoryName(retained)!, "package.zip")));
+        }
+        int retainedStages = retained is null ? 1 : 2;
+        Assert.HasCount(retainedStages, Directory.GetDirectories(Root(), ".VibeTable.Next.update-*"));
+        Assert.AreEqual(ReleaseJson("0.9.0"), File.ReadAllText(previousBackup));
+        Assert.AreEqual("old", File.ReadAllText(Path.Combine(target, "VibeTable.Next.exe")));
+        Assert.AreEqual("user", File.ReadAllText(Path.Combine(target, "user-data.db")));
+
+        retry = true;
+        string plan = await stager.StageAsync(candidate, target, "1.0.0", 123, CancellationToken.None);
+        Assert.AreEqual("1.1.0", UpdateProcessCommand.ReadAndValidatePlan(plan).TargetVersion);
+        Assert.HasCount(retainedStages + 1, Directory.GetDirectories(Root(), ".VibeTable.Next.update-*"));
+    }
+
+    private sealed class UnmeasuredStream(byte[] bytes) : MemoryStream(bytes)
+    {
+        public override bool CanSeek => false;
     }
 
     [TestMethod]
@@ -211,7 +405,7 @@ public sealed class ReleaseUpdateServiceTests
             {
                 Content = request.RequestUri!.AbsoluteUri.EndsWith(".sha256", StringComparison.Ordinal)
                     ? new StringContent($"{new string('0', 64)}  VibeTable-v1.1.0-win-x64.zip\n", Encoding.UTF8)
-                    : new ByteArrayContent(archive),
+                    : new StreamContent(new ChunkedArchiveStream(archive)),
             }));
         var stager = new ReleasePackageStager(http);
         var candidate = new ReleaseUpdateCandidate(
@@ -242,7 +436,7 @@ public sealed class ReleaseUpdateServiceTests
             {
                 Content = request.RequestUri!.AbsoluteUri.EndsWith(".sha256", StringComparison.Ordinal)
                     ? new StringContent($"{digest}  another.zip\n", Encoding.UTF8)
-                    : new ByteArrayContent(archive),
+                    : new StreamContent(new ChunkedArchiveStream(archive)),
             }));
         var stager = new ReleasePackageStager(http);
         var candidate = new ReleaseUpdateCandidate(
@@ -1024,6 +1218,12 @@ public sealed class ReleaseUpdateServiceTests
                 "1.1.0"));
 
         Assert.AreEqual("UPDATE_ARCHIVE_UNSAFE", exception.Code);
+    }
+
+    private sealed class ChunkedArchiveStream(byte[] archive) : MemoryStream(archive)
+    {
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken token = default)
+            => base.ReadAsync(buffer[..Math.Min(buffer.Length, 80)], token);
     }
 
     private string CreateInstalledPackage(string version)

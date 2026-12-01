@@ -327,6 +327,30 @@ describe("field settings service", () => {
     ]);
   });
 
+  it("keeps the migration receipt after cancellation is accepted until a terminal status arrives", async () => {
+    request.mockResolvedValueOnce(describeResult())
+      .mockResolvedValueOnce(plan())
+      .mockResolvedValueOnce(receipt("job_cancel"))
+      .mockResolvedValueOnce(migration("copying"))
+      .mockRejectedValueOnce(new Error("status service offline"));
+    const store = useFieldSettingsStore();
+    const service = useFieldSettingsService();
+    await service.openEdit("tbl_opaque", definition().identity.fieldId);
+    store.patchDraft({ displayName: "New title" });
+    await service.plan();
+    await service.apply();
+    await service.cancelMigration();
+    expect(store.receipt?.migrationJobId).toBe("job_cancel");
+    await vi.advanceTimersByTimeAsync(750);
+    expect(store.phase).toBe("failed");
+    expect(request).toHaveBeenLastCalledWith("field.change.status", { jobId: "job_cancel" });
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(request.mock.calls.filter(([method]) => method === "field.change.status")).toHaveLength(1);
+    request.mockResolvedValueOnce(migration("cancelled"));
+    await service.refreshMigration();
+    expect(store.migration?.phase).toBe("cancelled");
+  });
+
   it("polls a migration until completion, then reloads the authoritative description", async () => {
     request
       .mockResolvedValueOnce(describeResult(true))
@@ -668,6 +692,26 @@ describe("field settings service", () => {
       "tbl_opaque", "tbl_customers",
     ]);
     expect(JSON.stringify(store.lookupSchemas)).not.toContain("tbl_regions.fld_region_name");
+  });
+
+  it("refuses to build lookup paths on a replaced catalog revision or a removed relation", async () => {
+    const service = useFieldSettingsService();
+    const store = useFieldSettingsStore();
+    request.mockResolvedValueOnce(describeResult());
+    await service.openEdit("tbl_opaque", definition().identity.fieldId);
+    store.patchDraft({ logicalType: "lookup", lookup: { path: [{ relationFieldId: "fld_missing" }], targetFieldId: "" } });
+    const snapshot = { contract: "vibetable.schema.v2", tableId: "tbl_opaque", displayName: "订单",
+      kind: "base", schemaRevision: "schema_7", dataRevision: 1, fields: [], capabilities: [],
+      archivePolicy: { mode: "none", fieldId: null, archivedValue: null } };
+    request.mockResolvedValueOnce({ ...snapshot, schemaRevision: "schema_8" });
+    await service.loadLookupCatalog();
+    expect(store.lookupCatalogError).toContain("当前字段目录已变化");
+    request.mockResolvedValueOnce(snapshot).mockResolvedValueOnce(relationSchema("tbl_opaque"));
+    await service.loadLookupCatalog();
+    expect(store.lookupCatalogError).toContain("第 1 跳");
+    expect(store.draft?.lookup?.path).toEqual([{ relationFieldId: "fld_missing" }]);
+    expect(store.lookupSchemas).toEqual([]);
+    service.dispose();
   });
 
   it.each(["definition", "path"])("retires a pending %s lookup catalog on collection replacement and permits a fresh load", async stage => {
@@ -1274,6 +1318,19 @@ describe("field settings service", () => {
       resolveTarget: resolveTargetValue, previewCalls, restoreCalls,
     };
   }
+
+  it("preserves valid formula diagnostics when a table has no row to preview", async () => {
+    const { service, store, document, catalogLoad, resolveTarget, previewCalls } = await deferredFormulaCatalog();
+    resolveTarget(relationSchema("tbl_lines"));
+    await catalogLoad;
+    useTableStore().beginLoad();
+    await service.validateFormulaDraft({ kind: "document", displaySource: document.displaySource, authorDocument: document });
+    await vi.advanceTimersByTimeAsync(300);
+    expect(store.formulaValidation?.canonicalSource).toBe("f_lookup + 1");
+    expect(store.formulaPreviewNote).toContain("当前表没有可用于预览的样例记录");
+    expect(previewCalls()).toEqual([]);
+    service.dispose();
+  });
 
   it("defers the sample preview until the formula catalog is installed", async () => {
     const { service, store, document, catalogLoad, resolveTarget, previewCalls, restoreCalls }

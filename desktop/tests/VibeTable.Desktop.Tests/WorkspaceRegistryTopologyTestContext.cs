@@ -7,7 +7,9 @@ namespace VibeTable.Desktop.Tests;
 
 internal sealed class WorkspaceRegistryTopologyTestContext : IDisposable
 {
-    public WorkspaceRegistryTopologyTestContext(string prefix)
+    public WorkspaceRegistryTopologyTestContext(string prefix,
+        IWorkspaceRepositoryOnboardingPort? onboarding = null,
+        IWorkspaceRepositoryRecoveryUi? recoveryUi = null)
     {
         Root = Path.Combine(
             Path.GetTempPath(),
@@ -36,8 +38,8 @@ internal sealed class WorkspaceRegistryTopologyTestContext : IDisposable
             Session,
             Registry,
             Policy,
-            new SuccessfulOnboardingPort(),
-            new NullRecoveryUi(),
+            onboarding ?? new SuccessfulOnboardingPort(),
+            recoveryUi ?? new NullRecoveryUi(),
             new SuccessfulReplicaRecovery(),
             new WorkspacePathGrantStore(Picker),
             ProductDataRoot,

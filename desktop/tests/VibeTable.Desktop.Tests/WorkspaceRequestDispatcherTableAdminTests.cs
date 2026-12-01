@@ -10,6 +10,75 @@ namespace VibeTable.Desktop.Tests;
 public sealed class WorkspaceTableRequestControllerTests
 {
     [TestMethod]
+    public async Task DeleteTableUsesAuthorityRevisionBeforePublishingTheNewCatalog()
+    {
+        var transport = new SchemaCaptureTransport();
+        await using var client = new JsonRpcClient(transport);
+        using var gateway = new JsonRpcProductDataGateway(client);
+        var sink = new FakeWebReplySink();
+        var tables = new FakeTableRpcGateway
+        {
+            ListTablesResult = new TableSummary(["remaining"], [], new Dictionary<string, string> { ["remaining"] = "Remaining" }),
+        };
+        var controller = new WorkspaceTableRequestController(new TableWorkspaceService(tables),
+            new FakeDatabasePicker("local://configured"), sink, () => gateway, NoDatabaseOpenRoute.Instance);
+        await controller.DispatchAsync(new RoutedWebRequest("tableAdmin.deleteRequested", "delete-orders",
+            JsonSerializer.SerializeToElement(new { collection = "orders", expectedRevision = "obsolete" }), ""));
+
+        CollectionAssert.AreEqual(new[] { "schema.getTable", "schema.delete" }, transport.Calls.Select(call => call.Method).ToArray());
+        var deletion = transport.Calls[1].Parameters;
+        Assert.AreEqual("orders", deletion.GetProperty("tableId").GetString());
+        Assert.AreEqual("schema_1", deletion.GetProperty("expectedRevision").GetString());
+        var published = sink.Replies.ToArray();
+        Assert.HasCount(2, published);
+        Assert.IsTrue(published.All(reply => reply.Type == "database.collectionsChanged"));
+        Assert.AreEqual("delete-orders", published[0].RequestId);
+        var completed = JsonSerializer.SerializeToElement(published[0].Payload);
+        Assert.AreEqual("orders", completed.GetProperty("deletedTableId").GetString());
+        Assert.IsNull(published[1].RequestId);
+        var broadcast = JsonSerializer.SerializeToElement(published[1].Payload);
+        Assert.AreEqual("remaining", broadcast.GetProperty("tables")[0].GetString());
+        Assert.IsFalse(broadcast.TryGetProperty("deletedTableId", out _));
+    }
+
+    [TestMethod]
+    [DataRow("tableAdmin.duplicateRequested", "schema.table.create", -32150, "TABLE_DUPLICATE_UNSUPPORTED")]
+    [DataRow("tableAdmin.createRequested", "schema.table.create", -32603, "SCHEMA_APPLY_FAILED")]
+    [DataRow("tableAdmin.deleteRequested", "schema.delete", -32602, "BAD_PAYLOAD")]
+    [DataRow("tableAdmin.deleteRequested", "schema.delete", -32603, "SCHEMA_DELETE_FAILED")]
+    public async Task FailedSchemaMutationPublishesNoCatalogAndAllowsALaterRequest(
+        string requestType, string method, int rpcError, string expectedCode)
+    {
+        var transport = new SchemaCaptureTransport();
+        if (rpcError == -32150)
+            transport.CreateTableProductError = "schema.table.duplicate_unsupported";
+        else
+            transport.Failure = (method, rpcError);
+        await using var client = new JsonRpcClient(transport);
+        using var gateway = new JsonRpcProductDataGateway(client);
+        var sink = new FakeWebReplySink();
+        var tables = new FakeTableRpcGateway
+        {
+            ListTablesResult = new TableSummary(["tbl_created"], [], new Dictionary<string, string> { ["tbl_created"] = "Copy" }),
+        };
+        var controller = new WorkspaceTableRequestController(new TableWorkspaceService(tables), new FakeDatabasePicker("local://configured"),
+            sink, () => gateway, NoDatabaseOpenRoute.Instance);
+        var intent = JsonSerializer.SerializeToElement(new { displayName = "Copy", collection = "original" });
+        await controller.DispatchAsync(new RoutedWebRequest(requestType, "failed", intent, ""));
+        var failure = sink.Replies.Single();
+        Assert.AreEqual("operation.failed", failure.Type);
+        Assert.AreEqual("failed", failure.RequestId);
+        Assert.AreEqual(expectedCode, JsonSerializer.SerializeToElement(failure.Payload).GetProperty("code").GetString());
+
+        transport.Failure = null;
+        transport.CreateTableProductError = null;
+        await controller.DispatchAsync(new RoutedWebRequest("tableAdmin.createRequested", "retry", intent, ""));
+        var recovery = sink.Replies.Single(reply => reply.RequestId == "retry");
+        Assert.AreEqual("database.collectionsChanged", recovery.Type);
+        Assert.AreEqual("tbl_created", JsonSerializer.SerializeToElement(recovery.Payload).GetProperty("createdTableId").GetString());
+    }
+
+    [TestMethod]
     public async Task CreateTable_MapsAuthorityDuplicateNameToAFriendlyFailure()
     {
         var tableGateway = new FakeTableRpcGateway
@@ -566,6 +635,7 @@ public sealed class WorkspaceTableRequestControllerTests
 
         /// <summary>When set, schema.table.create answers with this product error code.</summary>
         internal string? CreateTableProductError { get; set; }
+        internal (string Method, int Code)? Failure { get; set; }
 
         public Task<JsonElement?> ReadAsync(CancellationToken cancellationToken)
             => _incoming.Reader.ReadAsync(cancellationToken).AsTask();
@@ -621,6 +691,8 @@ public sealed class WorkspaceTableRequestControllerTests
                     },
                 })
                 : null;
+            if (Failure is { } fault && fault.Method == method)
+                error = JsonSerializer.SerializeToElement(new { code = fault.Code, message = "authority rejected the operation" });
             JsonElement response = error is null
                 ? JsonSerializer.SerializeToElement(new { jsonrpc = "2.0", id, result })
                 : JsonSerializer.SerializeToElement(new { jsonrpc = "2.0", id, error });

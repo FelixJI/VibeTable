@@ -450,6 +450,43 @@ describe("WorkspaceView", () => {
     }
   });
 
+  it("polls a projected running import, cancels it through the host and stops polling on its terminal receipt", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    try {
+      const record = makeRecordingBridge();
+      setHostBridgeForTesting(record.bridge);
+      const { wrapper } = await mountImportsPage(record);
+      const history = () => record.posted.filter(item => item.type === "data.importHistory");
+      const row = {
+        ...makeBaseImportHistoryPayload().items[0]!, state: "running", commitState: "unknown",
+        createdCount: null, updatedCount: null, finishedAt: null,
+      };
+      const refresh = async (entry: typeof row | (Omit<typeof row, "finishedAt"> & { finishedAt: string })) => {
+        record.emit({ type: "data.importHistory", requestId: history().at(-1)!.requestId, payload: { items: [entry] } });
+        await flushPromises();
+      };
+      await wrapper.get('[data-testid="import-history-refresh"]').trigger("click");
+      await refresh(row);
+      const beforePoll = history().length;
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(history()).toHaveLength(beforePoll + 1);
+      await refresh(row);
+
+      await wrapper.get('[data-testid="import-history-cancel"]').trigger("click");
+      const cancel = record.posted.filter(item => item.type === "task.cancel");
+      expect(cancel.map(item => item.payload)).toEqual([{ taskId: row.taskId }]);
+      record.emit({ type: "task.cancel", requestId: cancel[0]!.requestId, payload: {} });
+      await flushPromises();
+      expect(history()).toHaveLength(beforePoll + 2);
+      await refresh({ ...row, state: "cancelled", finishedAt: "2026-10-04T08:00:05Z" });
+      expect(wrapper.find('[data-testid="import-history-cancel"]').exists()).toBe(false);
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(history()).toHaveLength(beforePoll + 2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("mounts and calls service.init() for every service without errors", async () => {
     const { bridge } = makeRecordingBridge();
     setHostBridgeForTesting(bridge);
@@ -2547,6 +2584,31 @@ describe("WorkspaceView", () => {
     expect(wrapper.find('[data-testid="edit-rejection-notice"]').exists()).toBe(false);
   });
 
+  it.each([
+    ["failed", "公式重算失败：不能写回"],
+    ["cancelled", "公式重算已取消"],
+    ["succeeded", "公式重算完成"],
+  ] as const)("announces a %s formula backfill once despite duplicate delivery", async (state, message) => {
+    const { bridge, emit } = makeRecordingBridge();
+    setHostBridgeForTesting(bridge);
+    const workspace = useWorkspaceStore();
+    workspace.setOpened([{ collection: "orders" }], { orders: "Orders" });
+    workspace.selectTable("orders");
+    mountView();
+    await flushPromises();
+    const terminal = { type: "task.changed", payload: { contractVersion: "2.0", topic: "task.changed",
+      eventId: "backfill-terminal", sequence: 12, occurredAt: "2026-07-24T08:30:00Z", taskId: "formula-orders",
+      taskType: "formulaBackfill", state, progress: 1, cursor: "100",
+      error: state === "failed" ? { code: "write_failed", message: "不能写回", retryable: false, details: {} } : null } };
+    emit(terminal);
+    await flushPromises();
+    emit(terminal);
+    await flushPromises();
+    const notifications = Array.from(document.querySelectorAll(".n-message__content"))
+      .filter(item => item.textContent.includes(message));
+    expect(notifications).toHaveLength(1);
+  });
+
   it("shows authoritative formula backfill progress from task.changed", async () => {
     const { bridge, emit } = makeRecordingBridge();
     setHostBridgeForTesting(bridge);
@@ -2968,6 +3030,44 @@ describe("WorkspaceView", () => {
 
     expect(wrapper.find('[data-testid="realtime-task-progress"]').exists()).toBe(false);
     expect(wrapper.text()).not.toContain("旧值将在重算完成后刷新");
+  });
+
+  it("opens the field identified by a column menu and routes history to the clicked cell or row", async () => {
+    const { bridge, posted } = makeRecordingBridge();
+    setHostBridgeForTesting(bridge);
+    const workspace = useWorkspaceStore();
+    workspace.setOpened([{ collection: "orders" }], { orders: "Orders" });
+    workspace.selectTable("orders");
+    const wrapper = mountView();
+    await flushPromises();
+    useTableStore().setDatasetReady({
+      table: "orders",
+      columns: [{ name: "status", fieldId: "fld-status", title: "状态", dataType: "text", editable: true, nullable: true }],
+      rows: [{ rowKey: "row-7", status: "draft" }], offset: 0, limit: 100, totalRows: 1, mode: "remote",
+    });
+    const grid = wrapper.getComponent(GridHost);
+    const selectMenu = async (key: string) => {
+      await flushPromises();
+      const menu = wrapper.findAllComponents(NDropdown).find(
+        item => item.props("trigger") === "manual" && item.props("show"),
+      )!;
+      expect(menu.props("options")).toContainEqual(expect.objectContaining({ key }));
+      menu.vm.$emit("select", key);
+      await flushPromises();
+      expect(menu.props("show")).toBe(false);
+    };
+    for (const scope of ["cell", "row"] as const) {
+      grid.vm.$emit("rowContext", { rowKey: "row-7", field: "status", x: 24, y: 32 });
+      await selectMenu(`history:${scope}`);
+      expect(posted.filter(item => item.type === "history.queryRequested").at(-1)?.payload)
+        .toMatchObject({ collection: "orders", scope, itemId: "row-7" });
+      if (scope === "cell") expect(useRevisionHistoryStore().field).toBe("status");
+      useRevisionHistoryStore().close();
+    }
+    grid.vm.$emit("columnContext", { field: "status", x: 24, y: 0 });
+    await selectMenu("settings");
+    expect(posted.filter(item => item.type === "field.settings.describe").at(-1)?.payload)
+      .toMatchObject({ tableId: "orders", fieldId: "fld-status" });
   });
 
   it("closes the controlled grid context menu when Esc requests show=false", async () => {
@@ -3449,6 +3549,62 @@ describe("WorkspaceView", () => {
     ]));
   });
 
+  it("retains staged relation targets after a rejected preview and commits the retried selection", async () => {
+    const descriptor: NormalizedRelationDescriptor = {
+      relationId: "orders.tags", fieldRef: "tags", sourceCollection: "orders", kind: "m2m",
+      relatedCollection: "tags", unique: false, nullable: true, onDelete: "nullify", preset: "standard",
+      selfRelation: false, managed: true, state: "valid", diagnostics: [],
+    };
+    const target = { collection: "tags", itemId: "urgent", label: "加急" };
+    const column = { name: "tags", title: "标签", fieldId: "orders.tags", kind: "relation" as const,
+      relationId: descriptor.relationId, dataType: "text" as const, editable: true, nullable: true };
+    const schema = { collection: "orders", primaryKey: "id", columns: [column], normalizedRelations: [descriptor],
+      schemaRevision: "s", permissionRevision: "p", capabilityHash: "c", lookupRevision: "l" };
+    let allowChange = false;
+    const request = vi.fn(async (method: string, payload: { requestGeneration?: number; adds?: unknown[] }) => {
+      switch (method) {
+        case "schema.describe": return { contract: "vibetable.schema-describe.v1", collection: "orders", requestGeneration: payload.requestGeneration, schema,
+          capabilities: { contract: "vibetable.relation-capabilities.v1", relationReadV1: true, relationEditV1: true, lookupQueryV1: true } };
+        case "lookup.list": return { collection: "orders", definitions: [], lookupRevision: "l" };
+        case "relation.searchTargets": return { items: [target], total: 1 };
+        case "relation.previewDelta": return payload.adds?.length && !allowChange
+          ? { canApply: false, diagnostics: [{ message: "标签已锁定" }] }
+          : { canApply: true, current: [], diagnostics: [] };
+        case "relation.applyDelta": return { outcome: "committed", current: [target] };
+        default: throw new Error(method);
+      }
+    });
+    const { bridge } = makeRecordingBridge();
+    setHostBridgeForTesting(Object.assign(bridge, { request }));
+    const workspace = useWorkspaceStore();
+    workspace.setOpened([{ collection: "orders" }], { orders: "订单" });
+    workspace.selectTable("orders");
+    const table = useTableStore();
+    table.appendPage({ table: "orders", columns: [column], rows: [{ rowKey: "row-1", tags: [] }],
+      offset: 0, limit: 1, totalRows: 1, mode: "remote" });
+    const wrapper = mountView();
+    await flushPromises();
+    wrapper.getComponent(GridHost).vm.$emit("relationEdit", { rowKey: "row-1", field: "tags", descriptor, value: [] });
+    await flushPromises();
+    const candidate = document.querySelector<HTMLButtonElement>(".relation-editor__candidate")!;
+    candidate.click();
+    await flushPromises();
+    expect(candidate.getAttribute("aria-pressed")).toBe("true");
+    const editor = wrapper.getComponent(RelationEditorPanel);
+    editor.vm.$emit("apply");
+    await flushPromises();
+    expect(editor.props("error")).toBe("标签已锁定");
+    expect(table.allRows[0]?.tags).toEqual([]);
+    expect(request.mock.calls.map(([method]) => method)).not.toContain("relation.applyDelta");
+    allowChange = true;
+    editor.vm.$emit("apply");
+    await flushPromises();
+    const previews = request.mock.calls.filter(([method]) => method === "relation.previewDelta");
+    expect(request).toHaveBeenCalledWith("relation.applyDelta", previews.at(-1)![1]);
+    expect(table.allRows[0]?.tags).toEqual([target]);
+    expect(wrapper.findComponent(RelationEditorPanel).exists()).toBe(false);
+  });
+
   it("creates a visual relation target and applies it as one target object", async () => {
     const descriptor: NormalizedRelationDescriptor = {
       relationId: "orders.contract", fieldRef: "contract", sourceCollection: "orders", kind: "m2o",
@@ -3864,6 +4020,43 @@ describe("WorkspaceView", () => {
         },
       },
     });
+  });
+
+  it("collapses grouped rows and requests the next authoritative group page", async () => {
+    configureWorkspaceEpochPair();
+    const { bridge, posted, emit } = makeRecordingBridge();
+    setHostBridgeForTesting(bridge);
+    const workspace = useWorkspaceStore();
+    workspace.setOpened([{ collection: "orders" }], { orders: "Orders" });
+    workspace.selectTable("orders");
+    const wrapper = mountView();
+    await flushPromises();
+    const table = useTableStore();
+    table.schema = ["region", "status"].map(name => ({
+      name, title: name, dataType: "text", editable: false, nullable: true,
+    }));
+    await flushPromises();
+    const presets = posted.filter(item => item.type === "preset.list").at(-1)!;
+    const layout = posted.filter(item => item.type === "gridState.get").at(-1)!;
+    emit({ type: "preset.list", requestId: presets.requestId, payload: { collection: "orders", presets: [] } });
+    emit({ type: "gridState.get", requestId: layout.requestId, payload: { state: {}, revision: "layout-1", conflict: false } });
+    await flushPromises();
+    const controls = wrapper.getComponent({ name: "ViewQueryControls" });
+    controls.vm.$emit("change", { filters: [], summaries: [], visibleFields: ["region", "status"], groups: ["region", "status"].map(field => ({ field, direction: "asc", bucket: "value" })) });
+    await flushPromises();
+    table.viewGroups = [
+      { key: ["华北", "草稿"], count: 2, summaries: [] },
+      { key: ["华北", "已完成"], count: 3, summaries: [] },
+    ];
+    table.hasMoreViewGroups = true;
+    await flushPromises();
+    const toggle = wrapper.get(".group-toggle");
+    await toggle.trigger("click");
+    expect(toggle.attributes("aria-expanded")).toBe("false");
+    await wrapper.get('[data-testid="view-group-more"]').trigger("click");
+    await flushPromises();
+    const queries = posted.filter(item => item.type === "table.queryRequested");
+    expect(queries.at(-1)?.payload).toMatchObject({ table: "orders", query: { groupOffset: 2 } });
   });
 
   it("opens whole-table history from the toolbar when there is no row or cell selection", async () => {
@@ -4911,6 +5104,94 @@ describe("WorkspaceView", () => {
     await vi.waitFor(() => {
       expect(document.activeElement).toBe(trigger);
     });
+  });
+
+  it("loads the next lookup provenance page and queries the selected target by its own primary key", async () => {
+    const { bridge, posted, emit } = makeRecordingBridge();
+    setHostBridgeForTesting(bridge);
+    const workspace = useWorkspaceStore();
+    workspace.setOpened([{ collection: "orders" }, { collection: "customers" }], { orders: "订单", customers: "客户" });
+    workspace.selectTable("orders");
+    useUiStore().navigate("tables");
+    const wrapper = mountView();
+    await flushPromises();
+    const relations = useRelationLookupStore();
+    const schema = { collection: "orders", primaryKey: "id", columns: [], normalizedRelations: [],
+      schemaRevision: "s1", permissionRevision: "p1", capabilityHash: "cap", lookupRevision: "l1" };
+    relations.schema = schema;
+    relations.capabilities = { contract: "vibetable.relation-capabilities.v1", relationReadV1: true,
+      relationEditV1: true, lookupQueryV1: true };
+    const source = (itemId: string, recordLabel: string) => ({
+      collection: "customers", collectionLabel: "客户", itemId, recordLabel, fieldId: "fld-name",
+      fieldLabel: "名称", value: recordLabel,
+    });
+    wrapper.getComponent(GridHost).vm.$emit("lookupSourcePage", {
+      fieldRef: "customer-name", sourceRecordId: "order-1",
+      cell: { state: "ok", value: "A、B", diagnostic: null, provenance: [source("a", "第一条")],
+        provenanceTotal: 2, provenanceTotalKnown: true, provenanceOffset: 0, provenanceLimit: 1, provenanceHasMore: true },
+    });
+    await flushPromises();
+    const dialog = document.querySelector<HTMLElement>('[data-testid="lookup-sources-panel"]')!;
+    dialog.querySelector<HTMLButtonElement>("footer button")!.click();
+    await flushPromises();
+    const more = posted.filter(item => item.type === "lookup.valuePage").at(-1)!;
+    expect(more.payload).toMatchObject({ collection: "orders", fieldRef: "customer-name", sourceRecordId: "order-1",
+      offset: 1, schemaRevision: "s1", permissionRevision: "p1", lookupRevision: "l1" });
+    emit({ type: "lookup.valuePage", requestId: more.requestId, payload: {
+      state: "ok", value: "A、B", diagnostic: null, provenance: [source("b", "第二条")],
+      provenanceTotal: 2, provenanceTotalKnown: true, provenanceOffset: 1, provenanceLimit: 100, provenanceHasMore: false,
+    } });
+    await flushPromises();
+    const second = dialog.querySelectorAll<HTMLButtonElement>("li button")[1]!;
+    expect(second.textContent).toContain("第二条");
+    second.click();
+    await flushPromises();
+    expect(workspace.currentTable).toBe("customers");
+    relations.schema = { ...schema, collection: "customers", primaryKey: "public_id" };
+    await flushPromises();
+    expect(posted).toContainEqual({ type: "table.queryRequested", payload: { table: "customers", query: {
+      filters: [{ field: "public_id", operator: "eq", value: "b" }], sorts: [], offset: 0, limit: 1,
+    } } });
+  });
+
+  it("opens content from the record identity revalidated by search after the matching grid row arrives", async () => {
+    const { bridge, posted } = makeRecordingBridge();
+    setHostBridgeForTesting(bridge);
+    const workspace = useWorkspaceStore();
+    workspace.setOpened([{ collection: "orders" }], { orders: "订单" });
+    useUiStore().navigate("search");
+    const indexed = {
+      contractVersion: "1.0", hitId: "record-hit", kind: "record", canonicalId: "record-1", title: "订单",
+      snippet: null, highlights: [], sourceRevision: "old", revisionTime: "2026-08-12T00:00:00Z", score: 1, metadata: [],
+      openTarget: { kind: "record", tableId: "orders", recordId: "old-row", fieldId: null, documentId: null },
+    };
+    const verified = { ...indexed, openTarget: { ...indexed.openTarget, recordId: "current-row" } };
+    const request = vi.fn(async (action: { method: string }) =>
+      action.method === "workspaceSearch.resolveHit" ? { status: "current", hit: verified } : {});
+    const wrapper = mountView();
+    await flushPromises();
+    setWorkspaceV2UiPort({ request } as unknown as WorkspaceV2UiPort);
+    const selected = vi.fn();
+    const row = document.createElement("div");
+    mockTabulatorRef.current.getRows = () => [{
+      getIndex: () => "current-row", scrollTo: async () => {}, select: selected, getElement: () => row,
+    }];
+    wrapper.getComponent({ name: "WorkspaceSearchView" }).vm.$emit("open", indexed);
+    await flushPromises();
+    expect(request).toHaveBeenCalledWith(expect.objectContaining({ method: "workspaceSearch.resolveHit" }));
+    expect(workspace.currentTable).toBe("orders");
+    useRelationLookupStore().schema = { collection: "orders", primaryKey: "id", columns: [], normalizedRelations: [],
+      schemaRevision: "s", permissionRevision: "p", capabilityHash: "c", lookupRevision: "l" };
+    await flushPromises();
+    expect(posted).toContainEqual({ type: "table.queryRequested", payload: { table: "orders", query: {
+      filters: [{ field: "id", operator: "eq", value: "current-row" }], sorts: [], offset: 0, limit: 1,
+    } } });
+    useTableStore().setDatasetReady({ table: "orders",
+      columns: [{ name: "name", title: "名称", editable: false, nullable: false, dataType: "text" }],
+      rows: [{ rowKey: "current-row", name: "订单" }], offset: 0, limit: 1, totalRows: 1, mode: "remote" });
+    await flushPromises();
+    expect(selected).toHaveBeenCalledOnce();
+    expect(wrapper.getComponent(ContentRecordPanel).props()).toMatchObject({ show: true, row: { rowKey: "current-row" } });
   });
 
   it("focuses the lookup source dialog through its public grid event", async () => {

@@ -1926,6 +1926,15 @@
       "bridgeHost": true
     },
     {
+      "name": "update.downloadProgress",
+      "family": "releaseUpdate",
+      "status": "active",
+      "routerWeb": false,
+      "routerHost": true,
+      "bridgeWeb": false,
+      "bridgeHost": true
+    },
+    {
       "name": "update.install",
       "family": "releaseUpdate",
       "status": "active",

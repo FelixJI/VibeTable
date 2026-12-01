@@ -14,6 +14,62 @@ public sealed class WorkspaceReplicaRecoveryServiceTests
     private static readonly TimeSpan SignalTimeout = TimeSpan.FromSeconds(5);
 
     [TestMethod]
+    public async Task ReplicaInitializationCanRetryAfterTheSidecarReturnsAnInvalidReceipt()
+    {
+        using var fixture = new ReplicaFixture(removeActivity: false);
+        int attempts = 0;
+        fixture.Runner.Handler = start =>
+        {
+            Assert.AreEqual("--initialize-workspace-replica", start.ArgumentList.Single());
+            Assert.AreEqual(fixture.Workspace.SelectedRoot, start.Environment["VIBETABLE_REPLICA_ROOT"]);
+            return ++attempts == 1
+                ? new TrustedSidecarProcessResult(0, "interrupted receipt")
+                : Success("initialize", fixture.Workspace.WorkspaceId, null, "healthy", 7, 7);
+        };
+        var failed = await Assert.ThrowsExactlyAsync<WorkspaceRegistryException>(() =>
+            fixture.Service.InitializeAsync(fixture.Workspace, CancellationToken.None));
+        Assert.AreEqual("workspace.replica_response_invalid", failed.Code);
+
+        var receipt = await fixture.Service.InitializeAsync(fixture.Workspace, CancellationToken.None);
+        Assert.AreEqual(7UL, receipt.MutationRevision);
+        Assert.AreEqual(fixture.Workspace.WorkspaceId, receipt.WorkspaceId);
+        Assert.AreEqual(2, attempts);
+    }
+
+    [TestMethod]
+    public async Task VerifyRefusesAReplacementWorkspaceAtTheRegisteredReplicaPath()
+    {
+        using var fixture = new ReplicaFixture(removeActivity: false);
+        var replacement = WorkspaceLayout.Create(Path.Combine(fixture.Root, "replacement"), "Another workspace",
+            WorkspaceStorageMode.Direct, WorkspaceEncryptionMode.None);
+        var moved = fixture.Workspace with { SelectedRoot = replacement.SelectedRoot };
+
+        var error = await Assert.ThrowsExactlyAsync<WorkspaceRegistryException>(() =>
+            fixture.Service.VerifyAsync(moved, CancellationToken.None));
+
+        Assert.AreEqual("workspace.identity_mismatch", error.Code);
+        Assert.IsNull(fixture.Runner.StartInfo);
+        Assert.AreEqual(replacement.Manifest.WorkspaceId, WorkspaceLayout.ReadManifest(moved.SelectedRoot).WorkspaceId);
+        Assert.AreEqual(fixture.Workspace.WorkspaceId, WorkspaceLayout.ReadManifest(moved.ActivityRoot!).WorkspaceId);
+    }
+
+    [TestMethod]
+    public async Task FailedPreparationOfTheActivityDirectoryPreservesTheReplicaAndItsOccupant()
+    {
+        using var fixture = new ReplicaFixture(removeActivity: true);
+        string occupied = Path.Combine(fixture.Root, "occupied");
+        File.WriteAllText(occupied, "keep");
+        var workspace = fixture.Workspace with { ActivityRoot = Path.Combine(occupied, "activity") };
+        Assert.IsTrue(fixture.Service.RequiresRecovery(workspace));
+        var error = await Assert.ThrowsExactlyAsync<WorkspaceRegistryException>(() =>
+            fixture.Service.RecoverAndPublishAsync(workspace, CancellationToken.None));
+        Assert.AreEqual("replica.recovery_install_failed", error.Code);
+        Assert.AreEqual("keep", File.ReadAllText(occupied));
+        Assert.IsNull(fixture.Runner.StartInfo);
+        Assert.AreEqual(workspace.WorkspaceId, WorkspaceLayout.ReadManifest(workspace.SelectedRoot).WorkspaceId);
+    }
+
+    [TestMethod]
     public async Task VerifyUsesLocalActivityDataDirAndReturnsRequiredRevision()
     {
         using var fixture = new ReplicaFixture(removeActivity: false);
@@ -542,6 +598,28 @@ public sealed class WorkspaceReplicaRecoveryServiceTests
             Path.GetFullPath(fixture.Workspace.ActivityRoot!),
             receipt.ActivityRoot);
         Assert.IsTrue(Directory.Exists(receipt.ActivityRoot));
+    }
+
+    [TestMethod]
+    public async Task OpeningAWorkspaceRebuildsItsReleasedActivityCacheOnce()
+    {
+        using var fixture = new ReplicaFixture(removeActivity: true);
+        int recoveries = 0;
+        fixture.Runner.Handler = start =>
+        {
+            recoveries++;
+            string staging = start.Environment["VIBETABLE_ACTIVITY_ROOT"]!;
+            CreateRecoveredLayout(fixture.Workspace.SelectedRoot, staging);
+            return Success("recover", fixture.Workspace.WorkspaceId, staging, "restored");
+        };
+        var hook = new WorkspaceReplicaPreOpenHook(fixture.Service, new WorkspaceRepositoryOnboardingService(
+            fixture.Options, _ => new WorkspaceRepositoryAuthority(1, Guid.NewGuid()), fixture.Runner), new NoopRecoveryUi());
+
+        await hook.PrepareAsync(fixture.Workspace, CancellationToken.None);
+        Assert.IsFalse(fixture.Service.RequiresRecovery(fixture.Workspace));
+        Assert.AreEqual(fixture.Workspace.WorkspaceId, WorkspaceLayout.ReadManifest(fixture.Workspace.ActivityRoot!).WorkspaceId);
+        await hook.PrepareAsync(fixture.Workspace, CancellationToken.None);
+        Assert.AreEqual(1, recoveries);
     }
 
     [TestMethod]

@@ -33,6 +33,23 @@ public sealed class WorkspaceProductControllerInterfaceTests
     }
 
     [TestMethod]
+    public async Task SnapshotImportReportsCancelledSelectionAndRetiredPlanWithoutOpeningAWorkspace()
+    {
+        using var fixture = new Fixture();
+        await fixture.Controller.DispatchAsync(Request("snapshot.inspectPackage", "cancelled",
+            new { pathGrant = WorkspacePathGrantStore.SnapshotImportSentinel, credential = (string?)null }));
+        await fixture.Controller.DispatchAsync(Request("snapshot.import", "retired",
+            new { planId = Guid.NewGuid(), credential = (string?)null, targetMode = "newWorkspace", targetWorkspaceId = (string?)null }));
+        await fixture.Controller.DispatchAsync(Request("snapshot.openAsNewWorkspace", "closed",
+            new { snapshotId = Guid.NewGuid() }));
+        CollectionAssert.AreEqual(new[] { "cancelled", "retired", "closed" }, fixture.Reply.RequestIds);
+        CollectionAssert.AreEqual(new[] { "workspace.path_selection_cancelled", "snapshot.import_plan_stale", "workspace.session_required" },
+            fixture.Reply.Responses.Select(response => response.GetProperty("error").GetProperty("code").GetString()).ToArray());
+        Assert.IsNull(fixture.Session.CurrentSession.WorkspaceId);
+        Assert.AreEqual(0, fixture.Bootstrap.PostCount);
+    }
+
+    [TestMethod]
     public async Task DispatchPreservesTheStableWorkspaceActivationTimeoutCode()
     {
         using var fixture = new Fixture();
@@ -126,6 +143,125 @@ public sealed class WorkspaceProductControllerInterfaceTests
                 WorkspaceOpenMode.Writable,
                 switching: false,
                 cancelled.Token));
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task ReplicaQueryAcceptsOnlyTheEpochThatRequestedDurableStatus(bool changeEpoch)
+    {
+        using var topology = new WorkspaceRegistryTopologyTestContext("vibetable-replica-status-");
+        using var fixture = new Fixture();
+        var registered = topology.AddDirectWorkspace("Replica");
+        var session = OpenSession(registered.WorkspaceId, 8);
+        fixture.Session.CurrentSession = session;
+        fixture.Session.CurrentWorkspace = registered with { ActivityRoot = Path.Combine(topology.Root, "active") };
+        fixture.Session.Capabilities = Capabilities(session, "replica.status");
+        using var handler = new RecordingHandler(request =>
+        {
+            using var rpc = JsonDocument.Parse(request.Content!.ReadAsStringAsync().GetAwaiter().GetResult());
+            var call = rpc.RootElement;
+            var wire = call.GetProperty("wire");
+            Assert.AreEqual("replica.status", call.GetProperty("method").GetString());
+            Assert.AreEqual(session.SessionEpoch, wire.GetProperty("sessionEpoch").GetUInt64());
+            if (changeEpoch)
+                fixture.Session.CurrentSession = session with { SessionEpoch = session.SessionEpoch + 1 };
+            return JsonResponse(call.GetProperty("id").GetString()!, wire,
+                """{"coordinationStrength":"advisory","pendingSync":false,"syncState":"replicated"}""");
+        });
+        using var gateway = Gateway(handler);
+        fixture.Session.Gateway = gateway;
+        var query = new WorkspaceReplicaStatusQuery(fixture.Session);
+        var read = query.ReadAsync(registered.WorkspaceId, session.SessionEpoch, CancellationToken.None);
+        if (changeEpoch)
+        {
+            await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => read);
+        }
+        else
+        {
+            var envelope = await read;
+            Assert.AreEqual("replicated", envelope.Status.SyncState);
+            Assert.IsFalse(envelope.Status.PendingSync);
+            Assert.AreEqual(registered.WorkspaceId, envelope.Wire.GetProperty("workspaceId").GetGuid());
+        }
+    }
+
+    [TestMethod]
+    public async Task StorageRequestPublishesBootstrapOnlyAfterConfirmedRelocation()
+    {
+        using var topology = new WorkspaceRegistryTopologyTestContext("vibetable-storage-dispatch-");
+        var workspace = topology.AddDirectWorkspace("Selected");
+        string target = Path.Combine(topology.Root, "relocated");
+        topology.Picker.SelectedRoot = target;
+        using var fixture = new Fixture(topology.Picker, topology);
+        await fixture.Controller.DispatchAsync(Request("workspace.storage.preview", "preview", new
+        {
+            workspaceId = workspace.WorkspaceId, action = "relocate", targetMode = "direct",
+            selectedRootGrant = "host-picker://workspace-root",
+        }));
+        var preview = fixture.Reply.Responses.Single();
+        Assert.IsTrue(preview.GetProperty("ok").GetBoolean(), preview.GetRawText());
+        Guid planId = preview.GetProperty("result").GetProperty("planId").GetGuid();
+        await fixture.Controller.DispatchAsync(Request("workspace.storage.apply", "typo",
+            new { planId, confirmation = "Other" }));
+        var rejected = fixture.Reply.Responses.Last();
+        Assert.AreEqual("workspace.storage_confirmation_mismatch",
+            rejected.GetProperty("error").GetProperty("code").GetString());
+        Assert.AreEqual(workspace.SelectedRoot, topology.Registry.List().Single().SelectedRoot);
+        Assert.AreEqual(0, fixture.Bootstrap.PostCount);
+
+        await fixture.Controller.DispatchAsync(Request("workspace.storage.apply", "confirmed",
+            new { planId, confirmation = workspace.DisplayName }));
+
+        Assert.AreEqual("applied",
+            fixture.Reply.Responses.Last().GetProperty("result").GetProperty("status").GetString());
+        Assert.AreEqual(target, topology.Registry.List().Single().SelectedRoot);
+        Assert.AreEqual(workspace.WorkspaceId, WorkspaceLayout.ReadManifest(target).WorkspaceId);
+        Assert.AreEqual(1, topology.Picker.WorkspacePickCount);
+        Assert.AreEqual(1, fixture.Bootstrap.PostCount);
+    }
+
+    [TestMethod]
+    [DataRow("snapshot.applyRestore", "prepared", false)]
+    [DataRow("repository.applyKeyRotation", "hostRestartRequired", false)]
+    [DataRow("snapshot.applyRestore", "prepared", true)]
+    [DataRow("repository.applyKeyRotation", "hostRestartRequired", true)]
+    public async Task MaintenanceAcknowledgesOldEpochBeforeRestarting(string method, string state, bool restartFails)
+    {
+        using var fixture = new Fixture();
+        var session = OpenSession(Guid.NewGuid(), 12);
+        var scope = ScopeFor(session, 1);
+        JsonElement wire = RequestWire(scope);
+        using var handler = new RecordingHandler(_ =>
+            JsonResponse("maintenance", wire, JsonSerializer.Serialize(new { state })));
+        using var gateway = Gateway(handler);
+        fixture.Session.CurrentSession = session;
+        fixture.Session.Gateway = gateway;
+        fixture.Session.Capabilities = Capabilities(session, method);
+        bool released = false;
+        fixture.Session.Lease = new WorkspaceRequestEpochLease(scope, CancellationToken.None, () => released = true);
+        string? restart = null;
+        fixture.Session.OnRestart = (action, id, epoch) =>
+        {
+            Assert.IsTrue(released, "A held lease would block the restart drain.");
+            Assert.AreEqual("maintenance", fixture.Reply.RequestIds.Single());
+            Assert.IsTrue(fixture.Reply.Responses.Single().GetProperty("ok").GetBoolean());
+            Assert.AreEqual(scope.WorkspaceId, id);
+            Assert.AreEqual(scope.SessionEpoch, epoch);
+            restart = action;
+            if (restartFails) throw new IOException("test path must stay private");
+        };
+        fixture.Host.RecordErrors = restartFails;
+
+        await fixture.Controller.DispatchAsync(Request(method, "maintenance", scope: scope));
+
+        Assert.AreEqual(method, restart);
+        Assert.AreEqual(1, fixture.Bootstrap.PostCount);
+        if (restartFails)
+        {
+            StringAssert.Contains(fixture.Host.LastError!, nameof(IOException));
+            Assert.IsFalse(fixture.Host.LastError!.Contains("test path"));
+        }
     }
 
     [TestMethod]
@@ -774,14 +910,14 @@ public sealed class WorkspaceProductControllerInterfaceTests
             "vibetable-workspace-product-" + Guid.NewGuid().ToString("N"));
         private readonly WorkspaceSessionManager _brokerSessions;
 
-        public Fixture(IWorkspacePathPicker? picker = null)
+        public Fixture(IWorkspacePathPicker? picker = null, WorkspaceRegistryTopologyTestContext? topology = null)
         {
             Directory.CreateDirectory(_root);
-            var registry = new WorkspaceRegistry(_root);
+            var registry = topology?.Registry ?? new WorkspaceRegistry(_root);
             _brokerSessions = new WorkspaceSessionManager(
                 registry,
                 new UnusedRuntimeFactory());
-            WorkspaceProviderPolicy policy = WorkspaceProviderPolicy.CreateForTests(
+            WorkspaceProviderPolicy policy = topology?.Policy ?? WorkspaceProviderPolicy.CreateForTests(
                 new Dictionary<WorkspaceStorageKind, bool>
                 {
                     [WorkspaceStorageKind.Fixed] = true,
@@ -885,15 +1021,25 @@ public sealed class WorkspaceProductControllerInterfaceTests
             string reason,
             CancellationToken cancellationToken) => Task.FromResult(CurrentSession);
 
+        public Action<string, Guid, ulong>? OnRestart { get; set; }
+
         public Task<WorkspaceSessionV2> RestartAfterRestoreAsync(
             Guid workspaceId,
             ulong sessionEpoch,
-            CancellationToken cancellationToken) => Task.FromResult(CurrentSession);
+            CancellationToken cancellationToken)
+        {
+            OnRestart?.Invoke("snapshot.applyRestore", workspaceId, sessionEpoch);
+            return Task.FromResult(CurrentSession);
+        }
 
         public Task<WorkspaceSessionV2> RestartAfterHostMaintenanceAsync(
             Guid workspaceId,
             ulong sessionEpoch,
-            CancellationToken cancellationToken) => Task.FromResult(CurrentSession);
+            CancellationToken cancellationToken)
+        {
+            OnRestart?.Invoke("repository.applyKeyRotation", workspaceId, sessionEpoch);
+            return Task.FromResult(CurrentSession);
+        }
     }
 
     private sealed class FakeReply : IWorkspaceProductReplySink
@@ -935,7 +1081,13 @@ public sealed class WorkspaceProductControllerInterfaceTests
         }
 
         public void OpenProductWorkspaceWhenReady() => OpenProductWorkspaceCalls++;
-        public void WriteError(string message) => Assert.Fail(message);
+        internal bool RecordErrors { get; set; }
+        internal string? LastError { get; private set; }
+        public void WriteError(string message)
+        {
+            if (!RecordErrors) Assert.Fail(message);
+            LastError = message;
+        }
     }
 
     private sealed class FakeRegistryTopology : IWorkspaceRegistryTopologyController

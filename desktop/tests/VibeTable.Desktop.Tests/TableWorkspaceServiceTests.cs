@@ -40,6 +40,40 @@ namespace VibeTable.Desktop.Tests;
 public sealed class TableWorkspaceServiceTests
 {
     [TestMethod]
+    public async Task EditSchemaRefreshDiscardsThePreviousTableAndRecoversAfterAReadFailure()
+    {
+        var gateway = new FakeTableRpcGateway();
+        string[] tables = ["orders", "lines"];
+        gateway.DatabaseOpenResults["db"] = new DatabaseOpenResult(tables, [], TestDisplayNames.For(tables));
+        foreach (string table in tables)
+            gateway.SelectionProjectionResults[table] = Projection(table, BuildPages(table, 1, 1, "remote")[0]);
+        var service = new TableWorkspaceService(gateway);
+        var notices = new List<TableNotification>();
+        service.Notification += notices.Add;
+        await service.OpenDatabaseAsync("db");
+        Assert.IsTrue(await service.SelectTableAsync("orders"));
+        var delayed = new TaskCompletionSource<EditSchemaResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        gateway.EditSchemaOverride = (_, _) => delayed.Task;
+        var oldSchema = service.GetEditSchemaAsync("orders");
+        Assert.IsTrue(await service.SelectTableAsync("lines"));
+        notices.Clear();
+        delayed.SetResult(new EditSchemaResult("orders", "old", "id", true, true, []));
+        Assert.IsNull(await oldSchema);
+        Assert.IsEmpty(notices);
+
+        gateway.EditSchemaOverride = (_, _) => Task.FromException<EditSchemaResult>(new InvalidOperationException("schema offline"));
+        Assert.IsNull(await service.GetEditSchemaAsync("lines"));
+        Assert.AreEqual("table.editRejected", notices.Single().Type);
+        Assert.IsFalse(notices.Single().MutationResult!.Success);
+        notices.Clear();
+        var current = new EditSchemaResult("lines", "r2", "id", true, true, []);
+        gateway.EditSchemaOverride = (_, _) => Task.FromResult(current);
+        Assert.AreSame(current, await service.GetEditSchemaAsync("lines"));
+        Assert.AreEqual("table.editSchemaLoaded", notices.Single().Type);
+        Assert.AreSame(current, notices.Single().MutationResult!.Result);
+    }
+
+    [TestMethod]
     public async Task OpenDatabaseAsync_ForwardsPath_Verbatim_AndReturnsTables()
     {
         var gateway = new FakeTableRpcGateway();

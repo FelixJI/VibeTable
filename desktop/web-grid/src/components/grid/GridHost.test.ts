@@ -12,7 +12,7 @@ import { useViewQueryStore } from "@/stores/viewQueryStore";
 import { useRelationLookupStore } from "@/stores/relationLookupStore";
 import { useUiStore } from "@/stores/uiStore";
 import type { NormalizedRelationDescriptor } from "@/contracts";
-import { buildColumns } from "@/grid/createGrid";
+import { buildColumns, ROW_NUMBER_FIELD } from "@/grid/createGrid";
 import { setHostBridgeForTesting } from "@/services/bridgeContext";
 import type { HostBridge } from "@/bridge/hostBridge";
 
@@ -289,6 +289,37 @@ describe("GridHost history selection", () => {
     expect(cells.flatMap(({ status, owner }) => [status, owner])
       .every((cell) => cell.getAttribute("aria-selected") === "true")).toBe(true);
     expect(cells.every(({ notes }) => notes.getAttribute("aria-selected") === null)).toBe(true);
+  });
+
+  it("updates accessible cell selection and history scope as a range shrinks", () => {
+    const fields = [ROW_NUMBER_FIELD, "status", "owner"];
+    const rows = ["first", "second"].map((rowKey) => {
+      const cells = fields.map((field) => {
+        const element = document.createElement("div");
+        return { getField: () => field, getElement: () => element };
+      });
+      return { getData: () => ({ rowKey }), getCells: () => cells };
+    });
+    const runtime = vi.spyOn(tabulatorRuntime, "useTabulator").mockReturnValue({
+      tabulator: ref(null), dataApplying: ref(false), clearHeaderFilterForMenu: vi.fn(),
+    });
+    const wrapper = mount(GridHost, {
+      global: { provide: { [TABULATOR_INJECTION_KEY as symbol]: ref({ getRows: () => rows }) } },
+    });
+    try {
+      const host = wrapper.get(".tabulator-mount").element;
+      for (const row of rows) host.append(...row.getCells().map((cell) => cell.getElement()));
+      const change = runtime.mock.calls[0]![1]!.onRangeSelectionChanged!;
+      change({ rowKeys: ["first", "second"], fields });
+      expect(host.querySelectorAll('[aria-selected="true"]')).toHaveLength(4);
+      expect(wrapper.emitted("selectionChange")?.at(-1)).toEqual([{ scope: "multiple" }]);
+      change({ rowKeys: ["second"], fields: [ROW_NUMBER_FIELD, "owner"] });
+      expect(Array.from(host.querySelectorAll('[aria-selected="true"]'))).toEqual([rows[1]!.getCells()[2]!.getElement()]);
+      expect(wrapper.emitted("selectionChange")?.at(-1)).toEqual([{ scope: "cell", rowKey: "second", field: "owner" }]);
+    } finally {
+      wrapper.unmount();
+      runtime.mockRestore();
+    }
   });
 
   it("opens the structured JSON editor for an editable JSON cell", async () => {
@@ -627,6 +658,49 @@ describe("GridHost history selection", () => {
     ]);
     expect(wrapper.find('[data-testid="vt-header-menu"]').exists()).toBe(false);
     wrapper.unmount();
+  });
+
+  it("动态筛选分页失败后重新打开，显示最新选项并标明不可分组的字段", async () => {
+    const workspace = useWorkspaceStore();
+    workspace.setOpened([{ collection: "orders", metadata: {} }], { orders: "Orders" });
+    workspace.selectTable("orders");
+    useTableStore().setDatasetReady({
+      table: "orders",
+      columns: [
+        { name: "note", title: "备注", dataType: "text", editable: true, nullable: true },
+        { name: "detail", title: "详情", dataType: "text", editable: true, nullable: true, groupable: false },
+      ],
+      rows: [], offset: 0, limit: 100, totalRows: 0, mode: "remote",
+    });
+    const page = (label: string, hasMoreGroups: boolean) => ({
+      page: { rows: [], snapshot: { table: "orders" } },
+      groupRows: [{ key: [label], count: 1, summaries: [] }], groupOffset: 0, hasMoreGroups,
+    });
+    const request = vi.fn().mockResolvedValueOnce(page("北京", true))
+      .mockRejectedValueOnce(new Error("查询中断")).mockResolvedValueOnce(page("上海", false));
+    setHostBridgeForTesting({ request } as unknown as HostBridge);
+    const wrapper = mount(GridHost, { attachTo: document.body });
+    const open = async (field: string) => {
+      wrapper.get(".grid-wrapper").element.dispatchEvent(new CustomEvent("vt-header-menu", {
+        bubbles: true, detail: { field },
+      }));
+      await flushPromises();
+    };
+    try {
+      await open("note");
+      await wrapper.get('[data-testid="vt-header-menu-more"]').trigger("click");
+      await flushPromises();
+      expect(wrapper.get('[data-testid="vt-header-menu-error"]').text()).toContain("加载失败");
+      expect(request.mock.calls[1]?.[1]).toMatchObject({ view: { groupOffset: 1 } });
+      await open("note");
+      expect(wrapper.get(".vt-header-menu__option").text()).toContain("上海");
+      expect(wrapper.find('[data-testid="vt-header-menu-more"]').exists()).toBe(false);
+      await open("detail");
+      expect(wrapper.get('[data-testid="vt-header-menu-unavailable"]').text()).toContain("暂不支持按值筛选");
+      expect(request).toHaveBeenCalledTimes(3);
+    } finally {
+      wrapper.unmount();
+    }
   });
 
   it("动态分页面板：未加载的既有勾选值随应用原样保留，不静默丢失", async () => {

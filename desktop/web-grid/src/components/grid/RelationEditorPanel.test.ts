@@ -131,6 +131,29 @@ describe("RelationEditorPanel accessibility", () => {
     expect(wrapper.text()).toContain("华东区 · A-001");
   });
 
+  it("edits a many-to-many selection and applies the visible pending count", async () => {
+    const wrapper = mount(RelationEditorPanel, {
+      props: { show: true, descriptor: { ...descriptor, kind: "m2m", unique: false },
+        fieldLabel: "客户", selected: [], candidates: [target] },
+      global: { stubs: { teleport: true } },
+    });
+    try {
+      await wrapper.get(".relation-editor__candidate").trigger("click");
+      expect(wrapper.emitted("select")?.at(-1)).toEqual([target]);
+      await wrapper.setProps({ selected: [target] });
+      expect(wrapper.get(".relation-editor__candidate").attributes("aria-pressed")).toBe("true");
+      const apply = wrapper.get(".relation-editor__footer .n-button--primary-type");
+      expect(apply.text()).toContain("1");
+      await apply.trigger("click");
+      expect(wrapper.emitted("apply")).toHaveLength(1);
+      await wrapper.setProps({ show: false });
+      await wrapper.setProps({ show: true, selected: [] });
+      expect(wrapper.get(".relation-editor__candidate").attributes("aria-pressed")).toBe("false");
+    } finally {
+      wrapper.unmount();
+    }
+  });
+
   it("opens a candidate without selecting it", async () => {
     const wrapper = mount(RelationEditorPanel, {
       props: {

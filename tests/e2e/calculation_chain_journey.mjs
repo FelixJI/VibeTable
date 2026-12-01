@@ -74,7 +74,7 @@ export async function runCalculationChainJourney(page, recorder, runtime, helper
     rawBridgeRequest, waitForQueryPage, selectTable, selectVisibleNOption, fillNInput,
     waitForVisibleRowCount, chooseToolbarMore, openFieldSettingsFromHeader,
     beginBridgeMessageCapture, waitForCapturedBridgeMessage, waitForFieldMigration,
-    beginCellEdit, waitForStableGridState, waitForImportSuccess,
+    beginCellEdit, waitForStableGridState,
     openWorkspaceCenterFromSwitcher, replicaUiMethod, activateWorkspaceThroughUi,
     canonicalJsonText,
   } = helpers;
@@ -96,7 +96,7 @@ export async function runCalculationChainJourney(page, recorder, runtime, helper
       schemaRevision: result.snapshot.schemaRevision, dataRevision: result.snapshot.dataRevision };
   };
   const screenshot = name => page.screenshot({ path: path.join(runtime.evidenceDir, `38-${name}.png`), fullPage: true });
-  const importRows = async (name, columns, rows) => {
+  const importRows = async (tableId, name, columns, rows) => {
     const target = path.join(runtime.controlsDir, `38-${name}.csv`);
     const cell = value => `"${String(value).replaceAll('"', '""')}"`;
     await fs.writeFile(target, `\uFEFF${[columns, ...rows].map(row => row.map(cell).join(",")).join("\r\n")}\r\n`, "utf8");
@@ -109,7 +109,8 @@ export async function runCalculationChainJourney(page, recorder, runtime, helper
     const acknowledgement = page.getByTestId("import-ack");
     if (await acknowledgement.count()) await acknowledgement.click();
     await page.getByTestId("import-confirm").click();
-    await waitForImportSuccess(page, rows.length);
+    await page.getByTestId("import-preview-panel").waitFor({ state: "hidden" });
+    await waitForQueryPage(page, { tableId, query }, payload => payload?.rows?.length === rows.length);
   };
   const applyDraft = async tableId => {
     await page.getByTestId("field-plan-button").click();
@@ -169,13 +170,13 @@ export async function runCalculationChainJourney(page, recorder, runtime, helper
   const source = await createSimpleTable(page, sourceName, "条目");
   const sourceContract = await createV2Field(page, source.tableId, "合同", "text");
   const amount = await createV2Field(page, source.tableId, "金额", "number");
-  await importRows("source", [source.field.physicalName, sourceContract.physicalName, amount.physicalName],
+  await importRows(source.tableId, "source", [source.field.physicalName, sourceContract.physicalName, amount.physicalName],
     sources.map(row => [row.marker, row.contract, row.amount]));
   const summary = await createSimpleTable(page, summaryName, "合同");
-  await importRows("summary", [summary.field.physicalName], oracle().map(row => [row.contract]));
+  await importRows(summary.tableId, "summary", [summary.field.physicalName], oracle().map(row => [row.contract]));
   const main = await createSimpleTable(page, mainName, "合同");
   const note = await createV2Field(page, main.tableId, "文本", "text");
-  await importRows("main", [main.field.physicalName, note.physicalName], oracle().map(row => [row.contract, "=1+1"]));
+  await importRows(main.tableId, "main", [main.field.physicalName, note.physicalName], oracle().map(row => [row.contract, "=1+1"]));
   const seeded = await authority(source.tableId);
   recorder.check("201 imported sources retain the 199/1/0 matching fixture and every raw value",
     seeded.rows.length === 201 && sources.every(expected => seeded.rows.some(row =>

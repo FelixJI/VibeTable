@@ -14,7 +14,7 @@ import { formatDashboardDate } from "@/dashboard/format";
 import { getLocale } from "@/i18n";
 import FormulaFieldEditor from "./formula/FormulaFieldEditor.vue";
 import LookupFieldEditor from "./lookup/LookupFieldEditor.vue";
-import { NInputNumber, NSelect, NSwitch } from "naive-ui";
+import { NDynamicTags, NInput, NInputNumber, NSelect, NSwitch } from "naive-ui";
 import type {
   CapabilityV2,
   FieldChangePlanV2,
@@ -159,6 +159,124 @@ async function openTab(wrapper: VueWrapper, text: string): Promise<void> {
 }
 
 describe("FieldSettingsDrawer", () => {
+  it("将受保护附件的数量、字节与格式限制一并保留到预览草稿", async () => {
+    const store = useFieldSettingsStore();
+    store.beginOpen();
+    store.load(described("file"));
+    const wrapper = mountDrawer();
+    await openTab(wrapper, "高级");
+    const section = wrapper.findAll(".settings-section").find(item => item.text().includes("附件限制"))!;
+    const labels = section.findAll("label");
+    labels.find(item => item.text().includes("最多文件数"))!.getComponent(NInputNumber).vm.$emit("update:value", 2);
+    labels.find(item => item.text().includes("单文件最大字节"))!.getComponent(NInputNumber).vm.$emit("update:value", 2048);
+    labels.find(item => item.text().includes("允许 MIME"))!.getComponent(NDynamicTags).vm.$emit("update:value", ["image/jpeg"]);
+    labels.find(item => item.text().includes("缩略图规格"))!.getComponent(NDynamicTags).vm.$emit("update:value", ["160x160"]);
+    section.getComponent(NSwitch).vm.$emit("update:value", false);
+    await flushPromises();
+    expect(store.draft?.file).toEqual({
+      maxFiles: 2, maxBytesPerFile: 2048, allowedMimeTypes: ["image/jpeg"], thumbs: ["160x160"], protected: false,
+    });
+    expect(store.result?.definition?.file?.protected).toBe(true);
+  });
+
+  it("金额字段的数值边界、精度和显示单位一起进入变更预览", async () => {
+    const store = useFieldSettingsStore();
+    store.beginOpen();
+    store.load(described("number"));
+    const wrapper = mountDrawer();
+    await openTab(wrapper, "高级");
+    const label = (text: string) => wrapper.findAll("label").find(
+      item => item.text().startsWith(text),
+    )!;
+    label("最小值").getComponent(NInputNumber).vm.$emit("update:value", 0);
+    label("最大值").getComponent(NInputNumber).vm.$emit("update:value", 1000);
+    label("单位").getComponent(NInput).vm.$emit("update:value", "万元");
+    wrapper.findAll(".switch-row").find(item => item.text().includes("去除末尾零"))!
+      .getComponent(NSwitch).vm.$emit("update:value", false);
+    await flushPromises();
+    expect(store.draft).toMatchObject({
+      constraints: { range: { min: 0, max: 1000 } },
+      display: { unit: "万元", trimTrailingZeros: false },
+    });
+    expect(store.canPlan).toBe(true);
+  });
+
+  it("为文本编号配置唯一、长度和正则并保留原定义", async () => {
+    const store = useFieldSettingsStore();
+    store.beginOpen();
+    store.load(described("text"));
+    const wrapper = mountDrawer();
+    await openTab(wrapper, "高级");
+    const section = wrapper.findAll(".settings-section").find(item => item.text().includes("正则表达式"))!;
+    section.getComponent(NSwitch).vm.$emit("update:value", true);
+    const label = (text: string) => section.findAll("label").find(item => item.text().startsWith(text))!;
+    label("最短长度").getComponent(NInputNumber).vm.$emit("update:value", 4);
+    label("最长长度").getComponent(NInputNumber).vm.$emit("update:value", 12);
+    label("正则表达式").getComponent(NInput).vm.$emit("update:value", "^[A-Z][0-9]+$");
+    await flushPromises();
+    expect(store.draft?.constraints).toMatchObject({
+      unique: { enabled: true }, length: { min: 4, max: 12 },
+      pattern: { enabled: true, value: "^[A-Z][0-9]+$" },
+    });
+    expect(store.result?.definition?.constraints.pattern.enabled).toBe(false);
+  });
+
+  it("坐标默认值分别保存经纬度，并保留高级显示精度", async () => {
+    const store = useFieldSettingsStore();
+    store.beginOpen();
+    store.load(described("geoPoint"));
+    const wrapper = mountDrawer();
+    await flushPromises();
+    await wrapper.get('[data-testid="field-default-enabled"]').trigger("click");
+    const pointInput = (placeholder: string) => wrapper.findAllComponents(NInputNumber)
+      .find(item => item.props("placeholder") === placeholder)!;
+    pointInput("纬度").vm.$emit("update:value", 31.23);
+    pointInput("经度").vm.$emit("update:value", 121.47);
+    await openTab(wrapper, "高级");
+    wrapper.findAll("label").find(item => item.text().includes("坐标显示小数位"))!
+      .getComponent(NInputNumber).vm.$emit("update:value", 4);
+    await flushPromises();
+    expect(store.draft?.value.default).toMatchObject({ enabled: true, value: { lat: 31.23, lon: 121.47 } });
+    expect(store.draft?.display.displayScale).toBe(4);
+  });
+
+  it("日期默认值从动态的今天切换回固定日期", async () => {
+    const store = useFieldSettingsStore();
+    store.beginOpen();
+    store.load(described("date"));
+    const wrapper = mountDrawer();
+    await wrapper.get('[data-testid="field-default-enabled"]').trigger("click");
+    await flushPromises();
+    const editor = wrapper.get(".default-editor");
+    editor.getComponent(NSelect).vm.$emit("update:value", "today");
+    await flushPromises();
+    expect(store.draft?.value.default.value).toEqual({ kind: "today" });
+    expect(editor.find('input[placeholder="YYYY-MM-DD"]').exists()).toBe(false);
+    editor.getComponent(NSelect).vm.$emit("update:value", "fixed");
+    await flushPromises();
+    await editor.get('input[placeholder="YYYY-MM-DD"]').setValue("2026-12-01");
+    expect(store.draft?.value.default.value).toBe("2026-12-01");
+  });
+
+  it("更正非法 JSON Schema 后恢复预览，并保留此前的合法草稿", async () => {
+    const store = useFieldSettingsStore();
+    store.beginOpen();
+    store.load(described("json"));
+    const wrapper = mountDrawer();
+    await openTab(wrapper, "高级");
+    const label = wrapper.findAll("label").find(item => item.text().includes("JSON Schema"))!;
+    const input = label.get("textarea");
+    const original = store.draft?.json?.schema;
+    await input.setValue("[]");
+    expect(wrapper.text()).toContain("JSON Schema 必须是对象");
+    expect(store.draft?.json?.schema).toEqual(original);
+    const schema = { type: "object", properties: { city: { type: "string" } } };
+    await input.setValue(JSON.stringify(schema));
+    expect(wrapper.text()).not.toContain("JSON Schema 必须是对象");
+    expect(store.draft?.json?.schema).toEqual(schema);
+    expect(store.dirty).toBe(true);
+  });
+
   it("allows editing prefix/width on an existing auto number while start stays fixed", async () => {
     const store = useFieldSettingsStore();
     const result = described("number");
@@ -180,7 +298,15 @@ describe("FieldSettingsDrawer", () => {
     expect(wrapper.get('[data-testid="auto-number-width"] input').attributes("disabled")).toBeUndefined();
     // 已有字段修改 prefix/width 后仍可预览（canPlan 保持 true）。
     expect(store.canPlan).toBe(false);
-    store.patchDraft({ autoNumber: { ...store.draft!.autoNumber!, prefix: "IN-", width: 8 } });
+    await wrapper.get('[data-testid="auto-number-prefix"] input').setValue("IN-");
+    wrapper.findAllComponents(NInputNumber).find(item => item.attributes("data-testid") === "auto-number-width")!
+      .vm.$emit("update:value", 8);
+    wrapper.findAllComponents(NSwitch).find(item => item.attributes("data-testid") === "auto-number-date")!
+      .vm.$emit("update:value", true);
+    wrapper.findAllComponents(NSelect).find(item => item.attributes("data-testid") === "auto-number-order")!
+      .vm.$emit("update:value", "prefix,number,date");
+    await flushPromises();
+    expect(store.draft?.autoNumber).toMatchObject({ prefix: "IN-", width: 8, dateFormat: "yyyyMMdd", order: ["prefix", "number", "date"] });
     expect(store.dirty).toBe(true);
     expect(store.canPlan).toBe(true);
     const previousScroll = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollIntoView");
@@ -939,6 +1065,48 @@ describe("FieldSettingsDrawer", () => {
     await buttonWithText(wrapper, "永久清除").trigger("click");
     expect(store.action).toBe("purge");
     expect(wrapper.emitted("plan")).toHaveLength(2);
+  });
+
+  it("公式从关系目录插入目标字段后把两个稳定标识交给校验", async () => {
+    const store = useFieldSettingsStore();
+    const result = described("formula");
+    store.beginOpen();
+    store.load({ ...result, definition: {
+      ...result.definition!, formula: { ...result.definition!.formula!, source: "" },
+    } });
+    const source = lookupSchemaSnapshot("tbl_orders", [
+      { name: "price", title: "单价", fieldId: "fld_price", kind: "scalar", dataType: "decimal" },
+      { name: "customer", title: "客户", fieldId: "fld_customer", kind: "relation", relationId: "order_customer" },
+    ]);
+    const target = lookupSchemaSnapshot("tbl_customers", [
+      { name: "credit", title: "信用额度", fieldId: "fld_credit", kind: "scalar", dataType: "decimal" },
+    ]);
+    store.setFormulaCatalog({ ...source, normalizedRelations: [{
+      relationId: "order_customer", sourceCollection: "tbl_orders", relatedCollection: "tbl_customers",
+      fieldRef: "customer", kind: "m2o", unique: false, nullable: true, onDelete: "nullify",
+      selfRelation: false, managed: true, state: "valid", diagnostics: [],
+    }] }, { fld_customer: target });
+    const wrapper = mountDrawer();
+    await flushPromises();
+    expect(wrapper.getComponent(FormulaFieldEditor).props("relations")).toMatchObject([{ fieldId: "fld_customer" }]);
+    await wrapper.get('[data-testid="formula-editor-entry"]').trigger("click");
+    await flushPromises();
+    const set = async (testId: string, value: string) => {
+      wrapper.findAllComponents(NSelect).find(item => item.attributes("data-testid") === testId)!
+        .vm.$emit("update:value", value);
+      await flushPromises();
+    };
+    await set("formula-direct-relation", "fld_customer");
+    await set("formula-direct-target", "fld_credit");
+    await buttonWithText(wrapper, "插入引用").trigger("click");
+    await vi.waitFor(() => {
+      expect(wrapper.emitted("validateFormula")?.at(-1)?.[0]).toMatchObject({
+        authorDocument: {
+          displaySource: "{客户}.{信用额度}",
+          tokens: [expect.objectContaining({ relationFieldId: "fld_customer", targetFieldId: "fld_credit" })],
+        },
+      });
+    });
   });
 
   it("lookup 目标选项从真实 schema 派生精确类型（路径列 dataType / 条件 FieldDefinitionV2）", async () => {

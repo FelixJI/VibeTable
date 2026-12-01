@@ -193,6 +193,33 @@ public sealed class WorkspaceSessionManagerTests
     }
 
     [TestMethod]
+    public async Task FailedSwitchAndRollbackReleaseBothWriterLeasesBeforeOpeningAgain()
+    {
+        using var fixture = new SessionFixture();
+        var original = fixture.AddWorkspace("Original", "original");
+        var replacement = fixture.AddWorkspace("Replacement", "replacement");
+        var first = await fixture.Manager.OpenAsync(original.WorkspaceId, WorkspaceOpenMode.Writable);
+        fixture.RuntimeFactory.FailNextStartFor = replacement.WorkspaceId;
+        fixture.RuntimeFactory.Verify = _ => Task.FromException(new IOException("Original workspace offline"));
+
+        var error = await Assert.ThrowsExactlyAsync<AggregateException>(() =>
+            fixture.Manager.SwitchAsync(replacement.WorkspaceId, WorkspaceOpenMode.Writable));
+        Assert.IsTrue(error.InnerExceptions.Any(e => e is WorkspaceActivationTimeoutException));
+        Assert.IsTrue(error.InnerExceptions.Any(e => e is IOException));
+        Assert.AreEqual("workspace.rollback_failed", fixture.Manager.Current.ErrorCode);
+        Assert.AreEqual(WorkspaceSessionPhase.RollingBack, fixture.Manager.Current.Phase);
+        Assert.IsFalse(fixture.Manager.Current.Writable);
+        Assert.AreEqual(0, fixture.Lease.Active);
+        Assert.AreEqual(0, fixture.RuntimeFactory.Active);
+
+        fixture.RuntimeFactory.Verify = null;
+        var recovered = await fixture.Manager.SwitchAsync(original.WorkspaceId, WorkspaceOpenMode.Writable);
+        Assert.AreEqual(WorkspaceSessionState.OpenedWritable, recovered.State);
+        Assert.IsTrue(recovered.SessionEpoch > first.SessionEpoch);
+        Assert.AreEqual(1, fixture.Lease.Active);
+    }
+
+    [TestMethod]
     public async Task OpenFailureLeavesNoPublishedWorkspaceSession()
     {
         using var fixture = new SessionFixture();

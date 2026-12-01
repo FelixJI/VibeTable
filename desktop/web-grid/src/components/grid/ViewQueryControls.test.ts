@@ -12,6 +12,45 @@ const columns = [
 describe("ViewQueryControls", () => {
   afterEach(() => { document.body.innerHTML = ""; });
 
+  it("applies a numeric interval grouping and a separate aggregate summary", async () => {
+    const wrapper = mount(ViewQueryControls, { attachTo: document.body, props: {
+      columns, filters: [], groups: [], summaries: [], visibleFields: ["status", "amount"],
+    } });
+    const clickButton = async (text: string) => {
+      Array.from(document.querySelectorAll("button")).find(button => button.textContent?.includes(text))!.click();
+      await flushPromises();
+    };
+    try {
+      await wrapper.get('[data-testid="view-group-trigger"]').trigger("click");
+      await flushPromises();
+      await clickButton("＋ 分组字段");
+      wrapper.findAllComponents(NSelect).find(item => item.attributes("data-testid") === "view-group-field-0")!
+        .vm.$emit("update:value", "amount");
+      await flushPromises();
+      const byOption = (value: string) => wrapper.findAllComponents(NSelect).find(item =>
+        item.props("options")?.some(option => option.value === value))!;
+      byOption("desc").vm.$emit("update:value", "desc");
+      byOption("number").vm.$emit("update:value", "number");
+      await flushPromises();
+      wrapper.findAllComponents(NInputNumber).find(item => item.attributes("aria-label") === "数值分组间隔")!
+        .vm.$emit("update:value", 25);
+      document.querySelector<HTMLElement>('[data-testid="view-group-apply"]')!.click();
+      await flushPromises();
+      const groups = [{ field: "amount", direction: "desc", bucket: "number", numberInterval: 25 }];
+      expect(wrapper.emitted("change")?.at(-1)?.[0]).toMatchObject({ groups, summaries: [] });
+      await wrapper.setProps({ groups: [{ field: "amount", direction: "desc", bucket: "number", numberInterval: 25 }] });
+      await wrapper.get('[data-testid="view-summary-trigger"]').trigger("click");
+      await flushPromises();
+      await clickButton("＋ 汇总字段");
+      byOption("avg").vm.$emit("update:value", "avg");
+      document.querySelector<HTMLElement>('[data-testid="view-summary-apply"]')!.click();
+      await flushPromises();
+      expect(wrapper.emitted("change")?.at(-1)?.[0]).toMatchObject({ groups, summaries: [{ field: "amount", function: "avg" }] });
+    } finally {
+      wrapper.unmount();
+    }
+  });
+
   it("provides real record search, density and column freeze controls", async () => {
     const wrapper = mount(ViewQueryControls, { attachTo: document.body, props: {
       columns, filters: [], groups: [], summaries: [], visibleFields: ["status", "amount"],
