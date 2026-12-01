@@ -341,7 +341,8 @@ public sealed class DocumentDiffEngine : IDocumentDiffEngine
         IReadOnlyList<string> after,
         CancellationToken cancellationToken)
     {
-        var lengths = new int[before.Count + 1, after.Count + 1];
+        // MaxLcsCells bounds the shorter input to at most 2,000 lines.
+        var lengths = new ushort[before.Count + 1, after.Count + 1];
         for (var beforeIndex = before.Count - 1; beforeIndex >= 0; beforeIndex--)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -353,7 +354,7 @@ public sealed class DocumentDiffEngine : IDocumentDiffEngine
                 }
 
                 lengths[beforeIndex, afterIndex] = before[beforeIndex] == after[afterIndex]
-                    ? lengths[beforeIndex + 1, afterIndex + 1] + 1
+                    ? checked((ushort)(lengths[beforeIndex + 1, afterIndex + 1] + 1))
                     : Math.Max(lengths[beforeIndex + 1, afterIndex], lengths[beforeIndex, afterIndex + 1]);
             }
         }
