@@ -53,6 +53,44 @@ public sealed class WorkspaceBootstrapPublisherTests
         Assert.AreEqual(1, meter.Calls);
     }
 
+    [TestMethod]
+    public async Task MirroredSnapshotActionsBecomeAvailableOnlyAfterTheCompleteSidecarHandshake()
+    {
+        using var fixture = new WorkspaceRegistryTopologyTestContext("vibetable-bootstrap-replica-");
+        fixture.Picker.SelectedRoot = Path.Combine(fixture.Root, "replica");
+        await fixture.DispatchAsync("workspace.create", new
+        {
+            displayName = "Replica", locationPolicy = "other", selectedRootGrant = "host-picker://workspace-root",
+            storageMode = "mirrored", encryptionMode = "convenient", userMarkedSync = false,
+        });
+        var workspace = fixture.Registry.List().Single();
+        fixture.Session.CurrentWorkspace = workspace;
+        fixture.Session.CurrentSession = OpenSession(workspace.WorkspaceId, 32);
+        string[] advertised = ["repository.verify", "snapshot.request", "snapshot.list", "snapshot.inspect", "snapshot.update",
+            "snapshot.previewRestore", "snapshot.applyRestore", "snapshot.previewExtract", "snapshot.applyExtract"];
+        var partial = new WorkspaceV2SidecarCapabilities(WorkspaceV2Json.ContractVersion, workspace.WorkspaceId.ToString("D"),
+            32, 1, Guid.NewGuid().ToString("D"), advertised);
+        fixture.Session.CurrentCapabilities = partial;
+        var reply = new RecordingReply();
+        var publisher = new WorkspaceBootstrapPublisher(reply, new ReadyHost(), fixture.Session,
+            fixture.Registry, fixture.Policy, new FixedStorageMeter());
+
+        publisher.Post();
+        var warming = reply.Notification!.Value;
+        var storage = warming.GetProperty("storage");
+        Assert.AreEqual("mirrored", storage.GetProperty("mode").GetString());
+        Assert.AreEqual("convenient", storage.GetProperty("encryption").GetString());
+        Assert.AreEqual(workspace.ActivityRoot, storage.GetProperty("activityRoot").GetString());
+        Assert.AreEqual(workspace.SelectedRoot, storage.GetProperty("location").GetString());
+        Assert.IsFalse(storage.GetProperty("replicaVerified").GetBoolean());
+        Assert.IsFalse(warming.GetProperty("capabilities").EnumerateArray().Any(item => item.GetString() == "snapshot.open-as-new.v2"));
+
+        fixture.Session.CurrentCapabilities = partial with { RpcMethods = [.. advertised, "snapshot.export"] };
+        publisher.Post();
+        var ready = reply.Notification!.Value.GetProperty("capabilities").EnumerateArray().Select(item => item.GetString()).ToArray();
+        CollectionAssert.IsSubsetOf(new[] { "snapshot.timeline.v2", "snapshot.open-as-new.v2", "repository.settings.v2" }, ready);
+    }
+
     private static WorkspaceSessionV2 OpenSession(Guid workspaceId, ulong epoch) => new()
     {
         ContractVersion = WorkspaceV2Json.ContractVersion,

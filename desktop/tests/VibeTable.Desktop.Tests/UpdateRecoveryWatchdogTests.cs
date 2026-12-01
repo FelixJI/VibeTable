@@ -68,6 +68,44 @@ public sealed class UpdateRecoveryWatchdogTests
     }
 
     [TestMethod]
+    [DataRow("startFailed", "updatedProcessExited")]
+    [DataRow("healthDeadline", "healthTimeout")]
+    [DataRow("healthRejected", "workspaceHealthProbeFailed")]
+    public async Task UpdatedLaunchFailuresRestoreOldPackageAndRecordTheOriginalCause(
+        string scenario, string expectedFailure)
+    {
+        UpdateApplyPlan plan = PreparePublishedPlan(scenario);
+        var watchdog = new UpdateProcessIdentity(
+            1101, new DateTimeOffset(2026, 8, 27, 10, 0, 0, TimeSpan.Zero));
+        var processes = new RecordingProcessPort(
+            watchdog,
+            updatedStartFailure: scenario == "startFailed"
+                ? new UpdateOwnedProcessStartException("launch failed", true, new IOException())
+                : null,
+            claimUpdated: scenario != "startFailed",
+            afterUpdatedStart: _ =>
+            {
+                if (scenario == "healthRejected")
+                    PendingUpdateActivationJournal.RequestRollback(
+                        plan, watchdog, UpdateActivationFailureCode.WorkspaceHealthProbeFailed);
+            });
+        var recovery = new UpdateRecoveryWatchdog(
+            processes, healthBudget: scenario == "healthDeadline" ? TimeSpan.Zero : TimeSpan.FromMinutes(1));
+
+        await recovery.RunUpdatedPackageAsync(plan, CancellationToken.None);
+
+        Assert.HasCount(1, processes.Events.Where(item => item == "start-worker").ToArray());
+        Assert.IsNotNull(processes.RestoredLaunch);
+        Assert.AreEqual("old", File.ReadAllText(Path.Combine(plan.TargetRoot, "VibeTable.Next.exe")));
+        string receiptPath = PendingUpdateActivationJournal.GetRollbackReceiptPath(
+            plan.TargetRoot, ReadOnlyRollbackAttempt());
+        using var receipt = JsonDocument.Parse(File.ReadAllText(receiptPath));
+        Assert.AreEqual("rollbackComplete", receipt.RootElement.GetProperty("state").GetString());
+        Assert.AreEqual(expectedFailure, receipt.RootElement.GetProperty("failureCode").GetString());
+        Assert.IsFalse(File.Exists(PendingUpdateActivationJournal.GetPointerPath(plan.TargetRoot)));
+    }
+
+    [TestMethod]
     public async Task WorkerIoFailureSurvivesWatchdogFinalization()
     {
         const string groupId = "failed-owned-group";

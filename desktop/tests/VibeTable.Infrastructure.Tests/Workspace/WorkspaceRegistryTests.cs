@@ -85,6 +85,39 @@ public sealed class WorkspaceRegistryTests
         Assert.AreEqual(0, fixture.Registry.List().Count);
     }
 
+    [TestMethod]
+    public void MovedWorkspaceCannotTakeOverAnotherRegistrationAndOldDeletePlanExpires()
+    {
+        using var fixture = new RegistryFixture();
+        var first = fixture.Create("同名", "A");
+        var second = fixture.Create("同名", "B");
+        var plan = fixture.Registry.PlanPermanentDelete(first.WorkspaceId);
+        var disk = new WorkspaceStorageObservation(WorkspaceStorageKind.Fixed,
+            WorkspaceCoordinationStrength.Strong, 100_000, false, DateTimeOffset.UtcNow);
+
+        // A removable drive can reappear with previously occupied paths.
+        string moved = Path.Combine(fixture.Root, "moved");
+        Directory.Move(second.SelectedRoot, moved);
+        Directory.Move(first.SelectedRoot, second.SelectedRoot);
+        var conflict = Assert.ThrowsExactly<WorkspaceRegistryException>(
+            () => fixture.Registry.Relink(first.WorkspaceId, second.SelectedRoot, null, disk));
+        Assert.AreEqual("workspace.path_registered", conflict.Code);
+
+        fixture.Registry.Relink(second.WorkspaceId, moved, null, disk);
+        fixture.Registry.Relink(first.WorkspaceId, second.SelectedRoot, null, disk);
+        var reopened = new WorkspaceRegistry(fixture.Root);
+        var stale = Assert.ThrowsExactly<WorkspaceRegistryException>(
+            () => reopened.ApplyPermanentDelete(plan, plan.DisplayName));
+        Assert.AreEqual("workspace.delete_plan_stale", stale.Code);
+        var replacement = reopened.PlanPermanentDelete(first.WorkspaceId);
+        var expired = Assert.ThrowsExactly<WorkspaceRegistryException>(
+            () => reopened.ApplyPermanentDelete(replacement, plan.DisplayName, replacement.ExpiresAt.AddSeconds(1)));
+        Assert.AreEqual("workspace.delete_plan_expired", expired.Code);
+        Assert.AreEqual(first.WorkspaceId, WorkspaceLayout.ReadManifest(second.SelectedRoot).WorkspaceId);
+        Assert.AreEqual(second.WorkspaceId, WorkspaceLayout.ReadManifest(moved).WorkspaceId);
+        Assert.HasCount(2, reopened.List());
+    }
+
     private sealed class RegistryFixture : IDisposable
     {
         public RegistryFixture()

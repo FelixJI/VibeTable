@@ -109,6 +109,25 @@ describe("ImportRelationMapping", () => {
     expect(targetOptions.find((item) => item.value === "orders.fld_partner")?.disabled).toBe(true);
   });
 
+  it("clears the stale match field when an import mapping switches target and publishes its replacement", async () => {
+    const owner = { ...options[1]!, matchFields: [{ fieldId: "fld_employee", displayName: "员工号" }] };
+    const first = { sourceColumn: "Company", relationId: options[0]!.relationId, matchField: "fld_code" };
+    const wrapper = mount(ImportRelationMapping, { props: {
+      ...baseProps(), sourceColumns: ["Company", "Manager"], options: [options[0]!, owner], modelValue: [first],
+    } });
+    const set = async (control: string, value: string) => {
+      wrapper.findAllComponents(NSelect).find(item => item.attributes("data-testid") === `relation-mapping-${control}-0`)!
+        .vm.$emit("update:value", value);
+      await wrapper.vm.$nextTick();
+      const next = wrapper.emitted<[typeof first[]]>("update:modelValue")!.at(-1)![0];
+      await wrapper.setProps({ modelValue: next });
+      return next[0];
+    };
+    expect(await set("source", "Manager")).toMatchObject({ sourceColumn: "Manager", matchField: "fld_code" });
+    expect(await set("target", owner.relationId)).toEqual({ sourceColumn: "Manager", relationId: owner.relationId, matchField: "" });
+    expect(await set("match", "fld_employee")).toEqual({ sourceColumn: "Manager", relationId: owner.relationId, matchField: "fld_employee" });
+  });
+
   it("removes a mapping row on request", async () => {
     const wrapper = mount(ImportRelationMapping, {
       props: baseProps({

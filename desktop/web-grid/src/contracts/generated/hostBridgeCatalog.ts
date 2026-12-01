@@ -274,6 +274,7 @@ export const HOST_BRIDGE_HOST_MESSAGE_TYPES = [
   "task.create",
   "task.status",
   "update.check",
+  "update.downloadProgress",
   "update.install",
   "version.compare",
   "version.create",
@@ -340,6 +341,7 @@ export const RELEASE_UPDATE_WEB_MESSAGE_TYPES = [
 // releaseUpdate family host -> web names.
 export const RELEASE_UPDATE_HOST_MESSAGE_TYPES = [
   "update.check",
+  "update.downloadProgress",
   "update.install",
 ] as const;
 

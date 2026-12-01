@@ -123,6 +123,41 @@ public sealed class HostSessionFileBrokerTests
     }
 
     [TestMethod]
+    [DataRow(true)]
+    [DataRow(false)]
+    public async Task ExpiryOrCancellationFencesTheTargetBeforeTheDownloadWriterExits(bool expires)
+    {
+        await using var f = new Fixture();
+        string target = Path.Combine(f.Root, "existing.csv");
+        File.WriteAllText(target, "previous");
+        var download = await f.Broker.OpenDownloadTargetAsync(target);
+        var writer = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var invalidated = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Assert.IsTrue(await f.Broker.AttachDownloadTerminationAsync(download.Id, () => writer.Task));
+        using (var stream = new FileStream(download.TemporaryPath, FileMode.Create, FileAccess.Write, FileShare.None))
+        {
+            stream.Write("partial"u8);
+            Task termination = expires
+                ? f.Broker.ExpireDownloadAsync(download.Id, () => invalidated.TrySetResult())
+                : f.Broker.RetireDownloadAsync(download.Id, () => invalidated.TrySetResult());
+            await invalidated.Task.WaitAsync(TimeSpan.FromSeconds(2));
+            Assert.IsFalse(termination.IsCompleted);
+            Assert.IsTrue(File.Exists(download.TemporaryPath));
+            Assert.AreEqual("previous", File.ReadAllText(target));
+            stream.Close();
+            writer.SetResult();
+            await termination.WaitAsync(TimeSpan.FromSeconds(2));
+        }
+        if (expires)
+            await Assert.ThrowsExactlyAsync<TimeoutException>(() => f.Broker.CompleteDownloadAsync(download.Id, true));
+        else
+            await Assert.ThrowsExactlyAsync<OperationCanceledException>(() => f.Broker.CompleteDownloadAsync(download.Id, true));
+        Assert.IsFalse(File.Exists(download.TemporaryPath));
+        Assert.AreEqual("previous", File.ReadAllText(target));
+        Assert.AreEqual(0, f.Leases);
+    }
+
+    [TestMethod]
     public async Task CommitChecksTheHostDeadlineWithoutDependingOnTheTimer()
     {
         await using var f = new Fixture();

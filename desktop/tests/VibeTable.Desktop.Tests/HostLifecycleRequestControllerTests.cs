@@ -25,6 +25,36 @@ public sealed class HostLifecycleRequestControllerTests
     }
 
     [TestMethod]
+    public void UnavailableAdminCanBeDiagnosedBeforeRetryingStartup()
+    {
+        var sink = new FakeWebReplySink();
+        var calls = new List<string>();
+        bool adminAvailable = false;
+        var host = new HostLifecycleActions(_ => { }, () => calls.Add("exit"),
+            () => { calls.Add("retry"); adminAvailable = true; },
+            () => { calls.Add("admin"); return adminAvailable; },
+            request =>
+            {
+                calls.Add("diagnostics");
+                sink.PostResponse("diagnostics.result", request.RequestId, new { status = "offline" });
+                return Task.CompletedTask;
+            });
+        var controller = new HostLifecycleRequestController(sink, host);
+        var empty = JsonSerializer.SerializeToElement(new { });
+        foreach (var type in new[] { "admin.openRequested", "diagnostics.get", "host.startupRetryRequested", "admin.openRequested" })
+        {
+            Assert.IsTrue(HostLifecycleRequestController.Handles(type));
+            controller.Dispatch(new RoutedWebRequest(type, type, empty, ""));
+        }
+        CollectionAssert.AreEqual(new[] { "admin", "diagnostics", "retry", "admin" }, calls);
+        Assert.HasCount(2, sink.Replies);
+        var failure = sink.Replies.First();
+        Assert.AreEqual("admin.openRequested", failure.RequestId);
+        Assert.AreEqual("ADMIN_UNAVAILABLE", JsonSerializer.SerializeToElement(failure.Payload).GetProperty("code").GetString());
+        Assert.AreEqual("diagnostics.get", sink.Replies.Last().RequestId);
+    }
+
+    [TestMethod]
     public void DiagnosticsPayloadValidationStaysInsideHostController()
     {
         var reply = new FakeWebReplySink();

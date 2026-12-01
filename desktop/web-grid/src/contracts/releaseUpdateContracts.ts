@@ -25,6 +25,12 @@ export interface ReleaseUpdateCheckResult {
   readonly releases: readonly ReleaseUpdateNote[];
 }
 
+export interface ReleaseDownloadProgress {
+  readonly requestId: string;
+  readonly downloadedBytes: number;
+  readonly totalBytes: number;
+}
+
 export interface ReleaseUpdateInstallResult {
   readonly status: "restarting";
 }
@@ -42,5 +48,6 @@ export interface ReleaseUpdateWebPayloadMap {
 
 export interface ReleaseUpdateHostPayloadMap {
   "update.check": ReleaseUpdateCheckResult;
+  "update.downloadProgress": ReleaseDownloadProgress;
   "update.install": ReleaseUpdateInstallResult;
 }

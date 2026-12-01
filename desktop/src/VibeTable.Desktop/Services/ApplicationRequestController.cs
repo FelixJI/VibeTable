@@ -170,7 +170,13 @@ internal sealed class ApplicationRequestController : IDisposable
         CancellationToken token = _sessionToken();
         try
         {
-            await _updates.LaunchUpdateAsync(token);
+            await _updates.LaunchUpdateAsync(token, (downloadedBytes, totalBytes) =>
+                _reply.PostNotification("update.downloadProgress", new
+                {
+                    requestId = request.RequestId,
+                    downloadedBytes,
+                    totalBytes,
+                }));
             _reply.PostResponse(
                 request.Type,
                 request.RequestId,

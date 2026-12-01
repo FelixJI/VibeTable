@@ -924,6 +924,39 @@ public sealed partial class ProductSidecarHttpGatewayTests
     }
 
     [TestMethod]
+    [DataRow("interface.commit", "surface.edit_conflict", true)]
+    [DataRow("interface.commit", "surface.unknown_conflict", false)]
+    [DataRow("query.page", "surface.edit_conflict", false)]
+    public async Task EditingAnInterfaceReturnsOnlyRecognizedSurfaceConflicts(string method, string code, bool accepted)
+    {
+        var handler = new RecordingHandler(request => request.Method == HttpMethod.Get
+            ? Json(Capabilities(rpcMethods: JsonSerializer.Serialize(new[] { method }),
+                registrations: JsonSerializer.Serialize(new[] { new { method, scope = "workspace" } })))
+            : Json(JsonSerializer.Serialize(new
+            {
+                jsonrpc = "2.0", id = "commit", wire = new { },
+                error = new { code = -32170, message = "Surface error",
+                    data = new { kind = "surface_error", message = "Reload the current revision.", code, path = "expectedRevision" } },
+            })));
+        using var gateway = Gateway(handler, expectedRegistrations: [new(method, "workspace")]);
+        await gateway.GetCapabilitiesAsync(CancellationToken.None);
+        var wire = JsonSerializer.SerializeToElement(new { });
+        var parameters = JsonSerializer.SerializeToElement(new { expectedRevision = "old" });
+        Task<ProductSidecarForwardResult> request = gateway.ForwardAsync("commit", method, wire, parameters, CancellationToken.None);
+        if (accepted)
+        {
+            var result = (ProductSidecarFailure)await request;
+            var info = result.Error.Data!.Value;
+            Assert.AreEqual("surface.edit_conflict", info.GetProperty("code").GetString());
+            Assert.AreEqual("expectedRevision", info.GetProperty("path").GetString());
+        }
+        else
+        {
+            await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => request);
+        }
+    }
+
+    [TestMethod]
     public async Task ContentErrorsKeepTheirClosedMethodAndCodeContract()
     {
         foreach (var sample in new[]

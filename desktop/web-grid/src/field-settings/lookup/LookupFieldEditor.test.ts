@@ -148,6 +148,36 @@ afterEach(() => {
 });
 
 describe("LookupFieldEditor", () => {
+  it("移除末跳后清空原有目标，重新选择后只提交保留的路径", async () => {
+    const wrapper = mountEditor(pathValue);
+    await openEditor(wrapper);
+    const pathAction = (label: string) => wrapper.findAll("button").find(item => item.text().includes(label))!;
+    await pathAction("继续关联").trigger("click");
+    expect(wrapper.find('[data-testid="lookup-relation-step-1"]').exists()).toBe(true);
+    expect(commitDisabled(wrapper)).toBe(true);
+    await pathAction("移除末跳").trigger("click");
+    expect(wrapper.find('[data-testid="lookup-relation-step-1"]').exists()).toBe(false);
+    expect(wrapper.emitted("pathChange")?.at(-1)).toEqual([[{ relationFieldId: "fld_customer" }]]);
+    expect(lastDraft(wrapper)).toBeNull();
+    await setSelect(wrapper, "lookup-target-field", "fld_price");
+    await commit(wrapper);
+    expect(wrapper.emitted("commit")?.at(-1)).toEqual([{
+      path: [{ relationFieldId: "fld_customer" }], targetFieldId: "fld_price",
+    }]);
+  });
+
+  it("删除新增的条件后保留原规则与可提交的预览", async () => {
+    const wrapper = mountEditor(conditionValue);
+    await openEditor(wrapper);
+    await wrapper.get('[data-testid="lookup-condition-add-rule"]').trigger("click");
+    expect(commitDisabled(wrapper)).toBe(true);
+    await wrapper.get('[data-testid="lookup-condition-remove-rule-1"]').trigger("click");
+    expect(lastDraft(wrapper)).toEqual(conditionValue);
+    expect(wrapper.find('[data-testid="lookup-condition-rule-1"]').exists()).toBe(false);
+    await commit(wrapper);
+    expect(wrapper.emitted("commit")?.at(-1)).toEqual([conditionValue]);
+  });
+
   it("沿用路径模式的提交契约，并在每次编辑后发出完整草稿或 null", async () => {
     const wrapper = mountEditor(pathValue);
     expect(wrapper.text()).toContain("客户");

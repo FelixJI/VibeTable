@@ -272,6 +272,45 @@ public sealed class UpdateActivationSettlementTests
     }
 
     [TestMethod]
+    public async Task LegacyHealthFailureRetainsBackupAndNextHealthyStartupCanRetryCleanup()
+    {
+        UpdateApplyPlan plan = CreateAppliedPlan("legacy-health-retry", '4');
+        var updater = new UpdateProcessIdentity(945, DateTimeOffset.UnixEpoch.AddDays(1));
+        var updated = new UpdateProcessIdentity(946, updater.StartedAtUtc.AddSeconds(1));
+        PendingUpdateActivationJournal.Publish(plan, updater);
+        string pointer = PendingUpdateActivationJournal.GetPointerPath(plan.TargetRoot);
+        ConvertJournalToVersionOne(pointer);
+        var host = new RecordingHostLifetime(() => Assert.Fail("Legacy startup should remain in the host"));
+        bool cleanupAllowed = false;
+        UpdateActivationStartupResolution Start() => PendingUpdateActivationJournal.ResolveStartup(
+            [], plan.TargetRoot, updated, host, _ => Task.FromResult(true),
+            stage => cleanupAllowed && UpdateProcessCommand.TryCleanupStage(stage));
+        var failedStartup = Start();
+        Assert.IsNotNull(failedStartup.Settlement);
+        await failedStartup.Settlement.CompleteHealthCheckAsync(
+            new UpdateActivationHealth.Failed(UpdateActivationFailureCode.WorkspaceHealthProbeFailed),
+            CancellationToken.None);
+        Assert.AreEqual("prepared", ReadState(pointer));
+        ReleaseUpdateException conflict = await Assert.ThrowsExactlyAsync<ReleaseUpdateException>(
+            () => failedStartup.Settlement.CompleteHealthCheckAsync(HealthyReceipt(), CancellationToken.None));
+        Assert.AreEqual("UPDATE_ACTIVATION_INVALID", conflict.Code);
+
+        var healthyStartup = Start();
+        Assert.IsNotNull(healthyStartup.Settlement);
+        ReleaseUpdateException cleanupFailure = await Assert.ThrowsExactlyAsync<ReleaseUpdateException>(
+            () => healthyStartup.Settlement.CompleteHealthCheckAsync(HealthyReceipt(), CancellationToken.None));
+        Assert.AreEqual("UPDATE_CLEANUP_FAILED", cleanupFailure.Code);
+        Assert.AreEqual("confirmed", ReadState(pointer));
+        Assert.AreEqual("old", File.ReadAllText(Path.Combine(plan.StagingRoot, "backup", "VibeTable.Next.exe")));
+
+        cleanupAllowed = true;
+        Assert.AreEqual(UpdateActivationStartupDisposition.Proceed, Start().Disposition);
+        Assert.IsFalse(File.Exists(pointer));
+        Assert.IsFalse(Directory.Exists(plan.StagingRoot));
+        Assert.AreEqual("unknown", File.ReadAllText(Path.Combine(plan.TargetRoot, "user-data.db")));
+    }
+
+    [TestMethod]
     public void VersionOneConfirmedJournalBlocksBootstrapUntilCleanupSucceeds()
     {
         UpdateApplyPlan plan = CreateAppliedPlan("v1-confirmed-cleanup", 'd');

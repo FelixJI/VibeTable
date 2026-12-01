@@ -36,6 +36,33 @@ public sealed class DataRootMigrationServiceTests
     }
 
     [TestMethod]
+    [DataRow("document.txt")]
+    [DataRow("activity/tenant/document.txt")]
+    public void SharingViolationAfterCopyRetainsSourceUntilRetry(string relativePath)
+    {
+        (string source, string target) = CreateRoots("source", "target");
+        string original = Path.Combine(source, relativePath);
+        string copy = Path.Combine(target, relativePath);
+        Directory.CreateDirectory(Path.GetDirectoryName(original)!);
+        File.WriteAllText(original, "未关闭的工作区文档");
+        DataRootMigrationService.Arm(source, target, true);
+
+        using (File.Open(original, FileMode.Open, FileAccess.Read, FileShare.Read))
+        {
+            var failure = Assert.ThrowsExactly<DataRootMigrationService.DataRootMigrationException>(
+                () => DataRootMigrationService.ApplyIfNeeded(target, source));
+            Assert.AreEqual("data.migration_entry_failed", failure.ErrorCode);
+            Assert.AreEqual(File.ReadAllText(original), File.ReadAllText(copy));
+            Assert.IsTrue(File.Exists(Path.Combine(source, "mode-switch-pending.json")));
+        }
+
+        Assert.AreEqual(DataRootMigrationService.MigrationOutcome.Migrated,
+            DataRootMigrationService.ApplyIfNeeded(target, source));
+        Assert.IsFalse(Directory.Exists(source));
+        Assert.AreEqual("未关闭的工作区文档", File.ReadAllText(copy));
+    }
+
+    [TestMethod]
     public void ArmThenApplyMovesEntriesAndRemovesTheOutgoingRoot()
     {
         (string source, string target) = CreateRoots("source", "target");

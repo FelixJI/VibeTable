@@ -10,6 +10,36 @@ namespace VibeTable.Desktop.Tests;
 public sealed class WorkspaceRepositoryOnboardingServiceTests
 {
     [TestMethod]
+    public async Task OpeningAfterAProtectedRotationPresentsTheNewKeyOnlyForAValidReceipt()
+    {
+        using var fixture = new OnboardingFixture(WorkspaceEncryptionMode.Protected);
+        var ui = new KeyPresentation();
+        var hook = new WorkspaceKeyRotationPreOpenHook(fixture.Service, ui);
+        await hook.PrepareAsync(fixture.Workspace, CancellationToken.None);
+        Assert.IsNull(fixture.Runner.StartInfo);
+        Assert.IsNull(ui.Confirmed);
+        var path = Path.Combine(WorkspaceLayout.Paths(fixture.Root).Coordination, "key-rotation-intent.json");
+        File.WriteAllText(path, "{}");
+        fixture.Runner.Next = new TrustedSidecarProcessResult(1, "broken");
+        await Assert.ThrowsExactlyAsync<WorkspaceRegistryException>(() => hook.PrepareAsync(fixture.Workspace, CancellationToken.None));
+        Assert.IsNull(ui.Confirmed);
+        string key = Base64Url(Enumerable.Repeat((byte)7, 32).ToArray());
+        fixture.Runner.Next = new TrustedSidecarProcessResult(0,
+            $$"""{"workspaceId":"{{fixture.Workspace.WorkspaceId:D}}","rotated":true,"recoveryKey":"{{key}}"}""");
+
+        await hook.PrepareAsync(fixture.Workspace, CancellationToken.None);
+
+        Assert.AreEqual((fixture.Workspace.DisplayName, key), ui.Confirmed);
+    }
+
+    private sealed class KeyPresentation : IWorkspaceRepositoryRecoveryUi
+    {
+        public (string Name, string Key)? Confirmed { get; private set; }
+        public void ConfirmRecoveryKey(string name, string key) => Confirmed = (name, key);
+        public string? PromptRecoveryKey(string name) => throw new AssertFailedException("Opening after rotation must present the new key.");
+    }
+
+    [TestMethod]
     public async Task ProtectedInitUsesEnvironmentOnlyAndReadsRecoveryFromStdout()
     {
         using var fixture = new OnboardingFixture(

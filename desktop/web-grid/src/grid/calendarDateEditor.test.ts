@@ -29,6 +29,24 @@ describe("calendarDateEditor", () => {
     expect(success).toHaveBeenCalledWith("2026-07-20");
   });
 
+  it.each(["Escape", "Enter"])("reports missing shared calendar rules and settles a keyboard %s once", key => {
+    const success = vi.fn();
+    const cancel = vi.fn();
+    const input = createCalendarDateEditor("date", () => null)(
+      { getValue: () => "2026-07-01" }, callback => callback(), success, cancel,
+    );
+    expect(document.querySelector('.work-date-popup [role="status"]')?.textContent).toContain("共享工作日历暂不可用");
+    input.dispatchEvent(new KeyboardEvent("keydown", { key }));
+    expect(document.querySelector(".work-date-popup")).toBeNull();
+    if (key === "Escape") {
+      expect(cancel).toHaveBeenCalledOnce();
+      expect(success).not.toHaveBeenCalled();
+    } else {
+      expect(success).toHaveBeenCalledExactlyOnceWith("2026-07-01");
+      expect(cancel).not.toHaveBeenCalled();
+    }
+  });
+
   it("preserves datetime editing with an explicit confirmation", () => {
     const success = vi.fn();
     createCalendarDateEditor("datetime")(
