@@ -643,8 +643,9 @@ public sealed class PluginSurfaceFilesTests
         // One real broker whose final native commit blocks while holding its gate; the
         // gate is released by the semantic signal of the Go settlement attempt (or a
         // bounded watchdog), never by a fixed timer window.
-        var gateReleased = new ManualResetEventSlim(false);
-        var settleAttempted = new ManualResetEventSlim(false);
+        using var gateReleased = new ManualResetEventSlim(false);
+        using var settleAttempted = new ManualResetEventSlim(false);
+        var nativeCommitted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         f.Http.OnSettleAttempt = () => { settleAttempted.Set(); gateReleased.Set(); };
         f.ReplaceBroker(new HostSessionFileBroker(
             () => new WorkspaceRequestEpochLease(new WorkspaceWireScope
@@ -652,7 +653,11 @@ public sealed class PluginSurfaceFilesTests
             action =>
             {
                 action();
-                if (File.ReadAllText(f.Target) == "new") gateReleased.Wait(TimeSpan.FromSeconds(30));
+                if (File.ReadAllText(f.Target) == "new")
+                {
+                    nativeCommitted.TrySetResult();
+                    gateReleased.Wait(TimeSpan.FromSeconds(30));
+                }
             }));
         const string importStart = "{\"collection\":\"orders\",\"schemaRevision\":\"schema_1\",\"mode\":\"create_only\",\"upsertKey\":null,\"columnMapping\":[]}";
         string taskId = (await f.Call("data.import.start", importStart)).GetProperty("result").GetProperty("taskId").GetString()!;
@@ -663,15 +668,11 @@ public sealed class PluginSurfaceFilesTests
         // The write runs on its own thread: its synchronous native commit may block
         // inside commitCurrent, which must never stall the driving test thread.
         var saving = Task.Run(() => f.Call("file.write", JsonSerializer.Serialize(new { grantId = write, offset = 0, base64 = "bmV3", finish = true })));
-        bool held = false;
-        for (int i = 0; i < 500 && !held; i++)
-        {
-            try { held = File.ReadAllText(f.Target) == "new"; } catch (IOException) { }
-            if (!held) await Task.Delay(10);
-        }
-        Assert.IsTrue(held, "native commit must hold the broker gate");
         try
         {
+            // Opening the destination while File.Move is replacing it can deny
+            // delete sharing on Windows. Observe the commit inside its gate.
+            await nativeCommitted.Task.WaitAsync(TimeSpan.FromSeconds(15));
             var submitted = await f.Call("mutation.submit", JsonSerializer.Serialize(new { planId }));
             Assert.AreEqual("succeeded", submitted.GetProperty("result").GetProperty("status").GetString(), submitted.GetRawText());
             // The reservation settlement consumed its whole budget on the held gate; the
