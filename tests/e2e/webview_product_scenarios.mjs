@@ -9092,6 +9092,12 @@ async function qualifyDocumentDiff(page, recorder, runtime) {
       && session.coverage.areas.some(item => item.area === "worksheetStyles" && item.status === "partial")
       && session.coverage.areas.some(item => item.area === "worksheetFormulas" && item.status === "covered"),
     { coverage: session.coverage, warnings: session.warnings });
+    // The UI fetches its first page after diffCompleted. Let it finish before
+    // the independent seven-change probe reads from the same session.
+    const renderedChanges = page.getByTestId("diff-details").locator("[data-change-id]");
+    await renderedChanges.first().waitFor({ state: "visible", timeout: 30_000 });
+    const firstCount = await renderedChanges.count();
+    recorder.check(`XLSX ${caseName} first screen is bounded`, firstCount <= 50 && firstCount > 0, { firstCount });
     const changes = [];
     let cursor = null;
     do {
@@ -9108,9 +9114,6 @@ async function qualifyDocumentDiff(page, recorder, runtime) {
       change.after === null ? null : change.after.runs.map(run => run.text).join("")]);
     recorder.check(`XLSX ${caseName} complete before-after oracle`, isDeepStrictEqual(actual, oracle)
       && new Set(changes.map(change => change.changeId)).size === oracle.length, { actual, oracle });
-    await page.getByTestId("diff-details").waitFor({ state: "visible" });
-    const firstCount = await page.locator("[data-change-id]").count();
-    recorder.check(`XLSX ${caseName} first screen is bounded`, firstCount <= 50 && firstCount > 0, { firstCount });
     while (await page.getByTestId("diff-next-page").count()) {
       const previous = await page.locator("[data-change-id]").count();
       await page.getByTestId("diff-next-page").click();
@@ -9191,7 +9194,7 @@ async function scenario39Seed(page, recorder, runtime) {
     rawBridgeRequest, waitForQueryPage, selectTable, selectVisibleNOption, fillNInput,
     waitForVisibleRowCount, chooseToolbarMore, openFieldSettingsFromHeader,
     beginBridgeMessageCapture, waitForCapturedBridgeMessage, waitForFieldMigration,
-    beginCellEdit, waitForStableGridState, waitForImportSuccess,
+    beginCellEdit, waitForStableGridState,
     openWorkspaceCenterFromSwitcher, replicaUiMethod, activateWorkspaceThroughUi,
     canonicalJsonText,
   };
@@ -12281,7 +12284,7 @@ const scenarios = {
       rawBridgeRequest, waitForQueryPage, selectTable, selectVisibleNOption, fillNInput,
       waitForVisibleRowCount, chooseToolbarMore, openFieldSettingsFromHeader,
       beginBridgeMessageCapture, waitForCapturedBridgeMessage, waitForFieldMigration,
-      beginCellEdit, waitForStableGridState, waitForImportSuccess,
+      beginCellEdit, waitForStableGridState,
       openWorkspaceCenterFromSwitcher, replicaUiMethod, activateWorkspaceThroughUi,
       canonicalJsonText,
     },
