@@ -1,39 +1,159 @@
 {
-  "version": "0.5.8",
+  "version": "0.5.9",
   "entries": [
     {
-      "subject": "feat(plugins): 提供一致数据集与精确汇总",
-      "commit": "ab406578",
+      "subject": "perf(工作区): 加速文件列表与跨表重算 (#602)",
+      "commit": "e59275d5",
       "category": "changes"
     },
     {
-      "subject": "deps(project): 升级项目依赖并适配兼容契约",
-      "commit": "8f0ab81c",
+      "subject": "fix(快照): 恢复新工作区中的插件状态与模型绑定 (#615)",
+      "commit": "ffaf04c4",
+      "category": "changes"
+    },
+    {
+      "subject": "fix(插件): 将保留包读写和清理绑定到当前缓存根 (#613)",
+      "commit": "18c95b6e",
+      "category": "changes"
+    },
+    {
+      "subject": "fix(文件工作区): 隔离已退休操作的迟到错误 (#612)",
+      "commit": "867bf3d8",
+      "category": "changes"
+    },
+    {
+      "subject": "fix(host): 核验数据集回包预算与句柄期限 (#611)",
+      "commit": "95e79122",
+      "category": "changes"
+    },
+    {
+      "subject": "fix(数据集): 在活动表叠加授权时保留明确字段范围 (#614)",
+      "commit": "b5335150",
+      "category": "changes"
+    },
+    {
+      "subject": "fix(sdk): 校验并恢复同一数据任务的终态结果 (#610)",
+      "commit": "ca0490d1",
+      "category": "changes"
+    },
+    {
+      "subject": "feat(插件中心): 通过 Git 托管 Release 网址安装和更新插件 (#601)",
+      "commit": "17f9a1c1",
+      "category": "changes"
+    },
+    {
+      "subject": "feat(工作区): 支持由用户启用和解除的持久字段保护 (#598)",
+      "commit": "7b74de9c",
+      "category": "changes"
+    },
+    {
+      "subject": "feat(插件宿主): 支持后台只读准备和前台激活 (#597)",
+      "commit": "4d4e5dee",
+      "category": "changes"
+    },
+    {
+      "subject": "fix(插件快照): 兼容活动表与模型字段的重叠授权 (#595)",
+      "commit": "ff6300bf",
+      "category": "changes"
+    },
+    {
+      "subject": "feat(插件数据): 支持有界多来源一致快照与跨来源分页 (#594)",
+      "commit": "7435a6e1",
+      "category": "changes"
+    },
+    {
+      "subject": "feat(插件数据): 在同一事务中批读授权来源版本 (#593)",
+      "commit": "0fbb721e",
+      "category": "changes"
+    },
+    {
+      "subject": "perf(插件授权): 消除普通读取的重复建模历史解码 (#592)",
+      "commit": "2fa1aec9",
+      "category": "changes"
+    },
+    {
+      "subject": "feat(插件): 支持异常跟进模型的最小容量增量 (#587)",
+      "commit": "b9e37a1f",
+      "category": "changes"
+    },
+    {
+      "subject": "fix(宿主): 保留失败回执并恢复大模型建表进度 (#585)",
+      "commit": "9ccdd55b",
+      "category": "changes"
+    },
+    {
+      "subject": "feat(plugin): 支持绑定模型的受控产物附件与预算声明容量 (#583)",
+      "commit": "a6b07c93",
+      "category": "changes"
+    },
+    {
+      "subject": "feat(transaction): 按可兑现来源保护结算归属 (#581)",
+      "commit": "93d5c4ad",
+      "category": "changes"
+    },
+    {
+      "subject": "fix(deps): 升级 sidecar 的 OpenTelemetry trace 依赖",
+      "commit": "5bc1a5a3",
       "category": "dependencies"
     },
     {
-      "subject": "feat(plugins): 支持受保护多表事务与原结果恢复 (#546)",
-      "commit": "e3c3902b",
+      "subject": "fix(qa): 保留文件选择器失败诊断并停止后续输入 (#579)",
+      "commit": "24b70eae",
       "category": "changes"
     },
     {
-      "subject": "feat(plugins): 支持受控模型绑定与兼容恢复 (#537)",
-      "commit": "08c53a5a",
+      "subject": "fix(transactions): 强制条件化父行来源完整覆盖 (#578)",
+      "commit": "e21bddf0",
       "category": "changes"
     },
     {
-      "subject": "fix(ci): 修复验收故障并缩短全量门禁耗时 (#539)",
-      "commit": "21baa8c1",
+      "subject": "fix(plugin): 显示当前动作的本地拒绝 (#576)",
+      "commit": "89a8d2aa",
       "category": "changes"
     },
     {
-      "subject": "feat(plugins): 支持有界模板产物保存归档与原样重印 (#536)",
-      "commit": "40bd4cbd",
+      "subject": "fix(plugin): 为审计记录提供有界摘要分页",
+      "commit": "c5e2ddb7",
       "category": "changes"
     },
     {
-      "subject": "fix(workspace): 改善字段筛选复制与工作区保护体验 (#525)",
-      "commit": "c8ab2ea1",
+      "subject": "fix(plugin): 修复空路径规则登记与完整Go测试调度 (#570)",
+      "commit": "6757e6fa",
+      "category": "changes"
+    },
+    {
+      "subject": "feat(plugin): 约束开票占用并支持有依据原子更正 (#565)",
+      "commit": "9311ccc8",
+      "category": "changes"
+    },
+    {
+      "subject": "fix(qa): 隔离浏览器契约阶段与协议组预算 (#563)",
+      "commit": "2192a447",
+      "category": "changes"
+    },
+    {
+      "subject": "feat(plugins): 添加交付数量占用与确认历史约束 (#561)",
+      "commit": "ef964f53",
+      "category": "changes"
+    },
+    {
+      "subject": "fix(e2e): 按真实前台顺序确认并发插件请求 (#559)",
+      "commit": "153118d2",
+      "category": "changes"
+    },
+    {
+      "subject": "feat(插件模型): 扩展单模型容量并安全升级既有绑定 (#556)",
+      "commit": "62529154",
+      "category": "changes"
+    },
+    {
+      "subject": "fix(插件模型): 支持人工审查映射与已完成绑定安全修复 (#554)",
+      "commit": "f6b115c1",
+      "category": "changes"
+    },
+    {
+      "subject": "feat(desktop): 支持便携模式数据根与统一日志 (#552)",
+      "commit": "39ff950d",
       "category": "changes"
     }
   ]
