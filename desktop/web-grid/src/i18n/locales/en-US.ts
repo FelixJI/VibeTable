@@ -725,6 +725,9 @@ export const messages: Record<string, string> = {
   "settings.update.betweenVersions": "Changes between versions",
   "settings.update.downloadSize": "Download size",
   "settings.update.notesEmpty": "No release notes were provided for this version.",
+  "settings.update.downloading": "Downloading update",
+  "settings.update.preparing": "Download complete. Verifying and preparing the update",
+  "settings.update.restarting": "Restarting to apply the update",
   "settings.update.install": "Download, verify, and restart",
 
   "status.databaseOpening": "Connecting to database…",

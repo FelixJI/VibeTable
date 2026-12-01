@@ -345,6 +345,7 @@ const HOST_OWNED_SCHEMA_LIFECYCLE_MESSAGES: ReadonlySet<WebMessageType> = new Se
 // wall-clock timer and only stop()/workspace retirement settle locally.
 const HOST_OWNED_TERMINAL_STATE_MESSAGES: ReadonlySet<WebMessageType> = new Set([
   "sourceImport.open",
+  "update.install",
   "file.previewRequested",
   "file.downloadRequested",
   // Both block on host-owned work (SaveFileDialog; paginated collection scan)
@@ -431,6 +432,10 @@ export interface HostBridge {
     type: K,
     payload: RuntimeDiagnosticsWebPayloadMap[K],
   ): { readonly requestId: string; readonly sent: boolean; readonly promise: Promise<unknown> };
+  requestWithHandle<K extends ReleaseUpdateWebMessageType>(
+    type: K,
+    payload: ReleaseUpdateWebPayloadMap[K],
+  ): { readonly requestId: string; readonly sent: boolean; readonly promise: Promise<ReleaseUpdateHostPayloadMap[K]> };
   requestWithHandle<K extends WorkspaceV2WebMessageType>(
     type: K,
     payload: WorkspaceV2WebPayloadMap[K],
@@ -492,6 +497,10 @@ export interface HostBridge {
     type: K,
     handler: (payload: (AppPreferencesHostPayloadMap & AppearanceHostPayloadMap)[K]) => void,
   ): () => void;
+  on<K extends ReleaseUpdateHostMessageType>(
+    type: K,
+    handler: (payload: ReleaseUpdateHostPayloadMap[K]) => void,
+  ): () => void;
   on<K extends WorkspaceV2HostMessageType>(
     type: K,
     handler: (payload: WorkspaceV2HostPayloadMap[K]) => void,
@@ -518,7 +527,6 @@ export function createHostBridge(options: HostBridgeOptions = {}): HostBridge {
   const additionalObjectsTimeoutMs =
     options.additionalObjectsTimeoutMs ?? Math.min(timeoutMs, 1_500);
   const updateCheckTimeoutMs = Math.max(timeoutMs, 30_000);
-  const updateInstallTimeoutMs = Math.max(timeoutMs, 30 * 60_000);
   const workspaceBootstrapTimeoutMs = Math.max(timeoutMs, 60_000);
   // Native-bound work (command run, shortcut launch, remote plugin Release
   // inspection) has a 120-second host budget and always replies; the renderer
@@ -934,9 +942,7 @@ export function createHostBridge(options: HostBridgeOptions = {}): HostBridge {
       }
     }
     const env = outboundEnvelope(type, payload, requestId);
-    const requestTimeoutMs: number | null = type === "update.install"
-      ? updateInstallTimeoutMs
-      : type === "update.check"
+    const requestTimeoutMs: number | null = type === "update.check"
         ? updateCheckTimeoutMs
         : type === "workspace.v2.request" && containsHostPickerSentinel(payload)
           ? nativePickerTimeoutMs

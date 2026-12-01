@@ -987,7 +987,7 @@ describe("HostBridge", () => {
       () => { settled = true; },
       () => { settled = true; },
     );
-    await vi.advanceTimersByTimeAsync(1000);
+    await vi.advanceTimersByTimeAsync(31 * 60_000);
     expect(settled).toBe(false);
     expect(webview.postMessage).toHaveBeenLastCalledWith({
       type: "update.install",

@@ -393,15 +393,18 @@ internal sealed class ReleasePackageStager
     internal const int MaxEntries = 20_000;
     private readonly HttpClient _httpClient;
 
+    private readonly TimeProvider _timeProvider;
+
     public ReleasePackageStager()
         : this(new HttpClient(new HttpClientHandler { AllowAutoRedirect = true }))
     {
     }
 
-    internal ReleasePackageStager(HttpClient httpClient)
+    internal ReleasePackageStager(HttpClient httpClient, TimeProvider? timeProvider = null)
     {
         _httpClient = httpClient;
-        _httpClient.Timeout = TimeSpan.FromMinutes(30);
+        _httpClient.Timeout = Timeout.InfiniteTimeSpan;
+        _timeProvider = timeProvider ?? TimeProvider.System;
     }
 
     public async Task<string> StageAsync(
@@ -409,7 +412,8 @@ internal sealed class ReleasePackageStager
         string installRoot,
         string currentVersion,
         int parentProcessId,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        Action<long, long>? reportProgress = null)
     {
         string targetRoot = NormalizeDirectory(installRoot);
         InstalledPackageIdentity current = InstalledPackageIdentity.Read(targetRoot);
@@ -440,8 +444,26 @@ internal sealed class ReleasePackageStager
             $".VibeTable.Next.update-{candidate.Version}-{Guid.NewGuid():N}");
         Directory.CreateDirectory(stageRoot);
         string archivePath = Path.Combine(stageRoot, "package.zip");
-        await DownloadVerifiedAsync(candidate, archivePath, cancellationToken)
-            .ConfigureAwait(false);
+        using (var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(30), _timeProvider))
+        using (var transfer = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, deadline.Token))
+        {
+            try
+            {
+                await DownloadVerifiedAsync(candidate, archivePath, transfer.Token, reportProgress)
+                    .ConfigureAwait(false);
+                transfer.Token.ThrowIfCancellationRequested();
+            }
+            catch (Exception exception)
+            {
+                TryDiscardDownload(stageRoot, archivePath);
+                if (exception is OperationCanceledException
+                    && deadline.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+                {
+                    throw new ReleaseUpdateException("更新下载超时，请重试。", "UPDATE_DOWNLOAD_TIMEOUT", exception);
+                }
+                throw;
+            }
+        }
 
         string packageContainer = Path.Combine(stageRoot, "package");
         string sourceRoot = ExtractVerifiedPackage(
@@ -471,10 +493,25 @@ internal sealed class ReleasePackageStager
         return planPath;
     }
 
+    private static void TryDiscardDownload(string stageRoot, string archivePath)
+    {
+        try
+        {
+            if ((File.GetAttributes(stageRoot) & FileAttributes.ReparsePoint) != 0) return;
+            File.Delete(archivePath);
+            Directory.Delete(stageRoot, recursive: false);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            Trace.TraceWarning($"Incomplete update download cleanup failed: {exception.GetType().Name}");
+        }
+    }
+
     private async Task DownloadVerifiedAsync(
         ReleaseUpdateCandidate candidate,
         string archivePath,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        Action<long, long>? reportProgress)
     {
         string checksumDigest = await DownloadChecksumAsync(candidate, cancellationToken)
             .ConfigureAwait(false);
@@ -516,6 +553,8 @@ internal sealed class ReleasePackageStager
         using IncrementalHash hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         byte[] buffer = new byte[1024 * 1024];
         long total = 0;
+        int lastPercent = 0;
+        reportProgress?.Invoke(0, candidate.Size);
         int read;
         while ((read = await input.ReadAsync(buffer, cancellationToken).ConfigureAwait(false)) > 0)
         {
@@ -529,6 +568,12 @@ internal sealed class ReleasePackageStager
             hash.AppendData(buffer, 0, read);
             await output.WriteAsync(buffer.AsMemory(0, read), cancellationToken)
                 .ConfigureAwait(false);
+            int percent = (int)(total * 100 / candidate.Size);
+            if (percent > lastPercent)
+            {
+                reportProgress?.Invoke(total, candidate.Size);
+                lastPercent = percent;
+            }
         }
         await output.FlushAsync(cancellationToken).ConfigureAwait(false);
         string actual = Convert.ToHexString(hash.GetHashAndReset()).ToLowerInvariant();
@@ -741,6 +786,7 @@ internal sealed class ReleaseUpdateCoordinator
     private readonly bool _installationEnabled;
     private readonly object _gate = new();
     private ReleaseUpdateCandidate? _candidate;
+    private bool _installationStarted;
 
     public ReleaseUpdateCoordinator(
         string installRoot,
@@ -813,7 +859,7 @@ internal sealed class ReleaseUpdateCoordinator
             candidate?.Releases ?? []);
     }
 
-    public async Task LaunchUpdateAsync(CancellationToken cancellationToken)
+    public async Task LaunchUpdateAsync(CancellationToken cancellationToken, Action<long, long>? reportProgress = null)
     {
         if (!_installationEnabled)
         {
@@ -821,21 +867,41 @@ internal sealed class ReleaseUpdateCoordinator
                 InstallDisabledReason,
                 "UPDATE_INSTALL_DISABLED");
         }
-        ReleaseUpdateCandidate? candidate;
-        lock (_gate) candidate = _candidate;
-        if (candidate is null)
+        ReleaseUpdateCandidate candidate;
+        lock (_gate)
         {
-            throw new ReleaseUpdateException(
+            if (_installationStarted)
+            {
+                throw new ReleaseUpdateException("更新安装已在进行中。", "UPDATE_INSTALL_IN_PROGRESS");
+            }
+            candidate = _candidate ?? throw new ReleaseUpdateException(
                 "请先检查更新，再安装已确认的新版本。",
                 "UPDATE_CHECK_REQUIRED");
+            _installationStarted = true;
         }
+        try
+        {
+            await StageAndLaunchAsync(candidate, cancellationToken, reportProgress).ConfigureAwait(false);
+        }
+        catch
+        {
+            lock (_gate) _installationStarted = false;
+            throw;
+        }
+    }
 
+    private async Task StageAndLaunchAsync(
+        ReleaseUpdateCandidate candidate,
+        CancellationToken cancellationToken,
+        Action<long, long>? reportProgress)
+    {
         string planPath = await _stager.StageAsync(
             candidate,
             _installRoot,
             _currentVersion,
             Environment.ProcessId,
-            cancellationToken).ConfigureAwait(false);
+            cancellationToken,
+            reportProgress).ConfigureAwait(false);
         UpdateApplyPlan plan = UpdateProcessCommand.ReadAndValidatePlan(planPath);
         string updater = Path.Combine(plan.SourceRoot, "VibeTable.Next.exe");
         var start = new ProcessStartInfo
