@@ -26,6 +26,7 @@ import csv
 import hashlib
 import json
 import logging
+from collections import Counter
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
@@ -415,7 +416,25 @@ def auto_map_columns(
     which rows may actually write a mapped field stays decided per row by the
     authoritative Go preview and mint, never by this union.
     """
-    explicit_by_source = {m.source_column: m.target_field for m in explicit}
+    explicit_by_source: dict[str, ImportColumnMapping] = {}
+    for item in explicit:
+        source = item.source_column.strip()
+        if not source:
+            continue
+        previous = explicit_by_source.setdefault(source, item)
+        if (
+            previous.target_field != item.target_field
+            or previous.relation_id != item.relation_id
+            or previous.match_field != item.match_field
+        ):
+            raise ImportFlowError(
+                f"来源列 {source} 指定了相互冲突的映射，请只保留一个。",
+                code="import_column_conflict",
+            )
+    source_names = {name.strip() for name in header}
+    reserved_targets = {
+        item.target_field for name, item in explicit_by_source.items() if name in source_names
+    }
     importable = list(profile.create_fields)
     if mode == "upsert":
         importable += [
@@ -423,11 +442,10 @@ def auto_map_columns(
         ]
     importable_set = set(importable)
     mapping: dict[int, str] = {}
-    matched_sources: set[str] = set()
     for index, name in enumerate(header):
         clean = name.strip()
         if clean in explicit_by_source:
-            target = explicit_by_source[clean]
+            target = explicit_by_source[clean].target_field
             if profile.field_schemas.get(target, {}).get("dataType") == "autoNumber":
                 raise ImportFlowError(
                     "自动编号只读，不能导入覆盖；请映射到普通文本以保存来源编号，"
@@ -436,7 +454,6 @@ def auto_map_columns(
                 )
             if target in importable_set:
                 mapping[index] = target
-                matched_sources.add(clean)
             continue
         lowered = clean.lower().replace(" ", "_")
         if any(
@@ -449,11 +466,10 @@ def auto_map_columns(
                 code="mutation.field.read_only",
             )
         for field in importable:
-            if field.lower() == lowered:
+            if field.lower() == lowered and field not in reserved_targets:
                 mapping[index] = field
-                matched_sources.add(clean)
                 break
-    unmatched = [name for name in header if name.strip() not in matched_sources]
+    unmatched = [name for index, name in enumerate(header) if index not in mapping]
     return mapping, unmatched
 
 
@@ -542,6 +558,9 @@ class ImportService:
         mapping, unmatched = auto_map_columns(
             header, profile, params.column_mapping, mode=params.mode
         )
+        ambiguous_fields = {
+            field for field, count in Counter(mapping.values()).items() if count > 1
+        }
         relations = {r.field: r for r in profile.relations}
         explicit_by_source = {item.source_column.strip(): item for item in params.column_mapping}
         relation_targets: dict[int, RelationImportTarget] = {}
@@ -549,6 +568,8 @@ class ImportService:
         for col_index, field in mapping.items():
             if cancelled and cancelled():
                 raise asyncio.CancelledError
+            if field in ambiguous_fields:
+                continue
             relation = relations.get(field)
             explicit = explicit_by_source.get(header[col_index].strip())
             if relation is None:
@@ -598,6 +619,21 @@ class ImportService:
             relation_resolutions: list[ImportRelationResolution] = []
             for col_index, field in mapping.items():
                 raw = raw_row[col_index] if col_index < len(raw_row) else None
+                if field in ambiguous_fields:
+                    diagnostics.append(
+                        ImportCellDiagnostic(
+                            row=source_row,
+                            column=col_index + 1,
+                            severity="error",
+                            code="import_column_conflict",
+                            message=f"多个来源列映射到字段 {field}，请调整映射或修改源文件表头。",
+                            original_value="" if raw is None else str(raw),
+                        )
+                    )
+                    continue
+                # A short CSV row omits its trailing fields. An explicit empty cell is supplied.
+                if col_index >= len(raw_row):
+                    continue
                 relation = relations.get(field)
                 mapping_error = relation_mapping_errors.get(col_index)
                 if mapping_error is not None and raw is not None and raw != "":
@@ -850,6 +886,9 @@ class ImportService:
         if cancelled and cancelled():
             await self._settle_quietly(params.token, "rejected", staged.attempt)
             raise asyncio.CancelledError
+        if staged.rows and not valid_rows:
+            await self._settle_quietly(params.token, "rejected", staged.attempt)
+            raise ImportFlowError("预览中没有可导入的有效行。", code="import_no_valid_rows")
         requested_prefix = params.idempotency_prefix or (
             "imp-" + hashlib.sha256(params.token.encode("utf-8")).hexdigest()[:16]
         )

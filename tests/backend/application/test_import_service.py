@@ -631,6 +631,16 @@ def test_auto_mapping_is_case_insensitive_and_explicit_mapping_wins() -> None:
     assert unmatched == []
 
 
+def test_explicit_mappings_cannot_route_one_source_to_conflicting_targets() -> None:
+    mappings = [
+        ImportColumnMapping(source_column="Code", target_field="number"),
+        ImportColumnMapping(source_column=" Code ", target_field="title"),
+    ]
+    with pytest.raises(ImportFlowError) as exc:
+        auto_map_columns(["Code"], _profile(), mappings)
+    assert exc.value.code == "import_column_conflict"
+
+
 def test_upsert_mapping_routes_operation_specific_fields_create_only_stays_narrow() -> None:
     """Upsert routes columns for fields granted by either import operation; the
     create_only default keeps mapping only through the create grant."""
@@ -826,10 +836,12 @@ async def test_preview_projects_raw_header_verbatim_for_ui_mapping(tmp_path: Pat
         [["C-1", "x", "A-1", "A-2"]],
     )
     provider = FakeRelationProvider({"C-1": ["contract-1"]})
-    service, _ = _service(
+    consumed: list[str] = []
+    service, mutation = _service(
         path,
         profile=_profile(relation=True),
         relation_provider=provider,
+        consumed=consumed,
     )
 
     plan = await service.preview(
@@ -848,6 +860,13 @@ async def test_preview_projects_raw_header_verbatim_for_ui_mapping(tmp_path: Pat
         )
     )
 
+    assert plan.summary.valid_rows == 0
+    assert plan.summary.error_rows == 1
+    assert "number" not in plan.rows[0].values
+    assert [(item.column, item.code) for item in plan.rows[0].diagnostics] == [
+        (3, "import_column_conflict"),
+        (4, "import_column_conflict"),
+    ]
     assert plan.source_columns == [" Code ", "", "number", "number"]
     assert plan.model_dump(by_alias=True)["sourceColumns"] == [
         " Code ",
@@ -855,6 +874,43 @@ async def test_preview_projects_raw_header_verbatim_for_ui_mapping(tmp_path: Pat
         "number",
         "number",
     ]
+
+    with pytest.raises(ImportFlowError) as exc:
+        await service.apply(
+            ApplyImportParams(
+                grant_id="grant-1", collection="vibetable_demo", token=plan.token.token
+            )
+        )
+    assert exc.value.code == "import_no_valid_rows"
+    assert mutation.plan_calls[-1] == ("settle", {"token": plan.token.token, "outcome": "rejected"})
+    assert consumed == []
+    assert mutation.calls == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("explicit_first", [True, False])
+async def test_explicit_import_column_claims_target_in_either_header_order(
+    tmp_path: Path, explicit_first: bool
+) -> None:
+    path = tmp_path / "mapped.csv"
+    columns = [(" External title ", "chosen"), ("Title", "automatic")]
+    if not explicit_first:
+        columns.reverse()
+    _write_csv(path, [name for name, _ in columns], [[value for _, value in columns]])
+    service, _ = _service(path)
+    plan = await service.preview(
+        PreviewImportParams(
+            grant_id="grant-1",
+            collection="vibetable_demo",
+            schema_revision="schema-1",
+            column_mapping=[
+                ImportColumnMapping(source_column=" External title ", target_field="title")
+            ],
+        )
+    )
+    assert plan.summary.valid_rows == 1
+    assert plan.rows[0].values == {"title": "chosen"}
+    assert plan.unmatched_columns == ["Title"]
 
 
 @pytest.mark.asyncio
@@ -884,6 +940,33 @@ async def test_import_forwards_shared_corpus_raw_values_unchanged(tmp_path: Path
     assert mutation.preview_calls[0]["rows"] == [
         {case["field"]: case["rawValue"] for case in cases}
     ]
+
+
+@pytest.mark.asyncio
+async def test_upsert_preserves_omitted_csv_fields_and_supplies_explicit_empty_cells(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "updates.csv"
+    _write_csv(path, ["number", "title"], [["A-1"], ["A-2", ""]])
+    provider = FakeRelationProvider({})
+    service, mutation = _service(path, relation_provider=provider)
+    plan = await service.preview(
+        PreviewImportParams(
+            grant_id="grant-1",
+            collection="vibetable_demo",
+            schema_revision="schema-1",
+            mode="upsert",
+            upsert_key="number",
+        )
+    )
+    expected = [{"number": "A-1"}, {"number": "A-2", "title": ""}]
+    assert mutation.preview_calls[0]["rows"] == expected
+    await service.apply(
+        ApplyImportParams(
+            grant_id="grant-1", collection="vibetable_demo", token=plan.token.token, mode="upsert"
+        )
+    )
+    assert [row.values for row in provider.applied[0]["rows"]] == expected
 
 
 @pytest.mark.asyncio
