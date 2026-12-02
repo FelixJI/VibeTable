@@ -34,6 +34,26 @@ export function textSummary(value: unknown, rich = false): string {
   return text.length > 240 ? `${text.slice(0, 239)}…` : text;
 }
 
+const dateTimeFormats = new Map<string, Intl.DateTimeFormat>();
+
+function dateTimeFormatter(locale: string, zone: string | undefined): Intl.DateTimeFormat {
+  const timezone = zone && zone !== "system" ? zone : undefined;
+  // A formatter captures the system zone at construction. Only cache explicit zones.
+  const key = timezone && JSON.stringify([locale, timezone]);
+  const cached = key ? dateTimeFormats.get(key) : undefined;
+  if (cached) return cached;
+  const formatter = new Intl.DateTimeFormat(locale, {
+    year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit",
+    second: "2-digit", fractionalSecondDigits: 3, hourCycle: "h23",
+    timeZone: timezone,
+  });
+  if (key) {
+    if (dateTimeFormats.size >= 32) dateTimeFormats.clear();
+    dateTimeFormats.set(key, formatter);
+  }
+  return formatter;
+}
+
 export function temporalDisplay(value: unknown, type: string, display: DisplaySpec | null | undefined, locale: string): string | null {
   if (typeof value !== "string") return null;
   if (type === "date") return calendarDateKey(value, "date");
@@ -50,11 +70,7 @@ export function temporalDisplay(value: unknown, type: string, display: DisplaySp
   if (!Number.isFinite(instant.valueOf())) return null;
   const timezone = display?.timezone;
   try {
-    const parts = Object.fromEntries(new Intl.DateTimeFormat(locale, {
-      year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit",
-      second: "2-digit", fractionalSecondDigits: 3, hourCycle: "h23",
-      ...(timezone && timezone !== "system" ? { timeZone: timezone } : {}),
-    }).formatToParts(instant).filter(({ type: key }) => key !== "literal").map(({ type: key, value: part }) => [key, part]));
+    const parts = Object.fromEntries(dateTimeFormatter(locale, timezone).formatToParts(instant).filter(({ type: key }) => key !== "literal").map(({ type: key, value: part }) => [key, part]));
     const date = `${parts.year}-${parts.month}-${parts.day}`;
     if (precision === "day") return date;
     const minute = `${date} ${parts.hour}:${parts.minute}`;

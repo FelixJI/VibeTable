@@ -227,13 +227,16 @@ func (node *collectionNode) evaluate(ctx context.Context, row map[string]any, ev
 	switch node.kind {
 	case "FILTER":
 		filtered := make([]any, 0)
+		if len(values) == 0 {
+			return filtered, nil
+		}
+		activation := make(map[string]any, len(row)+len(node.inputs))
+		for name, outer := range row {
+			activation[name] = outer
+		}
 		for _, value := range values {
 			if err := evaluation.charge(ctx, 1); err != nil {
 				return nil, err
-			}
-			activation := make(map[string]any, len(row)+len(node.inputs))
-			for name, outer := range row {
-				activation[name] = outer
 			}
 			for name, field := range node.inputs {
 				raw := value

@@ -316,3 +316,21 @@ func TestCollectionSourceReuseIncludesRecursiveEvaluation(t *testing.T) {
 		}
 	}
 }
+
+func BenchmarkCollectionFilterSum(b *testing.B) {
+	source := "SUM(FILTER([" + strings.Repeat("2.0, -1.0, ", 32) + "0.0], CurrentValue > 0.0))"
+	field := formulaField("total_id", "total", numberType, source)
+	field.Formula.Language = "cel-v2"
+	plan, err := NewCompiler(DefaultLimits()).CompileExecutionTable(formulaTable(field))
+	if err != nil {
+		b.Fatal(err)
+	}
+	ctx := context.Background()
+	b.ReportAllocs()
+	for b.Loop() {
+		values, err := plan.Evaluate(ctx, nil, nil)
+		if err != nil || values["total"] != 64.0 {
+			b.Fatalf("result=%v error=%v", values, err)
+		}
+	}
+}
