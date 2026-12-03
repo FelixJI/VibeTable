@@ -423,6 +423,43 @@ def test_import_error_exposes_only_structured_product_data() -> None:
     }
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("source", "line"),
+    [
+        (b'"title\r\nvalid-looking-row\r\n', 2),
+        (b'title\r\nfirst\r\n"second\r\nthird\r\n', 4),
+        (b'title\r\n"value"tail\r\n', 2),
+    ],
+)
+async def test_preview_rejects_malformed_csv_before_planning(
+    tmp_path: Path, source: bytes, line: int
+) -> None:
+    path = tmp_path / "damaged.csv"
+    path.write_bytes(source)
+    service, mutation = _service(path)
+
+    with pytest.raises(ImportFlowError) as rejected:
+        await service.preview(
+            PreviewImportParams(
+                grant_id="grant-1", collection="vibetable_demo", schema_revision="schema-1"
+            )
+        )
+
+    assert rejected.value.rpc_error_data == {"code": "import_invalid_csv", "line": line}
+    assert mutation.preview_calls == []
+    assert mutation.plan_calls == []
+
+
+def test_csv_preserves_quoted_newlines_commas_and_escaped_quotes() -> None:
+    source = b'\xef\xbb\xbftitle\r\n"first, ""quoted""\r\nsecond"\r\nlast\r\n'
+
+    header, rows, _ = SourceFile(io.BytesIO(source), "quoted.csv").read_header_and_rows()
+
+    assert header == ["title"]
+    assert rows == [['first, "quoted"\r\nsecond'], ["last"]]
+
+
 def test_source_file_rejects_csv_beyond_atomic_limit_and_other_formats(tmp_path: Path) -> None:
     csv_path = tmp_path / "source.csv"
     _write_csv(csv_path, ["number", "title"], [["1", "one"], ["2", "two"]])
