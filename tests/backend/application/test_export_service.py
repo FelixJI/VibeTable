@@ -10,6 +10,7 @@ import asyncio
 import csv
 import json
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Literal
 
 import pytest
@@ -524,6 +525,40 @@ async def test_export_keeps_one_logical_view_when_the_clock_period_holds(
         0,
         EXPORT_PAGE_SIZE,
     ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("fmt", "with_lookup"), [("csv", False), ("xlsx", False), ("csv", True)])
+async def test_first_export_page_must_match_selected_schema(
+    tmp_path: Path, fmt: Literal["csv", "xlsx"], with_lookup: bool
+) -> None:
+    profiles = _manifest()
+    profile = profiles["vibetable_demo"]
+    profiles[profile.collection] = profile.model_copy(update={"schema_revision": "before-edit"})
+    path = tmp_path / f"saved.{fmt}"
+    path.write_bytes(b"previous export")
+    rows = [[{"id": "1", "number": "A"}]]
+    if with_lookup:
+        rows[0][0]["contract_price"] = "10"
+        service = _lookup_service(
+            FakeQueryPort([]), profiles, str(path), FakeLookupExportProvider(rows)
+        )
+    else:
+        service = _service(FakeQueryPort(rows), profiles, str(path))
+
+    with pytest.raises(ExportError) as error:
+        await service.export(
+            ExportParams(
+                grant_id="g1",
+                collection=profile.collection,
+                format=fmt,
+                query={},
+                lookup_ids=["contract_price"] if with_lookup else [],
+                lookup_revision="lookup-r1" if with_lookup else None,
+            )
+        )
+    assert error.value.code == "export_snapshot_changed"
+    assert path.read_bytes() == b"previous export"
 
 
 @pytest.mark.asyncio
