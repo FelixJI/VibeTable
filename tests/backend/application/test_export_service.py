@@ -10,6 +10,7 @@ import asyncio
 import csv
 import json
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Literal
 
 import pytest
@@ -20,6 +21,7 @@ from backend.application.export_service import (
     ExportError,
     ExportService,
 )
+from backend.application.import_service import SourceFile
 from backend.contracts.data_io import ExportParams
 from backend.contracts.data_profile import CollectionProfile
 from tests.backend.host_files_fixture import FormatFiles
@@ -420,6 +422,48 @@ async def test_lookup_export_rejects_revision_drift(tmp_path: Any) -> None:
 
     assert caught.value.code == "lookup_revision_mismatch"
     assert not path.exists()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("export_format", ["csv", "xlsx"])
+@pytest.mark.parametrize("with_lookup", [False, True])
+async def test_json_field_scalars_round_trip_through_export_and_source_reader(
+    tmp_path: Path, export_format: Literal["csv", "xlsx"], with_lookup: bool
+) -> None:
+    values = ["false", "null", "正文", "", False, 7, None]
+    rows = [
+        {"id": str(i), "payload": value, "title": "false", "status": False}
+        for i, value in enumerate(values)
+    ]
+    path = tmp_path / f"round-trip.{export_format}"
+    manifest = _manifest()
+    service = ExportService(
+        query_port=FakeQueryPort([rows]),
+        lookup_provider=FakeLookupExportProvider([rows]),
+        profiles=manifest,
+        files=FormatFiles(path),
+    )
+    await service.export(
+        ExportParams(
+            grant_id="g1",
+            collection="vibetable_demo",
+            format=export_format,
+            lookup_ids=["contract_price"] if with_lookup else [],
+            lookup_revision="lookup-r1" if with_lookup else None,
+        )
+    )
+
+    with path.open("rb") as stream:
+        header, data, _ = SourceFile(stream, path.name).read_header_and_rows()
+    for source, cells in zip(values, data, strict=True):
+        payload = cells[header.index("payload")]
+        if source is None:
+            assert payload in ("", None)  # Product JSON null is a blank field.
+        else:
+            assert isinstance(payload, str)
+            assert json.loads(payload) == source
+        assert cells[header.index("title")] == "false"
+        assert cells[header.index("status")] == ("False" if export_format == "csv" else False)
 
 
 @pytest.mark.asyncio
