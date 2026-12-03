@@ -201,6 +201,12 @@ def collection_profile_from_definition(
             "constraints": field.get("constraints", {}),
         }
         logical_type = field.get("logicalType")
+        if logical_type in {"select", "multiSelect"} and field.get("select") is not None:
+            field_schemas[name]["activeOptions"] = {
+                option["optionId"]: option["label"]
+                for option in field["select"]["options"]
+                if option["state"] == "active"
+            }
         lifecycle = field.get("lifecycle")
         active = isinstance(lifecycle, dict) and lifecycle.get("state") == "active"
         if (

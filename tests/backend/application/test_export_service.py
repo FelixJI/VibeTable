@@ -356,6 +356,42 @@ async def test_generated_template_keeps_hints_out_of_imported_rows(tmp_path: Pat
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["select", "multiSelect"])
+async def test_template_lists_fillable_choice_ids_and_labels(tmp_path: Path, kind: str) -> None:
+    from openpyxl import load_workbook
+
+    field = field_v2("status", kind)
+    first = field["select"]["options"][0]
+    first["label"] = "已确认"
+    field["select"]["options"].extend(
+        [
+            {**first, "optionId": "opt_second000", "order": 1},
+            {**first, "optionId": "opt_retired00", "state": "retired", "label": "已归档"},
+        ]
+    )
+    profile = collection_profile_from_definition(snapshot_v2("orders", [field], revision="r1"))
+    path = tmp_path / "choices.xlsx"
+    await _service(FakeQueryPort([]), {"orders": profile}, str(path)).generate_template(
+        "orders", "g1"
+    )
+
+    wb = load_workbook(path)
+    try:
+        ws = wb.active
+        assert ws is not None
+        note = ws["A1"].comment.text
+        assert "optional" in note
+        assert "opt_active000 — 已确认" in note
+        assert "opt_second000 — 已确认" in note
+        assert "opt_retired00" not in note
+        assert "已归档" not in note
+        assert ("comma" in note) == (kind == "multiSelect")
+        assert ws.max_row == 1
+    finally:
+        wb.close()
+
+
+@pytest.mark.asyncio
 async def test_lookup_export_requires_authoritative_provider_without_page_fallback(
     tmp_path: Any,
 ) -> None:

@@ -470,15 +470,26 @@ def _write_xlsx_template(
         for column, field in enumerate(headers, start=1):
             check()
             cell = ws.cell(row=1, column=column, value=field)
-            nullable = profile.field_schemas.get(field, {}).get("nullable")
+            schema = profile.field_schemas.get(field, {})
+            nullable = schema.get("nullable")
             hints = []
             if isinstance(nullable, bool):
                 hints.append("optional" if nullable else "required")
             if rel := relations.get(field):
                 match = ", ".join(rel.display_fields) or "primary key"
                 hints.append(f"(relation → {rel.related_collection}, match by {match})")
-            if hints:
-                cell.comment = Comment(" ".join(hints), "VibeTable")
+            lines = [" ".join(hints)] if hints else []
+            options = schema.get("activeOptions")
+            if options:
+                if schema["dataType"] == "multiSelect":
+                    lines.append("Enter option IDs separated by commas")
+                else:
+                    lines.append("Enter an option ID")
+                lines.extend(f"{option_id} — {label}" for option_id, label in options.items())
+            elif options is not None:
+                lines.append("No active options")
+            if lines:
+                cell.comment = Comment("\n".join(lines), "VibeTable")
         _save_workbook(wb, stream, check)
     finally:
         wb.close()
