@@ -677,6 +677,51 @@ def test_upsert_mapping_routes_operation_specific_fields_create_only_stays_narro
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("suffix", ["csv", "xlsx"])
+async def test_preview_warns_about_values_beyond_the_header(tmp_path: Path, suffix: str) -> None:
+    path = tmp_path / f"extra-cells.{suffix}"
+    rows = [
+        ["title"],
+        ["empty tail", None, ""],
+        ["zero", None, 0, "also ignored"],
+        ["false", False],
+        ["space", " "],
+        ["plain"],
+    ]
+    if suffix == "csv":
+        with path.open("w", encoding="utf-8", newline="") as stream:
+            csv.writer(stream).writerows(rows)
+    else:
+        workbook = Workbook(write_only=True)
+        sheet = workbook.create_sheet()
+        for row in rows:
+            sheet.append(row)
+        workbook.save(path)
+        workbook.close()
+
+    service, mutation = _service(path)
+    plan = await service.preview(
+        PreviewImportParams(
+            grant_id="grant-1", collection="vibetable_demo", schema_revision="schema-1"
+        )
+    )
+
+    assert plan.summary.valid_rows == 5
+    assert plan.summary.warning_rows == plan.summary.warning_count == 3
+    assert [
+        (item.row, item.column, item.severity, item.code)
+        for row in plan.rows
+        for item in row.diagnostics
+    ] == [
+        (3, 3, "warning", "import_extra_column"),
+        (4, 2, "warning", "import_extra_column"),
+        (5, 2, "warning", "import_extra_column"),
+    ]
+    assert plan.source_columns == ["title"]
+    assert mutation.preview_calls[0]["rows"] == [{"title": row[0]} for row in rows[1:]]
+
+
+@pytest.mark.asyncio
 async def test_preview_binds_source_and_normalizes_product_fields(tmp_path: Path) -> None:
     path = tmp_path / "source.csv"
     _write_csv(
