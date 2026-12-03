@@ -13,6 +13,14 @@ import (
 	v2 "github.com/vibetable/vibetable/sidecar/internal/schema/v2"
 )
 
+func TestDateImportRejectsExportedTimestampWithTimeOfDay(t *testing.T) {
+	definition := importDefinition(t, v2.LogicalDate)
+	_, err := normalizeImportedCell(context.Background(), fieldvalue.New(), definition, "2026-08-29 00:00:00.001Z")
+	if err == nil {
+		t.Error("date import discarded a non-midnight time")
+	}
+}
+
 func TestImportAdapterAndNormalizeWriteShareRawInputCorpus(t *testing.T) {
 	t.Parallel()
 	corpus := loadFieldValueEntryCorpus(t)
