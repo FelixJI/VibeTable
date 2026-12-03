@@ -330,19 +330,23 @@ class SourceFile:
 
     def _read_csv(self, *, max_rows: int) -> tuple[list[str], list[list[Any]]]:
         with text_stream(self._stream) as fh:
-            reader = csv.reader(fh)
+            reader = csv.reader(fh, strict=True)
             try:
-                header = [str(c) for c in next(reader)]
-            except StopIteration:
-                return [], []
-            data: list[list[Any]] = []
-            for row in reader:
-                self._check()
-                if len(data) >= max_rows:
-                    raise _import_row_limit(max_rows)
-                data.append(list(row))
-                if len(data) % 100 == 0:
-                    self._report(len(data), 0, f"解析来源文件：{len(data)} 行")
+                header = next(reader, [])
+                data: list[list[Any]] = []
+                for row in reader:
+                    self._check()
+                    if len(data) >= max_rows:
+                        raise _import_row_limit(max_rows)
+                    data.append(row)
+                    if len(data) % 100 == 0:
+                        self._report(len(data), 0, f"解析来源文件：{len(data)} 行")
+            except csv.Error as exc:
+                raise ImportFlowError(
+                    f"CSV 第 {reader.line_num} 行附近解析失败，请检查字段格式和长度。",
+                    code="import_invalid_csv",
+                    data={"line": reader.line_num},
+                ) from exc
         return header, data
 
 
