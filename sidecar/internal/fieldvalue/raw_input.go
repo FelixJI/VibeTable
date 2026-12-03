@@ -150,8 +150,14 @@ func normalizeRawDate(raw any, dateTime bool) (any, error) {
 		return nil, nil
 	}
 	if number, ok := rawCellNumber(raw); ok && number > 30000 {
+		// The last day in Excel's 1900 date system is 9999-12-31 (serial 2958465).
+		if number >= 2958466 {
+			return nil, fmt.Errorf("Excel date serial exceeds 9999-12-31")
+		}
+		days, fraction := math.Modf(number)
 		parsed := time.Date(1899, 12, 30, 0, 0, 0, 0, time.UTC).
-			Add(time.Duration(number * float64(24*time.Hour)))
+			AddDate(0, 0, int(days)).
+			Add(time.Duration(fraction * float64(24*time.Hour)))
 		if dateTime {
 			return parsed.UTC().Format(time.RFC3339Nano), nil
 		}
