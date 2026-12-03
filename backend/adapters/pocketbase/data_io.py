@@ -236,7 +236,7 @@ class ProductDataIoRuntime:
 
     async def generate_template(self, params: GenerateTemplateParams) -> TemplateResult:
         service = await self._export_service(params.collection)
-        return await service.generate_template(params.collection, params.grant_id)
+        return await service.generate_template(params.collection, params.grant_id, params.format)
 
     def register_tasks(self) -> None:
         async def preview_import_task(
