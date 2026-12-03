@@ -37,6 +37,18 @@ func CompileField(
 	return CompiledField{Value: value, Presence: presence}, nil
 }
 
+// SelectStorageLimit is PocketBase's MaxSelect for a single- or multi-select field.
+// A limit of one makes PocketBase store even a logical multi-select as scalar text.
+func (definition FieldDefinition) SelectStorageLimit() int {
+	if definition.LogicalType == LogicalSelect {
+		return 1
+	}
+	if limit := definition.Constraints.Selection.Max; limit != nil {
+		return *limit
+	}
+	return len(definition.Select.Options)
+}
+
 func compileValueField(
 	definition FieldDefinition,
 	resolveRelation RelationCollectionResolver,
@@ -100,16 +112,9 @@ func compileValueField(
 		for _, option := range definition.Select.Options {
 			values = append(values, option.OptionID)
 		}
-		maxSelect := 1
-		if definition.LogicalType == LogicalMultiSelect {
-			maxSelect = len(values)
-			if definition.Constraints.Selection.Max != nil {
-				maxSelect = *definition.Constraints.Selection.Max
-			}
-		}
 		return &core.SelectField{
 			Name: name, Help: definition.Help, Presentable: options.Presentable,
-			Values: values, MaxSelect: maxSelect,
+			Values: values, MaxSelect: definition.SelectStorageLimit(),
 		}, nil
 	case LogicalRelation:
 		if resolveRelation == nil {
