@@ -714,6 +714,25 @@ async def test_preview_binds_source_and_normalizes_product_fields(tmp_path: Path
 
 
 @pytest.mark.asyncio
+async def test_preview_preserves_a_long_quoted_csv_cell(tmp_path: Path) -> None:
+    path = tmp_path / "long.csv"
+    value = '正文,"引文"\n' * 20_000
+    _write_csv(path, ["title"], [[value]])
+    service, _ = _service(path)
+
+    plan = await service.preview(
+        PreviewImportParams(
+            grant_id="grant-1",
+            collection="vibetable_demo",
+            schema_revision="schema-1",
+        )
+    )
+
+    assert plan.summary.valid_rows == 1
+    assert plan.rows[0].values["title"] == value
+
+
+@pytest.mark.asyncio
 async def test_preview_rejects_undeliverable_plan_before_minting(tmp_path: Path) -> None:
     """A plan the host transport can never deliver must fail before minting.
 
@@ -760,11 +779,10 @@ async def test_preview_rejects_undeliverable_plan_before_minting(tmp_path: Path)
 async def test_preview_rejects_one_multibyte_cell_before_minting(tmp_path: Path) -> None:
     """The budget must measure encoded bytes, not character counts.
 
-    Fifteen 100k-character cells stay under the CSV field limit and total
-    1.5M characters (< 4 MiB), yet encode to 4.5 MB of UTF-8 — over the cap.
+    One 1.5M-character field encodes to 4.5 MB of UTF-8, over the frame limit.
     """
     path = tmp_path / "unicode.csv"
-    _write_csv(path, ["title"], [["表" * 100_000] for _ in range(15)])
+    _write_csv(path, ["title"], [["表" * 1_500_000]])
     service, mutation = _service(path)
 
     with pytest.raises(ImportFlowError) as rejected:

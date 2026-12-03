@@ -55,6 +55,10 @@ from backend.contracts.data_profile import CollectionProfile
 from backend.contracts.paste import PastePlanRow
 from backend.rpc.framing import MAX_FRAME_BYTES
 
+# The CSV parser limit counts characters. Set it once for all import workers;
+# the serialized preview still has to fit the byte-based host frame budget.
+csv.field_size_limit(MAX_FRAME_BYTES)
+
 #: How long an import preview token remains valid (seconds). The Go import
 #: plan owner enforces this frozen TTL; the value stays here as the public
 #: compatibility contract documentation and must not drift or be extended.
