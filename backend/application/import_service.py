@@ -275,12 +275,17 @@ class SourceFile:
                     "workbook has no readable worksheet",
                     code="import_empty_workbook",
                 )
+            # Dimensions can be stale. Stream stored cells to EOF, retaining the
+            # rectangular blank tails that sized worksheets expose to import.
+            declared_width = ws.max_column or 0
+            ws.reset_dimensions()
             rows_iter = ws.iter_rows()
             try:
                 header = [str(c.value) if c.value is not None else "" for c in next(rows_iter)]
             except StopIteration:
                 return [], []
             try:
+                header.extend([""] * (declared_width - len(header)))
                 data: list[list[Any]] = []
                 for row in rows_iter:
                     self._check()
@@ -319,6 +324,7 @@ class SourceFile:
                         elif isinstance(value, date):
                             value = value.isoformat()
                         values.append(value)
+                    values.extend([None] * (declared_width - len(values)))
                     data.append(values)
                     if len(data) % 100 == 0:
                         self._report(len(data), 0, f"解析来源文件：{len(data)} 行")

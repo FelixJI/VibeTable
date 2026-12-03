@@ -21,6 +21,8 @@ import time as systime
 from datetime import date, datetime, time, timedelta
 from pathlib import Path
 from typing import Any, NoReturn
+from xml.etree import ElementTree
+from zipfile import ZipFile
 
 import httpx
 import pytest
@@ -628,6 +630,54 @@ def test_source_file_reads_named_xlsx_sheet_and_empty_workbook(tmp_path: Path) -
     ).read_header_and_rows()
     assert header == []
     assert rows == []
+
+
+@pytest.mark.parametrize(
+    ("dimension", "first_row"),
+    [
+        ("A1:B4", ["1", None]),
+        ("A1:A2", ["1"]),
+        (None, ["1"]),
+    ],
+    ids=["accurate", "understated", "absent"],
+)
+def test_xlsx_reads_stored_cells_and_preserves_blank_tail(
+    dimension: str | None, first_row: list[str | None]
+) -> None:
+    workbook = Workbook()
+    sheet = workbook.active
+    assert sheet is not None
+    sheet.append(["number", "title"])
+    sheet.append(["1"])
+    sheet.append(["2", "two"])
+    sheet.append(["3", ""])
+    original = io.BytesIO()
+    workbook.save(original)
+    workbook.close()
+
+    source = io.BytesIO()
+    with ZipFile(original) as template, ZipFile(source, "w") as result:
+        for member in template.infolist():
+            content = template.read(member)
+            if member.filename == "xl/worksheets/sheet1.xml":
+                worksheet = ElementTree.fromstring(content)
+                bounds = worksheet.find("{*}dimension")
+                assert bounds is not None
+                assert bounds.get("ref") == "A1:B4"
+                if dimension is None:
+                    worksheet.remove(bounds)
+                else:
+                    bounds.set("ref", dimension)
+                content = ElementTree.tostring(worksheet)
+            result.writestr(member, content)
+
+    reader = SourceFile(io.BytesIO(source.getvalue()), "records.xlsx")
+    header, rows, _ = reader.read_header_and_rows()
+    assert header == ["number", "title"]
+    assert rows == [first_row, ["2", "two"], ["3", None]]
+    with pytest.raises(ImportFlowError) as overflow:
+        SourceFile(io.BytesIO(source.getvalue()), "records.xlsx").read_header_and_rows(max_rows=1)
+    assert overflow.value.code == "import_row_limit"
 
 
 def test_source_file_rejects_xlsx_beyond_atomic_limit(tmp_path: Path) -> None:
