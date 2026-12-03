@@ -9,6 +9,7 @@
         mc:Ignorable="d"
         Title="VibeTable"
         Icon="Assets/Brand/VibeTable.ico"
+        UseLayoutRounding="True"
         Height="720" Width="1024"
         Background="{DynamicResource VtWindowBackgroundBrush}"
         Foreground="{DynamicResource VtWindowTextBrush}"
