@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"slices"
 	"testing"
 
 	"github.com/vibetable/vibetable/sidecar/internal/fieldvalue"
@@ -71,6 +72,28 @@ func TestImportAdapterAndNormalizeWriteShareRawInputCorpus(t *testing.T) {
 				)
 			}
 		})
+	}
+}
+
+func TestMultiSelectImportDistinguishesNullLabelFromEmptyList(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	kernel := fieldvalue.New()
+	definition := importDefinition(t, v2.LogicalMultiSelect)
+	const id = "opt_01JNULLTEXT"
+	definition.Select = &v2.SelectSpec{Options: []v2.SelectOption{
+		{OptionID: id, Label: "null", State: v2.OptionActive},
+	}}
+	for raw, want := range map[string][]string{"null": {id}, "[]": {}, "": {}} {
+		got, err := normalizeImportedCell(ctx, kernel, definition, raw, fieldvalue.Update)
+		values, ok := got.ProductValue.([]string)
+		if err != nil || !ok || !slices.Equal(values, want) {
+			t.Errorf("input %q: got %#v, err %v, want %#v", raw, got.ProductValue, err, want)
+		}
+	}
+	definition.Select.Options[0].Label = "Other"
+	if _, err := normalizeImportedCell(ctx, kernel, definition, "null", fieldvalue.Update); err == nil {
+		t.Fatal("unknown label null was accepted as an empty selection")
 	}
 }
 
