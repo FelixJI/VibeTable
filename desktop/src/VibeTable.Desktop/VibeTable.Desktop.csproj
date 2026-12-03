@@ -5,6 +5,7 @@
     <TargetFramework>net10.0-windows</TargetFramework>
     <UseWPF>true</UseWPF>
     <UseWindowsForms>true</UseWindowsForms>
+    <StartupObject>VibeTable.Desktop.Program</StartupObject>
     <ApplicationIcon>Assets\Brand\VibeTable.ico</ApplicationIcon>
   </PropertyGroup>
 

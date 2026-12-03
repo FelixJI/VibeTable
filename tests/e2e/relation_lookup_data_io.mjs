@@ -79,11 +79,9 @@ export async function runRelationLookupDataIo(page, recorder, runtime, helpers) 
     relationId: descriptor.relationId, matchField: code.fieldId,
   };
   const csvCell = (value) => `"${String(value).replaceAll('"', '""')}"`;
-  const writeSource = async (rows) => {
-    await fs.writeFile(path.join(runtime.controlsDir, "import-source.csv"),
-      `\uFEFF${rows.map((row) => row.map(csvCell).join(",")).join("\r\n")}\r\n`, "utf8");
-    return request("data.importSourceRequested", { accept: [".csv"] });
-  };
+  const writeSource = (rows) => fs.writeFile(path.join(runtime.controlsDir, "import-source.csv"),
+    `\uFEFF${rows.map((row) => row.map(csvCell).join(",")).join("\r\n")}\r\n`, "utf8");
+  const pickSource = () => request("data.importSourceRequested", { accept: [".csv"] });
   const preview = (grant, columnMapping) => request("data.previewImport", {
     grantId: grant.grantId, collection: source.tableId,
     schemaRevision: schema.schemaRevision, mode: "create_only", columnMapping,
@@ -92,7 +90,8 @@ export async function runRelationLookupDataIo(page, recorder, runtime, helpers) 
     (row) => [row.name, row.code],
   )];
   const initial = await authority(source.tableId);
-  const grant = await writeSource(rows);
+  await writeSource(rows);
+  const grant = await pickSource();
   const plan = await preview(grant, [mapping]);
   recorder.check("native-granted preview resolves unique codes and preserves null relation",
     plan.summary.validRows === 3 && plan.summary.errorCount === 0
@@ -140,7 +139,7 @@ export async function runRelationLookupDataIo(page, recorder, runtime, helpers) 
           && row[headers.indexOf(relation.physicalName)] === (expected.targetId ?? "")
           && row[headers.indexOf(lookup.physicalName)] === expected.label)),
     { headers, cells, exported });
-  const fresh = await writeSource(rows);
+  const fresh = await pickSource();
   const nonunique = await preview(fresh, [{ ...mapping, matchField: targets.field.fieldId }]);
   recorder.check("non-unique relation match fields are rejected before writes",
     nonunique.summary.errorCount === 2
@@ -151,7 +150,8 @@ export async function runRelationLookupDataIo(page, recorder, runtime, helpers) 
   recorder.check("computed Lookup columns are excluded from import writes",
     canonicalJsonText(unmapped.unmatchedColumns) === canonicalJsonText(["TargetCode"])
       && unmapped.rows.every((row) => !(lookup.physicalName in row.values)), { unmapped });
-  const missing = await preview(await writeSource([["TargetCode"], [corpus.missingCode]]), [mapping]);
+  await writeSource([["TargetCode"], [corpus.missingCode]]);
+  const missing = await preview(await pickSource(), [mapping]);
   recorder.check("missing relation target is rejected before writes",
     missing.summary.validRows === 0 && missing.summary.errorCount === 1
       && missing.rows[0].diagnostics[0].code === "relation_match_not_found", { missing });
@@ -216,13 +216,14 @@ export async function runRelationLookupDataIo(page, recorder, runtime, helpers) 
   recorder.check("UI phase seeds its targets through mutation authority",
     uiSeeded.payload?.status === "applied", { uiSeeded });
 
-  // The UI phase imports into its own table, so the header must use that
-  // table's field physical name; reusing the bridge phase's header would
-  // leave the name column unmatched and require acknowledgement.
+  // Both headers auto-match the relation. Only the spaced header has valid target codes.
+  const relationKey = uiRelation.physicalName;
+  const codeHeader = relationKey.replace("_", " ");
   const uiRows = [
-    [uiSource.field.physicalName, "TargetCode"],
-    ...corpus.rows.map((row) => [row.name, row.code]),
+    [uiSource.field.physicalName, relationKey, codeHeader],
+    ...corpus.rows.map((row) => [row.name, corpus.missingCode, row.code]),
   ];
+  const beforeUiImport = await authority(uiSource.tableId);
   await writeSource(uiRows);
   // Field changes applied through the settings drawer rely on realtime
   // delivery for the renderer's post-commit refresh; after the heavy bridge
@@ -232,20 +233,34 @@ export async function runRelationLookupDataIo(page, recorder, runtime, helpers) 
   await page.waitForTimeout(500);
   await page.getByTestId("table-import-data").click();
   await page.getByTestId("import-preview-panel").waitFor({ state: "visible", timeout: 60_000 });
+  const conflicts = page.getByTestId("import-diagnostics").locator("article")
+    .filter({ hasText: `多个来源列映射到字段 ${relationKey}` });
+  recorder.check("conflicting source columns block every row before import",
+    await conflicts.count() === 2 * corpus.rows.length
+      && await page.getByTestId("import-confirm").isDisabled(),
+    { conflicts: await conflicts.allTextContents() });
   await page.getByTestId("relation-mapping-add").waitFor({ state: "visible", timeout: 60_000 });
   await page.getByTestId("relation-mapping-add").click();
-  await chooseSelect("relation-mapping-source-0", "TargetCode");
+  await chooseSelect("relation-mapping-source-0", codeHeader);
   await chooseSelect("relation-mapping-target-0", "Target（A5 UI Targets）");
   await chooseSelect("relation-mapping-match-0", "Code");
   recorder.check("changed mapping blocks confirmation until the preview is refreshed",
-    await page.getByTestId("import-confirm").isDisabled(), {});
+    await page.getByTestId("import-mapping-stale").isVisible()
+      && await page.getByTestId("import-confirm").isDisabled(), {});
   await page.screenshot({
     path: path.join(runtime.evidenceDir, "34-ui-relation-mapping.png"), fullPage: true,
   });
   await page.getByTestId("import-repreview").click();
   await page.getByTestId("import-mapping-stale").waitFor({ state: "hidden", timeout: 60_000 });
   const acknowledgement = page.getByTestId("import-ack");
-  if (await acknowledgement.count()) await acknowledgement.click();
+  recorder.check("re-preview reserves the mapped relation and requires acknowledging the unused column",
+    await conflicts.count() === 0
+      && await page.locator(".unmatched-alert").getByText(relationKey, { exact: true }).isVisible()
+      && await acknowledgement.isVisible()
+      && await page.getByTestId("import-confirm").isDisabled(), {});
+  recorder.check("previewing and remapping leave the source rows and revision unchanged",
+    canonicalJsonText(await authority(uiSource.tableId)) === canonicalJsonText(beforeUiImport));
+  await acknowledgement.click();
   await page.waitForFunction(() => {
     const confirm = document.querySelector('[data-testid="import-confirm"]');
     return confirm !== null && !confirm.disabled;
