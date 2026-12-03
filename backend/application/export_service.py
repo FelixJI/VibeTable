@@ -43,6 +43,9 @@ from backend.contracts.query import TableQuery
 #: Page size for the export paging loop.
 EXPORT_PAGE_SIZE: int = 100
 
+# openpyxl silently truncates strings beyond the XLSX cell limit.
+_XLSX_CELL_TEXT_LIMIT = 32_767
+
 
 class ExportError(Exception):
     """An export error carrying an RPC-friendly ``code``."""
@@ -555,10 +558,16 @@ def _render_cell(row: dict[str, Any], column: str) -> Any:
 
 def _xlsx_row[T](worksheet: WriteOnlyWorksheet, values: list[T]) -> list[T | Cell]:
     from openpyxl.cell import WriteOnlyCell
+    from openpyxl.cell.cell import ERROR_CODES
 
     cells: list[T | Cell] = []
     for value in values:
-        if isinstance(value, str) and value.startswith("="):
+        if isinstance(value, str) and len(value) > _XLSX_CELL_TEXT_LIMIT:
+            raise ExportError(
+                "单元格文本超过 XLSX 的 32,767 字符上限，请改用 CSV 导出。",
+                code="export_xlsx_cell_too_long",
+            )
+        if isinstance(value, str) and (value.startswith("=") or value in ERROR_CODES):
             cell = WriteOnlyCell(worksheet, value=value)
             cell.data_type = "s"
             cells.append(cell)
