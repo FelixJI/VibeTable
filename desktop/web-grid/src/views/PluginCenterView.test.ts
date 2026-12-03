@@ -122,6 +122,22 @@ describe("PluginCenterView", () => {
   });
   afterEach(() => setHostBridgeForTesting(null));
 
+  it("keeps a large permission manifest accessible in a collapsed install preview", () => {
+    const fields = Array.from({ length: 500 }, (_, i) => ({ entity: "invoices", field: `field_${i}` }));
+    usePluginStore().projectInstallPlan({
+      planId: "large-plan", projectKey: "local:default", projectRevision: "r2",
+      sourceType: "package", sourceLocation: "large.vtplugin", packageHash: blockedPlugin.packageHash,
+      manifest: { ...blockedPlugin.manifest, permissions: { fieldProtection: { fields } } }, schemas: {},
+    });
+    const wrapper = mount(PluginCenterView, { props: { autoLoad: false } });
+    const details = wrapper.get(".install-plan details");
+    expect(details.attributes("open")).toBeUndefined();
+    expect(details.get("summary").text()).toContain("1 项声明");
+    expect(details.get("li").text()).toContain("field_499");
+    expect(wrapper.get('[data-testid="plugin-install-commit"]').element.closest(".plan-body")).toBeNull();
+    wrapper.unmount();
+  });
+
   it("shows a legacy package migration reason and refuses its commit before transport", async () => {
     const { posted } = replyingBridge(() => null);
     const plan = { planId: "legacy-plan", projectKey: "local:default", projectRevision: "r2",
