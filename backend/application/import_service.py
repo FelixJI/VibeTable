@@ -722,6 +722,18 @@ class ImportService:
                 # Target-field conversion and validation are owned by the Go
                 # import preview service and FieldValueKernel.
                 values[field] = raw
+            for index in range(len(header), len(raw_row)):
+                if raw_row[index] not in (None, ""):
+                    diagnostics.append(
+                        ImportCellDiagnostic(
+                            row=source_row,
+                            column=index + 1,
+                            severity="warning",
+                            code="import_extra_column",
+                            message="这一行有值超出表头范围。超出部分将被忽略，如需导入请补齐表头。",
+                        )
+                    )
+                    break
             plan_rows.append(
                 ImportPlanRow(
                     source_row=source_row,
