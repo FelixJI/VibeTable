@@ -714,25 +714,6 @@ async def test_preview_binds_source_and_normalizes_product_fields(tmp_path: Path
 
 
 @pytest.mark.asyncio
-async def test_preview_preserves_a_long_quoted_csv_cell(tmp_path: Path) -> None:
-    path = tmp_path / "long.csv"
-    value = '正文,"引文"\n' * 20_000
-    _write_csv(path, ["title"], [[value]])
-    service, _ = _service(path)
-
-    plan = await service.preview(
-        PreviewImportParams(
-            grant_id="grant-1",
-            collection="vibetable_demo",
-            schema_revision="schema-1",
-        )
-    )
-
-    assert plan.summary.valid_rows == 1
-    assert plan.rows[0].values["title"] == value
-
-
-@pytest.mark.asyncio
 async def test_preview_rejects_undeliverable_plan_before_minting(tmp_path: Path) -> None:
     """A plan the host transport can never deliver must fail before minting.
 
@@ -773,6 +754,25 @@ async def test_preview_rejects_undeliverable_plan_before_minting(tmp_path: Path)
     )
     assert [call[0] for call in mutation.plan_calls] == ["mint"]
     assert plan.token.token
+
+
+@pytest.mark.asyncio
+async def test_preview_preserves_a_long_quoted_csv_cell(tmp_path: Path) -> None:
+    path = tmp_path / "long.csv"
+    value = '正文,"引文"\n' * 20_000
+    _write_csv(path, ["title"], [[value]])
+    service, _ = _service(path)
+
+    plan = await service.preview(
+        PreviewImportParams(
+            grant_id="grant-1",
+            collection="vibetable_demo",
+            schema_revision="schema-1",
+        )
+    )
+
+    assert plan.summary.valid_rows == 1
+    assert plan.rows[0].values["title"] == value
 
 
 @pytest.mark.asyncio
