@@ -14,6 +14,7 @@ from pydantic import JsonValue
 from backend.application.export_service import (
     AuthoritativeLookupColumn,
     AuthoritativeLookupExportPage,
+    ExportError,
     ExportService,
 )
 from backend.contracts.data_io import ExportParams
@@ -114,6 +115,7 @@ async def test_csv_and_xlsx_preserve_interoperable_multi_field_semantics(tmp_pat
         "owner": {"id": "user-1", "name": "Ada"},
         "payload": {"enabled": False, "items": [0, "雪"]},
         "formula_text": "=1+1",
+        "error_text": "#N/A",
     }
     csv_path = tmp_path / "interoperability.csv"
     xlsx_path = tmp_path / "interoperability.xlsx"
@@ -131,6 +133,7 @@ async def test_csv_and_xlsx_preserve_interoperable_multi_field_semantics(tmp_pat
     cells = list(next(worksheet_rows))
     xlsx_row = dict(zip(headers, (cell.value for cell in cells), strict=True))
     formula_cell = cells[headers.index("formula_text")]
+    error_cell = cells[headers.index("error_text")]
     workbook.close()
 
     expected = {
@@ -145,6 +148,7 @@ async def test_csv_and_xlsx_preserve_interoperable_multi_field_semantics(tmp_pat
         "owner": '{"id":"user-1","name":"Ada"}',
         "payload": '{"enabled":false,"items":[0,"雪"]}',
         "formula_text": "=1+1",
+        "error_text": "#N/A",
     }
 
     def normalize(exported: Iterable[tuple[object, object]]) -> dict[str, str]:
@@ -156,6 +160,33 @@ async def test_csv_and_xlsx_preserve_interoperable_multi_field_semantics(tmp_pat
     assert normalize(xlsx_row.items()) == expected
     assert formula_cell.value == "=1+1"
     assert formula_cell.data_type == "s"
+    assert error_cell.data_type == "s"
+
+
+@pytest.mark.asyncio
+async def test_xlsx_overlong_cell_preserves_existing_target_and_csv_keeps_full_text(
+    tmp_path: Path,
+) -> None:
+    xlsx_path = tmp_path / "notes.xlsx"
+    csv_path = tmp_path / "notes.csv"
+    at_limit = "文" * 32_767
+    await _export({"notes": at_limit, "id": "record-1"}, xlsx_path, "xlsx")
+    workbook = load_workbook(xlsx_path, read_only=True)
+    try:
+        assert workbook.active is not None
+        assert workbook.active["A2"].value == at_limit
+    finally:
+        workbook.close()
+    previous = xlsx_path.read_bytes()
+    over_limit = at_limit + "末"
+    with pytest.raises(ExportError) as exc:
+        await _export({"notes": over_limit, "id": "record-1"}, xlsx_path, "xlsx")
+    assert exc.value.code == "export_xlsx_cell_too_long"
+    assert xlsx_path.read_bytes() == previous
+
+    await _export({"notes": over_limit, "id": "record-1"}, csv_path, "csv")
+    with csv_path.open(encoding="utf-8-sig", newline="") as stream:
+        assert next(csv.DictReader(stream))["notes"] == over_limit
 
 
 @pytest.mark.asyncio
