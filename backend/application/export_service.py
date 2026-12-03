@@ -217,28 +217,27 @@ class ExportService:
     ) -> TemplateResult:
         profile = self._profile(collection)
         from openpyxl import Workbook
+        from openpyxl.comments import Comment
 
         wb = Workbook()
         ws = wb.active
         if ws is None:
             raise ExportError("workbook has no active worksheet", code="export_template_invalid")
         ws.title = collection[:31]
-        # Header row: create-field names with required/readonly hints.
-        headers: list[str] = []
-        notes: list[str] = []
         create_fields = set(profile.create_fields)
+        headers = [field for field in profile.fields if field in create_fields]
         relations = {r.field: r for r in profile.relations}
-        for field in profile.fields:
-            if field in create_fields:
-                headers.append(field)
-                note = "required" if field in create_fields else "optional"
-                if field in relations:
-                    rel = relations[field]
-                    note += f" (relation → {rel.related_collection}, match by {', '.join(rel.display_fields) or 'primary key'})"
-                notes.append(note)
-        if headers:
-            ws.append(headers)
-            ws.append(notes)
+        for column, field in enumerate(headers, start=1):
+            cell = ws.cell(row=1, column=column, value=field)
+            nullable = profile.field_schemas.get(field, {}).get("nullable")
+            hints = []
+            if isinstance(nullable, bool):
+                hints.append("optional" if nullable else "required")
+            if rel := relations.get(field):
+                match = ", ".join(rel.display_fields) or "primary key"
+                hints.append(f"(relation → {rel.related_collection}, match by {match})")
+            if hints:
+                cell.comment = Comment(" ".join(hints), "VibeTable")
         try:
             async with self._files.write(grant_id) as target:
                 await run_file_work(lambda check, _: _save_workbook(wb, target.stream, check))
