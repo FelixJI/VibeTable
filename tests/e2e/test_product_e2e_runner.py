@@ -1150,7 +1150,10 @@ def test_native_uia_preparation_builds_current_sources_once_and_rejects_stale_ou
     native_output = output.with_name("NativeDocumentObserver.exe")
     native_output.write_bytes(b"native executable")
     commands = []
-    monkeypatch.setattr(runner, "_resolve_executable", lambda name, **_kwargs: name)
+    bundled_dotnet = tmp_path / ".tools" / "dotnet" / "dotnet.exe"
+    bundled_dotnet.parent.mkdir(parents=True)
+    bundled_dotnet.touch()
+    monkeypatch.setattr(runner, "ROOT", tmp_path)
     compiler = tmp_path / "g++.exe"
     compiler.touch()
     monkeypatch.setattr("qa.next._resolve", lambda _name: str(tmp_path / "gcc.exe"))
@@ -1180,7 +1183,11 @@ def test_native_uia_preparation_builds_current_sources_once_and_rejects_stale_ou
         runner._prepare_native_document_observer()
         runner._prepare_native_document_observer()
     assert len(commands) == 2
-    assert commands[0][:3] == ["dotnet", "build", str(runner.NATIVE_UIA_OBSERVER_PROJECT)]
+    assert commands[0][:3] == [
+        str(bundled_dotnet),
+        "build",
+        str(runner.NATIVE_UIA_OBSERVER_PROJECT),
+    ]
     assert "-p:RestoreLockedMode=true" in commands[0]
     assert commands[0][commands[0].index("--artifacts-path") + 1] == str(
         tmp_path / "observer/artifacts"
@@ -7043,7 +7050,7 @@ internal sealed class EmptyBoundsButtonPeer(EmptyBoundsButton owner) : ButtonAut
         encoding="utf-8",
     )
     output = directory / "output"
-    dotnet = runner._resolve_executable("dotnet")
+    dotnet = runner._resolve_executable("dotnet", repo_root=runner.ROOT)
     for command in (
         [
             dotnet,

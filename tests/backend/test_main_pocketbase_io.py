@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import csv
 import io
 import json
 import time
@@ -19,7 +20,7 @@ from backend.__main__ import (
 from backend.adapters.pocketbase.client import PocketBaseClient
 from backend.adapters.pocketbase.data_io import ProductDataIoRuntime
 from backend.contracts.data_io import PreviewImportParams
-from backend.contracts.task import CreateTaskParams, TaskIdParams
+from backend.contracts.task import CreateTaskParams, HostExportTargetParams, TaskIdParams
 from backend.rpc.dispatcher import RpcDispatcher
 from tests.backend.host_files_fixture import file_task_fixture as build_task_service
 
@@ -181,6 +182,32 @@ class _ImportTransport:
                 "warnings": [],
             }
         raise AssertionError(f"unexpected product request: {method} {path}")
+
+
+@pytest.mark.asyncio
+async def test_product_rpc_generates_csv_template_with_only_writable_headers(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "orders.csv"
+    tasks = build_task_service()
+    grant = await tasks.register_host_export_target(HostExportTargetParams(path=str(path)))
+    dispatcher = RpcDispatcher()
+    client = PocketBaseClient(transport=_ImportTransport(), session_secret="template-test")
+    _configure_pocketbase_data_io(dispatcher, client=client, task_service=tasks)
+
+    response = await dispatcher.dispatch(
+        {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "data.generateTemplate",
+            "params": {"collection": "orders", "grantId": grant.grant_id, "format": "csv"},
+        }
+    )
+
+    assert response is not None
+    assert response["result"]["displayName"] == path.name
+    with path.open(encoding="utf-8-sig", newline="") as source:
+        assert list(csv.reader(source)) == [["f_payload01"]]
 
 
 @pytest.mark.asyncio

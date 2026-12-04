@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	pbtypes "github.com/pocketbase/pocketbase/tools/types"
 	v2 "github.com/vibetable/vibetable/sidecar/internal/schema/v2"
 )
 
@@ -150,14 +151,30 @@ func normalizeRawDate(raw any, dateTime bool) (any, error) {
 		return nil, nil
 	}
 	if number, ok := rawCellNumber(raw); ok && number > 30000 {
+		// The last day in Excel's 1900 date system is 9999-12-31 (serial 2958465).
+		if number >= 2958466 {
+			return nil, fmt.Errorf("Excel date serial exceeds 9999-12-31")
+		}
+		days, fraction := math.Modf(number)
 		parsed := time.Date(1899, 12, 30, 0, 0, 0, 0, time.UTC).
-			Add(time.Duration(number * float64(24*time.Hour)))
+			AddDate(0, 0, int(days)).
+			Add(time.Duration(fraction * float64(24*time.Hour)))
 		if dateTime {
 			return parsed.UTC().Format(time.RFC3339Nano), nil
 		}
 		return parsed.Format("2006-01-02"), nil
 	}
 	text := strings.TrimSpace(rawCellText(raw))
+	// CSV and XLSX exports preserve PocketBase's UTC wire format.
+	if parsed, err := time.Parse(pbtypes.DefaultDateLayout, text); err == nil {
+		if dateTime {
+			return parsed.Format(time.RFC3339Nano), nil
+		}
+		if !parsed.Equal(parsed.Truncate(24 * time.Hour)) {
+			return nil, fmt.Errorf("date cannot discard a non-midnight time")
+		}
+		return parsed.Format(time.DateOnly), nil
+	}
 	if dateTime {
 		for _, layout := range []string{
 			time.RFC3339Nano, "2006-01-02 15:04:05", "2006-01-02 15:04",
@@ -239,7 +256,8 @@ func normalizeRawList(raw any) ([]any, error) {
 		return nil, fmt.Errorf("value must be an array")
 	}
 	var decoded []any
-	if json.Unmarshal([]byte(text), &decoded) == nil {
+	// JSON null also decodes into a nil slice; a cell containing that text is a list item.
+	if json.Unmarshal([]byte(text), &decoded) == nil && decoded != nil {
 		return decoded, nil
 	}
 	parts := strings.Split(text, ",")

@@ -310,10 +310,10 @@ class GenerateTemplateParams(CamelModel):
 
     Wire form::
 
-        {"collection": "vibetable_demo", "format": "xlsx"}
+        {"collection": "vibetable_demo", "grantId": "export-grant", "format": "xlsx"}
 
-    Produces a download-ready template with column names, required hints, enum
-    options and relation notes derived from the current product schema.
+    CSV contains only a header row of writable field names. XLSX uses the
+    same columns and stores filling instructions in header cell comments.
     """
 
     collection: str = Field(min_length=1, max_length=128)
