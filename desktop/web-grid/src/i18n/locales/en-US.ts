@@ -269,6 +269,7 @@ export const messages: Record<string, string> = {
   "dataIo.import.preview.warnings": "Warning rows",
   "dataIo.import.preview.atomicHint": "Up to 1,000 rows are written as one atomic transaction. A failed write leaves no partial data behind.",
   "dataIo.import.preview.unmatchedTitle": "These columns will not be imported",
+  "dataIo.import.preview.unnamedColumn": "Column {column} (empty header)",
   "dataIo.import.preview.unmatchedHint": "This version auto-matches writable field names only. Confirm that the unmatched columns below may be ignored.",
   "dataIo.import.preview.diagnostics": "Cells requiring attention",
   "dataIo.import.preview.error": "Error",
