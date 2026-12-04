@@ -29,6 +29,7 @@ const workspace = useWorkspaceStore();
 const workspaceSession = useWorkspaceSessionStore();
 const table = useTableStore();
 const systemTimeZone = useSystemTimeZone();
+const planPermissions = computed(() => permissionDeclarations(store.installPlan?.manifest.permissions ?? {}));
 const plannedUpgradePluginId = ref<string | null>(null);
 const cleanupPrivateSettings = ref(false);
 const uninstallTarget = ref<{ pluginId: string; installationId: string | null | undefined; revision: number; projectKey: string } | null>(null);
@@ -412,9 +413,11 @@ onBeforeUnmount(() => { cancelPluginPreservation(); service.dispose(); });
         <button class="quiet-button" type="button" data-testid="plugin-install-folder" :disabled="!store.projectContextReady || store.busy" @click="inspectInstall('host-picker:folder')">
           <NIcon :size="15"><PackageOpen /></NIcon> 加载本地文件夹
         </button>
-        <p class="install-hint" data-testid="plugin-install-private-hint">
-          私有 GitHub 仓库：先在窗口菜单（Alt+Space）→「授权 GitHub 私有插件仓库」中用细粒度令牌（Contents: Read-only）授权该仓库，再输入 owner/repo 或 Release 地址；私有仓库直连 GitHub 官方 API，不经过镜像或下载代理。检查返回 404 时也请先完成授权。
-        </p>
+        <details class="install-hint" data-testid="plugin-install-private-hint">
+          <summary>私有仓库授权说明</summary>
+          <p>
+          私有 GitHub 仓库：先在窗口菜单（Alt+Space）→「授权 GitHub 私有插件仓库」中用细粒度令牌（Contents: Read-only）授权该仓库，再输入 owner/repo 或 Release 地址；私有仓库直连 GitHub 官方 API，不经过镜像或下载代理。检查返回 404 时也请先完成授权。</p>
+        </details>
       </div>
     </header>
 
@@ -432,22 +435,28 @@ onBeforeUnmount(() => { cancelPluginPreservation(); service.dispose(); });
         <span>{{ store.installPlan.blockingReasons?.length ? t("pluginCenter.plan.blocked") : t("pluginCenter.plan.ready") }}</span>
         <strong>{{ localize(store.installPlan.manifest.displayName, store.installPlan.manifest.pluginId) }} <code>{{ store.installPlan.manifest.version }}</code></strong>
       </div>
-      <div><small>{{ t("pluginCenter.plan.packageHash") }}</small><code>{{ store.installPlan.packageHash }}</code></div>
-      <div><small>{{ t("pluginCenter.plan.permissions") }}</small><p>{{ permissionDeclarations(store.installPlan.manifest.permissions).join(' · ') || '无额外权限' }}</p></div>
-      <div v-if="upgradePermissionDelta">
-        <small>{{ t("pluginCenter.plan.permissionChanges") }}</small>
-        <p v-if="!upgradePermissionDelta.added.length && !upgradePermissionDelta.removed.length">本次升级权限无变化。</p>
-        <ul v-else data-testid="plugin-upgrade-permission-delta">
-          <li v-for="item in upgradePermissionDelta.added" :key="`+${item}`">+ {{ item }}</li>
-          <li v-for="item in upgradePermissionDelta.removed" :key="`-${item}`">- {{ item }}</li>
-        </ul>
+      <div class="plan-body">
+        <div><small>{{ t("pluginCenter.plan.packageHash") }}</small><code>{{ store.installPlan.packageHash }}</code></div>
+        <details v-if="planPermissions.length" :key="store.installPlan.planId" class="plan-permissions">
+          <summary>{{ t("pluginCenter.plan.permissions") }} · {{ planPermissions.length }} 项声明</summary>
+          <ul><li v-for="item in planPermissions" :key="item">{{ item }}</li></ul>
+        </details>
+        <div v-else><small>{{ t("pluginCenter.plan.permissions") }}</small><p>无额外权限</p></div>
+        <div v-if="upgradePermissionDelta">
+          <small>{{ t("pluginCenter.plan.permissionChanges") }}</small>
+          <p v-if="!upgradePermissionDelta.added.length && !upgradePermissionDelta.removed.length">本次升级权限无变化。</p>
+          <ul v-else data-testid="plugin-upgrade-permission-delta">
+            <li v-for="item in upgradePermissionDelta.added" :key="`+${item}`">+ {{ item }}</li>
+            <li v-for="item in upgradePermissionDelta.removed" :key="`-${item}`">- {{ item }}</li>
+          </ul>
+        </div>
+        <div><small>{{ t("pluginCenter.plan.compatibility") }}</small><p>{{ compatibility(store.installPlan.manifest.compatibility) }}</p></div>
+        <div><small>{{ t("pluginCenter.plan.actions") }}</small><p>{{ store.installPlan.manifest.actions.map((action) => `${localize(action.displayName, action.actionId)}:${riskLabel(action.risk)}`).join(' · ') || '无动作' }}</p></div>
+        <div v-if="store.installPlan.blockingReasons?.length" role="alert" data-testid="plugin-install-blocked">
+          此插件需要迁移后才能安装：{{ store.installPlan.blockingReasons.map(blockerLabel).join(' · ') }}
+        </div>
+        <div><small>{{ t("pluginCenter.plan.workspaceRevision") }}</small><code>{{ store.installPlan.projectRevision }}</code></div>
       </div>
-      <div><small>{{ t("pluginCenter.plan.compatibility") }}</small><p>{{ compatibility(store.installPlan.manifest.compatibility) }}</p></div>
-      <div><small>{{ t("pluginCenter.plan.actions") }}</small><p>{{ store.installPlan.manifest.actions.map((action) => `${localize(action.displayName, action.actionId)}:${riskLabel(action.risk)}`).join(' · ') || '无动作' }}</p></div>
-      <div v-if="store.installPlan.blockingReasons?.length" role="alert" data-testid="plugin-install-blocked">
-        此插件需要迁移后才能安装：{{ store.installPlan.blockingReasons.map(blockerLabel).join(' · ') }}
-      </div>
-      <div><small>{{ t("pluginCenter.plan.workspaceRevision") }}</small><code>{{ store.installPlan.projectRevision }}</code></div>
       <div class="plan-actions">
         <button data-testid="plugin-install-cancel" type="button" class="quiet-button" @click="cancelPlan">取消</button>
         <span
@@ -566,16 +575,44 @@ onBeforeUnmount(() => { cancelPluginPreservation(); service.dispose(); });
 .center-header p { margin: 0; color: var(--vt-fg-muted); font-size: 12px; }
 .install-source { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 7px; }
 .install-source input { width: 260px; height: 32px; padding: 0 9px; color: var(--vt-fg); border: 1px solid var(--vt-border); border-radius: 4px; background: var(--vt-bg); }
-.install-source .install-hint { flex-basis: 100%; text-align: right; font-size: 11px; }
+.install-source .install-hint { flex-basis: 100%; text-align: right; font-size: 12px; color: var(--vt-fg-muted); }
+.install-hint summary, .plan-permissions summary { cursor: pointer; }
+.install-hint p { max-width: 72ch; margin: 4px 0 0 auto; }
 .install-button, .primary-button { display: inline-flex; min-height: 32px; align-items: center; gap: 6px; padding: 0 12px; color: #fff; border: 0; border-radius: 4px; background: var(--vt-color-primary-600); cursor: pointer; }
 .install-button:disabled, .primary-button:disabled { opacity: .5; cursor: default; }
 .global-error { display: flex; gap: 7px; padding: 7px 22px; color: var(--vt-color-danger); border-bottom: 1px solid color-mix(in srgb, var(--vt-color-danger) 22%, var(--vt-border)); background: color-mix(in srgb, var(--vt-color-danger) 7%, var(--vt-bg)); }
 .cleanup-queue { display: grid; gap: 6px; padding: 9px 22px; color: var(--vt-color-warning); border-bottom: 1px solid color-mix(in srgb, var(--vt-color-warning) 35%, var(--vt-border)); background: color-mix(in srgb, var(--vt-color-warning) 7%, var(--vt-bg)); }.cleanup-queue > div { display: grid; grid-template-columns: 220px 1fr auto; gap: 10px; align-items: center; }.cleanup-queue button { min-height: 27px; border: 1px solid var(--vt-border); border-radius: 4px; background: var(--vt-bg); }
-.install-plan { display: grid; grid-template-columns: 1.2fr 1fr 1.4fr .8fr auto; gap: 16px; min-width: 0; align-items: center; padding: 11px 22px; border-bottom: 1px solid var(--vt-color-warning); background: color-mix(in srgb, var(--vt-color-warning) 7%, var(--vt-bg)); }
-.install-plan { grid-template-columns: repeat(4, minmax(140px, 1fr)); }
-.install-plan .plan-title, .install-plan .plan-actions { grid-column: span 2; }
-.install-plan .plan-title { display: grid; gap: 3px; }.install-plan .plan-title > span { color: var(--vt-color-warning); font-size: 10px; font-weight: 650; }.install-plan p { margin: 2px 0 0; }.install-plan ul { margin: 0; color: var(--vt-color-danger); }.plan-actions { display: flex; gap: 6px; }
-.install-plan > div, .install-plan code, .install-plan p { min-width: 0; overflow-wrap: anywhere; }
+.install-plan {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  flex: 0 1 auto;
+  min-height: 0;
+  max-height: 62%;
+  overflow-wrap: anywhere;
+  background: var(--vt-bg);
+  border-bottom: 1px solid var(--vt-border);
+}
+.plan-title, .plan-actions { padding: 8px 22px; }
+.plan-title { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px; }
+.plan-title > span { color: var(--vt-fg-muted); font-size: 12px; }
+.plan-body {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 230px), 1fr));
+  align-items: start;
+  gap: 10px 24px;
+  overflow: auto;
+  padding: 12px 22px;
+  border-block: 1px solid var(--vt-border);
+  background: var(--vt-bg-subtle);
+}
+.plan-body > * { min-width: 0; }
+.plan-body small { display: block; }
+.plan-body p, .plan-body ul { margin: 4px 0 0; }
+.plan-body ul { padding-inline-start: 20px; }
+.plan-permissions { grid-column: 1 / -1; }
+.plan-permissions summary { color: var(--vt-fg); font-weight: 600; }
+.plan-body [role="alert"] { color: var(--vt-color-danger); }
+.plan-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
 .center-grid { display: grid; grid-template-columns: 252px minmax(0, 1fr); flex: 1 1 auto; min-height: 0; }
 .catalog { overflow: auto; border-right: 1px solid var(--vt-border); background: var(--vt-bg); }
 .catalog-caption { display: flex; align-items: center; justify-content: space-between; height: 37px; padding: 0 13px; border-bottom: 1px solid var(--vt-border); }.catalog-caption b { color: var(--vt-fg-muted); font-size: 11px; font-weight: 600; }
