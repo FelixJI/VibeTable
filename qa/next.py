@@ -1219,6 +1219,7 @@ def run_lane(
 ) -> tuple[int, list[StageResult]]:
     results: list[StageResult] = []
     for stage in LANE_STAGES[lane]:
+        print(f"CI_LANE_STAGE_BEGIN {stage}", flush=True)
         if stage == "go-race":
             result = run_stage(
                 stage,
@@ -1232,6 +1233,7 @@ def run_lane(
         _write_console_text(sys.stdout, result.stdout)
         _write_console_text(sys.stderr, result.stderr)
         if result.returncode:
+            print(f"CI_LANE_STAGE_FAILED {stage}", flush=True)
             return result.returncode, results
     return 0, results
 
