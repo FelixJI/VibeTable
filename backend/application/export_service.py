@@ -43,6 +43,9 @@ from backend.contracts.query import TableQuery
 #: Page size for the export paging loop.
 EXPORT_PAGE_SIZE: int = 100
 
+# openpyxl silently truncates strings beyond the XLSX cell limit.
+_XLSX_CELL_TEXT_LIMIT = 32_767
+
 
 class ExportError(Exception):
     """An export error carrying an RPC-friendly ``code``."""
@@ -273,7 +276,11 @@ class ExportService:
                 code="lookup_revision_mismatch",
             )
         binding = _bind_snapshot(
-            binding, first.snapshot, plane="Lookup", computed_pending=first.computed_pending
+            binding,
+            first.snapshot,
+            expected_schema_revision=profile.schema_revision,
+            plane="Lookup",
+            computed_pending=first.computed_pending,
         )
         lookup_columns = [column.field_key for column in first.columns]
         if len(lookup_columns) != len(set(lookup_columns)):
@@ -333,7 +340,11 @@ class ExportService:
                         code="lookup_revision_mismatch",
                     )
                 binding = _bind_snapshot(
-                    binding, page.snapshot, plane="Lookup", computed_pending=page.computed_pending
+                    binding,
+                    page.snapshot,
+                    expected_schema_revision=profile.schema_revision,
+                    plane="Lookup",
+                    computed_pending=page.computed_pending,
                 )
             if workbook is not None:
                 if progress:
@@ -369,7 +380,11 @@ class ExportService:
                     query=page_query.model_dump(mode="json", by_alias=True, exclude_none=True),
                 )
                 binding = _bind_snapshot(
-                    binding, page.snapshot, plane="record", computed_pending=page.computed_pending
+                    binding,
+                    page.snapshot,
+                    expected_schema_revision=profile.schema_revision,
+                    plane="record",
+                    computed_pending=page.computed_pending,
                 )
                 if offset == 0:
                     total_estimate = page.filtered_rows
@@ -414,7 +429,11 @@ class ExportService:
                     query=page_query.model_dump(mode="json", by_alias=True, exclude_none=True),
                 )
                 binding = _bind_snapshot(
-                    binding, page.snapshot, plane="record", computed_pending=page.computed_pending
+                    binding,
+                    page.snapshot,
+                    expected_schema_revision=profile.schema_revision,
+                    plane="record",
+                    computed_pending=page.computed_pending,
                 )
                 if offset == 0:
                     total_estimate = page.filtered_rows
@@ -552,10 +571,16 @@ def _render_cell(row: dict[str, Any], column: str) -> Any:
 
 def _xlsx_row[T](worksheet: WriteOnlyWorksheet, values: list[T]) -> list[T | Cell]:
     from openpyxl.cell import WriteOnlyCell
+    from openpyxl.cell.cell import ERROR_CODES
 
     cells: list[T | Cell] = []
     for value in values:
-        if isinstance(value, str) and value.startswith("="):
+        if isinstance(value, str) and len(value) > _XLSX_CELL_TEXT_LIMIT:
+            raise ExportError(
+                "单元格文本超过 XLSX 的 32,767 字符上限，请改用 CSV 导出。",
+                code="export_xlsx_cell_too_long",
+            )
+        if isinstance(value, str) and (value.startswith("=") or value in ERROR_CODES):
             cell = WriteOnlyCell(worksheet, value=value)
             cell.data_type = "s"
             cells.append(cell)
@@ -600,6 +625,7 @@ def _bind_snapshot(
     snapshot: Mapping[str, Any] | None,
     *,
     plane: str,
+    expected_schema_revision: str | None,
     computed_pending: bool,
 ) -> SnapshotIdentity | None:
     """Keep a paging export bound to one logical view.
@@ -621,7 +647,9 @@ def _bind_snapshot(
             )
         return None
     identity = _snapshot_identity(snapshot)
-    if binding is not None and identity != binding:
+    if (expected_schema_revision is not None and identity[0] != expected_schema_revision) or (
+        binding is not None and identity != binding
+    ):
         raise ExportError(
             f"the {plane} query snapshot changed during export",
             code="export_snapshot_changed",

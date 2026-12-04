@@ -555,18 +555,17 @@ public partial class MainWindow : Window
             _pluginResources.SurfacesChanged += UpdateNativePluginChrome;
             UpdateNativePluginChrome();
 
-            SourceInitialized += (_, _) => _rendererRecoveryMenu = new RendererRecoveryMenu(
-                (System.Windows.Interop.HwndSource?)System.Windows.PresentationSource.FromVisual(this)
-                    ?? throw new InvalidOperationException("无法绑定原生界面恢复菜单。"),
-                _viewModel.RecoverRendererCommand);
-            // Native entry for GitHub private repository authorization: the
-            // token is typed into a WPF PasswordBox, never into the WebView.
-            SourceInitialized += (_, _) => _githubAuthorizationMenu = new NativeSystemMenuEntry(
-                (System.Windows.Interop.HwndSource?)System.Windows.PresentationSource.FromVisual(this)
-                    ?? throw new InvalidOperationException("无法绑定 GitHub 私有仓库授权菜单。"),
-                NativeSystemMenuEntry.GitHubAuthorizationCommandId,
-                NativeSystemMenuEntry.GitHubAuthorizationLabel,
-                ShowGitHubPrivateReleaseAuthorization);
+            SourceInitialized += (_, _) =>
+            {
+                var source = (System.Windows.Interop.HwndSource?)PresentationSource.FromVisual(this)
+                    ?? throw new InvalidOperationException("无法绑定原生窗口菜单。");
+                ApplyCaptionColor(source.Handle, _appearance.Projection);
+                NativeSystemMenuEntry.BeginApplicationGroup(source);
+                _rendererRecoveryMenu = new RendererRecoveryMenu(source, _viewModel.RecoverRendererCommand);
+                _githubAuthorizationMenu = new NativeSystemMenuEntry(
+                    source, NativeSystemMenuEntry.GitHubAuthorizationCommandId,
+                    NativeSystemMenuEntry.GitHubAuthorizationLabel, ShowGitHubPrivateReleaseAuthorization);
+            };
             Loaded += OnLoaded;
             Closing += OnClosing;
             Closed += OnClosed;
@@ -688,10 +687,25 @@ public partial class MainWindow : Window
         HostThemeResources.Apply(Resources, projection);
         var background = (System.Windows.Media.SolidColorBrush)
             Application.Current.Resources[HostThemeResources.WindowBackgroundBrushKey];
+        if (PresentationSource.FromVisual(this) is System.Windows.Interop.HwndSource source)
+            ApplyCaptionColor(source.Handle, projection);
         var color = background.Color;
         AppWebView.DefaultBackgroundColor = System.Drawing.Color.FromArgb(
             color.A, color.R, color.G, color.B);
     }
+
+    private void ApplyCaptionColor(IntPtr hwnd, HostThemeProjection projection)
+    {
+        if (!OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22000)) return;
+        var surface = (System.Windows.Media.SolidColorBrush)Resources[HostThemeResources.SurfaceBackgroundBrushKey];
+        var color = surface.Color;
+        // DWMWA_COLOR_DEFAULT restores the system palette in high contrast.
+        uint caption = projection.HighContrast ? 0xFFFFFFFFu : (uint)(color.R | color.G << 8 | color.B << 16);
+        _ = DwmSetWindowAttribute(hwnd, 35 /* DWMWA_CAPTION_COLOR */, ref caption, sizeof(uint));
+    }
+
+    [System.Runtime.InteropServices.DllImport("dwmapi.dll")]
+    private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attribute, ref uint value, int size);
 
     private void PostAppearanceSnapshot(HostThemeProjection projection) =>
         _webBridge.PostNotification(
