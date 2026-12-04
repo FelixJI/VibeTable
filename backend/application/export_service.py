@@ -293,7 +293,11 @@ class ExportService:
                 code="lookup_revision_mismatch",
             )
         binding = _bind_snapshot(
-            binding, first.snapshot, plane="Lookup", computed_pending=first.computed_pending
+            binding,
+            first.snapshot,
+            expected_schema_revision=profile.schema_revision,
+            plane="Lookup",
+            computed_pending=first.computed_pending,
         )
         lookup_columns = [column.field_key for column in first.columns]
         if len(lookup_columns) != len(set(lookup_columns)):
@@ -353,7 +357,11 @@ class ExportService:
                         code="lookup_revision_mismatch",
                     )
                 binding = _bind_snapshot(
-                    binding, page.snapshot, plane="Lookup", computed_pending=page.computed_pending
+                    binding,
+                    page.snapshot,
+                    expected_schema_revision=profile.schema_revision,
+                    plane="Lookup",
+                    computed_pending=page.computed_pending,
                 )
             if workbook is not None:
                 if progress:
@@ -389,7 +397,11 @@ class ExportService:
                     query=page_query.model_dump(mode="json", by_alias=True, exclude_none=True),
                 )
                 binding = _bind_snapshot(
-                    binding, page.snapshot, plane="record", computed_pending=page.computed_pending
+                    binding,
+                    page.snapshot,
+                    expected_schema_revision=profile.schema_revision,
+                    plane="record",
+                    computed_pending=page.computed_pending,
                 )
                 if offset == 0:
                     total_estimate = page.filtered_rows
@@ -434,7 +446,11 @@ class ExportService:
                     query=page_query.model_dump(mode="json", by_alias=True, exclude_none=True),
                 )
                 binding = _bind_snapshot(
-                    binding, page.snapshot, plane="record", computed_pending=page.computed_pending
+                    binding,
+                    page.snapshot,
+                    expected_schema_revision=profile.schema_revision,
+                    plane="record",
+                    computed_pending=page.computed_pending,
                 )
                 if offset == 0:
                     total_estimate = page.filtered_rows
@@ -596,6 +612,7 @@ def _bind_snapshot(
     snapshot: Mapping[str, Any] | None,
     *,
     plane: str,
+    expected_schema_revision: str | None,
     computed_pending: bool,
 ) -> SnapshotIdentity | None:
     """Keep a paging export bound to one logical view.
@@ -617,7 +634,9 @@ def _bind_snapshot(
             )
         return None
     identity = _snapshot_identity(snapshot)
-    if binding is not None and identity != binding:
+    if (expected_schema_revision is not None and identity[0] != expected_schema_revision) or (
+        binding is not None and identity != binding
+    ):
         raise ExportError(
             f"the {plane} query snapshot changed during export",
             code="export_snapshot_changed",
