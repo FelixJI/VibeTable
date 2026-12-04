@@ -269,6 +269,7 @@ export const messages: Record<string, string> = {
   "dataIo.import.preview.warnings": "警告行",
   "dataIo.import.preview.atomicHint": "本次最多写入 1,000 行；确认后作为一个原子事务提交，任一写入失败都不会保留部分数据。",
   "dataIo.import.preview.unmatchedTitle": "这些列不会导入",
+  "dataIo.import.preview.unnamedColumn": "第 {column} 列（空表头）",
   "dataIo.import.preview.unmatchedHint": "当前版本只自动匹配可写字段名。请确认忽略以下未匹配列后再继续。",
   "dataIo.import.preview.diagnostics": "需要处理的单元格",
   "dataIo.import.preview.error": "错误",
