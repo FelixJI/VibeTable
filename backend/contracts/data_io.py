@@ -313,7 +313,8 @@ class GenerateTemplateParams(CamelModel):
         {"collection": "vibetable_demo", "grantId": "export-grant", "format": "xlsx"}
 
     CSV contains only a header row of writable field names. XLSX uses the
-    same columns and stores filling instructions in header cell comments.
+    same columns and stores required hints, active choice IDs and labels,
+    and relation matching instructions in header cell comments.
     """
 
     collection: str = Field(min_length=1, max_length=128)
