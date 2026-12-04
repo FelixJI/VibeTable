@@ -262,6 +262,24 @@ async def test_xlsx_native_dates_reach_go_authority_without_timezone_guessing(
                 finally:
                     export_book.close()
             assert Counter(exported) == Counter(expected_wire.items())
+
+            source_grant = await tasks.register_host_import_source(
+                HostImportSourceParams(
+                    path=str(target.resolve()),
+                    size_bytes=target.stat().st_size,
+                )
+            )
+            reimported = await runtime.preview_import(
+                PreviewImportParams(
+                    grant_id=source_grant.grant_id,
+                    collection=table["tableId"],
+                    schema_revision=table["schemaRevision"],
+                )
+            )
+            assert reimported.summary.valid_rows == 2, (export_format, reimported.rows)
+            assert {
+                row.values[date_field]: row.values[datetime_field] for row in reimported.rows
+            } == expected_preview
     finally:
         sidecar.stop()
 
