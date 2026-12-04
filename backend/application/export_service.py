@@ -7,8 +7,8 @@ Covers the C1 Task 4 requirements:
 * Streams rows to CSV/XLSX so memory stays roughly constant regardless of result
   size. Reports progress via the task runtime.
 * Honours field/row permissions through the product query port.
-* Templates: :meth:`generate_template` writes a schema-derived template (column
-  names, required hints, enum/relation notes) to an export-target grant.
+* Templates: :meth:`generate_template` writes a schema-derived template (writable columns
+  for CSV, annotated headers for XLSX) to an export-target grant.
 
 Cancellation is cooperative between pages and during byte transfer. Output is written to a sibling
 temporary file and atomically replaces the selected target only on success;
@@ -36,7 +36,7 @@ if TYPE_CHECKING:
 
 from backend.application.file_work import Check, CheckedStream, Report, run_file_work
 from backend.application.host_files import HostFiles, text_stream
-from backend.contracts.data_io import ExportParams, ExportResult, TemplateResult
+from backend.contracts.data_io import ExportFormat, ExportParams, ExportResult, TemplateResult
 from backend.contracts.data_profile import CollectionProfile
 from backend.contracts.query import TableQuery
 
@@ -217,40 +217,24 @@ class ExportService:
         self,
         collection: str,
         grant_id: str,
+        fmt: ExportFormat = "xlsx",
     ) -> TemplateResult:
         profile = self._profile(collection)
-        from openpyxl import Workbook
-        from openpyxl.comments import Comment
-
-        wb = Workbook()
-        ws = wb.active
-        if ws is None:
-            raise ExportError("workbook has no active worksheet", code="export_template_invalid")
-        ws.title = collection[:31]
         create_fields = set(profile.create_fields)
         headers = [field for field in profile.fields if field in create_fields]
-        relations = {r.field: r for r in profile.relations}
-        for column, field in enumerate(headers, start=1):
-            cell = ws.cell(row=1, column=column, value=field)
-            nullable = profile.field_schemas.get(field, {}).get("nullable")
-            hints = []
-            if isinstance(nullable, bool):
-                hints.append("optional" if nullable else "required")
-            if rel := relations.get(field):
-                match = ", ".join(rel.display_fields) or "primary key"
-                hints.append(f"(relation → {rel.related_collection}, match by {match})")
-            if hints:
-                cell.comment = Comment(" ".join(hints), "VibeTable")
-        try:
-            async with self._files.write(grant_id) as target:
-                await run_file_work(lambda check, _: _save_workbook(wb, target.stream, check))
-        finally:
-            wb.close()
-        return TemplateResult(
-            collection=collection,
-            grant_id=grant_id,
-            display_name=target.display_name,
-        )
+        async with self._files.write(grant_id) as target:
+            if fmt == "csv":
+                if headers:
+                    with text_stream(target.stream) as output:
+                        csv.writer(output).writerow(headers)
+            else:
+                await run_file_work(
+                    lambda check, _: _write_xlsx_template(profile, headers, target.stream, check)
+                )
+            result = TemplateResult(
+                collection=collection, grant_id=grant_id, display_name=target.display_name
+            )
+        return result
 
     # ------------------------------------------------------------------
     # Paging + streaming
@@ -487,6 +471,36 @@ class ExportService:
                 code="schema_unknown",
             )
         return profile
+
+
+def _write_xlsx_template(
+    profile: CollectionProfile, headers: list[str], stream: BinaryIO, check: Check
+) -> None:
+    from openpyxl import Workbook
+    from openpyxl.comments import Comment
+
+    wb = Workbook()
+    try:
+        ws = wb.active
+        if ws is None:
+            raise ExportError("workbook has no active worksheet", code="export_template_invalid")
+        ws.title = profile.collection[:31]
+        relations = {r.field: r for r in profile.relations}
+        for column, field in enumerate(headers, start=1):
+            check()
+            cell = ws.cell(row=1, column=column, value=field)
+            nullable = profile.field_schemas.get(field, {}).get("nullable")
+            hints = []
+            if isinstance(nullable, bool):
+                hints.append("optional" if nullable else "required")
+            if rel := relations.get(field):
+                match = ", ".join(rel.display_fields) or "primary key"
+                hints.append(f"(relation → {rel.related_collection}, match by {match})")
+            if hints:
+                cell.comment = Comment(" ".join(hints), "VibeTable")
+        _save_workbook(wb, stream, check)
+    finally:
+        wb.close()
 
 
 def _save_workbook(wb: Workbook, stream: BinaryIO, check: Check) -> None:
