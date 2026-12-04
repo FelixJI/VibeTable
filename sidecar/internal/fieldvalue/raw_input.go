@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -105,6 +106,14 @@ func normalizeRawValue(definition v2.FieldDefinition, raw any) (any, error) {
 	}
 }
 
+const currencyMarker = `(?:USD|CNY|RMB|[$¥￥€£₽元])`
+
+var (
+	// Only strip markers at the edges; an embedded marker must not join two numbers.
+	currencyAffixes = regexp.MustCompile(`^([+-]?)(?:` + currencyMarker + `\s*)+|(?:\s*` + currencyMarker + `)+$`)
+	groupedDecimal  = regexp.MustCompile(`^[+-]?[0-9]{1,3}(?:,[0-9]{3})+(?:\.[0-9]*)?(?:[eE][+-]?[0-9]+)?$`)
+)
+
 func normalizeRawNumber(raw any) (any, error) {
 	switch value := raw.(type) {
 	case json.Number:
@@ -116,16 +125,18 @@ func normalizeRawNumber(raw any) (any, error) {
 	if text == "" {
 		return nil, nil
 	}
-	for _, token := range []string{
-		",", "$", "¥", "￥", "€", "£", "₽", "USD", "CNY", "RMB", "元",
-	} {
-		text = strings.ReplaceAll(text, token, "")
+	text = strings.TrimSpace(currencyAffixes.ReplaceAllString(text, "${1}"))
+	if strings.Contains(text, ",") {
+		if !groupedDecimal.MatchString(text) {
+			return nil, fmt.Errorf("数字分组无效，请使用 1234.56 或 1,234.56")
+		}
+		text = strings.ReplaceAll(text, ",", "")
 	}
-	number, err := strconv.ParseFloat(strings.TrimSpace(text), 64)
+	number, err := strconv.ParseFloat(text, 64)
 	if err != nil || math.IsNaN(number) || math.IsInf(number, 0) {
 		return nil, fmt.Errorf("value is not a finite number")
 	}
-	return json.Number(strings.TrimSpace(text)), nil
+	return json.Number(text), nil
 }
 
 func normalizeRawBoolean(raw any) (any, error) {
