@@ -9,25 +9,47 @@ import (
 	v2 "github.com/vibetable/vibetable/sidecar/internal/schema/v2"
 )
 
+// recordingMatcher stubs the batch key lookup: it records every call and
+// answers from fixed counts so tests can see exactly which keys reached it.
+type recordingMatcher struct {
+	calls  [][]any
+	fields []string
+	counts map[string]int
+}
+
+func (recorder *recordingMatcher) match(_ context.Context, _, field string, values []any) ([]int, error) {
+	recorder.calls = append(recorder.calls, values)
+	recorder.fields = append(recorder.fields, field)
+	counts := make([]int, len(values))
+	for index, value := range values {
+		if text, ok := value.(string); ok {
+			counts[index] = recorder.counts[text]
+		}
+	}
+	return counts, nil
+}
+
+func (recorder *recordingMatcher) lookedUp() []any {
+	var all []any
+	for _, call := range recorder.calls {
+		all = append(all, call...)
+	}
+	return all
+}
+
+func diagnosticCode(diagnostic *Diagnostic) string {
+	if diagnostic == nil {
+		return ""
+	}
+	return diagnostic.Code
+}
+
 func TestUpsertPreviewMatchesRowsByNormalizedKey(t *testing.T) {
 	ctx := context.Background()
-	service := &Service{kernel: fieldvalue.New()}
+	recorder := &recordingMatcher{counts: map[string]int{"known": 1, "dup": 2}}
+	service := &Service{kernel: fieldvalue.New(), matcher: recorder.match}
 	text := importDefinition(t, v2.LogicalText)
 	key := text.Identity.PhysicalName
-	var lookups []any
-	service.matcher = func(_ context.Context, _, field string, value any) (int, error) {
-		if field != key {
-			t.Fatalf("lookup field = %q, want %q", field, key)
-		}
-		lookups = append(lookups, value)
-		switch value {
-		case "known":
-			return 1, nil
-		case "dup":
-			return 2, nil
-		}
-		return 0, nil
-	}
 	for _, test := range []struct {
 		name       string
 		values     map[string]any
@@ -40,67 +62,154 @@ func TestUpsertPreviewMatchesRowsByNormalizedKey(t *testing.T) {
 		{name: "null", values: map[string]any{key: nil}, mode: fieldvalue.Insert, diagnostic: "import_upsert_key_missing"},
 		{name: "ambiguous", values: map[string]any{key: "dup"}, mode: fieldvalue.Update, diagnostic: "import_upsert_key_not_unique"},
 	} {
-		mode, diagnostic, err := service.matchUpsertRow(ctx, "tbl", text, key, Row{Values: test.values})
-		code := ""
-		if diagnostic != nil {
-			if diagnostic.Field != key {
-				t.Fatalf("%s: diagnostic field = %q", test.name, diagnostic.Field)
-			}
-			code = diagnostic.Code
+		lookup, err := service.matchUpsertRows(ctx, "tbl", text, key, []Row{{Values: test.values}})
+		if err != nil {
+			t.Fatal(err)
 		}
-		if err != nil || mode != test.mode || code != test.diagnostic {
-			t.Fatalf("%s: mode=%s diagnostic=%q err=%v", test.name, mode, code, err)
+		mode, diagnostic := lookup.mode(0, key)
+		if diagnostic != nil && diagnostic.Field != key {
+			t.Fatalf("%s: diagnostic field = %q", test.name, diagnostic.Field)
+		}
+		if mode != test.mode || diagnosticCode(diagnostic) != test.diagnostic {
+			t.Fatalf("%s: mode=%s diagnostic=%q", test.name, mode, diagnosticCode(diagnostic))
 		}
 	}
-	// Only rows with a usable key reach the lookup.
-	if !reflect.DeepEqual(lookups, []any{"known", "new", "dup"}) {
+	// Only rows with a usable key reach the lookup, one call per row set.
+	if lookups := recorder.lookedUp(); !reflect.DeepEqual(lookups, []any{"known", "new", "dup"}) {
 		t.Fatalf("lookups = %v", lookups)
+	}
+	for _, field := range recorder.fields {
+		if field != key {
+			t.Fatalf("lookup field = %q, want %q", field, key)
+		}
 	}
 
 	// The lookup uses the normalized value, so CSV-shaped keys match like apply.
 	number := importDefinition(t, v2.LogicalNumber)
-	lookups = nil
-	for _, test := range []struct {
-		raw        any
-		lookup     any
-		diagnostic string
-	}{
-		{raw: "1,001", lookup: float64(1001)},
-		{raw: "not a number"},
-		{raw: "", diagnostic: "import_upsert_key_missing"},
-	} {
-		_, diagnostic, err := service.matchUpsertRow(ctx, "tbl", number, key, Row{Values: map[string]any{key: test.raw}})
-		if err != nil {
-			t.Fatal(err)
-		}
-		code := ""
-		if diagnostic != nil {
-			code = diagnostic.Code
-		}
-		if code != test.diagnostic {
-			t.Fatalf("%q: diagnostic = %q, want %q", test.raw, code, test.diagnostic)
-		}
-		if test.lookup != nil && (len(lookups) == 0 || lookups[len(lookups)-1] != test.lookup) {
-			t.Fatalf("%q: lookup = %v, want %v", test.raw, lookups, test.lookup)
-		}
+	recorder = &recordingMatcher{}
+	service.matcher = recorder.match
+	lookup, err := service.matchUpsertRows(ctx, "tbl", number, key, []Row{
+		{Values: map[string]any{key: "1,001"}},
+		{Values: map[string]any{key: "not a number"}},
+		{Values: map[string]any{key: ""}},
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
-	if len(lookups) != 1 {
+	if lookups := recorder.lookedUp(); !reflect.DeepEqual(lookups, []any{float64(1001)}) {
 		t.Fatalf("number lookups = %v", lookups)
 	}
-	// An empty text key is a literal value, exactly like apply treats it.
-	lookups = nil
-	if _, diagnostic, err := service.matchUpsertRow(ctx, "tbl", text, key, Row{Values: map[string]any{key: ""}}); err != nil || diagnostic != nil {
-		t.Fatalf("empty text key: diagnostic=%v err=%v", diagnostic, err)
+	for index, want := range []string{"", "", "import_upsert_key_missing"} {
+		if code := diagnosticCode(lookup.diagnostics[index]); code != want {
+			t.Fatalf("row %d: diagnostic = %q, want %q", index, code, want)
+		}
 	}
-	if !reflect.DeepEqual(lookups, []any{""}) {
+	if mode, diagnostic := lookup.mode(0, key); mode != fieldvalue.Insert || diagnostic != nil {
+		t.Fatalf("row 0: mode=%s diagnostic=%v", mode, diagnostic)
+	}
+	// An empty text key is a literal value, exactly like apply treats it.
+	recorder = &recordingMatcher{}
+	service.matcher = recorder.match
+	lookup, err = service.matchUpsertRows(
+		ctx, "tbl", text, key, []Row{{Values: map[string]any{key: ""}}},
+	)
+	if err != nil || lookup.diagnostics[0] != nil {
+		t.Fatalf("empty text key: diagnostics=%v err=%v", lookup.diagnostics, err)
+	}
+	if mode, diagnostic := lookup.mode(0, key); mode != fieldvalue.Insert || diagnostic != nil {
+		t.Fatalf("empty text key: mode=%s diagnostic=%v", mode, diagnostic)
+	}
+	if lookups := recorder.lookedUp(); !reflect.DeepEqual(lookups, []any{""}) {
 		t.Fatalf("empty text key lookups = %v", lookups)
 	}
 }
 
+func TestUpsertPreviewBatchesKeysAndKeepsRowOrder(t *testing.T) {
+	ctx := context.Background()
+	recorder := &recordingMatcher{counts: map[string]int{"a": 1, "b": 2}}
+	service := &Service{kernel: fieldvalue.New(), matcher: recorder.match}
+	text := importDefinition(t, v2.LogicalText)
+	key := text.Identity.PhysicalName
+	rows := []Row{
+		{Values: map[string]any{key: "b"}},
+		{Values: map[string]any{key: "a"}},
+		{Values: map[string]any{key: "a"}},
+		{Values: map[string]any{key: "new"}},
+		{Values: map[string]any{}},
+		{Values: map[string]any{key: "b"}},
+	}
+	lookup, err := service.matchUpsertRows(ctx, "tbl", text, key, rows)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Every usable key reaches one lookup in row order and each row gets the
+	// result of its own key; an unusable key is reported instead of looked up.
+	if want := []int{2, 1, 1, 0, 0, 2}; !reflect.DeepEqual(lookup.counts, want) {
+		t.Fatalf("counts = %v, want %v", lookup.counts, want)
+	}
+	for index := range rows {
+		if want := index == 4; (lookup.diagnostics[index] != nil) != want {
+			t.Fatalf("row %d diagnostics = %v", index, lookup.diagnostics[index])
+		}
+	}
+	if len(recorder.calls) != 1 || !reflect.DeepEqual(recorder.calls[0], []any{"b", "a", "a", "new", "b"}) {
+		t.Fatalf("lookup calls = %v", recorder.calls)
+	}
+	modes := make([]fieldvalue.WriteMode, len(rows))
+	for index := range rows {
+		modes[index], _ = lookup.mode(index, key)
+	}
+	if want := []fieldvalue.WriteMode{
+		fieldvalue.Update, fieldvalue.Update, fieldvalue.Update, fieldvalue.Insert, fieldvalue.Insert, fieldvalue.Update,
+	}; !reflect.DeepEqual(modes, want) {
+		t.Fatalf("modes = %v, want %v", modes, want)
+	}
+
+	// Composite keys are passed through untouched, never compared or merged.
+	json := importDefinition(t, v2.LogicalJSON)
+	composite := map[string]any{"code": "a", "tags": []any{"x"}}
+	write, err := normalizeImportedCell(ctx, service.kernel, json, composite)
+	if err != nil || !write.Write || !write.Present {
+		t.Fatalf("composite key: write=%+v err=%v", write, err)
+	}
+	recorder = &recordingMatcher{}
+	service.matcher = recorder.match
+	rows = []Row{{Values: map[string]any{key: composite}}, {Values: map[string]any{key: composite}}}
+	if _, err := service.matchUpsertRows(ctx, "tbl", json, key, rows); err != nil {
+		t.Fatal(err)
+	}
+	if len(recorder.calls) != 1 || !reflect.DeepEqual(recorder.calls[0], []any{write.ProductValue, write.ProductValue}) {
+		t.Fatalf("composite lookups = %v", recorder.calls)
+	}
+
+	// Without usable keys nothing reaches the lookup at all.
+	recorder = &recordingMatcher{}
+	service.matcher = recorder.match
+	lookup, err = service.matchUpsertRows(ctx, "tbl", text, key, []Row{
+		{Values: map[string]any{key: nil}}, {Values: map[string]any{}},
+	})
+	if err != nil || len(recorder.calls) != 0 || !reflect.DeepEqual(lookup.counts, []int{0, 0}) {
+		t.Fatalf("no-key rows: calls=%v counts=%v err=%v", recorder.calls, lookup.counts, err)
+	}
+	// A matcher answer that does not cover every key is an error, never a guess.
+	service.matcher = func(context.Context, string, string, []any) ([]int, error) {
+		return []int{1}, nil
+	}
+	if _, err := service.matchUpsertRows(ctx, "tbl", text, key, rows[:2]); err == nil {
+		t.Fatal("incomplete match counts were accepted")
+	}
+	service.matcher = func(context.Context, string, string, []any) ([]int, error) {
+		return nil, context.DeadlineExceeded
+	}
+	if _, err := service.matchUpsertRows(ctx, "tbl", text, key, rows[:1]); err != context.DeadlineExceeded {
+		t.Fatalf("lookup error = %v", err)
+	}
+}
+
 func TestUpsertPreviewRejectsUnmatchableRequests(t *testing.T) {
-	service := &Service{kernel: fieldvalue.New(), matcher: func(context.Context, string, string, any) (int, error) {
+	service := &Service{kernel: fieldvalue.New(), matcher: func(context.Context, string, string, []any) ([]int, error) {
 		t.Fatal("create_only previews must not look up keys")
-		return 0, nil
+		return nil, nil
 	}}
 	text := importDefinition(t, v2.LogicalText)
 	byReference := map[string]v2.FieldDefinition{text.Identity.PhysicalName: text}
@@ -133,5 +242,14 @@ func TestUpsertPreviewRejectsUnmatchableRequests(t *testing.T) {
 	request.Rows = []Row{{Values: map[string]any{}}}
 	if _, upsert, err := withoutMatcher.upsertKey(request, byReference); err == nil || upsert {
 		t.Fatal("upsert without a key matcher must be rejected")
+	}
+	// Explicit row modes are validated the same way for every request mode.
+	for _, mode := range []fieldvalue.WriteMode{"", fieldvalue.Insert, fieldvalue.Update} {
+		if _, err := rowMode(Row{Mode: mode}); err != nil {
+			t.Fatalf("row mode %q: %v", mode, err)
+		}
+	}
+	if _, err := rowMode(Row{Mode: "upsert"}); err == nil {
+		t.Fatal("unknown row mode was accepted")
 	}
 }
