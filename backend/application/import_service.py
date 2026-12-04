@@ -241,7 +241,13 @@ class SourceFile:
             header, rows = self._read_xlsx(max_rows=max_rows, sheet=sheet)
             return header, rows, source_hash
         if suffix == ".csv":
-            header, rows = self._read_csv(max_rows=max_rows)
+            try:
+                header, rows = self._read_csv(max_rows=max_rows)
+            except UnicodeDecodeError as exc:
+                raise ImportFlowError(
+                    "无法按 UTF-8 读取 CSV。请将文件另存为 UTF-8 CSV 后重新导入。",
+                    code="import_invalid_encoding",
+                ) from exc
             return header, rows, source_hash
         raise ImportFlowError(
             f"unsupported file type {suffix!r}",

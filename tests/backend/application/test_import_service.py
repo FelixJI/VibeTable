@@ -856,6 +856,27 @@ async def test_preview_binds_source_and_normalizes_product_fields(tmp_path: Path
 
 
 @pytest.mark.asyncio
+async def test_csv_preview_explains_unsupported_encoding_before_minting(tmp_path: Path) -> None:
+    path = tmp_path / "orders.csv"
+    source = "title\n采购记录\n"
+    path.write_bytes(source.encode("gbk"))
+    service, mutation = _service(path)
+    params = PreviewImportParams(
+        grant_id="grant-1", collection="vibetable_demo", schema_revision="schema-1"
+    )
+
+    with pytest.raises(ImportFlowError, match="UTF-8") as error:
+        await service.preview(params)
+    assert error.value.code == "import_invalid_encoding"
+    assert mutation.preview_calls == []
+    assert mutation.plan_calls == []
+
+    path.write_text(source, encoding="utf-8-sig")
+    plan = await service.preview(params)
+    assert plan.rows[0].values == {"title": "采购记录"}
+
+
+@pytest.mark.asyncio
 async def test_preview_rejects_undeliverable_plan_before_minting(tmp_path: Path) -> None:
     """A plan the host transport can never deliver must fail before minting.
 
