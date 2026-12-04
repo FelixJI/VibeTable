@@ -230,6 +230,28 @@ func TestJSONNullIsTheNativeProductBlankAndDefaultStateRemainsExplicit(t *testin
 	}
 }
 
+func TestNormalizeExcelSerialWithinCalendarRange(t *testing.T) {
+	t.Parallel()
+	kernel := fieldvalue.New()
+	for _, tc := range []struct {
+		kind   v2.LogicalType
+		serial float64
+		want   string
+	}{
+		{v2.LogicalDate, 109575.5, "2200-01-01"},
+		{v2.LogicalDateTime, 109575.5, "2200-01-01T12:00:00Z"},
+		{v2.LogicalDateTime, 2958465.75, "9999-12-31T18:00:00Z"},
+	} {
+		input, err := kernel.NormalizeRawInput(context.Background(), definitionFor(tc.kind), tc.serial)
+		if err != nil || input.Value != tc.want {
+			t.Errorf("%s serial %v: got %v, %v; want %s", tc.kind, tc.serial, input.Value, err, tc.want)
+		}
+	}
+	if _, err := kernel.NormalizeRawInput(context.Background(), definitionFor(v2.LogicalDate), 2958466); err == nil {
+		t.Error("accepted a serial after 9999-12-31")
+	}
+}
+
 func TestNormalizeRawInputFeedsTheAuthoritativeNumberWritePath(t *testing.T) {
 	t.Parallel()
 	kernel := fieldvalue.New()

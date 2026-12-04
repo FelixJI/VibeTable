@@ -139,6 +139,23 @@ describe("ImportPreviewPanel", () => {
     expect(document.body.querySelector(".n-modal-mask")).toBeTruthy();
   });
 
+  it("identifies unnamed ignored columns by their original positions", async () => {
+    const current = session();
+    const plan = {
+      ...current.plan,
+      sourceColumns: ["amount", "", "number", " ", "", "Legacy note"],
+      unmatchedColumns: ["", " ", "", "Legacy note"],
+    };
+    await mountPanel(baseProps({ session: { ...current, plan } }));
+    await flushPromises();
+
+    const tags = document.body.querySelectorAll(".unmatched-alert .n-tag");
+    expect(Array.from(tags, (tag) => tag.textContent?.trim())).toEqual([
+      "第 2 列（空表头）", "第 4 列（空表头）", "第 5 列（空表头）", "Legacy note",
+    ]);
+    expect(bodyEl("import-confirm").attributes("disabled")).toBeDefined();
+  });
+
   it("requires acknowledgement for warnings or ignored columns before emitting confirm", async () => {
     const wrapper = await mountPanel(baseProps({ session: session({ warnings: 1 }) }));
     await flushPromises();

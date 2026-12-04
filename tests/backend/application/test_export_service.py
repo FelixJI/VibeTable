@@ -23,8 +23,9 @@ from backend.application.export_service import (
 )
 from backend.application.import_service import SourceFile
 from backend.contracts.data_io import ExportParams
-from backend.contracts.data_profile import CollectionProfile
+from backend.contracts.data_profile import CollectionProfile, collection_profile_from_definition
 from tests.backend.host_files_fixture import FormatFiles
+from tests.backend.schema_v2_fixtures import field_v2, snapshot_v2
 
 
 def _snapshot(
@@ -322,22 +323,36 @@ async def test_export_cancellation_stops_at_page_boundary(tmp_path: Any) -> None
 
 
 @pytest.mark.asyncio
-async def test_generate_template_writes_headers_and_notes(tmp_path: Any) -> None:
-    manifest = _manifest()
-    transport = FakeQueryPort([])
-    path = tmp_path / "template.xlsx"
-    service = _service(transport, manifest, str(path))
-    result = await service.generate_template("vibetable_demo", "g1")
-    assert result.display_name == "template.xlsx"
+async def test_generated_template_keeps_hints_out_of_imported_rows(tmp_path: Path) -> None:
     from openpyxl import load_workbook
 
-    wb = load_workbook(str(path), read_only=True)
-    ws = wb.active
-    rows = list(ws.values)
-    wb.close()
-    header = rows[0]
-    assert "number" in header
-    assert "title" in header
+    title = field_v2("title", required=True)
+    owner = field_v2("owner", "relation", target_table_id="users")
+    fields = [title, field_v2("amount", "formula"), owner]
+    profile = collection_profile_from_definition(snapshot_v2("orders", fields, revision="r1"))
+    path = tmp_path / "template.xlsx"
+    service = _service(FakeQueryPort([]), {"orders": profile}, str(path))
+
+    result = await service.generate_template("orders", "g1")
+    assert result.display_name == path.name
+    with path.open("rb") as source:
+        headers, rows, _ = SourceFile(source, path.name).read_header_and_rows()
+    assert headers == [f["identity"]["physicalName"] for f in (title, owner)]
+    assert rows == []
+
+    wb = load_workbook(path)
+    try:
+        ws = wb.active
+        assert ws is not None
+        assert ws["A1"].comment.text == "required"
+        assert ws["B1"].comment.text == "optional (relation → users, match by primary key)"
+        ws.append(["Office supplies", "user1"])
+        wb.save(path)
+    finally:
+        wb.close()
+    with path.open("rb") as source:
+        _, rows, _ = SourceFile(source, path.name).read_header_and_rows()
+    assert rows == [["Office supplies", "user1"]]
 
 
 @pytest.mark.asyncio
@@ -568,6 +583,40 @@ async def test_export_keeps_one_logical_view_when_the_clock_period_holds(
         0,
         EXPORT_PAGE_SIZE,
     ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("fmt", "with_lookup"), [("csv", False), ("xlsx", False), ("csv", True)])
+async def test_first_export_page_must_match_selected_schema(
+    tmp_path: Path, fmt: Literal["csv", "xlsx"], with_lookup: bool
+) -> None:
+    profiles = _manifest()
+    profile = profiles["vibetable_demo"]
+    profiles[profile.collection] = profile.model_copy(update={"schema_revision": "before-edit"})
+    path = tmp_path / f"saved.{fmt}"
+    path.write_bytes(b"previous export")
+    rows = [[{"id": "1", "number": "A"}]]
+    if with_lookup:
+        rows[0][0]["contract_price"] = "10"
+        service = _lookup_service(
+            FakeQueryPort([]), profiles, str(path), FakeLookupExportProvider(rows)
+        )
+    else:
+        service = _service(FakeQueryPort(rows), profiles, str(path))
+
+    with pytest.raises(ExportError) as error:
+        await service.export(
+            ExportParams(
+                grant_id="g1",
+                collection=profile.collection,
+                format=fmt,
+                query={},
+                lookup_ids=["contract_price"] if with_lookup else [],
+                lookup_revision="lookup-r1" if with_lookup else None,
+            )
+        )
+    assert error.value.code == "export_snapshot_changed"
+    assert path.read_bytes() == b"previous export"
 
 
 @pytest.mark.asyncio
