@@ -14,6 +14,8 @@
 uv run python -m qa.ci_impact_observe --refresh build/ci-impact-shadow/attempts.json --output-dir build/ci-impact-shadow/final
 ```
 
+#644 的首次影子任务实际占用 Windows runner 46 秒。同步到 #635 后，data-io 分片失败，影子任务占用 75 秒。采集时 GitHub 尚未提供该 job 的日志，报告将其标为归因未明。运行结束后用上面的命令刷新，报告识别出 S02 的基础设施超时、S35 的原生文件选择器失败，以及由上游失败引起的 `required` 失败。统计漏检时应使用刷新后的结果。[首次影子任务](https://github.com/FelixJI/VibeTable/actions/runs/47320332066/job/145049047733) · [失败轮次](https://github.com/FelixJI/VibeTable/actions/runs/47343185526/job/145087069821)
+
 ## 20 次历史回放
 
 样本覆盖 15 个 PR、20 个不同的 run/attempt，含 10 次成功和 10 次失败。除了 #625–#631 的首轮成功记录，还单独纳入 #625–#628 后续 run 的第 1 次失败尝试，以及发布、插件、多栈变更和已知故障对照。#643 的 base 是另一个开发分支。每条变更范围通过历史 checkout、PR head、当时的 base 和合并预览核实；同一个 PR 的最终文件列表不能替代早期尝试。冻结数据保留每个 job 的平台标签、起止时间、结论、ID 和失败证据来源。[回放输入](ci-impact-shadow-attempts.json)
@@ -34,7 +36,7 @@ uv run python -m qa.ci_impact_observe --refresh build/ci-impact-shadow/attempts.
 | 归因未明 | 1 | #634 的 file-io 在产出阶段报告前超时，无法确定具体测试或场景。[失败 job](https://github.com/FelixJI/VibeTable/actions/runs/47143109249/job/144396410472) |
 | 基础设施 / 上游派生 | 4 / 10 | 分开计入 runner/下载/执行器故障与 `required` 对上游失败的传播。成功样本只支持成本估算。 |
 
-现有证据支持继续观察。特别需要在新的独立样本上核对跨栈失败和 #628 一类清理断言，再决定是否调整映射及启用定向放行。
+#628 的 `race-a` 在同一合并预览 `9969b138` 上重跑了同一个 Go 测试并通过。该 PR 只改动 Python 导出服务及两份 Python 测试。Go 测试在独立进程中创建和清理 PocketBase，未调用导出服务。本次保留该条潜在漏检记录，继续观察 Go 夹具的清理失败；现有证据不足以为 Python 导出路径增加 Go race 依赖。[同提交重跑](https://github.com/FelixJI/VibeTable/actions/runs/47228628458/job/144738022061) · [PR 文件](https://github.com/FelixJI/VibeTable/pull/628/files)
 
 ## 复现本次结果
 

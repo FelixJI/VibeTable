@@ -1188,6 +1188,9 @@ def _write_console_text(stream: object, value: str) -> None:
 
     if not value:
         return
+    # A captured command can omit its final newline. Keep the next CI stage marker separate.
+    if not value.endswith("\n"):
+        value += "\n"
     try:
         stream.write(value)  # type: ignore[attr-defined]
     except UnicodeEncodeError:
