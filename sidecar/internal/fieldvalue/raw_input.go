@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	pbtypes "github.com/pocketbase/pocketbase/tools/types"
 	v2 "github.com/vibetable/vibetable/sidecar/internal/schema/v2"
 )
 
@@ -164,6 +165,16 @@ func normalizeRawDate(raw any, dateTime bool) (any, error) {
 		return parsed.Format("2006-01-02"), nil
 	}
 	text := strings.TrimSpace(rawCellText(raw))
+	// CSV and XLSX exports preserve PocketBase's UTC wire format.
+	if parsed, err := time.Parse(pbtypes.DefaultDateLayout, text); err == nil {
+		if dateTime {
+			return parsed.Format(time.RFC3339Nano), nil
+		}
+		if !parsed.Equal(parsed.Truncate(24 * time.Hour)) {
+			return nil, fmt.Errorf("date cannot discard a non-midnight time")
+		}
+		return parsed.Format(time.DateOnly), nil
+	}
 	if dateTime {
 		for _, layout := range []string{
 			time.RFC3339Nano, "2006-01-02 15:04:05", "2006-01-02 15:04",
