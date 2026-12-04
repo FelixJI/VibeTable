@@ -27,17 +27,13 @@ func (descriptor Descriptor) ProductValue(physical map[string]any) any {
 	if !exists || value == nil {
 		return nil
 	}
+	if definition.LogicalType == v2.LogicalMultiSelect {
+		value = MultiSelectValue(value)
+	}
 	if text, ok := value.(string); ok && text == "" {
-		switch definition.LogicalType {
-		case v2.LogicalMultiSelect, v2.LogicalFile:
-			// PocketBase exposes an explicitly present empty multi-value field
-			// as an empty string. Keep the product contract typed as a
-			// collection; presence still distinguishes this from missing.
-			return []any{}
-		}
-		if definition.LogicalType == v2.LogicalRelation &&
-			definition.Relation != nil &&
-			definition.Relation.Cardinality == "many" {
+		// The provider also represents empty file and many-relation values as empty text.
+		if definition.LogicalType == v2.LogicalFile || (definition.LogicalType == v2.LogicalRelation &&
+			definition.Relation != nil && definition.Relation.Cardinality == "many") {
 			return []any{}
 		}
 	}
@@ -52,6 +48,18 @@ func (descriptor Descriptor) ProductValue(physical map[string]any) any {
 		}
 	}
 	return clone(value)
+}
+
+// MultiSelectValue also accepts the scalar representation used by PocketBase
+// and by historical row images captured when the storage limit was one.
+func MultiSelectValue(value any) any {
+	if text, ok := value.(string); ok {
+		if text == "" {
+			return []any{}
+		}
+		return []any{text}
+	}
+	return value
 }
 
 func (descriptor Descriptor) Blank(physical map[string]any) bool {

@@ -1146,6 +1146,9 @@ func (c *compiler) compileEnumPredicate(
 		if err != nil {
 			return "", true, err
 		}
+		if enum.ScalarStorage {
+			return field.sql + " IN (" + strings.Join(params, ", ") + ")", true, nil
+		}
 		return fmt.Sprintf(
 			"EXISTS (SELECT 1 FROM json_each(%s) WHERE value IN (%s))",
 			field.sql,
