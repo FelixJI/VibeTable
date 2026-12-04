@@ -239,7 +239,8 @@ func normalizeRawList(raw any) ([]any, error) {
 		return nil, fmt.Errorf("value must be an array")
 	}
 	var decoded []any
-	if json.Unmarshal([]byte(text), &decoded) == nil {
+	// JSON null also decodes into a nil slice; a cell containing that text is a list item.
+	if json.Unmarshal([]byte(text), &decoded) == nil && decoded != nil {
 		return decoded, nil
 	}
 	parts := strings.Split(text, ",")

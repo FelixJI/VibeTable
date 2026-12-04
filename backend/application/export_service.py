@@ -7,8 +7,8 @@ Covers the C1 Task 4 requirements:
 * Streams rows to CSV/XLSX so memory stays roughly constant regardless of result
   size. Reports progress via the task runtime.
 * Honours field/row permissions through the product query port.
-* Templates: :meth:`generate_template` writes a schema-derived template (column
-  names, required hints, enum/relation notes) to an export-target grant.
+* Templates: :meth:`generate_template` writes a schema-derived template (writable columns
+  for CSV, annotated headers for XLSX) to an export-target grant.
 
 Cancellation is cooperative between pages and during byte transfer. Output is written to a sibling
 temporary file and atomically replaces the selected target only on success;
@@ -36,12 +36,15 @@ if TYPE_CHECKING:
 
 from backend.application.file_work import Check, CheckedStream, Report, run_file_work
 from backend.application.host_files import HostFiles, text_stream
-from backend.contracts.data_io import ExportParams, ExportResult, TemplateResult
+from backend.contracts.data_io import ExportFormat, ExportParams, ExportResult, TemplateResult
 from backend.contracts.data_profile import CollectionProfile
 from backend.contracts.query import TableQuery
 
 #: Page size for the export paging loop.
 EXPORT_PAGE_SIZE: int = 100
+
+# openpyxl silently truncates strings beyond the XLSX cell limit.
+_XLSX_CELL_TEXT_LIMIT = 32_767
 
 
 class ExportError(Exception):
@@ -214,41 +217,24 @@ class ExportService:
         self,
         collection: str,
         grant_id: str,
+        fmt: ExportFormat = "xlsx",
     ) -> TemplateResult:
         profile = self._profile(collection)
-        from openpyxl import Workbook
-
-        wb = Workbook()
-        ws = wb.active
-        if ws is None:
-            raise ExportError("workbook has no active worksheet", code="export_template_invalid")
-        ws.title = collection[:31]
-        # Header row: create-field names with required/readonly hints.
-        headers: list[str] = []
-        notes: list[str] = []
         create_fields = set(profile.create_fields)
-        relations = {r.field: r for r in profile.relations}
-        for field in profile.fields:
-            if field in create_fields:
-                headers.append(field)
-                note = "required" if field in create_fields else "optional"
-                if field in relations:
-                    rel = relations[field]
-                    note += f" (relation → {rel.related_collection}, match by {', '.join(rel.display_fields) or 'primary key'})"
-                notes.append(note)
-        if headers:
-            ws.append(headers)
-            ws.append(notes)
-        try:
-            async with self._files.write(grant_id) as target:
-                await run_file_work(lambda check, _: _save_workbook(wb, target.stream, check))
-        finally:
-            wb.close()
-        return TemplateResult(
-            collection=collection,
-            grant_id=grant_id,
-            display_name=target.display_name,
-        )
+        headers = [field for field in profile.fields if field in create_fields]
+        async with self._files.write(grant_id) as target:
+            if fmt == "csv":
+                if headers:
+                    with text_stream(target.stream) as output:
+                        csv.writer(output).writerow(headers)
+            else:
+                await run_file_work(
+                    lambda check, _: _write_xlsx_template(profile, headers, target.stream, check)
+                )
+            result = TemplateResult(
+                collection=collection, grant_id=grant_id, display_name=target.display_name
+            )
+        return result
 
     # ------------------------------------------------------------------
     # Paging + streaming
@@ -290,7 +276,11 @@ class ExportService:
                 code="lookup_revision_mismatch",
             )
         binding = _bind_snapshot(
-            binding, first.snapshot, plane="Lookup", computed_pending=first.computed_pending
+            binding,
+            first.snapshot,
+            expected_schema_revision=profile.schema_revision,
+            plane="Lookup",
+            computed_pending=first.computed_pending,
         )
         lookup_columns = [column.field_key for column in first.columns]
         if len(lookup_columns) != len(set(lookup_columns)):
@@ -350,7 +340,11 @@ class ExportService:
                         code="lookup_revision_mismatch",
                     )
                 binding = _bind_snapshot(
-                    binding, page.snapshot, plane="Lookup", computed_pending=page.computed_pending
+                    binding,
+                    page.snapshot,
+                    expected_schema_revision=profile.schema_revision,
+                    plane="Lookup",
+                    computed_pending=page.computed_pending,
                 )
             if workbook is not None:
                 if progress:
@@ -386,7 +380,11 @@ class ExportService:
                     query=page_query.model_dump(mode="json", by_alias=True, exclude_none=True),
                 )
                 binding = _bind_snapshot(
-                    binding, page.snapshot, plane="record", computed_pending=page.computed_pending
+                    binding,
+                    page.snapshot,
+                    expected_schema_revision=profile.schema_revision,
+                    plane="record",
+                    computed_pending=page.computed_pending,
                 )
                 if offset == 0:
                     total_estimate = page.filtered_rows
@@ -431,7 +429,11 @@ class ExportService:
                     query=page_query.model_dump(mode="json", by_alias=True, exclude_none=True),
                 )
                 binding = _bind_snapshot(
-                    binding, page.snapshot, plane="record", computed_pending=page.computed_pending
+                    binding,
+                    page.snapshot,
+                    expected_schema_revision=profile.schema_revision,
+                    plane="record",
+                    computed_pending=page.computed_pending,
                 )
                 if offset == 0:
                     total_estimate = page.filtered_rows
@@ -469,6 +471,36 @@ class ExportService:
                 code="schema_unknown",
             )
         return profile
+
+
+def _write_xlsx_template(
+    profile: CollectionProfile, headers: list[str], stream: BinaryIO, check: Check
+) -> None:
+    from openpyxl import Workbook
+    from openpyxl.comments import Comment
+
+    wb = Workbook()
+    try:
+        ws = wb.active
+        if ws is None:
+            raise ExportError("workbook has no active worksheet", code="export_template_invalid")
+        ws.title = profile.collection[:31]
+        relations = {r.field: r for r in profile.relations}
+        for column, field in enumerate(headers, start=1):
+            check()
+            cell = ws.cell(row=1, column=column, value=field)
+            nullable = profile.field_schemas.get(field, {}).get("nullable")
+            hints = []
+            if isinstance(nullable, bool):
+                hints.append("optional" if nullable else "required")
+            if rel := relations.get(field):
+                match = ", ".join(rel.display_fields) or "primary key"
+                hints.append(f"(relation → {rel.related_collection}, match by {match})")
+            if hints:
+                cell.comment = Comment(" ".join(hints), "VibeTable")
+        _save_workbook(wb, stream, check)
+    finally:
+        wb.close()
 
 
 def _save_workbook(wb: Workbook, stream: BinaryIO, check: Check) -> None:
@@ -539,10 +571,16 @@ def _render_cell(row: dict[str, Any], column: str) -> Any:
 
 def _xlsx_row[T](worksheet: WriteOnlyWorksheet, values: list[T]) -> list[T | Cell]:
     from openpyxl.cell import WriteOnlyCell
+    from openpyxl.cell.cell import ERROR_CODES
 
     cells: list[T | Cell] = []
     for value in values:
-        if isinstance(value, str) and value.startswith("="):
+        if isinstance(value, str) and len(value) > _XLSX_CELL_TEXT_LIMIT:
+            raise ExportError(
+                "单元格文本超过 XLSX 的 32,767 字符上限，请改用 CSV 导出。",
+                code="export_xlsx_cell_too_long",
+            )
+        if isinstance(value, str) and (value.startswith("=") or value in ERROR_CODES):
             cell = WriteOnlyCell(worksheet, value=value)
             cell.data_type = "s"
             cells.append(cell)
@@ -587,6 +625,7 @@ def _bind_snapshot(
     snapshot: Mapping[str, Any] | None,
     *,
     plane: str,
+    expected_schema_revision: str | None,
     computed_pending: bool,
 ) -> SnapshotIdentity | None:
     """Keep a paging export bound to one logical view.
@@ -608,7 +647,9 @@ def _bind_snapshot(
             )
         return None
     identity = _snapshot_identity(snapshot)
-    if binding is not None and identity != binding:
+    if (expected_schema_revision is not None and identity[0] != expected_schema_revision) or (
+        binding is not None and identity != binding
+    ):
         raise ExportError(
             f"the {plane} query snapshot changed during export",
             code="export_snapshot_changed",
