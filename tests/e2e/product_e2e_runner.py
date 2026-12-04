@@ -1530,7 +1530,7 @@ def _prepare_native_uia_observer() -> None:
         return
     NATIVE_UIA_OBSERVER_DIRECTORY.mkdir(parents=True, exist_ok=True)
     command = [
-        _resolve_executable("dotnet"),
+        _resolve_executable("dotnet", repo_root=ROOT),
         "build",
         str(NATIVE_UIA_OBSERVER_PROJECT),
         "--configuration",
