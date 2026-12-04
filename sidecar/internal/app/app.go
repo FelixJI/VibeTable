@@ -366,7 +366,7 @@ func New(options Options) (*pocketbase.PocketBase, error) {
 		importPlans := newImportPlanOwner(importWorkspaceID)
 		registerImportRoutes(
 			event.Router,
-			importvalue.New(fieldchange.NewCatalog(pb)),
+			importvalue.NewWithQuery(fieldchange.NewCatalog(pb), queryPort),
 			importPlans,
 		)
 		registerSourceImportRoutes(event.Router, pb, importPlans, newSourceImportAuthority(fieldSettings, mutationKernel, businessGate), attachmentManager, importSessionEpoch, businessGate)

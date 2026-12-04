@@ -339,3 +339,55 @@ async def test_bulk_conflict_ignores_normalized_noop_when_mapping_row_guard() ->
     assert client.requests[0]["expectedRevision"] is None
     assert [operation["recordId"] for operation in client.requests[0]["operations"]] == ["row-real"]
     assert client.requests[0]["operations"][0]["expectedRevision"] == "row_2"
+
+
+@pytest.mark.asyncio
+async def test_preview_import_forwards_upsert_mode_and_key_to_go() -> None:
+    client = _Client({})
+    bulk = PocketBaseBulkMutationClient(client=client, auth=_Auth())
+
+    await bulk.preview_import(
+        collection="orders",
+        schema_revision="schema_7",
+        rows=[{"title": "updated"}],
+        mode="upsert",
+        upsert_key="number",
+    )
+
+    # Go owns the per-row insert/update decision for upsert, so the request
+    # states the mode and key and carries no explicit per-row mode.
+    assert client.requests == [
+        {
+            "contract": "vibetable.import-preview.v1",
+            "tableId": "orders",
+            "schemaRevision": "schema_7",
+            "mode": "upsert",
+            "upsertKey": "number",
+            "rows": [{"values": {"title": "updated"}}],
+        }
+    ]
+
+
+@pytest.mark.asyncio
+async def test_preview_import_rejects_ambiguous_upsert_requests() -> None:
+    client = _Client({})
+    bulk = PocketBaseBulkMutationClient(client=client, auth=_Auth())
+
+    with pytest.raises(ValueError, match="upsert_key"):
+        await bulk.preview_import(
+            collection="orders", schema_revision="schema_7", rows=[{}], mode="upsert"
+        )
+    with pytest.raises(ValueError, match="row_modes"):
+        await bulk.preview_import(
+            collection="orders",
+            schema_revision="schema_7",
+            rows=[{}],
+            row_modes=["update"],
+            mode="upsert",
+            upsert_key="number",
+        )
+    with pytest.raises(ValueError, match="mode"):
+        await bulk.preview_import(
+            collection="orders", schema_revision="schema_7", rows=[{}], mode="sideways"
+        )
+    assert client.requests == []
