@@ -11,13 +11,12 @@ import (
 	"time"
 
 	"github.com/pocketbase/dbx"
-	"github.com/pocketbase/pocketbase"
 	"github.com/pocketbase/pocketbase/core"
 	v2 "github.com/vibetable/vibetable/sidecar/internal/schema/v2"
 	"github.com/vibetable/vibetable/sidecar/internal/schemaapi"
 	"github.com/vibetable/vibetable/sidecar/internal/schemacore"
 	"github.com/vibetable/vibetable/sidecar/internal/schemaerror"
-	"github.com/vibetable/vibetable/sidecar/migrations"
+	_ "github.com/vibetable/vibetable/sidecar/migrations"
 )
 
 func TestListIncludesNewlyCreatedEmptyTable(t *testing.T) {
@@ -45,15 +44,14 @@ func TestListIncludesNewlyCreatedEmptyTable(t *testing.T) {
 	}
 }
 
-func schemaLifecycleStore(t *testing.T) *pocketbase.PocketBase {
+func schemaLifecycleStore(t *testing.T) *core.BaseApp {
 	t.Helper()
-	app := pocketbase.NewWithConfig(pocketbase.Config{
-		DefaultDataDir: t.TempDir(), HideStartBanner: true,
-	})
-	migrations.Register(app)
+	app := core.NewBaseApp(core.BaseAppConfig{DataDir: t.TempDir()})
 	if err := app.Bootstrap(); err != nil {
 		t.Fatal(err)
 	}
+	// These catalog tests do not need PocketBase's background database log writes.
+	app.Settings().Logs.MaxDays = 0
 	t.Cleanup(func() {
 		event := &core.TerminateEvent{App: app}
 		if err := app.OnTerminate().Trigger(event, func(event *core.TerminateEvent) error {
@@ -69,7 +67,7 @@ func schemaLifecycleStore(t *testing.T) *pocketbase.PocketBase {
 }
 
 func TestSchemaLifecycleStoreTerminatesBeforeReset(t *testing.T) {
-	var app *pocketbase.PocketBase
+	var app *core.BaseApp
 	terminated := false
 	bootstrappedAtTermination := false
 	t.Run("fixture", func(t *testing.T) {

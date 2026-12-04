@@ -315,7 +315,7 @@ class ExportService:
                         else:
                             writer.append(_xlsx_row(writer, values))
 
-                    return _write_rows(rows, columns, append, check, report)
+                    return _write_rows(rows, columns, profile, append, check, report)
 
                 if progress:
                     await progress(written, page.filtered_rows, f"编码导出数据：{written} 行")
@@ -391,7 +391,7 @@ class ExportService:
                 if progress:
                     await progress(written, page.filtered_rows, f"编码导出数据：{written} 行")
                 written += await run_file_work(
-                    partial(_write_rows, page.rows, columns, writer.writerow),
+                    partial(_write_rows, page.rows, columns, profile, writer.writerow),
                     cancelled=cancelled,
                 )
                 if progress:
@@ -444,6 +444,7 @@ class ExportService:
                         _write_rows,
                         page.rows,
                         columns,
+                        profile,
                         lambda values: ws.append(_xlsx_row(ws, values)),
                     ),
                     cancelled=cancelled,
@@ -532,17 +533,21 @@ def _close_workbook(wb: Workbook) -> None:
 def _write_rows(
     rows: list[dict[str, Any]],
     columns: list[str],
+    profile: CollectionProfile,
     append: Callable[[list[Any]], object],
     check: Check,
     _report: Report,
 ) -> int:
+    json_columns = {
+        name for name, schema in profile.field_schemas.items() if schema.get("dataType") == "json"
+    }
     for row in rows:
         check()
-        append([_render_cell(row, column) for column in columns])
+        append([_render_cell(row, column, as_json=column in json_columns) for column in columns])
     return len(rows)
 
 
-def _render_cell(row: dict[str, Any], column: str) -> Any:
+def _render_cell(row: dict[str, Any], column: str, *, as_json: bool = False) -> Any:
     """Render a cell value, flattening nested relation fields (``a.b``)."""
     if "." in column:
         first, rest = column.split(".", 1)
@@ -553,7 +558,12 @@ def _render_cell(row: dict[str, Any], column: str) -> Any:
     value = row.get(column)
     if value is None:
         return ""
-    if isinstance(value, (dict, list)):
+    if isinstance(value, (bytes, bytearray, memoryview)):
+        # QueryPort exposes attachment manifests. Binary material is never
+        # embedded into ordinary CSV/XLSX exports; a future ZIP exporter can
+        # consume the manifest through a separate capability.
+        return '{"kind":"binary_omitted"}'
+    if as_json or isinstance(value, (dict, list)):
         return json.dumps(
             value,
             ensure_ascii=False,
@@ -561,11 +571,6 @@ def _render_cell(row: dict[str, Any], column: str) -> Any:
             sort_keys=True,
             separators=(",", ":"),
         )
-    if isinstance(value, (bytes, bytearray, memoryview)):
-        # QueryPort exposes attachment manifests. Binary material is never
-        # embedded into ordinary CSV/XLSX exports; a future ZIP exporter can
-        # consume the manifest through a separate capability.
-        return '{"kind":"binary_omitted"}'
     return value
 
 
