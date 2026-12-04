@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/pocketbase/pocketbase/core"
 	"github.com/vibetable/vibetable/sidecar/internal/fieldvalue"
 	v2 "github.com/vibetable/vibetable/sidecar/internal/schema/v2"
 )
@@ -176,6 +177,27 @@ func TestTemporalRangeIsValidatedByLogicalType(t *testing.T) {
 		fieldvalue.Input{Supplied: true, Value: "2026-08-01"},
 	); err == nil {
 		t.Fatal("date above maximum was accepted")
+	}
+}
+
+func TestJSONStringsSurvivePocketBaseFieldPreparation(t *testing.T) {
+	t.Parallel()
+	definition := definitionFor(v2.LogicalJSON)
+	name := definition.Identity.PhysicalName
+	collection := core.NewBaseCollection("documents")
+	collection.Fields.Add(&core.JSONField{Name: name})
+	kernel := fieldvalue.New()
+	for _, value := range []string{"false", "null", "123", "[1]", "正文", ""} {
+		result, err := kernel.NormalizeWrite(t.Context(), definition, fieldvalue.Insert,
+			fieldvalue.Input{Supplied: true, Value: value})
+		if err != nil {
+			t.Fatal(err)
+		}
+		record := core.NewRecord(collection)
+		record.Set(name, result.PhysicalValues[name])
+		if result.ProductValue != value || !jsonEqual(record.GetRaw(name), value) {
+			t.Errorf("input %q: product %#v, stored JSON %s", value, result.ProductValue, record.GetRaw(name))
+		}
 	}
 }
 
