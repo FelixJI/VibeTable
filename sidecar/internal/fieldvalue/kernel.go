@@ -111,6 +111,14 @@ func (kernel *Kernel) NormalizeWrite(
 		return Result{}, err
 	}
 	physical := map[string]any{definition.Identity.PhysicalName: normalized}
+	if text, ok := normalized.(string); ok && definition.LogicalType == v2.LogicalJSON {
+		// PocketBase treats a bare string like "false" as an encoded JSON document.
+		raw, err := json.Marshal(text)
+		if err != nil {
+			return Result{}, err
+		}
+		physical[definition.Identity.PhysicalName] = json.RawMessage(raw)
+	}
 	if definition.Value.Presence.Mode == v2.PresenceCompanion {
 		physical[definition.Value.Presence.PhysicalName] = true
 	}

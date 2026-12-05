@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/pocketbase/pocketbase/core"
 	"github.com/vibetable/vibetable/sidecar/internal/fieldvalue"
 	v2 "github.com/vibetable/vibetable/sidecar/internal/schema/v2"
 )
@@ -179,6 +180,27 @@ func TestTemporalRangeIsValidatedByLogicalType(t *testing.T) {
 	}
 }
 
+func TestJSONStringsSurvivePocketBaseFieldPreparation(t *testing.T) {
+	t.Parallel()
+	definition := definitionFor(v2.LogicalJSON)
+	name := definition.Identity.PhysicalName
+	collection := core.NewBaseCollection("documents")
+	collection.Fields.Add(&core.JSONField{Name: name})
+	kernel := fieldvalue.New()
+	for _, value := range []string{"false", "null", "123", "[1]", "正文", ""} {
+		result, err := kernel.NormalizeWrite(t.Context(), definition, fieldvalue.Insert,
+			fieldvalue.Input{Supplied: true, Value: value})
+		if err != nil {
+			t.Fatal(err)
+		}
+		record := core.NewRecord(collection)
+		record.Set(name, result.PhysicalValues[name])
+		if result.ProductValue != value || !jsonEqual(record.GetRaw(name), value) {
+			t.Errorf("input %q: product %#v, stored JSON %s", value, result.ProductValue, record.GetRaw(name))
+		}
+	}
+}
+
 func TestJSONNullIsTheNativeProductBlankAndDefaultStateRemainsExplicit(t *testing.T) {
 	t.Parallel()
 	definition := definitionFor(v2.LogicalJSON)
@@ -205,6 +227,28 @@ func TestJSONNullIsTheNativeProductBlankAndDefaultStateRemainsExplicit(t *testin
 		fieldvalue.Input{Supplied: true, Value: nil},
 	); err == nil {
 		t.Fatal("required JSON accepted its native blank null")
+	}
+}
+
+func TestNormalizeExcelSerialWithinCalendarRange(t *testing.T) {
+	t.Parallel()
+	kernel := fieldvalue.New()
+	for _, tc := range []struct {
+		kind   v2.LogicalType
+		serial float64
+		want   string
+	}{
+		{v2.LogicalDate, 109575.5, "2200-01-01"},
+		{v2.LogicalDateTime, 109575.5, "2200-01-01T12:00:00Z"},
+		{v2.LogicalDateTime, 2958465.75, "9999-12-31T18:00:00Z"},
+	} {
+		input, err := kernel.NormalizeRawInput(context.Background(), definitionFor(tc.kind), tc.serial)
+		if err != nil || input.Value != tc.want {
+			t.Errorf("%s serial %v: got %v, %v; want %s", tc.kind, tc.serial, input.Value, err, tc.want)
+		}
+	}
+	if _, err := kernel.NormalizeRawInput(context.Background(), definitionFor(v2.LogicalDate), 2958466); err == nil {
+		t.Error("accepted a serial after 9999-12-31")
 	}
 }
 

@@ -199,8 +199,9 @@ type EnumValueDescriptor struct {
 }
 
 type EnumDescriptor struct {
-	Multiple bool                  `json:"multiple"`
-	Options  []EnumValueDescriptor `json:"options"`
+	ScalarStorage bool                  `json:"-"`
+	Multiple      bool                  `json:"multiple"`
+	Options       []EnumValueDescriptor `json:"options"`
 }
 
 type FieldDescriptor struct {

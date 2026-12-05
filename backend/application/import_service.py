@@ -56,6 +56,10 @@ from backend.contracts.data_profile import CollectionProfile
 from backend.contracts.paste import PastePlanRow
 from backend.rpc.framing import MAX_FRAME_BYTES
 
+# The CSV parser limit counts characters. Set it once for all import workers;
+# the serialized preview still has to fit the byte-based host frame budget.
+csv.field_size_limit(MAX_FRAME_BYTES)
+
 #: How long an import preview token remains valid (seconds). The Go import
 #: plan owner enforces this frozen TTL; the value stays here as the public
 #: compatibility contract documentation and must not drift or be extended.
@@ -241,7 +245,13 @@ class SourceFile:
             header, rows = self._read_xlsx(max_rows=max_rows, sheet=sheet)
             return header, rows, source_hash
         if suffix == ".csv":
-            header, rows = self._read_csv(max_rows=max_rows)
+            try:
+                header, rows = self._read_csv(max_rows=max_rows)
+            except UnicodeDecodeError as exc:
+                raise ImportFlowError(
+                    "无法按 UTF-8 读取 CSV。请将文件另存为 UTF-8 CSV 后重新导入。",
+                    code="import_invalid_encoding",
+                ) from exc
             return header, rows, source_hash
         raise ImportFlowError(
             f"unsupported file type {suffix!r}",
