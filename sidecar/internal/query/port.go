@@ -240,13 +240,8 @@ func (port *Port) cursorWindowInTransaction(
 	if hasMore {
 		rows = rows[:normalized.Limit]
 	}
-	var filteredRows, totalRows int64
-	if err := app.DB().NewQuery(plan.CountSQL).
-		WithContext(ctx).Bind(dbx.Params(plan.Params)).Row(&filteredRows); err != nil {
-		return CursorWindow{}, operationError(err)
-	}
-	if err := app.DB().NewQuery(plan.TotalSQL).
-		WithContext(ctx).Bind(dbx.Params(plan.Params)).Row(&totalRows); err != nil {
+	filteredRows, totalRows, err := pageCounts(ctx, app, plan)
+	if err != nil {
 		return CursorWindow{}, operationError(err)
 	}
 	snapshot := QuerySnapshot{}
@@ -437,6 +432,20 @@ func (port *Port) ExecuteViewQuery(
 	return result, nil
 }
 
+func pageCounts(ctx context.Context, app core.App, plan CompiledQuery) (int64, int64, error) {
+	count := func(statement string) (int64, error) {
+		var rows int64
+		err := app.DB().NewQuery(statement).WithContext(ctx).Bind(dbx.Params(plan.Params)).Row(&rows)
+		return rows, err
+	}
+	filtered, err := count(plan.CountSQL)
+	if err != nil || plan.CountSQL == plan.TotalSQL {
+		return filtered, filtered, err
+	}
+	total, err := count(plan.TotalSQL)
+	return filtered, total, err
+}
+
 func (port *Port) executePage(
 	ctx context.Context,
 	app core.App,
@@ -451,13 +460,8 @@ func (port *Port) executePage(
 	if err != nil {
 		return Page{}, operationError(err)
 	}
-	var filteredRows, totalRows int64
-	if err := app.DB().NewQuery(plan.CountSQL).
-		WithContext(ctx).Bind(dbx.Params(plan.Params)).Row(&filteredRows); err != nil {
-		return Page{}, operationError(err)
-	}
-	if err := app.DB().NewQuery(plan.TotalSQL).
-		WithContext(ctx).Bind(dbx.Params(plan.Params)).Row(&totalRows); err != nil {
+	filteredRows, totalRows, err := pageCounts(ctx, app, plan)
+	if err != nil {
 		return Page{}, operationError(err)
 	}
 	var pending bool
