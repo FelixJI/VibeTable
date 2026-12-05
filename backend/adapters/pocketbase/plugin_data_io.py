@@ -39,13 +39,9 @@ class ScopedImportPreview(PocketBaseBulkMutationClient):
         self,
         client: PocketBaseClient,
         scope: PluginIoScope,
-        mode: str,
-        upsert_key: str | None = None,
     ) -> None:
         super().__init__(client=client, auth=PocketBaseLocalAuth())
         self._scope = scope
-        self._mode = mode
-        self._upsert_key = upsert_key
 
     async def preview_import(
         self,
@@ -54,6 +50,8 @@ class ScopedImportPreview(PocketBaseBulkMutationClient):
         schema_revision: str,
         rows: list[dict[str, Any]],
         row_modes: list[str] | None = None,
+        mode: str = "create_only",
+        upsert_key: str | None = None,
     ) -> dict[str, Any]:
         return await self._client.plugin_surface(
             self._scope.principal,
@@ -62,12 +60,12 @@ class ScopedImportPreview(PocketBaseBulkMutationClient):
                 "collection": collection,
                 "schemaRevision": schema_revision,
                 "rows": cast(list[JsonValue], rows),
-                "mode": self._mode,
+                "mode": mode,
                 # The authoritative preview matches rows by the same approved
                 # upsert key as import.mint, so unmatched rows are normalized
                 # as inserts and missing required fields surface as row
                 # diagnostics instead of a later request-level failure.
-                "upsertKey": self._upsert_key,
+                "upsertKey": upsert_key,
             },
         )
 
@@ -266,7 +264,7 @@ async def preview_plugin_import(
             },
         )
     )
-    bulk = ScopedImportPreview(client, scope, params.mode, params.upsert_key)
+    bulk = ScopedImportPreview(client, scope)
     service = ImportService(
         bulk=bulk,
         maximum_source_expansion_bytes=128 * 1024 * 1024,

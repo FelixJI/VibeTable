@@ -155,6 +155,8 @@ class ImportMutationPort(PasteMutationPort, Protocol):
         schema_revision: str,
         rows: list[dict[str, Any]],
         row_modes: list[str] | None = None,
+        mode: str = "create_only",
+        upsert_key: str | None = None,
     ) -> dict[str, Any]: ...
 
     async def mint_import_plan(
@@ -557,6 +559,8 @@ class ImportService:
                     "expectedSchemaRevision": params.schema_revision,
                 },
             )
+        if params.mode == "upsert" and not params.upsert_key:
+            raise ImportFlowError("按键更新需要指定匹配字段。", code="import_upsert_key_missing")
         async with self._files.read(
             params.grant_id, cancelled=cancelled, progress=progress
         ) as source:
@@ -758,6 +762,8 @@ class ImportService:
             collection=params.collection,
             schema_revision=params.schema_revision,
             rows=[row.values for row in plan_rows],
+            mode=params.mode,
+            upsert_key=params.upsert_key,
         )
         normalized_rows = authoritative.get("rows")
         if not isinstance(normalized_rows, list) or len(normalized_rows) != len(plan_rows):

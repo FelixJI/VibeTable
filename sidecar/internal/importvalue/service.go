@@ -11,11 +11,21 @@ import (
 
 const Contract = "vibetable.import-preview.v1"
 
+// Upsert request modes. An absent Mode keeps every row on its explicit
+// Row.Mode (insert by default); ModeUpsert derives the mode of every row from
+// the UpsertKey lookup so preview matches what apply would do.
+const (
+	ModeCreateOnly = "create_only"
+	ModeUpsert     = "upsert"
+)
+
 type Request struct {
 	Contract       string `json:"contract"`
 	TableID        string `json:"tableId"`
 	SchemaRevision string `json:"schemaRevision"`
 	Rows           []Row  `json:"rows"`
+	Mode           string `json:"mode,omitempty"`
+	UpsertKey      string `json:"upsertKey,omitempty"`
 }
 
 type Row struct {
@@ -42,6 +52,7 @@ type Diagnostic struct {
 type Service struct {
 	catalog *fieldchange.Catalog
 	kernel  *fieldvalue.Kernel
+	matcher func(context.Context, string, string, any) (int, error)
 }
 
 func New(catalog *fieldchange.Catalog) *Service {
@@ -75,6 +86,10 @@ func (service *Service) Preview(
 		byReference[definition.Identity.FieldID] = definition
 		byReference[definition.Identity.PhysicalName] = definition
 	}
+	upsertKey, upsert, err := service.upsertKey(request, byReference)
+	if err != nil {
+		return Result{}, err
+	}
 	result := Result{Contract: Contract, Rows: make([]ResultRow, len(request.Rows))}
 	for rowIndex, row := range request.Rows {
 		mode := row.Mode
@@ -86,6 +101,17 @@ func (service *Service) Preview(
 		}
 		normalized := ResultRow{
 			Values: map[string]any{}, Diagnostics: []Diagnostic{},
+		}
+		if upsert {
+			var diagnostic *Diagnostic
+			if mode, diagnostic, err = service.matchUpsertRow(
+				ctx, request.TableID, upsertKey, request.UpsertKey, row,
+			); err != nil {
+				return Result{}, err
+			}
+			if diagnostic != nil {
+				normalized.Diagnostics = append(normalized.Diagnostics, *diagnostic)
+			}
 		}
 		supplied := map[string]struct{}{}
 		for reference, raw := range row.Values {
@@ -130,6 +156,67 @@ func (service *Service) Preview(
 		result.Rows[rowIndex] = normalized
 	}
 	return result, nil
+}
+
+// upsertKey validates an upsert request once and returns the resolved key
+// definition. Create-only previews (and callers that only set explicit
+// per-row modes) never look rows up.
+func (service *Service) upsertKey(
+	request Request,
+	byReference map[string]v2.FieldDefinition,
+) (v2.FieldDefinition, bool, error) {
+	switch request.Mode {
+	case "", ModeCreateOnly:
+		return v2.FieldDefinition{}, false, nil
+	case ModeUpsert:
+	default:
+		return v2.FieldDefinition{}, false, fmt.Errorf("invalid import preview mode")
+	}
+	key, exists := byReference[request.UpsertKey]
+	if request.UpsertKey == "" || !exists || service.matcher == nil {
+		return v2.FieldDefinition{}, false, fmt.Errorf("invalid import preview upsert request")
+	}
+	return key, true, nil
+}
+
+// Match the normalized key: apply uses the value stored in the plan, not the raw cell.
+func (service *Service) matchUpsertRow(
+	ctx context.Context,
+	tableID string,
+	key v2.FieldDefinition,
+	reference string,
+	row Row,
+) (fieldvalue.WriteMode, *Diagnostic, error) {
+	missing := func(message string) (fieldvalue.WriteMode, *Diagnostic, error) {
+		return fieldvalue.Insert, &Diagnostic{
+			Field: reference, Code: "import_upsert_key_missing", Message: message,
+		}, nil
+	}
+	raw, present := row.Values[reference]
+	if !present || raw == nil {
+		return missing("upsert key is missing; the row cannot be matched")
+	}
+	write, err := normalizeImportedCell(ctx, service.kernel, key, raw)
+	if err != nil {
+		return fieldvalue.Insert, nil, nil
+	}
+	if !write.Write || !write.Present {
+		return missing("upsert key is empty; the row cannot be matched")
+	}
+	matches, err := service.matcher(ctx, tableID, key.Identity.PhysicalName, write.ProductValue)
+	if err != nil {
+		return fieldvalue.Insert, nil, err
+	}
+	switch {
+	case matches == 1:
+		return fieldvalue.Update, nil, nil
+	case matches > 1:
+		return fieldvalue.Update, &Diagnostic{
+			Field: reference, Code: "import_upsert_key_not_unique",
+			Message: "upsert key matches more than one record",
+		}, nil
+	}
+	return fieldvalue.Insert, nil, nil
 }
 
 func normalizeImportedCell(
