@@ -1028,6 +1028,21 @@ def test_race_lanes_pass_distinct_shard_coordinates(monkeypatch, tmp_path: Path)
     assert observed == [(index, 8) for index in range(8)]
 
 
+def test_failed_race_lane_emits_a_standalone_stage_marker(monkeypatch, tmp_path, capsys) -> None:
+    timing = 'RACE_PACKAGE_TIMING {"testCount":0}'
+    result = next_gate.StageResult("go-race", ["test"], 1, 0.1, timing, "", str(tmp_path))
+    monkeypatch.setattr(next_gate, "run_stage", lambda *args, **kwargs: result)
+
+    code, _ = next_gate.run_lane("race-d", tmp_path, tmp_path / "candidate.zip")
+
+    assert code == 1
+    assert capsys.readouterr().out.splitlines() == [
+        "CI_LANE_STAGE_BEGIN go-race",
+        timing,
+        "CI_LANE_STAGE_FAILED go-race",
+    ]
+
+
 def test_race_package_emits_structured_timing_for_lane_balancing(monkeypatch) -> None:
     timestamps = iter((10.0, 12.5))
     monkeypatch.setattr(next_gate.time, "monotonic", lambda: next(timestamps))
