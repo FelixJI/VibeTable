@@ -623,3 +623,89 @@ async def test_relation_codes_import_as_ids_and_lookup_labels_export_as_text(
             assert after_rejections.snapshot[revision_key] == authority.snapshot[revision_key]
     finally:
         sidecar.stop()
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_upsert_preview_allows_partial_update_only_for_existing_key(
+    tmp_path: Path, source_sidecar_binary: Path
+) -> None:
+    sidecar = Sidecar(
+        source_sidecar_binary,
+        _create_v2_workspace(tmp_path / "workspace"),
+        workspace_identity={
+            "VIBETABLE_WORKSPACE_ID": WORKSPACE_ID,
+            "VIBETABLE_WORKSPACE_SESSION_EPOCH": str(SESSION_EPOCH),
+            "VIBETABLE_WORKSPACE_FENCE_EPOCH": str(FENCE_EPOCH),
+            "VIBETABLE_WORKSPACE_CLAIM_ID": CLAIM_ID,
+        },
+    )
+    try:
+        sidecar.start()
+        table = _create_table(sidecar, "upsert_partial", "create-upsert-table")
+        table_id = table["tableId"]
+        fields = {}
+        for name, kind in (("code", "number"), ("title", "text"), ("note", "text")):
+            draft = _recommended_field_draft(sidecar, table_id, name, kind)
+            if name == "title":
+                draft["value"]["required"] = True
+            if name == "code":
+                draft["constraints"]["unique"]["enabled"] = True
+            receipt = _create_field(sidecar, table, draft, f"create-{name}")
+            fields[name] = _physical_name(receipt["definition"])
+        code, title, note = (fields[name] for name in ("code", "title", "note"))
+        _apply(
+            sidecar,
+            table_id,
+            table["schemaRevision"],
+            "seed-existing",
+            [
+                {
+                    "kind": "insert",
+                    "recordId": "a" * 15,
+                    "values": {code: 1234.5, title: "保留", note: "旧"},
+                }
+            ],
+        )
+
+        config = PocketBaseConfig(
+            base_url=f"http://{sidecar.address}", session_secret=sidecar.secret
+        )
+        client = PocketBaseClient(
+            transport=StdlibPocketBaseTransport(config), session_secret=sidecar.secret
+        )
+        tasks = build_task_service()
+        runtime = ProductDataIoRuntime(client=client, task_service=tasks)
+        path = tmp_path / "partial.csv"
+        with path.open("w", encoding="utf-8-sig", newline="") as stream:
+            csv.writer(stream).writerows([[code, note], ["$1,234.50", "新"], ["9", "缺少标题"]])
+        grant = await tasks.register_host_import_source(HostImportSourceParams(path=str(path)))
+        plan = await runtime.preview_import(
+            PreviewImportParams(
+                grant_id=grant.grant_id,
+                collection=table_id,
+                schema_revision=table["schemaRevision"],
+                mode="upsert",
+                upsert_key=code,
+            )
+        )
+        assert (plan.summary.valid_rows, plan.summary.error_rows) == (1, 1)
+        assert plan.rows[0].values == {code: 1234.5, note: "新"}
+        assert [d.code for d in plan.rows[1].diagnostics] == ["field.value.required"]
+
+        result = await runtime.apply_import(
+            ApplyImportParams(
+                grant_id=grant.grant_id,
+                collection=table_id,
+                token=plan.token.token,
+                mode="upsert",
+                idempotency_prefix="partial-update",
+            )
+        )
+        assert (result.created_count, result.updated_count) == (0, 1)
+        page = await client.query_page(table_id=table_id, query={"offset": 0, "limit": 10})
+        assert [(r["id"], r[code], r[title], r[note]) for r in page.rows] == [
+            ("a" * 15, 1234.5, "保留", "新")
+        ]
+    finally:
+        sidecar.stop()

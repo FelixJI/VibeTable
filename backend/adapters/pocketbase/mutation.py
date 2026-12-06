@@ -42,20 +42,34 @@ class PocketBaseBulkMutationClient:
         schema_revision: str,
         rows: list[dict[str, Any]],
         row_modes: list[str] | None = None,
+        mode: str = "create_only",
+        upsert_key: str | None = None,
     ) -> dict[str, Any]:
-        modes = row_modes or ["insert"] * len(rows)
-        if len(modes) != len(rows):
-            raise ValueError("row_modes must align with rows")
-        return await self._client.preview_import(
-            {
-                "contract": "vibetable.import-preview.v1",
-                "tableId": collection,
-                "schemaRevision": schema_revision,
-                "rows": [
-                    {"values": row, "mode": mode} for row, mode in zip(rows, modes, strict=True)
-                ],
-            }
-        )
+        if mode not in ("create_only", "upsert"):
+            raise ValueError("mode must be create_only or upsert")
+        request: JsonObject = {
+            "contract": "vibetable.import-preview.v1",
+            "tableId": collection,
+            "schemaRevision": schema_revision,
+        }
+        if mode == "upsert":
+            if not upsert_key:
+                raise ValueError("upsert_key is required for upsert preview")
+            if row_modes is not None:
+                raise ValueError("row_modes cannot be combined with upsert preview")
+            # Go decides insert vs update per row by the upsert key lookup, so
+            # the request states the mode and key instead of per-row modes.
+            request["mode"] = mode
+            request["upsertKey"] = upsert_key
+            request["rows"] = [{"values": row} for row in rows]
+        else:
+            modes = row_modes or ["insert"] * len(rows)
+            if len(modes) != len(rows):
+                raise ValueError("row_modes must align with rows")
+            request["rows"] = [
+                {"values": row, "mode": row_mode} for row, row_mode in zip(rows, modes, strict=True)
+            ]
+        return await self._client.preview_import(request)
 
     async def mint_import_plan(
         self,

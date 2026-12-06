@@ -105,6 +105,8 @@ class FakeProductMutationPort:
         schema_revision: str,
         rows: list[dict[str, Any]],
         row_modes: list[str] | None = None,
+        mode: str = "create_only",
+        upsert_key: str | None = None,
     ) -> dict[str, Any]:
         self.preview_calls.append(
             {
@@ -112,6 +114,8 @@ class FakeProductMutationPort:
                 "schema_revision": schema_revision,
                 "rows": [dict(row) for row in rows],
                 "row_modes": row_modes,
+                "mode": mode,
+                "upsert_key": upsert_key,
             }
         )
         normalized: list[dict[str, Any]] = []
@@ -2119,3 +2123,18 @@ async def test_preview_returns_minted_plan_when_cancellation_arrives_during_mint
         capability_hash=plan.capability_hash,
     )
     assert len(staged["rows"]) == MAX_ATOMIC_IMPORT_ROWS
+
+
+@pytest.mark.asyncio
+async def test_upsert_without_a_key_fails_before_opening_the_source(tmp_path: Path) -> None:
+    service, _ = _service(tmp_path / "unopened.csv")
+    with pytest.raises(ImportFlowError) as exc:
+        await service.preview(
+            PreviewImportParams(
+                grant_id="grant-1",
+                collection="vibetable_demo",
+                schema_revision="schema-1",
+                mode="upsert",
+            )
+        )
+    assert exc.value.code == "import_upsert_key_missing"
