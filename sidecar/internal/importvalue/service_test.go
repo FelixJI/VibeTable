@@ -115,6 +115,25 @@ func TestOrdinaryNumberImportKeepsAllowedNotations(t *testing.T) {
 	}
 }
 
+func TestNumberImportChecksSeparatorsBeforeRemovingThem(t *testing.T) {
+	definition := importDefinition(t, v2.LogicalNumber)
+	kernel := fieldvalue.New()
+	for _, raw := range []string{"1,25", "1.234,56", "10$20", "1USD2", "1,,234", "1e0,2"} {
+		if result, err := normalizeImportedCell(context.Background(), kernel, definition, raw); err == nil {
+			t.Errorf("accepted malformed amount %q as %v", raw, result.ProductValue)
+		}
+	}
+	for raw, want := range map[string]float64{
+		"USD 2,450.75": 2450.75, "-￥1,200.50": -1200.5, "1,250元": 1250, "€\u00a01,500": 1500,
+		"1,234,567.5": 1234567.5, "1,234e-2": 12.34,
+	} {
+		result, err := normalizeImportedCell(context.Background(), kernel, definition, raw)
+		if err != nil || result.ProductValue != want {
+			t.Errorf("amount %q = %v, %v; want %v", raw, result.ProductValue, err, want)
+		}
+	}
+}
+
 func jsonEquivalent(left any, right any) bool {
 	leftJSON, leftErr := json.Marshal(left)
 	rightJSON, rightErr := json.Marshal(right)
