@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/pocketbase/pocketbase/core"
+	"github.com/vibetable/vibetable/sidecar/internal/audit"
 	"github.com/vibetable/vibetable/sidecar/internal/fieldchange"
 	"github.com/vibetable/vibetable/sidecar/internal/mutation"
 	"github.com/vibetable/vibetable/sidecar/internal/query"
@@ -479,6 +480,97 @@ func TestSelectOptionIDsRoundTripThroughRealPocketBase(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestOneOptionMultiSelectProjectsAndFiltersAsACollection(t *testing.T) {
+	dataDir := queryTempDir(t)
+	app := bootstrapApp(t, dataDir)
+	defer resetApp(t, app)
+	ctx := context.Background()
+
+	table := createV2IntegrationTable(t, ctx, app, "One available tag", "one_tag_table")
+	const option = "opt_01JONLYTAG"
+	draft := fieldDraftForIntegration(t, v2.LogicalMultiSelect, "Tags")
+	draft.Select = &v2.SelectSpec{Options: []v2.SelectOption{
+		{OptionID: option, Label: "Active", State: v2.OptionActive},
+	}}
+	tags := createV2IntegrationField(t, ctx, app, table.TableID, draft, "one_tag_field")
+	name := tags.Definition.Identity.PhysicalName
+	definition, err := schemaapi.New(app).Describe(ctx, table.TableID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := "oneoption000001"
+	want := []any{option}
+	kernel := mutation.New(app, mutation.MetadataSchemaSource{})
+	if _, err := kernel.Apply(ctx, mutationRequest(table.TableID, definition.Snapshot.SchemaRevision,
+		"set_one_tag", mutation.Operation{Kind: mutation.OperationInsert, RecordID: &id,
+			Values: map[string]any{name: want}})); err != nil {
+		t.Fatal(err)
+	}
+	record, err := app.FindRecordById(definition.PhysicalName, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := mutation.ProductRow(app, definition, record)[name]; !reflect.DeepEqual(got, want) {
+		t.Errorf("mutation row tag = %#v, want %#v", got, want)
+	}
+
+	source, err := queryschema.New(dataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := query.NewPort(app, source)
+	var digest string
+	for _, filters := range [][]query.FilterExpression{
+		nil, {{Field: name, Operator: query.OperatorContains, Value: option}},
+	} {
+		page, err := port.QueryPage(ctx, table.TableID, query.TableQuery{Filters: filters, Limit: 10})
+		if err != nil {
+			t.Errorf("query tags with filters %v: %v", filters, err)
+			continue
+		}
+		if len(page.Rows) != 1 || !reflect.DeepEqual(page.Rows[0][name], want) {
+			t.Errorf("query tags with filters %v: rows %#v, want tag %#v", filters, page.Rows, want)
+			continue
+		}
+		digest, _ = page.Rows[0]["__vibetableDigest"].(string)
+	}
+	if digest == "" {
+		t.Fatal("query omitted the row digest")
+	}
+	// Older versions stored a scalar option ID in the audit image for this physical field.
+	event, err := app.FindFirstRecordByFilter("vibetable_audit_events", "request_id='req-set_one_tag'")
+	if err != nil {
+		t.Fatal(err)
+	}
+	event.Set("after_json", map[string]any{"id": id, name: option})
+	if err := app.Save(event); err != nil {
+		t.Fatal(err)
+	}
+	update := mutationRequest(table.TableID, definition.Snapshot.SchemaRevision, "clear_one_tag",
+		mutation.Operation{Kind: mutation.OperationUpdate, RecordID: &id, Values: map[string]any{name: []any{}}})
+	update.ExpectedDigest = &digest
+	if _, err := kernel.Apply(ctx, update); err != nil {
+		t.Fatal(err)
+	}
+	history, err := audit.New(app, kernel)
+	if err != nil {
+		t.Fatal(err)
+	}
+	preview, err := history.PreviewRestore(ctx, audit.PreviewParams{
+		TableID: table.TableID, ItemID: id, TargetRevision: event.Id, Scope: "row",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	restored, err := history.ApplyRestore(ctx, audit.ApplyParams{
+		TableID: table.TableID, ItemID: id, Token: preview.Token,
+	})
+	if err != nil || !reflect.DeepEqual(restored.Item[name], want) {
+		t.Fatalf("restoring legacy scalar tag: item %#v, err %v", restored.Item, err)
+	}
+
 }
 
 func TestMutationKernelAppliesDefaultsAndValidatesClosedFieldSemantics(

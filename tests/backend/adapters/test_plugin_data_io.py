@@ -166,6 +166,8 @@ async def test_result_shape_drift_aborts_before_commit_and_reports_not_committed
             result = await super().plugin_surface(principal, method, request, **kwargs)
             if method == "data.ioProfile":
                 result["schema_revision"] = "r" * 129
+            elif method == "data.exportQuery":
+                result["schemaRevision"] = "r" * 129
             return result
 
     runtime = HostExecutionRuntime(notification_sink=sink)
