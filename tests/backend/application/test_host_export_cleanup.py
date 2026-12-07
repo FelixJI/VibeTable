@@ -158,10 +158,10 @@ async def test_cooperative_cancel_respects_native_export_commit_boundary(export_
             output = bytes(received)
         return {"committed": params["commit"], "bytes": len(received)}
 
-    # CSV crosses the byte transport's block boundary; XLSX also exercises
-    # cancellation after the final data block and before native commit.
+    # Several XLSX-sized cells together cross the CSV byte transport block boundary.
+    # Both formats exercise cancellation before native commit.
     writer = ExportService(
-        query_port=FakeQueryPort([[{"title": "x" * 300_000}]]),
+        query_port=FakeQueryPort([[{"title": "x" * 30_000} for _ in range(10)]]),
         profiles=_manifest(),
         files=HostFiles(call),
     )

@@ -476,6 +476,48 @@ async def test_lookup_export_rejects_revision_drift(tmp_path: Any) -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("export_format", ["csv", "xlsx"])
+@pytest.mark.parametrize("with_lookup", [False, True])
+async def test_json_field_scalars_round_trip_through_export_and_source_reader(
+    tmp_path: Path, export_format: Literal["csv", "xlsx"], with_lookup: bool
+) -> None:
+    values = ["false", "null", "正文", "", False, 7, None]
+    rows = [
+        {"id": str(i), "payload": value, "title": "false", "status": False}
+        for i, value in enumerate(values)
+    ]
+    path = tmp_path / f"round-trip.{export_format}"
+    manifest = _manifest()
+    service = ExportService(
+        query_port=FakeQueryPort([rows]),
+        lookup_provider=FakeLookupExportProvider([rows]),
+        profiles=manifest,
+        files=FormatFiles(path),
+    )
+    await service.export(
+        ExportParams(
+            grant_id="g1",
+            collection="vibetable_demo",
+            format=export_format,
+            lookup_ids=["contract_price"] if with_lookup else [],
+            lookup_revision="lookup-r1" if with_lookup else None,
+        )
+    )
+
+    with path.open("rb") as stream:
+        header, data, _ = SourceFile(stream, path.name).read_header_and_rows()
+    for source, cells in zip(values, data, strict=True):
+        payload = cells[header.index("payload")]
+        if source is None:
+            assert payload in ("", None)  # Product JSON null is a blank field.
+        else:
+            assert isinstance(payload, str)
+            assert json.loads(payload) == source
+        assert cells[header.index("title")] == "false"
+        assert cells[header.index("status")] == ("False" if export_format == "csv" else False)
+
+
+@pytest.mark.asyncio
 async def test_export_renders_json_and_attachment_manifest_without_binary_data(
     tmp_path: Any,
 ) -> None:
@@ -577,6 +619,40 @@ async def test_export_keeps_one_logical_view_when_the_clock_period_holds(
         0,
         EXPORT_PAGE_SIZE,
     ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("fmt", "with_lookup"), [("csv", False), ("xlsx", False), ("csv", True)])
+async def test_first_export_page_must_match_selected_schema(
+    tmp_path: Path, fmt: Literal["csv", "xlsx"], with_lookup: bool
+) -> None:
+    profiles = _manifest()
+    profile = profiles["vibetable_demo"]
+    profiles[profile.collection] = profile.model_copy(update={"schema_revision": "before-edit"})
+    path = tmp_path / f"saved.{fmt}"
+    path.write_bytes(b"previous export")
+    rows = [[{"id": "1", "number": "A"}]]
+    if with_lookup:
+        rows[0][0]["contract_price"] = "10"
+        service = _lookup_service(
+            FakeQueryPort([]), profiles, str(path), FakeLookupExportProvider(rows)
+        )
+    else:
+        service = _service(FakeQueryPort(rows), profiles, str(path))
+
+    with pytest.raises(ExportError) as error:
+        await service.export(
+            ExportParams(
+                grant_id="g1",
+                collection=profile.collection,
+                format=fmt,
+                query={},
+                lookup_ids=["contract_price"] if with_lookup else [],
+                lookup_revision="lookup-r1" if with_lookup else None,
+            )
+        )
+    assert error.value.code == "export_snapshot_changed"
+    assert path.read_bytes() == b"previous export"
 
 
 @pytest.mark.asyncio

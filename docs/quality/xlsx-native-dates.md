@@ -9,6 +9,7 @@ import preview 与 FieldValueKernel 决定。本片属于 PR #140 的 A5，不�
   workspace 时区。带时区的文本保持原样交给 Go；日期对象若携带 offset，也不得截为日期。
 - OpenPyXL 对数值日期读取使用毫秒精度；不承诺恢复原始 serial 的更细精度。`dateTime` 的毫秒与
   显式 offset 通过 source-built sidecar 的 preview、apply、权威 query 回归核对。
+- CSV 和 XLSX 导出沿用 PocketBase 的 UTC 日期文本。回导时，日期字段接受 UTC 午夜，日期时间字段保留毫秒；带非零时间的导出值映射到日期字段时会得到诊断。
 - Excel 1900 日期系统的 serial 59 与 60 均被 OpenPyXL 解析为 `1900-02-28`。因此该系统下解析到
   这一天的原生值统一拒绝，返回 `import_ambiguous_excel_date` 和 sheet/row/column；这包括合法但
   无法区分的 serial 59，并非声称识别出了 serial 60。可改用 ISO 日期文本。1904 系统及文本不受此拒绝影响。

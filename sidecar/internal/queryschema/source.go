@@ -424,8 +424,9 @@ func enumDescriptor(field v2.FieldDefinition) *query.EnumDescriptor {
 		})
 	}
 	return &query.EnumDescriptor{
-		Multiple: field.LogicalType == v2.LogicalMultiSelect,
-		Options:  options,
+		Multiple:      field.LogicalType == v2.LogicalMultiSelect,
+		ScalarStorage: field.LogicalType == v2.LogicalMultiSelect && field.SelectStorageLimit() <= 1,
+		Options:       options,
 	}
 }
 

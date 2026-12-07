@@ -29,10 +29,12 @@ func decodeEnumValue(descriptor *EnumDescriptor, value any) any {
 		if typed == "" {
 			return []any{}
 		}
+		return []any{decodeOne(typed)}
 	case []byte:
 		if len(typed) == 0 {
 			return []any{}
 		}
+		return []any{decodeOne(string(typed))}
 	}
 	values, ok := asSlice(value)
 	if !ok {

@@ -58,6 +58,14 @@ internal sealed class NativeSystemMenuEntry : IDisposable
         _source.AddHook(OnWindowMessage);
     }
 
+    // The separator belongs to the window system menu for its entire lifetime.
+    public static void BeginApplicationGroup(HwndSource source)
+    {
+        var menu = GetSystemMenu(source.Handle, false);
+        if (menu != IntPtr.Zero)
+            AppendMenuW(menu, 0x0800 /* MF_SEPARATOR */, 0, string.Empty);
+    }
+
     public uint CommandId { get; }
 
     public void SetEnabled(bool enabled) => EnableMenuItem(_menu, CommandId, enabled ? 0u : 1u);

@@ -43,6 +43,9 @@ from backend.contracts.query import TableQuery
 #: Page size for the export paging loop.
 EXPORT_PAGE_SIZE: int = 100
 
+# openpyxl silently truncates strings beyond the XLSX cell limit.
+_XLSX_CELL_TEXT_LIMIT = 32_767
+
 
 class ExportError(Exception):
     """An export error carrying an RPC-friendly ``code``."""
@@ -273,7 +276,11 @@ class ExportService:
                 code="lookup_revision_mismatch",
             )
         binding = _bind_snapshot(
-            binding, first.snapshot, plane="Lookup", computed_pending=first.computed_pending
+            binding,
+            first.snapshot,
+            expected_schema_revision=profile.schema_revision,
+            plane="Lookup",
+            computed_pending=first.computed_pending,
         )
         lookup_columns = [column.field_key for column in first.columns]
         if len(lookup_columns) != len(set(lookup_columns)):
@@ -308,7 +315,7 @@ class ExportService:
                         else:
                             writer.append(_xlsx_row(writer, values))
 
-                    return _write_rows(rows, columns, append, check, report)
+                    return _write_rows(rows, columns, profile, append, check, report)
 
                 if progress:
                     await progress(written, page.filtered_rows, f"编码导出数据：{written} 行")
@@ -333,7 +340,11 @@ class ExportService:
                         code="lookup_revision_mismatch",
                     )
                 binding = _bind_snapshot(
-                    binding, page.snapshot, plane="Lookup", computed_pending=page.computed_pending
+                    binding,
+                    page.snapshot,
+                    expected_schema_revision=profile.schema_revision,
+                    plane="Lookup",
+                    computed_pending=page.computed_pending,
                 )
             if workbook is not None:
                 if progress:
@@ -369,14 +380,18 @@ class ExportService:
                     query=page_query.model_dump(mode="json", by_alias=True, exclude_none=True),
                 )
                 binding = _bind_snapshot(
-                    binding, page.snapshot, plane="record", computed_pending=page.computed_pending
+                    binding,
+                    page.snapshot,
+                    expected_schema_revision=profile.schema_revision,
+                    plane="record",
+                    computed_pending=page.computed_pending,
                 )
                 if offset == 0:
                     total_estimate = page.filtered_rows
                 if progress:
                     await progress(written, page.filtered_rows, f"编码导出数据：{written} 行")
                 written += await run_file_work(
-                    partial(_write_rows, page.rows, columns, writer.writerow),
+                    partial(_write_rows, page.rows, columns, profile, writer.writerow),
                     cancelled=cancelled,
                 )
                 if progress:
@@ -414,7 +429,11 @@ class ExportService:
                     query=page_query.model_dump(mode="json", by_alias=True, exclude_none=True),
                 )
                 binding = _bind_snapshot(
-                    binding, page.snapshot, plane="record", computed_pending=page.computed_pending
+                    binding,
+                    page.snapshot,
+                    expected_schema_revision=profile.schema_revision,
+                    plane="record",
+                    computed_pending=page.computed_pending,
                 )
                 if offset == 0:
                     total_estimate = page.filtered_rows
@@ -425,6 +444,7 @@ class ExportService:
                         _write_rows,
                         page.rows,
                         columns,
+                        profile,
                         lambda values: ws.append(_xlsx_row(ws, values)),
                     ),
                     cancelled=cancelled,
@@ -524,17 +544,21 @@ def _close_workbook(wb: Workbook) -> None:
 def _write_rows(
     rows: list[dict[str, Any]],
     columns: list[str],
+    profile: CollectionProfile,
     append: Callable[[list[Any]], object],
     check: Check,
     _report: Report,
 ) -> int:
+    json_columns = {
+        name for name, schema in profile.field_schemas.items() if schema.get("dataType") == "json"
+    }
     for row in rows:
         check()
-        append([_render_cell(row, column) for column in columns])
+        append([_render_cell(row, column, as_json=column in json_columns) for column in columns])
     return len(rows)
 
 
-def _render_cell(row: dict[str, Any], column: str) -> Any:
+def _render_cell(row: dict[str, Any], column: str, *, as_json: bool = False) -> Any:
     """Render a cell value, flattening nested relation fields (``a.b``)."""
     if "." in column:
         first, rest = column.split(".", 1)
@@ -545,7 +569,12 @@ def _render_cell(row: dict[str, Any], column: str) -> Any:
     value = row.get(column)
     if value is None:
         return ""
-    if isinstance(value, (dict, list)):
+    if isinstance(value, (bytes, bytearray, memoryview)):
+        # QueryPort exposes attachment manifests. Binary material is never
+        # embedded into ordinary CSV/XLSX exports; a future ZIP exporter can
+        # consume the manifest through a separate capability.
+        return '{"kind":"binary_omitted"}'
+    if as_json or isinstance(value, (dict, list)):
         return json.dumps(
             value,
             ensure_ascii=False,
@@ -553,20 +582,21 @@ def _render_cell(row: dict[str, Any], column: str) -> Any:
             sort_keys=True,
             separators=(",", ":"),
         )
-    if isinstance(value, (bytes, bytearray, memoryview)):
-        # QueryPort exposes attachment manifests. Binary material is never
-        # embedded into ordinary CSV/XLSX exports; a future ZIP exporter can
-        # consume the manifest through a separate capability.
-        return '{"kind":"binary_omitted"}'
     return value
 
 
 def _xlsx_row[T](worksheet: WriteOnlyWorksheet, values: list[T]) -> list[T | Cell]:
     from openpyxl.cell import WriteOnlyCell
+    from openpyxl.cell.cell import ERROR_CODES
 
     cells: list[T | Cell] = []
     for value in values:
-        if isinstance(value, str) and value.startswith("="):
+        if isinstance(value, str) and len(value) > _XLSX_CELL_TEXT_LIMIT:
+            raise ExportError(
+                "单元格文本超过 XLSX 的 32,767 字符上限，请改用 CSV 导出。",
+                code="export_xlsx_cell_too_long",
+            )
+        if isinstance(value, str) and (value.startswith("=") or value in ERROR_CODES):
             cell = WriteOnlyCell(worksheet, value=value)
             cell.data_type = "s"
             cells.append(cell)
@@ -611,6 +641,7 @@ def _bind_snapshot(
     snapshot: Mapping[str, Any] | None,
     *,
     plane: str,
+    expected_schema_revision: str | None,
     computed_pending: bool,
 ) -> SnapshotIdentity | None:
     """Keep a paging export bound to one logical view.
@@ -632,7 +663,9 @@ def _bind_snapshot(
             )
         return None
     identity = _snapshot_identity(snapshot)
-    if binding is not None and identity != binding:
+    if (expected_schema_revision is not None and identity[0] != expected_schema_revision) or (
+        binding is not None and identity != binding
+    ):
         raise ExportError(
             f"the {plane} query snapshot changed during export",
             code="export_snapshot_changed",
