@@ -316,6 +316,9 @@ func (service *Service) PreviewRestore(
 		if !present {
 			continue
 		}
+		if field.LogicalType == v2.LogicalMultiSelect {
+			targetValue = fieldprojection.MultiSelectValue(targetValue)
+		}
 		currentValue := current[physicalName]
 		if wireEqual(currentValue, targetValue) {
 			continue

@@ -105,6 +105,8 @@ class FakeProductMutationPort:
         schema_revision: str,
         rows: list[dict[str, Any]],
         row_modes: list[str] | None = None,
+        mode: str = "create_only",
+        upsert_key: str | None = None,
     ) -> dict[str, Any]:
         self.preview_calls.append(
             {
@@ -112,6 +114,8 @@ class FakeProductMutationPort:
                 "schema_revision": schema_revision,
                 "rows": [dict(row) for row in rows],
                 "row_modes": row_modes,
+                "mode": mode,
+                "upsert_key": upsert_key,
             }
         )
         normalized: list[dict[str, Any]] = []
@@ -856,6 +860,27 @@ async def test_preview_binds_source_and_normalizes_product_fields(tmp_path: Path
 
 
 @pytest.mark.asyncio
+async def test_csv_preview_explains_unsupported_encoding_before_minting(tmp_path: Path) -> None:
+    path = tmp_path / "orders.csv"
+    source = "title\n采购记录\n"
+    path.write_bytes(source.encode("gbk"))
+    service, mutation = _service(path)
+    params = PreviewImportParams(
+        grant_id="grant-1", collection="vibetable_demo", schema_revision="schema-1"
+    )
+
+    with pytest.raises(ImportFlowError, match="UTF-8") as error:
+        await service.preview(params)
+    assert error.value.code == "import_invalid_encoding"
+    assert mutation.preview_calls == []
+    assert mutation.plan_calls == []
+
+    path.write_text(source, encoding="utf-8-sig")
+    plan = await service.preview(params)
+    assert plan.rows[0].values == {"title": "采购记录"}
+
+
+@pytest.mark.asyncio
 async def test_preview_rejects_undeliverable_plan_before_minting(tmp_path: Path) -> None:
     """A plan the host transport can never deliver must fail before minting.
 
@@ -899,14 +924,32 @@ async def test_preview_rejects_undeliverable_plan_before_minting(tmp_path: Path)
 
 
 @pytest.mark.asyncio
+async def test_preview_preserves_a_long_quoted_csv_cell(tmp_path: Path) -> None:
+    path = tmp_path / "long.csv"
+    value = '正文,"引文"\n' * 20_000
+    _write_csv(path, ["title"], [[value]])
+    service, _ = _service(path)
+
+    plan = await service.preview(
+        PreviewImportParams(
+            grant_id="grant-1",
+            collection="vibetable_demo",
+            schema_revision="schema-1",
+        )
+    )
+
+    assert plan.summary.valid_rows == 1
+    assert plan.rows[0].values["title"] == value
+
+
+@pytest.mark.asyncio
 async def test_preview_rejects_one_multibyte_cell_before_minting(tmp_path: Path) -> None:
     """The budget must measure encoded bytes, not character counts.
 
-    Fifteen 100k-character cells stay under the CSV field limit and total
-    1.5M characters (< 4 MiB), yet encode to 4.5 MB of UTF-8 — over the cap.
+    One 1.5M-character field encodes to 4.5 MB of UTF-8, over the frame limit.
     """
     path = tmp_path / "unicode.csv"
-    _write_csv(path, ["title"], [["表" * 100_000] for _ in range(15)])
+    _write_csv(path, ["title"], [["表" * 1_500_000]])
     service, mutation = _service(path)
 
     with pytest.raises(ImportFlowError) as rejected:
@@ -2080,3 +2123,18 @@ async def test_preview_returns_minted_plan_when_cancellation_arrives_during_mint
         capability_hash=plan.capability_hash,
     )
     assert len(staged["rows"]) == MAX_ATOMIC_IMPORT_ROWS
+
+
+@pytest.mark.asyncio
+async def test_upsert_without_a_key_fails_before_opening_the_source(tmp_path: Path) -> None:
+    service, _ = _service(tmp_path / "unopened.csv")
+    with pytest.raises(ImportFlowError) as exc:
+        await service.preview(
+            PreviewImportParams(
+                grant_id="grant-1",
+                collection="vibetable_demo",
+                schema_revision="schema-1",
+                mode="upsert",
+            )
+        )
+    assert exc.value.code == "import_upsert_key_missing"

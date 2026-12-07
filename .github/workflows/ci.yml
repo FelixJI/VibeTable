@@ -245,6 +245,56 @@ jobs:
           if-no-files-found: error
           retention-days: 3
 
+  impact-shadow:
+    name: CI impact shadow
+    if: always() && github.event_name == 'pull_request' && github.event.action != 'closed'
+    needs: required
+    continue-on-error: true
+    runs-on: windows-latest
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version-file: .python-version
+      - name: Compare the proposed checks with this attempt
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          SAME_REPO: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
+        shell: pwsh
+        run: |
+          git switch --detach $env:BASE_SHA
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (Test-Path -LiteralPath 'qa/ci_impact_observe.py') {
+            python -m qa.ci_impact_observe
+            exit $LASTEXITCODE
+          }
+          if ($env:SAME_REPO -eq 'true') {
+            git switch --detach $env:GITHUB_SHA
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            python -m qa.ci_impact_observe --legacy-full
+            exit $LASTEXITCODE
+          }
+          New-Item -ItemType Directory -Force build/ci-impact-shadow | Out-Null
+          '基线尚无观测器，本次外部 PR 无可用影子样本。' | Tee-Object build/ci-impact-shadow/bootstrap.txt >> $env:GITHUB_STEP_SUMMARY
+      - name: Upload shadow comparison
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: ci-impact-shadow-${{ github.run_attempt }}
+          path: build/ci-impact-shadow/
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Report unavailable shadow evidence
+        if: failure()
+        run: Write-Warning '影子采集或上传未完成，本轮不可用作放行证据。'
+
   required:
     permissions:
       contents: read

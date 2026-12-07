@@ -66,6 +66,20 @@ const previewFields = computed(() => {
   return [...fields].slice(0, 6);
 });
 
+const unmatchedColumnLabels = computed(() => {
+  const { sourceColumns, unmatchedColumns } = props.session.plan;
+  const unnamedPositions = (sourceColumns ?? [])
+    .flatMap((name, index) => name.trim() ? [] : [index + 1])
+    .values();
+  return unmatchedColumns.map((name) => {
+    if (name.trim()) return name;
+    const column = unnamedPositions.next().value;
+    return column === undefined
+      ? t("dataIo.import.mapping.emptySource")
+      : t("dataIo.import.preview.unnamedColumn", { column });
+  });
+});
+
 const requiresAcknowledgement = computed(() =>
   props.session.plan.summary.warningCount > 0
   || props.session.plan.unmatchedColumns.length > 0,
@@ -217,7 +231,7 @@ function displayValue(row: ImportPlanRow, field: string): string {
       >
         <p>{{ t("dataIo.import.preview.unmatchedHint") }}</p>
         <div class="tag-list">
-          <NTag v-for="column in session.plan.unmatchedColumns" :key="column" size="small" type="warning">
+          <NTag v-for="(column, index) in unmatchedColumnLabels" :key="index" size="small" type="warning">
             {{ column }}
           </NTag>
         </div>

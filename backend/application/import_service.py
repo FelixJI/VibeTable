@@ -56,6 +56,10 @@ from backend.contracts.data_profile import CollectionProfile
 from backend.contracts.paste import PastePlanRow
 from backend.rpc.framing import MAX_FRAME_BYTES
 
+# The CSV parser limit counts characters. Set it once for all import workers;
+# the serialized preview still has to fit the byte-based host frame budget.
+csv.field_size_limit(MAX_FRAME_BYTES)
+
 #: How long an import preview token remains valid (seconds). The Go import
 #: plan owner enforces this frozen TTL; the value stays here as the public
 #: compatibility contract documentation and must not drift or be extended.
@@ -151,6 +155,8 @@ class ImportMutationPort(PasteMutationPort, Protocol):
         schema_revision: str,
         rows: list[dict[str, Any]],
         row_modes: list[str] | None = None,
+        mode: str = "create_only",
+        upsert_key: str | None = None,
     ) -> dict[str, Any]: ...
 
     async def mint_import_plan(
@@ -241,7 +247,13 @@ class SourceFile:
             header, rows = self._read_xlsx(max_rows=max_rows, sheet=sheet)
             return header, rows, source_hash
         if suffix == ".csv":
-            header, rows = self._read_csv(max_rows=max_rows)
+            try:
+                header, rows = self._read_csv(max_rows=max_rows)
+            except UnicodeDecodeError as exc:
+                raise ImportFlowError(
+                    "无法按 UTF-8 读取 CSV。请将文件另存为 UTF-8 CSV 后重新导入。",
+                    code="import_invalid_encoding",
+                ) from exc
             return header, rows, source_hash
         raise ImportFlowError(
             f"unsupported file type {suffix!r}",
@@ -547,6 +559,8 @@ class ImportService:
                     "expectedSchemaRevision": params.schema_revision,
                 },
             )
+        if params.mode == "upsert" and not params.upsert_key:
+            raise ImportFlowError("按键更新需要指定匹配字段。", code="import_upsert_key_missing")
         async with self._files.read(
             params.grant_id, cancelled=cancelled, progress=progress
         ) as source:
@@ -748,6 +762,8 @@ class ImportService:
             collection=params.collection,
             schema_revision=params.schema_revision,
             rows=[row.values for row in plan_rows],
+            mode=params.mode,
+            upsert_key=params.upsert_key,
         )
         normalized_rows = authoritative.get("rows")
         if not isinstance(normalized_rows, list) or len(normalized_rows) != len(plan_rows):
