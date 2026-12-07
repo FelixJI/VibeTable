@@ -156,11 +156,11 @@ async def test_slow_encoding_cancel_joins_before_releasing_target(tmp_path, monk
     render = module._render_cell
     rendered = 0
 
-    def slow_render(row, column):
+    def slow_render(*args, **kwargs):
         nonlocal rendered
         rendered += 1
         time.sleep(0.008)
-        return render(row, column)
+        return render(*args, **kwargs)
 
     monkeypatch.setattr(module, "_render_cell", slow_render)
     service = ExportService(

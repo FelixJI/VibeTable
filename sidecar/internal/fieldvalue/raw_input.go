@@ -5,10 +5,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
 
+	pbtypes "github.com/pocketbase/pocketbase/tools/types"
 	v2 "github.com/vibetable/vibetable/sidecar/internal/schema/v2"
 )
 
@@ -105,6 +107,14 @@ func normalizeRawValue(definition v2.FieldDefinition, raw any) (any, error) {
 	}
 }
 
+const currencyMarker = `(?:USD|CNY|RMB|[$¥￥€£₽元])`
+
+var (
+	// Only strip markers at the edges; an embedded marker must not join two numbers.
+	currencyAffixes = regexp.MustCompile(`^([+-]?)(?:` + currencyMarker + `\s*)+|(?:\s*` + currencyMarker + `)+$`)
+	groupedDecimal  = regexp.MustCompile(`^[+-]?[0-9]{1,3}(?:,[0-9]{3})+(?:\.[0-9]*)?(?:[eE][+-]?[0-9]+)?$`)
+)
+
 func normalizeRawNumber(raw any) (any, error) {
 	switch value := raw.(type) {
 	case json.Number:
@@ -116,16 +126,18 @@ func normalizeRawNumber(raw any) (any, error) {
 	if text == "" {
 		return nil, nil
 	}
-	for _, token := range []string{
-		",", "$", "¥", "￥", "€", "£", "₽", "USD", "CNY", "RMB", "元",
-	} {
-		text = strings.ReplaceAll(text, token, "")
+	text = strings.TrimSpace(currencyAffixes.ReplaceAllString(text, "${1}"))
+	if strings.Contains(text, ",") {
+		if !groupedDecimal.MatchString(text) {
+			return nil, fmt.Errorf("数字分组无效，请使用 1234.56 或 1,234.56")
+		}
+		text = strings.ReplaceAll(text, ",", "")
 	}
-	number, err := strconv.ParseFloat(strings.TrimSpace(text), 64)
+	number, err := strconv.ParseFloat(text, 64)
 	if err != nil || math.IsNaN(number) || math.IsInf(number, 0) {
 		return nil, fmt.Errorf("value is not a finite number")
 	}
-	return json.Number(strings.TrimSpace(text)), nil
+	return json.Number(text), nil
 }
 
 func normalizeRawBoolean(raw any) (any, error) {
@@ -150,14 +162,30 @@ func normalizeRawDate(raw any, dateTime bool) (any, error) {
 		return nil, nil
 	}
 	if number, ok := rawCellNumber(raw); ok && number > 30000 {
+		// The last day in Excel's 1900 date system is 9999-12-31 (serial 2958465).
+		if number >= 2958466 {
+			return nil, fmt.Errorf("Excel date serial exceeds 9999-12-31")
+		}
+		days, fraction := math.Modf(number)
 		parsed := time.Date(1899, 12, 30, 0, 0, 0, 0, time.UTC).
-			Add(time.Duration(number * float64(24*time.Hour)))
+			AddDate(0, 0, int(days)).
+			Add(time.Duration(fraction * float64(24*time.Hour)))
 		if dateTime {
 			return parsed.UTC().Format(time.RFC3339Nano), nil
 		}
 		return parsed.Format("2006-01-02"), nil
 	}
 	text := strings.TrimSpace(rawCellText(raw))
+	// CSV and XLSX exports preserve PocketBase's UTC wire format.
+	if parsed, err := time.Parse(pbtypes.DefaultDateLayout, text); err == nil {
+		if dateTime {
+			return parsed.Format(time.RFC3339Nano), nil
+		}
+		if !parsed.Equal(parsed.Truncate(24 * time.Hour)) {
+			return nil, fmt.Errorf("date cannot discard a non-midnight time")
+		}
+		return parsed.Format(time.DateOnly), nil
+	}
 	if dateTime {
 		for _, layout := range []string{
 			time.RFC3339Nano, "2006-01-02 15:04:05", "2006-01-02 15:04",
@@ -239,7 +267,8 @@ func normalizeRawList(raw any) ([]any, error) {
 		return nil, fmt.Errorf("value must be an array")
 	}
 	var decoded []any
-	if json.Unmarshal([]byte(text), &decoded) == nil {
+	// JSON null also decodes into a nil slice; a cell containing that text is a list item.
+	if json.Unmarshal([]byte(text), &decoded) == nil && decoded != nil {
 		return decoded, nil
 	}
 	parts := strings.Split(text, ",")

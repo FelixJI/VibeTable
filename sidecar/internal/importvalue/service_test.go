@@ -7,11 +7,20 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"slices"
 	"testing"
 
 	"github.com/vibetable/vibetable/sidecar/internal/fieldvalue"
 	v2 "github.com/vibetable/vibetable/sidecar/internal/schema/v2"
 )
+
+func TestDateImportRejectsExportedTimestampWithTimeOfDay(t *testing.T) {
+	definition := importDefinition(t, v2.LogicalDate)
+	_, err := normalizeImportedCell(context.Background(), fieldvalue.New(), definition, "2026-08-29 00:00:00.001Z")
+	if err == nil {
+		t.Error("date import discarded a non-midnight time")
+	}
+}
 
 func TestImportAdapterAndNormalizeWriteShareRawInputCorpus(t *testing.T) {
 	t.Parallel()
@@ -74,12 +83,53 @@ func TestImportAdapterAndNormalizeWriteShareRawInputCorpus(t *testing.T) {
 	}
 }
 
+func TestMultiSelectImportDistinguishesNullLabelFromEmptyList(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	kernel := fieldvalue.New()
+	definition := importDefinition(t, v2.LogicalMultiSelect)
+	const id = "opt_01JNULLTEXT"
+	definition.Select = &v2.SelectSpec{Options: []v2.SelectOption{
+		{OptionID: id, Label: "null", State: v2.OptionActive},
+	}}
+	for raw, want := range map[string][]string{"null": {id}, "[]": {}, "": {}} {
+		got, err := normalizeImportedCell(ctx, kernel, definition, raw, fieldvalue.Update)
+		values, ok := got.ProductValue.([]string)
+		if err != nil || !ok || !slices.Equal(values, want) {
+			t.Errorf("input %q: got %#v, err %v, want %#v", raw, got.ProductValue, err, want)
+		}
+	}
+	definition.Select.Options[0].Label = "Other"
+	if _, err := normalizeImportedCell(ctx, kernel, definition, "null", fieldvalue.Update); err == nil {
+		t.Fatal("unknown label null was accepted as an empty selection")
+	}
+}
+
 func TestOrdinaryNumberImportKeepsAllowedNotations(t *testing.T) {
 	definition := importDefinition(t, v2.LogicalNumber)
 	for text, want := range map[string]float64{"+1": 1, ".5": 0.5, "1e3": 1000, "$1,234.50": 1234.5} {
 		result, err := normalizeImportedCell(context.Background(), fieldvalue.New(), definition, text)
 		if err != nil || result.ProductValue != want {
 			t.Fatalf("ordinary import %q=%#v, %v; want %v", text, result.ProductValue, err, want)
+		}
+	}
+}
+
+func TestNumberImportChecksSeparatorsBeforeRemovingThem(t *testing.T) {
+	definition := importDefinition(t, v2.LogicalNumber)
+	kernel := fieldvalue.New()
+	for _, raw := range []string{"1,25", "1.234,56", "10$20", "1USD2", "1,,234", "1e0,2"} {
+		if result, err := normalizeImportedCell(context.Background(), kernel, definition, raw); err == nil {
+			t.Errorf("accepted malformed amount %q as %v", raw, result.ProductValue)
+		}
+	}
+	for raw, want := range map[string]float64{
+		"USD 2,450.75": 2450.75, "-￥1,200.50": -1200.5, "1,250元": 1250, "€\u00a01,500": 1500,
+		"1,234,567.5": 1234567.5, "1,234e-2": 12.34,
+	} {
+		result, err := normalizeImportedCell(context.Background(), kernel, definition, raw)
+		if err != nil || result.ProductValue != want {
+			t.Errorf("amount %q = %v, %v; want %v", raw, result.ProductValue, err, want)
 		}
 	}
 }
