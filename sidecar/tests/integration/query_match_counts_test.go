@@ -93,3 +93,47 @@ func TestUpsertKeyCountsMatchPageEquality(t *testing.T) {
 		t.Fatalf("1000 input keys: %d SQL reads, correct counts=%t, error=%v", searches, slices.Equal(got, want), err)
 	}
 }
+
+func TestMatchCountsDateAndFailureContracts(t *testing.T) {
+	app := bootstrapApp(t, queryTempDir(t))
+	defer resetApp(t, app)
+	ctx := context.Background()
+	source := &staticQuerySource{descriptor: query.TableDescriptor{
+		PhysicalName: "dated_rows", PrimaryKey: "id",
+		Fields: map[string]query.FieldDescriptor{
+			"created": {PhysicalName: "created", Type: query.FieldTypeDate, AutoDate: true},
+		},
+	}}
+	port := query.NewPort(app, source)
+	if counts, err := port.MatchCounts(ctx, "grid", "created", nil); err != nil || len(counts) != 0 {
+		t.Fatalf("empty input: counts=%v err=%v", counts, err)
+	}
+	for _, stmt := range []string{
+		"CREATE TABLE dated_rows(id TEXT PRIMARY KEY, created TEXT)",
+		"INSERT INTO dated_rows VALUES ('a','2026-12-01 00:00:00.000Z')",
+	} {
+		if _, err := app.DB().NewQuery(stmt).Execute(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	values := []any{"2026-12-01T08:00:00+08:00", "2026-12-01T00:00:01Z"}
+	if counts, err := port.MatchCounts(ctx, "grid", "created", values); err != nil || !slices.Equal(counts, []int{1, 0}) {
+		t.Fatalf("normalized timestamps: counts=%v err=%v", counts, err)
+	}
+	for _, tc := range []struct {
+		field string
+		value any
+	}{
+		{"created", nil}, {"created", "2026-12-01"}, {"unknown", "key"},
+	} {
+		if counts, err := port.MatchCounts(ctx, "grid", tc.field, []any{tc.value}); err == nil || counts != nil {
+			t.Fatalf("invalid key %s=%v: counts=%v err=%v", tc.field, tc.value, counts, err)
+		}
+	}
+	if _, err := app.DB().NewQuery("DROP TABLE dated_rows").Execute(); err != nil {
+		t.Fatal(err)
+	}
+	if counts, err := port.MatchCounts(ctx, "grid", "created", values); err == nil || counts != nil {
+		t.Fatalf("missing table: counts=%v err=%v", counts, err)
+	}
+}
