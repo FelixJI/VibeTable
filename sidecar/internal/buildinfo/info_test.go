@@ -12,7 +12,7 @@ func TestCurrentContainsPinnedDependencies(t *testing.T) {
 	if info.PocketBaseVersion != "0.40.6" {
 		t.Fatalf("PocketBase version = %q", info.PocketBaseVersion)
 	}
-	if info.CELVersion != "0.33.1" {
+	if info.CELVersion != "0.33.4" {
 		t.Fatalf("CEL version = %q", info.CELVersion)
 	}
 	if info.SchemaVersion != "19" {
