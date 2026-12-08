@@ -3,7 +3,7 @@ package buildinfo
 
 const (
 	PocketBaseVersion = "0.40.6"
-	CELVersion        = "0.33.1"
+	CELVersion        = "0.33.4"
 	ContractVersion   = "v1"
 	ProtocolV2Version = "2.0"
 	SchemaVersion     = "19"

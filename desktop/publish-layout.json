@@ -13,7 +13,7 @@
     "sidecar": {
       "version": "0.5.8",
       "pocketBaseVersion": "0.40.6",
-      "celVersion": "0.33.1",
+      "celVersion": "0.33.4",
       "contractVersion": "2.0",
       "schemaVersion": "19",
       "migrationHash": "5659167fd6dec64f431bbcd5d03af32f89e2df8c7b8fc729157787834dab830a",
@@ -21,7 +21,7 @@
     }
   },
   "webview2": {
-    "sdk": "1.0.4314.35"
+    "sdk": "1.0.4370.26"
   },
   "webGrid": {
     "tabulator": "6.7.1"

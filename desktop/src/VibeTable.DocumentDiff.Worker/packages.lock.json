@@ -62,7 +62,7 @@
         "type": "Project",
         "dependencies": {
           "System.IO.Packaging": "[10.0.14, )",
-          "VibeTable.Workspace": "[0.5.7, )"
+          "VibeTable.Workspace": "[0.5.8, )"
         }
       },
       "vibetable.workspace": {
