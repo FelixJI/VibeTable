@@ -20,8 +20,11 @@ import (
 const materializerJournalVersion = 1
 
 var (
-	ErrMaterializerCorrupt = errors.New("filehistory.materializer_corrupt")
-	ErrUnsafeFilePath      = errors.New("filehistory.unsafe_file_path")
+	ErrImportRecoveryRequired   = errors.New("filehistory.import_recovery_required")
+	ErrMoveRecoveryRequired     = errors.New("filehistory.move_recovery_required")
+	ErrExclusiveMoveUnavailable = errors.New("filehistory.exclusive_move_unavailable")
+	ErrMaterializerCorrupt      = errors.New("filehistory.materializer_corrupt")
+	ErrUnsafeFilePath           = errors.New("filehistory.unsafe_file_path")
 )
 
 type materializerJournal struct {
@@ -37,14 +40,16 @@ type materializerJournal struct {
 }
 
 type materializerOperation struct {
-	Path        string `json:"path"`
-	Desired     bool   `json:"desired"`
-	Existed     bool   `json:"existed"`
-	Stage       string `json:"stage,omitempty"`
-	Backup      string `json:"backup,omitempty"`
-	ObjectID    string `json:"objectId,omitempty"`
-	ContentHash string `json:"contentHash,omitempty"`
-	Size        int64  `json:"size,omitempty"`
+	ExclusiveCreate bool   `json:"exclusiveCreate,omitempty"`
+	MoveFrom        string `json:"moveFrom,omitempty"`
+	Path            string `json:"path"`
+	Desired         bool   `json:"desired"`
+	Existed         bool   `json:"existed"`
+	Stage           string `json:"stage,omitempty"`
+	Backup          string `json:"backup,omitempty"`
+	ObjectID        string `json:"objectId,omitempty"`
+	ContentHash     string `json:"contentHash,omitempty"`
+	Size            int64  `json:"size,omitempty"`
 }
 
 type materializedLeaf struct {
@@ -106,14 +111,21 @@ func (materializer *Materializer) PrepareAndApply(
 	if materializer == nil {
 		return nil
 	}
+	operations, err := materializer.plan(ctx, current, next)
+	if err != nil {
+		return err
+	}
+	return materializer.prepare(ctx, intent, operations)
+}
+
+func (materializer *Materializer) prepare(ctx context.Context, intent writecoordinator.WriteIntent, operations []materializerOperation) error {
 	if _, err := os.Lstat(materializer.journalPath); err == nil {
 		return errors.Join(ErrMaterializerCorrupt, errors.New("journal already exists"))
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	operations, err := materializer.plan(ctx, current, next)
-	if err != nil || len(operations) == 0 {
-		return err
+	if len(operations) == 0 {
+		return nil
 	}
 	transaction := fmt.Sprintf("txn-%020d", intent.MutationRevision)
 	transactionPath, err := materializer.transactionPath(transaction)
@@ -144,11 +156,17 @@ func (materializer *Materializer) PrepareAndApply(
 	}
 	if err := materializer.apply(transactionPath, journal); err != nil {
 		rollbackErr := materializer.rollback(transactionPath, journal)
+		if rollbackErr != nil && journal.Operations[0].MoveFrom != "" {
+			return errors.Join(ErrMoveRecoveryRequired, err, rollbackErr)
+		}
 		return errors.Join(err, rollbackErr)
 	}
 	journal.State = "applied"
 	if err := materializer.writeJournal(journal); err != nil {
 		rollbackErr := materializer.rollback(transactionPath, journal)
+		if rollbackErr != nil && journal.Operations[0].MoveFrom != "" {
+			return errors.Join(ErrMoveRecoveryRequired, err, rollbackErr)
+		}
 		return errors.Join(err, rollbackErr)
 	}
 	return nil
@@ -378,13 +396,27 @@ func (materializer *Materializer) stage(
 ) error {
 	for index := range journal.Operations {
 		operation := &journal.Operations[index]
+		if operation.MoveFrom != "" {
+			if err := materializer.stageMove(transactionPath, index, *operation); err != nil {
+				return err
+			}
+			continue
+		}
 		target, err := materializer.targetPath(operation.Path)
 		if err != nil {
 			return err
 		}
+		if operation.ExclusiveCreate {
+			if err := materializer.checkMoveDestination(operation.Path, false); err != nil {
+				return err
+			}
+		}
 		info, err := safeLstat(target, materializer.filesRoot)
 		switch {
 		case err == nil:
+			if operation.ExclusiveCreate {
+				return ErrPathConflict
+			}
 			if !info.Mode().IsRegular() {
 				return ErrUnsafeFilePath
 			}
@@ -418,6 +450,11 @@ func (materializer *Materializer) stage(
 			if err := errors.Join(copyErr, closeErr); err != nil {
 				return err
 			}
+			if operation.ExclusiveCreate {
+				// A retained identity permits rollback without deleting later occupants.
+				// Volumes without hard links can still publish by exclusive rename.
+				_ = os.Link(stagePath, moveSlot(transactionPath, index, "pin"))
+			}
 		}
 	}
 	return syncDirectoryDurable(transactionPath)
@@ -427,7 +464,13 @@ func (materializer *Materializer) apply(
 	transactionPath string,
 	journal materializerJournal,
 ) error {
-	for _, operation := range journal.Operations {
+	for index, operation := range journal.Operations {
+		if operation.MoveFrom != "" {
+			if err := materializer.applyMove(transactionPath, index, operation); err != nil {
+				return err
+			}
+			continue
+		}
 		target, err := materializer.targetPath(operation.Path)
 		if err != nil {
 			return err
@@ -437,6 +480,21 @@ func (materializer *Materializer) apply(
 				return err
 			}
 			stage := filepath.Join(transactionPath, operation.Stage)
+			if operation.ExclusiveCreate {
+				if err := materializer.checkMoveDestination(operation.Path, false); err != nil {
+					return err
+				}
+				if err := moveExclusive(stage, target); err != nil {
+					if _, occupied := os.Lstat(target); occupied == nil {
+						return ErrPathConflict
+					}
+					return err
+				}
+				if err := errors.Join(syncDirectoryDurable(filepath.Dir(target)), syncDirectoryDurable(transactionPath)); err != nil {
+					return err
+				}
+				continue
+			}
 			if err := replaceMaterializedFile(stage, target); err != nil {
 				return err
 			}
@@ -468,6 +526,18 @@ func (materializer *Materializer) rollback(
 ) error {
 	for index := len(journal.Operations) - 1; index >= 0; index-- {
 		operation := journal.Operations[index]
+		if operation.ExclusiveCreate {
+			if err := materializer.undoImport(transactionPath, index, operation); err != nil {
+				return errors.Join(ErrImportRecoveryRequired, err)
+			}
+			continue
+		}
+		if operation.MoveFrom != "" {
+			if err := materializer.undoMove(transactionPath, index, operation); err != nil {
+				return err
+			}
+			continue
+		}
 		target, err := materializer.targetPath(operation.Path)
 		if err != nil {
 			return err
@@ -596,8 +666,16 @@ func (materializer *Materializer) loadJournal() (materializerJournal, bool, erro
 		len(journal.Operations) == 0 {
 		return materializerJournal{}, false, ErrMaterializerCorrupt
 	}
-	for _, operation := range journal.Operations {
+	for index, operation := range journal.Operations {
 		if _, err := materializer.targetPath(operation.Path); err != nil {
+			return materializerJournal{}, false, ErrMaterializerCorrupt
+		}
+		if operation.MoveFrom != "" {
+			if _, err := materializer.targetPath(operation.MoveFrom); err != nil || operation.Desired || operation.Existed || operation.ContentHash == "" || operation.Size < 0 {
+				return materializerJournal{}, false, ErrMaterializerCorrupt
+			}
+		}
+		if operation.ExclusiveCreate && (!operation.Desired || operation.Existed || operation.MoveFrom != "" || operation.Stage != fmt.Sprintf("stage-%06d", index)) {
 			return materializerJournal{}, false, ErrMaterializerCorrupt
 		}
 		if operation.Desired &&

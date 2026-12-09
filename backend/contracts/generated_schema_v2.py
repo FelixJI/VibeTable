@@ -229,6 +229,12 @@ class AutoNumberSpec(SchemaV2WireModel):
     start: Annotated[int, Field(ge=1, le=9007199254740991)]
     width: Annotated[int, Field(ge=1, le=16)]
     date_format: Literal["yyyyMMdd", None] | None = None
+    separators: (
+        Annotated[
+            list[Annotated[str, Field(max_length=8, pattern="^[^\x00\r\n]*$")]], Field(max_length=2)
+        ]
+        | None
+    ) = None
     order: (
         Annotated[list[Literal["prefix", "date", "number"]], Field(min_length=3, max_length=3)]
         | None

@@ -23,7 +23,7 @@ import {
   zhCN,
 } from "naive-ui";
 import type { GlobalTheme } from "naive-ui";
-import { lightThemeOverrides, darkThemeOverrides } from "@/design-tokens/theme";
+import { themeForPalette } from "@/design-tokens/theme";
 import { useTheme } from "@/composables/useTheme";
 import { useUiStore } from "@/stores/uiStore";
 import WorkspaceView from "@/views/WorkspaceView.vue";
@@ -49,9 +49,7 @@ const gatePhase = computed<Exclude<StartupPhase, "ready">>(() =>
 const naiveTheme = computed<GlobalTheme | null>(() =>
   isDark.value ? darkTheme : null,
 );
-const overrides = computed(() =>
-  isDark.value ? darkThemeOverrides : lightThemeOverrides,
-);
+const overrides = computed(() => themeForPalette(isDark.value, ui.palette));
 const naiveLocale = computed(() => ui.locale === "zh-CN" ? zhCN : enUS);
 const naiveDateLocale = computed(() => ui.locale === "zh-CN" ? dateZhCN : dateEnUS);
 

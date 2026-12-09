@@ -1,7 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DOMWrapper, flushPromises, mount, type VueWrapper } from "@vue/test-utils";
+import { NSelect } from "naive-ui";
 import { createPinia, setActivePinia } from "pinia";
+import { useWorkspaceSessionStore } from "@/stores/workspaceSessionStore";
+import { setWorkspaceV2UiPort } from "@/services/workspaceV2UiPort";
 import FileWorkspaceView from "./FileWorkspaceView.vue";
+import { useHostBridge } from "@/services/bridgeContext";
 import { useDocumentWorkspaceStore } from "@/stores/documentWorkspaceStore";
 import type { DocumentEntry } from "@/stores/documentWorkspaceStore";
 import { useWorkspaceProtectionStore } from "@/stores/workspaceProtectionStore";
@@ -62,8 +66,96 @@ function contextMenuItem(text: string): DOMWrapper<Element> {
 describe("FileWorkspaceView", () => {
   beforeEach(() => setActivePinia(createPinia()));
   afterEach(() => {
+    vi.restoreAllMocks();
     vi.useRealTimers();
+    setWorkspaceV2UiPort(null);
     document.body.replaceChildren();
+  });
+
+  it("refreshes the document list before previewing a selection after remount", async () => {
+    const store = useDocumentWorkspaceStore();
+    const oldEntry = entry({ documentId: "11111111-1111-4111-8111-111111111111", entryHandle: "retired",
+      displayName: "note.txt", capabilities: ["inlinePreview"] });
+    store.setEntries([oldEntry]);
+    store.selectAt(0);
+    const request = vi.spyOn(useHostBridge(), "request").mockResolvedValue({
+      entryHandle: "current", preview: { kind: "text", text: "Current content", truncated: false },
+    });
+
+    const wrapper = mount(FileWorkspaceView);
+    await flushPromises();
+    expect(wrapper.emitted("intent")?.[0]?.[0]).toMatchObject({ type: "document.listRequested" });
+    expect(request).not.toHaveBeenCalledWith("document.previewRequested", { entryHandle: "retired", mode: "inline" });
+
+    store.setEntries([{ ...oldEntry, entryHandle: "current" }]);
+    await flushPromises();
+    await wrapper.get('[data-testid="document-row-current"]').trigger("click");
+    await flushPromises();
+    expect(request).toHaveBeenCalledWith("document.previewRequested", { entryHandle: "current", mode: "inline" });
+    expect(wrapper.text()).toContain("Current content");
+    wrapper.unmount();
+  });
+
+  it("keeps the last valid folders after a malformed refresh", async () => {
+    const session = useWorkspaceSessionStore();
+    session.configureCapabilities(["workspace.session.v2", "fileHistory.tree.v2"]);
+    session.activeWorkspaceId = "11111111-1111-4111-8111-111111111111";
+    const request = vi.fn().mockResolvedValueOnce({ folders: ["reports"] }).mockResolvedValueOnce({});
+    setWorkspaceV2UiPort({ request });
+    const wrapper = mount(FileWorkspaceView);
+    await flushPromises();
+    await wrapper.get('[data-testid="document-refresh"]').trigger("click");
+    await flushPromises();
+    expect(wrapper.text()).toContain("无法读取目录列表");
+    const options = wrapper.findAllComponents(NSelect).find(select => select.classes().includes("destination-folder"))!.props("options");
+    expect(options).toContainEqual({ label: "reports", value: "reports" });
+    wrapper.unmount();
+  });
+
+  it.each([true, false])("pastes the current clipboard after a cut (still owned: %s)", async (stillOwned) => {
+    const clipboard = vi.spyOn(useHostBridge(), "request")
+      .mockResolvedValueOnce({ count: 1 })
+      .mockResolvedValueOnce({ count: stillOwned ? 1 : 0 })
+      .mockResolvedValue({ count: 1 });
+    const session = useWorkspaceSessionStore();
+    session.configureCapabilities(["workspace.session.v2", "fileHistory.tree.v2"]);
+    session.activeWorkspaceId = "11111111-1111-4111-8111-111111111111";
+    session.writable = true;
+    const request = vi.fn().mockResolvedValueOnce({ folders: ["target"] })
+      .mockRejectedValueOnce(Object.assign(Error("conflict"), { code: "filehistory.path_conflict" }))
+      .mockResolvedValueOnce({ count: 1 });
+    setWorkspaceV2UiPort({ request });
+    const selected = entry({ documentId: session.activeWorkspaceId, entryHandle: "source",
+      displayName: "report.txt", relativePath: "reports/report.txt", capabilities: ["unlink"],
+      effectiveRevisionId: "22222222-2222-4222-8222-222222222222" });
+    const store = useDocumentWorkspaceStore();
+    store.setEntries([selected]);
+    const wrapper = mount(FileWorkspaceView);
+    await flushPromises();
+    await wrapper.get('[data-testid="document-row-source"]').trigger("click");
+    await wrapper.trigger("keydown", { ctrlKey: true, key: "x" });
+    expect(request).toHaveBeenCalledTimes(1);
+    wrapper.findAllComponents(NSelect).find(select => select.classes().includes("destination-folder"))!.vm.$emit("update:value", "target");
+    await flushPromises();
+    expect(wrapper.emitted("intent")?.at(-1)).toEqual([expect.objectContaining({
+      query: expect.objectContaining({ folder: "target", cursor: null }),
+    })]);
+    await wrapper.trigger("keydown", { ctrlKey: true, key: "v" });
+    await flushPromises();
+    if (!stillOwned) {
+      expect(clipboard.mock.calls.at(-1)).toEqual(["document.transferRequested", { action: "paste", handles: [], folder: "target" }]);
+      expect(request.mock.calls.some(([message]) => message.method === "fileHistory.organize")).toBe(false);
+      wrapper.unmount();
+      return;
+    }
+    expect(wrapper.text()).toContain("所选文件仍在原处");
+    await wrapper.trigger("keydown", { ctrlKey: true, key: "v" });
+    await flushPromises();
+    const move = { method: "fileHistory.organize", params: { folder: "target", entries: [{
+      documentId: selected.documentId, expectedPath: selected.relativePath, expectedRevisionId: selected.effectiveRevisionId,
+    }] } };
+    expect(request.mock.calls.slice(-2)).toEqual([[move], [move]]);
+    wrapper.unmount();
   });
 
   it("keeps single click for selection and double-click for open", async () => {

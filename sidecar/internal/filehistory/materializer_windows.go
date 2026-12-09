@@ -9,6 +9,14 @@ import (
 )
 
 func replaceMaterializedFile(source string, destination string) error {
+	return moveMaterializedFile(source, destination, windows.MOVEFILE_REPLACE_EXISTING)
+}
+
+func moveExclusive(source, destination string) error {
+	return moveMaterializedFile(source, destination, 0)
+}
+
+func moveMaterializedFile(source, destination string, flags uint32) error {
 	from, err := windows.UTF16PtrFromString(filepath.Clean(source))
 	if err != nil {
 		return err
@@ -20,7 +28,7 @@ func replaceMaterializedFile(source string, destination string) error {
 	return windows.MoveFileEx(
 		from,
 		to,
-		windows.MOVEFILE_REPLACE_EXISTING|windows.MOVEFILE_WRITE_THROUGH,
+		flags|windows.MOVEFILE_WRITE_THROUGH,
 	)
 }
 

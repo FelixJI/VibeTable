@@ -29,6 +29,49 @@ public sealed class DocumentNativeActionTests
     }
 
     [TestMethod]
+    public async Task OpenWithUsesTheOpenGrantAndTheResolvedFile()
+    {
+        using var fixture = new ActionFixture();
+        var result = await fixture.DispatchAsync("open", fixture.Grant("open"), "chooseApplication");
+        Assert.AreEqual("document.actionCompleted", result.Type);
+        CollectionAssert.AreEqual(new[] { ("openWith", fixture.Path) }, fixture.Calls);
+    }
+
+    [TestMethod]
+    public async Task InlinePreviewReadsOnlyTheExcerptAndDoesNotOpenANativeWindow()
+    {
+        using var fixture = new ActionFixture();
+        File.WriteAllText(fixture.Path, new string('a', 20000));
+        string handle = fixture.Grant("inlinePreview");
+        var result = await fixture.DispatchAsync("preview", handle, "inline");
+        Assert.AreEqual("document.actionCompleted", result.Type);
+        var preview = JsonSerializer.SerializeToElement(result.Payload).GetProperty("preview");
+        Assert.AreEqual("text", preview.GetProperty("kind").GetString());
+        Assert.HasCount(16384, preview.GetProperty("text").GetString()!);
+        Assert.IsTrue(preview.GetProperty("truncated").GetBoolean());
+        Assert.IsEmpty(fixture.Calls);
+        var denied = await fixture.DispatchAsync("preview", fixture.Grant("open"), "text");
+        Assert.AreEqual("DOCUMENT_CAPABILITY_DENIED", ErrorCode(denied));
+    }
+
+    [TestMethod]
+    public async Task SpreadsheetSelectionShowsStoredCellTextWithoutStartingTheSystemPreview()
+    {
+        using var fixture = new ActionFixture("sample.xlsx");
+        using (var stream = File.Create(fixture.Path))
+        using (var archive = new System.IO.Compression.ZipArchive(stream, System.IO.Compression.ZipArchiveMode.Create))
+        using (var xml = new StreamWriter(archive.CreateEntry("xl/worksheets/sheet1.xml").Open()))
+            xml.Write("""<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row><c t="inlineStr"><is><t>预算总额</t></is></c><c><v>1250</v></c></row></sheetData></worksheet>""");
+        var result = await fixture.DispatchAsync("preview", fixture.Grant("inlinePreview"), "inline");
+        Assert.AreEqual("document.actionCompleted", result.Type);
+        var preview = JsonSerializer.SerializeToElement(result.Payload).GetProperty("preview");
+        Assert.AreEqual("text", preview.GetProperty("kind").GetString());
+        StringAssert.Contains(preview.GetProperty("text").GetString(), "预算总额");
+        StringAssert.Contains(preview.GetProperty("text").GetString(), "1250");
+        Assert.IsEmpty(fixture.Calls);
+    }
+
+    [TestMethod]
     public async Task MissingFileAndInsufficientCapabilityDoNotReachNativeShell()
     {
         using var fixture = new ActionFixture();
@@ -60,10 +103,10 @@ public sealed class DocumentNativeActionTests
         private readonly WorkspaceV2HttpGateway _gateway;
         private readonly WorkspaceDocumentOsAdapter _adapter;
 
-        internal ActionFixture()
+        internal ActionFixture(string fileName = "local.txt")
         {
             string files = Directory.CreateDirectory(System.IO.Path.Combine(_root, "files")).FullName;
-            Path = System.IO.Path.Combine(files, "local.txt");
+            Path = System.IO.Path.Combine(files, fileName);
             File.WriteAllText(Path, "test file");
             _gateway = new WorkspaceV2HttpGateway(
                 () => throw new AssertFailedException("Native file action should use its existing handle."),
@@ -79,13 +122,13 @@ public sealed class DocumentNativeActionTests
         internal List<(string Action, string Path)> Calls => _shell.Calls;
         internal DocumentBrowseRequestController Controller { get; }
         internal string Grant(string action) =>
-            _capabilities.Issue(_workspace, 1, Guid.NewGuid(), "local.txt", null, [action]);
+            _capabilities.Issue(_workspace, 1, Guid.NewGuid(), System.IO.Path.GetFileName(Path), null, [action]);
 
-        internal async Task<FakeWebReplySink.Reply> DispatchAsync(string action, string handle)
+        internal async Task<FakeWebReplySink.Reply> DispatchAsync(string action, string handle, string? mode = null)
         {
             string id = Guid.NewGuid().ToString();
             await Controller.DispatchAsync(new RoutedWebRequest($"document.{action}Requested",
-                id, JsonSerializer.SerializeToElement(new { entryHandle = handle }), "{}"));
+                id, JsonSerializer.SerializeToElement(new { entryHandle = handle, mode }), "{}"));
             return _sink.Replies.Single(reply => reply.RequestId == id);
         }
 
@@ -102,6 +145,7 @@ public sealed class DocumentNativeActionTests
     {
         internal List<(string Action, string Path)> Calls { get; } = [];
         public void Open(string fullPath) => Calls.Add(("open", fullPath));
+        public void OpenWith(string fullPath) => Calls.Add(("openWith", fullPath));
         public void Reveal(string fullPath) => Calls.Add(("reveal", fullPath));
         public void Show(string fullPath) => Calls.Add(("preview", fullPath));
         public bool CanPreview(string fullPath) => true;

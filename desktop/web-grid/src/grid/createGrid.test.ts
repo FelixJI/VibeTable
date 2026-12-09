@@ -85,7 +85,7 @@ it("allows actual column reordering while retaining authoritative remote queries
   expect(options.sortMode).toBe("remote");
   expect(options.filterMode).toBe("remote");
   // 排序三态：升序 → 降序 → 清除。
-  expect(options.headerSortTristate).toBe(true);
+  expect(buildColumns(samplePage()).every(column => column.headerSortTristate)).toBe(true);
 });
 
 describe("header value menu trigger", () => {

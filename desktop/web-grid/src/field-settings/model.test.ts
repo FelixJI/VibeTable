@@ -136,6 +136,7 @@ describe("auto number configuration", () => {
     expect(autoNumberSample({
       prefix: "", start: 1, width: 3, dateFormat: "yyyyMMdd", order: ["date", "number", "prefix"],
     }, now)).toBe("20260708001");
+    expect(autoNumberSample({ prefix: "HT", start: 1, width: 4, dateFormat: "yyyyMMdd", separators: ["/", "-"] }, now)).toBe("HT/20260708-0001");
     // 日期段禁用：date token 被跳过，其余顺序保持。
     expect(autoNumberSample({
       prefix: "N", start: 7, width: 2, dateFormat: null, order: ["date", "number", "prefix"],

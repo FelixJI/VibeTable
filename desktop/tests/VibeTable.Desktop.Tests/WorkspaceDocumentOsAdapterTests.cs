@@ -118,6 +118,7 @@ public sealed class WorkspaceDocumentOsAdapterTests
     {
         public List<(string Action, string Path)> Executed { get; } = [];
         public void Open(string fullPath) => Executed.Add(("open", fullPath));
+        public void OpenWith(string fullPath) => Open(fullPath);
         public void Reveal(string fullPath) => Executed.Add(("reveal", fullPath));
     }
 
@@ -620,6 +621,240 @@ public sealed class WorkspaceDocumentOsAdapterTests
         Assert.AreEqual("report.txt", result.RelativePath);
         Assert.IsFalse(File.Exists(
             Path.Combine(workspaceRoot, "files", "report.txt")));
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task FolderRetryKeepsCompletedFilesAndImportsCorrectedFiles(bool sourceChanged)
+    {
+        using var directory = new TemporaryDirectory();
+        string files = Directory.CreateDirectory(Path.Combine(directory.Path, "workspace", "files")).FullName;
+        string source = Directory.CreateDirectory(Path.Combine(directory.Path, "incoming")).FullName;
+        string first = Path.Combine(source, "first.txt");
+        string last = Path.Combine(Directory.CreateDirectory(Path.Combine(source, "nested")).FullName, "last.txt");
+        await File.WriteAllTextAsync(first, "one");
+        using (var large = File.Create(last)) large.SetLength(512L * 1024 * 1024 + 1);
+        List<string> committed = [];
+        using var handler = new RecordingHandler(request =>
+        {
+            using var body = JsonDocument.Parse(request.Content!.ReadAsStringAsync().GetAwaiter().GetResult());
+            using var grant = JsonDocument.Parse(DecodeGrant(request));
+            string relative = body.RootElement.GetProperty("params").GetProperty("relativePath").GetString()!;
+            string target = Path.Combine(files, relative);
+            Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+            File.Copy(grant.RootElement.GetProperty("path").GetString()!, target);
+            committed.Add(relative);
+            return RpcSuccess(body.RootElement, FileDocument(relative, 2));
+        });
+        using var gateway = Gateway(handler);
+        using var adapter = Adapter(Path.GetDirectoryName(files)!, gateway, [WorkspaceDocumentOsAdapter.ImportDocumentMethod],
+            picker: new RecordingPicker { Selected = source });
+        async Task Import() { await foreach (var _ in adapter.ImportFolderFromPickerAsync(CancellationToken.None, "target")) { } }
+        var failed = await Assert.ThrowsExactlyAsync<DocumentFileOperationException>(Import);
+        Assert.AreEqual("DOCUMENT_SOURCE_TOO_LARGE", failed.Code);
+        CollectionAssert.AreEqual(new[] { "target/incoming/first.txt" }, committed);
+        if (sourceChanged)
+        {
+            DateTime timestamp = File.GetLastWriteTimeUtc(first);
+            await File.WriteAllTextAsync(first, "new");
+            File.SetLastWriteTimeUtc(first, timestamp);
+        }
+        await File.WriteAllTextAsync(last, "two");
+        if (sourceChanged)
+        {
+            var conflict = await Assert.ThrowsExactlyAsync<DocumentFileOperationException>(Import);
+            Assert.AreEqual("DOCUMENT_IMPORT_CONTENT_CHANGED", conflict.Code);
+            StringAssert.Contains(conflict.Message, "target/incoming/first.txt");
+        }
+        else await Import();
+        CollectionAssert.AreEqual(new[] { "target/incoming/first.txt", "target/incoming/nested/last.txt" }, committed);
+        Assert.AreEqual("one", await File.ReadAllTextAsync(Path.Combine(files, committed[0])));
+        Assert.AreEqual("two", await File.ReadAllTextAsync(Path.Combine(files, committed[1])));
+    }
+
+    [TestMethod]
+    public async Task FolderRetryRecognizesPreviouslyConfirmedLogicalEmptyFolder()
+    {
+        using var directory = new TemporaryDirectory();
+        string files = Directory.CreateDirectory(Path.Combine(directory.Path, "workspace", "files")).FullName;
+        string rootFolder = Directory.CreateDirectory(Path.Combine(directory.Path, "incoming")).FullName;
+        Directory.CreateDirectory(Path.Combine(rootFolder, "receipts"));
+        Directory.CreateDirectory(Path.Combine(rootFolder, "drafts"));
+        var completed = new List<string>();
+        string? interruptedOperation = null;
+        using var handler = new RecordingHandler(request =>
+        {
+            using var body = JsonDocument.Parse(request.Content!.ReadAsStringAsync().GetAwaiter().GetResult());
+            var root = body.RootElement;
+            Assert.AreEqual("fileHistory.organize", root.GetProperty("method").GetString());
+            string folder = root.GetProperty("params").GetProperty("folder").GetString()!;
+            string operation = root.GetProperty("wire").GetProperty("operationId").GetString()!;
+            if (completed.Count == 1 && interruptedOperation is null)
+            {
+                interruptedOperation = operation;
+                throw new HttpRequestException("Disconnected before creating the second logical folder.");
+            }
+            if (interruptedOperation is not null) Assert.AreEqual(interruptedOperation, operation);
+            completed.Add(folder);
+            return RpcSuccess(root, "{}");
+        });
+        using var gateway = Gateway(handler);
+        using var adapter = Adapter(Path.GetDirectoryName(files)!, gateway, ["fileHistory.organize"],
+            picker: new RecordingPicker { Selected = rootFolder });
+        async Task Import() { await foreach (var _ in adapter.ImportFolderFromPickerAsync(CancellationToken.None)) { } }
+        await Assert.ThrowsExactlyAsync<HttpRequestException>(Import);
+        Assert.HasCount(1, completed);
+        Assert.IsFalse(Directory.Exists(Path.Combine(files, completed[0])));
+        await Import();
+        CollectionAssert.AreEquivalent(new[] { "incoming/receipts", "incoming/drafts" }, completed);
+        Assert.IsEmpty(Directory.GetFileSystemEntries(files));
+    }
+
+    [TestMethod]
+    public async Task MissingUncommittedFolderItemCanReturnAfterRepeatedReceiptChecks()
+    {
+        using var directory = new TemporaryDirectory();
+        string files = Directory.CreateDirectory(Path.Combine(directory.Path, "workspace", "files")).FullName;
+        string folder = Directory.CreateDirectory(Path.Combine(directory.Path, "incoming")).FullName;
+        await File.WriteAllTextAsync(Path.Combine(folder, "one.txt"), "one");
+        await File.WriteAllTextAsync(Path.Combine(folder, "two.txt"), "two");
+        var committed = new List<string>();
+        string? interrupted = null;
+        string? interruptedOperation = null;
+        int probes = 0;
+        using var handler = new RecordingHandler(request =>
+        {
+            using var body = JsonDocument.Parse(request.Content!.ReadAsStringAsync().GetAwaiter().GetResult());
+            var root = body.RootElement;
+            string relative = root.GetProperty("params").GetProperty("relativePath").GetString()!;
+            string operation = root.GetProperty("wire").GetProperty("operationId").GetString()!;
+            if (!request.Headers.Contains("X-VibeTable-Path-Grant"))
+            {
+                Assert.AreEqual(interruptedOperation, operation);
+                probes++;
+                return Json(JsonSerializer.Serialize(new {
+                    jsonrpc = "2.0", id = root.GetProperty("id").GetString(), wire = root.GetProperty("wire"),
+                    error = new { code = "workspace.path_grant_required", message = "No receipt.", retryable = false },
+                }));
+            }
+            using var grant = JsonDocument.Parse(DecodeGrant(request));
+            string source = grant.RootElement.GetProperty("path").GetString()!;
+            if (committed.Count == 1 && interrupted is null)
+            {
+                interrupted = source;
+                interruptedOperation = operation;
+                throw new HttpRequestException("Connection lost before the second file committed.");
+            }
+            if (interrupted is not null) Assert.AreEqual(interruptedOperation, operation);
+            string target = Path.Combine(files, relative);
+            Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+            File.Copy(source, target, overwrite: false);
+            committed.Add(relative);
+            return RpcSuccess(root, FileDocument(relative, 2));
+        });
+        using var gateway = Gateway(handler);
+        using var adapter = Adapter(Path.GetDirectoryName(files)!, gateway, [WorkspaceDocumentOsAdapter.ImportDocumentMethod],
+            picker: new RecordingPicker { Selected = folder });
+        async Task Import() { await foreach (var _ in adapter.ImportFolderFromPickerAsync(CancellationToken.None)) { } }
+        await Assert.ThrowsExactlyAsync<HttpRequestException>(Import);
+        Assert.HasCount(1, committed);
+        string parked = Path.Combine(directory.Path, "parked.txt");
+        File.Move(interrupted!, parked);
+        for (int attempt = 0; attempt < 2; attempt++)
+        {
+            var error = await Assert.ThrowsExactlyAsync<DocumentFileOperationException>(Import);
+            Assert.AreEqual("DOCUMENT_SOURCE_INVALID", error.Code);
+        }
+        Assert.AreEqual(2, probes);
+        File.Move(parked, interrupted!);
+        await Import();
+        CollectionAssert.AreEquivalent(new[] { "incoming/one.txt", "incoming/two.txt" }, committed);
+        Assert.AreEqual("one", await File.ReadAllTextAsync(Path.Combine(files, "incoming", "one.txt")));
+        Assert.AreEqual("two", await File.ReadAllTextAsync(Path.Combine(files, "incoming", "two.txt")));
+    }
+
+    [TestMethod]
+    [DataRow(false, false)]
+    [DataRow(true, false)]
+    [DataRow(false, true)]
+    [DataRow(true, true)]
+    public async Task MissingImportReplyReplaysSameItemAndGrant(bool folder, bool removeSource)
+    {
+        using var directory = new TemporaryDirectory();
+        string files = Directory.CreateDirectory(Path.Combine(directory.Path, "workspace", "files")).FullName;
+        string source = Directory.CreateDirectory(Path.Combine(directory.Path, "incoming")).FullName;
+        string file = Path.Combine(source, "note.txt");
+        await File.WriteAllTextAsync(file, "contents");
+        if (!folder) await File.WriteAllTextAsync(Path.Combine(files, "note.txt"), "occupied");
+        List<(string Operation, string Parameters)> calls = [];
+        using var handler = new RecordingHandler(request =>
+        {
+            using var body = JsonDocument.Parse(request.Content!.ReadAsStringAsync().GetAwaiter().GetResult());
+            bool hasGrant = request.Headers.Contains("X-VibeTable-Path-Grant");
+            Assert.AreEqual(calls.Count == 0 || !removeSource, hasGrant);
+            if (hasGrant)
+            {
+                using var grant = JsonDocument.Parse(DecodeGrant(request));
+                Assert.AreEqual(file, grant.RootElement.GetProperty("path").GetString());
+            }
+            var parameters = body.RootElement.GetProperty("params");
+            string relative = parameters.GetProperty("relativePath").GetString()!;
+            calls.Add((body.RootElement.GetProperty("wire").GetProperty("operationId").GetString()!, parameters.GetRawText()));
+            if (calls.Count == 1)
+            {
+                string target = Path.Combine(files, relative);
+                Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+                File.Copy(file, target);
+                throw new HttpRequestException("Reply lost after commit.");
+            }
+            Assert.AreEqual(calls[0], calls[1]);
+            return RpcSuccess(body.RootElement, FileDocument(relative, 2));
+        });
+        using var gateway = Gateway(handler);
+        using var adapter = Adapter(Path.GetDirectoryName(files)!, gateway, [WorkspaceDocumentOsAdapter.ImportDocumentMethod],
+            picker: new RecordingPicker { Selected = source });
+        async Task Import()
+        {
+            if (folder) { await foreach (var _ in adapter.ImportFolderFromPickerAsync(CancellationToken.None)) { } }
+            else { await adapter.PasteFilesAsync(10, [file], "", () => { }); }
+        }
+        await Assert.ThrowsAsync<Exception>(Import);
+        if (removeSource) File.Delete(file);
+        await Import();
+        Assert.HasCount(2, calls);
+        Assert.IsFalse(File.Exists(Path.Combine(files, "note (3).txt")));
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task PartialClipboardPasteResumesOnlyForTheSameClipboard(bool replaceClipboard)
+    {
+        using var directory = new TemporaryDirectory();
+        string workspaceRoot = Path.Combine(directory.Path, "workspace");
+        Directory.CreateDirectory(Path.Combine(workspaceRoot, "files"));
+        string[] sources = ["first.txt", "last.txt"];
+        sources = sources.Select(name => Path.Combine(directory.Path, name)).ToArray();
+        await File.WriteAllTextAsync(sources[0], "one");
+        var imported = new List<string>();
+        var handler = new RecordingHandler(request =>
+        {
+            using var body = JsonDocument.Parse(request.Content!.ReadAsStringAsync().GetAwaiter().GetResult());
+            var root = body.RootElement;
+            string relative = root.GetProperty("params").GetProperty("relativePath").GetString()!;
+            imported.Add(relative);
+            return RpcSuccess(root, FileDocument(relative, 2));
+        });
+        using var gateway = Gateway(handler);
+        using var adapter = Adapter(workspaceRoot, gateway, [WorkspaceDocumentOsAdapter.ImportDocumentMethod]);
+        var error = await Assert.ThrowsExactlyAsync<DocumentFileOperationException>(() => adapter.PasteFilesAsync(10, sources, "", () => { }));
+        StringAssert.Contains(error.Message, "已确认完成 1 项（first.txt）");
+        StringAssert.Contains(error.Message, "剩余 1 项（last.txt）");
+        await File.WriteAllTextAsync(sources[1], "two");
+        int completed = await adapter.PasteFilesAsync(replaceClipboard ? 11u : 10u, sources, "", () => { });
+        Assert.AreEqual(replaceClipboard ? 2 : 1, completed);
+        CollectionAssert.AreEqual(replaceClipboard ? new[] { "first.txt", "first.txt", "last.txt" } : new[] { "first.txt", "last.txt" }, imported);
     }
 
     [TestMethod]
@@ -1809,6 +2044,7 @@ public sealed class WorkspaceDocumentOsAdapterTests
     private sealed class NoopActions : ILocalDocumentActions
     {
         public void Open(string fullPath) { }
+        public void OpenWith(string fullPath) => Open(fullPath);
         public void Reveal(string fullPath) { }
     }
 

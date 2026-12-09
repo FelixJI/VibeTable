@@ -614,7 +614,7 @@ public sealed class PluginActionPresentationTests
             // The original risk badge, plugin title, count, sample and scrolling
             // presentation stay intact around the new trusted identity line.
             var blocks = LogicalDescendants<TextBlock>(first).ToArray();
-            Assert.IsTrue(blocks.Any(block => block.Text.Contains("WRITE", StringComparison.Ordinal)));
+            Assert.IsTrue(blocks.Any(block => block.Text == "插件请求修改数据"));
             Assert.IsTrue(blocks.Any(block => block.Text.Contains("共 3 条", StringComparison.Ordinal)));
             Assert.AreEqual("保存修改", blocks.Single(block => block.FontSize == 15).Text);
             var sample = LogicalDescendants<TextBox>(first).Single();

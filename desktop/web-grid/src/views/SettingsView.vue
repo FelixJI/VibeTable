@@ -32,6 +32,7 @@ import type {
   DailyQuoteSource,
   DailyQuoteStyle,
   DensityMode,
+  Palette as ColorPalette,
   StartupPage,
   WorkspaceStartupPolicy,
 } from "@/stores/uiStore";
@@ -407,6 +408,15 @@ function setCalendarName(name: string): void {
               <small v-if="themeError" class="setting-error" data-testid="theme-error">{{ themeError }}</small>
             </div>
             <div class="setting-row">
+              <div><strong>{{ t("settings.palette") }}</strong></div>
+              <NRadioGroup :value="ui.palette" :aria-label="t('settings.palette')" size="small"
+                @update:value="ui.setPalette($event as ColorPalette)">
+                <NRadioButton v-for="color in ['blue', 'forest', 'plum']" :key="color" :value="color">
+                  {{ t(`settings.palette.${color}`) }}
+                </NRadioButton>
+              </NRadioGroup>
+            </div>
+            <div class="setting-row">
               <div><strong>{{ t("settings.density") }}</strong></div>
               <NRadioGroup
                 :value="ui.density"
@@ -715,8 +725,10 @@ function setCalendarName(name: string): void {
               <div class="update-version-line">
                 <div>
                   <span>{{ t("settings.update.current") }} v{{ releaseUpdate.currentVersion }}</span>
-                  <NIcon :size="16"><ChevronRight /></NIcon>
-                  <strong>v{{ releaseUpdate.latestVersion }}</strong>
+                  <template v-if="releaseUpdate.updateAvailable">
+                    <NIcon :size="16"><ChevronRight /></NIcon>
+                    <strong>{{ t("settings.update.targetVersion") }} v{{ releaseUpdate.latestVersion }}</strong>
+                  </template>
                 </div>
                 <NTag :type="releaseUpdate.updateAvailable ? 'success' : 'default'" size="small">
                   {{ releaseUpdate.updateAvailable
@@ -742,7 +754,7 @@ function setCalendarName(name: string): void {
                 <ol class="release-notes-list" data-testid="between-version-release-notes">
                   <li v-for="release in releaseNoteSections" :key="release.version">
                     <div class="release-note-header">
-                      <strong>v{{ release.version }} · {{ release.title }}</strong>
+                      <strong>v{{ release.version }}<template v-if="release.title"> · {{ release.title }}</template></strong>
                       <time v-if="release.publishedAt">{{ formatReleaseDate(release.publishedAt) }}</time>
                     </div>
                     <ReleaseNoteBody v-if="release.blocks.length" :blocks="release.blocks" />
@@ -1074,7 +1086,9 @@ header p { margin: 0; color: var(--vt-fg-muted); }
 .update-download progress { width: 100%; accent-color: var(--vt-fg-accent); }
 .update-download small { color: var(--vt-fg-muted); font-variant-numeric: tabular-nums; }
 .update-result { display: flex; flex-direction: column; gap: 14px; padding-top: 2px; }
+.update-version-line, .update-version-line > div, .release-note-header { flex-wrap: wrap; }
 .update-version-line > div { display: flex; align-items: center; gap: 6px; }
+.release-note-header strong { min-width: 0; overflow-wrap: anywhere; }
 .release-notes-list {
   display: flex;
   flex-direction: column;
@@ -1086,7 +1100,7 @@ header p { margin: 0; color: var(--vt-fg-muted); }
   max-height: 340px;
   overflow-y: auto;
 }
-.release-notes-list li { padding: 13px 14px; border: 1px solid var(--vt-border); border-radius: var(--vt-radius-md); background: var(--vt-bg-subtle); }
+.release-notes-list > li { padding: 13px 14px; border: 1px solid var(--vt-border); border-radius: var(--vt-radius-md); background: var(--vt-bg-subtle); }
 .release-note-empty { margin: 8px 0 0; color: var(--vt-fg-muted); }
 .changelog-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; margin-bottom: 14px; }
 .changelog-heading > div { display: flex; flex-direction: column; gap: 3px; }

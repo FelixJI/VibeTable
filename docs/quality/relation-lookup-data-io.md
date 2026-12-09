@@ -115,6 +115,6 @@ Issue #349 / H349-DATA-IO-UI 在 `codex/relation-lookup-data-io-ui`（base `981a
 | Python 格式 | `uv run ruff format` + `uv run ruff check` 变更文件均通过 |
 | 真实包 UI E2E | `scripts/build_next.py`（PR 阶段包，dist/VibeTable.Next）后 `uv run python tests/e2e/product_e2e_runner.py --package-root dist/VibeTable.Next --evidence-root build/qa/product-e2e-349 --scenario 34-relation-lookup-data-io`：通过（bridge 协议段 + 真实 UI 段）；证据 `build/qa/product-e2e-349/`（截图 34-ui-relation-mapping.png、34-ui-repreview.png、34-ui-lookup-export.png；CSV/XLSX 产物在 run 目录 `_runtime/34/controls/`） |
 
-E2E UI 段在同一真实包内完成：工具栏导入 → 面板内配置 TargetCode→Target（A5 UI Targets）→ 唯一字段 Code → 确认按钮因映射变更禁用 → 重新预检 → 确认导入 → 权威 query 核对稳定目标 ID/null；工具栏导出 CSV/XLSX → 勾选 Lookup 列 → 确认 → 独立读取产物核对中文、`=文本`（XLSX 为 inline string，非 `<f>` 公式）与关系 ID；导出前后两端权威记录不变。既有 bridge 级负向断言（非唯一/缺失/只读/revision）全部保留。场景实现备注：建字段后渲染端依赖 realtime 触发刷新，桥阶段大量直连操作后刷新可能未送达，场景在导入前显式点击工具栏“刷新”（真实用户动作）；`chooseToolbarMore` 增加等待菜单项可用，避免点击被禁用项静默吞掉。
+E2E UI 段在同一真实包内完成：工具栏导入 → 面板内配置 TargetCode→Target（A5 UI Targets）→ 唯一字段 Code → 确认按钮因映射变更禁用 → 重新预检 → 确认导入 → 权威 query 核对稳定目标 ID/null；在视图栏的导入导出菜单中选择 CSV/XLSX 导出 → 勾选 Lookup 列 → 确认 → 独立读取产物核对中文、`=文本`（XLSX 为 inline string，非 `<f>` 公式）与关系 ID；导出前后两端权威记录不变。既有 bridge 级负向断言（非唯一/缺失/只读/revision）全部保留。场景实现备注：建字段后渲染端依赖 realtime 触发刷新，桥阶段大量直连操作后刷新可能未送达，场景在导入前显式点击工具栏“刷新”（真实用户动作）；`chooseTableAction` 打开对应菜单，等待操作可用后再点击。
 
 未执行项：完整 `qa/next.py --ci` 质量门禁、全场景 E2E 矩阵与 fresh PR CI 由 Codex 接收后的完整资格流程负责；本片未改 Go authority、Host grant owner、公共 automation core 与 CI 配置。

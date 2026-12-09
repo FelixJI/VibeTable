@@ -194,7 +194,7 @@ Worker 的 15 秒/64 次总寿命。
 - `presentation: "headless"`：无界面动作。`entry` 必填，指向包内 JS 模块；由 Host 内置受控
   文档（保留路径 `__vibetable_host__/headless.html`，包内同路径不可伪造）在同插件 origin 的
   隐藏受限 frame 内加载，同一 surface API/确认/预算；模块完成/失败时向可信宿主页发送
-  close 事件（SDK `finishHeadlessRun`），宿主显示可见状态并释放 token/frame；用户可随时取消。
+  close 事件（SDK `finishHeadlessRun`），宿主显示执行结果并释放 token/frame。运行中可以收起面板继续使用工作区，也可以明确取消任务。普通成功提示在 8 秒后收起，失败与结果未知的提示保留供核对。
 - `presentation: "surface"`（缺省）：行为与旧版完全一致（`ui.customViews` 绑定，entry 不允许
   出现在 action 上）。v1 清单拒绝新字段。
 

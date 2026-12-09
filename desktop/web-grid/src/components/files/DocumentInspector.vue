@@ -5,6 +5,7 @@ import { AlertTriangle, Eye, FileQuestion, History } from "@lucide/vue";
 import type { DocumentEntry, InspectorTab } from "@/stores/documentWorkspaceStore";
 import type { FileRevisionV2 } from "@/contracts/workspaceV2";
 import type { FileRevisionTreeProjection } from "@/stores/workspaceProtectionStore";
+import InlineDocumentPreview from "./InlineDocumentPreview.vue";
 import FileRevisionTree from "@/components/files/FileRevisionTree.vue";
 import { t } from "@/i18n";
 import type { DocumentDiffCompletedPayload, DocumentDiffChange } from "@/contracts";
@@ -140,6 +141,7 @@ async function moveTab(event: KeyboardEvent, currentTab: InspectorTab): Promise<
         </NButton>
       </div>
 
+      <InlineDocumentPreview v-else-if="effectiveTab === 'preview' && entry.capabilities.includes('inlinePreview')" :handle="entry.entryHandle" mode="inline" />
       <section v-else-if="effectiveTab === 'preview'" class="preview-stage">
         <span><NIcon :size="25"><Eye /></NIcon></span>
         <strong>
@@ -162,6 +164,7 @@ async function moveTab(event: KeyboardEvent, currentTab: InspectorTab): Promise<
       </section>
 
       <section v-else-if="effectiveTab === 'history'" class="history-panel">
+        <p v-if="revisionTree && revisionTree.effectiveRevisionId !== entry.effectiveRevisionId" role="status" class="stale-revision">{{ t("files.history.syncing") }}</p>
         <!-- First entry into history defers the cached tree behind the fresh
              readTree so a huge tree is mounted once, not twice. -->
         <div
@@ -178,7 +181,7 @@ async function moveTab(event: KeyboardEvent, currentTab: InspectorTab): Promise<
           :tree="revisionTree ?? null"
           :busy="busy"
           :requested-revision-id="requestedRevisionId"
-          :can-compare="entry.capabilities.includes('diff')"
+          :can-compare="entry.capabilities.includes('diff') && entry.effectiveRevisionId === revisionTree?.effectiveRevisionId"
           :diff-phase="diffPhase"
           :diff-result="diffResult"
           :diff-changes="diffChanges"
@@ -199,7 +202,7 @@ async function moveTab(event: KeyboardEvent, currentTab: InspectorTab): Promise<
 </template>
 
 <style scoped>
-.document-inspector { display: flex; flex: 0 0 420px; flex-direction: column; min-width: 360px; max-width: 460px; border-left: 1px solid var(--vt-border); background: var(--vt-bg); }
+.document-inspector { display: flex; flex: 0 0 min(var(--inspector-width, 420px), 65%); flex-direction: column; min-width: 0; border-left: 1px solid var(--vt-border); background: var(--vt-bg); }
 .inspector-tabs { display: flex; flex: 0 0 38px; gap: 2px; padding: 5px 8px 0; overflow-x: auto; border-bottom: 1px solid var(--vt-border); }
 .inspector-tabs button { display: flex; align-items: center; gap: 6px; padding: 0 10px; color: var(--vt-fg-muted); border: 0; border-bottom: 2px solid transparent; background: transparent; cursor: pointer; white-space: nowrap; }
 .inspector-tabs button.active { color: var(--vt-color-primary-500); border-bottom-color: var(--vt-color-primary-500); }
@@ -212,6 +215,7 @@ async function moveTab(event: KeyboardEvent, currentTab: InspectorTab): Promise<
 .inspector-heading small { color: var(--vt-fg-muted); }
 .missing-card { display: grid; grid-template-columns: 22px 1fr auto; align-items: start; gap: 8px; margin: 14px; padding: 12px; color: #9a6700; border: 1px solid color-mix(in srgb, var(--vt-color-warning) 34%, var(--vt-border)); border-radius: var(--vt-radius-lg); background: color-mix(in srgb, var(--vt-color-warning) 8%, var(--vt-bg)); }
 .missing-card p { margin: 2px 0 0; color: var(--vt-fg-muted); font-size: var(--vt-font-caption); }
+.stale-revision { margin: 8px 14px; color: var(--vt-fg-secondary); }
 .history-panel { flex: 1; min-height: 0; overflow: auto; }
 .history-loading { display: flex; flex: 1; flex-direction: column; align-items: center; justify-content: center; min-height: 240px; padding: 28px; color: var(--vt-fg-muted); text-align: center; }
 .history-loading strong { color: var(--vt-fg-secondary); font-weight: 500; }

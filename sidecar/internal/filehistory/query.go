@@ -31,6 +31,7 @@ type DocumentSort struct {
 }
 
 type DocumentQueryRequest struct {
+	Folder  *string          `json:"folder"`
 	Logic   string           `json:"logic"`
 	Filters []DocumentFilter `json:"filters"`
 	Sort    []DocumentSort   `json:"sort"`
@@ -48,6 +49,8 @@ type FileDocumentSummary struct {
 	SizeBytes                  int64          `json:"sizeBytes"`
 	EffectiveRevisionID        string         `json:"effectiveRevisionId"`
 	EffectiveRevisionCreatedAt time.Time      `json:"effectiveRevisionCreatedAt"`
+	RevisionOrdinal            uint64         `json:"revisionOrdinal"`
+	LocalSequence              *uint64        `json:"localSequence"`
 	FormalVersion              *uint64        `json:"formalVersion"`
 	Status                     DocumentStatus `json:"status"`
 }
@@ -104,6 +107,9 @@ func (service *Service) QueryDocuments(request DocumentQueryRequest) (DocumentQu
 		if projectionErr != nil {
 			service.mu.RUnlock()
 			return DocumentQueryResult{}, projectionErr
+		}
+		if request.Folder != nil && !strings.EqualFold(strings.TrimSuffix(strings.TrimSuffix(summary.RelativePath, path.Base(summary.RelativePath)), "/"), *request.Folder) {
+			continue
 		}
 		if !matchesDocumentFilters(summary, request.Logic, request.Filters) ||
 			(after != nil && compareDocumentSummaries(summary, *after, orders) <= 0) {
@@ -296,6 +302,8 @@ func summarizeDocument(document Document) (FileDocumentSummary, error) {
 		SizeBytes:                  effective.Size,
 		EffectiveRevisionID:        effective.RevisionID,
 		EffectiveRevisionCreatedAt: effective.CreatedAt,
+		RevisionOrdinal:            effective.RevisionOrdinal,
+		LocalSequence:              effective.LocalSequence,
 		FormalVersion:              effective.FormalVersion,
 		Status:                     document.Status,
 	}, nil
@@ -491,11 +499,12 @@ func optionalVersion(value *uint64) uint64 {
 
 func documentQueryFingerprint(request DocumentQueryRequest) (string, error) {
 	canonical := struct {
+		Folder  *string          `json:"folder"`
 		Logic   string           `json:"logic"`
 		Filters []DocumentFilter `json:"filters"`
 		Sort    []DocumentSort   `json:"sort"`
 		Limit   int              `json:"limit"`
-	}{request.Logic, request.Filters, request.Sort, request.Limit}
+	}{request.Folder, request.Logic, request.Filters, request.Sort, request.Limit}
 	raw, err := json.Marshal(canonical)
 	if err != nil {
 		return "", err

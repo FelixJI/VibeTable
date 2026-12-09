@@ -1827,7 +1827,7 @@ async function scenario02(page, recorder, _network, runtime) {
   );
 
   // J) 默认 CSV 导出：数值列保持原值文本，不携带币符/百分号/千分位。
-  await chooseToolbarMore(page, "export-csv");
+  await chooseTableAction(page, "export-csv");
   await page.getByTestId("export-lookup-panel").waitFor({ state: "visible", timeout: 60_000 });
   await page.getByTestId("export-lookup-confirm").click();
   const csvTarget = path.join(runtime.controlsDir, "export-result.csv");
@@ -1865,7 +1865,7 @@ async function scenario02(page, recorder, _network, runtime) {
     `${xlsxTarget}\r\n`,
     "utf8",
   );
-  await chooseToolbarMore(page, "export-xlsx");
+  await chooseTableAction(page, "export-xlsx");
   await page.getByTestId("export-lookup-panel").waitFor({ state: "visible", timeout: 60_000 });
   await page.getByTestId("export-lookup-confirm").click();
   const xlsxDeadline = Date.now() + 60_000;
@@ -1930,7 +1930,7 @@ async function scenario02(page, recorder, _network, runtime) {
   }, payload => payload?.rows?.[0]?.[uiFormula.physicalName] === 2469.13578
     && isDeepStrictEqual(payload?.rows?.[0]?.[uiLookup.physicalName], [1234.56789]));
   const beforeComputedDisplay = (await uiQuery()).payload;
-  await chooseToolbarMore(page, "refresh");
+  await chooseTableAction(page, "refresh");
   await waitForVisibleRowCount(page, 1);
   await openFieldSettingsFromHeader(page, uiFormula.physicalName);
   await selectVisibleNOption(page, "number-display-preset", "数字");
@@ -2021,7 +2021,7 @@ async function scenario02(page, recorder, _network, runtime) {
     rawBridgeRequest, applyProductMutation, selectTable, waitForVisibleRowCount,
     openWorkspaceCenterFromSwitcher, replicaUiMethod, beginWritableWorkspaceBootstrapCapture,
     waitForCapturedBridgeMessage, acknowledgeExpectedBridgeFailure, insertRowFromToolbar,
-    applyV2FieldChange, chooseToolbarMore, parseCsv, seedIsolatedNativeClipboard,
+    applyV2FieldChange, chooseTableAction, parseCsv, seedIsolatedNativeClipboard,
     adoptIsolatedNativeClipboardText, beginIsolatedNativeClipboardWrite,
   });
   // 复用 AutoNumber 已执行的真实工作区重开，保留相同字段/记录身份和格式。
@@ -3544,16 +3544,17 @@ async function scenario04(page, recorder, _network, runtime) {
     { importConfirmation, importOutcome });
   await waitForVisibleRowCount(page, 2, 60_000);
 
-  const headerFilter = page.locator(
-    `.tabulator-col[tabulator-field="${jsonField}"] .tabulator-header-filter input`,
-  );
+  const headerFilter = page.locator(`.tabulator-col[tabulator-field="${jsonField}"] .vt-header-menu-trigger`);
   await headerFilter.click();
-  await headerFilter.pressSequentially("8");
+  const quickFilter = page.getByTestId("json-text-filter");
+  await quickFilter.fill("8");
+  await quickFilter.press("Enter");
   await waitForVisibleRowCount(page, 1);
   recorder.check("JSON filter narrowed two rows to the unique matching object",
     await page.locator(".tabulator-row:visible").count() === 1);
-  await headerFilter.press("Control+A");
-  await headerFilter.press("Backspace");
+  await headerFilter.click();
+  await quickFilter.fill("");
+  await quickFilter.press("Enter");
   await waitForVisibleRowCount(page, 2);
   recorder.check("clearing the JSON filter restored both rows",
     await page.locator(".tabulator-row:visible").count() === 2);
@@ -3586,46 +3587,19 @@ async function scenario04(page, recorder, _network, runtime) {
 
   await setProductLocale(page, "en-US");
   jsonCell = page.locator(`.tabulator-cell[tabulator-field="${jsonField}"]`).first();
-  const englishFilter = page.locator(
-    `.tabulator-col[tabulator-field="${jsonField}"] .tabulator-header-filter input`,
-  );
-  await englishFilter.waitFor();
-  await page.evaluate((field) => {
-    window.__vibetableE2EJsonField = field;
-  }, jsonField);
-  await page.waitForFunction(
-    () => document.querySelector(
-      `.tabulator-col[tabulator-field="${window.__vibetableE2EJsonField}"] .tabulator-header-filter input`,
-    )?.getAttribute("placeholder") === "Filter…",
-  );
-  const englishGridLabels = {
-    placeholder: await englishFilter.getAttribute("placeholder"),
-    ariaLabel: await jsonCell.getAttribute("aria-label"),
-  };
+  const localizedFilter = page.locator(`.tabulator-col[tabulator-field="${jsonField}"]`);
+  await localizedFilter.getByRole("button", { name: "Filter the Payload column" }).waitFor();
+  const englishLabel = await jsonCell.getAttribute("aria-label");
   await setProductLocale(page, "zh-CN");
-  jsonCell = page.locator(`.tabulator-cell[tabulator-field="${jsonField}"]`).first();
-  const chineseFilter = page.locator(
-    `.tabulator-col[tabulator-field="${jsonField}"] .tabulator-header-filter input`,
-  );
-  await page.waitForFunction(
-    () => document.querySelector(
-      `.tabulator-col[tabulator-field="${window.__vibetableE2EJsonField}"] .tabulator-header-filter input`,
-    )?.getAttribute("placeholder") === "筛选…",
-  );
-  const chineseGridLabels = {
-    placeholder: await chineseFilter.getAttribute("placeholder"),
-    ariaLabel: await jsonCell.getAttribute("aria-label"),
-  };
+  await localizedFilter.getByRole("button", { name: "筛选“Payload”列" }).waitFor();
+  const chineseLabel = await jsonCell.getAttribute("aria-label");
   recorder.check(
     "an open table rebuilds filter and structured-cell labels immediately in both languages",
-    englishGridLabels.placeholder === "Filter…"
-      && englishGridLabels.ariaLabel?.startsWith("Edit the structured value")
-      && chineseGridLabels.placeholder === "筛选…"
-      && chineseGridLabels.ariaLabel?.startsWith("编辑“"),
-    { englishGridLabels, chineseGridLabels },
+    englishLabel?.startsWith("Edit the structured value") && chineseLabel?.startsWith("编辑“"),
+    { englishLabel, chineseLabel },
   );
 
-  await chooseToolbarMore(page, "export-csv");
+  await chooseTableAction(page, "export-csv");
   await page.getByTestId("export-lookup-panel").waitFor({ state: "visible", timeout: 60_000 });
   await page.getByTestId("export-lookup-confirm").click();
   const exportTarget = path.join(runtime.controlsDir, "export-result.csv");
@@ -3684,7 +3658,7 @@ async function commonFormulaUiJourney(page, recorder, runtime) {
     values: { [price.physicalName]: 12.5, [quantity.physicalName]: 2, [material.physicalName]: " abC-01 " },
   }], "common-formula-ui-seed");
   await selectTable(page, tableName);
-  await chooseToolbarMore(page, "refresh");
+  await chooseTableAction(page, "refresh");
   await waitForVisibleRowCount(page, 1);
   const cases = [
     { name: "金额", source: "{单价} * {数量}", before: 25, after: 50 },
@@ -3755,7 +3729,7 @@ async function commonFormulaUiJourney(page, recorder, runtime) {
   // computed cells must still fail closed when export crosses a minute boundary.
   const deterministicCases = cases.filter(item => !item.matches);
   for (const item of deterministicCases) await saveFormulaCase(item);
-  await chooseToolbarMore(page, "refresh");
+  await chooseTableAction(page, "refresh");
   const cell = page.locator(
     `.grid-wrapper[aria-busy="false"] .tabulator-cell[tabulator-field="${quantity.physicalName}"].tabulator-editable`,
   ).first();
@@ -3779,9 +3753,9 @@ async function commonFormulaUiJourney(page, recorder, runtime) {
   recorder.check("date-chain sorting and filtering share the grid clock snapshot",
     filtered.payload.rows.length === 1 && typeof filtered.payload.snapshot.clockPeriod === "string"
       && filtered.payload.rows[0][deadlineField.physicalName] === "2024-02-29T00:00:00Z");
-  await chooseToolbarMore(page, "refresh");
+  await chooseTableAction(page, "refresh");
   await page.screenshot({ path: path.join(runtime.evidenceDir, "05-formula-date-grid.png"), fullPage: true });
-  await chooseToolbarMore(page, "export-csv");
+  await chooseTableAction(page, "export-csv");
   await page.getByTestId("export-lookup-panel").waitFor({ state: "visible", timeout: 60_000 });
   await page.getByTestId("export-lookup-confirm").click();
   const exportTarget = path.join(runtime.controlsDir, "export-result.csv");
@@ -5165,7 +5139,7 @@ async function scenario26(page, recorder, _network, runtime) {
     ...diagnosticsBefore.roundTrips,
     ...diagnosticsBefore.pending,
   ].map((item) => item.requestId));
-  await chooseToolbarMore(page, "refresh");
+  await chooseTableAction(page, "refresh");
   // The empty renderer can still belong to the snapshot before refresh.
   await page.waitForFunction((priorIds) => (
     window.__vibetableE2EBridgeDiagnostics?.roundTrips.some((item) =>
@@ -5340,7 +5314,7 @@ async function scenario26(page, recorder, _network, runtime) {
     throw new Error(`lookup aggregation apply failed: ${JSON.stringify(aggregationApplied)}`);
   }
   await settleFieldSettingsAfterApply(page, aggregationApplied);
-  await chooseToolbarMore(page, "refresh");
+  await chooseTableAction(page, "refresh");
   await waitForLookupCellText(page, lookupFieldKey, "40");
   const savedAggregation = await rawBridgeRequest(page, "lookup.list", { collection: currentTableId });
   const sumDefinition = savedAggregation.payload.definitions.find(item => item.fieldKey === lookupFieldKey);
@@ -5370,10 +5344,10 @@ async function scenario26(page, recorder, _network, runtime) {
   recorder.check("数值汇总可参与数字筛选排序与下游公式", aggregateRows.payload?.rows?.length === 1
     && aggregateRows.payload.rows[0][lookupFieldKey] === 40
     && aggregateRows.payload.rows[0][downstream.physicalName] === 80, { aggregateRows });
-  await chooseToolbarMore(page, "refresh");
+  await chooseTableAction(page, "refresh");
   await waitForLookupCellText(page, lookupFieldKey, "40");
   await page.screenshot({ path: path.join(runtime.evidenceDir, "26-lookup-aggregation-grid.png"), fullPage: true });
-  await chooseToolbarMore(page, "export-csv");
+  await chooseTableAction(page, "export-csv");
   await page.getByTestId("export-lookup-panel").waitFor({ timeout: 60_000 });
   await page.getByTestId("export-lookup-confirm").click();
   let exportedRows = [];
@@ -5718,13 +5692,16 @@ async function scenario07(page, recorder, _network, runtime) {
   await restore.click();
   const restorePreview = page.getByTestId("restore-preview");
   await restorePreview.waitFor();
-  const restorePreviewText = await restorePreview.innerText();
+  const attachmentDiff = restorePreview.locator(".diff-row").filter({
+    has: page.getByText("Attachments", { exact: true }),
+  });
+  const currentFile = await attachmentDiff.locator(".diff-value.before").innerText();
+  const targetFile = await attachmentDiff.locator(".diff-value.after").innerText();
   recorder.check(
     "attachment restore preview identifies the original managed file through the product UI",
-    restorePreviewText.includes(attachmentField)
-      && restorePreviewText.includes(uploadedFile.storedName)
+    currentFile === replacementFile.storedName && targetFile === uploadedFile.storedName
       && await page.getByTestId("restore-confirm").isEnabled(),
-    { originalRevision, restorePreviewText },
+    { originalRevision, currentFile, targetFile, replacement: replacementFile.storedName, original: uploadedFile.storedName },
   );
   await beginBridgeMessageCapture(
     page,
@@ -6280,16 +6257,16 @@ async function waitForMutationBarrier(runtime, timeoutMs = 60_000) {
   throw new Error(`mutation barrier was not reached after the first transactional record write: ${lastError}`);
 }
 
-async function chooseToolbarMore(page, key) {
-  // 导入入口在视图栏按钮，工具栏菜单仅保留导出/刷新等。
+async function chooseTableAction(page, key) {
   const labels = {
-    "export-csv": /导出 CSV|Export CSV/i,
-    "export-xlsx": /导出 XLSX|Export XLSX/i,
+    "export-csv": /\(\.csv\)$/i,
+    "export-xlsx": /\(\.xlsx\)$/i,
     refresh: /刷新|Refresh/i,
   };
-  if (!labels[key]) throw new Error(`missing toolbar menu label mapping: ${key}`);
-  await page.getByTestId("toolbar-more").click();
-  const option = page.locator(".n-dropdown-option-body")
+  if (!labels[key]) throw new Error(`missing table action mapping: ${key}`);
+  const trigger = key.startsWith("export-") ? "table-export-data" : "toolbar-more";
+  await page.getByTestId(trigger).click();
+  const option = page.locator(".n-dropdown-option-body:visible")
     .filter({ hasText: labels[key] })
     .last();
   await option.waitFor();
@@ -7175,7 +7152,7 @@ async function scenario11(page, recorder, _network, runtime) {
     const pending = (await waitForCapturedBridgeMessage(page, 30_000)).payload.snapshot;
     const confirmation = page.locator(".host-confirmation");
     await confirmation.waitFor({ timeout: 30_000 });
-    const taskId = await page.locator(".host-runtime").filter({ has: confirmation }).locator(".task-status code").innerText();
+    const taskId = await page.locator(".host-runtime").filter({ has: confirmation }).getAttribute("data-task-id");
     const before = (await rawBridgeRequest(page, "plugin.task.get", { taskId })).payload;
     recorder.check(`surface ${decision} requires Host-owned final confirmation`,
       before.collection === pluginTable.tableId && before.runId === pending.runId
@@ -7267,7 +7244,7 @@ async function scenario11(page, recorder, _network, runtime) {
   const pending = (await waitForCapturedBridgeMessage(page, 30_000)).payload.snapshot;
   const pendingConfirmation = page.locator(".host-confirmation");
   await pendingConfirmation.waitFor({ timeout: 30_000 });
-  const pendingTaskId = await page.locator(".host-runtime").filter({ has: pendingConfirmation }).locator(".task-status code").innerText();
+  const pendingTaskId = await page.locator(".host-runtime").filter({ has: pendingConfirmation }).getAttribute("data-task-id");
   const killed = await requestPackagedProcessKill(runtime, "kill-backend", "retired-plugin-package-bff");
   await waitForPackagedMemberExit(runtime, killed.pid);
   const stillPending = (await rawBridgeRequest(page, "plugin.task.get", { taskId: pendingTaskId })).payload;
@@ -7387,7 +7364,7 @@ async function scenario12(page, recorder, _network, runtime) {
     { valueField, formulaField, attachmentField },
   );
   await selectTable(page, "E2E Backup Consistency");
-  await chooseToolbarMore(page, "refresh");
+  await chooseTableAction(page, "refresh");
   await page.locator(
     `.tabulator-col[tabulator-field="${valueField.physicalName}"]`,
   ).waitFor({ timeout: 30_000 });
@@ -8075,7 +8052,7 @@ async function scenario33(page, recorder, _network, runtime) {
   await filterPanel.waitFor({ state: "hidden" });
   const header = page.locator(`.tabulator-col[tabulator-field="${title.physicalName}"]`).first();
   await beginBridgeMessageCapture(page, ["gridState.save", "operation.failed"]);
-  await header.locator(".tabulator-col-title").click();
+  await header.getByText("Title", { exact: true }).click();
   const sorted = await waitForCapturedBridgeMessage(page, 30_000);
   recorder.check("real sorting preserves the full filter expression when grid events return",
     sorted.payload?.state?.sorts?.some(sort => sort.field === title.physicalName)
@@ -8185,8 +8162,7 @@ async function scenario33(page, recorder, _network, runtime) {
   const frozen = await waitForCapturedBridgeMessage(page, 30_000);
   recorder.check("freezing a visible column persists from the real control",
     frozen.payload?.state?.columns?.some(column => column.name === title.physicalName && column.frozen), frozen);
-  const statusOption = page.locator(".field-card label").filter({ has: page.locator("span", { hasText: /^Status$/ }) });
-  await statusOption.locator(".n-checkbox").first().click();
+  await page.locator(".field-card").getByRole("checkbox", { name: "Status", exact: true }).click();
   await beginBridgeMessageCapture(page, ["gridState.save", "operation.failed"]);
   await page.getByTestId("view-hidden-apply").click();
   const hidden = await waitForCapturedBridgeMessage(page, 30_000);
@@ -9192,7 +9168,7 @@ async function scenario39Seed(page, recorder, runtime) {
   const helpers = {
     waitForShell, createSimpleTable, createV2Field, closeFieldSettingsDrawer, settleFieldSettingsAfterApply,
     rawBridgeRequest, waitForQueryPage, selectTable, selectVisibleNOption, fillNInput,
-    waitForVisibleRowCount, chooseToolbarMore, openFieldSettingsFromHeader,
+    waitForVisibleRowCount, chooseTableAction, openFieldSettingsFromHeader,
     beginBridgeMessageCapture, waitForCapturedBridgeMessage, waitForFieldMigration,
     beginCellEdit, waitForStableGridState,
     openWorkspaceCenterFromSwitcher, replicaUiMethod, activateWorkspaceThroughUi,
@@ -9224,7 +9200,7 @@ async function scenario39Seed(page, recorder, runtime) {
   await page.getByTestId("nav-tables").click();
   await createV2Field(page, chain.chain.main.tableId, "正文", "editor");
   await selectTable(page, mainName);
-  await chooseToolbarMore(page, "refresh");
+  await chooseTableAction(page, "refresh");
   const mainAuthority = (await rawBridgeRequest(page, "query.page", {
     tableId: chain.chain.main.tableId, query: { filters: [], sorts: [], offset: 0, limit: 500 },
   })).payload;
@@ -9445,7 +9421,7 @@ async function scenario39Seed(page, recorder, runtime) {
     const previousHandle = await row.first().getAttribute("data-testid");
     const refreshMarker = new Date().toISOString();
     await beginWorkspaceV2MethodCapture(page, "fileHistory.restore");
-    await ancestor.getByRole("button", { name: "恢复为新版本" }).click();
+    await ancestor.getByRole("button", { name: /^(用此内容创建新版|将此修订保存为正式版本)$/ }).click();
     const terminal = await waitForCapturedBridgeMessage(page, 30_000);
     const restoreRevisionId = terminal.payload?.result?.revisionId;
     recorder.check(`${file.name}: the UI ancestor restore action returns a fresh revision`,
@@ -10091,7 +10067,7 @@ async function scenario18(page, recorder, _network, runtime) {
   const seededRecordId = seededRow?.recordId;
 
   await selectTable(page, "E2E Search Records");
-  await chooseToolbarMore(page, "refresh");
+  await chooseTableAction(page, "refresh");
   const titleCell = page.locator(
     `.tabulator-cell[tabulator-field="${titleField.physicalName}"]`,
   ).first();
@@ -10608,7 +10584,7 @@ async function scenario19(page, recorder, _network, runtime) {
   const coverField = await createV2Field(page, tableId, "Cover", "file");
   await closeFieldSettingsDrawer(page);
   await selectTable(page, "E2E Gallery Records");
-  await chooseToolbarMore(page, "refresh");
+  await chooseTableAction(page, "refresh");
   await page.locator(
     `.tabulator-col[tabulator-field="${titleField.physicalName}"]`,
   ).waitFor({ timeout: 30_000 });
@@ -10630,7 +10606,7 @@ async function scenario19(page, recorder, _network, runtime) {
   recorder.check("Gallery seed commits two authoritative records",
     seeded.type === "mutation.apply" && seeded.payload?.status === "applied",
   { seeded });
-  await chooseToolbarMore(page, "refresh");
+  await chooseTableAction(page, "refresh");
   await waitForVisibleRowCount(page, 2);
 
   await page.getByTestId("view-create").click();
@@ -10794,7 +10770,9 @@ async function scenario20(page, recorder, _network, runtime) {
     await displayNameInput.locator("input").fill(displayName);
     await selectVisibleNOption(page, "field-logical-type", typeLabel);
     if (optionLabels.length > 0) {
-      const optionSection = page.locator(".settings-section").filter({ hasText: "选项" });
+      const choiceMode = await page.getByTestId("field-choice-mode").innerText();
+      recorder.check("new choice field defaults to single selection", choiceMode.trim() === "单选", { choiceMode });
+      const optionSection = page.locator(".settings-section").filter({ has: page.getByRole("button", { name: "添加", exact: true }) });
       const optionInputs = optionSection.locator('.option-row input:not([type="color"])');
       for (let index = 0; index < optionLabels.length; index += 1) {
         await optionSection.getByRole("button", { name: "添加" }).click();
@@ -10820,9 +10798,9 @@ async function scenario20(page, recorder, _network, runtime) {
   };
 
   await createFieldThroughUi("Title", "单行文本");
-  await createFieldThroughUi("Status", "单选", ["Todo", "Done"]);
+  await createFieldThroughUi("Status", "选项", ["Todo", "Done"]);
   await selectTable(page, "E2E Kanban Records");
-  await chooseToolbarMore(page, "refresh");
+  await chooseTableAction(page, "refresh");
   const titleHeader = page.locator(".tabulator-col").filter({ hasText: "Title" }).first();
   const statusHeader = page.locator(".tabulator-col").filter({ hasText: "Status" }).first();
   await titleHeader.waitFor({ state: "visible", timeout: 30_000 });
@@ -10881,7 +10859,7 @@ async function scenario20(page, recorder, _network, runtime) {
   recorder.check("Kanban seed commits stable option IDs for two authoritative records",
     seeded.type === "mutation.apply" && seeded.payload?.status === "applied",
   { seeded, todoOptionId: todoOption.optionId });
-  await chooseToolbarMore(page, "refresh");
+  await chooseTableAction(page, "refresh");
   await waitForKanbanCardInLane(page, todoOption.optionId, "Kanban Alpha");
   const initialText = await kanban.innerText();
   recorder.check("Kanban renders active labels and an empty authoritative target lane",
@@ -10910,7 +10888,7 @@ async function scenario20(page, recorder, _network, runtime) {
       && moved?.[statusPhysicalName] !== doneOption.label,
   { moved, authoritative });
 
-  await chooseToolbarMore(page, "refresh");
+  await chooseTableAction(page, "refresh");
   await waitForKanbanCardInLane(page, doneOption.optionId, "Kanban Alpha");
   const listed = await rawBridgeRequest(page, "preset.list", { collection: tableId });
   const persisted = listed.payload?.presets?.find(item => item.name === "E2E Kanban");
@@ -11022,7 +11000,7 @@ async function scenario21(page, recorder, _network, runtime) {
   await createFieldThroughUi("Title", "单行文本");
   await createFieldThroughUi("Due Date", "日期");
   await selectTable(page, "E2E Calendar Records");
-  await chooseToolbarMore(page, "refresh");
+  await chooseTableAction(page, "refresh");
   const titleHeader = page.locator(".tabulator-col").filter({ hasText: "Title" }).first();
   const dateHeader = page.locator(".tabulator-col").filter({ hasText: "Due Date" }).first();
   await titleHeader.waitFor({ state: "visible", timeout: 30_000 });
@@ -11060,7 +11038,7 @@ async function scenario21(page, recorder, _network, runtime) {
   recorder.check("Calendar seed commits one authoritative date record",
     seeded.type === "mutation.apply" && seeded.payload?.status === "applied",
   { seeded, sourceDate });
-  await chooseToolbarMore(page, "refresh");
+  await chooseTableAction(page, "refresh");
 
   const sourceDay = await waitForCalendarRecordOnDate(page, sourceDate, "Calendar Alpha");
   const targetDay = page.locator(
@@ -11092,7 +11070,7 @@ async function scenario21(page, recorder, _network, runtime) {
       && String(moved?.[datePhysicalName] ?? "").startsWith(targetDate),
   { moved, authoritative });
 
-  await chooseToolbarMore(page, "refresh");
+  await chooseTableAction(page, "refresh");
   await waitForCalendarRecordOnDate(page, targetDate, "Calendar Alpha");
   const listed = await rawBridgeRequest(page, "preset.list", { collection: tableId });
   const persisted = listed.payload?.presets?.find(item => item.name === "E2E Calendar");
@@ -11239,7 +11217,7 @@ async function scenario22(page, recorder, _network, runtime) {
   await createFieldThroughUi("Title", "单行文本");
   await createFieldThroughUi("Start Date", "日期");
   await selectTable(page, "E2E Timeline Records");
-  await chooseToolbarMore(page, "refresh");
+  await chooseTableAction(page, "refresh");
   const titleHeader = page.locator(".tabulator-col").filter({ hasText: "Title" }).first();
   const dateHeader = page.locator(".tabulator-col").filter({ hasText: "Start Date" }).first();
   await titleHeader.waitFor({ state: "visible", timeout: 30_000 });
@@ -11277,7 +11255,7 @@ async function scenario22(page, recorder, _network, runtime) {
   recorder.check("Timeline seed commits one authoritative point-date record",
     seeded.type === "mutation.apply" && seeded.payload?.status === "applied",
   { seeded, sourceDate });
-  await chooseToolbarMore(page, "refresh");
+  await chooseTableAction(page, "refresh");
 
   const sourceTrack = await waitForTimelineRecordInRange(
     page,
@@ -11310,7 +11288,7 @@ async function scenario22(page, recorder, _network, runtime) {
       && String(moved?.[datePhysicalName] ?? "").startsWith(targetDate),
   { moved, authoritative });
 
-  await chooseToolbarMore(page, "refresh");
+  await chooseTableAction(page, "refresh");
   await waitForTimelineRecordInRange(page, targetDate, "Timeline Alpha");
   const listed = await rawBridgeRequest(page, "preset.list", { collection: tableId });
   const persisted = listed.payload?.presets?.find(item => item.name === "E2E Timeline");
@@ -12050,7 +12028,7 @@ async function scenario32(page, recorder) {
   recorder.check("Home consumes the confirmed shared holiday", (await homeDay.getAttribute("title")).includes("公司共同假日") && (await homeDay.innerText()).includes("休"));
   await page.getByTestId("nav-tables").click();
   await selectTable(page, "Shared Calendar Records");
-  await chooseToolbarMore(page, "refresh");
+  await chooseTableAction(page, "refresh");
   const cell = page.locator(`.tabulator-row .tabulator-cell[tabulator-field="${field.physicalName}"]`).first();
   await cell.waitFor({ state: "visible", timeout: 30_000 });
   await cell.dblclick();
@@ -12255,13 +12233,13 @@ const scenarios = {
   "34-relation-lookup-data-io": (page, recorder, _network, runtime) => runRelationLookupDataIo(
     page, recorder, runtime, {
       waitForShell, createSimpleTable, createV2Field, rawBridgeRequest, applyProductMutation,
-      parseCsv, canonicalJsonText, chooseToolbarMore,
+      parseCsv, canonicalJsonText, chooseTableAction,
     },
   ),
   "35-data-io-interoperability": (page, recorder, _network, runtime) => runDataIoInteroperability(
     page, recorder, runtime, {
       waitForShell, createSimpleTable, createV2Field, rawBridgeRequest, selectTable,
-      parseCsv, canonicalJsonText, chooseToolbarMore,
+      parseCsv, canonicalJsonText, chooseTableAction,
       openWorkspaceCenterFromSwitcher, replicaUiMethod,
       beginWritableWorkspaceBootstrapCapture, waitForCapturedBridgeMessage,
     },
@@ -12272,7 +12250,7 @@ const scenarios = {
       waitForShell, createSimpleTable, createV2Field, closeFieldSettingsDrawer, settleFieldSettingsAfterApply,
       applyV2FieldChange, applyProductMutation, rawBridgeRequest, waitForQueryPage,
       selectTable, selectNValue, selectVisibleNOption, fillNInput, waitForVisibleRowCount,
-      chooseToolbarMore, parseCsv, openFieldSettingsFromHeader,
+      chooseTableAction, parseCsv, openFieldSettingsFromHeader,
       beginBridgeMessageCapture, waitForCapturedBridgeMessage,
       beginWritableWorkspaceBootstrapCapture, openWorkspaceCenterFromSwitcher,
       rawLifecycleWorkspaceV2Request, waitForFieldMigration,
@@ -12282,7 +12260,7 @@ const scenarios = {
     page, recorder, runtime, {
       waitForShell, createSimpleTable, createV2Field, closeFieldSettingsDrawer, settleFieldSettingsAfterApply,
       rawBridgeRequest, waitForQueryPage, selectTable, selectVisibleNOption, fillNInput,
-      waitForVisibleRowCount, chooseToolbarMore, openFieldSettingsFromHeader,
+      waitForVisibleRowCount, chooseTableAction, openFieldSettingsFromHeader,
       beginBridgeMessageCapture, waitForCapturedBridgeMessage, waitForFieldMigration,
       beginCellEdit, waitForStableGridState,
       openWorkspaceCenterFromSwitcher, replicaUiMethod, activateWorkspaceThroughUi,

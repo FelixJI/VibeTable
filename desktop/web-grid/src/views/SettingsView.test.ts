@@ -74,7 +74,7 @@ describe("SettingsView", () => {
           releases: [
             {
               version: "0.3.0",
-              title: "0.3 功能更新",
+              title: "v0.3.0",
               body: "## 0.3.0\n\n### Features\n\n- **update:** 新增安全自我更新 (abc1234)",
               publishedAt: "2026-08-01T00:00:00Z",
               releaseUrl: "https://github.com/FelixJI/VibeTable/releases/tag/v0.3.0",
@@ -360,7 +360,7 @@ describe("SettingsView", () => {
     // 正文块保持左对齐：只有版本标题行挂 space-between 头部类，正文根
     // 元素不能被同一选择器命中（曾把每段日志水平居中）。
     const headers = notes.findAll(".release-note-header");
-    expect(headers.length).toBeGreaterThan(0);
+    expect(headers[0]!.get("strong").text()).toBe("v0.3.0");
     const noteBodies = notes.findAll(".release-note-body");
     expect(noteBodies.length).toBeGreaterThan(0);
     for (const body of noteBodies) {

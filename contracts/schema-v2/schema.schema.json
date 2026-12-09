@@ -314,6 +314,11 @@
         "start": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
         "width": {"type": "integer", "minimum": 1, "maximum": 16},
         "dateFormat": {"enum": ["yyyyMMdd", null]},
+        "separators": {
+          "type": "array",
+          "maxItems": 2,
+          "items": {"type": "string", "maxLength": 8, "pattern": "^[^\u0000\r\n]*$"}
+        },
         "order": {
           "type": "array",
           "items": {"enum": ["prefix", "date", "number"]},

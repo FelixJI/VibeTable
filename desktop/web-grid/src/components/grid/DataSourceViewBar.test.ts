@@ -1,12 +1,37 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { mount } from "@vue/test-utils";
 import { NDropdown } from "naive-ui";
+import { currentLocale, setLocale } from "@/i18n";
 import DataSourceViewBar from "./DataSourceViewBar.vue";
 
 describe("DataSourceViewBar", () => {
   afterEach(() => {
     document.body.innerHTML = "";
     localStorage.clear();
+  });
+
+  it("offers both export formats alongside import, updates the labels, and rechecks availability on selection", async () => {
+    const previous = currentLocale.value;
+    const wrapper = mount(DataSourceViewBar, { props: { collection: "orders", views: [], activeId: null, loading: false, dirty: false } });
+    try {
+      setLocale("en-US");
+      await wrapper.vm.$nextTick();
+      expect(wrapper.get('[data-testid="table-export-data"]').text()).toBe("Export data");
+      const dropdown = wrapper.findAllComponents(NDropdown).find(menu => menu.props("options")?.some(item => item.key === "xlsx"))!;
+      expect(dropdown.props("options")?.map(item => item.label)).toEqual(["Excel workbook (.xlsx)", "Comma-separated values (.csv)"]);
+      setLocale("zh-CN");
+      await wrapper.vm.$nextTick();
+      expect(wrapper.get('[data-testid="table-export-data"]').text()).toBe("导出数据");
+      dropdown.vm.$emit("select", "xlsx");
+      dropdown.vm.$emit("select", "csv");
+      await wrapper.setProps({ exportDisabled: true });
+      expect(wrapper.get('[data-testid="table-export-data"]').attributes("disabled")).toBeDefined();
+      dropdown.vm.$emit("select", "xlsx");
+      expect(wrapper.emitted("exportData")).toEqual([["xlsx"], ["csv"]]);
+    } finally {
+      setLocale(previous);
+      wrapper.unmount();
+    }
   });
 
   it("reorders tabs by dragging and keeps the preference within the workspace", async () => {

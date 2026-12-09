@@ -35,6 +35,7 @@ export function textSummary(value: unknown, rich = false): string {
 }
 
 const dateTimeFormats = new Map<string, Intl.DateTimeFormat>();
+const longDateFormats = new Map<string, Intl.DateTimeFormat>();
 
 function dateTimeFormatter(locale: string, zone: string | undefined): Intl.DateTimeFormat {
   const timezone = zone && zone !== "system" ? zone : undefined;
@@ -54,9 +55,26 @@ function dateTimeFormatter(locale: string, zone: string | undefined): Intl.DateT
   return formatter;
 }
 
+function formatCalendarDay(day: string, mode: string | undefined, locale: string): string {
+  if (mode === "slash") return day.replaceAll("-", "/");
+  if (mode === "long") {
+    let formatter = longDateFormats.get(locale);
+    if (!formatter) {
+      formatter = new Intl.DateTimeFormat(locale, { dateStyle: "long", timeZone: "UTC" });
+      if (longDateFormats.size >= 8) longDateFormats.clear();
+      longDateFormats.set(locale, formatter);
+    }
+    return formatter.format(new Date(day + "T12:00:00Z"));
+  }
+  return day;
+}
+
 export function temporalDisplay(value: unknown, type: string, display: DisplaySpec | null | undefined, locale: string): string | null {
   if (typeof value !== "string") return null;
-  if (type === "date") return calendarDateKey(value, "date");
+  if (type === "date") {
+    const day = calendarDateKey(value, "date");
+    return day ? formatCalendarDay(day, display?.mode, locale) : null;
+  }
   const precision = display?.precision ?? "millisecond";
   if (type === "time") {
     const match = /^(\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,3}))?)?$/u.exec(value);
@@ -71,7 +89,7 @@ export function temporalDisplay(value: unknown, type: string, display: DisplaySp
   const timezone = display?.timezone;
   try {
     const parts = Object.fromEntries(dateTimeFormatter(locale, timezone).formatToParts(instant).filter(({ type: key }) => key !== "literal").map(({ type: key, value: part }) => [key, part]));
-    const date = `${parts.year}-${parts.month}-${parts.day}`;
+    const date = formatCalendarDay(`${parts.year}-${parts.month}-${parts.day}`, display?.mode, locale);
     if (precision === "day") return date;
     const minute = `${date} ${parts.hour}:${parts.minute}`;
     if (precision === "minute") return minute;
@@ -82,7 +100,10 @@ export function temporalDisplay(value: unknown, type: string, display: DisplaySp
 
 /** One display-only entry point for grid, cards, settings and typed computed values. */
 export function formatFieldDisplay(value: unknown, field: FieldDisplayInfo, locale: string): string {
-  if (value === null || value === undefined || value === "") return "—";
+  if (value === null || value === undefined || value === "") {
+    return field.dataType === "boolean" && field.display?.kind === "bool"
+      && ["default", "checkbox"].includes(field.display.mode) ? "▣" : "—";
+  }
   const display = field.display;
   if (field.dataType === "decimal" || field.dataType === "integer") {
     return formatNumberDisplay(value, display, locale) ?? String(value);
@@ -96,7 +117,13 @@ export function formatFieldDisplay(value: unknown, field: FieldDisplayInfo, loca
     const label = value ? display?.trueLabel : display?.falseLabel;
     if (display?.mode === "text") return label ?? (value ? "是" : "否");
     if (display?.mode === "switch") return `${value ? "●" : "○"} ${label ?? (value ? "是" : "否")}`;
+    if (display?.kind === "bool") return value ? "☑" : "☐";
     return value ? "✓" : "✕";
+  }
+  if (display?.kind === "geoPoint" && typeof value === "object" && "lat" in value && "lon" in value
+    && typeof value.lat === "number" && typeof value.lon === "number") {
+    const digits = Math.max(0, Math.min(12, display.displayScale));
+    return `${value.lat.toFixed(digits)}, ${value.lon.toFixed(digits)}`;
   }
   if (typeof value === "object") { try { return JSON.stringify(value); } catch { return String(value); } }
   return textSummary(value, display?.kind === "editor");

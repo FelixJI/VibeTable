@@ -8,6 +8,7 @@ import type {
   DocumentListLoadedPayload,
   FileDocumentQuery,
 } from "@/contracts";
+import { useWorkspaceProtectionStore } from "@/stores/workspaceProtectionStore";
 import { useHostBridge } from "./bridgeContext";
 
 export type DocumentWorkspaceScope =
@@ -22,8 +23,8 @@ export type DocumentWorkspaceIntent =
   | { readonly type: "document.diffPageRequested"; readonly sessionId: string; readonly cursor: string | null; readonly limit: number }
   | { readonly type: "document.diffCloseRequested"; readonly sessionId: string }
   | { readonly type: "document.listRequested"; readonly scope: DocumentWorkspaceScope; readonly authority: DocumentAuthority; readonly query: FileDocumentQuery }
-  | { readonly type: "document.importRequested"; readonly scope: DocumentWorkspaceScope }
-  | { readonly type: "document.externalDropRequested"; readonly scope: DocumentWorkspaceScope; readonly files: readonly File[] }
+  | { readonly type: "document.importRequested"; readonly scope: DocumentWorkspaceScope; readonly mode?: "folder"; readonly folder?: string }
+  | { readonly type: "document.externalDropRequested"; readonly scope: DocumentWorkspaceScope; readonly files: readonly File[]; readonly folder?: string }
   | { readonly type: "document.dragOutRequested"; readonly handle: string }
   | { readonly type: "document.openRequested"; readonly entryHandle: string }
   | { readonly type: "document.previewRequested"; readonly entryHandle: string }
@@ -44,8 +45,8 @@ export type DocumentWorkspaceIntent =
 
 export interface DocumentWorkspaceService {
   list(scope: DocumentWorkspaceScope, authority: DocumentAuthority, query?: FileDocumentQuery): void;
-  importFiles(scope: DocumentWorkspaceScope): void;
-  externalDrop(scope: DocumentWorkspaceScope, files: readonly File[]): void;
+  importFiles(scope: DocumentWorkspaceScope, mode?: "folder", folder?: string): void;
+  externalDrop(scope: DocumentWorkspaceScope, files: readonly File[], folder?: string): void;
   dragOut(handle: string): void;
   open(entryHandle: string): void;
   preview(entryHandle: string): void;
@@ -75,8 +76,8 @@ export function createDocumentWorkspaceService(
     list: (scope, authority, query = defaultDocumentQuery()) => dispatch({
       type: "document.listRequested", scope, authority, query,
     }),
-    importFiles: (scope) => dispatch({ type: "document.importRequested", scope }),
-    externalDrop: (scope, files) => dispatch({ type: "document.externalDropRequested", scope, files }),
+    importFiles: (scope, mode, folder) => dispatch({ type: "document.importRequested", scope, ...(mode ? { mode } : {}), ...(folder ? { folder } : {}) }),
+    externalDrop: (scope, files, folder) => dispatch({ type: "document.externalDropRequested", scope, files, ...(folder ? { folder } : {}) }),
     dragOut: (handle) => dispatch({ type: "document.dragOutRequested", handle }),
     open: (entryHandle) => dispatch({ type: "document.openRequested", entryHandle }),
     preview: (entryHandle) => dispatch({ type: "document.previewRequested", entryHandle }),
@@ -200,6 +201,7 @@ export function useDocumentWorkspaceService(): {
             return;
           }
           if (generation !== listGeneration) return;
+          const operationError = store.lastErrorCode ? { code: store.lastErrorCode, message: store.lastError, retryImport: store.retryImport } : null;
           store.setPage(
             payload.entries.map((entry) => toStoreEntry(entry, intent.authority)),
             payload.nextCursor,
@@ -207,13 +209,14 @@ export function useDocumentWorkspaceService(): {
             intent.query.cursor !== null,
             preserveSelection,
           );
+          if (operationError?.message) store.setFailed(operationError.message, operationError.code, operationError.retryImport);
           return;
         }
         case "document.importRequested":
-          bridge.notify(intent.type, { scope: intent.scope, originId: currentOriginId() });
+          bridge.notify(intent.type, { scope: intent.scope, ...(intent.mode ? { mode: intent.mode } : {}), ...(intent.folder ? { folder: intent.folder } : {}), originId: currentOriginId() });
           return;
         case "document.externalDropRequested": {
-          const payload = { scope: intent.scope, originId: currentOriginId() };
+          const payload = { scope: intent.scope, ...(intent.folder ? { folder: intent.folder } : {}), originId: currentOriginId() };
           const sentWithFiles = intent.files.length > 0 &&
             bridge.notifyWithAdditionalObjects(intent.type, payload, intent.files);
           if (!sentWithFiles) bridge.notify(intent.type, payload);
@@ -289,8 +292,7 @@ export function useDocumentWorkspaceService(): {
     }
   }
 
-  const unsubscribeChanged = bridge.on("document.workspaceChanged", (payload) => {
-    if (!ownsNotification(payload?.originId)) return;
+  function refreshChangedDocuments(): void {
     void execute({
       type: "document.listRequested",
       scope: lastScope,
@@ -303,10 +305,21 @@ export function useDocumentWorkspaceService(): {
         ? defaultDocumentQuery(store.query)
         : { ...lastListQuery, cursor: null },
     }, true);
+  }
+  const protection = useWorkspaceProtectionStore();
+  const stopWatchingTrees = watch(() => protection.fileTrees, (next, previous) => {
+    if (lastListQuery && store.entries.some(entry => {
+      const tree = next[entry.documentId];
+      return tree && tree !== previous[entry.documentId]
+        && tree.effectiveRevisionId !== entry.effectiveRevisionId;
+    })) refreshChangedDocuments();
+  });
+  const unsubscribeChanged = bridge.on("document.workspaceChanged", (payload) => {
+    if (ownsNotification(payload?.originId)) refreshChangedDocuments();
   });
   const unsubscribeFailed = bridge.on("document.operationFailed", (payload) => {
     if (!ownsNotification(payload.originId)) return;
-    store.setFailed(payload.message, payload.code ?? null);
+    store.setFailed(payload.message, payload.code ?? null, payload.retryImport);
   });
 
   if (getCurrentScope()) {
@@ -314,6 +327,7 @@ export function useDocumentWorkspaceService(): {
       disposed = true;
       retire();
       stopWatchingDiff();
+      stopWatchingTrees();
       if (ownedDiffGeneration === store.currentDiffGeneration()) {
         store.cancelDiff();
         if (ownedDiffSessionId) void releaseDiffSession(ownedDiffSessionId);
@@ -373,7 +387,7 @@ function normalizeCapabilities(values: readonly string[]): readonly DocumentCapa
   const result = new Set<DocumentCapability>();
   for (const value of values) {
     if (
-      value === "open" || value === "preview" || value === "reveal" ||
+      value === "open" || value === "preview" || value === "inlinePreview" || value === "reveal" ||
       value === "history" || value === "relink" || value === "dragOut" ||
       value === "unlink" || value === "diff"
     ) {

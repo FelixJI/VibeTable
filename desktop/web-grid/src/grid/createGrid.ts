@@ -219,7 +219,7 @@ export function headerMenuTitleFormatter(
   trigger.dataset.field = String(params.field ?? "");
   trigger.dataset.testid = "vt-header-menu-trigger";
   trigger.setAttribute("aria-haspopup", "dialog");
-  trigger.setAttribute("aria-label", `按值筛选 ${title}`);
+  trigger.setAttribute("aria-label", t("grid.filter.ariaLabel", { column: title }));
   trigger.addEventListener("click", event => {
     event.stopPropagation();
     event.preventDefault();
@@ -393,6 +393,7 @@ function toColumnDef(
     width: columnMinWidth(col),
     widthGrow: 0,
     minWidth: columnMinWidth(col),
+    headerSortTristate: true,
     headerFilter: "input",
     headerFilterPlaceholder: t("grid.filter.placeholder"),
     headerFilterParams: {
@@ -521,7 +522,7 @@ function toColumnDef(
     case "json":
       return {
         ...def,
-        formatter: jsonValueFormatter,
+        formatter: col.display?.kind === "geoPoint" ? commonFieldFormatter(col) : jsonValueFormatter,
         headerFilterFunc: jsonHeaderFilter,
         cssClass: "vt-json-cell",
       };
@@ -537,6 +538,14 @@ function commonFieldFormatter(column: ColumnSchema): GridCellFormatter {
     const raw = cell.getValue();
     const element = document.createElement("span");
     element.textContent = formatFieldDisplay(raw, column, getLocale());
+    if (column.dataType === "boolean" && column.display?.kind === "bool"
+      && ["default", "checkbox"].includes(column.display.mode)) {
+      element.setAttribute("role", "checkbox");
+      element.setAttribute("aria-readonly", "true");
+      element.setAttribute("aria-checked", raw == null || raw === "" ? "mixed" : String(raw));
+      element.title = raw == null || raw === "" ? "未填写" : raw ? column.display.trueLabel : column.display.falseLabel;
+      return element;
+    }
     if (raw === null || raw === undefined || raw === "" || (column.display?.kind === "select" && Array.isArray(raw) && raw.length === 0)) { element.className = "vt-cell-empty"; return element; }
     if (column.display?.kind === "select") {
       element.textContent = "";
@@ -901,8 +910,6 @@ export function buildOptions(
     // reorder the currently loaded page. useTabulator forwards the events to
     // the host/Lookup authoritative full-dataset query pipeline.
     sortMode: "remote",
-    // 排序三态：升序 → 降序 → 不排序（清除后由后端默认稳定序接管）。
-    headerSortTristate: true,
     filterMode: "remote",
     movableColumns: true,
   };

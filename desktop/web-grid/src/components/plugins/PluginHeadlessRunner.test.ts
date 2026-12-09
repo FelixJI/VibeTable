@@ -100,6 +100,24 @@ describe("PluginHeadlessRunner", () => {
     wrapper.unmount();
   });
 
+  it("collapses a running task without retiring the frame, then closes its successful receipt", async () => {
+    vi.useFakeTimers();
+    const { wrapper, dispatchFromFrame } = mountRunner();
+    try {
+      const frame = wrapper.get("iframe").element;
+      await wrapper.get(".toggle-details").trigger("click");
+      expect(wrapper.get("iframe").element).toBe(frame);
+      expect(wrapper.emitted("close")).toBeUndefined();
+      dispatchFromFrame({ status: "succeeded", summary: "完成" });
+      await Promise.resolve();
+      await vi.advanceTimersByTimeAsync(8000);
+      expect(wrapper.emitted("close")).toHaveLength(1);
+    } finally {
+      wrapper.unmount();
+      vi.useRealTimers();
+    }
+  });
+
   it("treats a bare close as UNKNOWN, never as a write success", async () => {
     const { wrapper, dispatchFromFrame } = mountRunner();
     dispatchFromFrame({});
@@ -204,7 +222,7 @@ describe("PluginHeadlessRunner", () => {
     dispatchFromFrame({ status: "succeeded", summary: "module finished" }); await Promise.resolve();
     expect(wrapper.find("iframe").exists()).toBe(false);
     expect(wrapper.get('[data-task-id="uncertain"]').text()).toContain("写入结果未知");
-    expect(wrapper.get('[data-task-id="saved"]').text()).toContain("succeeded");
+    expect(wrapper.get('[data-task-id="saved"]').text()).toContain("已完成");
     expect(wrapper.find('b[data-state="unknown"]').exists()).toBe(true);
     await wrapper.setProps({ tasks: [success] });
     expect(wrapper.find('[data-task-id="uncertain"]').exists()).toBe(true);
@@ -229,7 +247,7 @@ describe("PluginHeadlessRunner", () => {
     await wrapper.setProps({ tasks: [{ ...runningTask, state: "succeeded" }] });
     dispatchFromFrame({ status: "failed", summary: "模块后续计算失败" }); await Promise.resolve();
     expect(wrapper.get('[data-testid="headless-module-result"]').text()).toContain("模块后续计算失败");
-    expect(wrapper.get('[data-task-id="native-current"]').text()).toContain("succeeded");
+    expect(wrapper.get('[data-task-id="native-current"]').text()).toContain("已完成");
     wrapper.unmount();
   });
 
@@ -255,7 +273,7 @@ describe("PluginHeadlessRunner", () => {
     expect(wrapper.get(".headless-summary").text()).toContain("已保存甲");
     expect(wrapper.get(".headless-summary").text()).toContain("请勿重复执行");
     expect(wrapper.get('[data-task-id="saved"]').text()).toContain("已保存甲");
-    expect(wrapper.get('[data-task-id="other"]').text()).toContain(state);
+    expect(wrapper.get('[data-task-id="other"]').text()).toContain({ failed: "失败", cancelled: "已取消", aborted: "已中止" }[state]);
     wrapper.unmount();
   });
   it.each(["cancelled", "bare-close"])("does not summarize autonomous module %s as total success after a saved Host write", async moduleStatus => {

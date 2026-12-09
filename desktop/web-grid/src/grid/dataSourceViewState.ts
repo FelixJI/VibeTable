@@ -114,6 +114,12 @@ export function createTabulatorDataSourceViewSource(
   return { current: computed(() => createTabulatorDataSourceViewAdapter(grid.value)) };
 }
 
+export function placeCreatedColumn(grid: Pick<TabulatorFull, "getColumn" | "moveColumn">, field: string, anchor: string, side: "left" | "right"): boolean {
+  if (!grid.getColumn(field) || !grid.getColumn(anchor)) return false;
+  grid.moveColumn(field, anchor, side === "right");
+  return true;
+}
+
 function isDataField(field: string): boolean {
   return field !== "rowKey" && field !== ROW_NUMBER_FIELD && !field.startsWith("__");
 }

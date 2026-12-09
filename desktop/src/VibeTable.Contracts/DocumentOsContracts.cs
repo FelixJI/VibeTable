@@ -10,7 +10,9 @@ public sealed record DocumentOperationFailedPayload(
     [property: JsonPropertyName("message")] string Message,
     [property: JsonPropertyName("code")] string? Code = null,
     [property: JsonPropertyName("originId"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    string? OriginId = null);
+    string? OriginId = null,
+    [property: JsonPropertyName("retryImport"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    bool RetryImport = false);
 
 public sealed record DocumentWorkspaceChangedPayload(
     [property: JsonPropertyName("reason")] string Reason,

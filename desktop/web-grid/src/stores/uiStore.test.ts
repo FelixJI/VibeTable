@@ -23,6 +23,16 @@ describe("uiStore", () => {
     expect(localStorage.getItem("vt:theme")).toBeNull();
   });
 
+  it("restores the selected palette independently of the host light/dark preference", () => {
+    useUiStore().setPalette("forest");
+    setActivePinia(createPinia());
+    expect(useUiStore().palette).toBe("forest");
+    expect(useUiStore().themeMode).toBe("system");
+    localStorage.setItem("vt:palette", "retired-palette");
+    setActivePinia(createPinia());
+    expect(useUiStore().palette).toBe("blue");
+  });
+
   it("openCreate/closeCreate toggles createModalOpen", () => {
     const s = useUiStore();
     s.openCreate();

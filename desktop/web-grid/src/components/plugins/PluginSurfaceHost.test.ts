@@ -75,6 +75,21 @@ describe("PluginSurfaceHost", () => {
     send("action", { service: "ui", requestId: "back-2", method: "navigation.back", params: {} });
     expect(back).toHaveBeenCalledWith("surface-1");
     expect(post.mock.calls.at(-1)?.[0].payload).toMatchObject({ requestId: "back-2", result: { navigated: true } });
+    vi.useFakeTimers();
+    try {
+      for (const id of ["first", "second"]) {
+        send("action", { service: "ui", requestId: id, method: "notification.show", params: { message: id } });
+      }
+      await Promise.resolve();
+      await wrapper.get(".plugin-notices button").trigger("click");
+      expect(wrapper.get(".plugin-notices").text()).not.toContain("first");
+      expect(wrapper.get(".plugin-notices").text()).toContain("second");
+      await vi.advanceTimersByTimeAsync(8000);
+      expect(wrapper.find(".plugin-notices").exists()).toBe(false);
+    } finally {
+      wrapper.unmount();
+      vi.useRealTimers();
+    }
   });
 
   it("uses the fixed sandbox and sends a token-bound theme envelope", async () => {

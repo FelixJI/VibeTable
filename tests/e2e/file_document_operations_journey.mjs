@@ -449,7 +449,7 @@ export async function runFileRevisionLeavesJourney(page, recorder, runtime, help
   await fs.writeFile(path.join(runtime.controlsDir, "file-upgrade-source.txt"), `${upload}\n`, "utf8");
   const upgraded = await helpers.replicaUiMethod(page, recorder, "fileHistory.upgrade", () =>
     treeUi.locator(`[data-revision-id="${autosaves[0]}"]`)
-      .getByRole("button", { name: /^(从此升级|Upgrade from here)$/ }).click());
+      .getByRole("button", { name: /^(选择文件建立分支|Branch from file)$/ }).click());
   const branch = await tree(page, helpers, document.documentId);
   requireAppendedRevision(previous, branch, {
     id: upgraded.result.revisionId, parent: autosaves[0], kind: "formal",
@@ -467,7 +467,7 @@ export async function runFileRevisionLeavesJourney(page, recorder, runtime, help
     await leaf.getAttribute("aria-current") !== "true"
       && !branch.revisions.some(item => item.parentRevisionId === autosaves[1]));
   const restored = await helpers.replicaUiMethod(page, recorder, "fileHistory.restore", () =>
-    leaf.getByRole("button", { name: /^(恢复为新版本|Restore as new version)$/ }).click());
+    leaf.getByRole("button", { name: /^(用此内容创建新版|Create version with this content|将此修订保存为正式版本|Save revision as a formal version)$/ }).click());
   const afterRestore = await tree(page, helpers, document.documentId);
   requireAppendedRevision(branch, afterRestore, { id: restored.result.revisionId,
     parent: branch.effectiveRevisionId, kind: "restore", source: autosaves[1] });

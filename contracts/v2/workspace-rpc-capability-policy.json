@@ -40,6 +40,8 @@
     {"method": "workspaceSearch.rebuild", "capabilityId": "workspace-search", "audience": "rendererPublic"},
     {"method": "workspaceSearch.cancel", "capabilityId": "workspace-search", "audience": "rendererPublic"},
     {"method": "fileHistory.applyPendingChange", "capabilityId": "file-history", "audience": "rendererPublic"},
+    {"method": "fileHistory.folders", "capabilityId": "file-history", "audience": "rendererPublic"},
+    {"method": "fileHistory.organize", "capabilityId": "file-history", "audience": "rendererPublic"},
     {"method": "fileHistory.unlink", "capabilityId": "file-history", "audience": "rendererPublic"},
     {"method": "fileHistory.relink", "capabilityId": "file-history", "audience": "rendererPublic"},
     {"method": "fileHistory.readTree", "capabilityId": "file-history", "audience": "rendererPublic"},

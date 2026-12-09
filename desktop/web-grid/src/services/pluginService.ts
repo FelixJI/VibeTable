@@ -1,4 +1,5 @@
 import { ref } from "vue";
+import { t } from "@/i18n";
 import type {
   PluginAction,
   PluginActionAvailability,
@@ -501,6 +502,15 @@ export function usePluginService(): PluginService {
       && (!original || store.plugins.some(plugin => plugin.pluginId === pluginId
         && plugin.installationId === original.installationId && plugin.revision === original.revision));
     const retired = { available: false, reasons: [] };
+    const protectHeadless = (application: boolean) => {
+      const active = store.actionOpen && store.describedAction?.presentation === "headless";
+      if (active && !application) {
+        const error = new Error(t("plugins.finishBackgroundAction"));
+        store.fail(error);
+        throw error;
+      }
+      return active;
+    };
     try {
       if (original?.manifest.compatibility.pluginApi === "3.x") {
         const { receipt, result } = startCatalogRead(isCurrent);
@@ -520,6 +530,10 @@ export function usePluginService(): PluginService {
       // token here, right before the describe is posted (its only set point), and the describe names it so
       // the Host promotes that session and no other; a session the catalog issues later is never promoted
       // by an older click. Without a token (legacy Host projection, 2.x) the Host binds by key.
+      // Describing an action can bind its native invocation context. Reject it before that side effect.
+      const currentAction = store.plugins.find(item => item.pluginId === pluginId)?.manifest.actions
+        .find(item => item.actionId === actionId);
+      protectHeadless(currentAction?.presentation === "application");
       surfaceToken = currentSurfaceToken();
       guard?.confirm?.(surfaceToken);
       const availability = await call<"plugin.action.describe", PluginActionAvailability>(
@@ -547,7 +561,10 @@ export function usePluginService(): PluginService {
       }
       const description = projectAction(plugin, action, context.locale);
       const application = description.presentation === "application";
-      store.beginAction(description, context, openPanel && !application);
+      // Application navigation uses its own viewport. Keep a live headless action's frame and command context.
+      if (!protectHeadless(application)) {
+        store.beginAction(description, context, openPanel && !application);
+      }
       if (application && openPanel) ui.openPluginApp({
         pluginId, actionId, installationId: plugin.installationId ?? null, revision: plugin.revision, surfaceToken,
       });

@@ -153,6 +153,17 @@ describe("workspace v2 strict contracts", () => {
       .toThrow("rpc catalog index and cases do not match");
   });
 
+  it("accepts a declared query folder and rejects extra query keys", () => {
+    const catalog = structuredClone(fixture("rpc-catalog.json")) as {
+      rpcCases: { method: string; request: { params: Record<string, unknown> } }[];
+    };
+    const query = catalog.rpcCases.find(item => item.method === "fileHistory.queryDocuments")!;
+    query.request.params.folder = "reports";
+    expect(() => parseRpcContractCatalogV2(catalog)).not.toThrow();
+    query.request.params.undeclaredFolder = "reports";
+    expect(() => parseRpcContractCatalogV2(catalog)).toThrow("does not match its closed schema");
+  });
+
   it("accepts boolean schemas and typed maps but rejects invalid map values", () => {
     const catalog = structuredClone(fixture("rpc-catalog.json")) as {
       rpcCases: Array<{

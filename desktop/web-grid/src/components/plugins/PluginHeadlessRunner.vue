@@ -21,6 +21,7 @@ const emit = defineEmits<{
 const surface = computed(() => props.description.surface);
 const moduleOutcome = ref<{ status: HeadlessOutcomeStatus; summary: string }>({ status: "running", summary: "" });
 const stopped = ref(false);
+const collapsed = ref(false);
 const cancelRequested = ref(false);
 const receivedTasks = computed(() => (props.tasks ?? (props.task ? [props.task] : [])).filter(task =>
   Boolean(surface.value?.surfaceToken) && task.surfaceToken === surface.value?.surfaceToken
@@ -63,6 +64,12 @@ const outcome = computed(() => {
 });
 // A Host task terminal is not module completion: one frame may have many requests.
 const frameMounted = computed(() => !stopped.value && surface.value !== null);
+
+watch(() => outcome.value.status, (status, _, onCleanup) => {
+  if (status !== "succeeded" || currentTasks.value.some(task => task.result?.warnings.length)) return;
+  const timer = window.setTimeout(() => emit("close"), 8000);
+  onCleanup(() => window.clearTimeout(timer));
+});
 
 const statusLabel = computed(() => {
   switch (outcome.value.status) {
@@ -126,6 +133,10 @@ function cancelRun(): void {
       </div>
       <b :data-state="outcome.status">{{ statusLabel }}</b>
     </header>
+    <button v-if="outcome.status === 'running'" class="toggle-details" type="button" :aria-expanded="!collapsed" @click="collapsed = !collapsed">
+      {{ collapsed ? "展开任务" : "收起任务，继续使用工作区" }}
+    </button>
+    <div v-show="!collapsed || outcome.status !== 'running'" class="headless-details">
     <p v-if="outcome.summary" class="headless-summary">{{ outcome.summary }}</p>
     <p v-else>插件正在后台受限环境中执行，不展示界面。</p>
     <p v-if="currentTasks.length && stopped && moduleOutcome.status !== 'running'" data-testid="headless-module-result">
@@ -146,13 +157,14 @@ function cancelRun(): void {
         @click="emit('close')"
       >关闭</button>
     </div>
+    </div>
     <PluginSurfaceHost
       v-if="frameMounted && surface"
       :src="surface.src"
       :surface-token="surface.surfaceToken"
       :title="description.title"
       :theme="theme"
-        :navigate-back="navigateBack"
+      :navigate-back="navigateBack"
       :tasks="currentTasks"
       :show-tasks="false"
       variant="headless"
@@ -161,7 +173,7 @@ function cancelRun(): void {
       @resolve="(decision, taskId) => emit('resolve', decision, taskId)"
       @cancel="cancelTask"
     />
-    <PluginTaskList :tasks="currentTasks" variant="headless"
+    <PluginTaskList v-show="!collapsed || outcome.status !== 'running'" :tasks="currentTasks" variant="headless"
       @cancel="cancelTask" @resolve="(decision, taskId) => emit('resolve', decision, taskId)" />
     <p v-if="!surface" class="headless-error" role="alert">无界面动作没有可用的受限执行环境，请重新触发。</p>
   </section>
@@ -169,6 +181,9 @@ function cancelRun(): void {
 
 <style scoped>
 .headless-runner { display: flex; width: min(520px, calc(100vw - 48px)); flex-direction: column; gap: 10px; padding: 16px; border: 1px solid var(--vt-border); border-radius: var(--vt-radius-lg); background: var(--vt-bg); box-shadow: 0 22px 60px rgb(15 23 42 / 24%); }
+.headless-details { display: grid; gap: 10px; }
+.toggle-details { align-self: flex-end; }
+.headless-runner .toggle-details, .headless-actions button { color: var(--vt-fg); font: inherit; border-radius: var(--vt-radius-sm); border: 1px solid var(--vt-border); background: var(--vt-bg); }
 .headless-runner header { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .headless-runner header div { display: grid; gap: 3px; }
 .headless-runner strong { font-size: var(--vt-font-body); }

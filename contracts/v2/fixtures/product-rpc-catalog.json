@@ -1820,6 +1820,23 @@
                 ],
                 "default": null
               },
+              "separators": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "maxLength": 8,
+                      "pattern": "^[^\u0000\r\n]*$",
+                      "type": "string"
+                    },
+                    "maxItems": 2,
+                    "type": "array"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
               "order": {
                 "anyOf": [
                   {
@@ -3409,6 +3426,23 @@
                       "yyyyMMdd",
                       null
                     ]
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "separators": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "maxLength": 8,
+                      "pattern": "^[^\u0000\r\n]*$",
+                      "type": "string"
+                    },
+                    "maxItems": 2,
+                    "type": "array"
                   },
                   {
                     "type": "null"
@@ -5867,6 +5901,23 @@
                 ],
                 "default": null
               },
+              "separators": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "maxLength": 8,
+                      "pattern": "^[^\u0000\r\n]*$",
+                      "type": "string"
+                    },
+                    "maxItems": 2,
+                    "type": "array"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
               "order": {
                 "anyOf": [
                   {
@@ -7191,6 +7242,23 @@
                       "yyyyMMdd",
                       null
                     ]
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "separators": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "maxLength": 8,
+                      "pattern": "^[^\u0000\r\n]*$",
+                      "type": "string"
+                    },
+                    "maxItems": 2,
+                    "type": "array"
                   },
                   {
                     "type": "null"
@@ -19841,6 +19909,24 @@
                 "default": null,
                 "title": "Dateformat"
               },
+              "separators": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "maxLength": 8,
+                      "pattern": "^[^\u0000\r\n]*$",
+                      "type": "string"
+                    },
+                    "maxItems": 2,
+                    "type": "array"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Separators"
+              },
               "order": {
                 "anyOf": [
                   {
@@ -24673,6 +24759,23 @@
                       "yyyyMMdd",
                       null
                     ]
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "separators": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "maxLength": 8,
+                      "pattern": "^[^\u0000\r\n]*$",
+                      "type": "string"
+                    },
+                    "maxItems": 2,
+                    "type": "array"
                   },
                   {
                     "type": "null"

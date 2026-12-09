@@ -1,4 +1,5 @@
 import { computed, watchEffect } from "vue";
+import { accentPalettes } from "@/design-tokens/theme";
 import { useUiStore } from "@/stores/uiStore";
 import type { SystemBaseTheme, ThemeMode } from "@/stores/uiStore";
 
@@ -21,6 +22,13 @@ export function useTheme() {
 
   watchEffect(() => {
     if (typeof document === "undefined") return;
+    const colors = ui.palette === "blue" ? null : accentPalettes[ui.palette][isDark.value ? "dark" : "light"];
+    const style = document.documentElement.style;
+    [50, 100, 200, 300, 500, 600, 700].forEach((shade, index) => {
+      const token = `--vt-color-primary-${shade}`;
+      if (colors) style.setProperty(token, colors[index]!);
+      else style.removeProperty(token);
+    });
     document.documentElement.classList.toggle("dark", isDark.value);
     // Forced-colors sync: the Host's high-contrast projection drives the same
     // state the browser would derive from the OS, exposed as a hook for
@@ -29,6 +37,7 @@ export function useTheme() {
   });
 
   return {
+    palette: computed(() => ui.palette),
     mode: computed<ThemeMode>(() => ui.themeMode),
     isDark,
     systemTheme: computed<SystemBaseTheme | null>(() => ui.systemTheme),

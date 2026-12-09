@@ -154,7 +154,7 @@ export function buildReleaseNoteSections(
     }
     const section: ReleaseNoteSection = {
       version: release.version,
-      title: release.title,
+      title: [release.version, `v${release.version}`].includes(release.title.trim()) ? "" : release.title.trim(),
       publishedAt: release.publishedAt ?? existing?.publishedAt ?? null,
       releaseUrl: release.releaseUrl || existing?.releaseUrl || "",
       blocks,

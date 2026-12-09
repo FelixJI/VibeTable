@@ -31,7 +31,7 @@
   --vt-gray-100: #f2f3f5;
   --vt-gray-200: #e5e6eb;
   --vt-gray-300: #c9cdd4;
-  --vt-gray-400: #646f7d;
+  --vt-gray-400: #586372;
   --vt-gray-500: #4e5969;
   --vt-gray-600: #272e3b;
 
@@ -44,7 +44,7 @@
   --vt-fg-secondary: var(--vt-gray-500);
   --vt-fg-muted:  var(--vt-gray-400);
   --vt-fg-subtle: var(--vt-gray-400);
-  --vt-fg-placeholder: #717b89;
+  --vt-fg-placeholder: #616c7a;
   --vt-fg-accent: var(--vt-color-primary-700);
   --vt-fg-accent-strong: var(--vt-color-primary-600);
   --vt-text-secondary: var(--vt-fg-secondary);

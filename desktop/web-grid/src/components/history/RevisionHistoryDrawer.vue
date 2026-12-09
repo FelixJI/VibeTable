@@ -41,7 +41,7 @@ import type { NamedRevisionAction, NamedRevisionState } from "@/composables/useN
 
 const props = withDefaults(defineProps<{
   namedRevisions?: NamedRevisionState;
-  fieldOptions?: readonly { label: string; value: string }[];
+  fieldOptions?: readonly { label: string; value: string; fieldId?: string }[];
 }>(), { fieldOptions: () => [] });
 
 const emit = defineEmits<{
@@ -80,7 +80,7 @@ const title = computed(() => t(`history.title.${store.scope}`));
 const scopeLabel = computed(() => {
   if (store.scope === "row") return t("history.scope.row", { item: store.itemId ?? "—" });
   if (store.scope === "cell") {
-    return t("history.scope.cell", { item: store.itemId ?? "—", field: store.field ?? "—" });
+    return t("history.scope.cell", { item: store.itemId ?? "—", field: store.field ? fieldLabel(store.field) : "—" });
   }
   return t(`history.scope.${store.scope}`);
 });
@@ -147,6 +147,35 @@ function recordsFor(changeSet: HistoryChangeSet): readonly HistoryRecordChange[]
   }];
 }
 
+const fieldLabels = computed(() => {
+  const labels = new Map<string, string>();
+  for (const option of props.fieldOptions ?? []) {
+    labels.set(option.value, option.label);
+    if (option.fieldId) labels.set(option.fieldId, option.label);
+  }
+  return labels;
+});
+function fieldLabel(field: string): string {
+  const label = fieldLabels.value.get(field) ?? field;
+  return /^(?:fld_|f_|__vibetable)/i.test(label) ? t("history.legacyField") : label;
+}
+function changedFieldLabels(change: HistoryChangeSet): string {
+  const fields = new Set<string>();
+  for (const record of recordsFor(change)) {
+    for (const item of [...record.scalarChanges, ...record.relationChanges]) fields.add(fieldLabel(item.field));
+  }
+  return [...fields].join("、");
+}
+
+function recordName(label?: string | null, id?: string | null): string | null {
+  return label && label !== id ? label : null;
+}
+function actorName(actor: HistoryChangeSet["actor"]): string {
+  const name = actor.displayName;
+  if (["desktop-user", "local-user"].includes(name || actor.userId || "")) return t("history.localUser");
+  return name && name !== actor.userId ? name : t("history.unknownActor");
+}
+
 function actionLabel(action: string): string {
   const normalized = action.toLocaleLowerCase();
   if (normalized.includes("create")) return t("history.action.create");
@@ -190,12 +219,12 @@ function formatValue(value: unknown): string {
 }
 
 function relationBefore(change: HistoryRecordChange["relationChanges"][number]): string {
-  return change.beforeDisplayValue ?? change.beforeItemId ?? t("history.null");
+  return change.beforeDisplayValue ?? (change.beforeItemId ? t("history.unnamedRelation") : t("history.null"));
 }
 
 function relationAfter(change: HistoryRecordChange["relationChanges"][number]): string {
   if (change.targetAvailable === false) return t("history.unavailableValue");
-  return change.afterDisplayValue ?? change.displayValue ?? change.afterItemId ?? t("history.null");
+  return change.afterDisplayValue ?? change.displayValue ?? (change.afterItemId ? t("history.unnamedRelation") : t("history.null"));
 }
 
 function submitSearch(): void {
@@ -403,12 +432,12 @@ function closeDrawer(): void {
                 class="entry-header"
                 :data-testid="`history-entry-${changeSet.rootRevisionId}`"
               >
-                <span class="timeline-dot" :class="`is-${actionType(changeSet.action)}`"></span>
                 <div class="entry-title">
                   <span>
                     <NTag size="small" :bordered="false" :type="actionType(changeSet.action)">{{ actionLabel(changeSet.action) }}</NTag>
-                    <strong>{{ changeSet.recordLabel || recordsFor(changeSet)[0]?.recordLabel || t('history.unknownRecord') }}</strong>
+                    <strong>{{ recordName(changeSet.recordLabel, changeSet.itemId) || recordName(recordsFor(changeSet)[0]?.recordLabel, recordsFor(changeSet)[0]?.itemId) || t('history.unknownRecord') }}</strong>
                   </span>
+                  <p v-if="changedFieldLabels(changeSet)" class="changed-fields">{{ changedFieldLabels(changeSet) }}</p>
                   <small :data-testid="`history-entry-meta-${changeSet.rootRevisionId}`">
                     <span class="meta-item">
                       <NIcon :size="12"><Clock3 /></NIcon>
@@ -417,7 +446,7 @@ function closeDrawer(): void {
                     <i></i>
                     <span class="meta-item">
                       <NIcon :size="12"><UserRound /></NIcon>
-                      {{ changeSet.actor.displayName || t('history.unknownActor') }}
+                      {{ actorName(changeSet.actor) }}
                     </span>
                     <template v-if="(changeSet.affectedRecords || recordsFor(changeSet).length) > 1">
                       <i></i>
@@ -434,8 +463,7 @@ function closeDrawer(): void {
               <section v-for="record in recordsFor(changeSet)" :key="record.revisionId" class="record-change">
                 <header>
                   <div class="record-identity">
-                    <strong>{{ record.recordLabel || record.itemId || t('history.unknownRecord') }}</strong>
-                    <span>{{ t('history.revision', { id: record.revisionId }) }}</span>
+                    <strong>{{ recordName(record.recordLabel, record.itemId) || t('history.unknownRecord') }}</strong>
                   </div>
                   <div class="record-actions">
                     <NTag
@@ -461,13 +489,13 @@ function closeDrawer(): void {
                 </header>
                 <div class="diff-table">
                   <div v-for="change in record.scalarChanges" :key="`s-${change.field}`" class="diff-row">
-                    <code>{{ change.field }}</code>
+                    <code>{{ fieldLabel(change.field) }}</code>
                     <span class="diff-value before">{{ formatValue(change.before) }}</span>
                     <NIcon :size="13"><ArrowRight /></NIcon>
                     <span class="diff-value after">{{ formatValue(change.after) }}</span>
                   </div>
                   <div v-for="change in record.relationChanges" :key="`r-${change.field}`" class="diff-row relation">
-                    <code>{{ change.field }}</code>
+                    <code>{{ fieldLabel(change.field) }}</code>
                     <span class="diff-value before">{{ relationBefore(change) }}</span>
                     <NIcon :size="13"><ArrowRight /></NIcon>
                     <span class="diff-value after">{{ relationAfter(change) }}</span>
@@ -511,13 +539,13 @@ function closeDrawer(): void {
       <p class="restore-hint">{{ t('history.restorePreviewHint') }}</p>
       <div class="preview-diffs">
         <div v-for="change in store.preview.scalarChanges" :key="change.field" class="diff-row">
-          <code>{{ change.field }}</code>
+          <code>{{ fieldLabel(change.field) }}</code>
           <span class="diff-value before">{{ formatValue(change.before) }}</span>
           <NIcon :size="13"><ArrowRight /></NIcon>
           <span class="diff-value after">{{ formatValue(change.after) }}</span>
         </div>
         <div v-for="change in store.preview.relationChanges" :key="change.field" class="diff-row relation">
-          <code>{{ change.field }}</code>
+          <code>{{ fieldLabel(change.field) }}</code>
           <span class="diff-value before">{{ relationBefore(change) }}</span>
           <NIcon :size="13"><ArrowRight /></NIcon>
           <span class="diff-value after">{{ relationAfter(change) }}</span>
@@ -570,18 +598,13 @@ function closeDrawer(): void {
 .state-icon.danger { color: var(--vt-color-danger); background: color-mix(in srgb, var(--vt-color-danger) 10%, transparent); }
 .history-empty { padding-top: 92px; }
 .history-empty :deep(.n-empty__extra) { max-width: 280px; color: var(--vt-fg-muted); font-size: var(--vt-font-caption); text-align: center; }
-.timeline { position: relative; padding: 6px 0 20px 12px; }
-.timeline::before { position: absolute; top: 24px; bottom: 24px; left: 17px; width: 1px; background: var(--vt-border); content: ""; }
+.timeline { position: relative; padding: 6px 0 20px; }
 .timeline :deep(.n-collapse-item__header) { padding: 8px 0 !important; }
 .timeline :deep(.n-collapse-item__header-main) { min-width: 0; }
 .timeline :deep(.n-collapse-item__content-inner) { padding: 0 0 6px 20px; }
 .entry-header { display: flex; align-items: center; width: 100%; min-width: 0; gap: 9px; }
-.timeline-dot { z-index: 1; width: 11px; height: 11px; flex: 0 0 11px; border: 2px solid var(--vt-bg-elevated); border-radius: 50%; box-shadow: 0 0 0 1px var(--vt-border); background: var(--vt-gray-400); }
-.timeline-dot.is-success { background: var(--vt-color-success); }
-.timeline-dot.is-warning { background: var(--vt-color-warning); }
-.timeline-dot.is-error { background: var(--vt-color-danger); }
-.timeline-dot.is-info { background: var(--vt-color-info); }
 .entry-title { display: flex; flex: 1 1 auto; min-width: 0; flex-direction: column; gap: 3px; }
+.changed-fields { margin: 0; color: var(--vt-fg-secondary); overflow-wrap: anywhere; font-size: var(--vt-font-caption); }
 .entry-title > span { display: flex; align-items: center; min-width: 0; gap: 7px; }
 .entry-title strong { overflow: hidden; font-size: var(--vt-font-body); font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
 .entry-title small { display: flex; min-width: 0; flex-wrap: wrap; align-items: center; gap: 4px; color: var(--vt-fg-muted); font-size: 11px; font-weight: 400; font-variant-numeric: tabular-nums; line-height: 16px; }

@@ -35,6 +35,8 @@ describe("common field display stays separate from stored values", () => {
     expect(format("2026-03-08T07:00:00Z", "datetime", { timezone: "America/New_York", precision: "second" })).toBe("2026-03-08 03:00:00");
     expect(format("2026-11-01T05:30:00Z", "datetime", { timezone: "America/New_York" })).toBe("2026-11-01 01:30");
     expect(format("2026-11-01T06:30:00Z", "datetime", { timezone: "America/New_York" })).toBe("2026-11-01 01:30");
+    expect(format("2026-03-08", "date", { mode: "slash" })).toBe("2026/03/08");
+    expect(format("2026-03-08", "date", { mode: "long" })).toBe("2026年3月8日");
     expect(format("09:30:15.125", "time", { precision: "minute" })).toBe("09:30");
     expect(format("09:30:15.125", "time", { precision: "millisecond" })).toBe("09:30:15.125");
   });
@@ -70,6 +72,14 @@ describe("common field display stays separate from stored values", () => {
     expect(render([], enumColumn).textContent).toBe("—");
     expect(render([], enumColumn).classList.contains("vt-cell-empty")).toBe(true);
     const jsonColumn: ColumnSchema = { ...base, dataType: "json", display: { ...display, kind: "json", preset: "" } };
+    const geoColumn = { ...jsonColumn, display: { ...display, kind: "geoPoint" as const, displayScale: 3 } };
+    const point = { lat: 31.2304, lon: 121.4737 };
+    expect(render(point, geoColumn).textContent).toBe("31.230, 121.474");
+    expect(displayValue(point, geoColumn)).toBe("31.230, 121.474");
+    const checkbox = { ...base, dataType: "boolean" as const, display: { ...display, kind: "bool" as const, mode: "default" } };
+    expect(render(null, checkbox).getAttribute("aria-checked")).toBe("mixed");
+    expect(render(false, checkbox).getAttribute("aria-checked")).toBe("false");
+    expect(render(true, checkbox).getAttribute("aria-checked")).toBe("true");
     const jsonArray = render([], jsonColumn);
     expect(jsonArray.textContent).toBe("[…] · 0 项");
     expect(jsonArray.classList.contains("vt-cell-empty")).toBe(false);

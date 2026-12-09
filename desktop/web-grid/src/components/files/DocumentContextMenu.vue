@@ -2,13 +2,13 @@
 import { computed, h, onBeforeUnmount, onMounted } from "vue";
 import type { Component, HTMLAttributes } from "vue";
 import { NDropdown, NIcon, type DropdownOption } from "naive-ui";
-import { ExternalLink, Eye, FolderSearch, History, LocateFixed, Trash2 } from "@lucide/vue";
+import { ExternalLink, Eye, FolderSearch, History, LocateFixed, Trash2, FileText, Info } from "@lucide/vue";
 import type { DocumentCapability, DocumentEntry } from "@/stores/documentWorkspaceStore";
 import { t } from "@/i18n";
 
 const props = defineProps<{ entry: DocumentEntry; x: number; y: number }>();
 const emit = defineEmits<{
-  action: [action: DocumentCapability, entry: DocumentEntry];
+  action: [action: DocumentCapability | "openWith" | "properties" | "copy" | "cut" | "export" | "paste", entry: DocumentEntry];
   close: [];
 }>();
 
@@ -37,8 +37,17 @@ const options = computed<DropdownOption[]>(() => {
   const items: DropdownOption[] = [];
   if (capabilities.includes("open")) {
     items.push({ key: "open", label: t("files.action.open"), icon: menuIcon(ExternalLink), props: { role: "menuitem" } });
+    items.push({ key: "openWith", label: t("files.action.openWith"), icon: menuIcon(ExternalLink), props: { role: "menuitem" } });
   }
-  if (capabilities.includes("preview")) {
+  if (capabilities.includes("inlinePreview")) {
+    items.push({ key: "inlinePreview", label: t("files.action.asText"), icon: menuIcon(FileText), props: { role: "menuitem" } });
+  }
+  items.push({ key: "properties", label: t("files.action.properties"), icon: menuIcon(Info), props: { role: "menuitem" } });
+  for (const key of ["copy", "cut", "export", "paste"] as const) {
+    if (key === "paste" || (key === "cut" ? capabilities.includes("unlink") : capabilities.includes("dragOut")))
+      items.push({ key, label: t(`files.transfer.${key}`), props: { role: "menuitem" } });
+  }
+  if (capabilities.includes("preview") || capabilities.includes("inlinePreview")) {
     items.push({ key: "preview", label: t("files.action.preview"), icon: menuIcon(Eye), props: { role: "menuitem" } });
   }
   if (capabilities.includes("reveal") || capabilities.includes("relink")) {
@@ -60,7 +69,7 @@ const options = computed<DropdownOption[]>(() => {
 });
 
 function onSelect(key: string | number): void {
-  emit("action", key as DocumentCapability, props.entry);
+  emit("action", key as DocumentCapability | "openWith" | "properties" | "copy" | "cut" | "export" | "paste", props.entry);
 }
 </script>
 

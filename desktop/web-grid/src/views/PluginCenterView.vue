@@ -11,7 +11,7 @@ import { useWorkspaceSessionStore } from "@/stores/workspaceSessionStore";
 import { useWorkspaceStore } from "@/stores/workspaceStore";
 import { useTableStore } from "@/stores/tableStore";
 import { projectPluginTheme } from "@/components/plugins/pluginTheme";
-import { permissionDeclarations } from "@/services/pluginPermissionDeclarations";
+import { permissionDeclarations, permissionOverview } from "@/services/pluginPermissionDeclarations";
 import { publicCapabilityPolicy } from "@/services/publicCapabilityPolicy";
 import { t } from "@/i18n";
 import { useHostBridge } from "@/services/bridgeContext";
@@ -182,6 +182,7 @@ async function confirmUninstall(): Promise<void> {
 watch(() => [plugin.value?.pluginId, plugin.value?.installationId, plugin.value?.revision, store.projectKey], cancelUninstall, { flush: "sync" });
 const theme = computed(() => projectPluginTheme({
   effectiveTheme: ui.effectiveTheme,
+  palette: ui.palette,
   locale: ui.locale,
   density: ui.density,
 }));
@@ -437,6 +438,9 @@ onBeforeUnmount(() => { cancelPluginPreservation(); service.dispose(); });
       </div>
       <div class="plan-body">
         <div><small>{{ t("pluginCenter.plan.packageHash") }}</small><code>{{ store.installPlan.packageHash }}</code></div>
+        <ul class="permission-overview">
+          <li v-for="(scope, index) in permissionOverview(store.installPlan.manifest.permissions)" :key="index">{{ scope }}</li>
+        </ul>
         <details v-if="planPermissions.length" :key="store.installPlan.planId" class="plan-permissions">
           <summary>{{ t("pluginCenter.plan.permissions") }} · {{ planPermissions.length }} 项声明</summary>
           <ul><li v-for="item in planPermissions" :key="item">{{ item }}</li></ul>
@@ -455,7 +459,7 @@ onBeforeUnmount(() => { cancelPluginPreservation(); service.dispose(); });
         <div v-if="store.installPlan.blockingReasons?.length" role="alert" data-testid="plugin-install-blocked">
           此插件需要迁移后才能安装：{{ store.installPlan.blockingReasons.map(blockerLabel).join(' · ') }}
         </div>
-        <div><small>{{ t("pluginCenter.plan.workspaceRevision") }}</small><code>{{ store.installPlan.projectRevision }}</code></div>
+        <div><small>{{ t("pluginCenter.plan.workspaceRevision") }}</small><p>{{ t("pluginCenter.plan.revisionHint", { revision: store.installPlan.projectRevision }) }}</p></div>
       </div>
       <div class="plan-actions">
         <button data-testid="plugin-install-cancel" type="button" class="quiet-button" @click="cancelPlan">取消</button>
@@ -524,7 +528,7 @@ onBeforeUnmount(() => { cancelPluginPreservation(); service.dispose(); });
 
         <section class="detail-section package-facts">
           <header><h3>包与权限</h3></header>
-          <dl><div><dt>包哈希</dt><dd><code>{{ plugin.packageHash }}</code></dd></div><div><dt>权限声明</dt><dd><span v-for="permission in permissions(plugin)" :key="permission" class="permission-chip">{{ permission }}</span><em v-if="!permissions(plugin).length">无额外权限</em></dd></div></dl>
+          <dl><div><dt>包哈希</dt><dd><code>{{ plugin.packageHash }}</code></dd></div><div><dt>权限声明</dt><dd><ul class="permission-overview"><li v-for="(scope, index) in permissionOverview(plugin.manifest.permissions)" :key="index">{{ scope }}</li></ul><details v-if="permissions(plugin).length"><summary>完整权限声明</summary><span v-for="permission in permissions(plugin)" :key="permission" class="permission-chip">{{ permission }}</span></details><em v-if="!permissions(plugin).length">无额外权限</em></dd></div></dl>
         </section>
 
         <section class="detail-section audit-log">
@@ -609,6 +613,8 @@ onBeforeUnmount(() => { cancelPluginPreservation(); service.dispose(); });
 .plan-body small { display: block; }
 .plan-body p, .plan-body ul { margin: 4px 0 0; }
 .plan-body ul { padding-inline-start: 20px; }
+.permission-overview { grid-column: 1 / -1; margin: 0; padding-inline-start: 20px; line-height: 1.6; overflow-wrap: anywhere; }
+.permission-overview:empty { display: none; }
 .plan-permissions { grid-column: 1 / -1; }
 .plan-permissions summary { color: var(--vt-fg); font-weight: 600; }
 .plan-body [role="alert"] { color: var(--vt-color-danger); }

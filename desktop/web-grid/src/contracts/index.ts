@@ -1589,6 +1589,7 @@ export type WebMessageType =
   | "document.importRequested"
   | "document.externalDropRequested"
   | "document.dragOutRequested"
+  | "document.transferRequested"
   | "document.openRequested"
   | "document.previewRequested"
   | "document.diffRequested"
@@ -2291,8 +2292,9 @@ export interface WebPayloadMap {
   "document.importRequested": DocumentImportRequestedPayload;
   "document.externalDropRequested": DocumentImportRequestedPayload;
   "document.dragOutRequested": DocumentOpaqueHandlePayload;
-  "document.openRequested": DocumentHandlePayload;
-  "document.previewRequested": DocumentHandlePayload;
+  "document.transferRequested": { readonly action: "copy" | "export" | "paste" | "cut" | "checkCut"; readonly handles: readonly string[]; readonly folder?: string };
+  "document.openRequested": DocumentHandlePayload & { readonly mode?: "chooseApplication" };
+  "document.previewRequested": DocumentHandlePayload & { readonly mode?: "inline" | "text" };
   "document.diffRequested": DocumentDiffRequestedPayload;
   "document.diffCancelRequested": DocumentDiffCancelRequestedPayload;
   "document.diffPageRequested": DocumentDiffChangePageRequest;
@@ -2626,6 +2628,8 @@ interface NativeDocumentOperationOrigin {
 }
 
 export interface DocumentImportRequestedPayload extends NativeDocumentOperationOrigin {
+  readonly mode?: "folder";
+  readonly folder?: string;
   readonly scope: DocumentBridgeScope;
 }
 
@@ -2689,6 +2693,7 @@ export interface DocumentActionCompletedPayload {
 }
 
 export interface DocumentOperationFailedPayload extends NativeDocumentOperationOrigin {
+  readonly retryImport?: boolean;
   readonly message: string;
   readonly code?: string | null;
 }
@@ -2701,6 +2706,7 @@ export interface DocumentWorkspaceChangedPayload extends NativeDocumentOperation
     | "restore"
     | "upgrade"
     | "activate"
+    | "organize"
     | "pendingChange";
   readonly affectedCount: number;
 }

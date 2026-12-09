@@ -84,6 +84,7 @@ const emit = defineEmits<{
     readonly groups: readonly GroupCondition[];
   }];
   insertFirstRow: [];
+  createField: [];
   columnContext: [payload: { field: string; x: number; y: number }];
   windowBoundary: [];
 }>();
@@ -130,6 +131,12 @@ interface HeaderMenuState {
   readonly y: number;
 }
 const headerMenu = ref<HeaderMenuState | null>(null);
+const textFilter = ref("");
+function applyTextFilter(): void {
+  if (!headerMenu.value) return;
+  activeGrid.value?.setHeaderFilterValue(headerMenu.value.field, textFilter.value);
+  closeHeaderMenu();
+}
 /** 菜单会话代：过期响应（换表/重开/关闭）绝不回写面板。 */
 let headerMenuSession = 0;
 
@@ -146,6 +153,7 @@ function onHeaderMenuEvent(event: Event): void {
   const column = store.schema?.find(item => item.name === field);
   if (!column) return;
   const session = ++headerMenuSession;
+  textFilter.value = String(activeGrid.value?.getHeaderFilterValue?.(field) ?? "");
   const position = menuPosition(event.target);
   const selection = headerMenuSelection(viewQuery.filters, field, column);
   if (!canEditHeaderValueFilter(viewQuery.filters, field)) {
@@ -296,7 +304,7 @@ onBeforeUnmount(() => {
   wrapperEl.value?.removeEventListener(HEADER_MENU_EVENT, onHeaderMenuEvent);
   closeHeaderMenu();
 });
-const { dataApplying, clearHeaderFilterForMenu } = useTabulator(gridEl, {
+const { tabulator: activeGrid, dataApplying, clearHeaderFilterForMenu } = useTabulator(gridEl, {
   onPresentationRestore: async () => {
     await presentation?.restoreGrid();
     syncEmptyStateTop();
@@ -600,6 +608,9 @@ function onGridKeyDown(event: KeyboardEvent): void {
     <LookupGroupPanel />
     <div class="grid-host">
       <div ref="gridEl" class="tabulator-mount"></div>
+      <button v-if="store.datasetReady" class="grid-add-field" title="新增字段" aria-label="新增字段" data-testid="grid-add-field" @click="emit('createField')">
+        <Plus :size="16" />
+      </button>
       <div
         v-if="store.datasetReady && store.allRows.length === 0"
         class="grid-empty-state"
@@ -646,7 +657,15 @@ function onGridKeyDown(event: KeyboardEvent): void {
           @clear="clearHeaderMenu"
           @load-more="loadMoreHeaderMenu"
           @close="closeHeaderMenu"
-        />
+        >
+          <form v-if="store.schema?.find(col => col.name === headerMenu?.field)?.dataType === 'json'"
+            class="header-text-filter" @submit.prevent="applyTextFilter">
+            <input v-model="textFilter" data-testid="json-text-filter"
+              :aria-label="t('grid.filter.ariaLabel', { column: headerMenu.title })"
+              :placeholder="t('grid.filter.placeholder')" />
+            <button type="submit">{{ t("common.confirm") }}</button>
+          </form>
+        </HeaderFilterMenu>
       </div>
     </template>
   </div>
@@ -705,6 +724,9 @@ function onGridKeyDown(event: KeyboardEvent): void {
   border-radius: var(--vt-radius-lg);
   background: var(--vt-color-primary-50);
 }
+.grid-add-field { position: absolute; top: 1px; right: 0; height: 34px; width: 30px; display: grid; place-items: center; border: 1px solid var(--vt-border); background: var(--vt-bg); color: var(--vt-fg); cursor: pointer; }
+.grid-host:has(.grid-add-field) { padding-right: 30px; }
+.grid-host :deep(.vt-row-number .tabulator-col-title) { text-overflow: clip; }
 .tabulator-mount {
   width: 100%;
   height: 100%;
@@ -766,37 +788,8 @@ function onGridKeyDown(event: KeyboardEvent): void {
   opacity: 1;
 }
 .grid-host :deep(.tabulator .tabulator-header .tabulator-header-filter) {
-  margin-top: 5px;
-}
-.grid-host :deep(.tabulator .tabulator-header .tabulator-header-filter input) {
-  height: 26px;
-  padding: 0 7px;
-  color: var(--vt-fg);
-  border: 1px solid transparent;
-  border-radius: var(--vt-radius-sm);
-  outline: 0;
-  background: color-mix(in srgb, var(--vt-bg-sunken) 62%, transparent);
-  font-size: 11px;
-  opacity: .76;
-  transition:
-    border-color var(--vt-duration-fast) var(--vt-ease),
-    box-shadow var(--vt-duration-fast) var(--vt-ease),
-    opacity var(--vt-duration-fast) var(--vt-ease);
-}
-.grid-host :deep(.tabulator .tabulator-header .tabulator-header-filter input::placeholder) {
-  color: var(--vt-fg-placeholder);
-}
-.grid-host :deep(.tabulator .tabulator-header .tabulator-header-filter input:focus) {
-  border-color: var(--vt-color-primary-500);
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--vt-color-primary-500) 14%, transparent);
-  background: var(--vt-bg);
-  opacity: 1;
-}
-.grid-host :deep(.tabulator .tabulator-header .tabulator-header-filter input:not(:placeholder-shown)) {
-  color: var(--vt-fg-accent);
-  border-color: color-mix(in srgb, var(--vt-color-primary-500) 30%, var(--vt-border));
-  background: color-mix(in srgb, var(--vt-color-primary-50) 68%, var(--vt-bg));
-  opacity: 1;
+  /* Keep saved header conditions available to the grid adapter. */
+  display: none;
 }
 .grid-host :deep(.tabulator .tabulator-tableholder) {
   overflow-x: auto;
@@ -842,13 +835,6 @@ function onGridKeyDown(event: KeyboardEvent): void {
 }
 .grid-wrapper.density-compact .grid-host :deep(.tabulator .tabulator-header .tabulator-col-content) {
   padding: 5px 8px 4px;
-}
-.grid-wrapper.density-compact .grid-host :deep(.tabulator .tabulator-header .tabulator-header-filter) {
-  margin-top: 3px;
-}
-.grid-wrapper.density-compact .grid-host :deep(.tabulator .tabulator-header .tabulator-header-filter input) {
-  height: 22px;
-  padding-inline: 6px;
 }
 .grid-wrapper.density-compact .grid-host :deep(.tabulator-row),
 .grid-wrapper.density-compact .grid-host :deep(.tabulator-row.tabulator-row-even),
@@ -972,9 +958,9 @@ function onGridKeyDown(event: KeyboardEvent): void {
 .grid-host :deep(.vt-attachment-summary__icon) {
   display: inline-grid;
   place-items: center;
-  width: 16px;
-  height: 16px;
-  flex: 0 0 16px;
+  width: 22px;
+  height: 22px;
+  flex: 0 0 22px;
   border-radius: 50%;
   color: var(--vt-fg-accent-strong);
   background: color-mix(in srgb, var(--vt-color-primary-500) 12%, transparent);
@@ -1056,9 +1042,9 @@ function onGridKeyDown(event: KeyboardEvent): void {
   background: color-mix(in srgb, var(--vt-color-primary-500) 7%, var(--vt-bg));
 }
 .grid-host :deep(.vt-header-title) {
-  display: inline-flex;
+  display: flex;
   align-items: center;
-  gap: 2px;
+  gap: 3px;
   min-width: 0;
 }
 .grid-host :deep(.vt-header-title__text) {
@@ -1081,11 +1067,14 @@ function onGridKeyDown(event: KeyboardEvent): void {
   line-height: 1;
   cursor: pointer;
 }
-.grid-host :deep(.vt-header-menu-trigger::before) { content: "▾"; }
+.grid-host :deep(.vt-header-menu-trigger::before) { content: ""; display: block; width: 15px; height: 15px; background: currentColor; mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M3 4h18l-7 9v6l-4 2v-8Z' fill='none' stroke='black' stroke-width='2' stroke-linejoin='round'/%3E%3C/svg%3E") center/contain no-repeat; }
 .grid-host :deep(.vt-header-menu-trigger:hover) {
   color: var(--vt-color-primary-600);
   background: var(--vt-bg-sunken);
 }
+.header-text-filter { display: flex; gap: 6px; }
+.header-text-filter input { flex: 1; min-width: 0; padding: 5px; color: var(--vt-fg); background: var(--vt-bg); border: 1px solid var(--vt-border); }
+.header-text-filter button { color: var(--vt-fg); border: 1px solid var(--vt-border); background: var(--vt-bg-subtle); }
 .vt-header-menu-backdrop {
   position: fixed;
   inset: 0;

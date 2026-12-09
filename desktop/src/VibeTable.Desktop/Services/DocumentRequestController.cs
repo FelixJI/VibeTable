@@ -11,11 +11,13 @@ namespace VibeTable.Desktop.Services;
 public interface IWorkspaceDocumentCommands
 {
     Task<WorkspaceDocumentImportResult?> ImportFromPickerAsync(
-        CancellationToken cancellationToken);
+        CancellationToken cancellationToken, string destinationFolder = "");
+
+    IAsyncEnumerable<WorkspaceDocumentImportResult> ImportFolderFromPickerAsync(CancellationToken cancellationToken, string destinationFolder = "");
 
     Task<WorkspaceDocumentImportResult> ImportFromHostPathAsync(
         string sourcePath,
-        CancellationToken cancellationToken);
+        CancellationToken cancellationToken, string destinationFolder = "");
 
     Task<WorkspaceDocumentRelinkResult?> RelinkFromPickerAsync(
         string handle,
@@ -70,23 +72,31 @@ public sealed class DocumentRequestController
         string? originId = ReadString(request.Payload, "originId");
         return request.Type switch
         {
-            "document.importRequested" => ImportFromPickerAsync(originId),
-            "document.externalDropRequested" => ImportExternalDropAsync(originId),
+            "document.importRequested" => ImportFromPickerAsync(originId, ReadString(request.Payload, "mode") == "folder", ReadString(request.Payload, "folder") ?? ""),
+            "document.externalDropRequested" => ImportExternalDropAsync(originId, ReadString(request.Payload, "folder") ?? ""),
             "document.relinkRequested" => RelinkAsync(request.Payload, originId),
             "document.dragOutRequested" => DragOutAsync(request.Payload, originId),
             _ => RejectUnknownAsync(request),
         };
     }
 
-    private async Task ImportFromPickerAsync(string? originId)
+    private async Task ImportFromPickerAsync(string? originId, bool folder, string destinationFolder)
     {
         IWorkspaceDocumentCommands? workspace = RequireWorkspace(originId);
         if (workspace is null)
             return;
+        int imported = 0;
         try
         {
+            if (folder)
+            {
+                await foreach (WorkspaceDocumentImportResult _ in workspace.ImportFolderFromPickerAsync(_sessionToken(), destinationFolder))
+                    imported++;
+                if (imported > 0) PostWorkspaceChanged("import", imported, originId);
+                return;
+            }
             WorkspaceDocumentImportResult? result = await workspace
-                .ImportFromPickerAsync(_sessionToken());
+                .ImportFromPickerAsync(_sessionToken(), destinationFolder);
             if (result is not null)
                 PostWorkspaceChanged("import", 1, originId);
         }
@@ -95,11 +105,14 @@ public sealed class DocumentRequestController
         }
         catch (Exception exception)
         {
-            PostFailure(exception, "DOCUMENT_IMPORT_FAILED", originId);
+            if (imported > 0) PostWorkspaceChanged("import", imported, originId);
+            if (folder)
+                PostFailure($"已导入 {imported} 项。{(exception is DocumentFileOperationException known ? known.Message : "文件夹导入未完成。")}", "DOCUMENT_FOLDER_IMPORT_FAILED", originId);
+            else PostFailure(exception, "DOCUMENT_IMPORT_FAILED", originId);
         }
     }
 
-    private async Task ImportExternalDropAsync(string? originId)
+    private async Task ImportExternalDropAsync(string? originId, string destinationFolder)
     {
         IReadOnlyList<string> paths = _nativePaths();
         if (paths.Count == 0)
@@ -118,7 +131,7 @@ public sealed class DocumentRequestController
         {
             foreach (string path in paths.Take(MaxExternalDropFiles))
             {
-                await workspace.ImportFromHostPathAsync(path, _sessionToken());
+                await workspace.ImportFromHostPathAsync(path, _sessionToken(), destinationFolder);
                 imported++;
             }
             if (imported > 0)
@@ -227,13 +240,13 @@ public sealed class DocumentRequestController
             DocumentCapabilityException value => value.Code,
             _ => fallbackCode,
         };
-        PostFailure(message, code, originId);
+        PostFailure(message, code, originId, retryImport: fallbackCode == "DOCUMENT_IMPORT_FAILED");
     }
 
-    private void PostFailure(string message, string code, string? originId)
+    private void PostFailure(string message, string code, string? originId, bool retryImport = false)
         => _reply.PostNotification(
             "document.operationFailed",
-            new DocumentOperationFailedPayload(message, code, originId));
+            new DocumentOperationFailedPayload(message, code, originId, retryImport));
 
     private Task RejectUnknownAsync(RoutedWebRequest request)
     {

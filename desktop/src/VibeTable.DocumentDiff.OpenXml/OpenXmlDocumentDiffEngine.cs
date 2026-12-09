@@ -116,6 +116,18 @@ public sealed class OpenXmlDocumentDiffEngine : IDocumentDiffEngine
         }
     }
 
+    public static async Task<string?> ReadPreviewTextAsync(DocumentContentSource source, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await ExtractVisibleTextAsync(Classify(source), source, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception error) when (error is DiffBudgetExceededException or InvalidDataException or XmlException or NotSupportedException)
+        {
+            return null;
+        }
+    }
+
     private static Task<string> ExtractVisibleTextAsync(
         OpenXmlFormat format,
         DocumentContentSource source,

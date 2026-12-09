@@ -63,12 +63,17 @@ describe("Schema v2 contracts", () => {
     mutableObject(field.storage).kind = "pocketbase-text";
     mutableObject(field.value).presence = { mode: "native" };
     expect(parseFieldDefinitionV2(field).autoNumber).toEqual(field.autoNumber);
-    for (const invalid of [
+    field.autoNumber = { prefix: "HT", start: 10, width: 4, dateFormat: "yyyyMMdd",
+      order: ["date", "prefix", "number"], separators: ["/", "-"] };
+    expect(parseFieldDefinitionV2(field).autoNumber).toEqual(field.autoNumber);
+    const invalidSpecs: MutableJsonObject[] = [
+      { prefix: "bad", start: 1, width: 2, separators: ["a", "b", "c"] },
       { prefix: "bad\n", start: 1, width: 6 },
       { prefix: "", start: 0, width: 6 },
       { prefix: "", start: 1, width: 17 },
       { prefix: "", start: 1.5, width: 6 },
-    ]) {
+    ];
+    for (const invalid of invalidSpecs) {
       field.autoNumber = invalid;
       expect(() => parseFieldDefinitionV2(field)).toThrow("field.contract.invalid");
     }

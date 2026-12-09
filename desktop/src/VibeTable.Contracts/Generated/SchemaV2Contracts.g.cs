@@ -293,6 +293,8 @@ public sealed record AutoNumberSpecV2
     [JsonRequired] public required long Width { get; init; }
     [JsonPropertyName("dateFormat")]
     public string? DateFormat { get; init; }
+    [JsonPropertyName("separators")]
+    public IReadOnlyList<string>? Separators { get; init; }
     [JsonPropertyName("order")]
     public IReadOnlyList<string>? Order { get; init; }
 }

@@ -52,7 +52,8 @@ export function displayValue(
   row?: Record<string, unknown> | null,
   relations?: readonly NormalizedRelationDescriptor[] | null,
 ): string {
-  if (value === null || value === undefined || value === "") return "—";
+  if (value === null || value === undefined || value === "") return column?.dataType === "boolean"
+    ? formatFieldDisplay(value, column, getLocale()) : "—";
   if (column?.kind === "relation" && relations) {
     const summary = relationSummaryText(value, column, row, relations);
     if (summary !== null) return summary;

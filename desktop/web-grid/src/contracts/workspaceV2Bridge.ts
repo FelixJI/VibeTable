@@ -190,6 +190,11 @@ export interface WorkspaceV2RpcParams {
     readonly documentId: string | null;
     readonly expectedEffectiveRevisionId: string | null;
   };
+  readonly "fileHistory.folders": Readonly<Record<string, never>>;
+  readonly "fileHistory.organize": {
+    readonly folder: string;
+    readonly entries: readonly { documentId: string; expectedRevisionId: string; expectedPath: string }[];
+  };
   readonly "fileHistory.unlink": {
     readonly documentId: string;
     readonly expectedEffectiveRevisionId: string;
@@ -490,6 +495,8 @@ export interface WorkspaceV2RpcResultMap {
     readonly state: "applied" | "dismissed";
     readonly document: FileDocumentV2 | null;
   };
+  readonly "fileHistory.folders": { readonly folders: readonly string[] };
+  readonly "fileHistory.organize": { readonly count: number };
   readonly "fileHistory.unlink": FileDocumentV2;
   readonly "fileHistory.relink": FileDocumentV2;
   readonly "fileHistory.readTree": FileRevisionTreeProjection;
@@ -739,6 +746,7 @@ function parseFileDocumentSummary(value: unknown): FileDocumentSummary {
     "contractVersion", "documentId", "relativePath", "displayName", "extension",
     "mimeType", "sizeBytes", "effectiveRevisionId", "effectiveRevisionCreatedAt",
     "formalVersion", "status",
+    ...["revisionOrdinal", "localSequence"].filter(key => key in source),
   ], "file document summary");
   if (source.contractVersion !== "2.0") throw new Error("file document summary version is invalid");
   const documentId = text(source.documentId, "file documentId");
@@ -769,6 +777,8 @@ function parseFileDocumentSummary(value: unknown): FileDocumentSummary {
     sizeBytes: integer(source.sizeBytes, "file sizeBytes"),
     effectiveRevisionId,
     effectiveRevisionCreatedAt,
+    ...("revisionOrdinal" in source ? { revisionOrdinal: integer(source.revisionOrdinal, "revisionOrdinal") } : {}),
+    ...("localSequence" in source ? { localSequence: source.localSequence === null ? null : integer(source.localSequence, "localSequence", 1) } : {}),
     formalVersion: source.formalVersion === null ? null : integer(source.formalVersion, "formalVersion", 1),
     status: oneOf(source.status, ["active", "deleted"] as const, "file status"),
   };
@@ -1157,6 +1167,12 @@ function parseSearchStatus(value: unknown): SearchStatus {
   };
 }
 
+export function parseFileFolders(value: unknown): readonly string[] {
+  const source = object(value, "file folders");
+  exact(source, ["folders"], "file folders");
+  return stringList(source.folders, "folders");
+}
+
 function parseResult<M extends WorkspaceV2RpcMethod>(
   method: M,
   value: unknown,
@@ -1420,6 +1436,11 @@ function parseResult<M extends WorkspaceV2RpcMethod>(
       nextCursor: nullableText(source.nextCursor, "file document nextCursor"),
       topologyRevision: integer(source.topologyRevision, "file topologyRevision"),
     };
+  } else if (method === "fileHistory.folders") {
+    parsed = { folders: parseFileFolders(source) };
+  } else if (method === "fileHistory.organize") {
+    exact(source, ["count"], "file organization result");
+    parsed = { count: integer(source.count, "count") };
   } else if (method === "fileHistory.listPendingChanges") {
     exact(source, ["changes"], `${method} result`);
     if (!Array.isArray(source.changes)) {

@@ -1,9 +1,8 @@
 <script setup lang="ts">
 import { computed, h } from "vue";
 import { NButton, NButtonGroup, NDropdown, NIcon, NTooltip } from "naive-ui";
-import { BookOpenText, ChevronDown, Download, History, Keyboard, MoreHorizontal, Network, Plus, RefreshCw, Table2, Trash2 } from "@lucide/vue";
+import { BookOpenText, ChevronDown, History, Keyboard, MoreHorizontal, Network, Plus, RefreshCw, Table2, Trash2 } from "@lucide/vue";
 import { useWorkspaceStore } from "@/stores/workspaceStore";
-import type { ExportFormat } from "@/contracts";
 import { collectionLabel } from "./collectionLabel";
 import { t } from "@/i18n";
 
@@ -20,7 +19,6 @@ const props = withDefaults(defineProps<{
   insertRowDisabled?: boolean;
   dataIoBusy?: boolean;
   dataIoProgress?: string;
-  dataIoExportDisabled?: boolean;
 }>(), { pluginActions: () => [] });
 
 const emit = defineEmits<{
@@ -32,7 +30,6 @@ const emit = defineEmits<{
   openArchivedHistory: [];
   openFieldManager: [];
   openContent: [];
-  exportData: [format: ExportFormat];
   cancelDataTask: [];
   pluginAction: [key: string];
 }>();
@@ -49,21 +46,9 @@ const tableOptions = computed(() => workspace.collections.map((collection) => ({
 })));
 const moreOptions = computed(() => [
   {
-    label: "取消数据任务",
+    label: t("toolbar.cancelDataTask"),
     key: "cancel-data-task",
     disabled: !props.dataIoBusy,
-  },
-  {
-    label: "导出 CSV",
-    key: "export-csv",
-    icon: () => h(Download),
-    disabled: !workspace.currentTable || props.dataIoBusy || props.dataIoExportDisabled,
-  },
-  {
-    label: "导出 XLSX",
-    key: "export-xlsx",
-    icon: () => h(Download),
-    disabled: !workspace.currentTable || props.dataIoBusy || props.dataIoExportDisabled,
   },
   {
     label: t("toolbar.refreshShortcut"),
@@ -87,8 +72,6 @@ const historyOptions = computed(() => [{
 function onMore(key: string) {
   if (key === "refresh") emit("refresh");
   if (key === "help") emit("openHelp");
-  if (key === "export-csv") emit("exportData", "csv");
-  if (key === "export-xlsx") emit("exportData", "xlsx");
   if (key === "cancel-data-task") emit("cancelDataTask");
 }
 

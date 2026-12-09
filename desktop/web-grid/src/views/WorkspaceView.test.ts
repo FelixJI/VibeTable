@@ -1089,7 +1089,7 @@ describe("WorkspaceView", () => {
       expect(closes()).toHaveLength(1);
     });
 
-    it("consumes native chrome return, management and stop without leaving a live plugin panel", async () => {
+    it("keeps a headless run across native navigation and retires it on explicit stop", async () => {
       const { wrapper, plugins, plugin, record, openPanel } = await prepare();
       const ui = useUiStore();
       for (const action of ["returnPlatform", "manage", "stopped"] as const) {
@@ -1098,8 +1098,9 @@ describe("WorkspaceView", () => {
         openPanel("headless"); await flushPromises();
         const reads = record.posted.filter(item => item.type === "plugin.catalog.list").length;
         record.emit({ type: "host.pluginChrome", payload: { action } }); await flushPromises();
-        expect(ui.activePluginApp).toBeNull(); expect(plugins.actionOpen).toBe(false);
-        expect(wrapper.find('[data-testid="plugin-headless-runner"]').exists()).toBe(false);
+        expect(ui.activePluginApp).toBeNull();
+        expect(plugins.actionOpen).toBe(action !== "stopped");
+        expect(wrapper.find('[data-testid="plugin-headless-runner"]').exists()).toBe(action !== "stopped");
         if (action === "manage") expect(ui.activeView).toBe("plugins");
         if (action === "stopped") expect(record.posted.filter(item => item.type === "plugin.catalog.list").length).toBeGreaterThan(reads);
       }
@@ -1619,6 +1620,31 @@ describe("WorkspaceView", () => {
       expect(wrapper.find('[data-testid="plugin-app-viewport"]').exists()).toBe(false);
     });
 
+    it("preserves the running frame and its command context across plugin actions and app navigation", async () => {
+      const { wrapper, plugins, openPanel, record } = await prepare();
+      openPanel("headless");
+      const src = `https://${"a".repeat(32)}.${"b".repeat(32)}.plugins.vibetable.local/run.html`;
+      plugins.beginAction({ ...plugins.describedAction!, surface: { src, surfaceToken: "headless-token", title: "headless" } }, plugins.activeContext!);
+      await flushPromises();
+      const frame = wrapper.get('[data-testid="plugin-headless-runner"] iframe').element;
+      const context = plugins.activeContext!;
+      const { usePluginService } = await import("@/services/pluginService");
+      const describes = () => record.posted.filter(item => item.type === "plugin.action.describe").length;
+      const before = describes();
+      for (const actionId of ["surface", "headless"]) {
+        await expect(usePluginService().describeAction("com.acme.native", actionId, context))
+          .rejects.toThrow("当前后台插件动作");
+        expect(describes()).toBe(before);
+        expect(wrapper.get('[data-testid="plugin-headless-runner"] iframe').element).toBe(frame);
+      }
+      await wrapper.get('[data-testid="nav-plugin-app-com.acme.native/application"]').trigger("click");
+      await flushPromises();
+      expect(useUiStore().activePluginApp?.actionId).toBe("application");
+      expect(wrapper.get('[data-testid="plugin-headless-runner"] iframe').element).toBe(frame);
+      expect(plugins.activeContext).toBe(context);
+      wrapper.unmount();
+    });
+
     it("keys a reopened headless run by its surface token without reusing stopped state or old receipts", async () => {
       const { wrapper, plugins, task, openPanel } = await prepare();
       openPanel("headless");
@@ -1802,7 +1828,7 @@ describe("WorkspaceView", () => {
       errorCode: null,
     });
     setWorkspaceV2UiPort({
-      request: vi.fn(async () => ({
+      request: vi.fn(async (action: { method: string }) => action.method === "fileHistory.folders" ? { folders: [] } : ({
         ...activeDocument,
         contractVersion: "2.0",
         status: "deleted",
@@ -3113,7 +3139,7 @@ describe("WorkspaceView", () => {
     await flushPromises();
     posted.length = 0;
 
-    wrapper.findComponent(AppToolbar).vm.$emit("exportData", "xlsx");
+    wrapper.findComponent(DataSourceViewBar).vm.$emit("exportData", "xlsx");
     await flushPromises();
     let catalogRequest = posted.at(-2)!;
     expect(catalogRequest.type).toBe("schema.describe");
@@ -3233,8 +3259,7 @@ describe("WorkspaceView", () => {
     const wrapper = mountView();
     await flushPromises();
 
-    const toolbar = wrapper.findComponent(AppToolbar);
-    expect(toolbar.props("dataIoExportDisabled")).toBe(true);
+    expect(wrapper.findComponent(DataSourceViewBar).props("exportDisabled")).toBe(true);
     // 导入入口已随表内视图栏提供；schema 上下文缺失时同样不可用。
     expect(wrapper.findComponent(DataSourceViewBar).props("importDisabled")).toBe(true);
   });
@@ -5683,7 +5708,7 @@ describe("WorkspaceView", () => {
         schemaRevision: "schema-1",
         dataRevision: 1,
       };
-      wrapper.findComponent(AppToolbar).vm.$emit("exportData", "xlsx");
+      wrapper.findComponent(DataSourceViewBar).vm.$emit("exportData", "xlsx");
       await flushPromises();
       let catalogRequest = posted.at(-2)!;
       expect(catalogRequest.type).toBe("schema.describe");

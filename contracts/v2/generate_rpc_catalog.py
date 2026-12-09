@@ -1187,6 +1187,7 @@ RPC_REGISTRY: tuple[Rpc, ...] = (
         "QueryFileDocumentsParams",
         "FileDocumentQueryResult",
         {
+            "folder": nullable_string(),
             "logic": enum_string("and", "and", "or"),
             "filters": file_document_filter_array(),
             "sort": file_document_sort_array(),
@@ -1207,6 +1208,8 @@ RPC_REGISTRY: tuple[Rpc, ...] = (
                     "effectiveRevisionCreatedAt": "2026-07-28T09:00:00Z",
                     "formalVersion": nullable_positive_integer(3),
                     "status": enum_string("active", "active", "deleted"),
+                    "revisionOrdinal": nonnegative_integer(1),
+                    "localSequence": nullable_positive_integer(),
                 }
             ),
             "nextCursor": nullable_string(),
@@ -1364,6 +1367,31 @@ RPC_REGISTRY: tuple[Rpc, ...] = (
                 "nextFormalVersion": 4,
             },
         },
+    ),
+    Rpc(
+        "fileHistory.folders",
+        "workspace",
+        "ListFileFoldersParams",
+        "FileFoldersResult",
+        {},
+        {"folders": ["文档"]},
+    ),
+    Rpc(
+        "fileHistory.organize",
+        "workspace",
+        "OrganizeFilesParams",
+        "OrganizeFilesResult",
+        {
+            "folder": "文档",
+            "entries": typed_array(
+                {
+                    "documentId": "22222222-2222-4222-8222-222222222222",
+                    "expectedRevisionId": "33333333-3333-4333-8333-333333333333",
+                    "expectedPath": "季度规划.docx",
+                }
+            ),
+        },
+        {"count": 1},
     ),
     Rpc(
         "fileHistory.unlink",

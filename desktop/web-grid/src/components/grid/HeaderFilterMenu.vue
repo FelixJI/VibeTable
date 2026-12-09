@@ -97,6 +97,7 @@ function apply(): void {
       <strong>{{ fieldTitle }}</strong>
       <span v-if="status === 'ready'">{{ checkedCount }}/{{ options.length }}</span>
     </header>
+    <slot />
     <template v-if="status === 'loading'">
       <div class="vt-header-menu__state" data-testid="vt-header-menu-loading">
         <NSpin :size="14" /> 正在加载选项…

@@ -381,7 +381,7 @@ public sealed class DocumentRequestControllerTests
         public string DragPath { get; init; } = @"C:\workspace\files\document.txt";
 
         public Task<WorkspaceDocumentImportResult?> ImportFromPickerAsync(
-            CancellationToken cancellationToken)
+            CancellationToken cancellationToken, string destinationFolder = "")
         {
             cancellationToken.ThrowIfCancellationRequested();
             PickerImports++;
@@ -389,9 +389,15 @@ public sealed class DocumentRequestControllerTests
                 new WorkspaceDocumentImportResult(Guid.NewGuid(), "document.txt"));
         }
 
+        public async IAsyncEnumerable<WorkspaceDocumentImportResult> ImportFolderFromPickerAsync(
+            [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken, string destinationFolder = "")
+        {
+            yield return await ImportFromHostPathAsync("folder/document.txt", cancellationToken);
+        }
+
         public Task<WorkspaceDocumentImportResult> ImportFromHostPathAsync(
             string sourcePath,
-            CancellationToken cancellationToken)
+            CancellationToken cancellationToken, string destinationFolder = "")
         {
             cancellationToken.ThrowIfCancellationRequested();
             _importCalls++;

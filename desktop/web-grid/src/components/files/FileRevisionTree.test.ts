@@ -1,6 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createPinia, setActivePinia } from "pinia";
-import { mount } from "@vue/test-utils";
+import { flushPromises, mount } from "@vue/test-utils";
+import { defineComponent, h } from "vue";
+import { createDocumentWorkspaceService, useDocumentWorkspaceService } from "@/services/documentWorkspaceService";
+import { useDocumentWorkspaceStore } from "@/stores/documentWorkspaceStore";
+import { setHostBridgeForTesting } from "@/services/bridgeContext";
+import type { HostBridge } from "@/bridge/hostBridge";
 import FileRevisionTree from "./FileRevisionTree.vue";
 import { parseDocumentDiffSessionResult, type DocumentDiffChange } from "@/contracts/documentDiffV2";
 import type { FileRevisionV2 } from "@/contracts/workspaceV2";
@@ -257,6 +262,53 @@ describe("FileRevisionTree", () => {
     expect(wrapper.findAll('[data-testid="compare-revision"]')).toHaveLength(1);
   });
 
+  it("brings the comparison into view and explains equal XLSX cells, unsupported files and read failures", async () => {
+    const historical = revisions[0]!.revisionId;
+    const effective = revisions[2]!.revisionId;
+    const session = {
+      contractVersion: "2.0", sessionId: "66666666-6666-4666-8666-666666666666", entryHandle: "xlsx",
+      historicalRevisionId: historical, effectiveRevisionId: effective, format: "xlsx", provider: "xlsxBuiltIn", fidelity: "structural",
+      summary: { totalChangeGroups: 0, rawRevisionCount: 0, insertions: 0, deletions: 0, replacements: 0,
+        moves: 0, formattingChanges: 0, tableChanges: 0, commentChanges: 0, otherChanges: 0 },
+      coverage: { truncated: false, areas: [{ area: "worksheetValues", status: "covered" }, { area: "images", status: "notCovered" }] },
+      warnings: ["partialCoverage", "cachedValuesNotRecalculated"], canExportComparisonArtifact: false, canOpenComparisonArtifact: false,
+    };
+    const request = vi.fn(async (type: string): Promise<unknown> => type === "document.diffPageRequested"
+      ? { outcome: "ready", failure: null, page: { sessionId: session.sessionId, changes: [], nextCursor: null } }
+      : { outcome: "ready", failure: null, session });
+    setHostBridgeForTesting({ request, on: () => () => undefined } as unknown as HostBridge);
+    const store = useDocumentWorkspaceStore();
+    const service = useDocumentWorkspaceService();
+    const actions = createDocumentWorkspaceService(service.dispatch);
+    const wrapper = mount(defineComponent(() => () => h(FileRevisionTree, {
+      tree: { documentId, effectiveRevisionId: effective, revisions }, busy: false, canCompare: true,
+      diffPhase: store.diffPhase, diffError: store.diffError, diffResult: store.diffResult,
+      onCompare: revision => actions.compare("xlsx", revision.revisionId, effective),
+    })));
+    try {
+      const feedback = wrapper.get("div[aria-live]").element;
+      const scroll = vi.fn();
+      Object.defineProperty(feedback, "scrollIntoView", { value: scroll });
+      const click = () => wrapper.get('[data-testid="compare-revision"]').trigger("click");
+      await click(); await flushPromises();
+      expect(request).toHaveBeenCalledWith("document.diffRequested", expect.objectContaining({
+        historicalRevisionId: historical, expectedEffectiveRevisionId: effective, entryHandle: "xlsx",
+      }));
+      expect(scroll).toHaveBeenCalled();
+      expect(wrapper.get('[data-testid="diff-details"]').text()).toContain("在本次比较覆盖的工作表内容中未发现变化");
+      expect(wrapper.text()).toContain("公式未重新计算");
+      // Closing the old session before another compare also goes through the bridge.
+      for (const [failure, message] of [["unsupported", "暂不支持"], ["io", "读取版本内容失败"]]) {
+        request.mockImplementation(async type => type === "document.diffRequested" ? { outcome: "failure", failure, session: null } : {});
+        await click(); await flushPromises();
+        expect(wrapper.get('[data-testid="diff-result"]').text()).toContain(message);
+      }
+    } finally {
+      wrapper.unmount();
+      setHostBridgeForTesting(null);
+    }
+  });
+
   it("walks the supported 4096-deep autosave chain and keeps its effective revision visible", () => {
     const chain = Array.from({ length: 4096 }, (_, index) => ({
       ...revisions[0]!,
@@ -311,7 +363,7 @@ describe("FileRevisionTree", () => {
     expect(effective.attributes("aria-current")).toBe("true");
     expect(effective.text()).toContain("当前有效");
     expect(
-      first.findAll("button").some((button) => button.text() === "恢复为新版本"),
+      first.findAll("button").some((button) => button.text() === "用此内容创建新版"),
     ).toBe(true);
     expect(first.find("small").text()).toContain("1月1日");
     wrapper.unmount();
@@ -330,8 +382,8 @@ describe("FileRevisionTree", () => {
     const actions = wrapper.get(
       `[data-revision-id="${revisions[0]!.revisionId}"] .tree-actions`,
     );
-    const restore = actions.findAll("button").find((button) => button.text() === "恢复为新版本");
-    const upgrade = actions.findAll("button").find((button) => button.text() === "从此升级");
+    const restore = actions.findAll("button").find((button) => button.text() === "用此内容创建新版");
+    const upgrade = actions.findAll("button").find((button) => button.text() === "选择文件建立分支");
     expect(restore).toBeDefined();
     expect(upgrade).toBeDefined();
     await restore!.trigger("click");
@@ -345,8 +397,11 @@ describe("FileRevisionTree", () => {
     expect(wrapper.emitted("restore")).toHaveLength(1);
     expect(wrapper.emitted("upgrade")).toHaveLength(1);
     // 恢复入口只属于非当前有效修订；有效修订仍不得自我恢复。
-    expect(wrapper.get(
+    const currentActions = wrapper.get(
       `[data-revision-id="${revisions[2]!.revisionId}"] .tree-actions`,
-    ).findAll("button")).toHaveLength(0);
+    );
+    expect(currentActions.findAll("button").map(button => button.text())).toEqual(["选择文件建立新版"]);
+    await currentActions.get("button").trigger("click");
+    expect(wrapper.emitted("upgrade")?.at(-1)).toEqual([revisions[2]]);
   });
 });

@@ -31,7 +31,7 @@ export async function runAutoNumberJourney(page, recorder, runtime, ports) {
     rawBridgeRequest, applyProductMutation, selectTable, waitForVisibleRowCount,
     openWorkspaceCenterFromSwitcher, replicaUiMethod, beginWritableWorkspaceBootstrapCapture,
     waitForCapturedBridgeMessage, acknowledgeExpectedBridgeFailure, insertRowFromToolbar,
-    applyV2FieldChange, chooseToolbarMore, parseCsv, seedIsolatedNativeClipboard,
+    applyV2FieldChange, chooseTableAction, parseCsv, seedIsolatedNativeClipboard,
     adoptIsolatedNativeClipboardText, beginIsolatedNativeClipboardWrite } = ports;
   const populated = await createSimpleTable(page, "E2E AutoNumber Backfill", "Title");
   await applyProductMutation(page, populated.tableId, Array.from({ length: 3 }, () => ({
@@ -126,7 +126,7 @@ export async function runAutoNumberJourney(page, recorder, runtime, ports) {
     copied.trim() === "HT-000001", { copied });
   const exportTarget = path.join(runtime.controlsDir, "auto-number.csv");
   await fs.writeFile(path.join(runtime.controlsDir, "export-target.txt"), `${exportTarget}\r\n`, "utf8");
-  await chooseToolbarMore(page, "export-csv");
+  await chooseTableAction(page, "export-csv");
   await page.getByTestId("export-lookup-panel").waitFor();
   await page.getByTestId("export-lookup-confirm").click();
   let exported = "";

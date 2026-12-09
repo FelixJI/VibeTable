@@ -566,7 +566,7 @@ export async function runPluginApplications(page, recorder, runtime, helpers, st
     await headless(page, A, "headless-write");
     await page.locator('[data-testid="plugin-headless-runner"] .host-confirmation').waitFor({ timeout: 30000 });
     const headlessToken = await page.locator('[data-testid="plugin-headless-runner"] iframe').getAttribute("name");
-    const headlessTaskId = await page.locator('[data-testid="plugin-headless-runner"] .task-status code').innerText();
+    const headlessTaskId = await page.locator('[data-testid="plugin-headless-runner"] .host-runtime').getAttribute("data-task-id");
     const ownedHeadless = await rawBridgeRequest(page, "plugin.task.get", { taskId: headlessTaskId });
     recorder.check("real headless write task is bound to its current Host surface", ownedHeadless.payload.surfaceToken === headlessToken);
     await page.getByTestId("plugin-headless-cancel").click();

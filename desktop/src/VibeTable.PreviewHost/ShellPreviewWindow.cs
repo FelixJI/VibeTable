@@ -3,6 +3,7 @@ using System.Runtime.InteropServices;
 using System.Runtime.InteropServices.ComTypes;
 using System.Windows;
 using System.Windows.Interop;
+using System.Windows.Media;
 
 namespace VibeTable.PreviewHost;
 
@@ -49,8 +50,8 @@ internal sealed class ShellPreviewHost : HwndHost
             WsChild | WsVisible | WsClipChildren | WsClipSiblings,
             0,
             0,
-            Math.Max(1, (int)ActualWidth),
-            Math.Max(1, (int)ActualHeight),
+            WidthPixels,
+            HeightPixels,
             hwndParent.Handle,
             IntPtr.Zero,
             IntPtr.Zero,
@@ -78,8 +79,8 @@ internal sealed class ShellPreviewHost : HwndHost
         _session?.Resize(WidthPixels, HeightPixels);
     }
 
-    private int WidthPixels => Math.Max(1, (int)Math.Ceiling(ActualWidth));
-    private int HeightPixels => Math.Max(1, (int)Math.Ceiling(ActualHeight));
+    private int WidthPixels => Math.Max(1, (int)Math.Ceiling(ActualWidth * VisualTreeHelper.GetDpi(this).DpiScaleX));
+    private int HeightPixels => Math.Max(1, (int)Math.Ceiling(ActualHeight * VisualTreeHelper.GetDpi(this).DpiScaleY));
 
     [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     private static extern IntPtr CreateWindowEx(

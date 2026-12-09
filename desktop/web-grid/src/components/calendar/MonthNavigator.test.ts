@@ -148,5 +148,8 @@ describe("MonthNavigator", () => {
     const darkOverrides = wrapper.findComponent(NDatePicker)
       .props("themeOverrides") as { common?: { primaryColor?: string } };
     expect(darkOverrides?.common?.primaryColor).toBe("#5b8bff");
+    useUiStore().setPalette("forest");
+    await wrapper.vm.$nextTick();
+    expect(wrapper.findComponent(NDatePicker).props("themeOverrides")?.common?.primaryColor).toBe("#6ac79e");
   });
 });

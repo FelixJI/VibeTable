@@ -12,6 +12,22 @@ const columns = [
 describe("ViewQueryControls", () => {
   afterEach(() => { document.body.innerHTML = ""; });
 
+  it("appends a secondary sort without dropping the primary sort or changing filters", async () => {
+    const props = {
+      columns, filters: [], groups: [], summaries: [], visibleFields: ["status", "amount"],
+      sorts: [{ field: "status", direction: "desc" as const, nullsLast: true }],
+    };
+    const wrapper = mount(ViewQueryControls, { attachTo: document.body, props });
+    await wrapper.get('[data-testid="view-sort-trigger"]').trigger("click");
+    await flushPromises();
+    Array.from(document.querySelectorAll("button")).find(button => button.textContent?.includes("＋ 排序字段"))!.click();
+    document.querySelector<HTMLElement>('[data-testid="view-sort-apply"]')!.click();
+    expect(wrapper.emitted("change")?.at(-1)?.[0]).toMatchObject({
+      sorts: [...props.sorts, { field: "amount", direction: "asc" }], filters: [],
+    });
+    wrapper.unmount();
+  });
+
   it("applies a numeric interval grouping and a separate aggregate summary", async () => {
     const wrapper = mount(ViewQueryControls, { attachTo: document.body, props: {
       columns, filters: [], groups: [], summaries: [], visibleFields: ["status", "amount"],
@@ -197,6 +213,8 @@ describe("ViewQueryControls", () => {
     expect(wrapper.emitted("change")?.at(-1)?.[0]).toMatchObject({ visibleFields: ["amount"] });
 
     // 语义确变（别处隐藏了 amount）：草稿同步新值。
+    expect(document.querySelector('[data-testid="view-hidden-apply"]')).toBeNull();
+    await wrapper.get('[data-testid="view-hidden-trigger"]').trigger("click");
     await wrapper.setProps({ visibleFields: ["status"] });
     await flushPromises();
     document.querySelector<HTMLElement>('[data-testid="view-hidden-apply"]')!.click();
@@ -285,6 +303,8 @@ describe("ViewQueryControls", () => {
       visibleFields: ["status", "amount"],
     });
 
+    await wrapper.get('[data-testid="view-hidden-trigger"]').trigger("click");
+    await flushPromises();
     document.querySelector<HTMLElement>('[data-testid="view-hidden-show-all"]')!.click();
     document.querySelector<HTMLElement>('[data-testid="view-hidden-apply"]')!.click();
     await flushPromises();

@@ -521,6 +521,18 @@
       ]
     },
     {
+      "name": "document.transferRequested",
+      "family": "core",
+      "status": "active",
+      "routerWeb": true,
+      "routerHost": false,
+      "bridgeWeb": true,
+      "bridgeHost": false,
+      "responses": [
+        "document.actionCompleted"
+      ]
+    },
+    {
       "name": "document.workspaceChanged",
       "family": "core",
       "status": "active",

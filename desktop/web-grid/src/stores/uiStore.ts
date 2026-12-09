@@ -9,6 +9,7 @@ export type AppView = "home" | "tables" | "imports" | "files" | "search" | "conf
 export type SettingsSection = "general" | "calendar" | "storage" | "versions" | "fieldProtection" | "interaction" | "about";
 export type StartupPage = "home" | "tables";
 export type WorkspaceStartupPolicy = "lastWorkspace" | "workspaceCenter";
+export type Palette = "blue" | "forest" | "plum";
 export type DensityMode = "comfortable" | "compact";
 export type DailyQuoteSource = "hitokoto" | "jinrishici" | "quotable" | "builtin";
 export type DailyQuoteStyle = "mixed" | "inspiring" | "literary" | "philosophy" | "poetry" | "lighthearted";
@@ -174,6 +175,12 @@ export const useUiStore = defineStore("ui", () => {
   const adminFloatingButton = ref(readStorage(ADMIN_FLOATING_KEY) !== "false");
   const adminConfirmClose = ref(readStorage(ADMIN_CONFIRM_CLOSE_KEY) !== "false");
   const adminReleaseWhenIdle = ref(readStorage(ADMIN_RELEASE_IDLE_KEY) !== "false");
+  const storedPalette = readStorage("vt:palette");
+  const palette = ref<Palette>(storedPalette === "forest" || storedPalette === "plum" ? storedPalette : "blue");
+  function setPalette(next: Palette): void {
+    palette.value = next;
+    writeStorage("vt:palette", next);
+  }
   const density = ref<DensityMode>(loadDensity());
   const locale = ref<Locale>(getLocale());
   const workspaceNamespace = ref<string | null>(null);
@@ -387,6 +394,8 @@ export const useUiStore = defineStore("ui", () => {
     setAdminConfirmClose,
     setAdminReleaseWhenIdle,
     setDensity,
+    palette,
+    setPalette,
     setLanguage,
     setWorkspaceNamespace,
     rememberTable,

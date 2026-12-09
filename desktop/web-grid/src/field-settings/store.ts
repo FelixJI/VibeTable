@@ -252,10 +252,10 @@ export const useFieldSettingsStore = defineStore("field-settings", () => {
     resetCatalogState();
   }
 
-  function load(described: FieldSettingsDescribeResultV2): void {
+  function load(described: FieldSettingsDescribeResultV2, preferredType?: LogicalTypeV2): void {
     result.value = described;
-    const next = initialDraft(described);
-    original.value = described.definition ? draftFromDefinition(described.definition) : null;
+    const next = initialDraft(described, preferredType);
+    original.value = next;
     draft.value = next;
     action.value = described.definition ? "update" : "create";
     relationPair.value = !described.definition && next.logicalType === "relation"
@@ -279,7 +279,16 @@ export const useFieldSettingsStore = defineStore("field-settings", () => {
       errorCode.value = "field.capability.unsupported";
       return;
     }
-    draft.value = replaceDraftType(draft.value, capabilities.value, logicalType);
+    const previous = draft.value;
+    const next = replaceDraftType(previous, capabilities.value, logicalType);
+    if (previous.select && next.select) {
+      // Option identities must survive a single/multiple change so existing records and defaults remain meaningful.
+      const value = previous.value.default.value;
+      const converted = logicalType === "multiSelect" ? (typeof value === "string" ? [value] : value)
+        : (Array.isArray(value) ? value[0] ?? null : value);
+      draft.value = { ...next, select: previous.select,
+        value: { ...next.value, default: { ...previous.value.default, value: converted } } };
+    } else draft.value = next;
     action.value = originalType && originalType !== logicalType ? "convert" : (
       result.value?.definition ? "update" : "create"
     );
@@ -581,6 +590,7 @@ export const useFieldSettingsStore = defineStore("field-settings", () => {
     const candidate = reason as Error & { readonly code?: string };
     error.value = candidate instanceof Error ? candidate.message : String(reason);
     errorCode.value = candidate?.code ?? null;
+    if (errorCode.value === "field.change.plan_expired") invalidatePlan();
     phase.value = "failed";
   }
 

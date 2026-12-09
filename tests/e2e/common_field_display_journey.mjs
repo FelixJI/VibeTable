@@ -111,14 +111,27 @@ export async function runCommonFieldDisplayJourney(page, recorder, runtime, deps
   await page.getByTestId("bool-true-label").locator("input").fill("已完成");
   await page.getByTestId("bool-false-label").locator("input").fill("未完成"); await save();
   await waitTexts(bool, ["—", "已完成", "未完成"]);
-  // Calendar dates already use the recommended day precision.
-  // Reselecting it must keep the unchanged draft ineligible for planning.
+  await waitTexts(calendarDate, ["2026-03-08"]);
   await open(calendarDate);
-  const datePrecisionLabel = (await page.getByTestId("field-display-precision").innerText()).trim();
-  await selectVisibleNOption(page, "field-display-precision", "日期");
-  recorder.check("date field keeps the recommended day precision and a same-value reselection cannot bypass the required plan",
-    datePrecisionLabel.includes("日期") && await page.getByTestId("field-plan-button").isDisabled(),
-    { datePrecisionLabel });
+  const dateFormat = page.getByTestId("field-date-format");
+  const defaultLabel = await dateFormat.innerText();
+  await selectVisibleNOption(page, "field-date-format", "2026/03/08");
+  await save();
+  await waitTexts(calendarDate, ["2026/03/08"]);
+  await open(calendarDate);
+  const savedLabel = await dateFormat.innerText();
+  await selectVisibleNOption(page, "field-date-format", "2026/03/08");
+  const dateRows = (await query()).payload.rows;
+  const rawDates = dateRows.map(row => ({
+    id: row.id,
+    before: before.payload.rows.find(original => original.id === row.id)?.[calendarDate.physicalName],
+    after: row[calendarDate.physicalName],
+  }));
+  const planDisabled = await page.getByTestId("field-plan-button").isDisabled();
+  recorder.check("calendar format changes the grid display, preserves stored dates and keeps same-value reselection ineligible for planning",
+    defaultLabel.includes("2026-03-08") && savedLabel.includes("2026/03/08") && planDisabled
+      && rawDates.length === values.length && rawDates.every(row => typeof row.before === "string" && row.before === row.after),
+    { defaultLabel, savedLabel, planDisabled, expectedCount: values.length, rawDates });
   await closeFieldSettingsDrawer(page);
   await open(clock); await selectVisibleNOption(page, "field-display-precision", "毫秒"); await save();
   // Canonical time storage normalizes to whole seconds; millisecond display pads zero.
@@ -136,7 +149,7 @@ export async function runCommonFieldDisplayJourney(page, recorder, runtime, deps
   await open(instant); await selectVisibleNOption(page, "field-display-precision", "秒");
   await selectVisibleNOption(page, "field-display-timezone", "UTC"); await save();
   await waitTexts(instant, ["2026-03-08 07:00:00"]);
-  await waitTexts(calendarDate, ["2026-03-08"]);
+  await waitTexts(calendarDate, ["2026/03/08"]);
   await waitTexts(rich, ["你好 世界"]); await waitTexts(choice, ["进行中（已改名）（已停用）"]); await waitTexts(choices, ["完成、进行中"]);
   recorder.check("rich text is a bounded inert summary and multi-select original order remains canonical",
     !await page.evaluate(() => window.__fieldDisplayExecuted === true)

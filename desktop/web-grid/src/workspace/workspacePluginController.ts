@@ -20,7 +20,7 @@ type PluginStorePort = Pick<PluginStore,
   | "plugins" | "projectKey" | "projectContextGeneration" | "currentUser" | "hostVersion"
   | "describedAction" | "activeContext" | "taskForAction" | "tasksForAction" | "nativeTaskReceipts">;
 type PluginTablePort = Pick<TableStore, "pages" | "schema">;
-type PluginUiPort = Pick<UiStore, "effectiveTheme" | "locale" | "density" | "openPluginApp" | "activePluginApp" | "navigationRevision" | "beginNavigation">;
+type PluginUiPort = Pick<UiStore, "effectiveTheme" | "locale" | "density" | "openPluginApp" | "activePluginApp" | "navigationRevision" | "beginNavigation"> & Partial<Pick<UiStore, "palette">>;
 type PluginWorkspacePort = Pick<WorkspaceStore, "currentTable">;
 export type WorkspacePluginServicePort = Pick<PluginService,
   "describeAction" | "startAction" | "resolveInteraction" | "cancelTask">;
@@ -98,7 +98,7 @@ export interface WorkspacePluginDependencies {
     readonly itemId: string;
     readonly field?: string;
   }) => void;
-  readonly openFieldCreate: (tableId: string) => void;
+  readonly openFieldCreate: (tableId: string, anchor: string, side: "left" | "right") => void;
   readonly openFieldEdit: (tableId: string, fieldId: string) => void;
   readonly reportError: (content: string) => void;
   readonly historyCellLabel: () => string;
@@ -146,6 +146,7 @@ export function createWorkspacePluginController(
   }
   const theme = computed(() => projectPluginTheme({
     effectiveTheme: dependencies.ui.effectiveTheme,
+    palette: dependencies.ui.palette,
     locale: dependencies.ui.locale,
     density: dependencies.ui.density,
   }));
@@ -199,6 +200,7 @@ export function createWorkspacePluginController(
   ]);
   const columnMenuOptions: DropdownOption[] = [
     { label: "字段设置", key: "settings", disabled: false },
+    { label: "在左侧新增字段", key: "create-left", disabled: false },
     { label: "在右侧新增字段", key: "create", disabled: false },
   ];
 
@@ -345,8 +347,8 @@ export function createWorkspacePluginController(
         const column = dependencies.table.schema?.find(item => item.name === columnMenu.value.field);
         columnMenu.value.show = false;
         if (!tableId) return;
-        if (intent.key === "create") {
-          dependencies.openFieldCreate(tableId);
+        if (intent.key === "create" || intent.key === "create-left") {
+          if (column) dependencies.openFieldCreate(tableId, column.name, intent.key === "create-left" ? "left" : "right");
           return;
         }
         if (!column?.fieldId) {

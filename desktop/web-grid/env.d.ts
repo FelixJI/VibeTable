@@ -31,6 +31,10 @@ declare module "tabulator-tables" {
   export class Tabulator {
     constructor(element: string | HTMLElement, options: TabulatorOptions);
     getColumns(): unknown[];
+    getColumn(field: string): TabulatorColumnComponent | false;
+    getHeaderFilterValue(field: string): unknown;
+    setHeaderFilterValue(field: string, value: string): void;
+    moveColumn(field: string, target: string, after: boolean): void;
     getRanges(): TabulatorRangeComponent[];
     getRows(range?: "active" | "visible" | "selected" | "all"): TabulatorRowComponent[];
     getSelectedData(): Record<string, unknown>[];

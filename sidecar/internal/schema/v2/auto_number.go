@@ -38,6 +38,14 @@ func ValidateAutoNumberSpec(spec *AutoNumberSpec) error {
 	if spec.DateFormat != "" && spec.DateFormat != AutoNumberDateFormat {
 		return invalid("autoNumber.dateFormat", "dateFormat must be yyyyMMdd")
 	}
+	if len(spec.Separators) > 2 {
+		return invalid("autoNumber.separators", "at most two separators are supported")
+	}
+	for _, separator := range spec.Separators {
+		if !utf8.ValidString(separator) || utf8.RuneCountInString(separator) > 8 || strings.ContainsAny(separator, "\x00\r\n") {
+			return invalid("autoNumber.separators", "separators must contain at most 8 characters without line breaks or NUL")
+		}
+	}
 	if err := ValidateAutoNumberOrder(spec.Order); err != nil {
 		return err
 	}
@@ -95,13 +103,32 @@ func AutoNumberDateText(spec AutoNumberSpec, createdAt time.Time) string {
 	return createdAt.UTC().Format(layout)
 }
 
+func (spec AutoNumberSpec) activeTokens() []string {
+	tokens := make([]string, 0, 3)
+	for _, token := range spec.orderTokens() {
+		if token == "prefix" && spec.Prefix == "" || token == "date" && !AutoNumberDateEnabled(spec) {
+			continue
+		}
+		tokens = append(tokens, token)
+	}
+	return tokens
+}
+
+func (spec AutoNumberSpec) separator(index int) string {
+	if index > 0 && index <= len(spec.Separators) {
+		return spec.Separators[index-1]
+	}
+	return ""
+}
+
 // AutoNumberValue concatenates prefix/date/number per the spec order. The
 // date segment is empty when dateFormat is disabled.
 func AutoNumberValue(spec AutoNumberSpec, sequence int64, createdAt time.Time) string {
 	number := fmt.Sprintf("%0*d", spec.Width, sequence)
 	date := AutoNumberDateText(spec, createdAt)
 	var value strings.Builder
-	for _, token := range spec.orderTokens() {
+	for index, token := range spec.activeTokens() {
+		value.WriteString(spec.separator(index))
 		switch token {
 		case "prefix":
 			value.WriteString(spec.Prefix)
@@ -125,7 +152,11 @@ func ParseAutoNumberValue(spec AutoNumberSpec, value string) (int64, error) {
 	if dated {
 		dateLength = len(time.Date(2006, 1, 2, 0, 0, 0, 0, time.UTC).Format(layout))
 	}
+	tokens := spec.activeTokens()
 	fixed := len(spec.Prefix) + dateLength
+	for index := range tokens {
+		fixed += len(spec.separator(index))
+	}
 	if len(value) <= fixed {
 		return 0, fmt.Errorf("number is outside its fixed format or range")
 	}
@@ -135,7 +166,12 @@ func ParseAutoNumberValue(spec AutoNumberSpec, value string) (int64, error) {
 	consumed := 0
 	var parsedDate time.Time
 	numberText := ""
-	for _, token := range spec.orderTokens() {
+	for index, token := range tokens {
+		separator := spec.separator(index)
+		if !strings.HasPrefix(value[consumed:], separator) {
+			return 0, fmt.Errorf("number separator does not match")
+		}
+		consumed += len(separator)
 		switch token {
 		case "prefix":
 			if !strings.HasPrefix(value[consumed:], spec.Prefix) {
@@ -173,15 +209,21 @@ func AutoNumberDateSegment(spec AutoNumberSpec, value string) string {
 		return ""
 	}
 	dateLength := len(time.Date(2006, 1, 2, 0, 0, 0, 0, time.UTC).Format(layout))
+	tokens := spec.activeTokens()
+	numberLength := len(value) - len(spec.Prefix) - dateLength
+	for index := range tokens {
+		numberLength -= len(spec.separator(index))
+	}
 	consumed := 0
-	for _, token := range spec.orderTokens() {
+	for index, token := range tokens {
+		consumed += len(spec.separator(index))
 		switch token {
 		case "prefix":
 			consumed += len(spec.Prefix)
 		case "date":
 			return value[consumed : consumed+dateLength]
 		case "number":
-			consumed += len(value) - len(spec.Prefix) - dateLength
+			consumed += numberLength
 		}
 	}
 	return ""

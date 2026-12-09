@@ -1,12 +1,13 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
 import { NButton, NCheckbox, NIcon, NInput, NInputNumber, NPopover, NSelect } from "naive-ui";
-import { EyeOff, Filter, Layers3, Sigma } from "@lucide/vue";
+import { ArrowDownUp, EyeOff, Filter, Layers3, Sigma } from "@lucide/vue";
 import type {
   ColumnSchema,
   FilterExpression,
   GroupCondition,
   SummaryCondition,
+  SortCondition,
   LookupDefinition,
   NormalizedRelationDescriptor,
   RelationTargetRef,
@@ -17,6 +18,7 @@ import { t } from "@/i18n";
 
 const props = defineProps<{
   columns: readonly ColumnSchema[];
+  sorts?: readonly SortCondition[];
   filters: readonly FilterExpression[];
   groups: readonly GroupCondition[];
   summaries: readonly SummaryCondition[];
@@ -31,6 +33,7 @@ const props = defineProps<{
   searchRelationTargets?: (relationId: string, query: string) => Promise<readonly RelationTargetRef[]>;
 }>();
 const emit = defineEmits<{ change: [value: {
+  sorts?: SortCondition[];
   filters: FilterExpression[];
   groups: GroupCondition[];
   summaries: SummaryCondition[];
@@ -43,6 +46,25 @@ const draftGroups = ref<GroupCondition[]>([]);
 const draftSummaries = ref<SummaryCondition[]>([]);
 const draftVisible = ref<string[]>([]);
 const fieldSearch = ref("");
+const visibilityOpen = ref(false);
+const sortOpen = ref(false);
+const draftSorts = ref<SortCondition[]>([]);
+const sortOptions = computed(() => props.columns.map(column => ({ value: column.name, label: column.title })));
+function openSorting(show: boolean): void {
+  if (show) draftSorts.value = (props.sorts ?? []).map(sort => ({ ...sort }));
+  sortOpen.value = show;
+}
+function addSort(): void {
+  const option = sortOptions.value.find(item => !draftSorts.value.some(sort => sort.field === item.value));
+  if (option && draftSorts.value.length < 16) draftSorts.value.push({ field: option.value, direction: "asc" });
+}
+function updateSort(index: number, patch: Partial<SortCondition>): void {
+  draftSorts.value = draftSorts.value.map((sort, i) => index === i ? { ...sort, ...patch } : sort);
+}
+function applySorts(): void {
+  commitPatch({ sorts: draftSorts.value.map(sort => ({ ...sort })) });
+  sortOpen.value = false;
+}
 const relationsById = computed(() => new Map(
   (props.relations ?? []).map(relation => [relation.relationId, relation]),
 ));
@@ -94,6 +116,7 @@ watch(() => [...props.visibleFields], (fields, previous) => {
  * 面板中尚未应用的草稿一起提交，造成“应用筛选却隐藏了其他字段”。
  */
 function commitPatch(patch: Partial<{
+  sorts?: SortCondition[];
   filters: FilterExpression[];
   groups: GroupCondition[];
   summaries: SummaryCondition[];
@@ -222,7 +245,32 @@ function isNumericField(field: string): boolean {
       </div>
     </NPopover>
 
-    <NPopover trigger="click" placement="bottom-start" :show-arrow="false">
+    <NPopover :show="sortOpen" trigger="click" placement="bottom-start" :show-arrow="false" @update:show="openSorting">
+      <template #trigger>
+        <NButton size="tiny" quaternary data-testid="view-sort-trigger">
+          <template #icon><NIcon><ArrowDownUp /></NIcon></template>
+          排序 <b v-if="sorts?.length">{{ sorts.length }}</b>
+        </NButton>
+      </template>
+      <div class="control-card">
+        <header><strong>排序优先级</strong><span>从上到下依次比较</span></header>
+        <div v-for="(sort, index) in draftSorts" :key="index" class="config-row config-row--summary">
+          <NSelect size="small" :aria-label="'排序字段 ' + (index + 1)" :value="sort.field"
+            :options="sortOptions.filter(option => !draftSorts.some((other, i) => i !== index && other.field === option.value))"
+            @update:value="field => updateSort(index, { field })" />
+          <NSelect size="small" aria-label="排序方向" :value="sort.direction ?? 'asc'"
+            :options="[{ label: '升序', value: 'asc' }, { label: '降序', value: 'desc' }]"
+            @update:value="direction => updateSort(index, { direction })" />
+          <NButton size="tiny" quaternary aria-label="删除排序条件" @click="draftSorts.splice(index, 1)">×</NButton>
+        </div>
+        <div class="field-actions">
+          <NButton size="tiny" secondary :disabled="draftSorts.length >= Math.min(16, sortOptions.length)" @click="addSort">＋ 排序字段</NButton>
+          <NButton size="tiny" quaternary :disabled="!draftSorts.length" @click="draftSorts = []">恢复原有顺序</NButton>
+        </div>
+        <footer><NButton size="small" type="primary" data-testid="view-sort-apply" @click="applySorts">应用</NButton></footer>
+      </div>
+    </NPopover>
+    <NPopover v-model:show="visibilityOpen" trigger="click" placement="bottom-start" :show-arrow="false">
       <template #trigger>
         <NButton size="tiny" quaternary data-testid="view-hidden-trigger">
           <template #icon><NIcon><EyeOff /></NIcon></template>
@@ -230,21 +278,20 @@ function isNumericField(field: string): boolean {
         </NButton>
       </template>
       <div class="control-card field-card">
-        <header><strong>显示字段</strong><span>仅影响当前视图</span></header>
+        <header><strong>显示字段</strong><span>冻结后，左右滚动时仍能看到该列</span></header>
         <NInput v-model:value="fieldSearch" size="small" clearable placeholder="搜索字段" data-testid="view-hidden-search" />
         <div class="field-actions">
           <NButton size="tiny" secondary data-testid="view-hidden-show-filtered" @click="showFields(filteredFields.map(column => column.name))">批量显示</NButton>
           <NButton size="tiny" quaternary data-testid="view-hidden-hide-filtered" @click="hideFields(filteredFields.map(column => column.name))">批量隐藏</NButton>
           <NButton size="tiny" quaternary data-testid="view-hidden-show-all" @click="showFields(columns.map(column => column.name))">显示全部</NButton>
         </div>
-        <label v-for="column in filteredFields" :key="column.name">
-          <NCheckbox :checked="draftVisible.includes(column.name)" @update:checked="checked => toggleField(column.name, checked)" />
-          <span>{{ column.title }}</span>
+        <div class="field-choice" v-for="column in filteredFields" :key="column.name">
+          <NCheckbox :checked="draftVisible.includes(column.name)" @update:checked="checked => toggleField(column.name, checked)">{{ column.title }}</NCheckbox>
           <NCheckbox :checked="frozenFields?.includes(column.name) ?? false"
             :data-testid="`view-freeze-${column.name}`"
             @update:checked="checked => emit('freeze', column.name, checked)">{{ t('grid.presentation.freeze') }}</NCheckbox>
-        </label>
-        <footer><NButton size="small" type="primary" data-testid="view-hidden-apply" @click="() => commitPatch({ visibleFields: [...draftVisible] })">应用</NButton></footer>
+        </div>
+        <footer><NButton size="small" type="primary" data-testid="view-hidden-apply" @click="commitPatch({ visibleFields: [...draftVisible] }); visibilityOpen = false">应用</NButton></footer>
       </div>
     </NPopover>
   </div>
@@ -264,8 +311,8 @@ function isNumericField(field: string): boolean {
 .config-row--summary { grid-template-columns: minmax(170px, 1fr) 110px 26px; }
 .field-card { width: 280px; max-height: 420px; overflow: auto; }
 .field-actions { display: flex; flex-wrap: wrap; gap: 4px; }
-.field-card label { display: flex; min-height: 30px; align-items: center; gap: 9px; padding: 0 6px; border-radius: var(--vt-radius-sm); }
-.field-card label:hover { background: var(--vt-bg-subtle); }
+.field-choice { display: flex; justify-content: space-between; min-height: 30px; align-items: center; gap: 9px; padding: 0 6px; border-radius: var(--vt-radius-sm); }
+.field-choice:hover { background: var(--vt-bg-subtle); }
 @media (max-width: 720px) {
   .view-controls { overflow-x: auto; }
   .control-card { width: min(390px, calc(100vw - 36px)); }
