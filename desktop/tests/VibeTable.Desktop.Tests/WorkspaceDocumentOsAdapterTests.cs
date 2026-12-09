@@ -674,6 +674,107 @@ public sealed class WorkspaceDocumentOsAdapterTests
     }
 
     [TestMethod]
+    public async Task FolderRetryRecognizesPreviouslyConfirmedLogicalEmptyFolder()
+    {
+        using var directory = new TemporaryDirectory();
+        string files = Directory.CreateDirectory(Path.Combine(directory.Path, "workspace", "files")).FullName;
+        string rootFolder = Directory.CreateDirectory(Path.Combine(directory.Path, "incoming")).FullName;
+        Directory.CreateDirectory(Path.Combine(rootFolder, "receipts"));
+        Directory.CreateDirectory(Path.Combine(rootFolder, "drafts"));
+        var completed = new List<string>();
+        string? interruptedOperation = null;
+        using var handler = new RecordingHandler(request =>
+        {
+            using var body = JsonDocument.Parse(request.Content!.ReadAsStringAsync().GetAwaiter().GetResult());
+            var root = body.RootElement;
+            Assert.AreEqual("fileHistory.organize", root.GetProperty("method").GetString());
+            string folder = root.GetProperty("params").GetProperty("folder").GetString()!;
+            string operation = root.GetProperty("wire").GetProperty("operationId").GetString()!;
+            if (completed.Count == 1 && interruptedOperation is null)
+            {
+                interruptedOperation = operation;
+                throw new HttpRequestException("Disconnected before creating the second logical folder.");
+            }
+            if (interruptedOperation is not null) Assert.AreEqual(interruptedOperation, operation);
+            completed.Add(folder);
+            return RpcSuccess(root, "{}");
+        });
+        using var gateway = Gateway(handler);
+        using var adapter = Adapter(Path.GetDirectoryName(files)!, gateway, ["fileHistory.organize"],
+            picker: new RecordingPicker { Selected = rootFolder });
+        async Task Import() { await foreach (var _ in adapter.ImportFolderFromPickerAsync(CancellationToken.None)) { } }
+        await Assert.ThrowsExactlyAsync<HttpRequestException>(Import);
+        Assert.HasCount(1, completed);
+        Assert.IsFalse(Directory.Exists(Path.Combine(files, completed[0])));
+        await Import();
+        CollectionAssert.AreEquivalent(new[] { "incoming/receipts", "incoming/drafts" }, completed);
+        Assert.IsEmpty(Directory.GetFileSystemEntries(files));
+    }
+
+    [TestMethod]
+    public async Task MissingUncommittedFolderItemCanReturnAfterRepeatedReceiptChecks()
+    {
+        using var directory = new TemporaryDirectory();
+        string files = Directory.CreateDirectory(Path.Combine(directory.Path, "workspace", "files")).FullName;
+        string folder = Directory.CreateDirectory(Path.Combine(directory.Path, "incoming")).FullName;
+        await File.WriteAllTextAsync(Path.Combine(folder, "one.txt"), "one");
+        await File.WriteAllTextAsync(Path.Combine(folder, "two.txt"), "two");
+        var committed = new List<string>();
+        string? interrupted = null;
+        string? interruptedOperation = null;
+        int probes = 0;
+        using var handler = new RecordingHandler(request =>
+        {
+            using var body = JsonDocument.Parse(request.Content!.ReadAsStringAsync().GetAwaiter().GetResult());
+            var root = body.RootElement;
+            string relative = root.GetProperty("params").GetProperty("relativePath").GetString()!;
+            string operation = root.GetProperty("wire").GetProperty("operationId").GetString()!;
+            if (!request.Headers.Contains("X-VibeTable-Path-Grant"))
+            {
+                Assert.AreEqual(interruptedOperation, operation);
+                probes++;
+                return Json(JsonSerializer.Serialize(new {
+                    jsonrpc = "2.0", id = root.GetProperty("id").GetString(), wire = root.GetProperty("wire"),
+                    error = new { code = "workspace.path_grant_required", message = "No receipt.", retryable = false },
+                }));
+            }
+            using var grant = JsonDocument.Parse(DecodeGrant(request));
+            string source = grant.RootElement.GetProperty("path").GetString()!;
+            if (committed.Count == 1 && interrupted is null)
+            {
+                interrupted = source;
+                interruptedOperation = operation;
+                throw new HttpRequestException("Connection lost before the second file committed.");
+            }
+            if (interrupted is not null) Assert.AreEqual(interruptedOperation, operation);
+            string target = Path.Combine(files, relative);
+            Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+            File.Copy(source, target, overwrite: false);
+            committed.Add(relative);
+            return RpcSuccess(root, FileDocument(relative, 2));
+        });
+        using var gateway = Gateway(handler);
+        using var adapter = Adapter(Path.GetDirectoryName(files)!, gateway, [WorkspaceDocumentOsAdapter.ImportDocumentMethod],
+            picker: new RecordingPicker { Selected = folder });
+        async Task Import() { await foreach (var _ in adapter.ImportFolderFromPickerAsync(CancellationToken.None)) { } }
+        await Assert.ThrowsExactlyAsync<HttpRequestException>(Import);
+        Assert.HasCount(1, committed);
+        string parked = Path.Combine(directory.Path, "parked.txt");
+        File.Move(interrupted!, parked);
+        for (int attempt = 0; attempt < 2; attempt++)
+        {
+            var error = await Assert.ThrowsExactlyAsync<DocumentFileOperationException>(Import);
+            Assert.AreEqual("DOCUMENT_SOURCE_INVALID", error.Code);
+        }
+        Assert.AreEqual(2, probes);
+        File.Move(parked, interrupted!);
+        await Import();
+        CollectionAssert.AreEquivalent(new[] { "incoming/one.txt", "incoming/two.txt" }, committed);
+        Assert.AreEqual("one", await File.ReadAllTextAsync(Path.Combine(files, "incoming", "one.txt")));
+        Assert.AreEqual("two", await File.ReadAllTextAsync(Path.Combine(files, "incoming", "two.txt")));
+    }
+
+    [TestMethod]
     [DataRow(false, false)]
     [DataRow(true, false)]
     [DataRow(false, true)]

@@ -447,7 +447,6 @@ public sealed class WorkspaceDocumentOsAdapter : IWorkspaceDocumentCommands, IDi
                 }
                 catch (DocumentFileOperationException error) when (error.Code == "DOCUMENT_SOURCE_INVALID")
                 {
-                    progress.Items.Remove(missing.RelativePath);
                     missingFailure ??= new DocumentFileOperationException($"未导入「{missing.RelativePath}」：源文件已移动或删除。其余项目已保留。", error.Code);
                     continue;
                 }
@@ -478,10 +477,10 @@ public sealed class WorkspaceDocumentOsAdapter : IWorkspaceDocumentCommands, IDi
                 }
                 if (item.Confirmed)
                 {
-                    bool matches = directory
-                        ? IsSafeMaterializedPath(binding.Root, target) && Directory.Exists(target)
-                        : await MatchesImportedFileAsync(binding, child.FullName, relative, cancellationToken).ConfigureAwait(false);
-                    if (!matches) changed ??= relative;
+                    // Empty folders are logical catalog entries. The successful organize receipt
+                    // confirms this item even when there is no directory under files/.
+                    if (!directory && !await MatchesImportedFileAsync(binding, child.FullName, relative, cancellationToken).ConfigureAwait(false))
+                        changed ??= relative;
                     continue;
                 }
 
@@ -495,8 +494,8 @@ public sealed class WorkspaceDocumentOsAdapter : IWorkspaceDocumentCommands, IDi
                 yield return result;
             }
             if (changed is not null) throw ChangedImport(changed);
-            _folderImports.Remove(progress);
             if (missingFailure is not null) throw missingFailure;
+            _folderImports.Remove(progress);
         }
         finally { Volatile.Write(ref _folderImportBusy, 0); }
     }

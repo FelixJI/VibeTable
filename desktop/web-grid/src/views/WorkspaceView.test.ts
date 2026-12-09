@@ -1621,7 +1621,7 @@ describe("WorkspaceView", () => {
     });
 
     it("preserves the running frame and its command context across plugin actions and app navigation", async () => {
-      const { wrapper, plugins, openPanel } = await prepare();
+      const { wrapper, plugins, openPanel, record } = await prepare();
       openPanel("headless");
       const src = `https://${"a".repeat(32)}.${"b".repeat(32)}.plugins.vibetable.local/run.html`;
       plugins.beginAction({ ...plugins.describedAction!, surface: { src, surfaceToken: "headless-token", title: "headless" } }, plugins.activeContext!);
@@ -1629,9 +1629,12 @@ describe("WorkspaceView", () => {
       const frame = wrapper.get('[data-testid="plugin-headless-runner"] iframe').element;
       const context = plugins.activeContext!;
       const { usePluginService } = await import("@/services/pluginService");
+      const describes = () => record.posted.filter(item => item.type === "plugin.action.describe").length;
+      const before = describes();
       for (const actionId of ["surface", "headless"]) {
         await expect(usePluginService().describeAction("com.acme.native", actionId, context))
           .rejects.toThrow("当前后台插件动作");
+        expect(describes()).toBe(before);
         expect(wrapper.get('[data-testid="plugin-headless-runner"] iframe').element).toBe(frame);
       }
       await wrapper.get('[data-testid="nav-plugin-app-com.acme.native/application"]').trigger("click");
