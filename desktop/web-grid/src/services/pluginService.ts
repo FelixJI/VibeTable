@@ -547,7 +547,10 @@ export function usePluginService(): PluginService {
       }
       const description = projectAction(plugin, action, context.locale);
       const application = description.presentation === "application";
-      store.beginAction(description, context, openPanel && !application);
+      // Application navigation uses its own viewport. Keep a live headless action's frame and command context.
+      if (!(application && store.actionOpen && store.describedAction?.presentation === "headless")) {
+        store.beginAction(description, context, openPanel && !application);
+      }
       if (application && openPanel) ui.openPluginApp({
         pluginId, actionId, installationId: plugin.installationId ?? null, revision: plugin.revision, surfaceToken,
       });

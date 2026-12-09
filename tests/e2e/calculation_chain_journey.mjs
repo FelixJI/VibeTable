@@ -72,7 +72,7 @@ export async function runCalculationChainJourney(page, recorder, runtime, helper
   const {
     waitForShell, createSimpleTable, createV2Field, closeFieldSettingsDrawer, settleFieldSettingsAfterApply,
     rawBridgeRequest, waitForQueryPage, selectTable, selectVisibleNOption, fillNInput,
-    waitForVisibleRowCount, chooseToolbarMore, openFieldSettingsFromHeader,
+    waitForVisibleRowCount, chooseTableAction, openFieldSettingsFromHeader,
     beginBridgeMessageCapture, waitForCapturedBridgeMessage, waitForFieldMigration,
     beginCellEdit, waitForStableGridState,
     openWorkspaceCenterFromSwitcher, replicaUiMethod, activateWorkspaceThroughUi,
@@ -101,7 +101,7 @@ export async function runCalculationChainJourney(page, recorder, runtime, helper
     const cell = value => `"${String(value).replaceAll('"', '""')}"`;
     await fs.writeFile(target, `\uFEFF${[columns, ...rows].map(row => row.map(cell).join(",")).join("\r\n")}\r\n`, "utf8");
     await fs.writeFile(path.join(runtime.controlsDir, "import-source.txt"), `${target}\r\n`, "utf8");
-    await chooseToolbarMore(page, "refresh");
+    await chooseTableAction(page, "refresh");
     await page.getByTestId("table-import-data").click();
     await page.getByTestId("import-preview-panel").waitFor({ timeout: 60_000 });
     // Follow the existing preview acknowledgement flow. Full-value oracle
@@ -262,7 +262,7 @@ export async function runCalculationChainJourney(page, recorder, runtime, helper
     // call Node helpers, so the expected display text is prepared here.
     const displayValues = values.map(row => row.map(calculationChainDisplayText));
     await selectTable(page, name);
-    await chooseToolbarMore(page, "refresh");
+    await chooseTableAction(page, "refresh");
     await drainCorrelatedQueryReloads(page);
     await waitForVisibleRowCount(page, 3);
     await page.waitForFunction(({ marker, fields, expected }) => {
@@ -408,7 +408,7 @@ export async function runCalculationChainJourney(page, recorder, runtime, helper
   for (const format of ["csv", "xlsx"]) {
     const target = path.join(runtime.controlsDir, `38-chain.${format}`);
     await fs.writeFile(path.join(runtime.controlsDir, "export-target.txt"), `${target}\r\n`, "utf8");
-    await chooseToolbarMore(page, `export-${format}`);
+    await chooseTableAction(page, `export-${format}`);
     await page.getByTestId("export-lookup-panel").waitFor({ timeout: 60_000 });
     await page.getByTestId("export-lookup-confirm").click();
     const deadline = Date.now() + 60_000;

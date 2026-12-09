@@ -624,6 +624,37 @@ public sealed class WorkspaceDocumentOsAdapterTests
     }
 
     [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task PartialClipboardPasteResumesOnlyForTheSameClipboard(bool replaceClipboard)
+    {
+        using var directory = new TemporaryDirectory();
+        string workspaceRoot = Path.Combine(directory.Path, "workspace");
+        Directory.CreateDirectory(Path.Combine(workspaceRoot, "files"));
+        string[] sources = ["first.txt", "last.txt"];
+        sources = sources.Select(name => Path.Combine(directory.Path, name)).ToArray();
+        await File.WriteAllTextAsync(sources[0], "one");
+        var imported = new List<string>();
+        var handler = new RecordingHandler(request =>
+        {
+            using var body = JsonDocument.Parse(request.Content!.ReadAsStringAsync().GetAwaiter().GetResult());
+            var root = body.RootElement;
+            string relative = root.GetProperty("params").GetProperty("relativePath").GetString()!;
+            imported.Add(relative);
+            return RpcSuccess(root, FileDocument(relative, 2));
+        });
+        using var gateway = Gateway(handler);
+        using var adapter = Adapter(workspaceRoot, gateway, [WorkspaceDocumentOsAdapter.ImportDocumentMethod]);
+        var error = await Assert.ThrowsExactlyAsync<DocumentFileOperationException>(() => adapter.PasteFilesAsync(10, sources, "", () => { }));
+        StringAssert.Contains(error.Message, "已确认完成 1 项（first.txt）");
+        StringAssert.Contains(error.Message, "剩余 1 项（last.txt）");
+        await File.WriteAllTextAsync(sources[1], "two");
+        int completed = await adapter.PasteFilesAsync(replaceClipboard ? 11u : 10u, sources, "", () => { });
+        Assert.AreEqual(replaceClipboard ? 2 : 1, completed);
+        CollectionAssert.AreEqual(replaceClipboard ? new[] { "first.txt", "first.txt", "last.txt" } : new[] { "first.txt", "last.txt" }, imported);
+    }
+
+    [TestMethod]
     public async Task ListAndImportUseTheSharedHostEpochSequenceAndReleaseEveryLease()
     {
         using var directory = new TemporaryDirectory();

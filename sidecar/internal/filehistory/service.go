@@ -202,6 +202,8 @@ type StagedSnapshotRestore struct {
 }
 
 type SnapshotRestoreDiff struct {
+	FoldersToCreate       []string
+	FoldersToRemove       []string
 	EffectivePointerPaths []string
 	AddedAfterSnapshot    []string
 }
@@ -1406,9 +1408,10 @@ func (service *Service) PreviewSnapshotRestore(
 	sourceRoot objectrepo.ManifestID,
 ) (SnapshotRestoreDiff, error) {
 	source := map[string]Document{}
+	var sourceFolders []string
 	if sourceRoot != "" {
 		var err error
-		source, _, err = loadDocumentsFromRoot(
+		source, sourceFolders, err = loadDocumentsFromRoot(
 			ctx,
 			service.repository,
 			service.coordinatorWorkspaceID(),
@@ -1420,8 +1423,10 @@ func (service *Service) PreviewSnapshotRestore(
 	}
 	service.mu.RLock()
 	current := cloneDocuments(service.documents)
+	liveFolders := visibleFolderPaths(service.folders, current)
 	service.mu.RUnlock()
-	result := SnapshotRestoreDiff{}
+	targetFolders := visibleFolderPaths(sourceFolders, source)
+	result := SnapshotRestoreDiff{FoldersToCreate: missingFolderPaths(targetFolders, liveFolders), FoldersToRemove: missingFolderPaths(liveFolders, targetFolders)}
 	for documentID, live := range current {
 		target, exists := source[documentID]
 		if !exists {
@@ -1906,10 +1911,10 @@ func (service *Service) commit(
 	documents map[string]Document,
 	object *objectrepo.ObjectInput,
 ) (CurrentHead, error) {
-	return service.commitTopology(ctx, intent, documents, service.folders, object)
+	return service.commitTopology(ctx, intent, documents, service.folders, object, false)
 }
 
-func (service *Service) commitTopology(ctx context.Context, intent writecoordinator.WriteIntent, documents map[string]Document, folders []string, object *objectrepo.ObjectInput) (CurrentHead, error) {
+func (service *Service) commitTopology(ctx context.Context, intent writecoordinator.WriteIntent, documents map[string]Document, folders []string, object *objectrepo.ObjectInput, organize bool) (CurrentHead, error) {
 	authority := intent.Token.Authority()
 	if err := validatePaths(documents); err != nil {
 		return CurrentHead{}, err
@@ -2031,7 +2036,11 @@ func (service *Service) commitTopology(ctx context.Context, intent writecoordina
 		return CurrentHead{}, err
 	}
 	if service.materializer != nil {
-		if err := service.materializer.PrepareAndApply(
+		prepare := service.materializer.PrepareAndApply
+		if organize {
+			prepare = service.materializer.prepareMoves
+		}
+		if err := prepare(
 			ctx,
 			intent,
 			service.documents,

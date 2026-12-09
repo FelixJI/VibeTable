@@ -547,6 +547,11 @@ func (runtime *Runtime) organizeFiles(ctx context.Context, wireRaw, paramsRaw js
 	}
 	token, _ := runtime.coordinator.Current()
 	if err := runtime.history.Organize(mutationContext, token, *params.Folder, params.Entries); err != nil {
+		for _, code := range []error{filehistory.ErrMoveRecoveryRequired, filehistory.ErrExclusiveMoveUnavailable, filehistory.ErrPathStale, filehistory.ErrPathConflict} {
+			if errors.Is(err, code) {
+				return nil, code
+			}
+		}
 		return nil, err
 	}
 	runtime.tryDrainFileHistoryAudit(context.WithoutCancel(ctx))

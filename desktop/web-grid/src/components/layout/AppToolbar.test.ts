@@ -95,7 +95,7 @@ describe("AppToolbar", () => {
     expect(wrapper.emitted("selectTable")).toEqual([["users"]]);
   });
 
-  it("exposes closed CSV/XLSX export intents with data, refresh, and help through More", () => {
+  it("exposes refresh and help through More", () => {
     const workspace = useWorkspaceStore();
     workspace.selectTable("orders");
     const wrapper = mount(AppToolbar);
@@ -104,11 +104,8 @@ describe("AppToolbar", () => {
     );
     expect(dropdown).toBeTruthy();
     const select = dropdown!.props("onSelect") as (key: string) => void;
-    select("export-csv");
-    select("export-xlsx");
     select("refresh");
     select("help");
-    expect(wrapper.emitted("exportData")).toEqual([["csv"], ["xlsx"]]);
     expect(wrapper.emitted("refresh")).toHaveLength(1);
     expect(wrapper.emitted("openHelp")).toHaveLength(1);
   });
@@ -125,8 +122,6 @@ describe("AppToolbar", () => {
 
     expect(keys).toEqual([
       "cancel-data-task",
-      "export-csv",
-      "export-xlsx",
       "refresh",
       "help",
     ]);
@@ -139,7 +134,7 @@ describe("AppToolbar", () => {
     expect(wrapper.text()).not.toContain("导入数据");
   });
 
-  it("prevents starting another export while a data task is active", () => {
+  it("lets users cancel an active data task", () => {
     const workspace = useWorkspaceStore();
     workspace.selectTable("orders");
     const wrapper = mount(AppToolbar, { props: { dataIoBusy: true } });
@@ -151,8 +146,6 @@ describe("AppToolbar", () => {
     const options = dropdown!.props("options") as Array<{ key: string; disabled: boolean }>;
 
     expect(options.find((option) => option.key === "cancel-data-task")?.disabled).toBe(false);
-    expect(options.find((option) => option.key === "export-csv")?.disabled).toBe(true);
-    expect(options.find((option) => option.key === "export-xlsx")?.disabled).toBe(true);
   });
 
   it("provides an accessible tooltip trigger for More", () => {

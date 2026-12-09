@@ -108,20 +108,6 @@ def _schema_from_example(value: CatalogValue) -> JsonValue:
     return {"type": "string"}
 
 
-def object_with_optional(required: CatalogObject, optional: CatalogObject) -> ContractValue:
-    return ContractValue(
-        required,
-        {
-            "type": "object",
-            "additionalProperties": False,
-            "required": list(required),
-            "properties": {
-                key: _schema_from_example(item) for key, item in (required | optional).items()
-            },
-        },
-    )
-
-
 def typed_array(item_example: CatalogValue) -> ContractValue:
     return ContractValue(
         [item_example],
@@ -1200,34 +1186,31 @@ RPC_REGISTRY: tuple[Rpc, ...] = (
         "workspace",
         "QueryFileDocumentsParams",
         "FileDocumentQueryResult",
-        object_with_optional(
-            {
-                "logic": enum_string("and", "and", "or"),
-                "filters": file_document_filter_array(),
-                "sort": file_document_sort_array(),
-                "limit": ContractValue(100, {"type": "integer", "minimum": 1, "maximum": 500}),
-                "cursor": nullable_string(),
-            },
-            {"folder": ""},
-        ),
+        {
+            "folder": nullable_string(),
+            "logic": enum_string("and", "and", "or"),
+            "filters": file_document_filter_array(),
+            "sort": file_document_sort_array(),
+            "limit": ContractValue(100, {"type": "integer", "minimum": 1, "maximum": 500}),
+            "cursor": nullable_string(),
+        },
         {
             "documents": typed_array(
-                object_with_optional(
-                    {
-                        "contractVersion": "2.0",
-                        "documentId": "22222222-2222-4222-8222-222222222222",
-                        "relativePath": "季度规划.docx",
-                        "displayName": "季度规划.docx",
-                        "extension": "docx",
-                        "mimeType": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-                        "sizeBytes": nonnegative_integer(4096),
-                        "effectiveRevisionId": "33333333-3333-4333-8333-333333333333",
-                        "effectiveRevisionCreatedAt": "2026-07-28T09:00:00Z",
-                        "formalVersion": nullable_positive_integer(3),
-                        "status": enum_string("active", "active", "deleted"),
-                    },
-                    {"revisionOrdinal": positive_integer(), "localSequence": positive_integer()},
-                )
+                {
+                    "contractVersion": "2.0",
+                    "documentId": "22222222-2222-4222-8222-222222222222",
+                    "relativePath": "季度规划.docx",
+                    "displayName": "季度规划.docx",
+                    "extension": "docx",
+                    "mimeType": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                    "sizeBytes": nonnegative_integer(4096),
+                    "effectiveRevisionId": "33333333-3333-4333-8333-333333333333",
+                    "effectiveRevisionCreatedAt": "2026-07-28T09:00:00Z",
+                    "formalVersion": nullable_positive_integer(3),
+                    "status": enum_string("active", "active", "deleted"),
+                    "revisionOrdinal": nonnegative_integer(1),
+                    "localSequence": nullable_positive_integer(),
+                }
             ),
             "nextCursor": nullable_string(),
             "topologyRevision": nonnegative_integer(42),

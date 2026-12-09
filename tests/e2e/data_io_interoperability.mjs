@@ -30,7 +30,7 @@ const workbookHelper = fileURLToPath(new URL("./data_io_workbook.py", import.met
 export async function runDataIoInteroperability(page, recorder, runtime, helpers) {
   const {
     waitForShell, createSimpleTable, createV2Field, rawBridgeRequest, selectTable,
-    canonicalJsonText, chooseToolbarMore,
+    canonicalJsonText, chooseTableAction,
     openWorkspaceCenterFromSwitcher, replicaUiMethod,
     beginWritableWorkspaceBootstrapCapture, waitForCapturedBridgeMessage,
   } = helpers;
@@ -101,7 +101,7 @@ export async function runDataIoInteroperability(page, recorder, runtime, helpers
   const exportThroughUi = async (format, targetPath, screenshot) => {
     await fs.rm(targetPath, { force: true });
     await controls("export-target.txt", `${targetPath}\r\n`);
-    await chooseToolbarMore(page, `export-${format}`);
+    await chooseTableAction(page, `export-${format}`);
     await page.getByTestId("export-lookup-panel").waitFor({ state: "visible", timeout: 60_000 });
     await page.screenshot({
       path: path.join(runtime.evidenceDir, screenshot), fullPage: true,
@@ -119,7 +119,7 @@ export async function runDataIoInteroperability(page, recorder, runtime, helpers
     await selectImportSource(sourcePath);
     // Same realtime-lag guard as the #349 UI phase: refresh the grid (a real
     // user action) before each toolbar import so the command is actionable.
-    await chooseToolbarMore(page, "refresh");
+    await chooseTableAction(page, "refresh");
     await page.waitForTimeout(500);
     if (managedTarget) {
       await page.getByTestId("table-import-management").click();
@@ -142,7 +142,7 @@ export async function runDataIoInteroperability(page, recorder, runtime, helpers
   // against the exact fixed file name — a control-path selection or a mocked
   // dialog cannot produce a completed SendInput receipt.
   const importThroughNativePicker = async (kind, expectedTargetName, managedTarget = null) => {
-    await chooseToolbarMore(page, "refresh");
+    await chooseTableAction(page, "refresh");
     await page.waitForTimeout(500);
     await selectImportSourceThroughNativeDialog();
     const pendingPicker = picker(runtime, kind);
@@ -221,7 +221,7 @@ export async function runDataIoInteroperability(page, recorder, runtime, helpers
   });
   try {
     await selectImportSource(slowSource);
-    await chooseToolbarMore(page, "refresh");
+    await chooseTableAction(page, "refresh");
     await page.getByTestId("table-import-data").click();
     await page.getByTestId("data-io-progress").waitFor({ state: "visible", timeout: 10_000 });
     const phase = await page.getByTestId("data-io-progress").innerText();
@@ -283,7 +283,7 @@ export async function runDataIoInteroperability(page, recorder, runtime, helpers
   // Field creation goes through the bridge; the renderer's post-commit
   // refresh relies on realtime delivery and may lag, leaving the toolbar
   // import command disabled. Refresh explicitly (a real user action) first.
-  await chooseToolbarMore(page, "refresh");
+  await chooseTableAction(page, "refresh");
   await page.waitForTimeout(500);
   await selectImportSource(unicodeSource);
   await page.getByTestId("table-import-data").click();

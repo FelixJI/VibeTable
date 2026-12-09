@@ -4195,6 +4195,7 @@
         "type": "object",
         "additionalProperties": false,
         "required": [
+          "folder",
           "logic",
           "filters",
           "sort",
@@ -4202,6 +4203,12 @@
           "cursor"
         ],
         "properties": {
+          "folder": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "logic": {
             "type": "string",
             "enum": [
@@ -4297,9 +4304,6 @@
               "string",
               "null"
             ]
-          },
-          "folder": {
-            "type": "string"
           }
         }
       },
@@ -4328,7 +4332,9 @@
                 "effectiveRevisionId",
                 "effectiveRevisionCreatedAt",
                 "formalVersion",
-                "status"
+                "status",
+                "revisionOrdinal",
+                "localSequence"
               ],
               "properties": {
                 "contractVersion": {
@@ -4375,10 +4381,13 @@
                 },
                 "revisionOrdinal": {
                   "type": "integer",
-                  "minimum": 1
+                  "minimum": 0
                 },
                 "localSequence": {
-                  "type": "integer",
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
                   "minimum": 1
                 }
               }
@@ -4408,6 +4417,7 @@
           "sessionEpoch": 7
         },
         "params": {
+          "folder": null,
           "logic": "and",
           "filters": [
             {
@@ -4449,7 +4459,9 @@
               "effectiveRevisionId": "33333333-3333-4333-8333-333333333333",
               "effectiveRevisionCreatedAt": "2026-07-28T09:00:00Z",
               "formalVersion": 3,
-              "status": "active"
+              "status": "active",
+              "revisionOrdinal": 1,
+              "localSequence": null
             }
           ],
           "nextCursor": null,

@@ -1620,6 +1620,22 @@ describe("WorkspaceView", () => {
       expect(wrapper.find('[data-testid="plugin-app-viewport"]').exists()).toBe(false);
     });
 
+    it("preserves the running frame and its command context when opening a plugin application", async () => {
+      const { wrapper, plugins, openPanel } = await prepare();
+      openPanel("headless");
+      const src = `https://${"a".repeat(32)}.${"b".repeat(32)}.plugins.vibetable.local/run.html`;
+      plugins.beginAction({ ...plugins.describedAction!, surface: { src, surfaceToken: "headless-token", title: "headless" } }, plugins.activeContext!);
+      await flushPromises();
+      const frame = wrapper.get('[data-testid="plugin-headless-runner"] iframe').element;
+      const context = plugins.activeContext;
+      await wrapper.get('[data-testid="nav-plugin-app-com.acme.native/application"]').trigger("click");
+      await flushPromises();
+      expect(useUiStore().activePluginApp?.actionId).toBe("application");
+      expect(wrapper.get('[data-testid="plugin-headless-runner"] iframe').element).toBe(frame);
+      expect(plugins.activeContext).toBe(context);
+      wrapper.unmount();
+    });
+
     it("keys a reopened headless run by its surface token without reusing stopped state or old receipts", async () => {
       const { wrapper, plugins, task, openPanel } = await prepare();
       openPanel("headless");
@@ -1803,7 +1819,7 @@ describe("WorkspaceView", () => {
       errorCode: null,
     });
     setWorkspaceV2UiPort({
-      request: vi.fn(async () => ({
+      request: vi.fn(async (action: { method: string }) => action.method === "fileHistory.folders" ? { folders: [] } : ({
         ...activeDocument,
         contractVersion: "2.0",
         status: "deleted",
@@ -3114,7 +3130,7 @@ describe("WorkspaceView", () => {
     await flushPromises();
     posted.length = 0;
 
-    wrapper.findComponent(AppToolbar).vm.$emit("exportData", "xlsx");
+    wrapper.findComponent(DataSourceViewBar).vm.$emit("exportData", "xlsx");
     await flushPromises();
     let catalogRequest = posted.at(-2)!;
     expect(catalogRequest.type).toBe("schema.describe");
@@ -3234,8 +3250,7 @@ describe("WorkspaceView", () => {
     const wrapper = mountView();
     await flushPromises();
 
-    const toolbar = wrapper.findComponent(AppToolbar);
-    expect(toolbar.props("dataIoExportDisabled")).toBe(true);
+    expect(wrapper.findComponent(DataSourceViewBar).props("exportDisabled")).toBe(true);
     // 导入入口已随表内视图栏提供；schema 上下文缺失时同样不可用。
     expect(wrapper.findComponent(DataSourceViewBar).props("importDisabled")).toBe(true);
   });
@@ -5684,7 +5699,7 @@ describe("WorkspaceView", () => {
         schemaRevision: "schema-1",
         dataRevision: 1,
       };
-      wrapper.findComponent(AppToolbar).vm.$emit("exportData", "xlsx");
+      wrapper.findComponent(DataSourceViewBar).vm.$emit("exportData", "xlsx");
       await flushPromises();
       let catalogRequest = posted.at(-2)!;
       expect(catalogRequest.type).toBe("schema.describe");

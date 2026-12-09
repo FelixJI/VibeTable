@@ -30,6 +30,13 @@ public sealed class WorkspaceDocumentOsAdapter : IWorkspaceDocumentCommands, IDi
     private readonly DocumentDiffArtifactBroker? _diffArtifacts;
     private readonly WorkspaceDocumentDiffCoordinator? _diffCoordinator;
     private readonly SemaphoreSlim _listGate = new(1, 1);
+    private sealed record PasteProgress(Guid Workspace, ulong Epoch, string Folder, uint Sequence, string[] Sources, int Next);
+    private PasteProgress? _pendingPaste;
+    private int _pasteBusy;
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern uint GetClipboardSequenceNumber();
+
     private long _sequence;
     private bool _disposed;
 
@@ -152,30 +159,15 @@ public sealed class WorkspaceDocumentOsAdapter : IWorkspaceDocumentCommands, IDi
         WorkspaceDocumentBinding binding = action == "paste" ? RequireWritableBinding() : RequireBinding();
         if (action == "paste")
         {
-            string[] sources = await System.Windows.Application.Current.Dispatcher.InvokeAsync(() =>
-                System.Windows.Clipboard.GetFileDropList().Cast<string>().ToArray());
-            if (sources.Length is 0 or > 500)
-                throw new DocumentFileOperationException("请复制 1 至 500 个文件后再粘贴。", "DOCUMENT_CLIPBOARD_EMPTY");
-            int imported = 0;
-            try
+            var clipboard = await System.Windows.Application.Current.Dispatcher.InvokeAsync(() =>
             {
-                foreach (string source in sources)
-                {
-                    string name = Path.GetFileName(source);
-                    string prefix = folder.Length == 0 ? "" : folder + "/";
-                    string relative = prefix + name;
-                    for (int suffix = 2; File.Exists(ResolveWorkspacePath(binding.Root, relative)); suffix++)
-                        relative = $"{prefix}{Path.GetFileNameWithoutExtension(name)} ({suffix}){Path.GetExtension(name)}";
-                    await ImportFromHostPathAsync(binding, source, CancellationToken.None, relative).ConfigureAwait(false);
-                    imported++;
-                    filePasted();
-                }
-            }
-            catch (Exception error) when (error is not OperationCanceledException)
-            {
-                throw new DocumentFileOperationException($"已粘贴 {imported} 个文件。{(error is DocumentFileOperationException failure ? failure.Message : "剩余文件未能导入。")}", "DOCUMENT_PASTE_FAILED");
-            }
-            return imported;
+                uint sequence = GetClipboardSequenceNumber();
+                var paths = System.Windows.Clipboard.GetFileDropList().Cast<string>().ToArray();
+                if (sequence != GetClipboardSequenceNumber())
+                    throw new DocumentFileOperationException("剪贴板已更新，请重新粘贴。", "DOCUMENT_CLIPBOARD_CHANGED");
+                return (sequence, paths);
+            });
+            return await PasteFilesAsync(binding, clipboard.sequence, clipboard.paths, folder, filePasted).ConfigureAwait(false);
         }
         if (action == "copy")
         {
@@ -198,6 +190,60 @@ public sealed class WorkspaceDocumentOsAdapter : IWorkspaceDocumentCommands, IDi
         foreach (string path in paths)
             File.Copy(path, Path.Combine(destination, Path.GetFileName(path)), overwrite: false);
         return paths.Length;
+    }
+
+    internal Task<int> PasteFilesAsync(uint sequence, string[] sources, string folder, Action filePasted)
+        => PasteFilesAsync(RequireWritableBinding(), sequence, sources, folder, filePasted);
+
+    private async Task<int> PasteFilesAsync(WorkspaceDocumentBinding binding, uint sequence, string[] sources, string folder, Action filePasted)
+    {
+        if (sources.Length is 0 or > 500)
+            throw new DocumentFileOperationException("请复制 1 至 500 个文件后再粘贴。", "DOCUMENT_CLIPBOARD_EMPTY");
+        if (Interlocked.Exchange(ref _pasteBusy, 1) != 0)
+            throw new DocumentFileOperationException("正在粘贴，请等待本次操作完成。", "DOCUMENT_PASTE_BUSY");
+        try
+        {
+            var pending = _pendingPaste;
+            if (pending is null || pending.Workspace != binding.WorkspaceId || pending.Epoch != binding.SessionEpoch ||
+                !string.Equals(pending.Folder, folder, StringComparison.OrdinalIgnoreCase) || pending.Sequence != sequence ||
+                !pending.Sources.SequenceEqual(sources, StringComparer.OrdinalIgnoreCase))
+                pending = new PasteProgress(binding.WorkspaceId, binding.SessionEpoch, folder, sequence, sources, 0);
+            int start = pending.Next;
+            try
+            {
+                while (pending.Next < sources.Length)
+                {
+                    var current = RequireWritableBinding();
+                    if (current.WorkspaceId != binding.WorkspaceId || current.SessionEpoch != binding.SessionEpoch)
+                        throw new DocumentFileOperationException("工作区会话已切换。", "DOCUMENT_SESSION_STALE");
+                    string source = sources[pending.Next];
+                    string name = Path.GetFileName(source);
+                    string relative = InFolder(folder, name);
+                    for (int suffix = 2; Path.Exists(ResolveWorkspacePath(binding.Root, relative)); suffix++)
+                        relative = InFolder(folder, $"{Path.GetFileNameWithoutExtension(name)} ({suffix}){Path.GetExtension(name)}");
+                    await ImportFromHostPathAsync(binding, source, CancellationToken.None, relative).ConfigureAwait(false);
+                    pending = pending with { Next = pending.Next + 1 };
+                    _pendingPaste = pending;
+                    filePasted();
+                }
+            }
+            catch (Exception error)
+            {
+                _pendingPaste = pending;
+                string completed = string.Join("、", sources.Take(pending.Next).Select(Path.GetFileName));
+                string remaining = string.Join("、", sources.Skip(pending.Next).Select(Path.GetFileName));
+                string detail = error is DocumentFileOperationException failure ? failure.Message : "本项未能确认导入。";
+                throw new DocumentFileOperationException(
+                    $"已确认完成 {pending.Next} 项{(pending.Next == 0 ? "" : $"（{completed}）")}。剩余 {sources.Length - pending.Next} 项（{remaining}）。{detail} 再次粘贴将从未完成项继续。",
+                    "DOCUMENT_PASTE_FAILED");
+            }
+            _pendingPaste = null;
+            return pending.Next - start;
+        }
+        finally
+        {
+            Volatile.Write(ref _pasteBusy, 0);
+        }
     }
 
     public void ValidateInlinePreviewHandle(string handle)
@@ -977,7 +1023,6 @@ public sealed record DocumentSortInput
 public sealed record DocumentQueryInput
 {
     [JsonPropertyName("folder")]
-    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? Folder { get; init; }
 
     public static DocumentQueryInput Default { get; } = new()

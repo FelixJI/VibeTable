@@ -180,6 +180,7 @@ export function createWorkspaceV2HostAdapter(bridge: HostBridge): {
       actions.push({
         method: "fileHistory.queryDocuments",
         params: {
+          folder: null,
           logic: "and",
           filters: [{ field: "status", operator: "eq", value: "active" }],
           sort: [{ field: "relativePath", direction: "asc" }],

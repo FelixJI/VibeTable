@@ -63,7 +63,7 @@ test("S37 selects computed types through the filterable picker before entering t
     createSimpleTable: async (_page, name) => ({ tableId: name, field: { physicalName: "title" } }),
     createV2Field: async (_page, _table, name) => ({ physicalName: name }),
     applyProductMutation: async () => ({ payload: { status: "applied" } }),
-    selectTable: noop, chooseToolbarMore: noop, waitForVisibleRowCount: noop,
+    selectTable: noop, chooseTableAction: noop, waitForVisibleRowCount: noop,
     selectNValue: async (_page, id, value) => { selected.push({ id, value }); throw stop; },
     selectVisibleNOption: async () => { throw new Error("unfiltered virtual list selection"); },
   }), error => error === stop);

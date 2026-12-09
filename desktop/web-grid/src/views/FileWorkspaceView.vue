@@ -11,6 +11,7 @@ import { useDocumentWorkspaceStore, type DocumentCapability, type DocumentEntry 
 import type { FileRevisionV2 } from "@/contracts/workspaceV2";
 import { useWorkspaceProtectionStore } from "@/stores/workspaceProtectionStore";
 import { t } from "@/i18n";
+import { parseFileFolders } from "@/contracts/workspaceV2Bridge";
 import { requestWorkspaceV2UiAction } from "@/services/workspaceV2UiPort";
 import { useWorkspaceSessionStore } from "@/stores/workspaceSessionStore";
 import { useHostBridge } from "@/services/bridgeContext";
@@ -244,6 +245,7 @@ const browsingFolder = ref("/");
 const folder = computed(() => browsingFolder.value === "/" ? "" : browsingFolder.value);
 watch(browsingFolder, requestList);
 const folders = ref<readonly string[]>([]);
+const folderReload = ref(0);
 const folderName = ref<string | null>(null);
 const cutEntries = ref<{ documentId: string; expectedRevisionId: string; expectedPath: string }[]>([]);
 const folderOptions = computed(() => [{ label: t("files.folder.all"), value: "/" }, { label: t("files.folder.root"), value: "" },
@@ -254,15 +256,15 @@ watch(() => [session.activeWorkspaceId, session.sessionEpoch], () => {
   folderName.value = null;
   cutEntries.value = [];
 }, { flush: "sync" });
-watch(() => [session.fileHistoryEnabled, session.activeWorkspaceId, session.sessionEpoch, store.topologyRevision], async (_, __, onCleanup) => {
+watch(() => [session.fileHistoryEnabled, session.activeWorkspaceId, session.sessionEpoch, store.topologyRevision, folderReload.value], async (_, __, onCleanup) => {
   let active = true;
   onCleanup(() => { active = false; });
   if (!session.fileHistoryEnabled || !session.activeWorkspaceId) return;
   try {
     const result = await requestWorkspaceV2UiAction({ method: "fileHistory.folders", params: {} });
-    if (active) folders.value = result.folders;
-  } catch (error) {
-    if (active) transferMessage.value = error instanceof Error ? error.message : t("files.failed");
+    if (active) folders.value = parseFileFolders(result);
+  } catch {
+    if (active) transferMessage.value = t("files.folder.loadFailed");
   }
 }, { immediate: true });
 async function createFolder(): Promise<void> {
@@ -313,6 +315,9 @@ async function transfer(action: Transfer, entry?: DocumentEntry): Promise<void> 
   } catch (error) {
     const code = error instanceof Error && "code" in error ? error.code : "";
     transferMessage.value = code === "filehistory.path_conflict" ? t("files.folder.conflict")
+      : code === "filehistory.move_recovery_required" ? t("files.folder.recoverMove")
+      : code === "filehistory.exclusive_move_unavailable" ? t("files.folder.cannotMove")
+      : code === "filehistory.path_stale" ? t("files.folder.sourceChanged")
       : error instanceof Error ? error.message : t("files.failed");
   } finally {
     transferBusy.value = false;
@@ -507,7 +512,7 @@ watch(
       </NInput>
       <NButton size="small" quaternary :aria-pressed="compactView" @click="compactView = !compactView">{{ t(compactView ? "files.view.details" : "files.view.compact") }}</NButton>
       <span v-if="selectedCount" class="selection-count">{{ t("files.selected", { count: selectedCount }) }}</span>
-      <NButton quaternary size="small" :aria-label="t('files.refresh')" data-testid="document-refresh" @click="requestList"><template #icon><NIcon :size="16"><RefreshCw /></NIcon></template></NButton>
+      <NButton quaternary size="small" :aria-label="t('files.refresh')" data-testid="document-refresh" @click="requestList(); folderReload++"><template #icon><NIcon :size="16"><RefreshCw /></NIcon></template></NButton>
       <NButton size="small" @click="service.importFiles(scope, 'folder', folder)">{{ t("files.importFolder") }}</NButton>
       <NButton type="primary" size="small" data-testid="document-import" @click="service.importFiles(scope, undefined, folder)"><template #icon><NIcon :size="16"><FilePlus2 /></NIcon></template>{{ t("files.import") }}</NButton>
     <div class="file-query-builder" data-testid="file-query-builder">

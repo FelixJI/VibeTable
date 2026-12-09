@@ -3,6 +3,7 @@ package filehistory
 import (
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
 	"reflect"
 	"testing"
@@ -23,6 +24,10 @@ func TestOrganizeEmptyFolderSurvivesReopenAndSnapshot(t *testing.T) {
 	}
 	if err := f.service.Organize(ctx, f.token, "later", nil); err != nil {
 		t.Fatal(err)
+	}
+	preview, err := f.service.PreviewSnapshotRestore(ctx, root)
+	if err != nil || !reflect.DeepEqual(preview.FoldersToRemove, []string{"later"}) || len(preview.FoldersToCreate) != 0 {
+		t.Fatalf("folder-only restore preview = %#v, %v", preview, err)
 	}
 	_, counters := f.coordinator.Current()
 	staged, err := f.service.StageSnapshotRestore(ctx, writecoordinator.WriteIntent{Token: f.token, MutationRevision: counters.MutationRevision + 1}, root)
@@ -84,4 +89,213 @@ func TestOrganizeConflictPreservesMaterializedFilesAndRevisionTrees(t *testing.T
 	if err := f.service.Organize(ctx, f.token, "d", entries); !errors.Is(err, ErrPathStale) {
 		t.Fatalf("stale move=%v", err)
 	}
+}
+
+func TestOrganizeRejectsUntrackedPhysicalTargetsAndEditedSources(t *testing.T) {
+	for _, tc := range []struct {
+		name, occupied, content string
+		directory, edit         bool
+	}{
+		{"different bytes", "report.txt", "untracked", false, false},
+		{"identical bytes", "report.txt", "first", false, false},
+		{"case alias", "REPORT.TXT", "untracked", false, false},
+		{"directory", "report.txt", "", true, false},
+		{"edited source", "", "", false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newHistoryFixture(t)
+			root := t.TempDir()
+			files := filepath.Join(root, "files")
+			m, err := OpenMaterializer(files, filepath.Join(root, "journal"), f.repository)
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.service.materializer = m
+			ctx := context.Background()
+			first, err := f.save(ctx, SaveRequest{Token: f.token, DocumentID: testDocumentOne, Path: "a/report.txt", Kind: RevisionFormal, Content: []byte("first")})
+			if err != nil {
+				t.Fatal(err)
+			}
+			head, _ := f.service.Head()
+			if err := os.Mkdir(filepath.Join(files, "b"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			target := filepath.Join(files, "b", tc.occupied)
+			original := "first"
+			switch {
+			case tc.edit:
+				original = "unarchived source"
+				err = os.WriteFile(filepath.Join(files, "a", "report.txt"), []byte(original), 0600)
+			case tc.directory:
+				err = os.Mkdir(target, 0700)
+			default:
+				err = os.WriteFile(target, []byte(tc.content), 0600)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = f.service.Organize(ctx, f.token, "b", []MoveEntry{{testDocumentOne, first.Revision.RevisionID, "a/report.txt"}})
+			if err == nil {
+				t.Fatal("expected conflict")
+			}
+			if got, _ := f.service.Head(); got != head {
+				t.Fatal("head changed")
+			}
+			assertMaterializedContent(t, files, "a/report.txt", original)
+			if !tc.edit && !tc.directory {
+				assertMaterializedContent(t, files, "b/"+tc.occupied, tc.content)
+			}
+			if tc.directory {
+				if info, err := os.Stat(target); err != nil || !info.IsDir() {
+					t.Fatalf("directory lost: %v", err)
+				}
+			}
+		})
+	}
+}
+
+func TestMoveRollbackRetainsLateOccupantAndUnarchivedSource(t *testing.T) {
+	for _, scenario := range []string{"late-target", "changed-source", "replaced-source", "replaced-published-target"} {
+		t.Run(scenario, func(t *testing.T) {
+			f := newHistoryFixture(t)
+			root := t.TempDir()
+			files := filepath.Join(root, "files")
+			m, err := OpenMaterializer(files, filepath.Join(root, "journal"), f.repository)
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.service.materializer = m
+			first, err := f.save(context.Background(), SaveRequest{Token: f.token, DocumentID: testDocumentOne, Path: "original.txt", Kind: RevisionFormal, Content: []byte("first")})
+			if err != nil {
+				t.Fatal(err)
+			}
+			op := materializerOperation{Path: "next.txt", MoveFrom: "original.txt", Size: first.Revision.Size, ContentHash: first.Revision.ContentHash}
+			stage := filepath.Join(m.journalRoot, "txn-test")
+			if err := os.Mkdir(stage, 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := m.stageMove(stage, 0, op); err != nil {
+				t.Fatal(err)
+			}
+			source := filepath.Join(files, op.MoveFrom)
+			target := filepath.Join(files, op.Path)
+			switch scenario {
+			case "late-target":
+				err = os.WriteFile(target, []byte("first"), 0600)
+			case "changed-source":
+				err = os.WriteFile(source, []byte("new content"), 0600)
+			case "replaced-source":
+				if err = os.Rename(source, source+".old"); err == nil {
+					err = os.WriteFile(source, []byte("new content"), 0600)
+				}
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = m.applyMove(stage, 0, op)
+			if scenario == "replaced-published-target" {
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err = os.Rename(target, target+".old"); err != nil {
+					t.Fatal(err)
+				}
+				if err = os.WriteFile(target, []byte("replacement"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			} else if err == nil {
+				t.Fatal("expected conflict")
+			}
+			if err = m.undoMove(stage, 0, op); err != nil {
+				t.Fatal(err)
+			}
+			if scenario == "late-target" {
+				assertMaterializedContent(t, files, op.Path, "first")
+			}
+			if scenario == "replaced-published-target" {
+				assertMaterializedContent(t, files, op.Path, "replacement")
+			}
+			original := "first"
+			if scenario == "changed-source" || scenario == "replaced-source" {
+				original = "new content"
+			}
+			assertMaterializedContent(t, files, op.MoveFrom, original)
+		})
+	}
+}
+
+func TestFolderRestoreRetainsFileWithSameNameAsTombstone(t *testing.T) {
+	f := newHistoryFixture(t)
+	ctx := t.Context()
+	base, err := f.save(ctx, SaveRequest{Token: f.token, DocumentID: testDocumentOne, Path: "base.txt", Kind: RevisionFormal, Content: []byte("base")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.service.Organize(ctx, f.token, "X", nil); err != nil {
+		t.Fatal(err)
+	}
+	withFolder, _ := f.service.Head()
+	f.service, err = Open(ctx, f.repository, f.coordinator, base.Root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = f.save(ctx, SaveRequest{Token: f.token, DocumentID: testDocumentTwo, Path: "X", Kind: RevisionFormal, Content: []byte("keep history")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	preview, err := f.service.PreviewSnapshotRestore(ctx, withFolder)
+	if err != nil || !reflect.DeepEqual(preview.FoldersToCreate, []string{"X"}) {
+		t.Fatalf("preview=%#v err=%v", preview, err)
+	}
+	_, count := f.coordinator.Current()
+	staged, err := f.service.StageSnapshotRestore(ctx, writecoordinator.WriteIntent{Token: f.token, MutationRevision: count.MutationRevision + 1}, withFolder)
+	if err != nil {
+		t.Fatal(err)
+	}
+	docs, folders, err := loadDocumentsFromRoot(ctx, f.repository, f.token.WorkspaceID, staged.NextHead.Root)
+	if err != nil || !reflect.DeepEqual(folders, []string{"X"}) || docs[testDocumentTwo].Status != DocumentDeleted || len(docs[testDocumentTwo].Revisions) != 1 {
+		t.Fatalf("restore=%#v folders=%#v err=%v", docs[testDocumentTwo], folders, err)
+	}
+}
+
+func TestCreatingFolderLeavesUnrelatedUnarchivedEditsUntouched(t *testing.T) {
+	f := newHistoryFixture(t)
+	root := t.TempDir()
+	files := filepath.Join(root, "files")
+	m, err := OpenMaterializer(files, filepath.Join(root, "journal"), f.repository)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.service.materializer = m
+	_, err = f.save(t.Context(), SaveRequest{Token: f.token, DocumentID: testDocumentOne, Path: "doc.txt", Kind: RevisionFormal, Content: []byte("archived")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(filepath.Join(files, "doc.txt"), []byte("editing"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err = f.service.Organize(t.Context(), f.token, "empty", nil); err != nil {
+		t.Fatal(err)
+	}
+	assertMaterializedContent(t, files, "doc.txt", "editing")
+}
+
+func TestMoveExclusivePreservesTargetCreatedAfterPreflight(t *testing.T) {
+	root := t.TempDir()
+	stage := filepath.Join(root, "staged")
+	target := filepath.Join(root, "new")
+	if err := os.WriteFile(stage, []byte("ours"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(target); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(target, []byte("theirs"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := moveExclusive(stage, target); err == nil {
+		t.Fatal("late target overwritten")
+	}
+	assertMaterializedContent(t, root, "new", "theirs")
+	assertMaterializedContent(t, root, "staged", "ours")
 }

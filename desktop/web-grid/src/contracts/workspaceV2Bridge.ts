@@ -777,8 +777,8 @@ function parseFileDocumentSummary(value: unknown): FileDocumentSummary {
     sizeBytes: integer(source.sizeBytes, "file sizeBytes"),
     effectiveRevisionId,
     effectiveRevisionCreatedAt,
-    ...("revisionOrdinal" in source ? { revisionOrdinal: integer(source.revisionOrdinal, "revisionOrdinal", 1) } : {}),
-    ...("localSequence" in source ? { localSequence: integer(source.localSequence, "localSequence", 1) } : {}),
+    ...("revisionOrdinal" in source ? { revisionOrdinal: integer(source.revisionOrdinal, "revisionOrdinal") } : {}),
+    ...("localSequence" in source ? { localSequence: source.localSequence === null ? null : integer(source.localSequence, "localSequence", 1) } : {}),
     formalVersion: source.formalVersion === null ? null : integer(source.formalVersion, "formalVersion", 1),
     status: oneOf(source.status, ["active", "deleted"] as const, "file status"),
   };
@@ -1167,6 +1167,12 @@ function parseSearchStatus(value: unknown): SearchStatus {
   };
 }
 
+export function parseFileFolders(value: unknown): readonly string[] {
+  const source = object(value, "file folders");
+  exact(source, ["folders"], "file folders");
+  return stringList(source.folders, "folders");
+}
+
 function parseResult<M extends WorkspaceV2RpcMethod>(
   method: M,
   value: unknown,
@@ -1431,8 +1437,7 @@ function parseResult<M extends WorkspaceV2RpcMethod>(
       topologyRevision: integer(source.topologyRevision, "file topologyRevision"),
     };
   } else if (method === "fileHistory.folders") {
-    exact(source, ["folders"], "file folders");
-    parsed = { folders: stringList(source.folders, "folders") };
+    parsed = { folders: parseFileFolders(source) };
   } else if (method === "fileHistory.organize") {
     exact(source, ["count"], "file organization result");
     parsed = { count: integer(source.count, "count") };

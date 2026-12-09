@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -300,6 +301,14 @@ func (runtime *Runtime) buildSnapshotRestorePreview(
 				len(fileDiff.AddedAfterSnapshot),
 			),
 		)
+	}
+	for _, change := range []struct {
+		kind  string
+		paths []string
+	}{{"create", fileDiff.FoldersToCreate}, {"remove", fileDiff.FoldersToRemove}} {
+		if len(change.paths) > 0 {
+			changes = append(changes, fmt.Sprintf("folders:%s:%d:%s", change.kind, len(change.paths), strings.Join(change.paths[:min(3, len(change.paths))], " | ")))
+		}
 	}
 	targetSettings, err := runtime.readWorkspaceSettingsObject(
 		ctx,

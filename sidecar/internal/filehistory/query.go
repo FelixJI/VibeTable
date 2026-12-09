@@ -31,7 +31,7 @@ type DocumentSort struct {
 }
 
 type DocumentQueryRequest struct {
-	Folder  *string          `json:"folder,omitempty"`
+	Folder  *string          `json:"folder"`
 	Logic   string           `json:"logic"`
 	Filters []DocumentFilter `json:"filters"`
 	Sort    []DocumentSort   `json:"sort"`
@@ -49,8 +49,8 @@ type FileDocumentSummary struct {
 	SizeBytes                  int64          `json:"sizeBytes"`
 	EffectiveRevisionID        string         `json:"effectiveRevisionId"`
 	EffectiveRevisionCreatedAt time.Time      `json:"effectiveRevisionCreatedAt"`
-	RevisionOrdinal            uint64         `json:"revisionOrdinal,omitempty"`
-	LocalSequence              *uint64        `json:"localSequence,omitempty"`
+	RevisionOrdinal            uint64         `json:"revisionOrdinal"`
+	LocalSequence              *uint64        `json:"localSequence"`
 	FormalVersion              *uint64        `json:"formalVersion"`
 	Status                     DocumentStatus `json:"status"`
 }
@@ -499,7 +499,7 @@ func optionalVersion(value *uint64) uint64 {
 
 func documentQueryFingerprint(request DocumentQueryRequest) (string, error) {
 	canonical := struct {
-		Folder  *string          `json:"folder,omitempty"`
+		Folder  *string          `json:"folder"`
 		Logic   string           `json:"logic"`
 		Filters []DocumentFilter `json:"filters"`
 		Sort    []DocumentSort   `json:"sort"`

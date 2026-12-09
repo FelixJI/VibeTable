@@ -70,6 +70,22 @@ describe("FileWorkspaceView", () => {
     document.body.replaceChildren();
   });
 
+  it("keeps the last valid folders after a malformed refresh", async () => {
+    const session = useWorkspaceSessionStore();
+    session.configureCapabilities(["workspace.session.v2", "fileHistory.tree.v2"]);
+    session.activeWorkspaceId = "11111111-1111-4111-8111-111111111111";
+    const request = vi.fn().mockResolvedValueOnce({ folders: ["reports"] }).mockResolvedValueOnce({});
+    setWorkspaceV2UiPort({ request });
+    const wrapper = mount(FileWorkspaceView);
+    await flushPromises();
+    await wrapper.get('[data-testid="document-refresh"]').trigger("click");
+    await flushPromises();
+    expect(wrapper.text()).toContain("无法读取目录列表");
+    const options = wrapper.findAllComponents(NSelect).find(select => select.classes().includes("destination-folder"))!.props("options");
+    expect(options).toContainEqual({ label: "reports", value: "reports" });
+    wrapper.unmount();
+  });
+
   it("browses a destination and retries a conflicted cut without issuing another cut", async () => {
     const session = useWorkspaceSessionStore();
     session.configureCapabilities(["workspace.session.v2", "fileHistory.tree.v2"]);

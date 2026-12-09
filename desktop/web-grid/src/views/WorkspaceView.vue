@@ -1627,7 +1627,6 @@ onBeforeUnmount(() => pluginPrintScope.dispose());
               :insert-row-disabled="insertRowDisabled"
               :data-io-busy="dataIoBusy"
               :data-io-progress="dataIoService.progress.value?.message"
-              :data-io-export-disabled="!canExportTableData"
               @select-table="onSelect"
               @refresh="refreshTable"
               @insert-row="requestInsertRow"
@@ -1636,7 +1635,6 @@ onBeforeUnmount(() => pluginPrintScope.dispose());
               @open-archived-history="revisionHistoryService.open({ scope: 'archived' })"
               @open-field-manager="openFieldManager"
               @open-content="contentPanelOpen = true"
-              @export-data="exportTableData"
               @cancel-data-task="cancelDataTask"
               @plugin-action="pluginController.dispatch({ type: 'action.open', key: $event })"
             />

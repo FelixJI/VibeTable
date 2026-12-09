@@ -24,7 +24,7 @@ export async function runCollectionFormulaJourney(page, recorder, runtime, helpe
     waitForShell, createSimpleTable, createV2Field, closeFieldSettingsDrawer, settleFieldSettingsAfterApply,
     applyV2FieldChange, applyProductMutation, rawBridgeRequest, waitForQueryPage,
     selectTable, selectNValue, selectVisibleNOption, fillNInput, waitForVisibleRowCount,
-    chooseToolbarMore, parseCsv, openFieldSettingsFromHeader,
+    chooseTableAction, parseCsv, openFieldSettingsFromHeader,
     beginBridgeMessageCapture, waitForCapturedBridgeMessage,
     beginWritableWorkspaceBootstrapCapture, openWorkspaceCenterFromSwitcher,
     rawLifecycleWorkspaceV2Request, waitForFieldMigration,
@@ -119,7 +119,7 @@ export async function runCollectionFormulaJourney(page, recorder, runtime, helpe
       ledgerRows: ledgerRows.length,
     });
   await selectTable(page, LEDGER_TABLE);
-  await chooseToolbarMore(page, "refresh");
+  await chooseTableAction(page, "refresh");
   await waitForVisibleRowCount(page, 3);
 
   // ---- 通过真实公式工作台创建四个集合公式字段 ----
@@ -365,7 +365,7 @@ export async function runCollectionFormulaJourney(page, recorder, runtime, helpe
     const expected = computedExpectations();
     await waitForQueryPage(page, { tableId: ledger.tableId, query: ledgerQuery }, (payload) =>
       expected.every((item) => payload?.rows?.find((row) => row.id === item.id)?.[item.field] === item.value));
-    await chooseToolbarMore(page, "refresh");
+    await chooseTableAction(page, "refresh");
     for (const row of oracle()) {
       await waitForGridCellText(row.marker, computedPhysical.sumif, String(row.sumifShipped));
       await waitForGridCellText(row.marker, computedPhysical.countif, String(row.countifShipped));
@@ -379,7 +379,7 @@ export async function runCollectionFormulaJourney(page, recorder, runtime, helpe
   await verifyComputedSurface("initial save");
 
   // ---- 导出结果与 oracle 一致 ----
-  await chooseToolbarMore(page, "export-csv");
+  await chooseTableAction(page, "export-csv");
   await page.getByTestId("export-lookup-panel").waitFor({ state: "visible", timeout: 60_000 });
   await page.getByTestId("export-lookup-confirm").click();
   const exportTarget = path.join(runtime.controlsDir, "export-result.csv");

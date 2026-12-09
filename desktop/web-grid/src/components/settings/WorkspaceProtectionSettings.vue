@@ -409,6 +409,12 @@ function closeRestore(): void {
   void nextTick(() => target?.focus({ preventScroll: true }));
 }
 
+function folderRestoreSummary(change: string): string {
+  const match = /^folders:(create|remove):(\d+):(.+)$/.exec(change);
+  if (!match) return "";
+  return t(match[1] === "create" ? "files.folder.restoreCreate" : "files.folder.restoreRemove", { count: match[2]!, paths: match[3]! });
+}
+
 function advanceRestore(): void {
   const item = restoreTarget.value;
   if (!item) return;
@@ -738,6 +744,7 @@ function applyStoragePlan(): void {
         <div>
           <dt>{{ t("workspaceV2.plan.changes") }}</dt>
           <dd>{{ protection.restorePlan.changes.length }}</dd>
+          <dd v-for="summary in protection.restorePlan.changes.map(folderRestoreSummary).filter(Boolean)" :key="summary">{{ summary }}</dd>
         </div>
         <NAlert
           v-if="protection.restorePlan.protectionRequired"

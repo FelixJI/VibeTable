@@ -58,6 +58,14 @@ const emit = defineEmits<{
   openImportManagement: [];
 }>();
 
+const exportOptions = computed(() => [
+  { label: t("views.export.xlsx"), key: "xlsx", disabled: props.exportDisabled },
+  { label: t("views.export.csv"), key: "csv", disabled: props.exportDisabled },
+]);
+function selectExport(key: string | number): void {
+  if (!props.exportDisabled && (key === "csv" || key === "xlsx")) emit("exportData", key);
+}
+
 const order = ref<string[]>([]);
 const draggedId = ref<string | null>(null);
 const orderKey = computed(() => `vt:view-order:${props.workspaceKey ?? ""}:${props.collection}`);
@@ -233,27 +241,26 @@ function confirm(): void {
       quaternary
       class="view-bar-import"
       :disabled="importDisabled"
-      aria-label="导入数据到当前表"
+      :aria-label="t('views.importLabel')"
       data-testid="table-import-data"
       @click="emit('importData')"
     >
-      <template #icon><NIcon><FileInput /></NIcon></template>导入数据
+      <template #icon><NIcon><FileInput /></NIcon></template>{{ t("views.importData") }}
     </NButton>
-    <NDropdown trigger="click" :options="[{ label: 'Excel 工作簿 (.xlsx)', key: 'xlsx' }, { label: '逗号分隔文件 (.csv)', key: 'csv' }]"
-      @select="key => emit('exportData', key === 'csv' ? 'csv' : 'xlsx')">
+    <NDropdown trigger="click" :disabled="exportDisabled" :options="exportOptions" @select="selectExport">
       <NButton size="tiny" quaternary :disabled="exportDisabled" data-testid="table-export-data">
-        <template #icon><NIcon><Download /></NIcon></template>导出数据
+        <template #icon><NIcon><Download /></NIcon></template>{{ t("views.exportData") }}
       </NButton>
     </NDropdown>
     <NButton
       size="tiny"
       quaternary
       class="view-bar-import"
-      aria-label="打开当前表的导入管理"
+      :aria-label="t('views.importManagementLabel')"
       data-testid="table-import-management"
       @click="emit('openImportManagement')"
     >
-      <template #icon><NIcon><ListChecks /></NIcon></template>导入管理
+      <template #icon><NIcon><ListChecks /></NIcon></template>{{ t("toolbar.importManagement") }}
     </NButton>
     <NModal :show="dialog !== null" preset="card" class="view-dialog" :title="dialog ? t(`views.dialog.${dialog}`) : ''" @update:show="show => { if (!show) dialog = null }">
       <p v-if="dialog === 'delete'">{{ t("views.deleteConfirm", { name: target?.name ?? '' }) }}</p>

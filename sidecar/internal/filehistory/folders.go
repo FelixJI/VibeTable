@@ -20,6 +20,10 @@ type MoveEntry struct {
 func (service *Service) Folders() []string {
 	service.mu.RLock()
 	defer service.mu.RUnlock()
+	return visibleFolderPaths(service.folders, service.documents)
+}
+
+func visibleFolderPaths(explicit []string, documents map[string]Document) []string {
 	folders := map[string]string{}
 	add := func(folder string) {
 		for ; folder != "."; folder = path.Dir(folder) {
@@ -29,10 +33,10 @@ func (service *Service) Folders() []string {
 			}
 		}
 	}
-	for _, folder := range service.folders {
+	for _, folder := range explicit {
 		add(folder)
 	}
-	for _, doc := range service.documents {
+	for _, doc := range documents {
 		if doc.Status == DocumentActive {
 			add(path.Dir(doc.RelativePath))
 		}
@@ -51,7 +55,9 @@ func validateFolderPaths(folders []string, documents []Document) error {
 	}
 	files := make(map[string]bool, len(documents))
 	for _, doc := range documents {
-		files[strings.ToUpper(doc.RelativePath)] = true
+		if doc.Status == DocumentActive {
+			files[strings.ToUpper(doc.RelativePath)] = true
+		}
 	}
 	seen := map[string]bool{}
 	for _, folder := range folders {
@@ -89,6 +95,11 @@ func (service *Service) Organize(ctx context.Context, token writecoordinator.Tok
 	receipt, err := service.coordinator.Write(ctx, token, func(ctx context.Context, intent writecoordinator.WriteIntent) error {
 		service.mu.Lock()
 		locked = true
+		if service.materializer != nil && folder != "" {
+			if err := service.materializer.checkMoveDestination(folder, true); err != nil {
+				return err
+			}
+		}
 		documents = cloneDocuments(service.documents)
 		folders = append([]string(nil), service.folders...)
 		changed := false
@@ -138,16 +149,21 @@ func (service *Service) Organize(ctx context.Context, token writecoordinator.Tok
 		// A document may not replace an implicit parent directory.
 		occupied := make(map[string]bool, len(documents))
 		for _, doc := range documents {
-			occupied[strings.ToUpper(doc.RelativePath)] = true
+			if doc.Status == DocumentActive {
+				occupied[strings.ToUpper(doc.RelativePath)] = true
+			}
 		}
 		for _, doc := range documents {
+			if doc.Status != DocumentActive {
+				continue
+			}
 			for parent := path.Dir(strings.ToUpper(doc.RelativePath)); parent != "."; parent = path.Dir(parent) {
 				if occupied[parent] {
 					return ErrPathConflict
 				}
 			}
 		}
-		head, err = service.commitTopology(ctx, intent, documents, folders, nil)
+		head, err = service.commitTopology(ctx, intent, documents, folders, nil, true)
 		return err
 	})
 	if locked {
@@ -165,4 +181,18 @@ func (service *Service) Organize(ctx context.Context, token writecoordinator.Tok
 		_ = service.materializer.Finalize(receipt.MutationRevision)
 	}
 	return nil
+}
+
+func missingFolderPaths(names, existing []string) []string {
+	known := make(map[string]bool, len(existing))
+	for _, name := range existing {
+		known[strings.ToUpper(name)] = true
+	}
+	var missing []string
+	for _, name := range names {
+		if !known[strings.ToUpper(name)] {
+			missing = append(missing, name)
+		}
+	}
+	return missing
 }

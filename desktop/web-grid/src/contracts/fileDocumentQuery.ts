@@ -27,7 +27,7 @@ export interface FileDocumentFilter {
 }
 
 export interface FileDocumentQuery {
-  readonly folder?: string;
+  readonly folder?: string | null;
   readonly logic: "and" | "or";
   readonly filters: readonly FileDocumentFilter[];
   readonly sort: readonly {
@@ -49,7 +49,7 @@ export interface FileDocumentSummary {
   readonly effectiveRevisionId: string;
   readonly effectiveRevisionCreatedAt: string;
   readonly revisionOrdinal?: number;
-  readonly localSequence?: number;
+  readonly localSequence?: number | null;
   readonly formalVersion: number | null;
   readonly status: "active" | "deleted";
 }

@@ -9,7 +9,7 @@ import zlib from "node:zlib";
 export async function runRelationLookupDataIo(page, recorder, runtime, helpers) {
   const {
     waitForShell, createSimpleTable, createV2Field, rawBridgeRequest,
-    applyProductMutation, parseCsv, canonicalJsonText, chooseToolbarMore,
+    applyProductMutation, parseCsv, canonicalJsonText, chooseTableAction,
   } = helpers;
   const corpus = JSON.parse(await fs.readFile(
     new URL("../fixtures/data-io/a5-relation-lookup-corpus.json", import.meta.url), "utf8",
@@ -229,7 +229,7 @@ export async function runRelationLookupDataIo(page, recorder, runtime, helpers) 
   // delivery for the renderer's post-commit refresh; after the heavy bridge
   // phase above the renderer may not have reloaded the table yet, so refresh
   // explicitly (a real user action) before importing.
-  await chooseToolbarMore(page, "refresh");
+  await chooseTableAction(page, "refresh");
   await page.waitForTimeout(500);
   await page.getByTestId("table-import-data").click();
   await page.getByTestId("import-preview-panel").waitFor({ state: "visible", timeout: 60_000 });
@@ -289,7 +289,7 @@ export async function runRelationLookupDataIo(page, recorder, runtime, helpers) 
   const uiTargetSnapshot = await authority(uiTargets.tableId);
 
   await fs.rm(exportPath, { force: true });
-  await chooseToolbarMore(page, "export-csv");
+  await chooseTableAction(page, "export-csv");
   await page.getByTestId("export-lookup-panel").waitFor({ state: "visible", timeout: 60_000 });
   await page.getByTestId(`export-lookup-option-${uiDefinition.lookupId}`).click();
   await page.screenshot({
@@ -308,7 +308,7 @@ export async function runRelationLookupDataIo(page, recorder, runtime, helpers) 
     { uiHeaders, uiCells });
 
   await fs.rm(exportPath, { force: true });
-  await chooseToolbarMore(page, "export-xlsx");
+  await chooseTableAction(page, "export-xlsx");
   await page.getByTestId("export-lookup-panel").waitFor({ state: "visible", timeout: 60_000 });
   await page.getByTestId(`export-lookup-option-${uiDefinition.lookupId}`).click();
   await page.getByTestId("export-lookup-confirm").click();
