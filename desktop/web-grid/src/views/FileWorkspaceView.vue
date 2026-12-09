@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, onBeforeMount, onBeforeUnmount, ref, watch } from "vue";
 import { NAlert, NButton, NIcon, NInput, NModal, NSelect } from "naive-ui";
 import { FileQuestion, FilePlus2, Files, RefreshCw, Search } from "@lucide/vue";
 import DocumentList from "@/components/files/DocumentList.vue";
@@ -477,7 +477,8 @@ function onExternalDrop(event: DragEvent): void {
   dropFeedbackTimer = setTimeout(() => { dropFeedback.value = false; }, 3_200);
 }
 
-onMounted(requestList);
+// Clear the previous list selection before a child can preview its retired host grant.
+onBeforeMount(requestList);
 onBeforeUnmount(() => {
   cancelFileDiff();
   if (dropFeedbackTimer) clearTimeout(dropFeedbackTimer);

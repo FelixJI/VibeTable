@@ -212,10 +212,16 @@ export async function runFileDocumentNativeOperationsJourney(page, recorder, run
   const previewBefore = await nativeDocumentState(previewEntry, previewOriginal);
   assert.equal(previewBefore.document.effectiveRevisionId, previewEntry.effectiveRevisionId);
   requireNativeDocumentUnchanged(previewBefore, previewBefore, previewBytes);
-  await page.getByTestId(`document-row-${previewEntry.entryHandle}`).click();
+  const previewRow = page.getByTestId(`document-row-${previewEntry.entryHandle}`);
+  await previewRow.click();
+  const inline = page.locator(".inline-preview pre").filter({ hasText: previewName });
+  await inline.waitFor({ state: "visible", timeout: 30_000 });
+  recorder.check("single click shows the HTML document as inert text in the inspector",
+    (await inline.textContent()) === previewText, { name: previewName });
   await fs.rm(path.join(runtime.controlsDir, "document-native-preview-result.json"), { force: true });
   await helpers.beginBridgeMessageCapture(page, ["document.actionCompleted", "operation.failed"]);
-  await page.locator(".preview-stage").getByRole("button").click();
+  await previewRow.click({ button: "right" });
+  await page.getByTestId("document-context-menu").getByRole("menuitem", { name: "预览", exact: true }).click();
   const previewReply = await helpers.waitForCapturedBridgeMessage(page);
   recorder.check("production FileDocument preview reaches its actual handler",
     previewReply.type === "document.actionCompleted" && previewReply.payload?.action === "preview"

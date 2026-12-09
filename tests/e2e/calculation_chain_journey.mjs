@@ -370,7 +370,7 @@ export async function runCalculationChainJourney(page, recorder, runtime, helper
   const header = page.locator(`.tabulator-col[tabulator-field="${total.identity.physicalName}"]`).first();
   for (let clicks = 0; clicks < 2 && await header.getAttribute("aria-sort") !== "descending"; clicks++) {
     await beginBridgeMessageCapture(page, ["gridState.save", "operation.failed"]);
-    await header.locator(".tabulator-col-title").click();
+    await header.getByText("三级金额", { exact: true }).click();
     const saved = await waitForCapturedBridgeMessage(page, 30_000);
     if (saved.type !== "gridState.save" || saved.payload?.conflict) throw new Error(JSON.stringify(saved));
   }

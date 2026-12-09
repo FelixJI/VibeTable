@@ -104,7 +104,7 @@ export async function exerciseSdkExamples(page, recorder, runtime, projectKey, h
       const runner = page.getByTestId("plugin-headless-runner");
       await runner.locator(".host-confirmation").waitFor({ timeout: 30000 });
       const pending = (await waitForCapturedBridgeMessage(page, 30000)).payload.snapshot;
-      const taskId = await runner.locator(".task-status code").innerText();
+      const taskId = await runner.locator(".host-runtime:has(.host-confirmation)").getAttribute("data-task-id");
       const before = await rawBridgeRequest(page, "plugin.task.get", { taskId });
       const preview = pending.pendingConfirmation.preview;
       const changes = preview.sampleRows[0]?.values;

@@ -72,6 +72,30 @@ describe("FileWorkspaceView", () => {
     document.body.replaceChildren();
   });
 
+  it("refreshes the document list before previewing a selection after remount", async () => {
+    const store = useDocumentWorkspaceStore();
+    const oldEntry = entry({ documentId: "11111111-1111-4111-8111-111111111111", entryHandle: "retired",
+      displayName: "note.txt", capabilities: ["inlinePreview"] });
+    store.setEntries([oldEntry]);
+    store.selectAt(0);
+    const request = vi.spyOn(useHostBridge(), "request").mockResolvedValue({
+      entryHandle: "current", preview: { kind: "text", text: "Current content", truncated: false },
+    });
+
+    const wrapper = mount(FileWorkspaceView);
+    await flushPromises();
+    expect(wrapper.emitted("intent")?.[0]?.[0]).toMatchObject({ type: "document.listRequested" });
+    expect(request).not.toHaveBeenCalledWith("document.previewRequested", { entryHandle: "retired", mode: "inline" });
+
+    store.setEntries([{ ...oldEntry, entryHandle: "current" }]);
+    await flushPromises();
+    await wrapper.get('[data-testid="document-row-current"]').trigger("click");
+    await flushPromises();
+    expect(request).toHaveBeenCalledWith("document.previewRequested", { entryHandle: "current", mode: "inline" });
+    expect(wrapper.text()).toContain("Current content");
+    wrapper.unmount();
+  });
+
   it("keeps the last valid folders after a malformed refresh", async () => {
     const session = useWorkspaceSessionStore();
     session.configureCapabilities(["workspace.session.v2", "fileHistory.tree.v2"]);

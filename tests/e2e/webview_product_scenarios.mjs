@@ -5692,13 +5692,16 @@ async function scenario07(page, recorder, _network, runtime) {
   await restore.click();
   const restorePreview = page.getByTestId("restore-preview");
   await restorePreview.waitFor();
-  const restorePreviewText = await restorePreview.innerText();
+  const attachmentDiff = restorePreview.locator(".diff-row").filter({
+    has: page.getByText("Attachments", { exact: true }),
+  });
+  const currentFile = await attachmentDiff.locator(".diff-value.before").innerText();
+  const targetFile = await attachmentDiff.locator(".diff-value.after").innerText();
   recorder.check(
     "attachment restore preview identifies the original managed file through the product UI",
-    restorePreviewText.includes(attachmentField)
-      && restorePreviewText.includes(uploadedFile.storedName)
+    currentFile === replacementFile.storedName && targetFile === uploadedFile.storedName
       && await page.getByTestId("restore-confirm").isEnabled(),
-    { originalRevision, restorePreviewText },
+    { originalRevision, currentFile, targetFile, replacement: replacementFile.storedName, original: uploadedFile.storedName },
   );
   await beginBridgeMessageCapture(
     page,
@@ -7149,7 +7152,7 @@ async function scenario11(page, recorder, _network, runtime) {
     const pending = (await waitForCapturedBridgeMessage(page, 30_000)).payload.snapshot;
     const confirmation = page.locator(".host-confirmation");
     await confirmation.waitFor({ timeout: 30_000 });
-    const taskId = await page.locator(".host-runtime").filter({ has: confirmation }).locator(".task-status code").innerText();
+    const taskId = await page.locator(".host-runtime").filter({ has: confirmation }).getAttribute("data-task-id");
     const before = (await rawBridgeRequest(page, "plugin.task.get", { taskId })).payload;
     recorder.check(`surface ${decision} requires Host-owned final confirmation`,
       before.collection === pluginTable.tableId && before.runId === pending.runId
@@ -7241,7 +7244,7 @@ async function scenario11(page, recorder, _network, runtime) {
   const pending = (await waitForCapturedBridgeMessage(page, 30_000)).payload.snapshot;
   const pendingConfirmation = page.locator(".host-confirmation");
   await pendingConfirmation.waitFor({ timeout: 30_000 });
-  const pendingTaskId = await page.locator(".host-runtime").filter({ has: pendingConfirmation }).locator(".task-status code").innerText();
+  const pendingTaskId = await page.locator(".host-runtime").filter({ has: pendingConfirmation }).getAttribute("data-task-id");
   const killed = await requestPackagedProcessKill(runtime, "kill-backend", "retired-plugin-package-bff");
   await waitForPackagedMemberExit(runtime, killed.pid);
   const stillPending = (await rawBridgeRequest(page, "plugin.task.get", { taskId: pendingTaskId })).payload;
@@ -8049,7 +8052,7 @@ async function scenario33(page, recorder, _network, runtime) {
   await filterPanel.waitFor({ state: "hidden" });
   const header = page.locator(`.tabulator-col[tabulator-field="${title.physicalName}"]`).first();
   await beginBridgeMessageCapture(page, ["gridState.save", "operation.failed"]);
-  await header.locator(".tabulator-col-title").click();
+  await header.getByText("Title", { exact: true }).click();
   const sorted = await waitForCapturedBridgeMessage(page, 30_000);
   recorder.check("real sorting preserves the full filter expression when grid events return",
     sorted.payload?.state?.sorts?.some(sort => sort.field === title.physicalName)
@@ -8159,8 +8162,7 @@ async function scenario33(page, recorder, _network, runtime) {
   const frozen = await waitForCapturedBridgeMessage(page, 30_000);
   recorder.check("freezing a visible column persists from the real control",
     frozen.payload?.state?.columns?.some(column => column.name === title.physicalName && column.frozen), frozen);
-  const statusOption = page.locator(".field-card label").filter({ has: page.locator("span", { hasText: /^Status$/ }) });
-  await statusOption.locator(".n-checkbox").first().click();
+  await page.locator(".field-card").getByRole("checkbox", { name: "Status", exact: true }).click();
   await beginBridgeMessageCapture(page, ["gridState.save", "operation.failed"]);
   await page.getByTestId("view-hidden-apply").click();
   const hidden = await waitForCapturedBridgeMessage(page, 30_000);
@@ -10768,7 +10770,9 @@ async function scenario20(page, recorder, _network, runtime) {
     await displayNameInput.locator("input").fill(displayName);
     await selectVisibleNOption(page, "field-logical-type", typeLabel);
     if (optionLabels.length > 0) {
-      const optionSection = page.locator(".settings-section").filter({ hasText: "选项" });
+      const choiceMode = await page.getByTestId("field-choice-mode").innerText();
+      recorder.check("new choice field defaults to single selection", choiceMode.trim() === "单选", { choiceMode });
+      const optionSection = page.locator(".settings-section").filter({ has: page.getByRole("button", { name: "添加", exact: true }) });
       const optionInputs = optionSection.locator('.option-row input:not([type="color"])');
       for (let index = 0; index < optionLabels.length; index += 1) {
         await optionSection.getByRole("button", { name: "添加" }).click();
@@ -10794,7 +10798,7 @@ async function scenario20(page, recorder, _network, runtime) {
   };
 
   await createFieldThroughUi("Title", "单行文本");
-  await createFieldThroughUi("Status", "单选", ["Todo", "Done"]);
+  await createFieldThroughUi("Status", "选项", ["Todo", "Done"]);
   await selectTable(page, "E2E Kanban Records");
   await chooseTableAction(page, "refresh");
   const titleHeader = page.locator(".tabulator-col").filter({ hasText: "Title" }).first();
