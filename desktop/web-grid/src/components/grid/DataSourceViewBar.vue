@@ -2,7 +2,9 @@
 import { computed, ref, watch } from "vue";
 import { NAlert, NButton, NDropdown, NIcon, NInput, NModal, NSelect, NTag } from "naive-ui";
 import {
-  ArrowDownToLine,
+  Download,
+  FileInput,
+  ListChecks,
   CalendarDays,
   Check,
   GalleryHorizontal,
@@ -11,9 +13,8 @@ import {
   MoreHorizontal,
   Plus,
   Table2,
-  Upload,
 } from "@lucide/vue";
-import type { PresetEntry } from "@/contracts";
+import type { ExportFormat, PresetEntry } from "@/contracts";
 import { t } from "@/i18n";
 
 const props = defineProps<{
@@ -26,6 +27,7 @@ const props = defineProps<{
   workspaceKey?: string;
   error?: string | null;
   importDisabled?: boolean;
+  exportDisabled?: boolean;
   dateFields?: readonly { label: string; value: string }[];
   titleFields?: readonly { label: string; value: string }[];
   groupFields?: readonly { label: string; value: string }[];
@@ -52,6 +54,7 @@ const emit = defineEmits<{
   reset: [];
   fields: [];
   importData: [];
+  exportData: [format: ExportFormat];
   openImportManagement: [];
 }>();
 
@@ -234,8 +237,14 @@ function confirm(): void {
       data-testid="table-import-data"
       @click="emit('importData')"
     >
-      <template #icon><NIcon><Upload /></NIcon></template>导入数据
+      <template #icon><NIcon><FileInput /></NIcon></template>导入数据
     </NButton>
+    <NDropdown trigger="click" :options="[{ label: 'Excel 工作簿 (.xlsx)', key: 'xlsx' }, { label: '逗号分隔文件 (.csv)', key: 'csv' }]"
+      @select="key => emit('exportData', key === 'csv' ? 'csv' : 'xlsx')">
+      <NButton size="tiny" quaternary :disabled="exportDisabled" data-testid="table-export-data">
+        <template #icon><NIcon><Download /></NIcon></template>导出数据
+      </NButton>
+    </NDropdown>
     <NButton
       size="tiny"
       quaternary
@@ -244,7 +253,7 @@ function confirm(): void {
       data-testid="table-import-management"
       @click="emit('openImportManagement')"
     >
-      <template #icon><NIcon><ArrowDownToLine /></NIcon></template>导入管理
+      <template #icon><NIcon><ListChecks /></NIcon></template>导入管理
     </NButton>
     <NModal :show="dialog !== null" preset="card" class="view-dialog" :title="dialog ? t(`views.dialog.${dialog}`) : ''" @update:show="show => { if (!show) dialog = null }">
       <p v-if="dialog === 'delete'">{{ t("views.deleteConfirm", { name: target?.name ?? '' }) }}</p>

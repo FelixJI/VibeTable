@@ -99,7 +99,7 @@ function described(type: LogicalTypeV2 = "number", caps: readonly CapabilityV2[]
 function plan(): FieldChangePlanV2 {
   const before = definition();
   return {
-    contract: "vibetable.schema.v2", planId: "plan_1", planHash: "hash_1", expiresAt: "2026-07-28T12:00:00Z",
+    contract: "vibetable.schema.v2", planId: "plan_1", planHash: "hash_1", expiresAt: new Date(Date.now() + 5 * 60_000).toISOString(),
     intent: {
       action: "purge", tableId: "tbl_orders", fieldId: before.identity.fieldId,
       expectedSchemaRevision: "schema_7", expectedDataRevision: 12, draft: null,
@@ -169,7 +169,7 @@ describe("FieldSettingsDrawer", () => {
     const labels = section.findAll("label");
     labels.find(item => item.text().includes("最多文件数"))!.getComponent(NInputNumber).vm.$emit("update:value", 2);
     labels.find(item => item.text().includes("单文件最大字节"))!.getComponent(NInputNumber).vm.$emit("update:value", 2048);
-    labels.find(item => item.text().includes("允许 MIME"))!.getComponent(NDynamicTags).vm.$emit("update:value", ["image/jpeg"]);
+    labels.find(item => item.text().includes("允许的文件类型"))!.getComponent(NSelect).vm.$emit("update:value", ["image/jpeg"]);
     labels.find(item => item.text().includes("缩略图规格"))!.getComponent(NDynamicTags).vm.$emit("update:value", ["160x160"]);
     section.getComponent(NSwitch).vm.$emit("update:value", false);
     await flushPromises();
@@ -251,10 +251,10 @@ describe("FieldSettingsDrawer", () => {
     editor.getComponent(NSelect).vm.$emit("update:value", "today");
     await flushPromises();
     expect(store.draft?.value.default.value).toEqual({ kind: "today" });
-    expect(editor.find('input[placeholder="YYYY-MM-DD"]').exists()).toBe(false);
+    expect(editor.find('input[type="date"]').exists()).toBe(false);
     editor.getComponent(NSelect).vm.$emit("update:value", "fixed");
     await flushPromises();
-    await editor.get('input[placeholder="YYYY-MM-DD"]').setValue("2026-12-01");
+    await editor.get('input[type="date"]').setValue("2026-12-01");
     expect(store.draft?.value.default.value).toBe("2026-12-01");
   });
 
@@ -303,8 +303,8 @@ describe("FieldSettingsDrawer", () => {
       .vm.$emit("update:value", 8);
     wrapper.findAllComponents(NSwitch).find(item => item.attributes("data-testid") === "auto-number-date")!
       .vm.$emit("update:value", true);
-    wrapper.findAllComponents(NSelect).find(item => item.attributes("data-testid") === "auto-number-order")!
-      .vm.$emit("update:value", "prefix,number,date");
+    wrapper.findAllComponents(NSelect).find(item => item.attributes("data-testid") === "auto-number-token-1")!
+      .vm.$emit("update:value", "number");
     await flushPromises();
     expect(store.draft?.autoNumber).toMatchObject({ prefix: "IN-", width: 8, dateFormat: "yyyyMMdd", order: ["prefix", "number", "date"] });
     expect(store.dirty).toBe(true);
@@ -777,19 +777,23 @@ describe("FieldSettingsDrawer", () => {
     const wrapper = mountDrawer();
     await flushPromises();
 
-    const expected = formatDashboardDate("2026-07-28T12:00:00Z", getLocale(), "date-time");
+    const expected = formatDashboardDate(store.plan!.expiresAt, getLocale(), "date-time");
     const expiry = wrapper.get('[data-testid="field-plan-expiry"]').text();
     expect(expiry).toContain(expected);
     expect(expiry).toContain("本地时区");
-    expect(expiry).not.toContain("2026-07-28T12:00:00Z");
+    expect(expiry).not.toContain(store.plan!.expiresAt);
     const hint = wrapper.get('[data-testid="field-plan-expiry-hint"]').text();
     expect(hint).toContain("重新");
     expect(hint).toContain("预览");
-    expect(hint).toContain("与数据本身的有效期无关");
+    expect(hint).toContain("草稿和数据会保留");
     // 可应用状态标签相对多行头部垂直居中。
     const status = wrapper.get('[data-testid="field-plan-status"]');
     expect(status.text()).toContain("可应用");
     expect(status.classes()).toContain("plan-apply-status");
+    store.setPlan({ ...plan(), expiresAt: new Date(Date.now() - 1).toISOString() });
+    await flushPromises();
+    expect(status.text()).toContain("已过期");
+    expect(wrapper.get('[data-testid="field-apply-button"]').attributes("disabled")).toBeDefined();
   });
 
   it("脏状态关闭确认可见并把焦点放到安全选项上", async () => {
@@ -926,6 +930,34 @@ describe("FieldSettingsDrawer", () => {
     // NDrawerContent 的关闭按钮通过 doUpdateShow(false) 请求关闭。
     drawer.vm.$emit("update:show", false);
     await flushPromises();
+    expect(wrapper.emitted("close")).toHaveLength(1);
+  });
+
+  it("日期时间范围由本地选择器输入，冻结值采用 UTC 时刻", async () => {
+    const store = useFieldSettingsStore();
+    store.beginOpen();
+    store.load(described("dateTime"));
+    const wrapper = mountDrawer();
+    await openTab(wrapper, "高级");
+    const [minimum, maximum] = wrapper.findAll('input[type="datetime-local"]');
+    const selected = "2026-12-01T08:45:12";
+    await minimum!.setValue(selected);
+    expect(store.draft?.constraints.range.min).toBe(new Date(selected).toISOString());
+    await maximum!.setValue("2026-12-03T11:00");
+    await minimum!.setValue("");
+    expect(store.draft?.constraints.range.min).toBeNull();
+    expect(store.draft?.constraints.range.max).toBe(new Date("2026-12-03T11:00").toISOString());
+  });
+
+  it("打开新增字段时保持草稿干净并直接关闭", async () => {
+    const store = useFieldSettingsStore();
+    store.beginOpen();
+    store.load({ ...described("date"), definition: null, fieldId: "" }, "date");
+    const wrapper = mountDrawer();
+    expect(store.dirty).toBe(false);
+    expect(store.canPlan).toBe(false);
+    expect(wrapper.find('[data-testid="field-draft-issues"]').exists()).toBe(false);
+    await wrapper.get('[data-testid="field-close-button"]').trigger("click");
     expect(wrapper.emitted("close")).toHaveLength(1);
   });
 

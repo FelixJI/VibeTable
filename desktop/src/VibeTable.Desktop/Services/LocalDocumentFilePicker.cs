@@ -18,6 +18,8 @@ public enum DocumentFilePickPurpose
 {
     Import,
     RelinkMissing,
+    ImportFolder,
+    ExportFolder,
 }
 
 /// <summary>
@@ -44,7 +46,7 @@ internal sealed class TestModeLocalDocumentFilePicker : ILocalDocumentFilePicker
         try
         {
             string source = Path.GetFullPath(File.ReadAllText(control).Trim());
-            if (!File.Exists(source))
+            if (purpose is DocumentFilePickPurpose.ImportFolder or DocumentFilePickPurpose.ExportFolder ? !Directory.Exists(source) : !File.Exists(source))
             {
                 throw new DocumentFileOperationException(
                     "测试文件选择器没有可用的源文件。",

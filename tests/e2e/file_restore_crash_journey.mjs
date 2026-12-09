@@ -171,7 +171,7 @@ export async function seedFileRestoreCrash(page, recorder, runtime, helpers) {
     assert.equal(await fs.readFile(path.join(root, "files", name), "utf8"), changedText);
     const revisionUi = await historyUi(page, name, before.effectiveRevisionId);
     await page.evaluate(pauseRestoreInPage, { documentId, historicalRevisionId: targetId, expectedEffectiveRevisionId: before.effectiveRevisionId });
-    await revisionUi.locator(`[data-revision-id="${targetId}"]`).getByRole("button", { name: /^(恢复为新版本|Restore as new version)$/ }).click();
+    await revisionUi.locator(`[data-revision-id="${targetId}"]`).getByRole("button", { name: /^(用此内容创建新版|Create version with this content|将此修订保存为正式版本|Save revision as a formal version)$/ }).click();
     await page.waitForFunction(() => window.__s44Restore?.message !== null, null, { timeout: 30000 });
     const request = await page.evaluate(() => window.__s44Restore.message);
     const operationId = request.payload.wire.operationId;

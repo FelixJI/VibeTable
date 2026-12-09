@@ -351,6 +351,7 @@ type AutoNumberSpec struct {
 	Prefix     string   `json:"prefix"`
 	Start      int64    `json:"start"`
 	Width      int      `json:"width"`
+	Separators []string `json:"separators,omitempty"`
 	DateFormat string   `json:"dateFormat,omitempty"` // "" disables the date segment
 	Order      []string `json:"order,omitempty"`      // nil ⇒ prefix,date,number
 }

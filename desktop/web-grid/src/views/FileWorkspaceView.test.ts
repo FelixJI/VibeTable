@@ -1,6 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DOMWrapper, flushPromises, mount, type VueWrapper } from "@vue/test-utils";
+import { NSelect } from "naive-ui";
 import { createPinia, setActivePinia } from "pinia";
+import { useWorkspaceSessionStore } from "@/stores/workspaceSessionStore";
+import { setWorkspaceV2UiPort } from "@/services/workspaceV2UiPort";
 import FileWorkspaceView from "./FileWorkspaceView.vue";
 import { useDocumentWorkspaceStore } from "@/stores/documentWorkspaceStore";
 import type { DocumentEntry } from "@/stores/documentWorkspaceStore";
@@ -63,7 +66,44 @@ describe("FileWorkspaceView", () => {
   beforeEach(() => setActivePinia(createPinia()));
   afterEach(() => {
     vi.useRealTimers();
+    setWorkspaceV2UiPort(null);
     document.body.replaceChildren();
+  });
+
+  it("browses a destination and retries a conflicted cut without issuing another cut", async () => {
+    const session = useWorkspaceSessionStore();
+    session.configureCapabilities(["workspace.session.v2", "fileHistory.tree.v2"]);
+    session.activeWorkspaceId = "11111111-1111-4111-8111-111111111111";
+    session.writable = true;
+    const request = vi.fn().mockResolvedValueOnce({ folders: ["target"] })
+      .mockRejectedValueOnce(Object.assign(Error("conflict"), { code: "filehistory.path_conflict" }))
+      .mockResolvedValueOnce({ count: 1 });
+    setWorkspaceV2UiPort({ request });
+    const selected = entry({ documentId: session.activeWorkspaceId, entryHandle: "source",
+      displayName: "report.txt", relativePath: "reports/report.txt", capabilities: ["unlink"],
+      effectiveRevisionId: "22222222-2222-4222-8222-222222222222" });
+    const store = useDocumentWorkspaceStore();
+    store.setEntries([selected]);
+    const wrapper = mount(FileWorkspaceView);
+    await flushPromises();
+    await wrapper.get('[data-testid="document-row-source"]').trigger("click");
+    await wrapper.trigger("keydown", { ctrlKey: true, key: "x" });
+    expect(request).toHaveBeenCalledTimes(1);
+    wrapper.findAllComponents(NSelect).find(select => select.classes().includes("destination-folder"))!.vm.$emit("update:value", "target");
+    await flushPromises();
+    expect(wrapper.emitted("intent")?.at(-1)).toEqual([expect.objectContaining({
+      query: expect.objectContaining({ folder: "target", cursor: null }),
+    })]);
+    await wrapper.trigger("keydown", { ctrlKey: true, key: "v" });
+    await flushPromises();
+    expect(wrapper.text()).toContain("所选文件仍在原处");
+    await wrapper.trigger("keydown", { ctrlKey: true, key: "v" });
+    await flushPromises();
+    const move = { method: "fileHistory.organize", params: { folder: "target", entries: [{
+      documentId: selected.documentId, expectedPath: selected.relativePath, expectedRevisionId: selected.effectiveRevisionId,
+    }] } };
+    expect(request.mock.calls.slice(-2)).toEqual([[move], [move]]);
+    wrapper.unmount();
   });
 
   it("keeps single click for selection and double-click for open", async () => {

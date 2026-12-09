@@ -202,6 +202,7 @@ type AutoNumberSpec struct {
 	Start      int64     `json:"start"`
 	Width      int64     `json:"width"`
 	DateFormat *string   `json:"dateFormat,omitempty"`
+	Separators *[]string `json:"separators,omitempty"`
 	Order      *[]string `json:"order,omitempty"`
 }
 

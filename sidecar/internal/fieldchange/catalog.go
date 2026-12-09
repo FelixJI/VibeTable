@@ -465,6 +465,7 @@ func (catalog *Catalog) Check(
 			return impact, []v2.Diagnostic{{
 				Code: "field.auto_date.history_unavailable", Path: "draft.autoDate",
 				Message: "历史时间不会推测补填；已有记录的创建时间保持为空，最后修改时间从下一次修改起记录。",
+				Details: map[string]any{"count": impact.Records},
 			}}, []v2.Diagnostic{}, nil
 		}
 	}
@@ -496,7 +497,7 @@ func (catalog *Catalog) Check(
 		}
 		impact.Records = int64(len(records))
 		if impact.Records > v2.MaxAutoNumber-after.AutoNumber.Start+1 {
-			return impact, nil, []v2.Diagnostic{{Code: "field.auto_number.exhausted", Path: "draft.autoNumber.start", Message: "backfill exceeds the safe sequence range"}}, nil
+			return impact, nil, []v2.Diagnostic{{Code: "field.auto_number.exhausted", Path: "draft.autoNumber.start", Message: "backfill exceeds the safe sequence range", Details: map[string]any{"count": impact.Records}}}, nil
 		}
 		samples := []map[string]any{}
 		var creations map[string]time.Time
@@ -517,7 +518,7 @@ func (catalog *Catalog) Check(
 			if creations != nil {
 				var found bool
 				if createdAt, found = creations[record.Id]; !found {
-					return impact, nil, []v2.Diagnostic{{Code: "field.auto_number.creation_unavailable", Path: "draft.autoNumber.dateFormat", Message: "existing record has no creation audit envelope"}}, nil
+					return impact, nil, []v2.Diagnostic{{Code: "field.auto_number.creation_unavailable", Path: "draft.autoNumber.dateFormat", Message: "existing record has no creation audit envelope", Details: map[string]any{"recordId": record.Id}}}, nil
 				}
 			}
 			samples = append(samples, map[string]any{"recordId": record.Id, "value": v2.AutoNumberValue(*after.AutoNumber, after.AutoNumber.Start+int64(index), createdAt)})

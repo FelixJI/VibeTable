@@ -164,6 +164,7 @@ export interface AutoNumberSpec {
   readonly start: number;
   readonly width: number;
   readonly dateFormat?: "yyyyMMdd" | null;
+  readonly separators?: ReadonlyArray<string>;
   readonly order?: ReadonlyArray<"prefix" | "date" | "number">;
 }
 

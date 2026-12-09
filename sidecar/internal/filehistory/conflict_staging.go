@@ -467,6 +467,7 @@ func (applier *ConflictApplier) CommitWith(
 			FormatVersion: rootFormatVersion,
 			WorkspaceID:   intent.Token.WorkspaceID,
 			Documents:     sortedDocuments(next),
+			Folders:       service.folders,
 		}
 		if err := validateRootResourceLimits(payload); err != nil {
 			return err

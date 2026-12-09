@@ -169,8 +169,14 @@ public sealed class NativePluginConfirmationWindow : Window
         var panel = new StackPanel { Margin = new Thickness(18) };
         var badge = new TextBlock
         {
-            Text = $"HOST FINAL {request.Risk.ToUpperInvariant()} CONFIRMATION",
-            FontSize = 10,
+            Text = request.Risk switch
+            {
+                "write" => "插件请求修改数据",
+                "destructive" => "插件请求执行破坏性操作",
+                "read" => "插件请求读取数据",
+                _ => $"插件操作确认 · {request.Risk}",
+            },
+            FontSize = 13,
             FontWeight = FontWeights.Bold,
             Margin = new Thickness(0, 0, 0, 6),
         };
@@ -223,13 +229,14 @@ public sealed class NativePluginConfirmationWindow : Window
         AutomationProperties.SetAutomationId(reject, "plugin-confirm-reject");
         reject.IsCancel = true;
         reject.Click += (_, _) => Decide("rejected");
-        var approve = new Button { Content = "由宿主确认并继续", Padding = new Thickness(14, 5, 14, 5), FontWeight = FontWeights.SemiBold };
+        var approve = new Button { Content = "允许本次操作", Padding = new Thickness(14, 5, 14, 5), FontWeight = FontWeights.SemiBold };
         AutomationProperties.SetAutomationId(approve, "plugin-confirm-approve");
         approve.Click += (_, _) => Decide("approved");
         actions.Children.Add(reject);
         actions.Children.Add(approve);
         panel.Children.Add(actions);
-        Content = panel;
+        MaxHeight = Math.Max(240, SystemParameters.WorkArea.Height - 64);
+        Content = new ScrollViewer { Content = panel, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
         _expiry = new DispatcherTimer(TimeSpan.FromMilliseconds(250), DispatcherPriority.Normal,
             (_, _) =>
             {

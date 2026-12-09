@@ -80,8 +80,11 @@ func ValidateRootPayload(
 }
 
 func validateRootResourceLimits(root rootPayload) error {
-	if len(root.Documents) > MaxRootDocuments {
+	if len(root.Folders) > MaxRootDocuments || len(root.Documents) > MaxRootDocuments {
 		return ErrResourceLimit
+	}
+	if err := validateFolderPaths(root.Folders, root.Documents); err != nil {
+		return err
 	}
 	totalRevisions := 0
 	for _, document := range root.Documents {

@@ -44,7 +44,8 @@ internal sealed record ReleaseUpdateCandidate(
     long Size,
     string ReleaseUrl,
     IReadOnlyList<ReleaseUpdateNote> Releases,
-    bool NotesTruncated);
+    bool NotesTruncated,
+    (Uri Package, Uri Checksum)? OfficialFallback = null);
 
 internal readonly record struct StableReleaseVersion(int Major, int Minor, int Patch)
     : IComparable<StableReleaseVersion>
@@ -292,7 +293,9 @@ internal sealed class GitHubReleaseUpdateClient
             asset.Size,
             latest.Release.HtmlUrl ?? "",
             notes,
-            notesTruncated);
+            notesTruncated,
+            proxy is AppSettingsUpdateProxyOption.GhproxyNet or AppSettingsUpdateProxyOption.GhProxyCom
+                ? (downloadUri, checksumUri) : null);
     }
 
     private static bool TryParseSha256Digest(string? digest, out string? sha256)
@@ -449,7 +452,7 @@ internal sealed class ReleasePackageStager
         {
             try
             {
-                await DownloadVerifiedAsync(candidate, archivePath, transfer.Token, reportProgress)
+                await DownloadWithFallbackAsync(candidate, archivePath, transfer.Token, reportProgress)
                     .ConfigureAwait(false);
                 transfer.Token.ThrowIfCancellationRequested();
             }
@@ -504,6 +507,25 @@ internal sealed class ReleasePackageStager
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
             Trace.TraceWarning($"Incomplete update download cleanup failed: {exception.GetType().Name}");
+        }
+    }
+
+    private async Task DownloadWithFallbackAsync(
+        ReleaseUpdateCandidate candidate, string archivePath, CancellationToken cancellationToken,
+        Action<long, long>? reportProgress)
+    {
+        try
+        {
+            await DownloadVerifiedAsync(candidate, archivePath, cancellationToken, reportProgress).ConfigureAwait(false);
+        }
+        catch (Exception error) when (candidate.OfficialFallback is not null
+            && !cancellationToken.IsCancellationRequested && !File.Exists(archivePath)
+            && (error is HttpRequestException || error is ReleaseUpdateException
+                { Code: "UPDATE_CHECKSUM_DOWNLOAD_FAILED" or "UPDATE_DOWNLOAD_FAILED" }))
+        {
+            var official = candidate.OfficialFallback.Value;
+            await DownloadVerifiedAsync(candidate with { DownloadUri = official.Package, ChecksumUri = official.Checksum },
+                archivePath, cancellationToken, reportProgress).ConfigureAwait(false);
         }
     }
 

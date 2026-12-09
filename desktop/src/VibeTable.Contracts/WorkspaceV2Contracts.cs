@@ -254,6 +254,8 @@ public sealed record FileDocumentSummaryV2 : IWorkspaceV2Contract
     [JsonRequired] public required ulong SizeBytes { get; init; }
     [JsonRequired] public required Guid EffectiveRevisionId { get; init; }
     [JsonRequired] public required DateTimeOffset EffectiveRevisionCreatedAt { get; init; }
+    public ulong? RevisionOrdinal { get; init; }
+    public ulong? LocalSequence { get; init; }
     [JsonRequired] public required ulong? FormalVersion { get; init; }
     [JsonRequired] public required FileDocumentStatus Status { get; init; }
 

@@ -45,6 +45,7 @@ import { useTableStore } from "@/stores/tableStore";
 import { formatNumberDisplay } from "@/number/numberDisplay";
 import { formatFieldDisplay } from "@/grid/commonFieldDisplay";
 import { formatDashboardDate } from "@/dashboard/format";
+import { dateTimeLocalToRfc3339, rfc3339ToDateTimeLocal } from "./lookup/lookupCondition";
 import { getLocale, t } from "@/i18n";
 
 const emit = defineEmits<{
@@ -113,6 +114,7 @@ watch(
     }
   },
 );
+watch(() => store.draft, () => { closeConfirm.value = false; }, { flush: "sync" });
 watch(rootTab, (value) => {
   if (value === "recycle") emit("loadRecycleBin");
 });
@@ -146,10 +148,20 @@ const typeOptions = computed(() => {
     ? new Set([currentType, ...(store.sourceCapability?.conversionTargets ?? [])])
     : null;
   const capabilities = store.capabilities.filter((item) => item.userCreatable && (!allowed || allowed.has(item.logicalType)));
-  return [...capabilities.map((item) => ({ label: typeLabel(item.logicalType), value: String(item.logicalType) })),
+  const choice = capabilities.find(item => item.logicalType === "select" || item.logicalType === "multiSelect");
+  return [...capabilities.filter(item => !["select", "multiSelect"].includes(item.logicalType))
+    .map((item) => ({ label: typeLabel(item.logicalType), value: String(item.logicalType) })),
+    ...(choice ? [{ label: "选项", value: "choice" }] : []),
     ...capabilities.flatMap((item) => item.displayPresets.filter(preset => ["phone", "progress", "rating"].includes(preset))
       .map(preset => ({ label: { phone: "电话号码", progress: "进度", rating: "评分" }[preset] ?? preset, value: preset })))];
 });
+const attachmentTypes = ([
+  ["PDF 文档", "application/pdf"], ["Word 文档", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"],
+  ["Excel 工作簿", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"],
+  ["JPEG 图片", "image/jpeg"], ["PNG 图片", "image/png"], ["WebP 图片", "image/webp"],
+  ["文本", "text/plain"], ["CSV 表格", "text/csv"], ["ZIP 压缩包", "application/zip"],
+  ["MP3 音频", "audio/mpeg"], ["MP4 视频", "video/mp4"],
+] as const).map(([label, value]) => ({ label, value }));
 const conversionRuleOptions = computed(() => (store.capability?.conversionRules ?? [])
   .map((value) => ({ label: value, value })));
 const selectOptions = computed(() => store.draft?.select?.options.map((option) => ({
@@ -288,6 +300,18 @@ const duplicateNameHint = computed(() => {
 });
 
 /** 冻结计划过期时刻：转为用户本地时区展示，不直接输出 ISO 字符串。 */
+const planExpired = ref(false);
+watch(() => store.plan?.expiresAt, (expiresAt, _, onCleanup) => {
+  planExpired.value = false;
+  if (!expiresAt) return;
+  const remaining = Date.parse(expiresAt) - Date.now();
+  if (!(remaining > 0)) {
+    planExpired.value = true;
+    return;
+  }
+  const timer = setTimeout(() => { planExpired.value = true; }, remaining);
+  onCleanup(() => clearTimeout(timer));
+}, { immediate: true });
 const planExpiresAtLocal = computed(() => store.plan
   ? formatDashboardDate(store.plan.expiresAt, getLocale(), "date-time")
   : "");
@@ -412,7 +436,7 @@ const commonPreview = computed(() => {
   const draft = store.draft;
   if (!draft) return "";
   const dataType = draft.logicalType === "bool" ? "boolean" : draft.logicalType === "dateTime" || draft.logicalType === "autoDate" ? "datetime" : draft.logicalType === "time" ? "time" : draft.logicalType === "date" ? "date" : "text";
-  const value = dataType === "boolean" ? true : dataType === "date" ? "2026-03-08" : dataType === "datetime" ? "2026-03-08T07:00:00Z" : dataType === "time" ? "09:30:15.125" : draft.logicalType === "select" || draft.logicalType === "multiSelect" ? draft.select?.options[0]?.optionId ?? "" : draft.display.preset === "phone" ? "+86 010-0012 ext.03" : "示例文本";
+  const value = draft.logicalType === "geoPoint" ? { lat: 31.2304, lon: 121.4737 } : dataType === "boolean" ? true : dataType === "date" ? "2026-03-08" : dataType === "datetime" ? "2026-03-08T07:00:00Z" : dataType === "time" ? "09:30:15.125" : draft.logicalType === "select" || draft.logicalType === "multiSelect" ? draft.select?.options[0]?.optionId ?? "" : draft.display.preset === "phone" ? "+86 010-0012 ext.03" : "示例文本";
   return formatFieldDisplay(value, { dataType, display: draft.display,
     enumOptions: draft.select?.options.filter((option): option is SelectOptionV2 => Boolean(option.optionId)) }, getLocale());
 });
@@ -586,6 +610,18 @@ function patchGeoDefault(key: "lat" | "lon", value: number | null): void {
   });
 }
 
+const temporalInputType = computed(() => store.draft?.logicalType === "dateTime" ? "datetime-local" : store.draft?.logicalType);
+function temporalInputValue(value: unknown): string {
+  if (typeof value !== "string" || !value) return "";
+  return temporalInputType.value === "datetime-local" ? rfc3339ToDateTimeLocal(value) : value;
+}
+function readTemporalInput(event: Event): string | null {
+  const text = (event.target as HTMLInputElement).value;
+  if (!text) return null;
+  if (temporalInputType.value === "datetime-local") return dateTimeLocalToRfc3339(text);
+  return temporalInputType.value === "time" && text.length === 5 ? text + ":00" : text;
+}
+
 function geoDefault(key: "lat" | "lon"): number {
   const current = store.draft?.value.default.value;
   if (!current || typeof current !== "object") return 0;
@@ -632,6 +668,11 @@ function isJsonObject(
 }
 
 function changeType(value: string): void {
+  if (value === "choice") {
+    if (!store.draft?.select) store.changeType(store.capabilities.some(item => item.logicalType === "select"
+      && (!store.isExisting || store.sourceCapability?.conversionTargets.includes("select"))) ? "select" : "multiSelect");
+    return;
+  }
   const presetType = value === "phone" ? "text" : value === "progress" || value === "rating" ? "number" : null;
   const logicalType = presetType ?? value as LogicalTypeV2;
   if (store.draft?.logicalType !== logicalType) store.changeType(logicalType);
@@ -727,15 +768,15 @@ const autoNumberDraft = computed(
 const AUTO_NUMBER_TOKEN_LABELS: Record<AutoNumberToken, string> = {
   prefix: "前缀", date: "日期", number: "序号",
 };
-/** 六种完整排列；值用逗号拼接便于 NSelect 直传。 */
-const autoNumberOrderOptions = AUTO_NUMBER_TOKENS
-  .flatMap(a => AUTO_NUMBER_TOKENS.flatMap(b => AUTO_NUMBER_TOKENS
-    .map(c => (a !== b && b !== c && a !== c ? [[a, b, c] as const] : []))))
-  .flat()
-  .map(order => ({
-    label: order.map(token => AUTO_NUMBER_TOKEN_LABELS[token]).join("-"),
-    value: order.join(","),
-  }));
+const autoNumberTokens = AUTO_NUMBER_TOKENS.map(value => ({ value, label: AUTO_NUMBER_TOKEN_LABELS[value] }));
+function moveNumberToken(index: number, token: AutoNumberToken): void {
+  const order = [...autoNumberOrder.value];
+  const previous = order.indexOf(token);
+  if (previous < 0 || previous === index) return;
+  order[previous] = order[index]!;
+  order[index] = token;
+  patchAutoNumberSpec({ order });
+}
 const autoNumberOrder = computed<readonly AutoNumberToken[]>(
   () => autoNumberDraft.value?.order ?? AUTO_NUMBER_TOKENS,
 );
@@ -829,8 +870,8 @@ function patchAutoDateRole(value: string): void {
 
 function typeLabel(type: LogicalTypeV2): string {
   const labels: Partial<Record<LogicalTypeV2, string>> = {
-    text: "单行文本", editor: "富文本", number: "数字", bool: "勾选",
-    date: "日期", dateTime: "日期时间", time: "时间", autoDate: "自动日期", autoNumber: "自动编号",
+    text: "单行文本", editor: "富文本", number: "数字", bool: "复选框",
+    date: "日期（年月日）", dateTime: "日期和时间", time: "时间（时分秒）", autoDate: "自动日期", autoNumber: "自动编号",
     email: "邮箱", url: "网址", select: "单选", multiSelect: "多选",
     relation: "关联", file: "附件", geoPoint: "地理坐标", json: "JSON",
     formula: "公式", lookup: "查找引用",
@@ -875,7 +916,7 @@ function isTextual(type: LogicalTypeV2): boolean {
       </NAlert>
 
       <NAlert
-        v-if="store.draftIssues.length"
+        v-if="store.dirty && store.draftIssues.length"
         type="warning"
         :show-icon="false"
         class="top-alert"
@@ -939,11 +980,19 @@ function isTextual(type: LogicalTypeV2): boolean {
               <label>
                 <span>字段类型</span>
                 <NSelect
-                  :value="['phone', 'progress', 'rating'].includes(store.draft.display.preset) ? store.draft.display.preset : store.draft.logicalType"
+                  :value="store.draft.select ? 'choice' : ['phone', 'progress', 'rating'].includes(store.draft.display.preset) ? store.draft.display.preset : store.draft.logicalType"
                   :options="typeOptions"
                   filterable
                   data-testid="field-logical-type"
                   @update:value="changeType($event as LogicalTypeV2)"
+                />
+                <NSelect v-if="store.draft.select" aria-label="选项数量" data-testid="field-choice-mode"
+                  :value="store.draft.logicalType"
+                  :options="[{ label: '单选', value: 'select' }, { label: '多选', value: 'multiSelect' }].filter(option =>
+                    store.capabilities.some(cap => cap.logicalType === option.value && cap.userCreatable)
+                    && (!store.isExisting || option.value === store.result?.definition?.logicalType
+                      || store.sourceCapability?.conversionTargets.some(type => type === option.value)))"
+                  @update:value="changeType"
                 />
                 <small v-if="constraintSummary.length" data-testid="field-constraint-summary">
                   当前值限制：{{ constraintSummary.join(" · ") }}
@@ -1029,15 +1078,10 @@ function isTextual(type: LogicalTypeV2): boolean {
                         ]"
                         @update:value="setTemporalDefaultKind"
                       />
-                      <NInput
-                        v-if="temporalDefaultKind() === 'fixed'"
-                        :value="typeof store.draft.value.default.value === 'string'
-                          ? store.draft.value.default.value : ''"
-                        :placeholder="store.draft.logicalType === 'date'
-                          ? 'YYYY-MM-DD'
-                          : store.draft.logicalType === 'dateTime'
-                            ? 'RFC3339 含秒与时区，如 2026-08-12T09:00:00Z' : 'HH:mm:ss'"
-                        @update:value="patchDefault({ value: $event })"
+                      <input v-if="temporalDefaultKind() === 'fixed'" class="temporal-input"
+                        :type="temporalInputType" :step="temporalInputType === 'date' ? 1 : 0.001"
+                        :value="temporalInputValue(store.draft.value.default.value)"
+                        @change="patchDefault({ value: readTemporalInput($event) })"
                       />
                     </div>
                     <div v-else-if="store.draft.logicalType === 'geoPoint'" class="two-column">
@@ -1276,10 +1320,10 @@ function isTextual(type: LogicalTypeV2): boolean {
                 </section>
                 <section v-if="store.draft.logicalType === 'text'" class="settings-section"><label><span>文本预设</span><NSelect data-testid="text-display-preset" :value="store.draft.display.preset || 'plain'" :options="[{label:'单行文本',value:'plain'},{label:'电话号码',value:'phone'}]" @update:value="patchDisplay({ preset: $event })" /></label></section>
                 <section v-if="store.draft.logicalType === 'bool'" class="settings-section">
-                  <div class="section-title"><div><strong>布尔显示</strong><small>未填写、false 和 true 保持三种状态</small></div></div>
+                  <div class="section-title"><div><strong>复选框显示</strong><small>未填写、false 和 true 保持三种状态</small></div></div>
                   <div class="two-column">
                     <label><span>显示方式</span><NSelect
-                      data-testid="bool-display-mode" :value="store.draft.display.mode"
+                      data-testid="bool-display-mode" :value="store.draft.display.mode === 'default' ? 'checkbox' : store.draft.display.mode"
                       :options="[{label:'复选框',value:'checkbox'},{label:'开关',value:'switch'},{label:'文字',value:'text'}]"
                       @update:value="patchDisplay({ mode: $event })"
                     /></label>
@@ -1298,10 +1342,16 @@ function isTextual(type: LogicalTypeV2): boolean {
                 <section v-if="['date', 'dateTime', 'time', 'autoDate'].includes(store.draft.logicalType)" class="settings-section">
                   <div class="section-title"><div><strong>时间显示</strong><small>精度和时区仅影响呈现</small></div></div>
                   <div class="two-column">
-                    <label><span>显示精度</span><NSelect
+                    <label v-if="store.draft.logicalType !== 'time'"><span>日期格式</span><NSelect
+                      data-testid="field-date-format"
+                      :value="store.draft.display.mode === 'default' ? 'iso' : store.draft.display.mode"
+                      :options="[{label:'2026-03-08',value:'iso'},{label:'2026/03/08',value:'slash'},{label:'当地长日期',value:'long'}]"
+                      @update:value="patchDisplay({ mode: $event })"
+                    /></label>
+                    <label v-if="store.draft.logicalType !== 'date'"><span>显示精度</span><NSelect
                       data-testid="field-display-precision" :value="store.draft.display.precision"
                       :options="[
-                        {label:'日期',value:'day'},{label:'分钟',value:'minute'},
+                        ...(store.draft.logicalType === 'time' ? [] : [{label:'日期',value:'day'}]),{label:'分钟',value:'minute'},
                         {label:'秒',value:'second'},{label:'毫秒',value:'millisecond'}]"
                       @update:value="patchDisplay({ precision: $event })"
                     /></label>
@@ -1413,20 +1463,26 @@ function isTextual(type: LogicalTypeV2): boolean {
                     <label><span>前缀</span><NInput data-testid="auto-number-prefix" :value="store.draft.autoNumber.prefix" @update:value="patchAutoNumber({ prefix: $event })" /></label>
                     <label><span>起始值（步长固定为 1）</span><NInputNumber data-testid="auto-number-start" :value="store.draft.autoNumber.start" :min="1" :max="Number.MAX_SAFE_INTEGER" :precision="0" :disabled="!!store.result?.definition" @update:value="patchAutoNumber({ start: $event ?? 1 })" /></label>
                     <label><span>最小补零宽度</span><NInputNumber data-testid="auto-number-width" :value="store.draft.autoNumber.width" :min="1" :max="16" :precision="0" @update:value="patchAutoNumber({ width: $event ?? 6 })" /></label>
-                    <label><span>编号顺序</span><NSelect
-                      data-testid="auto-number-order"
-                      :value="autoNumberOrder.join(',')"
-                      :options="autoNumberOrderOptions"
-                      @update:value="value => patchAutoNumberSpec({ order: String(value).split(',') as AutoNumberToken[] })"
+                    <label v-for="(token, index) in autoNumberOrder" :key="index"><span>编号第 {{ index + 1 }} 段</span><NSelect
+                      :data-testid="'auto-number-token-' + index" :value="token" :options="autoNumberTokens"
+                      @update:value="value => moveNumberToken(index, value)"
                     /></label>
                     <label><span>创建日期（UTC，yyyyMMdd）</span><NSwitch
                       data-testid="auto-number-date"
                       :value="autoNumberDateEnabled"
                       @update:value="enabled => patchAutoNumberSpec({ dateFormat: enabled ? 'yyyyMMdd' : null })"
                     /></label>
+                    <label v-for="index in [0, 1]" :key="index"><span>第 {{ index + 1 }} 个连接符</span>
+                      <NInput :value="store.draft.autoNumber.separators?.[index] ?? ''" :maxlength="8" placeholder="留空直接拼接"
+                        @update:value="value => {
+                          const separators = [...(store.draft!.autoNumber!.separators ?? ['', ''])];
+                          separators[index] = value;
+                          patchAutoNumberSpec({ separators });
+                        }" />
+                    </label>
                     <label><span>首个编号预览</span><code class="auto-number-sample" data-testid="auto-number-sample">{{ autoNumberSample }}</code></label>
                   </div>
-                  <small>调整前缀、补零宽度、顺序或日期段会重新格式化已有编号，序号不变；预览后确认应用。</small>
+                  <small>空前缀和关闭的日期段会跳过。连接符依次插在实际显示的段之间。修改格式后已有编号保留原序号。</small>
                 </section>
 
 
@@ -1526,18 +1582,18 @@ function isTextual(type: LogicalTypeV2): boolean {
                     v-if="['date', 'dateTime', 'time'].includes(store.draft.logicalType)"
                     class="two-column"
                   >
-                    <label><span>最早值</span><NInput
-                      :value="typeof store.draft.constraints.range.min === 'string'
-                        ? store.draft.constraints.range.min : ''"
-                      @update:value="patchConstraint('range', {
-                        ...store.draft!.constraints.range, min: $event || null,
+                    <label><span>最早值</span><input class="temporal-input"
+                      :type="temporalInputType" :step="temporalInputType === 'date' ? 1 : 0.001"
+                      :value="temporalInputValue(store.draft.constraints.range.min)"
+                      @change="patchConstraint('range', {
+                        ...store.draft!.constraints.range, min: readTemporalInput($event),
                       })"
                     /></label>
-                    <label><span>最晚值</span><NInput
-                      :value="typeof store.draft.constraints.range.max === 'string'
-                        ? store.draft.constraints.range.max : ''"
-                      @update:value="patchConstraint('range', {
-                        ...store.draft!.constraints.range, max: $event || null,
+                    <label><span>最晚值</span><input class="temporal-input"
+                      :type="temporalInputType" :step="temporalInputType === 'date' ? 1 : 0.001"
+                      :value="temporalInputValue(store.draft.constraints.range.max)"
+                      @change="patchConstraint('range', {
+                        ...store.draft!.constraints.range, max: readTemporalInput($event),
                       })"
                     /></label>
                   </div>
@@ -1575,14 +1631,14 @@ function isTextual(type: LogicalTypeV2): boolean {
                   <div v-if="['select', 'multiSelect', 'relation'].includes(store.draft.logicalType)" class="two-column">
                     <label><span>最少选择</span><NInputNumber
                       :value="store.draft.constraints.selection.min"
-                      :min="0"
+                      :max="store.draft.logicalType === 'select' ? 1 : undefined" :min="0"
                       @update:value="patchConstraint('selection', {
                         ...store.draft!.constraints.selection, min: $event ?? 0,
                       })"
                     /></label>
                     <label><span>最多选择</span><NInputNumber
-                      :value="store.draft.constraints.selection.max"
-                      :min="1" clearable
+                      :value="store.draft.logicalType === 'select' ? 1 : store.draft.constraints.selection.max"
+                      :disabled="store.draft.logicalType === 'select'" :min="1" clearable
                       @update:value="patchConstraint('selection', {
                         ...store.draft!.constraints.selection, max: $event,
                       })"
@@ -1609,7 +1665,9 @@ function isTextual(type: LogicalTypeV2): boolean {
                       :value="store.draft.file.maxBytesPerFile" :min="1"
                       @update:value="patchFile({ maxBytesPerFile: $event ?? 1 })"
                     /></label>
-                    <label><span>允许 MIME</span><NDynamicTags
+                    <label><span>允许的文件类型</span><NSelect multiple filterable tag clearable
+                      placeholder="不限类型，可搜索或输入 MIME 类型"
+                      :options="attachmentTypes"
                       :value="[...store.draft.file.allowedMimeTypes]"
                       @update:value="patchFile({ allowedMimeTypes: $event })"
                     /></label>
@@ -1718,19 +1776,19 @@ function isTextual(type: LogicalTypeV2): boolean {
               <div class="section-title">
                 <div>
                   <strong>{{ store.plan.intent.action }} · {{ store.plan.classes.join(" / ") }}</strong>
-                  <small data-testid="field-plan-expiry">有效期至 {{ planExpiresAtLocal }}（本地时区）</small>
+                  <small data-testid="field-plan-expiry">请在 {{ planExpiresAtLocal }} 前保存（本地时区）</small>
                 </div>
                 <NTag
-                  :type="store.plan.canApply ? 'success' : 'error'"
+                  :type="planExpired ? 'warning' : store.plan.canApply ? 'success' : 'error'"
                   size="small"
                   class="plan-apply-status"
                   data-testid="field-plan-status"
                 >
-                  {{ store.plan.canApply ? "可应用" : "已阻止" }}
+                  {{ planExpired ? "已过期，请重新预览" : store.plan.canApply ? "可应用" : "已阻止" }}
                 </NTag>
               </div>
               <small class="plan-expiry-hint" data-testid="field-plan-expiry-hint">
-                这是预览方案的有效期：过期后需重新点击“预览变更”才能继续保存，与数据本身的有效期无关
+                预览保留 5 分钟，过期后请重新预览。草稿和数据会保留。
               </small>
               <NAlert
                 v-if="store.plan.before?.relation?.pairId && store.plan.intent.action !== 'update'"
@@ -1842,7 +1900,7 @@ function isTextual(type: LogicalTypeV2): boolean {
             </NButton>
             <NButton
               type="primary"
-              :disabled="!store.canApply"
+              :disabled="planExpired || !store.canApply"
               :loading="store.phase === 'applying'"
               data-testid="field-apply-button"
               @click="emit('apply')"
@@ -1873,6 +1931,7 @@ small{color:var(--vt-fg-muted);line-height:1.4}.top-alert{margin-bottom:14px}
 label{display:flex;flex-direction:column;gap:7px;font-size:12px;font-weight:650}.wide{grid-column:1/-1}
 .settings-section,.plan-card,.migration-card{padding:16px;margin:12px 0;display:grid;gap:14px}
 .two-column{display:grid;grid-template-columns:1fr 1fr;gap:12px}.default-editor{padding:12px;border-radius:10px;background:var(--vt-bg-subtle)}
+.temporal-input{box-sizing:border-box;width:100%;height:34px;padding:0 10px;background:var(--vt-bg);color:var(--vt-fg);border:1px solid var(--vt-border);border-radius:var(--vt-radius-md)}
 .display-preview{display:grid;gap:4px;padding:10px 12px;border:1px dashed var(--vt-border);border-radius:10px;background:var(--vt-bg-subtle)}
 .display-preview>code{font-size:15px}
 .display-preview>.preview-hint{color:var(--vt-fg-muted)}

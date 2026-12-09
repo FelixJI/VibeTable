@@ -133,6 +133,11 @@ const requestedPath = computed(() => {
   return path;
 });
 
+const collapsibleAutosaves = computed(() => (props.tree?.revisions ?? []).filter(revision =>
+  revision.kind === "autosave" && !isProvisional(revision) &&
+  revision.revisionId !== props.tree?.effectiveRevisionId && !requestedPath.value.has(revision.revisionId) &&
+  (childMap.value.get(revision.revisionId)?.length ?? 0) <= 1).length);
+
 const hasBranch = computed(() =>
   [...childMap.value.values()].some((children) => children.length > 1));
 
@@ -259,11 +264,43 @@ function revisionLabel(revision: FileRevisionV2): string {
   return `r${revision.revisionOrdinal}`;
 }
 
+function revisionAuthor(author: string): string {
+  if (author.startsWith("operation:")) return t("workspaceV2.fileTree.actor.operation");
+  if (author === "workspace-file-watcher") return t("workspaceV2.fileTree.actor.watcher");
+  return author;
+}
+
+const systemComments: Record<string, string> = {
+  "Imported into workspace": "imported",
+  "Ingested from files/": "watched",
+  "Restored from file history": "restored",
+  "Upgraded to a formal file revision": "upgraded",
+  "Relinked external file": "relinked",
+  "Confirmed as a new external file": "confirmed",
+  "Confirmed as an external copy": "copied",
+};
+
+function revisionComment(comment: string): string {
+  return Object.hasOwn(systemComments, comment)
+    ? t(`workspaceV2.fileTree.comment.${systemComments[comment]}`)
+    : comment;
+}
+
+const diffFeedback = ref<HTMLElement | null>(null);
+async function compareRevision(revision: FileRevisionV2): Promise<void> {
+  emit("compare", revision);
+  await nextTick();
+  if (props.diffPhase !== "idle") diffFeedback.value?.scrollIntoView?.({ block: "nearest" });
+}
+
 const diffMessage = computed(() => {
   const result = props.diffResult;
-  if (!result) return props.diffPhase === "failed"
-    ? t(`workspaceV2.fileTree.diff.failure.${props.diffError ?? "generic"}`)
-    : null;
+  if (!result) {
+    if (props.diffPhase !== "failed") return null;
+    const key = `workspaceV2.fileTree.diff.failure.${props.diffError ?? "generic"}`;
+    const message = t(key);
+    return message === key ? t("workspaceV2.fileTree.diff.failure.generic") : message;
+  }
   if (result.outcome === "ready") {
     const summary = result.session.summary;
     return t("workspaceV2.fileTree.diff.groups", {
@@ -283,39 +320,44 @@ const diffMessage = computed(() => {
         <small>{{ t("workspaceV2.fileTree.hint") }}</small>
       </div>
       <NButton
-        v-if="tree?.revisions.some(revision => revision.kind === 'autosave')"
+        v-if="collapsibleAutosaves"
         size="tiny"
         quaternary
         :aria-pressed="showAutosaves"
         @click="showAutosaves = !showAutosaves"
       >
-        {{ showAutosaves ? t("workspaceV2.fileTree.hideAutosaves") : t("workspaceV2.fileTree.showAutosaves") }}
+        {{ showAutosaves ? t("workspaceV2.fileTree.hideAutosaves") : t("workspaceV2.fileTree.showAutosaves") }} ({{ collapsibleAutosaves }})
       </NButton>
     </header>
 
-    <NAlert
-      v-if="diffPhase === 'busy'"
-      type="info"
-      :show-icon="true"
-      data-testid="diff-busy"
-    >
-      <div class="diff-busy-content">
-        <span>{{ t("workspaceV2.fileTree.diff.busy") }}</span>
-        <NButton size="tiny" data-testid="diff-cancel" @click="emit('cancelCompare')">
-          {{ t("common.cancel") }}
-        </NButton>
-      </div>
-    </NAlert>
-    <NAlert
-      v-else-if="diffMessage"
-      :type="diffPhase === 'failed' || diffResult?.session?.warnings.length ? 'warning' : 'success'"
-      :show-icon="true"
-      data-testid="diff-result"
-    >
-      {{ diffMessage }}
-    </NAlert>
+    <div ref="diffFeedback" aria-live="polite">
+      <NAlert
+        v-if="diffPhase === 'busy'"
+        type="info"
+        :show-icon="true"
+        data-testid="diff-busy"
+      >
+        <div class="diff-busy-content">
+          <span>{{ t("workspaceV2.fileTree.diff.busy") }}</span>
+          <NButton size="tiny" data-testid="diff-cancel" @click="emit('cancelCompare')">
+            {{ t("common.cancel") }}
+          </NButton>
+        </div>
+      </NAlert>
+      <NAlert
+        v-else-if="diffMessage"
+        :type="diffPhase === 'failed' || diffResult?.session?.warnings.length ? 'warning' : 'success'"
+        :show-icon="true"
+        data-testid="diff-result"
+      >
+        {{ diffMessage }}
+      </NAlert>
+    </div>
     <section v-if="diffResult?.outcome === 'ready'" class="diff-details" data-testid="diff-details">
-      <p v-if="diffResult.session.summary.totalChangeGroups === 0 && (diffResult.session.format === 'binary' || !diffResult.session.warnings.length)">
+      <p v-if="diffResult.session.format === 'xlsx' && diffResult.session.summary.totalChangeGroups === 0">
+        {{ t('workspaceV2.fileTree.diff.spreadsheetEqual') }}
+      </p>
+      <p v-else-if="diffResult.session.summary.totalChangeGroups === 0 && (diffResult.session.format === 'binary' || !diffResult.session.warnings.length)">
         {{ t(diffResult.session.format === 'binary' ? 'workspaceV2.fileTree.diff.identical' : 'workspaceV2.fileTree.diff.semanticEqual') }}
       </p>
       <p v-for="warning in diffResult.session.warnings" :key="warning" role="status">
@@ -390,8 +432,8 @@ const diffMessage = computed(() => {
             <NTag v-else-if="row.revision.kind === 'restore'" size="small" type="warning">{{ t("workspaceV2.fileTree.restored") }}</NTag>
             <NTag v-else-if="row.revision.kind === 'autosave'" size="small">{{ t("workspaceV2.fileTree.autosave") }}</NTag>
           </span>
-          <small>{{ formatDate(row.revision.createdAt) }} · {{ row.revision.createdBy }}</small>
-          <p v-if="row.revision.comment">{{ row.revision.comment }}</p>
+          <small>{{ formatDate(row.revision.createdAt) }} · {{ revisionAuthor(row.revision.createdBy) }}</small>
+          <p v-if="row.revision.comment">{{ revisionComment(row.revision.comment) }}</p>
         </div>
         <div class="tree-actions">
           <NButton
@@ -401,13 +443,13 @@ const diffMessage = computed(() => {
             :loading="diffPhase === 'busy'"
             :disabled="busy || diffPhase === 'busy'"
             data-testid="compare-revision"
-            @click="emit('compare', row.revision)"
+            @click="compareRevision(row.revision)"
             @keydown.stop
           >
             {{ t("workspaceV2.fileTree.diff.compare") }}
           </NButton>
           <NButton
-            v-if="!isProvisional(row.revision) && row.hasChildren"
+            v-if="!isProvisional(row.revision)"
             size="tiny"
             quaternary
             :disabled="busy"
@@ -415,10 +457,10 @@ const diffMessage = computed(() => {
             @keydown.stop
           >
             <template #icon><NIcon><Sparkles /></NIcon></template>
-            {{ t("workspaceV2.fileTree.upgrade") }}
+            {{ t(row.hasChildren ? "workspaceV2.fileTree.branch" : "workspaceV2.fileTree.upgrade") }}
           </NButton>
           <NButton
-            v-if="!isProvisional(row.revision) && !row.effective"
+            v-if="!isProvisional(row.revision) && (!row.effective || row.revision.formalVersion === null)"
             size="tiny"
             quaternary
             type="warning"
@@ -427,7 +469,7 @@ const diffMessage = computed(() => {
             @keydown.stop
           >
             <template #icon><NIcon><RotateCcw /></NIcon></template>
-            {{ t("workspaceV2.fileTree.restore") }}
+            {{ t(row.revision.formalVersion === null ? "workspaceV2.fileTree.promote" : "workspaceV2.fileTree.restore") }}
           </NButton>
           <NButton
             v-if="!isProvisional(row.revision) && !row.hasChildren && !row.effective"
@@ -462,7 +504,7 @@ const diffMessage = computed(() => {
   border-bottom: 1px solid var(--vt-border);
   background: var(--vt-bg-subtle);
 }
-.file-revision-tree > .n-alert { margin: 10px 12px 0; }
+.file-revision-tree > div[aria-live] > .n-alert { margin: 10px 12px 0; }
 .diff-busy-content { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 .file-revision-tree > header > div { display: flex; min-width: 0; flex-direction: column; }
 .file-revision-tree header strong { font-weight: 580; }
@@ -474,11 +516,11 @@ const diffMessage = computed(() => {
 .tree-row {
   position: relative;
   display: grid;
-  grid-template-columns: 18px 14px minmax(100px, 1fr) auto;
+  grid-template-columns: 18px 14px minmax(100px, 1fr);
   align-items: start;
   gap: 5px;
   min-height: 62px;
-  padding: 8px 10px 8px calc(10px + (var(--tree-level) - 1) * 18px);
+  padding: 8px 10px 8px calc(10px + min(5, var(--tree-level) - 1) * 14px);
   outline: none;
 }
 .tree-row.requested {
@@ -526,8 +568,8 @@ const diffMessage = computed(() => {
 .tree-copy strong { font-size: var(--vt-font-body); font-weight: 600; }
 .tree-copy small,
 .tree-copy p { color: var(--vt-fg-muted); font-size: var(--vt-font-caption); }
-.tree-copy p { margin: 1px 0 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.tree-actions { display: flex; align-items: center; justify-content: flex-end; gap: 2px; }
+.tree-copy p { margin: 1px 0 0; overflow-wrap: anywhere; }
+.tree-actions { grid-column: 3; display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-start; gap: 2px; }
 @media (max-width: 480px) {
   .tree-row { grid-template-columns: 16px 12px minmax(80px, 1fr); }
   .tree-actions { grid-column: 3; justify-content: flex-start; }

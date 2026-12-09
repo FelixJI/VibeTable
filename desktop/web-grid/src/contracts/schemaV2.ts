@@ -478,7 +478,12 @@ function validateOptionalFieldSpecs(
     );
   }
   if (field.autoNumber !== undefined) {
-    const spec = exactObject(field.autoNumber, "$.autoNumber", ["prefix", "start", "width"]);
+    const spec = exactObject(field.autoNumber, "$.autoNumber", ["prefix", "start", "width", "dateFormat", "order", "separators"], ["prefix", "start", "width"]);
+    if (spec.dateFormat != null && spec.dateFormat !== "yyyyMMdd") fail("$.autoNumber.dateFormat", "unsupported date format");
+    if (spec.order !== undefined && (!Array.isArray(spec.order) || spec.order.length !== 3
+      || !["prefix", "date", "number"].every(token => (spec.order as unknown[]).includes(token)))) fail("$.autoNumber.order", "invalid segment order");
+    if (spec.separators !== undefined && (!Array.isArray(spec.separators) || spec.separators.length > 2
+      || spec.separators.some(part => typeof part !== "string" || Array.from(part).length > 8 || /[\0\r\n]/.test(part)))) fail("$.autoNumber.separators", "invalid separators");
     expectString(spec.prefix, "$.autoNumber.prefix", true);
     if (Array.from(spec.prefix as string).length > 64 || /[\0\r\n]/.test(spec.prefix as string)) fail("$.autoNumber.prefix", "invalid prefix");
     expectSafeInteger(spec.start, "$.autoNumber.start");

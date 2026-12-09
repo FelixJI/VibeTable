@@ -3544,16 +3544,17 @@ async function scenario04(page, recorder, _network, runtime) {
     { importConfirmation, importOutcome });
   await waitForVisibleRowCount(page, 2, 60_000);
 
-  const headerFilter = page.locator(
-    `.tabulator-col[tabulator-field="${jsonField}"] .tabulator-header-filter input`,
-  );
+  const headerFilter = page.locator(`.tabulator-col[tabulator-field="${jsonField}"] .vt-header-menu-trigger`);
   await headerFilter.click();
-  await headerFilter.pressSequentially("8");
+  const quickFilter = page.getByTestId("json-text-filter");
+  await quickFilter.fill("8");
+  await quickFilter.press("Enter");
   await waitForVisibleRowCount(page, 1);
   recorder.check("JSON filter narrowed two rows to the unique matching object",
     await page.locator(".tabulator-row:visible").count() === 1);
-  await headerFilter.press("Control+A");
-  await headerFilter.press("Backspace");
+  await headerFilter.click();
+  await quickFilter.fill("");
+  await quickFilter.press("Enter");
   await waitForVisibleRowCount(page, 2);
   recorder.check("clearing the JSON filter restored both rows",
     await page.locator(".tabulator-row:visible").count() === 2);
@@ -3586,43 +3587,16 @@ async function scenario04(page, recorder, _network, runtime) {
 
   await setProductLocale(page, "en-US");
   jsonCell = page.locator(`.tabulator-cell[tabulator-field="${jsonField}"]`).first();
-  const englishFilter = page.locator(
-    `.tabulator-col[tabulator-field="${jsonField}"] .tabulator-header-filter input`,
-  );
-  await englishFilter.waitFor();
-  await page.evaluate((field) => {
-    window.__vibetableE2EJsonField = field;
-  }, jsonField);
-  await page.waitForFunction(
-    () => document.querySelector(
-      `.tabulator-col[tabulator-field="${window.__vibetableE2EJsonField}"] .tabulator-header-filter input`,
-    )?.getAttribute("placeholder") === "Filter…",
-  );
-  const englishGridLabels = {
-    placeholder: await englishFilter.getAttribute("placeholder"),
-    ariaLabel: await jsonCell.getAttribute("aria-label"),
-  };
+  const localizedFilter = page.locator(`.tabulator-col[tabulator-field="${jsonField}"]`);
+  await localizedFilter.getByRole("button", { name: "Filter the Payload column" }).waitFor();
+  const englishLabel = await jsonCell.getAttribute("aria-label");
   await setProductLocale(page, "zh-CN");
-  jsonCell = page.locator(`.tabulator-cell[tabulator-field="${jsonField}"]`).first();
-  const chineseFilter = page.locator(
-    `.tabulator-col[tabulator-field="${jsonField}"] .tabulator-header-filter input`,
-  );
-  await page.waitForFunction(
-    () => document.querySelector(
-      `.tabulator-col[tabulator-field="${window.__vibetableE2EJsonField}"] .tabulator-header-filter input`,
-    )?.getAttribute("placeholder") === "筛选…",
-  );
-  const chineseGridLabels = {
-    placeholder: await chineseFilter.getAttribute("placeholder"),
-    ariaLabel: await jsonCell.getAttribute("aria-label"),
-  };
+  await localizedFilter.getByRole("button", { name: "筛选“Payload”列" }).waitFor();
+  const chineseLabel = await jsonCell.getAttribute("aria-label");
   recorder.check(
     "an open table rebuilds filter and structured-cell labels immediately in both languages",
-    englishGridLabels.placeholder === "Filter…"
-      && englishGridLabels.ariaLabel?.startsWith("Edit the structured value")
-      && chineseGridLabels.placeholder === "筛选…"
-      && chineseGridLabels.ariaLabel?.startsWith("编辑“"),
-    { englishGridLabels, chineseGridLabels },
+    englishLabel?.startsWith("Edit the structured value") && chineseLabel?.startsWith("编辑“"),
+    { englishLabel, chineseLabel },
   );
 
   await chooseToolbarMore(page, "export-csv");
@@ -9445,7 +9419,7 @@ async function scenario39Seed(page, recorder, runtime) {
     const previousHandle = await row.first().getAttribute("data-testid");
     const refreshMarker = new Date().toISOString();
     await beginWorkspaceV2MethodCapture(page, "fileHistory.restore");
-    await ancestor.getByRole("button", { name: "恢复为新版本" }).click();
+    await ancestor.getByRole("button", { name: /^(用此内容创建新版|将此修订保存为正式版本)$/ }).click();
     const terminal = await waitForCapturedBridgeMessage(page, 30_000);
     const restoreRevisionId = terminal.payload?.result?.revisionId;
     recorder.check(`${file.name}: the UI ancestor restore action returns a fresh revision`,

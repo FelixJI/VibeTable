@@ -55,7 +55,7 @@ func TestAutomaticDatesPreserveUnknownHistoryAndMaintainUTCTimestamps(t *testing
 		if err != nil || !plan.CanApply {
 			t.Fatalf("plan: %+v %v", plan, err)
 		}
-		if len(plan.Warnings) != 1 || plan.Warnings[0].Code != "field.auto_date.history_unavailable" {
+		if len(plan.Warnings) != 1 || plan.Warnings[0].Code != "field.auto_date.history_unavailable" || plan.Warnings[0].Details["count"] != int64(1) {
 			t.Fatalf("history warning: %+v", plan.Warnings)
 		}
 		receipt, err := executor.Apply(ctx, v2.ApplyRequest{PlanID: plan.PlanID, PlanHash: plan.PlanHash, OperationID: "date-" + role, Actor: actor, Confirmations: []string{}})

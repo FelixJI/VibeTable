@@ -22,6 +22,12 @@ public sealed class WindowsLocalDocumentFilePicker : ILocalDocumentFilePicker
         return await application.Dispatcher.InvokeAsync(() =>
         {
             token.ThrowIfCancellationRequested();
+            if (purpose is DocumentFilePickPurpose.ImportFolder or DocumentFilePickPurpose.ExportFolder)
+            {
+                var folder = new OpenFolderDialog { Title = purpose == DocumentFilePickPurpose.ExportFolder ? "导出所选文件到" : "选择要导入的文件夹", Multiselect = false };
+                bool? selected = application.MainWindow is null ? folder.ShowDialog() : folder.ShowDialog(application.MainWindow);
+                return selected == true ? folder.FolderName : null;
+            }
             var dialog = new OpenFileDialog
             {
                 AddExtension = false,

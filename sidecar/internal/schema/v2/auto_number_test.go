@@ -23,6 +23,11 @@ func TestAutoNumberDateAndOrderContract(t *testing.T) {
 			want: "HT-202610250001",
 		},
 		{
+			name: "number first with custom separators",
+			spec: v2.AutoNumberSpec{Prefix: "HT", Width: 4, Start: 1, DateFormat: v2.AutoNumberDateFormat, Order: []string{"number", "prefix", "date"}, Separators: []string{"/", "-"}},
+			want: "0001/HT-20261025",
+		},
+		{
 			name: "number first",
 			spec: v2.AutoNumberSpec{Prefix: "HT-", Start: 1, Width: 4, DateFormat: v2.AutoNumberDateFormat, Order: []string{"number", "prefix", "date"}},
 			want: "0001HT-20261025",

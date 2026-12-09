@@ -39,6 +39,8 @@ export const WORKSPACE_V2_PUBLIC_METHOD_SCOPES = {
   "workspaceSearch.rebuild": "workspace",
   "workspaceSearch.cancel": "workspace",
   "fileHistory.applyPendingChange": "workspace",
+  "fileHistory.folders": "workspace",
+  "fileHistory.organize": "workspace",
   "fileHistory.unlink": "workspace",
   "fileHistory.relink": "workspace",
   "fileHistory.readTree": "workspace",

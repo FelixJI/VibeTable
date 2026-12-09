@@ -36,7 +36,7 @@ const reply = {
 } as const;
 
 it("derives the closed public method type from the renderer-public manifest", () => {
-  expect(Object.keys(WORKSPACE_V2_PUBLIC_METHOD_SCOPES)).toHaveLength(55);
+  expect(Object.keys(WORKSPACE_V2_PUBLIC_METHOD_SCOPES)).toHaveLength(57);
   expect(WORKSPACE_V2_PUBLIC_METHOD_SCOPES).not.toHaveProperty("workspace.relink");
   expect(WORKSPACE_V2_PUBLIC_METHOD_SCOPES).not.toHaveProperty("replica.synchronize");
   expectTypeOf<Extract<

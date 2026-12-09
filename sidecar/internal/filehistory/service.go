@@ -210,6 +210,7 @@ type rootPayload struct {
 	FormatVersion int        `json:"formatVersion"`
 	WorkspaceID   string     `json:"workspaceId"`
 	Documents     []Document `json:"documents"`
+	Folders       []string   `json:"folders,omitempty"`
 }
 
 type Option func(*Service)
@@ -254,6 +255,7 @@ type Service struct {
 
 	mu                   sync.RWMutex
 	documents            map[string]Document
+	folders              []string
 	root                 objectrepo.ManifestID
 	headRevision         uint64
 	headMutationRevision uint64
@@ -386,6 +388,7 @@ func Open(
 		return nil, err
 	}
 	service.documents = documents
+	service.folders = payload.Folders
 	service.root = root
 	head, found, err := service.headStore.Load(ctx, token.WorkspaceID)
 	if err != nil {
@@ -757,7 +760,7 @@ func (service *Service) AcceptPublishedProvisional(
 			"filehistory.provisional_root_invalid",
 		)
 	}
-	published, err := loadDocumentsFromRoot(
+	published, _, err := loadDocumentsFromRoot(
 		ctx,
 		service.repository,
 		token.WorkspaceID,
@@ -1405,7 +1408,7 @@ func (service *Service) PreviewSnapshotRestore(
 	source := map[string]Document{}
 	if sourceRoot != "" {
 		var err error
-		source, err = loadDocumentsFromRoot(
+		source, _, err = loadDocumentsFromRoot(
 			ctx,
 			service.repository,
 			service.coordinatorWorkspaceID(),
@@ -1476,9 +1479,10 @@ func (service *Service) StageSnapshotRestore(
 		return StagedSnapshotRestore{}, ErrStateCorrupt
 	}
 	sourceDocuments := map[string]Document{}
+	var sourceFolders []string
 	if sourceRoot != "" {
 		var err error
-		sourceDocuments, err = loadDocumentsFromRoot(
+		sourceDocuments, sourceFolders, err = loadDocumentsFromRoot(
 			ctx,
 			service.repository,
 			intent.Token.WorkspaceID,
@@ -1533,12 +1537,13 @@ func (service *Service) StageSnapshotRestore(
 		FormatVersion: rootFormatVersion,
 		WorkspaceID:   intent.Token.WorkspaceID,
 		Documents:     documents,
+		Folders:       sourceFolders,
 	}
 	if err := validateRootResourceLimits(payload); err != nil {
 		return StagedSnapshotRestore{}, err
 	}
 	var root objectrepo.ManifestID
-	if len(documents) != 0 {
+	if len(documents) != 0 || len(sourceFolders) != 0 {
 		raw, err := encodeRootPayload(payload)
 		if err != nil {
 			return StagedSnapshotRestore{}, err
@@ -1760,54 +1765,54 @@ func loadDocumentsFromRoot(
 	repository objectrepo.Repository,
 	workspaceID string,
 	root objectrepo.ManifestID,
-) (map[string]Document, error) {
+) (map[string]Document, []string, error) {
 	record, err := repository.GetManifest(ctx, root)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if record.Labels["type"] != "filehistory-root" {
-		return nil, ErrStateCorrupt
+		return nil, nil, ErrStateCorrupt
 	}
 	var payload rootPayload
 	if err := decodeStrict(record.Payload, &payload); err != nil ||
 		!supportedRootFormat(payload.FormatVersion) ||
 		payload.WorkspaceID != workspaceID {
-		return nil, errors.Join(ErrStateCorrupt, err)
+		return nil, nil, errors.Join(ErrStateCorrupt, err)
 	}
 	if err := validateRootVersion(payload); err != nil {
-		return nil, errors.Join(ErrStateCorrupt, err)
+		return nil, nil, errors.Join(ErrStateCorrupt, err)
 	}
 	if err := validateRootResourceLimits(payload); err != nil {
-		return nil, errors.Join(ErrStateCorrupt, err)
+		return nil, nil, errors.Join(ErrStateCorrupt, err)
 	}
 	documents := make(map[string]Document, len(payload.Documents))
 	for _, document := range payload.Documents {
 		if document.WorkspaceID != workspaceID ||
 			validateDocument(document) != nil {
-			return nil, ErrStateCorrupt
+			return nil, nil, ErrStateCorrupt
 		}
 		if _, exists := documents[document.DocumentID]; exists {
-			return nil, ErrStateCorrupt
+			return nil, nil, ErrStateCorrupt
 		}
 		documents[document.DocumentID] = cloneDocument(document)
 	}
 	if err := validatePaths(documents); err != nil {
-		return nil, errors.Join(ErrStateCorrupt, err)
+		return nil, nil, errors.Join(ErrStateCorrupt, err)
 	}
 	if err := validateLocalSequences(documents); err != nil {
-		return nil, errors.Join(ErrStateCorrupt, err)
+		return nil, nil, errors.Join(ErrStateCorrupt, err)
 	}
 	report, err := repository.Verify(ctx, reachableObjects(documents))
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if !report.Valid {
-		return nil, ErrStateCorrupt
+		return nil, nil, ErrStateCorrupt
 	}
 	if err := verifyRevisionObjects(ctx, repository, documents); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return documents, nil
+	return documents, payload.Folders, nil
 }
 
 func (service *Service) mutateDocument(
@@ -1901,6 +1906,10 @@ func (service *Service) commit(
 	documents map[string]Document,
 	object *objectrepo.ObjectInput,
 ) (CurrentHead, error) {
+	return service.commitTopology(ctx, intent, documents, service.folders, object)
+}
+
+func (service *Service) commitTopology(ctx context.Context, intent writecoordinator.WriteIntent, documents map[string]Document, folders []string, object *objectrepo.ObjectInput) (CurrentHead, error) {
 	authority := intent.Token.Authority()
 	if err := validatePaths(documents); err != nil {
 		return CurrentHead{}, err
@@ -1920,6 +1929,7 @@ func (service *Service) commit(
 		FormatVersion: rootFormatVersion,
 		WorkspaceID:   authority.WorkspaceID,
 		Documents:     sortedDocuments(documents),
+		Folders:       folders,
 	}
 	if err := validateRootResourceLimits(payload); err != nil {
 		return CurrentHead{}, err

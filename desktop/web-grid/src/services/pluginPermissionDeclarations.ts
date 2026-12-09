@@ -8,6 +8,43 @@ function canonical(value: unknown): string {
   return JSON.stringify(value) ?? "null";
 }
 
+/** Readable overview. The full per-scope declarations remain available for approval. */
+export function permissionOverview(permissions: Readonly<Record<string, unknown>>): string[] {
+  const result: string[] = [];
+  const verbs: Record<string, string> = { read: "读取", query: "查询", create: "新增", update: "修改", delete: "删除", write: "写入" };
+  if (Array.isArray(permissions.data)) {
+    for (const scope of permissions.data) {
+      if (!scope || typeof scope !== "object" || !Array.isArray(scope.operations) || !Array.isArray(scope.fields)) continue;
+      const table = scope.collection === "$active" ? "当前表" : String(scope.collection);
+      const operations = scope.operations.map((op: string) => verbs[op] ?? op).join("、");
+      const fields = scope.fields.includes("*") ? "全部字段" : scope.fields.join("、");
+      result.push(`${table} · ${operations} · ${fields}`);
+    }
+  }
+  if (Array.isArray(permissions.files) && permissions.files.length) {
+    result.push(`文件操作 · ${permissions.files.map(item => typeof item === "string" ? item : canonical(item)).join("、")}`);
+  }
+  const network = permissions.network;
+  if (network && typeof network === "object" && "domains" in network && Array.isArray(network.domains)
+    && network.domains.length && "methods" in network && Array.isArray(network.methods)) {
+    result.push(`访问网络 · ${network.domains.join("、")} · ${network.methods.join("、")}`);
+  }
+  const protection = permissions.fieldProtection;
+  if (protection && typeof protection === "object" && "fields" in protection && Array.isArray(protection.fields)) {
+    result.push(`字段保护 · ${protection.fields.length} 个字段`);
+  }
+  if (permissions.privateStorage === true) result.push("保存插件专属数据");
+  if (permissions.model && typeof permissions.model === "object" && "entities" in permissions.model
+    && Array.isArray(permissions.model.entities)) {
+    for (const entity of permissions.model.entities) {
+      if (entity && typeof entity.label === "string" && Array.isArray(entity.fields) && Array.isArray(entity.operations)) {
+        result.push(`${entity.label} · ${entity.operations.map((op: string) => verbs[op] ?? op).join("、")} · ${entity.fields.length} 个字段`);
+      }
+    }
+  }
+  return result;
+}
+
 export function permissionDeclarations(permissions: Readonly<Record<string, unknown>>): string[] {
   const declarations = Object.entries(permissions).flatMap(([kind, value]) => {
     if (value === false || value === null || value === undefined) return [];

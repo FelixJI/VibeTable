@@ -236,6 +236,18 @@
       "audience": "rendererPublic"
     },
     {
+      "method": "fileHistory.folders",
+      "scope": "workspace",
+      "capabilityId": "file-history",
+      "audience": "rendererPublic"
+    },
+    {
+      "method": "fileHistory.organize",
+      "scope": "workspace",
+      "capabilityId": "file-history",
+      "audience": "rendererPublic"
+    },
+    {
       "method": "fileHistory.unlink",
       "scope": "workspace",
       "capabilityId": "file-history",

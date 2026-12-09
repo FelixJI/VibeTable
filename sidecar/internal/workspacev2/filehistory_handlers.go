@@ -15,6 +15,8 @@ import (
 )
 
 func (runtime *Runtime) registerFileHistoryHandlers() {
+	runtime.dispatcher.Register("fileHistory.folders", protocolv2.WorkspaceScope, runtime.listFileFolders)
+	runtime.dispatcher.Register("fileHistory.organize", protocolv2.WorkspaceScope, runtime.organizeFiles)
 	runtime.dispatcher.Register(
 		"fileHistory.import",
 		protocolv2.WorkspaceScope,
@@ -520,6 +522,35 @@ func (runtime *Runtime) importFileDocument(
 	}
 	runtime.tryDrainFileHistoryAudit(context.WithoutCancel(ctx))
 	return projectFileDocument(result.Document)
+}
+
+func (runtime *Runtime) listFileFolders(_ context.Context, _ json.RawMessage, paramsRaw json.RawMessage) (any, error) {
+	if _, err := decodeStrict[struct{}](paramsRaw); err != nil {
+		return nil, errors.New("file_history.request_invalid")
+	}
+	return map[string]any{"folders": runtime.history.Folders()}, nil
+}
+
+func (runtime *Runtime) organizeFiles(ctx context.Context, wireRaw, paramsRaw json.RawMessage) (any, error) {
+	type organizeParams struct {
+		Folder  *string                 `json:"folder"`
+		Entries []filehistory.MoveEntry `json:"entries"`
+	}
+	_, params, err := decodeFileHistoryRequest[organizeParams](wireRaw, paramsRaw)
+	if err != nil || params.Folder == nil || params.Entries == nil {
+		return nil, errors.New("file_history.request_invalid")
+	}
+	result := map[string]any{"count": len(params.Entries)}
+	mutationContext, err := fileHistoryReceiptContext(ctx, func(filehistory.Publication) (any, error) { return result, nil })
+	if err != nil {
+		return nil, err
+	}
+	token, _ := runtime.coordinator.Current()
+	if err := runtime.history.Organize(mutationContext, token, *params.Folder, params.Entries); err != nil {
+		return nil, err
+	}
+	runtime.tryDrainFileHistoryAudit(context.WithoutCancel(ctx))
+	return result, nil
 }
 
 type unlinkFileDocumentParams struct {

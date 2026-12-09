@@ -51,6 +51,7 @@ export type PresetServicePort = Pick<PresetService,
   "listPresets" | "savePreset" | "deletePreset">;
 
 export interface PresetViewDefinition {
+  readonly sorts?: readonly SortCondition[];
   readonly filters: readonly FilterExpression[];
   readonly groups: readonly GroupCondition[];
   readonly summaries: readonly SummaryCondition[];

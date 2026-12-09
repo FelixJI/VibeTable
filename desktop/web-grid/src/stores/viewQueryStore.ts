@@ -166,6 +166,7 @@ export const useViewQueryStore = defineStore("view-query", {
       this.groups = [...query.groups].slice(0, 2);
     },
     updateDefinition(input: {
+      readonly sorts?: readonly SortCondition[];
       readonly filters: readonly FilterExpression[];
       readonly groups: readonly GroupCondition[];
       readonly summaries: readonly SummaryCondition[];
@@ -173,6 +174,7 @@ export const useViewQueryStore = defineStore("view-query", {
       /** 当前 schema：用于只镜像可经表头输入往返的条件。 */
       readonly columns?: readonly ColumnSchema[];
     }) {
+      if (input.sorts) this.sorts = input.sorts.map(sort => ({ ...sort }));
       this.filters = cloneFilterExpressions(input.filters);
       this.headerFilters = mirroredHeaderFilters(input.filters, input.columns);
       this.groups = [...input.groups].slice(0, 2);

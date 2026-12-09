@@ -105,6 +105,20 @@ describe("RevisionHistoryDrawer", () => {
     expect(wrapper.text()).toContain("done");
   });
 
+  it("summarizes changed fields by their current names and conceals missing field identifiers", async () => {
+    const change = page.changeSets[0]!;
+    const record = change.recordChanges![0]!;
+    const store = useRevisionHistoryStore();
+    store.open({ scope: "table" });
+    store.receivePage({ ...page, changeSets: [{ ...change, recordChanges: [{
+      ...record, scalarChanges: [...record.scalarChanges, { field: "f_retired123", before: "A", after: "B" }],
+    }] }] });
+    const wrapper = mountDrawer();
+    await flushPromises();
+    expect(wrapper.get(".changed-fields").text()).toBe("状态、历史字段（名称不可用）");
+    expect(wrapper.text()).not.toContain("f_retired123");
+  });
+
   it("uses a responsive compact drawer width and keeps activity metadata together", async () => {
     const store = useRevisionHistoryStore();
     store.open({ scope: "table" });

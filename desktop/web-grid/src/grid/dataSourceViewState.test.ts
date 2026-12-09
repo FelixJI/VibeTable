@@ -9,10 +9,30 @@ import {
   applyDataSourceView,
   captureDataSourceView,
   createTabulatorDataSourceViewAdapter,
+  placeCreatedColumn,
   type DataSourceViewGrid,
 } from "./dataSourceViewState";
 
 describe("dataSourceViewState", () => {
+  it("places the committed column on either side of its anchor without losing existing rows", async () => {
+    const element = document.createElement("div");
+    document.body.append(element);
+    const table = new TabulatorFull(element, {
+      columns: ["first", "anchor", "new"].map(field => ({ field })),
+      data: [{ first: "existing" }], sortMode: "remote", filterMode: "remote",
+    });
+    try {
+      const grid = createTabulatorDataSourceViewAdapter(table)!;
+      await vi.waitFor(() => expect(grid.initialized).toBe(true));
+      const order = () => grid.getColumns().map(column => column.getField());
+      expect(placeCreatedColumn(table, "new", "anchor", "left")).toBe(true);
+      expect(order()).toEqual(["first", "new", "anchor"]);
+      expect(placeCreatedColumn(table, "new", "anchor", "right")).toBe(true);
+      expect(order()).toEqual(["first", "anchor", "new"]);
+      expect(table.getRows()).toHaveLength(1);
+    } finally { table.destroy?.(); element.remove(); }
+  });
+
   it("keeps the latest edit schema and added columns when restoring presentation", async () => {
     const element = document.createElement("div");
     document.body.append(element);
@@ -32,6 +52,8 @@ describe("dataSourceViewState", () => {
         layout: "table", search: "", filters: [], sorts: [],
         columns: [{ name: "name", width: 240, visible: true, frozen: true }],
       });
+      expect(table.getRows()).toHaveLength(1);
+      expect(table.getRows()[0]?.getData()).toMatchObject({ name: "initial" });
       expect(grid!.getColumns().map(column => column.getField())).toEqual(["name", "added"]);
       expect(grid!.getColumns()[0]?.getDefinition?.()).toMatchObject({
         title: "Renamed", editable: true, editor: "input", width: 240, frozen: true,

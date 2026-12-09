@@ -319,8 +319,7 @@ export function useFieldSettingsService(options: FieldSettingsServiceOptions = {
         }),
       ));
       if (current === generation) {
-        store.load(result);
-        if (!result.definition && preferredType) store.changeType(preferredType);
+        store.load(result, preferredType);
       }
     } catch (error) {
       if (current === generation) store.fail(error);

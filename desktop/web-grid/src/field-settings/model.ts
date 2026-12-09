@@ -46,7 +46,7 @@ export function draftFromCapability(
     value: recommended.value,
     constraints: recommended.constraints,
     storage: recommended.storage,
-    display: recommended.display,
+    display: capability.logicalType === "bool" ? { ...recommended.display, mode: "checkbox", trueLabel: "1", falseLabel: "0" } : recommended.display,
     ...(recommended.file ? { file: recommended.file } : {}),
     ...(recommended.json ? { json: recommended.json } : {}),
     ...specialized,
@@ -178,6 +178,7 @@ const FIELD_SERVICE_ERROR_HINTS: Readonly<Record<string, string>> = {
   "field.conflict.stale_revision": "表结构在预览后已发生变化；请关闭抽屉重新打开后再试",
   "field.change.schema_conflict": "表结构已被其他操作更新；请重新预览变更",
   "field.change.data_conflict": "表数据在预览后已发生变化；请重新预览变更",
+  "field.change.plan_expired": "这次预览已过期，请重新预览后再保存",
   "field.change.noop": "本次设置与当前字段一致，没有产生实际变更",
   "field.change.confirmation_required": "该操作需要按提示输入确认文字后才能执行",
   "field.change.operation_conflict": "同一操作正在处理中；请稍候重试，不要重复点击",
@@ -221,6 +222,7 @@ export interface AutoNumberDraftSpec {
   readonly prefix: string;
   readonly start: number;
   readonly width: number;
+  readonly separators?: readonly string[];
   readonly dateFormat?: AutoNumberDateFormat | null;
   readonly order?: readonly AutoNumberToken[];
 }
@@ -258,8 +260,8 @@ export function autoNumberSample(
   ]);
   return (spec.order ?? AUTO_NUMBER_TOKENS)
     .filter(token => token !== "date" || date !== null)
-    .map(token => parts.get(token) ?? "")
-    .join("");
+    .map(token => parts.get(token) ?? "").filter(Boolean)
+    .map((text, index) => (spec.separators?.[index - 1] ?? "") + text).join("");
 }
 
 /**

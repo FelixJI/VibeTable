@@ -48,7 +48,7 @@ def test_policy_builds_exact_workspace_rpc_capability_manifest() -> None:
     manifest = generator.build_manifest(POLICY)
 
     assert manifest["contractVersion"] == "2.0"
-    assert len(manifest["methods"]) == 59
+    assert len(manifest["methods"]) == 61
     assert set(manifest) == {"contractVersion", "methods"}
     assert all(
         set(entry) == {"method", "scope", "capabilityId", "audience"}
@@ -70,7 +70,7 @@ def test_policy_builds_exact_workspace_rpc_capability_manifest() -> None:
         "audience": "hostOnly",
     }
     assert by_method["fileHistory.assertEffectiveRevision"]["audience"] == "hostOnly"
-    assert sum(entry["audience"] == "rendererPublic" for entry in manifest["methods"]) == 55
+    assert sum(entry["audience"] == "rendererPublic" for entry in manifest["methods"]) == 57
     for method, entry in by_method.items():
         prefix = method.split(".", 1)[0]
         expected_capability = {
@@ -240,8 +240,10 @@ def test_generated_web_public_method_scopes_are_current_and_closed() -> None:
 
     public_methods = generator.build_renderer_public_method_scopes(POLICY)
 
-    assert len(public_methods) == 55
+    assert len(public_methods) == 57
     assert public_methods["workspace.list"] == "global"
+    assert public_methods["fileHistory.organize"] == "workspace"
+    assert public_methods["fileHistory.folders"] == "workspace"
     assert public_methods["snapshot.list"] == "workspace"
     assert "workspace.relink" not in public_methods
     assert "replica.synchronize" not in public_methods

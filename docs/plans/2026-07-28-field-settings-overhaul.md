@@ -331,7 +331,7 @@ flowchart LR
 - `canApply`
 - 所需确认：级联、替换规则、备份 receipt、永久清除文字确认
 
-Plan 持久化在 Sidecar，不保存在 Python 内存。默认 30 分钟过期；Schema/Data revision 变化立即失效。Apply 需要 `operationId`，并按 plan hash 幂等。相同 operationId 携带不同 plan 时拒绝。
+Plan 持久化在 Sidecar，不保存在 Python 内存。原计划有效期为 30 分钟。2026-12-09 起默认有效期调整为 5 分钟，Schema/Data revision 变化仍会使计划立即失效。Apply 需要 `operationId`，并按 plan hash 幂等。相同 operationId 携带不同 plan 时拒绝。
 
 ### 6.4 变更分级
 
@@ -815,7 +815,7 @@ Store 同时保存 `original`、`draft`、`capability`、`dirty`、`plan` 和 re
 **任务：**
 
 - describe、normalize、diff、classify、preflight；
-- 计划持久化、30 分钟过期、revision 失效；
+- 计划持久化、按有效期过期、revision 失效（原定 30 分钟，当前默认值见 §6.3）；
 - operationId 幂等；
 - typed diagnostics 和稳定错误码；
 - renderer allowlist 新增 v2 RPC。

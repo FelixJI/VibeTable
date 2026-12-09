@@ -1089,7 +1089,7 @@ describe("WorkspaceView", () => {
       expect(closes()).toHaveLength(1);
     });
 
-    it("consumes native chrome return, management and stop without leaving a live plugin panel", async () => {
+    it("keeps a headless run across native navigation and retires it on explicit stop", async () => {
       const { wrapper, plugins, plugin, record, openPanel } = await prepare();
       const ui = useUiStore();
       for (const action of ["returnPlatform", "manage", "stopped"] as const) {
@@ -1098,8 +1098,9 @@ describe("WorkspaceView", () => {
         openPanel("headless"); await flushPromises();
         const reads = record.posted.filter(item => item.type === "plugin.catalog.list").length;
         record.emit({ type: "host.pluginChrome", payload: { action } }); await flushPromises();
-        expect(ui.activePluginApp).toBeNull(); expect(plugins.actionOpen).toBe(false);
-        expect(wrapper.find('[data-testid="plugin-headless-runner"]').exists()).toBe(false);
+        expect(ui.activePluginApp).toBeNull();
+        expect(plugins.actionOpen).toBe(action !== "stopped");
+        expect(wrapper.find('[data-testid="plugin-headless-runner"]').exists()).toBe(action !== "stopped");
         if (action === "manage") expect(ui.activeView).toBe("plugins");
         if (action === "stopped") expect(record.posted.filter(item => item.type === "plugin.catalog.list").length).toBeGreaterThan(reads);
       }

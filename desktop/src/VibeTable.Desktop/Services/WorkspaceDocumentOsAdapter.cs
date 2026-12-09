@@ -141,8 +141,122 @@ public sealed class WorkspaceDocumentOsAdapter : IWorkspaceDocumentCommands, IDi
     public void Reveal(string handle)
         => _actions.Reveal(ResolveExisting(handle, "reveal"));
 
+    public void OpenWith(string handle)
+        => _actions.OpenWith(ResolveExisting(handle, "open"));
+
     public void Preview(string handle)
         => _preview.Show(ResolveExisting(handle, "preview"));
+
+    public async Task<int> TransferAsync(string action, string[] handles, string folder, Action filePasted)
+    {
+        WorkspaceDocumentBinding binding = action == "paste" ? RequireWritableBinding() : RequireBinding();
+        if (action == "paste")
+        {
+            string[] sources = await System.Windows.Application.Current.Dispatcher.InvokeAsync(() =>
+                System.Windows.Clipboard.GetFileDropList().Cast<string>().ToArray());
+            if (sources.Length is 0 or > 500)
+                throw new DocumentFileOperationException("请复制 1 至 500 个文件后再粘贴。", "DOCUMENT_CLIPBOARD_EMPTY");
+            int imported = 0;
+            try
+            {
+                foreach (string source in sources)
+                {
+                    string name = Path.GetFileName(source);
+                    string prefix = folder.Length == 0 ? "" : folder + "/";
+                    string relative = prefix + name;
+                    for (int suffix = 2; File.Exists(ResolveWorkspacePath(binding.Root, relative)); suffix++)
+                        relative = $"{prefix}{Path.GetFileNameWithoutExtension(name)} ({suffix}){Path.GetExtension(name)}";
+                    await ImportFromHostPathAsync(binding, source, CancellationToken.None, relative).ConfigureAwait(false);
+                    imported++;
+                    filePasted();
+                }
+            }
+            catch (Exception error) when (error is not OperationCanceledException)
+            {
+                throw new DocumentFileOperationException($"已粘贴 {imported} 个文件。{(error is DocumentFileOperationException failure ? failure.Message : "剩余文件未能导入。")}", "DOCUMENT_PASTE_FAILED");
+            }
+            return imported;
+        }
+        if (action == "copy")
+        {
+            await System.Windows.Application.Current.Dispatcher.InvokeAsync(() =>
+            {
+                var files = new System.Collections.Specialized.StringCollection();
+                files.AddRange(handles.Select(ResolveDragOutPath).ToArray());
+                System.Windows.Clipboard.SetFileDropList(files);
+            });
+            return handles.Length;
+        }
+        string? destination = await _filePicker.PickFileAsync(DocumentFilePickPurpose.ExportFolder, null, CancellationToken.None).ConfigureAwait(false);
+        if (destination is null) return 0;
+        if (IsWithin(binding.Root, destination))
+            throw new DocumentFileOperationException("请选择工作区以外的导出目录。", "DOCUMENT_EXPORT_CONFLICT");
+        string[] paths = handles.Select(ResolveDragOutPath).ToArray();
+        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (paths.Any(path => !names.Add(Path.GetFileName(path)) || File.Exists(Path.Combine(destination, Path.GetFileName(path)))))
+            throw new DocumentFileOperationException("目标中存在同名文件，请分开导出或选择其他文件夹。", "DOCUMENT_EXPORT_CONFLICT");
+        foreach (string path in paths)
+            File.Copy(path, Path.Combine(destination, Path.GetFileName(path)), overwrite: false);
+        return paths.Length;
+    }
+
+    public void ValidateInlinePreviewHandle(string handle)
+        => _ = Resolve(handle, "inlinePreview", RequireBinding());
+
+    public async Task<object> ReadInlinePreviewAsync(string handle, bool asText)
+    {
+        string path = ResolveExisting(handle, "inlinePreview");
+        string? imageType = Path.GetExtension(path).ToLowerInvariant() switch
+        {
+            ".png" => "image/png",
+            ".jpg" or ".jpeg" => "image/jpeg",
+            ".gif" => "image/gif",
+            ".webp" => "image/webp",
+            _ => null,
+        };
+        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        const int maxCharacters = 16 * 1024;
+        if (!asText && Path.GetExtension(path).ToLowerInvariant() is ".docx" or ".xlsx" or ".pptx")
+        {
+            if (stream.Length > 8L * 1024 * 1024) return new { kind = "unavailable" };
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+            var content = new DocumentContentSource(Path.GetFileName(path), null, stream.Length,
+                _ => ValueTask.FromResult<Stream>(stream));
+            string? visible;
+            try
+            {
+                visible = await VibeTable.DocumentDiff.OpenXml.OpenXmlDocumentDiffEngine.ReadPreviewTextAsync(content, timeout.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (timeout.IsCancellationRequested)
+            {
+                return new { kind = "unavailable" };
+            }
+            if (string.IsNullOrWhiteSpace(visible)) return new { kind = "unavailable" };
+            return new { kind = "text", text = visible[..Math.Min(visible.Length, maxCharacters)], truncated = visible.Length > maxCharacters };
+        }
+        if (imageType is not null && !asText)
+        {
+            if (stream.Length > 1024 * 1024) return new { kind = "unavailable" };
+            byte[] image = new byte[checked((int)stream.Length)];
+            stream.ReadExactly(image);
+            return new { kind = "image", source = $"data:{imageType};base64,{Convert.ToBase64String(image)}" };
+        }
+        // Only return a bounded plain-text excerpt. Binary and rich content must never be interpreted as HTML.
+        using var reader = new StreamReader(stream, new System.Text.UTF8Encoding(false, true), detectEncodingFromByteOrderMarks: true);
+        char[] buffer = new char[maxCharacters + 1];
+        try
+        {
+            int count = reader.ReadBlock(buffer, 0, buffer.Length);
+            string text = new(buffer, 0, Math.Min(count, maxCharacters));
+            if (text.Any(ch => char.IsControl(ch) && ch is not ('\r' or '\n' or '\t')))
+                return new { kind = "unavailable" };
+            return new { kind = "text", text, truncated = count > maxCharacters };
+        }
+        catch (System.Text.DecoderFallbackException)
+        {
+            return new { kind = "unavailable" };
+        }
+    }
 
     public string ResolveDragOutPath(string handle)
         => ResolveExisting(handle, "dragOut");
@@ -181,7 +295,7 @@ public sealed class WorkspaceDocumentOsAdapter : IWorkspaceDocumentCommands, IDi
     public void CloseDiffSessions() => _diffCoordinator?.CloseAllSessions();
 
     public async Task<WorkspaceDocumentImportResult?> ImportFromPickerAsync(
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, string destinationFolder = "")
     {
         WorkspaceDocumentBinding binding = RequireWritableBinding();
         string? source = await _filePicker.PickFileAsync(
@@ -193,16 +307,79 @@ public sealed class WorkspaceDocumentOsAdapter : IWorkspaceDocumentCommands, IDi
             : await ImportFromHostPathAsync(
                 binding,
                 source,
-                cancellationToken).ConfigureAwait(false);
+                cancellationToken, InFolder(destinationFolder, Path.GetFileName(source))).ConfigureAwait(false);
+    }
+
+    private static bool IsWithin(string directory, string candidate)
+    {
+        string relative = Path.GetRelativePath(directory, candidate);
+        return !Path.IsPathRooted(relative) && relative != ".." &&
+            !relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal);
+    }
+
+    public async IAsyncEnumerable<WorkspaceDocumentImportResult> ImportFolderFromPickerAsync(
+        [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken, string destinationFolder = "")
+    {
+        WorkspaceDocumentBinding binding = RequireWritableBinding();
+        string? source = await _filePicker.PickFileAsync(DocumentFilePickPurpose.ImportFolder, null, cancellationToken).ConfigureAwait(false);
+        if (source is null) yield break;
+        var root = new DirectoryInfo(source);
+        if (!root.Exists || root.Parent is null || root.Attributes.HasFlag(FileAttributes.ReparsePoint))
+            throw new DocumentFileOperationException("请选择普通文件夹。", "DOCUMENT_FOLDER_IMPORT_FAILED");
+        var pending = new Stack<DirectoryInfo>();
+        pending.Push(root);
+        if (IsWithin(root.FullName, binding.Root) || IsWithin(binding.Root, root.FullName))
+            throw new DocumentFileOperationException("请选择工作区所在目录以外的文件夹。", "DOCUMENT_FOLDER_IMPORT_FAILED");
+        while (pending.TryPop(out DirectoryInfo? current))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            bool hasChildren = false;
+            foreach (FileSystemInfo child in current.EnumerateFileSystemInfos())
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                hasChildren = true;
+                if (child.Attributes.HasFlag(FileAttributes.ReparsePoint))
+                    throw new DocumentFileOperationException("文件夹中含有链接，导入已停止。", "DOCUMENT_FOLDER_IMPORT_FAILED");
+                if (child is DirectoryInfo directory) pending.Push(directory);
+                else
+                {
+                    string relative = Path.GetRelativePath(root.Parent.FullName, child.FullName).Replace('\\', '/');
+                    yield return await ImportFromHostPathAsync(binding, child.FullName, cancellationToken, InFolder(destinationFolder, relative)).ConfigureAwait(false);
+                }
+            }
+            if (!hasChildren)
+            {
+                string relative = InFolder(destinationFolder, Path.GetRelativePath(root.Parent.FullName, current.FullName).Replace('\\', '/'));
+                yield return await CreateEmptyFolderAsync(binding, relative, cancellationToken).ConfigureAwait(false);
+            }
+        }
+    }
+
+    private static string InFolder(string folder, string name)
+        => string.IsNullOrEmpty(folder) ? name : $"{folder}/{name}";
+
+    private async Task<WorkspaceDocumentImportResult> CreateEmptyFolderAsync(WorkspaceDocumentBinding binding, string folder, CancellationToken cancellationToken)
+    {
+        _ = ResolveWorkspacePath(binding.Root, folder);
+        Guid operationId = Guid.NewGuid();
+        using var lease = CaptureEpochLease(binding, operationId);
+        using var linked = LinkCancellation(lease, cancellationToken);
+        var result = await binding.Gateway.ForwardAsync($"desktop-folder-{operationId:N}", "fileHistory.organize",
+            CreateWire(binding, operationId, lease), JsonSerializer.SerializeToElement(new { folder, entries = Array.Empty<object>() }),
+            null, linked?.Token ?? cancellationToken).ConfigureAwait(false);
+        RequireCurrentLease(lease);
+        if (result.Error is not null)
+            throw new DocumentFileOperationException("无法创建目标文件夹，请检查是否已有同名文件。", "DOCUMENT_FOLDER_IMPORT_FAILED");
+        return new WorkspaceDocumentImportResult(binding.WorkspaceId, folder);
     }
 
     public Task<WorkspaceDocumentImportResult> ImportFromHostPathAsync(
         string sourcePath,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, string destinationFolder = "")
         => ImportFromHostPathAsync(
             RequireWritableBinding(),
             sourcePath,
-            cancellationToken);
+            cancellationToken, InFolder(destinationFolder, Path.GetFileName(sourcePath)));
 
     public async Task<WorkspaceDocumentRelinkResult?> RelinkFromPickerAsync(
         string handle,
@@ -363,7 +540,7 @@ public sealed class WorkspaceDocumentOsAdapter : IWorkspaceDocumentCommands, IDi
         string previewKind = "none";
         if (available)
         {
-            granted.AddRange(["open", "reveal", "dragOut"]);
+            granted.AddRange(["open", "reveal", "dragOut", "inlinePreview"]);
             if (binding.Writable)
                 granted.Add("unlink");
             if (_preview.CanPreview(fullPath))
@@ -383,9 +560,9 @@ public sealed class WorkspaceDocumentOsAdapter : IWorkspaceDocumentCommands, IDi
             document.RelativePath,
             document.EffectiveRevisionId,
             granted);
-        string? currentRevision = document.FormalVersion is null
-            ? null
-            : $"V{document.FormalVersion}";
+        string? currentRevision = document.FormalVersion is { } version ? $"V{version}"
+            : document.RevisionOrdinal is > 0 ? $"r{document.RevisionOrdinal}"
+            : document.LocalSequence is > 0 ? $"p{document.LocalSequence}" : null;
         return new DocumentBridgeEntry(
             document.DocumentId.ToString("D"),
             handle,
@@ -408,10 +585,17 @@ public sealed class WorkspaceDocumentOsAdapter : IWorkspaceDocumentCommands, IDi
     private async Task<WorkspaceDocumentImportResult> ImportFromHostPathAsync(
         WorkspaceDocumentBinding binding,
         string sourcePath,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        string? relativePath = null)
     {
         string source = ValidateSourceFile(sourcePath);
-        string relative = Path.GetFileName(source);
+        // Imports use the sidecar snapshot reader (maxSnapshotWorkingSet).
+        if (new FileInfo(source).Length > 512L * 1024 * 1024)
+            throw new DocumentFileOperationException(
+                "单个文件最多可导入 512 MiB。请选择较小的文件。",
+                "DOCUMENT_SOURCE_TOO_LARGE");
+        string relative = relativePath ?? Path.GetFileName(source);
+        _ = ResolveWorkspacePath(binding.Root, relative);
         if (string.IsNullOrWhiteSpace(relative) ||
             relative is "." or "..")
             throw new DocumentFileOperationException(
@@ -792,6 +976,10 @@ public sealed record DocumentSortInput
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record DocumentQueryInput
 {
+    [JsonPropertyName("folder")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Folder { get; init; }
+
     public static DocumentQueryInput Default { get; } = new()
     {
         Logic = "and",

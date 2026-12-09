@@ -36,6 +36,7 @@ public sealed class DocumentBrowseRequestController
     public static bool Handles(string requestType)
         => requestType is
             "document.listRequested" or
+            "document.transferRequested" or
             "document.openRequested" or
             "document.revealRequested" or
             "document.previewRequested" or
@@ -75,7 +76,8 @@ public sealed class DocumentBrowseRequestController
         => request.Type switch
         {
             "document.listRequested" => ListAsync(request),
-            "document.openRequested" => RunActionAsync(request, "open", value => value.Open),
+            "document.transferRequested" => TransferAsync(request),
+            "document.openRequested" => RunActionAsync(request, "open", value => GetString(request.Payload, "mode") == "chooseApplication" ? value.OpenWith : value.Open),
             "document.revealRequested" => RunActionAsync(
                 request,
                 "reveal",
@@ -288,13 +290,48 @@ public sealed class DocumentBrowseRequestController
             CancellationToken.None).ConfigureAwait(false);
     }
 
+    private async Task TransferAsync(RoutedWebRequest request)
+    {
+        var documents = RequireWorkspace(request);
+        if (documents is null) return;
+        string? action = GetString(request.Payload, "action");
+        if (action is not ("copy" or "export" or "paste") ||
+            !TryGetProperty(request.Payload, "handles", out var array) || array.ValueKind != JsonValueKind.Array ||
+            array.GetArrayLength() > 500 || (action == "paste") != (array.GetArrayLength() == 0) ||
+            array.EnumerateArray().Any(item => item.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(item.GetString())))
+        {
+            Reject(request, "文件选择无效。", "BAD_PAYLOAD");
+            return;
+        }
+        int pastedCount = 0;
+        try
+        {
+            string[] handles = array.EnumerateArray().Select(item => item.GetString()!).Distinct(StringComparer.Ordinal).ToArray();
+            int count = await documents.TransferAsync(action, handles, GetString(request.Payload, "folder") ?? "", () => pastedCount++);
+            _reply.PostResponse("document.actionCompleted", request.RequestId, new { action, count });
+        }
+        catch (DocumentFileOperationException failure)
+        {
+            _reply.PostOperationFailed(request.RequestId, failure.Message, failure.Code);
+        }
+        catch (Exception exception)
+        {
+            PostFailure(request, exception, "DOCUMENT_ACTION_FAILED");
+        }
+        finally
+        {
+            if (pastedCount > 0 && ReferenceEquals(documents, CurrentWorkspace()))
+                _reply.PostNotification("document.workspaceChanged", new { reason = "import", affectedCount = pastedCount });
+        }
+    }
+
     private Task RunActionAsync(
         RoutedWebRequest request,
         string action,
         Func<WorkspaceDocumentOsAdapter, Action<string>> selectAction)
         => Task.Run(() => RunAction(request, action, selectAction));
 
-    private void RunAction(
+    private async Task RunAction(
         RoutedWebRequest request,
         string action,
         Func<WorkspaceDocumentOsAdapter, Action<string>> selectAction)
@@ -310,6 +347,15 @@ public sealed class DocumentBrowseRequestController
         }
         try
         {
+            if (action == "preview" && GetString(request.Payload, "mode") is "inline" or "text")
+            {
+                object preview = await documents.ReadInlinePreviewAsync(handle, GetString(request.Payload, "mode") == "text").ConfigureAwait(false);
+                if (!ReferenceEquals(documents, CurrentWorkspace()))
+                    throw new DocumentFileOperationException("工作区会话已切换，请刷新后重试。", "DOCUMENT_SESSION_STALE");
+                documents.ValidateInlinePreviewHandle(handle);
+                _reply.PostResponse("document.actionCompleted", request.RequestId, new { entryHandle = handle, action, preview });
+                return;
+            }
             selectAction(documents)(handle);
             _reply.PostResponse(
                 "document.actionCompleted",

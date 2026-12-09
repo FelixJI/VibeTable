@@ -37,12 +37,30 @@ const frame = ref<HTMLIFrameElement | null>(null);
 const activeToken = ref(props.surfaceToken);
 const valid = computed(() => validatePluginSurfaceUrl(props.src));
 const currentTasks = computed(() => props.tasks ?? (props.task ? [props.task] : []));
-const notices = ref<string[]>([]);
+const notices = ref<{ id: number; message: string }[]>([]);
+let nextNoticeId = 0;
+const noticeTimers = new Map<number, number>();
+function dismissNotice(id: number): void {
+  window.clearTimeout(noticeTimers.get(id));
+  noticeTimers.delete(id);
+  notices.value = notices.value.filter(item => item.id !== id);
+}
+function showNotice(message: string): void {
+  if (notices.value.length >= 3) dismissNotice(notices.value[0]!.id);
+  const id = ++nextNoticeId;
+  noticeTimers.set(id, window.setTimeout(() => dismissNotice(id), 8000));
+  notices.value.push({ id, message });
+}
+function clearNotices(): void {
+  for (const timer of noticeTimers.values()) window.clearTimeout(timer);
+  noticeTimers.clear();
+  notices.value = [];
+}
 const presentation = createPluginSurfaceUi({
   token: () => activeToken.value, theme: () => props.theme, tasks: () => currentTasks.value,
   cancel: taskId => emit("cancel", taskId), back: () => props.navigateBack?.(activeToken.value) ?? false,
   openFieldProtection: () => props.openFieldProtection?.(activeToken.value) ?? false,
-  show: message => { notices.value = [...notices.value, message].slice(-3); },
+  show: showNotice,
   background: () => props.phase === "background",
 });
 const origin = computed(() => valid.value ? new URL(props.src).origin : "");
@@ -136,10 +154,11 @@ watch(() => props.surfaceToken, (token) => {
   // Retire the former authorization without closing its replacement's view.
   close({}, false);
   activeToken.value = token;
-  presentation.reset(); notices.value = [];
+  presentation.reset(); clearNotices();
 });
 onMounted(() => window.addEventListener("message", onMessage));
 onBeforeUnmount(() => {
+  clearNotices();
   window.removeEventListener("message", onMessage);
   // Unmounting releases this token's Host session; it is not the user closing the application. The successor
   // view mounted in its place (a promoted pre-warmed surface, another application) stays open.
@@ -178,7 +197,9 @@ onBeforeUnmount(() => {
     <div v-else class="surface-error" role="alert">插件页面地址未通过不可变 origin 校验。</div>
     <aside v-if="notices.length" class="plugin-notices" aria-label="插件通知" aria-live="polite">
       <strong>插件 · {{ title }}</strong>
-      <p v-for="(notice, index) in notices" :key="index">{{ notice }}</p>
+      <p v-for="notice in notices" :key="notice.id"><span>{{ notice.message }}</span>
+        <button type="button" aria-label="关闭通知" @click="dismissNotice(notice.id)">×</button>
+      </p>
     </aside>
     <PluginTaskList v-if="showTasks !== false" :tasks="currentTasks" :variant="variant"
       @cancel="taskId => emit('cancel', taskId)" @resolve="(decision, taskId) => emit('resolve', decision, taskId)" />
@@ -199,7 +220,8 @@ header button { width: 28px; height: 28px; color: var(--vt-fg-muted); border: 0;
 header button:hover { color: var(--vt-fg); background: var(--vt-bg-sunken); }
 iframe { flex: 1 1 auto; width: 100%; min-height: 320px; border: 0; background: var(--vt-bg); }
 .plugin-notices { flex: 0 0 auto; max-height: 160px; overflow: auto; padding: 8px 12px; border-top: 1px solid var(--vt-border); white-space: pre-wrap; overflow-wrap: anywhere; }
-.plugin-notices p { margin: 4px 0; }
+.plugin-notices p { display: flex; align-items: start; justify-content: space-between; gap: 12px; margin: 4px 0; }
+.plugin-notices button { color: var(--vt-fg-secondary); border: 0; background: transparent; font-size: 18px; cursor: pointer; }
 .surface-error { display: grid; flex: 1 1 auto; place-items: center; color: var(--vt-color-danger); }
 
 </style>

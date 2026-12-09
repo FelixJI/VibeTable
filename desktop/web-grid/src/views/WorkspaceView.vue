@@ -39,7 +39,7 @@ import RecordDetailsDrawer from "@/components/grid/RecordDetailsDrawer.vue";
 import InsertRowDialog from "@/components/grid/InsertRowDialog.vue";
 import ViewQueryControls from "@/components/grid/ViewQueryControls.vue";
 import ViewGroupPanel from "@/components/grid/ViewGroupPanel.vue";
-import { createTabulatorDataSourceViewSource } from "@/grid/dataSourceViewState";
+import { createTabulatorDataSourceViewSource, placeCreatedColumn } from "@/grid/dataSourceViewState";
 import RecordCalendarView from "@/components/grid/RecordCalendarView.vue";
 import RecordGalleryView from "@/components/grid/RecordGalleryView.vue";
 import RecordKanbanView from "@/components/grid/RecordKanbanView.vue";
@@ -165,14 +165,25 @@ const errorRouter = useErrorRouter({
 const pluginService = usePluginService();
 const revisionHistoryService = useRevisionHistoryService();
 const relationLookupService = useRelationLookupService();
-const fieldSettingsService = useFieldSettingsService({ onCommitted: refreshTable });
+type FieldPlacement = { tableId: string; anchor: string; side: "left" | "right" };
+let draftPlacement: FieldPlacement | null = null;
+let committedPlacement: (FieldPlacement & { fieldId: string }) | null = null;
+const fieldSettingsService = useFieldSettingsService({ onCommitted(receipt) {
+  if (receipt.action === "create" && draftPlacement?.tableId === receipt.tableId) {
+    committedPlacement = { ...draftPlacement, fieldId: receipt.fieldId };
+  }
+  draftPlacement = null;
+  refreshTable();
+} });
 const fieldSettingsState = useFieldSettingsStore();
+watch(() => fieldSettingsState.open, open => { if (!open) draftPlacement = null; }, { flush: "sync" });
 const ui = useUiStore();
 const admin = useTableAdminStore();
 const paste = usePasteStore();
 const tableStore = useTableStore();
 const history = useHistoryStore();
 const workspace = useWorkspaceStore();
+watch(() => workspace.currentTable, () => { draftPlacement = null; committedPlacement = null; });
 const plugins = usePluginStore();
 const revisionHistory = useRevisionHistoryStore();
 const namedScope = computed(() => revisionHistory.panelOpen && revisionHistory.scope === "row"
@@ -885,7 +896,16 @@ const presetViewController = createPresetViewController({
   defaultChangeIncompleteError: cause => new Error(t("views.defaultChangeIncomplete"), { cause }),
 });
 provide(GRID_PRESENTATION_KEY, {
-  restoreGrid: () => presetViewController.restoreGrid(),
+  async restoreGrid() {
+    await presetViewController.restoreGrid();
+    const placement = committedPlacement;
+    if (!placement || placement.tableId !== workspace.currentTable) return;
+    const field = tableStore.schema?.find(column => column.fieldId === placement.fieldId);
+    const grid = tabulator.value;
+    if (!field || !grid || !placeCreatedColumn(grid, field.name, placement.anchor, placement.side)) return;
+    committedPlacement = null;
+    await presetViewController.dispatch({ type: "presentation.changed" });
+  },
   changed: () => { void presetViewController.dispatch({ type: "presentation.changed" }); },
 });
 const activePresetView = presetViewController.activeView;
@@ -915,7 +935,10 @@ const pluginController = createWorkspacePluginController({
   service: pluginService,
   selectedRows: () => tabulator.value?.getSelectedData() ?? [],
   openHistory: selection => revisionHistoryService.open(selection),
-  openFieldCreate: tableId => { void fieldSettingsService.openCreate(tableId); },
+  openFieldCreate: (tableId, anchor, side) => {
+    draftPlacement = { tableId, anchor, side };
+    void fieldSettingsService.openCreate(tableId);
+  },
   openFieldEdit: (tableId, fieldId) => { void fieldSettingsService.openEdit(tableId, fieldId); },
   reportError: content => message.error(content),
   historyCellLabel: () => t("history.context.cell"),
@@ -943,6 +966,8 @@ function openPluginFieldProtection(token: string): boolean {
   ui.openSettings("fieldProtection", application.pluginId);
   return true;
 }
+const dismissedReceiptStates = ref(new Map<string, string>());
+watch(() => plugins.projectContextGeneration, () => dismissedReceiptStates.value.clear());
 const closedPluginTaskReceipts = computed(() => {
   const visibleTokens = new Set<string>();
   if (!showWorkspaceCenterScreen.value && activePluginAppEntry.value)
@@ -951,7 +976,8 @@ const closedPluginTaskReceipts = computed(() => {
   if (plugins.actionOpen && panel?.surface
     && (panel.presentation === "custom" || panel.presentation === "headless"))
     visibleTokens.add(panel.surface.surfaceToken);
-  return plugins.nativeTaskReceipts.filter(task => !visibleTokens.has(task.surfaceToken ?? ""));
+  return plugins.nativeTaskReceipts.filter(task => !visibleTokens.has(task.surfaceToken ?? "")
+    && dismissedReceiptStates.value.get(task.taskId) !== task.state);
 });
 const activePluginAppKey = computed(() => activePluginAppEntry.value?.key ?? null);
 const platformViewsHidden = computed(() =>
@@ -982,7 +1008,7 @@ function onOpenPluginApp(key: string): Promise<void> {
 const stopPluginChrome = hostBridge.on("host.pluginChrome", payload => {
   const action = payload.action;
   if (action !== "stopped" && action !== "returnPlatform" && action !== "manage") return;
-  plugins.closeAction();
+  if (action === "stopped" || plugins.describedAction?.presentation !== "headless") plugins.closeAction();
   ui.closePluginApp();
   if (action === "manage") ui.navigate("plugins");
   if (action === "stopped") void pluginService.list().catch(() => undefined);
@@ -1004,6 +1030,7 @@ const historyScopeLabel = computed(() => {
 const historyFieldOptions = computed(() => (tableStore.schema ?? []).map((column) => ({
   label: column.title || column.name,
   value: column.name,
+  fieldId: column.fieldId ?? undefined,
 })));
 
 const insertRowDisabled = computed(() => !mutationService.canInsertRow());
@@ -1403,6 +1430,23 @@ const showWorkspaceCenterScreen = computed(() =>
   && (showWorkspaceCenter.value
     || (!workspaceSession.hasOpenWorkspace && ui.activeView === "home")));
 
+const receiptTimers = new Map<string, number>();
+watch(closedPluginTaskReceipts, receipts => {
+  const completed = new Set(receipts.filter(task => task.state === "succeeded" && !task.result?.warnings.length).map(task => task.taskId));
+  for (const [id, timer] of receiptTimers) {
+    if (!completed.has(id)) {
+      window.clearTimeout(timer);
+      receiptTimers.delete(id);
+    }
+  }
+  for (const id of completed) {
+    if (!receiptTimers.has(id)) receiptTimers.set(id, window.setTimeout(() => {
+      dismissedReceiptStates.value.set(id, "succeeded");
+      receiptTimers.delete(id);
+    }, 8000));
+  }
+}, { immediate: true });
+onBeforeUnmount(() => { for (const timer of receiptTimers.values()) window.clearTimeout(timer); });
 // #596 surface lifecycle: declared applications keep a hidden read-only frame in the
 // background while the Host grants their token in background; the click reuses it. Every
 // other entry (undeclared, at the background cap, promoted) uses the legacy viewport above.
@@ -1596,34 +1640,59 @@ onBeforeUnmount(() => pluginPrintScope.dispose());
               @cancel-data-task="cancelDataTask"
               @plugin-action="pluginController.dispatch({ type: 'action.open', key: $event })"
             />
-            <DataSourceViewBar
-              v-if="workspace.currentTable"
-              :collection="workspace.currentTable"
-              :views="presetViews.presets"
-              :active-id="presetViews.activePresetId"
-              :loading="presetViews.loading"
-              :dirty="presetViews.dirty"
-              :fields-active="fieldManagementOpen"
-              :workspace-key="workspaceSession.activeWorkspaceId ?? ''"
-              :error="presetViews.error"
-              :import-disabled="dataIoBusy || !canImportTableData"
-              :date-fields="dateFieldOptions"
-              :title-fields="titleFieldOptions"
-              :group-fields="groupFieldOptions"
-              :cover-fields="coverFieldOptions"
-              @fields="openFieldManager"
-              @reset="fieldManagementOpen = false; presetViewController.dispatch({ type: 'view.reset' })"
-              @create="fieldManagementOpen = false; presetViewController.dispatch({ type: 'view.create', request: $event })"
-              @switch="fieldManagementOpen = false; presetViewController.dispatch({ type: 'view.switch', view: $event })"
-              @save="presetViewController.dispatch({ type: 'view.save', view: $event })"
-              @duplicate="(view, name) => presetViewController.dispatch({ type: 'view.duplicate', view, name })"
-              @rename="(view, name) => presetViewController.dispatch({ type: 'view.rename', view, name })"
-              @delete="presetViewController.dispatch({ type: 'view.delete', view: $event })"
-              @set-default="presetViewController.dispatch({ type: 'view.setDefault', view: $event })"
-              @reload="presetViewController.dispatch({ type: 'view.reload' })"
-              @import-data="importTableData"
-              @open-import-management="enterImportManagement"
-            />
+            <div v-if="workspace.currentTable" class="table-view-tools">
+              <DataSourceViewBar
+                :collection="workspace.currentTable"
+                :views="presetViews.presets"
+                :active-id="presetViews.activePresetId"
+                :loading="presetViews.loading"
+                :dirty="presetViews.dirty"
+                :fields-active="fieldManagementOpen"
+                :workspace-key="workspaceSession.activeWorkspaceId ?? ''"
+                :error="presetViews.error"
+                :import-disabled="dataIoBusy || !canImportTableData"
+                :export-disabled="dataIoBusy || !canExportTableData"
+                @export-data="exportTableData"
+                :date-fields="dateFieldOptions"
+                :title-fields="titleFieldOptions"
+                :group-fields="groupFieldOptions"
+                :cover-fields="coverFieldOptions"
+                @fields="openFieldManager"
+                @reset="fieldManagementOpen = false; presetViewController.dispatch({ type: 'view.reset' })"
+                @create="fieldManagementOpen = false; presetViewController.dispatch({ type: 'view.create', request: $event })"
+                @switch="fieldManagementOpen = false; presetViewController.dispatch({ type: 'view.switch', view: $event })"
+                @save="presetViewController.dispatch({ type: 'view.save', view: $event })"
+                @duplicate="(view, name) => presetViewController.dispatch({ type: 'view.duplicate', view, name })"
+                @rename="(view, name) => presetViewController.dispatch({ type: 'view.rename', view, name })"
+                @delete="presetViewController.dispatch({ type: 'view.delete', view: $event })"
+                @set-default="presetViewController.dispatch({ type: 'view.setDefault', view: $event })"
+                @reload="presetViewController.dispatch({ type: 'view.reload' })"
+                @import-data="importTableData"
+                @open-import-management="enterImportManagement"
+              />
+              <ViewQueryControls
+                v-if="workspace.currentTable && !fieldManagementOpen"
+                :columns="tableStore.schema ?? []"
+                :sorts="viewQuery.sorts"
+                :filters="viewQuery.filters"
+                :groups="viewQuery.groups"
+                :summaries="viewQuery.summaries"
+                :visible-fields="viewQuery.visibleFields"
+                :keyword="viewQuery.search"
+                :density="ui.density"
+                @density-change="density => presetViewController.dispatch({ type: 'density.changed', density })"
+                :frozen-fields="presetViewController.frozenFields.value"
+                :presentation-error="presetViewController.presentationError.value"
+                :disabled="presetViewController.presentationLoading.value"
+                @keyword-change="keyword => presetViewController.dispatch({ type: 'keyword.changed', keyword })"
+                @freeze="(field, frozen) => presetViewController.dispatch({ type: 'column.frozen', field, frozen })"
+                @reload-presentation="presetViewController.dispatch({ type: 'presentation.reload' })"
+                :relations="relationLookup.schema?.normalizedRelations ?? []"
+                :lookups="relationLookup.lookups"
+                :search-relation-targets="relationEditorController.searchFilterTargets"
+                @change="presetViewController.dispatch({ type: 'definition.changed', definition: $event })"
+              />
+            </div>
             <section
               v-if="pendingRelationCreation && workspace.currentTable === pendingRelationCreation.targetCollection"
               class="relation-create-notice"
@@ -1639,27 +1708,6 @@ onBeforeUnmount(() => pluginPrintScope.dispose());
                 取消并返回
               </NButton>
             </section>
-            <ViewQueryControls
-              v-if="workspace.currentTable && !fieldManagementOpen"
-              :columns="tableStore.schema ?? []"
-              :filters="viewQuery.filters"
-              :groups="viewQuery.groups"
-              :summaries="viewQuery.summaries"
-              :visible-fields="viewQuery.visibleFields"
-              :keyword="viewQuery.search"
-              :density="ui.density"
-              @density-change="density => presetViewController.dispatch({ type: 'density.changed', density })"
-              :frozen-fields="presetViewController.frozenFields.value"
-              :presentation-error="presetViewController.presentationError.value"
-              :disabled="presetViewController.presentationLoading.value"
-              @keyword-change="keyword => presetViewController.dispatch({ type: 'keyword.changed', keyword })"
-              @freeze="(field, frozen) => presetViewController.dispatch({ type: 'column.frozen', field, frozen })"
-              @reload-presentation="presetViewController.dispatch({ type: 'presentation.reload' })"
-              :relations="relationLookup.schema?.normalizedRelations ?? []"
-              :lookups="relationLookup.lookups"
-              :search-relation-targets="relationEditorController.searchFilterTargets"
-              @change="presetViewController.dispatch({ type: 'definition.changed', definition: $event })"
-            />
             <ViewGroupPanel
               v-if="workspace.currentTable && !fieldManagementOpen"
               :rows="tableStore.viewGroups"
@@ -1758,6 +1806,7 @@ onBeforeUnmount(() => pluginPrintScope.dispose());
 				@lookup-source-page="lookupProvenance.dispatch({ type: 'sources.open', page: $event })"
                 @view-query-change="presetViewController.dispatch({ type: 'runtime.changed', query: $event })"
                 @window-boundary="tableService.loadNextWindow"
+                @create-field="workspace.currentTable && fieldSettingsService.openCreate(workspace.currentTable, 'text')"
                 @insert-first-row="requestInsertRow"
               />
               <RecordCalendarView
@@ -1902,7 +1951,9 @@ onBeforeUnmount(() => pluginPrintScope.dispose());
         class="closed-plugin-task-receipts" aria-label="已关闭插件页面的任务回执">
         <div class="receipt-heading"><strong>已关闭插件页面的任务回执</strong><span>关闭页面不代表写入已取消，请核对结果，勿重复执行。</span></div>
         <article v-for="task in closedPluginTaskReceipts" :key="task.taskId">
-          <div class="receipt-source">{{ task.pluginId }} / {{ task.actionId }}</div>
+          <div class="receipt-source">{{ task.pluginId }} / {{ task.actionId }}
+            <button type="button" @click="dismissedReceiptStates.set(task.taskId, task.state)">{{ t("pluginTask.dismissReceipt") }}</button>
+          </div>
           <PluginTaskList :tasks="[task]" variant="app"
             @cancel="pluginController.dispatch({ type: 'receipt.cancel', taskId: $event })" />
         </article>
@@ -2265,10 +2316,12 @@ onBeforeUnmount(() => pluginPrintScope.dispose());
 .closed-plugin-task-receipts { flex: 0 1 auto; min-height: 0; max-height: min(320px, 35vh); overflow: auto; border-top: 1px solid var(--vt-border); background: var(--vt-bg); }
 .receipt-heading { display: flex; flex-wrap: wrap; gap: 6px 14px; padding: 8px 12px; }
 .receipt-heading span, .receipt-source { color: var(--vt-fg-muted); font-size: var(--vt-font-caption); }
-.receipt-source { padding: 4px 12px; }
+.receipt-source { display: flex; align-items: center; justify-content: space-between; padding: 4px 12px; }
+.receipt-source button { color: var(--vt-fg-secondary); background: var(--vt-bg); border: 1px solid var(--vt-border); border-radius: var(--vt-radius-sm); }
 .closed-plugin-task-receipts :deep(.task-list) { max-height: none; }
 .plugin-action-overlay { position: fixed; z-index: 80; inset: 0; display: grid; place-items: stretch end; background: rgba(10, 15, 22, .38); backdrop-filter: blur(2px); }
-.plugin-action-overlay--headless { place-items: center; }
+.plugin-action-overlay--headless { pointer-events: none; place-items: end; padding: 16px; background: transparent; backdrop-filter: none; }
+.plugin-action-overlay.plugin-action-overlay--headless > :deep(.headless-runner) { pointer-events: auto; height: auto; max-height: 65vh; overflow: auto; box-shadow: var(--vt-shadow-3); }
 .plugin-action-overlay > :deep(*) { height: 100%; }
 .plugin-action-overlay :deep(.surface-shell) { width: min(920px, calc(100% - 60px)); margin: 30px; }
 .lookup-sources-panel {
@@ -2482,6 +2535,9 @@ onBeforeUnmount(() => pluginPrintScope.dispose());
   font-variant-numeric: tabular-nums;
   text-align: right;
 }
+.table-view-tools { display: flex; flex-wrap: wrap; align-items: stretch; }
+.table-view-tools > :deep(.data-source-view-shell) { flex: 1 1 450px; }
+.table-view-tools > :deep(.view-controls) { flex: 1 1 auto; }
 .imports-page { display: flex; min-width: 0; flex-direction: column; }
 .imports-page > :deep(.import-management) { flex: 1 1 auto; min-height: 0; }
 .imports-context-strip {

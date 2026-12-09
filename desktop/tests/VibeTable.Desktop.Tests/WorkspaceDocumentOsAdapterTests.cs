@@ -118,6 +118,7 @@ public sealed class WorkspaceDocumentOsAdapterTests
     {
         public List<(string Action, string Path)> Executed { get; } = [];
         public void Open(string fullPath) => Executed.Add(("open", fullPath));
+        public void OpenWith(string fullPath) => Open(fullPath);
         public void Reveal(string fullPath) => Executed.Add(("reveal", fullPath));
     }
 
@@ -1809,6 +1810,7 @@ public sealed class WorkspaceDocumentOsAdapterTests
     private sealed class NoopActions : ILocalDocumentActions
     {
         public void Open(string fullPath) { }
+        public void OpenWith(string fullPath) => Open(fullPath);
         public void Reveal(string fullPath) { }
     }
 

@@ -39,6 +39,7 @@ public static class HostBridgeCatalog
         "document.previewRequested",
         "document.relinkRequested",
         "document.revealRequested",
+        "document.transferRequested",
         "file.downloadRequested",
         "file.previewRequested",
         "file.removeRequested",

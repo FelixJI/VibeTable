@@ -1,7 +1,19 @@
 import type { GlobalThemeOverrides } from "naive-ui";
+import type { Palette } from "@/stores/uiStore";
 
 // Naive UI overrides so the component library eats the same Feishu tokens.
 // Light + dark variants. Primary color differs (dark lifts for contrast).
+
+export const accentPalettes = {
+  forest: {
+    light: ["#e7f5ee", "#cfecdf", "#a3d8bd", "#67b897", "#187456", "#125f47", "#104d39"],
+    dark: ["#182e26", "#203d31", "#2f5545", "#9adabe", "#6ac79e", "#357b5c", "#2c644c"],
+  },
+  plum: {
+    light: ["#f8edf9", "#eedaf1", "#dfb8e4", "#bc86c7", "#884997", "#743d83", "#60306d"],
+    dark: ["#302135", "#402c48", "#563860", "#e5b1ed", "#cd91d8", "#875593", "#6d4277"],
+  },
+} as const;
 
 const fontFamily =
   '"PingFang SC", "Microsoft YaHei", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
@@ -37,6 +49,22 @@ export const lightThemeOverrides: GlobalThemeOverrides = {
     infoColor: "#3370ff",
   },
 };
+
+export function themeForPalette(dark: boolean, palette: Palette): GlobalThemeOverrides {
+  const base = dark ? darkThemeOverrides : lightThemeOverrides;
+  if (palette === "blue") return base;
+  const colors = accentPalettes[palette][dark ? "dark" : "light"];
+  return {
+    ...base,
+    common: {
+      ...base.common,
+      primaryColor: colors[4],
+      primaryColorHover: dark ? colors[3] : colors[5],
+      primaryColorPressed: colors[6],
+      primaryColorSuppl: colors[4],
+    },
+  };
+}
 
 export const darkThemeOverrides: GlobalThemeOverrides = {
   ...base,

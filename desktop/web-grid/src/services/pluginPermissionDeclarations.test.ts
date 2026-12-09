@@ -1,7 +1,14 @@
 import { describe, expect, it } from "vitest";
-import { permissionDeclarations } from "./pluginPermissionDeclarations";
+import { permissionDeclarations, permissionOverview } from "./pluginPermissionDeclarations";
 
 describe("model permission declarations", () => {
+  it("keeps each table's actions and fields together in the readable overview", () => {
+    expect(permissionOverview({ data: [
+      { collection: "$active", operations: ["read"], fields: ["*"] },
+      { collection: "orders", operations: ["update"], fields: ["amount"] },
+    ], network: { domains: [], methods: [] } })).toEqual(["当前表 · 读取 · 全部字段", "orders · 修改 · amount"]);
+  });
+
   it("shows logical fields, precision and operations while detecting expanded grants", () => {
     const model = { contract: "vibetable.plugin-model.v1", modelId: "inventory", version: 1,
       entities: [{ key: "items", label: "合成货品", operations: ["read", "query"],

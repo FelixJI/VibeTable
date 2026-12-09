@@ -14,6 +14,7 @@ export type DocumentAvailability =
 export type DocumentCapability =
   | "open"
   | "preview"
+  | "inlinePreview"
   | "reveal"
   | "history"
   | "relink"
@@ -57,6 +58,7 @@ export const useDocumentWorkspaceStore = defineStore("documentWorkspace", () => 
   const inspectorTab = ref<InspectorTab>("preview");
   const lastError = ref<string | null>(null);
   const lastErrorCode = ref<string | null>(null);
+  const retryImport = ref(false);
   const query = ref("");
   const authorityFilter = ref<DocumentAuthority>("workspace");
   const diffPhase = ref<DocumentDiffPhase>("idle");
@@ -93,6 +95,7 @@ export const useDocumentWorkspaceStore = defineStore("documentWorkspace", () => 
     query.value = "";
     lastError.value = null;
     lastErrorCode.value = null;
+    retryImport.value = false;
     selectedHandles.value = [];
     primaryHandle.value = null;
     selectionAnchor.value = null;
@@ -124,6 +127,7 @@ export const useDocumentWorkspaceStore = defineStore("documentWorkspace", () => 
     phase.value = "loading";
     lastError.value = null;
     lastErrorCode.value = null;
+    retryImport.value = false;
   }
 
   function setEntries(next: readonly DocumentEntry[]): void {
@@ -179,6 +183,7 @@ export const useDocumentWorkspaceStore = defineStore("documentWorkspace", () => 
     phase.value = "ready";
     lastError.value = null;
     lastErrorCode.value = null;
+    retryImport.value = false;
     const handles = new Set(merged.map((entry) => entry.entryHandle));
     selectedHandles.value = selected.filter((handle) => handles.has(handle));
     primaryHandle.value = primary;
@@ -193,7 +198,8 @@ export const useDocumentWorkspaceStore = defineStore("documentWorkspace", () => 
     reconcileInspectorTab();
   }
 
-  function setFailed(message: string, code: string | null = null): void {
+  function setFailed(message: string, code: string | null = null, retry = false): void {
+    retryImport.value = retry;
     phase.value = "failed";
     lastError.value = message;
     lastErrorCode.value = code;
@@ -357,6 +363,7 @@ export const useDocumentWorkspaceStore = defineStore("documentWorkspace", () => 
     query.value = "";
     lastError.value = null;
     lastErrorCode.value = null;
+    retryImport.value = false;
     clearSelection();
     resetDiff();
   }
@@ -373,6 +380,7 @@ export const useDocumentWorkspaceStore = defineStore("documentWorkspace", () => 
     inspectorTab,
     lastError,
     lastErrorCode,
+    retryImport,
     query,
     authorityFilter,
     diffPhase,

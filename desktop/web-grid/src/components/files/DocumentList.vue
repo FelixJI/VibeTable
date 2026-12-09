@@ -112,7 +112,7 @@ function onKeydown(event: KeyboardEvent, entry: DocumentEntry, index: number): v
     const nextEntry = props.entries[nextIndex];
     if (!nextEntry) return;
     focusedHandle.value = nextEntry.entryHandle;
-    emit("select", nextIndex, { toggle: false, range: false });
+    emit("select", nextIndex, { toggle: false, range: event.shiftKey });
     void nextTick(() => {
       listElement.value?.querySelectorAll<HTMLElement>(".document-row")[nextIndex]?.focus();
     });
@@ -229,8 +229,9 @@ function onDragStart(event: DragEvent, entry: DocumentEntry, index: number): voi
   background: var(--vt-bg);
   cursor: default;
 }
+.compact .document-row { min-height: 28px; contain-intrinsic-block-size: auto 28px; }
+.compact .name-copy small { display: none; }
 .document-row:hover { background: var(--vt-bg-subtle); }
-.document-row[draggable="true"] { cursor: grab; }
 .document-row--selected, .document-row--selected:hover { background: var(--vt-color-primary-50); }
 :root.dark .document-row--selected, :root.dark .document-row--selected:hover { background: rgba(91, 139, 255, 0.13); }
 .document-row:focus-visible { position: relative; z-index: 1; outline: 2px solid var(--vt-color-primary-500); outline-offset: -2px; }

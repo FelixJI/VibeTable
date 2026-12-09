@@ -8,8 +8,8 @@ const emit = defineEmits<{ cancel: [taskId: string]; resolve: [decision: "approv
   <div v-if="tasks.length" class="task-list" aria-label="宿主任务列表">
     <footer v-for="task in tasks" :key="task.taskId" :data-task-id="task.taskId" class="host-runtime" aria-live="polite">
       <div class="task-status">
-        <span><b :data-state="task.state"></b>{{ task.state }}</span>
-        <code>{{ task.taskId }}</code>
+        <span><b :data-state="task.state"></b>{{ t(`pluginTask.state.${task.state}`) }}</span>
+        <details><summary>{{ t("pluginTask.details") }}</summary><code>{{ task.taskId }}</code></details>
         <button
           v-if="task.state === 'queued' || task.state === 'running'"
           type="button"
@@ -42,7 +42,9 @@ const emit = defineEmits<{ cancel: [taskId: string]; resolve: [decision: "approv
 .task-status b { width: 7px; height: 7px; border-radius: 50%; background: var(--vt-color-warning); }
 .task-status b[data-state="succeeded"] { background: var(--vt-color-success); }
 .task-status b[data-state="failed"], .task-status b[data-state="aborted"] { background: var(--vt-color-danger); }
-.task-status code { margin-right: auto; color: var(--vt-fg-muted); font-size: 10px; }
+.task-status details { margin-right: auto; }
+.task-status summary { cursor: pointer; color: var(--vt-fg-muted); }
+.task-status code { overflow-wrap: anywhere; color: var(--vt-fg-muted); font-size: 10px; }
 .task-status button, .confirmation-actions button { min-height: 28px; padding: 0 9px; border: 1px solid var(--vt-border); border-radius: 4px; background: var(--vt-bg); }
 .task-status button:disabled { opacity: .55; }
 .host-confirmation { display: flex; align-items: center; justify-content: space-between; gap: 18px; padding: 12px; border-top: 1px solid color-mix(in srgb, var(--vt-color-danger) 35%, var(--vt-border)); border-left: 3px solid var(--vt-color-danger); background: color-mix(in srgb, var(--vt-color-danger) 6%, var(--vt-bg)); }

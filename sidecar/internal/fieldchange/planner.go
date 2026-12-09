@@ -19,7 +19,7 @@ import (
 	v2 "github.com/vibetable/vibetable/sidecar/internal/schema/v2"
 )
 
-const defaultPlanTTL = 30 * time.Minute
+const defaultPlanTTL = 5 * time.Minute
 
 var ErrFieldNotFound = errors.New("field not found")
 

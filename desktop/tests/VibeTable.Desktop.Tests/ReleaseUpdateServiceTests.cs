@@ -214,12 +214,15 @@ public sealed class ReleaseUpdateServiceTests
     }
 
     [TestMethod]
-    public async Task StagerVerifiesDigestAndPackageIdentity()
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task StagerVerifiesDigestAndPackageIdentity(bool mirrorUnavailable)
     {
         byte[] archive = CreatePackageArchive("1.1.0");
         string digest = Convert.ToHexString(SHA256.HashData(archive)).ToLowerInvariant();
         string installRoot = CreateInstalledPackage("1.0.0");
         using var http = new HttpClient(new DelegateHandler((request, _) =>
+            request.RequestUri!.Host == "mirror.example" ? new HttpResponseMessage(HttpStatusCode.BadGateway) :
             new HttpResponseMessage(HttpStatusCode.OK)
             {
                 Content = request.RequestUri!.AbsoluteUri.EndsWith(".sha256", StringComparison.Ordinal)
@@ -237,6 +240,16 @@ public sealed class ReleaseUpdateServiceTests
             "https://github.com/release",
             [],
             false);
+
+        if (mirrorUnavailable)
+        {
+            candidate = candidate with
+            {
+                OfficialFallback = (candidate.DownloadUri, candidate.ChecksumUri),
+                DownloadUri = new Uri("https://mirror.example/update.zip"),
+                ChecksumUri = new Uri("https://mirror.example/update.zip.sha256"),
+            };
+        }
 
         var received = new List<long>();
         string planPath = await stager.StageAsync(
