@@ -298,9 +298,19 @@ async function transfer(action: Transfer, entry?: DocumentEntry): Promise<void> 
       const entries = store.entries.filter(item => selected.has(item.entryHandle));
       if (entries.length !== handles.length || !session.writable || entries.some(item => !item.effectiveRevisionId || !item.capabilities.includes("unlink")))
         throw Error(t("files.folder.selectionExpired"));
+      const epoch = session.sessionEpoch;
+      const workspaceId = session.activeWorkspaceId;
+      await useHostBridge().request("document.transferRequested", { action, handles });
+      if (session.sessionEpoch !== epoch || session.activeWorkspaceId !== workspaceId) return;
       cutEntries.value = entries.map(item => ({ documentId: item.documentId, expectedRevisionId: item.effectiveRevisionId!, expectedPath: item.relativePath }));
       transferMessage.value = t("files.transfer.cutDone", { count: entries.length });
       return;
+    }
+    if (action === "paste" && cutEntries.value.length) {
+      const pending = cutEntries.value;
+      const result = await useHostBridge().request("document.transferRequested", { action: "checkCut", handles: [] });
+      if (pending !== cutEntries.value) return;
+      if (!(result && typeof result === "object" && "count" in result && result.count === 1)) cutEntries.value = [];
     }
     if (action === "paste" && cutEntries.value.length) {
       await requestWorkspaceV2UiAction({ method: "fileHistory.organize", params: { folder: folder.value, entries: cutEntries.value } });

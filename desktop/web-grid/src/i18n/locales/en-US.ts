@@ -1,4 +1,5 @@
 export const messages: Record<string, string> = {
+  "plugins.finishBackgroundAction": "Finish or close the current background plugin action before starting another action.",
   "recordDetails.title": "Record details",
   "insertRow.title": "Complete required fields",
   "insertRow.hint": "Provide these required values before creating the row. Other fields can be edited in the grid later.",

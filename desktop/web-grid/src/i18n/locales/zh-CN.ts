@@ -1,4 +1,5 @@
 export const messages: Record<string, string> = {
+  "plugins.finishBackgroundAction": "请先结束或关闭当前后台插件动作，再启动另一个动作。",
   "recordDetails.title": "记录详情",
   "insertRow.title": "填写必填字段",
   "insertRow.hint": "新行提交前需要先提供以下必填值；其余字段可稍后在表格中编辑。",

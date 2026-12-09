@@ -1,4 +1,5 @@
 import { ref } from "vue";
+import { t } from "@/i18n";
 import type {
   PluginAction,
   PluginActionAvailability,
@@ -548,7 +549,13 @@ export function usePluginService(): PluginService {
       const description = projectAction(plugin, action, context.locale);
       const application = description.presentation === "application";
       // Application navigation uses its own viewport. Keep a live headless action's frame and command context.
-      if (!(application && store.actionOpen && store.describedAction?.presentation === "headless")) {
+      if (store.actionOpen && store.describedAction?.presentation === "headless") {
+        if (!application) {
+          const error = new Error(t("plugins.finishBackgroundAction"));
+          store.fail(error);
+          throw error;
+        }
+      } else {
         store.beginAction(description, context, openPanel && !application);
       }
       if (application && openPanel) ui.openPluginApp({

@@ -507,6 +507,7 @@ func (runtime *Runtime) importFileDocument(
 		return nil, err
 	}
 	result, err := runtime.history.Save(mutationContext, filehistory.SaveRequest{
+		CreateOnly: true,
 		Token:      token,
 		DocumentID: documentID,
 		Path:       params.RelativePath,
@@ -518,6 +519,12 @@ func (runtime *Runtime) importFileDocument(
 		Comment:    "Imported into workspace",
 	})
 	if err != nil {
+		if errors.Is(err, filehistory.ErrImportRecoveryRequired) {
+			return nil, filehistory.ErrImportRecoveryRequired
+		}
+		if errors.Is(err, filehistory.ErrPathConflict) {
+			return nil, filehistory.ErrPathConflict
+		}
 		return nil, err
 	}
 	runtime.tryDrainFileHistoryAudit(context.WithoutCancel(ctx))

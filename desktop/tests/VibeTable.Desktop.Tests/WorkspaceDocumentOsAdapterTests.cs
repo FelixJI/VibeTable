@@ -626,6 +626,108 @@ public sealed class WorkspaceDocumentOsAdapterTests
     [TestMethod]
     [DataRow(false)]
     [DataRow(true)]
+    public async Task FolderRetryKeepsCompletedFilesAndImportsCorrectedFiles(bool sourceChanged)
+    {
+        using var directory = new TemporaryDirectory();
+        string files = Directory.CreateDirectory(Path.Combine(directory.Path, "workspace", "files")).FullName;
+        string source = Directory.CreateDirectory(Path.Combine(directory.Path, "incoming")).FullName;
+        string first = Path.Combine(source, "first.txt");
+        string last = Path.Combine(Directory.CreateDirectory(Path.Combine(source, "nested")).FullName, "last.txt");
+        await File.WriteAllTextAsync(first, "one");
+        using (var large = File.Create(last)) large.SetLength(512L * 1024 * 1024 + 1);
+        List<string> committed = [];
+        using var handler = new RecordingHandler(request =>
+        {
+            using var body = JsonDocument.Parse(request.Content!.ReadAsStringAsync().GetAwaiter().GetResult());
+            using var grant = JsonDocument.Parse(DecodeGrant(request));
+            string relative = body.RootElement.GetProperty("params").GetProperty("relativePath").GetString()!;
+            string target = Path.Combine(files, relative);
+            Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+            File.Copy(grant.RootElement.GetProperty("path").GetString()!, target);
+            committed.Add(relative);
+            return RpcSuccess(body.RootElement, FileDocument(relative, 2));
+        });
+        using var gateway = Gateway(handler);
+        using var adapter = Adapter(Path.GetDirectoryName(files)!, gateway, [WorkspaceDocumentOsAdapter.ImportDocumentMethod],
+            picker: new RecordingPicker { Selected = source });
+        async Task Import() { await foreach (var _ in adapter.ImportFolderFromPickerAsync(CancellationToken.None, "target")) { } }
+        var failed = await Assert.ThrowsExactlyAsync<DocumentFileOperationException>(Import);
+        Assert.AreEqual("DOCUMENT_SOURCE_TOO_LARGE", failed.Code);
+        CollectionAssert.AreEqual(new[] { "target/incoming/first.txt" }, committed);
+        if (sourceChanged)
+        {
+            DateTime timestamp = File.GetLastWriteTimeUtc(first);
+            await File.WriteAllTextAsync(first, "new");
+            File.SetLastWriteTimeUtc(first, timestamp);
+        }
+        await File.WriteAllTextAsync(last, "two");
+        if (sourceChanged)
+        {
+            var conflict = await Assert.ThrowsExactlyAsync<DocumentFileOperationException>(Import);
+            Assert.AreEqual("DOCUMENT_IMPORT_CONTENT_CHANGED", conflict.Code);
+            StringAssert.Contains(conflict.Message, "target/incoming/first.txt");
+        }
+        else await Import();
+        CollectionAssert.AreEqual(new[] { "target/incoming/first.txt", "target/incoming/nested/last.txt" }, committed);
+        Assert.AreEqual("one", await File.ReadAllTextAsync(Path.Combine(files, committed[0])));
+        Assert.AreEqual("two", await File.ReadAllTextAsync(Path.Combine(files, committed[1])));
+    }
+
+    [TestMethod]
+    [DataRow(false, false)]
+    [DataRow(true, false)]
+    [DataRow(false, true)]
+    [DataRow(true, true)]
+    public async Task MissingImportReplyReplaysSameItemAndGrant(bool folder, bool removeSource)
+    {
+        using var directory = new TemporaryDirectory();
+        string files = Directory.CreateDirectory(Path.Combine(directory.Path, "workspace", "files")).FullName;
+        string source = Directory.CreateDirectory(Path.Combine(directory.Path, "incoming")).FullName;
+        string file = Path.Combine(source, "note.txt");
+        await File.WriteAllTextAsync(file, "contents");
+        if (!folder) await File.WriteAllTextAsync(Path.Combine(files, "note.txt"), "occupied");
+        List<(string Operation, string Parameters)> calls = [];
+        using var handler = new RecordingHandler(request =>
+        {
+            using var body = JsonDocument.Parse(request.Content!.ReadAsStringAsync().GetAwaiter().GetResult());
+            bool hasGrant = request.Headers.Contains("X-VibeTable-Path-Grant");
+            Assert.AreEqual(calls.Count == 0 || !removeSource, hasGrant);
+            if (hasGrant)
+            {
+                using var grant = JsonDocument.Parse(DecodeGrant(request));
+                Assert.AreEqual(file, grant.RootElement.GetProperty("path").GetString());
+            }
+            var parameters = body.RootElement.GetProperty("params");
+            string relative = parameters.GetProperty("relativePath").GetString()!;
+            calls.Add((body.RootElement.GetProperty("wire").GetProperty("operationId").GetString()!, parameters.GetRawText()));
+            if (calls.Count == 1)
+            {
+                string target = Path.Combine(files, relative);
+                Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+                File.Copy(file, target);
+                throw new HttpRequestException("Reply lost after commit.");
+            }
+            Assert.AreEqual(calls[0], calls[1]);
+            return RpcSuccess(body.RootElement, FileDocument(relative, 2));
+        });
+        using var gateway = Gateway(handler);
+        using var adapter = Adapter(Path.GetDirectoryName(files)!, gateway, [WorkspaceDocumentOsAdapter.ImportDocumentMethod],
+            picker: new RecordingPicker { Selected = source });
+        async Task Import()
+        {
+            if (folder) { await foreach (var _ in adapter.ImportFolderFromPickerAsync(CancellationToken.None)) { } }
+            else { await adapter.PasteFilesAsync(10, [file], "", () => { }); }
+        }
+        await Assert.ThrowsAsync<Exception>(Import);
+        if (removeSource) File.Delete(file);
+        await Import();
+        Assert.HasCount(2, calls);
+        Assert.IsFalse(File.Exists(Path.Combine(files, "note (3).txt")));
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
     public async Task PartialClipboardPasteResumesOnlyForTheSameClipboard(bool replaceClipboard)
     {
         using var directory = new TemporaryDirectory();

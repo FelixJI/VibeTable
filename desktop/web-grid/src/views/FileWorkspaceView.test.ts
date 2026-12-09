@@ -5,6 +5,7 @@ import { createPinia, setActivePinia } from "pinia";
 import { useWorkspaceSessionStore } from "@/stores/workspaceSessionStore";
 import { setWorkspaceV2UiPort } from "@/services/workspaceV2UiPort";
 import FileWorkspaceView from "./FileWorkspaceView.vue";
+import { useHostBridge } from "@/services/bridgeContext";
 import { useDocumentWorkspaceStore } from "@/stores/documentWorkspaceStore";
 import type { DocumentEntry } from "@/stores/documentWorkspaceStore";
 import { useWorkspaceProtectionStore } from "@/stores/workspaceProtectionStore";
@@ -65,6 +66,7 @@ function contextMenuItem(text: string): DOMWrapper<Element> {
 describe("FileWorkspaceView", () => {
   beforeEach(() => setActivePinia(createPinia()));
   afterEach(() => {
+    vi.restoreAllMocks();
     vi.useRealTimers();
     setWorkspaceV2UiPort(null);
     document.body.replaceChildren();
@@ -86,7 +88,11 @@ describe("FileWorkspaceView", () => {
     wrapper.unmount();
   });
 
-  it("browses a destination and retries a conflicted cut without issuing another cut", async () => {
+  it.each([true, false])("pastes the current clipboard after a cut (still owned: %s)", async (stillOwned) => {
+    const clipboard = vi.spyOn(useHostBridge(), "request")
+      .mockResolvedValueOnce({ count: 1 })
+      .mockResolvedValueOnce({ count: stillOwned ? 1 : 0 })
+      .mockResolvedValue({ count: 1 });
     const session = useWorkspaceSessionStore();
     session.configureCapabilities(["workspace.session.v2", "fileHistory.tree.v2"]);
     session.activeWorkspaceId = "11111111-1111-4111-8111-111111111111";
@@ -112,6 +118,12 @@ describe("FileWorkspaceView", () => {
     })]);
     await wrapper.trigger("keydown", { ctrlKey: true, key: "v" });
     await flushPromises();
+    if (!stillOwned) {
+      expect(clipboard.mock.calls.at(-1)).toEqual(["document.transferRequested", { action: "paste", handles: [], folder: "target" }]);
+      expect(request.mock.calls.some(([message]) => message.method === "fileHistory.organize")).toBe(false);
+      wrapper.unmount();
+      return;
+    }
     expect(wrapper.text()).toContain("所选文件仍在原处");
     await wrapper.trigger("keydown", { ctrlKey: true, key: "v" });
     await flushPromises();

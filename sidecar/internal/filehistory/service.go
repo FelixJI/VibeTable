@@ -118,6 +118,8 @@ type Document struct {
 }
 
 type SaveRequest struct {
+	// CreateOnly is used by explicit imports; watcher ingestion may accept bytes already on disk.
+	CreateOnly                bool
 	Token                     writecoordinator.Token
 	DocumentID                string
 	Path                      string
@@ -560,6 +562,9 @@ func (service *Service) Save(
 
 			next := cloneDocuments(service.documents)
 			document, exists := next[request.DocumentID]
+			if request.CreateOnly && exists {
+				return ErrPathConflict
+			}
 			if !exists {
 				normalized, err := normalizePath(request.Path)
 				if err != nil {
@@ -682,12 +687,11 @@ func (service *Service) Save(
 			document.EffectiveRevisionID = revision.RevisionID
 			next[document.DocumentID] = document
 
-			head, err := service.commit(
-				ctx,
-				intent,
-				next,
-				&objectrepo.ObjectInput{Name: "content", Content: request.Content},
-			)
+			mode := reconcileFiles
+			if request.CreateOnly {
+				mode = importNewFile
+			}
+			head, err := service.commitTopology(ctx, intent, next, service.folders, &objectrepo.ObjectInput{Name: "content", Content: request.Content}, mode)
 			if err != nil {
 				return err
 			}
@@ -1911,10 +1915,18 @@ func (service *Service) commit(
 	documents map[string]Document,
 	object *objectrepo.ObjectInput,
 ) (CurrentHead, error) {
-	return service.commitTopology(ctx, intent, documents, service.folders, object, false)
+	return service.commitTopology(ctx, intent, documents, service.folders, object, reconcileFiles)
 }
 
-func (service *Service) commitTopology(ctx context.Context, intent writecoordinator.WriteIntent, documents map[string]Document, folders []string, object *objectrepo.ObjectInput, organize bool) (CurrentHead, error) {
+type materializationMode int
+
+const (
+	reconcileFiles materializationMode = iota
+	moveFiles
+	importNewFile
+)
+
+func (service *Service) commitTopology(ctx context.Context, intent writecoordinator.WriteIntent, documents map[string]Document, folders []string, object *objectrepo.ObjectInput, mode materializationMode) (CurrentHead, error) {
 	authority := intent.Token.Authority()
 	if err := validatePaths(documents); err != nil {
 		return CurrentHead{}, err
@@ -2037,8 +2049,11 @@ func (service *Service) commitTopology(ctx context.Context, intent writecoordina
 	}
 	if service.materializer != nil {
 		prepare := service.materializer.PrepareAndApply
-		if organize {
+		switch mode {
+		case moveFiles:
 			prepare = service.materializer.prepareMoves
+		case importNewFile:
+			prepare = service.materializer.prepareImport
 		}
 		if err := prepare(
 			ctx,
