@@ -517,26 +517,28 @@ watch(
     @drop="onExternalDrop"
   >
     <header class="file-toolbar">
-      <NInput :value="store.query" clearable size="small" class="file-search" :input-props="{ 'aria-label': t('files.search') }" :placeholder="t('files.search')" @update:value="store.setQuery">
-        <template #prefix><NIcon :size="15"><Search /></NIcon></template>
-      </NInput>
-      <NButton size="small" quaternary :aria-pressed="compactView" @click="compactView = !compactView">{{ t(compactView ? "files.view.details" : "files.view.compact") }}</NButton>
-      <span v-if="selectedCount" class="selection-count">{{ t("files.selected", { count: selectedCount }) }}</span>
-      <NButton quaternary size="small" :aria-label="t('files.refresh')" data-testid="document-refresh" @click="requestList(); folderReload++"><template #icon><NIcon :size="16"><RefreshCw /></NIcon></template></NButton>
-      <NButton size="small" @click="service.importFiles(scope, 'folder', folder)">{{ t("files.importFolder") }}</NButton>
-      <NButton type="primary" size="small" data-testid="document-import" @click="service.importFiles(scope, undefined, folder)"><template #icon><NIcon :size="16"><FilePlus2 /></NIcon></template>{{ t("files.import") }}</NButton>
-    <div class="file-query-builder" data-testid="file-query-builder">
-      <NSelect v-model:value="filterLogic" size="small" class="logic-select" data-testid="file-filter-logic" :options="[
-        { value: 'and', label: t('files.filter.and') }, { value: 'or', label: t('files.filter.or') },
-      ]" />
-      <NSelect v-model:value="filterField" size="small" data-testid="file-filter-field" :options="fieldOptions" />
-      <NSelect v-model:value="filterOperator" size="small" data-testid="file-filter-operator" :options="operatorSelectOptions" />
-      <NInput v-model:value="filterValue" size="small" data-testid="file-filter-value" :placeholder="t('files.filter.value')" @keyup.enter="addMetadataFilter" />
-      <NButton size="small" data-testid="file-filter-add" @click="addMetadataFilter">{{ t("files.filter.add") }}</NButton>
-      <button v-for="(filter, index) in metadataFilters" :key="`${filter.field}-${index}`" type="button" class="filter-chip" :data-testid="`file-filter-chip-${index}`" @click="removeMetadataFilter(index)">
-        {{ fieldLabel(filter.field) }} {{ operatorLabel(filter.operator) }} {{ String(filter.value) }} ×
-      </button>
-    </div>
+      <div class="file-query-builder" data-testid="file-query-builder">
+        <NInput :value="store.query" clearable size="small" class="file-search" :input-props="{ 'aria-label': t('files.search') }" :placeholder="t('files.search')" @update:value="store.setQuery">
+          <template #prefix><NIcon :size="15"><Search /></NIcon></template>
+        </NInput>
+        <NSelect v-model:value="filterLogic" size="small" class="logic-select" data-testid="file-filter-logic" :options="[
+          { value: 'and', label: t('files.filter.and') }, { value: 'or', label: t('files.filter.or') },
+        ]" />
+        <NSelect v-model:value="filterField" size="small" data-testid="file-filter-field" :options="fieldOptions" />
+        <NSelect v-model:value="filterOperator" size="small" data-testid="file-filter-operator" :options="operatorSelectOptions" />
+        <NInput v-model:value="filterValue" size="small" data-testid="file-filter-value" :placeholder="t('files.filter.value')" @keyup.enter="addMetadataFilter" />
+        <NButton size="small" data-testid="file-filter-add" @click="addMetadataFilter">{{ t("files.filter.add") }}</NButton>
+        <button v-for="(filter, index) in metadataFilters" :key="`${filter.field}-${index}`" type="button" class="filter-chip" :data-testid="`file-filter-chip-${index}`" @click="removeMetadataFilter(index)">
+          {{ fieldLabel(filter.field) }} {{ operatorLabel(filter.operator) }} {{ String(filter.value) }} ×
+        </button>
+      </div>
+      <div class="file-toolbar-actions">
+        <NButton size="small" quaternary :aria-pressed="compactView" @click="compactView = !compactView">{{ t(compactView ? "files.view.details" : "files.view.compact") }}</NButton>
+        <span v-if="selectedCount" class="selection-count">{{ t("files.selected", { count: selectedCount }) }}</span>
+        <NButton quaternary size="small" :aria-label="t('files.refresh')" data-testid="document-refresh" @click="requestList(); folderReload++"><template #icon><NIcon :size="16"><RefreshCw /></NIcon></template></NButton>
+        <NButton size="small" @click="service.importFiles(scope, 'folder', folder)">{{ t("files.importFolder") }}</NButton>
+        <NButton type="primary" size="small" data-testid="document-import" @click="service.importFiles(scope, undefined, folder)"><template #icon><NIcon :size="16"><FilePlus2 /></NIcon></template>{{ t("files.import") }}</NButton>
+      </div>
     </header>
 
     <div v-if="store.phase === 'failed' && store.entries.length" class="file-error" role="alert">
@@ -804,8 +806,9 @@ watch(
 <style scoped>
 .file-workspace { display: flex; flex-direction: column; height: 100%; min-width: 0; background: var(--vt-bg); }
 .file-toolbar { display: flex; flex-wrap: wrap; padding-block: 6px; flex: 0 0 auto; min-height: 46px; align-items: center; gap: 8px; padding: 0 10px; border-bottom: 1px solid var(--vt-border); background: var(--vt-bg); }
-.file-search { width: clamp(140px, 15vw, 260px); margin-left: 4px; }
-.file-query-builder { display: grid; grid-template-columns: minmax(85px, 1fr) minmax(98px, 1fr) minmax(75px, .8fr) minmax(80px, 1fr) auto; align-items: center; gap: 6px; flex: 1 1 470px; }
+.file-search { width: 100%; min-width: 0; }
+.file-toolbar-actions { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 6px; margin-left: auto; }
+.file-query-builder { display: grid; grid-template-columns: minmax(120px, 1.6fr) minmax(75px, .8fr) minmax(76px, 1fr) minmax(64px, .8fr) minmax(72px, 1fr) auto; align-items: center; gap: 6px; flex: 1 1 570px; }
 .logic-select { min-width: 0; }
 .filter-chip { grid-column: span 1; overflow: hidden; padding: 3px 8px; color: var(--vt-fg-secondary); font-size: var(--vt-font-caption); text-overflow: ellipsis; white-space: nowrap; border: 1px solid var(--vt-border); border-radius: 999px; background: var(--vt-bg); cursor: pointer; }
 .filter-chip:hover { color: var(--vt-color-danger-600); border-color: color-mix(in srgb, var(--vt-color-danger-500) 45%, var(--vt-border)); }
@@ -848,10 +851,10 @@ watch(
 .pending-change-copy :deep(.n-select) { max-width: 280px; margin-top: 3px; }
 .pending-change-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 5px; }
 @keyframes shimmer { to { background-position: -140% 0; } }
-@media (max-width: 920px) { .file-search { width: 180px; } }
+
 @media (max-width: 680px) {
   .file-toolbar { min-height: 46px; height: auto; flex-wrap: wrap; padding-block: 7px; }
-  .file-search { width: min(100%, 240px); flex: 1 1 180px; }
+  .file-search { grid-column: 1 / -1; }
   .selection-count { margin-left: 0; }
   .file-query-builder { grid-template-columns: 1fr 1fr; }
   .file-divider { display: none; }
