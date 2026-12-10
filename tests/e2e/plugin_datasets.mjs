@@ -202,6 +202,6 @@ export async function runPluginDatasets(page, recorder, runtime, helpers) {
     await action("dataset");
   }
   recorder.check("repeated remounts can reopen a current dataset", await frame.locator("#dataset-state").innerText() === "current");
-  await fs.writeFile(path.join(runtime.evidenceDir, "57-datasets.json"), JSON.stringify({ model: prior.model, seed, transaction: applied, authority, denied, opened, detail, saved, stale, staleExport, refreshed }, null, 2));
+  await fs.writeFile(path.join(runtime.evidenceDir, "57-datasets.json"), JSON.stringify({ model: prior.model, seed, transaction: applied, authority, extended, opened, detail, saved, stale, staleExport, refreshed }, null, 2));
   await page.screenshot({ path: path.join(runtime.evidenceDir, "57-datasets.png"), fullPage: true });
 }

@@ -2249,6 +2249,20 @@ def _run_node_runner(
             _write_json_atomic(scenario_dir / "plugin-contrast-cleanup.json", restored)
 
 
+def _allows_s11_native_rejection(request: Mapping[str, Any]) -> bool:
+    return (
+        os.environ.get("GITHUB_ACTIONS") == "true"
+        and os.environ.get("CI") == "true"
+        and request
+        == {
+            "requestId": request.get("requestId"),
+            "action": "click",
+            "buttonId": "plugin-confirm-reject",
+            "stage": "rejected",
+        }
+    )
+
+
 def _run_node_runner_guarded(
     command: list[str],
     *,
@@ -2475,6 +2489,14 @@ def _run_node_runner_guarded(
                         "requestId": native_id,
                         "status": "failed",
                         "error": "native plugin scenario not authorized",
+                    }
+                elif scenario == "11-plugin-mutation" and not _allows_s11_native_rejection(
+                    plugin_native_request
+                ):
+                    native_result = {
+                        "requestId": native_id,
+                        "status": "failed",
+                        "error": "scenario 11 only allows owned native rejection in controlled GitHub CI",
                     }
                 elif command[command.index("--scenario") + 1] == "54-plugin-models" or (
                     command[command.index("--scenario") + 1]

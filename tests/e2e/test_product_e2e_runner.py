@@ -4177,6 +4177,29 @@ def test_protection_policy_scenario_applies_the_previewed_cleanup_plan_through_u
     assert "reclaimedBytes === 0" in scenario
 
 
+def test_s11_only_allows_native_rejection_in_controlled_ci(monkeypatch: pytest.MonkeyPatch) -> None:
+    request = {
+        "requestId": "synthetic-s11",
+        "action": "click",
+        "buttonId": "plugin-confirm-reject",
+        "stage": "rejected",
+    }
+    monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
+    monkeypatch.delenv("CI", raising=False)
+    assert not runner._allows_s11_native_rejection(request)
+    monkeypatch.setenv("CI", "true")
+    assert not runner._allows_s11_native_rejection(request)
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    assert runner._allows_s11_native_rejection(request)
+    for changes in (
+        {"action": "escape"},
+        {"buttonId": "plugin-confirm-approve"},
+        {"stage": "approved"},
+        {"hwnd": 1},
+    ):
+        assert not runner._allows_s11_native_rejection(request | changes)
+
+
 def test_plugin_invalid_upgrade_is_recorded_as_an_expected_bridge_failure() -> None:
     source = runner.NODE_RUNNER.read_text(encoding="utf-8")
     scenario = source[

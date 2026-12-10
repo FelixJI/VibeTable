@@ -12,7 +12,7 @@ import { runCommonFieldDisplayJourney } from "./common_field_display_journey.mjs
 import { runAutoNumberJourney, prepareAutoNumberSnapshot, verifyAutoNumberSnapshot } from "./auto_number_journey.mjs";
 import { seedHostCommands, resumeHostCommands, verifyHostCommandsReopen } from "./host_commands_ui.mjs";
 import { exerciseSdkExamples, waitForDurableActionTerminal } from "./plugin_sdk_examples.mjs";
-import { runPluginApplications, runHeadlessBudget, commitInspectedApplicationUpgrade } from "./plugin_applications.mjs";
+import { runPluginApplications, runHeadlessBudget, commitInspectedApplicationUpgrade, nativePluginInput } from "./plugin_applications.mjs";
 import { runApplicationSecurity, selectExpectedPluginSecurityConsoleEntries } from "./plugin_application_security.mjs";
 import { runPluginSurfaceApi } from "./plugin_surface_api.mjs";
 import { seedSnapshotPluginWorkspace, captureImportedSnapshotWorkspace, sourceRetainedSnapshotPackages, resumeWorkspaceSnapshotPackage } from "./workspace_snapshot_package.mjs";
@@ -7176,6 +7176,11 @@ async function scenario11(page, recorder, _network, runtime) {
     projectKey, pluginId, runId: successfulTask.runId, taskId: started.taskId,
     decision: "approved", until: Date.now() + 30000, recorder,
   });
+  const rejectDelete = async () => {
+    const result = await nativePluginInput(runtime, "click", "plugin-confirm-reject", "rejected");
+    recorder.check("the owned native confirmation rejects deletion with real input",
+      result.status === "completed" && result.input === "SendInput", { result });
+  };
   for (const decision of ["rejected", "cancelled"]) {
     await beginBridgeMessageCapture(page, ["plugin.interaction.requested"]);
     await frame.locator("#delete").click();
@@ -7186,8 +7191,10 @@ async function scenario11(page, recorder, _network, runtime) {
     const before = (await rawBridgeRequest(page, "plugin.task.get", { taskId })).payload;
     recorder.check(`destructive ${decision} requires a Host-owned confirmation for the actual row`,
       before.collection === pluginTable.tableId && before.runId === pending.runId
-        && pending.pendingConfirmation.preview.affectedCount === 1, { pending });
-    if (decision === "rejected") await confirmation.getByRole("button", { name: "拒绝", exact: true }).click();
+        && pending.pendingConfirmation.risk === "destructive"
+        && pending.pendingConfirmation.preview.affectedCount === 1
+        && pending.pendingConfirmation.preview.sampleRows[0]?.kind === "delete", { pending });
+    if (decision === "rejected") await rejectDelete();
     else await frame.locator("#cancel").click();
     const task = await waitForPluginTerminal(page, taskId);
     await frame.locator("#result").filter({ hasText: '"kind":"delete"' }).waitFor({ timeout: 30_000 });
@@ -7275,7 +7282,7 @@ async function scenario11(page, recorder, _network, runtime) {
   recorder.check("package BFF exit preserves the native pending confirmation identity",
     stillPending.state === "running" && stillPending.runId === pending.runId
       && await pendingConfirmation.isVisible(), { stillPending, interactionId: pending.pendingConfirmation.interactionId });
-  await page.locator(".host-confirmation").getByRole("button", { name: "拒绝", exact: true }).click();
+  await rejectDelete();
   const rejected = await waitForPluginTerminal(page, pendingTaskId);
   const retainedSuccess = (await rawBridgeRequest(page, "plugin.task.get", { taskId: successfulTask.taskId })).payload;
   recorder.check("native confirmation stays usable and successful results remain sticky after BFF exit",
