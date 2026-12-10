@@ -89,6 +89,7 @@ type AttachmentChange struct {
 type AttachmentFinalizer func(core.App, *core.Record) error
 
 type AttachmentManager interface {
+	RetireRemovedReadersOnCommit(core.App, *core.Collection, []NormalizedOperation)
 	Prepare(
 		context.Context,
 		core.App,

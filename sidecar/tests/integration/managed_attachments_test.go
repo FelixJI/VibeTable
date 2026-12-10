@@ -961,11 +961,80 @@ func TestManagedAttachmentDirectOriginalCachedThumbnailAndExplicitIntegrity(
 		},
 		"attachment.size_mismatch",
 	)
-	// Remove the record after the decoder has opened its output writer:
-	// unlike the earlier hook this is inside PocketBase, with the source still open.
 	if err := fsys.Upload(imageContent, managedKey); err != nil {
 		t.Fatal(err)
 	}
+	originalHeld, err := manager.Open(ctx, app, refs[0].AttachmentID, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer originalHeld.Reader.Close()
+	thumbnailHeld, err := manager.Open(ctx, app, refs[0].AttachmentID, "1x1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer thumbnailHeld.Reader.Close()
+	if err := manager.Stage("batch_image", "replacement.png", imageContent); err != nil {
+		t.Fatal(err)
+	}
+	batch := mutation.Request{
+		ContractVersion: mutation.ContractVersion, RequestID: "mixed-image", IdempotencyKey: "mixed-image",
+		TableID: definition.Snapshot.TableID, SchemaRevision: definition.Snapshot.SchemaRevision,
+		Actor: mutation.Actor{Type: "user", ID: "local-user"},
+		Operations: []mutation.Operation{
+			{Kind: mutation.OperationUpdate, RecordID: &recordID, Values: map[string]any{titleName: "updated before replacing image"}},
+			{Kind: mutation.OperationSetAttachments, RecordID: &recordID, FieldID: imagesID, UploadHandles: []string{"batch_image"}, RemoveStoredNames: storedNames, RemoveAttachmentIDs: []string{refs[0].AttachmentID}},
+		},
+	}
+	rollback := errors.New("rollback the mixed batch")
+	if _, err := kernel.ApplyWithCommit(ctx, batch, func(core.App, mutation.Receipt) error { return rollback }); !errors.Is(err, rollback) {
+		t.Fatalf("mixed batch rollback: %v", err)
+	}
+	rolledBack, err := app.FindRecordById(collection, recordID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if files := rolledBack.GetStringSlice(imagesName); rolledBack.GetString(titleName) != record.GetString(titleName) || len(files) != 1 || files[0] != storedNames[0] {
+		t.Fatalf("rollback changed the title or original image: %q %v", rolledBack.GetString(titleName), files)
+	}
+	var one [1]byte
+	for _, download := range []*attachments.Download{originalHeld, thumbnailHeld} {
+		if _, err := io.ReadFull(download.Reader, one[:]); err != nil {
+			t.Fatalf("rollback retired an active reader: %v", err)
+		}
+	}
+	assertRecordCount(t, app, "vibetable_attachment_versions", 0)
+	if _, err := kernel.Apply(ctx, batch); err != nil {
+		t.Fatalf("ordinary update then image replacement: %v", err)
+	}
+	manager.Drop("batch_image")
+	for _, download := range []*attachments.Download{originalHeld, thumbnailHeld} {
+		if _, err := download.Reader.Read(one[:]); !errors.Is(err, io.ErrClosedPipe) {
+			t.Fatalf("committed mixed batch left a reader live: %v", err)
+		}
+	}
+	oldCache, err := fsys.List(record.BaseFilesPath() + "/thumbs_" + storedNames[0] + "/")
+	if err != nil || len(oldCache) != 0 {
+		t.Fatalf("old thumbnail files remain: %v %v", oldCache, err)
+	}
+	if exists, err := fsys.Exists(managedKey); err != nil || exists {
+		t.Fatalf("old original remains: %t %v", exists, err)
+	}
+	report, err = manager.Integrity(ctx, app)
+	if err != nil || !report.Valid {
+		t.Fatalf("mixed batch integrity: %+v %v", report, err)
+	}
+	record, err = app.FindRecordById(collection, recordID)
+	if err != nil || record.GetString(titleName) != "updated before replacing image" {
+		t.Fatalf("mixed batch ordinary update: %v", err)
+	}
+	refs, err = manager.Refs(ctx, app, execution, record, imagesID)
+	if err != nil || len(refs) != 1 || refs[0].StoredName == storedNames[0] {
+		t.Fatalf("mixed batch new image: %v %v", refs, err)
+	}
+	assertRecordCount(t, app, "vibetable_attachment_versions", 1)
+	// Remove the record after the decoder has opened its output writer:
+	// unlike the earlier hook this is inside PocketBase, with the source still open.
 	entered, unblock := make(chan struct{}), make(chan struct{})
 	release := sync.OnceFunc(func() { close(unblock) })
 	defer release()
@@ -1040,7 +1109,7 @@ func TestManagedAttachmentDirectOriginalCachedThumbnailAndExplicitIntegrity(
 	if err != nil || len(oldObjects) != 0 {
 		t.Fatalf("record file objects remain: %v %v", oldObjects, err)
 	}
-	assertRecordCount(t, app, "vibetable_attachment_versions", 1)
+	assertRecordCount(t, app, "vibetable_attachment_versions", 2)
 	assertRecordCount(t, app, "vibetable_attachment_meta", 0)
 	report, err = manager.Integrity(ctx, app)
 	if err != nil || !report.Valid {

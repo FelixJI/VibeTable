@@ -6,6 +6,8 @@ import (
 
 	"github.com/pocketbase/pocketbase/core"
 	"github.com/pocketbase/pocketbase/tools/filesystem"
+
+	"github.com/vibetable/vibetable/sidecar/internal/mutation"
 )
 
 // A reader is registered in the same database transaction that validates its member.
@@ -21,6 +23,33 @@ func workspaceReads(app core.App) *activeReads {
 	return app.Store().GetOrSet("vibetable.managedAttachmentReads", func() any {
 		return &activeReads{keys: make(map[string]map[*objectRead]struct{})}
 	}).(*activeReads)
+}
+
+// RetireRemovedReadersOnCommit registers before any record Save in this batch.
+// PocketBase queues one callback per Save, but each callback observes the final
+// file state of its record. Prepare validates every selected member before commit.
+func (manager *Manager) RetireRemovedReadersOnCommit(app core.App, collection *core.Collection, operations []mutation.NormalizedOperation) {
+	var removed []string
+	for _, op := range operations {
+		if op.Attachment == nil {
+			continue
+		}
+		for _, name := range op.Attachment.RemoveStoredNames {
+			removed = append(removed, collection.BaseFilesPath()+"/"+*op.RecordID+"/"+name)
+		}
+	}
+	if len(removed) == 0 {
+		return
+	}
+	reads := workspaceReads(app)
+	app.TxInfo().OnComplete(func(commitErr error) error {
+		if commitErr == nil {
+			for _, key := range removed {
+				reads.retire(key)
+			}
+		}
+		return nil
+	})
 }
 
 func (reads *activeReads) track(key string, stop func()) func() {

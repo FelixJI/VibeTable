@@ -297,23 +297,6 @@ func (manager *Manager) Prepare(
 		files = append(files, file)
 		remaining = append(remaining, file)
 	}
-	if len(change.RemoveStoredNames) != 0 {
-		tx := app.TxInfo()
-		if tx == nil {
-			return nil, attachmentError("mutation.attachment.storage_failed", "attachment removal requires a transaction", false)
-		}
-		reads := workspaceReads(app)
-		// Register before the record is saved: our callback runs after commit,
-		// before PocketBase's file field deletes removed objects.
-		tx.OnComplete(func(commitErr error) error {
-			if commitErr == nil {
-				for _, name := range change.RemoveStoredNames {
-					reads.retire(record.BaseFilesPath() + "/" + name)
-				}
-			}
-			return nil
-		})
-	}
 	record.Set(field.Identity.PhysicalName, remaining)
 	if err := manager.fault("after_prepare"); err != nil {
 		return nil, attachmentError(

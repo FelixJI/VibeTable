@@ -127,6 +127,9 @@ func (kernel *Kernel) ApplyPlan(ctx context.Context, requests []Request, authori
 			if err := kernel.validateGlobalGuard(ctx, tx, preview.Definition, collection, request, preview.Operations); err != nil {
 				return err
 			}
+			if kernel.attachments != nil {
+				kernel.attachments.RetireRemovedReadersOnCommit(tx, collection, preview.Operations)
+			}
 			if touched[request.TableID] == nil {
 				touched[request.TableID] = map[string]bool{}
 			}
