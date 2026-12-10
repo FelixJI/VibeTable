@@ -307,7 +307,7 @@ if (after.stale!.length) throw new Error("读取期间来源已变化，请重�
 
 插件在设置页调用 `client.services.configure({name, origin})`。宿主向用户显示插件和目标服务，确认后返回 `serviceId` 以及规范化的 `origin`。同一插件安装在同一工作区可复用已确认的配置。要连接另一个 origin，请配置一个新名称。服务可以是用户指定的本机或局域网 HTTP 地址，也可以是通过正常证书验证的 HTTPS 地址。
 
-在插件的凭据输入流程中调用 `client.secrets.set({serviceId, name, value})`，仅保存它返回的 `secretRef`。按相同名称更新凭据，或用 `client.secrets.delete({serviceId, secretRef})` 删除。宿主使用 Windows 当前用户保护凭据，并在向已确认的服务发请求时注入指定头。设置界面用密码输入框，提交后清空输入。普通插件设置只需保存服务引用和凭据引用。
+在插件的凭据输入流程中调用 `client.secrets.set({serviceId, name, value})`，仅保存它返回的 `secretRef`。按相同名称更新凭据，或用 `client.secrets.delete({serviceId, secretRef})` 删除。宿主使用 Windows 当前用户保护凭据，并在向已确认的服务发请求时注入指定头。凭据用作 HTTP 头，允许 1 至 8192 个可打印 ASCII 字符。设置界面用密码输入框，提交后清空输入。普通插件设置只需保存服务引用和凭据引用。
 
 ```ts
 const response = await client.network.request({

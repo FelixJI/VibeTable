@@ -30,6 +30,7 @@ public sealed class PluginServiceVaultTests
         var first = new PluginServiceVault(root.Path, Confirm);
         var binding = await Configure(first, surface, origin: "HTTPS://SERVICE.EXAMPLE:443/");
         string reference = first.SetSecret(surface, binding.ServiceId, "token", "fictional-token-one", Commit);
+        Assert.ThrowsExactly<PluginSurfacePolicyException>(() => first.SetSecret(surface, binding.ServiceId, "token", "非 ASCII", Commit));
         var second = new PluginServiceVault(root.Path, Confirm);
         var restarted = surface with { SurfaceToken = "second", Context = surface.Context! with { SessionGeneration = 2 } };
         Assert.AreEqual(binding, await Configure(second, restarted));

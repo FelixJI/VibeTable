@@ -263,7 +263,7 @@ export function createSurfaceClient(surfaceToken: string, transport?: SurfaceTra
     else request.resolve(reply.result);
   };
   channel.addEventListener("message", receive);
-  function call<T>(method: string, params: unknown, signal?: AbortSignal, onSent?: () => void): Promise<T> {
+  function call<T>(method: string, params: unknown, signal?: AbortSignal, onSent?: () => void, timeoutMs?: number): Promise<T> {
     if (closed) return Promise.reject(new PluginCapabilityError("plugin_surface_closed", "Plugin surface closed."));
     // Releases stay admissible while the normal budget is full, exactly like the Host admits them.
     const releaseMethod = method === "data.unsubscribe" || method === "data.releaseCursor" || method === "dataset.release" || method === "snapshot.release" || method === "documentDiff.close" || method === "network.close";
@@ -294,7 +294,7 @@ export function createSurfaceClient(surfaceToken: string, transport?: SurfaceTra
         cleanup();
         cancel();
         reject(new PluginCapabilityError(method === "mutation.submit" || method === "transaction.submit" || method === "transaction.configure" || method === "file.write" || method === "output.save" || method === "dataset.export" ? "plugin_commit_unknown" : "plugin_timeout", "Request deadline exceeded; no automatic retry."));
-      }, method === "documentDiff.open" ? DOCUMENT_DIFF_LIMITS.openTimeoutMs : method === "services.configure" || method === "network.send" || method === "network.read" || method === "mutation.submit" || method === "transaction.submit" || method === "transaction.configure" || method === "output.save" || method === "file.pickRead" || method === "file.pickWrite" || method === "data.import.start" || method === "data.export.start" || method === "dataset.export" || method === "attachments.previewChange" ? 125_000 : 20_000);
+      }, timeoutMs ?? (method === "documentDiff.open" ? DOCUMENT_DIFF_LIMITS.openTimeoutMs : method === "services.configure" || method === "mutation.submit" || method === "transaction.submit" || method === "transaction.configure" || method === "output.save" || method === "file.pickRead" || method === "file.pickWrite" || method === "data.import.start" || method === "data.export.start" || method === "dataset.export" || method === "attachments.previewChange" ? 125_000 : 20_000));
       pending.set(requestId, { method, resolve: value => resolve(value as T), reject, timer, cleanup });
       signal?.addEventListener("abort", cancel, { once: true });
       try { channel!.postMessage({ contract: SURFACE_API_CONTRACT, surfaceToken, requestId, method, params }); onSent?.(); }
@@ -581,7 +581,7 @@ export function createSurfaceClient(surfaceToken: string, transport?: SurfaceTra
   const outputs = createSurfaceOutputClient(call, release);
   const datasets = createSurfaceDatasets(call, release);
   const snapshots = createSurfaceSnapshot(call, release);
-  const external = createExternalServices(call, release);
+  const external = createExternalServices((method, params, signal, deadline) => call(method, params, signal, undefined, deadline), release);
   const diffs = createSurfaceDocumentDiff(call, release);
   const adoptContext = (context: WireCommandContext): CommandContext => {
     // The Host is the phase authority; a Host without the lifecycle contract never pre-warms. The

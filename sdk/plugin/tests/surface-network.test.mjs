@@ -99,3 +99,22 @@ test("iterator break, abort and a failed send close the handle without replaying
     client.dispose();
   }
 });
+
+test("a long service deadline covers admission and upload; an unread response expires locally", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { client, calls } = fixture(({ method }, answer) => {
+    if (method === "network.open" || method === "network.write") {
+      t.mock.timers.tick(21_000);
+      answer(method === "network.open" ? { requestId: "r" } : { accepted: true });
+    } else if (method === "network.send") answer({ status: 204, headers: {} });
+    else if (method === "network.close") answer({ closed: true });
+  });
+  const response = await client.network.request({ ...request, body: Uint8Array.of(1), timeoutMs: 120_000 });
+  assert.equal(calls.some(x => x.method === "request.cancel"), false);
+  t.mock.timers.tick(120_000);
+  assert.equal(calls.filter(x => x.method === "network.close").length, 1);
+  await assert.rejects(response.body[Symbol.asyncIterator]().next(), errorCode("plugin_timeout"));
+  await response.close();
+  client.dispose();
+  assert.equal(calls.filter(x => x.method === "network.close").length, 1);
+});

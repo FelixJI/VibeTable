@@ -1,7 +1,7 @@
 import { PluginCapabilityError } from "./capabilities.js";
 
 type Options = { readonly signal?: AbortSignal };
-type Call = <T>(method: string, params: unknown, signal?: AbortSignal) => Promise<T>;
+type Call = <T>(method: string, params: unknown, signal?: AbortSignal, timeoutMs?: number) => Promise<T>;
 type Release = (method: string, params: unknown) => void;
 
 export interface PluginServiceBinding {
@@ -90,14 +90,24 @@ export function createExternalServices(call: Call, release: Release) {
         throw new PluginCapabilityError("plugin_capability_invalid", "Expected request bytes.");
       }
       if (body && body.length > maxUpload) throw new PluginCapabilityError("plugin_message_too_large", "Upload is too large.");
+      const duration = timeoutMs ?? 30_000;
+      if (!Number.isInteger(duration) || duration < 1 || duration > 120_000) {
+        throw new PluginCapabilityError("plugin_capability_invalid", "Invalid service timeout.");
+      }
+      const deadline = performance.now() + duration;
+      const budget = () => Math.max(1, Math.ceil(deadline - performance.now()));
       const bytes = body?.slice();
-      const result = await call("network.open", { serviceId, url, method, headers, timeoutMs }, signal);
+      const result = await call("network.open", { serviceId, url, method, headers, timeoutMs }, signal, budget());
       if (!isRecord(result) || !isId(result.requestId) || owned.has(result.requestId)) throw protocol();
       const requestId = result.requestId;
       let closed = false;
+      let timedOut = false;
+      let expiry: ReturnType<typeof setTimeout> | undefined;
+      const timeout = () => new PluginCapabilityError("plugin_timeout", "Service request timed out.");
       let closing: Promise<void> | undefined;
       function forget() {
         closed = true;
+        clearTimeout(expiry);
         signal?.removeEventListener("abort", abandon);
         owned.delete(requestId);
       }
@@ -108,6 +118,7 @@ export function createExternalServices(call: Call, release: Release) {
       }
       function check() {
         if (signal?.aborted) throw cancelled();
+        if (timedOut) throw timeout();
         if (closed || closing || disposed) throw stale();
       }
       async function close(): Promise<void> {
@@ -121,16 +132,20 @@ export function createExternalServices(call: Call, release: Release) {
         await closing;
       }
       owned.set(requestId, abandon);
-      signal?.addEventListener("abort", abandon, { once: true });
+      const expire = () => { timedOut = true; abandon(); };
+      const remaining = deadline - performance.now();
+      if (remaining > 0) expiry = setTimeout(expire, Math.ceil(remaining));
+      else expire();
+      if (!closed) signal?.addEventListener("abort", abandon, { once: true });
       try {
         check();
         for (let offset = 0; bytes && offset < bytes.length; offset += blockSize) {
           const data = encode(bytes.subarray(offset, offset + blockSize));
-          const written = await call("network.write", { requestId, data }, signal);
+          const written = await call("network.write", { requestId, data }, signal, budget());
           check();
           if (!isRecord(written) || written.accepted !== true) throw protocol();
         }
-        const response = await call("network.send", { requestId }, signal);
+        const response = await call("network.send", { requestId }, signal, budget());
         check();
         if (!isRecord(response) || typeof response.status !== "number" || !Number.isInteger(response.status)
           || response.status < 100 || response.status > 599 || !isRecord(response.headers)) throw protocol();
@@ -144,7 +159,7 @@ export function createExternalServices(call: Call, release: Release) {
           try {
             while (true) {
               check();
-              const block = await call("network.read", { requestId }, signal);
+              const block = await call("network.read", { requestId }, signal, budget());
               check();
               if (!isRecord(block) || typeof block.done !== "boolean") throw protocol();
               const chunk = decode(block.data);
@@ -156,6 +171,7 @@ export function createExternalServices(call: Call, release: Release) {
             }
           } catch (err) {
             if (signal?.aborted) throw cancelled();
+            if (timedOut) throw timeout();
             throw err;
           } finally {
             if (!closed && !closing) await close();
@@ -175,6 +191,7 @@ export function createExternalServices(call: Call, release: Release) {
       } catch (err) {
         abandon();
         if (signal?.aborted) throw cancelled();
+        if (timedOut) throw timeout();
         throw err;
       }
     },

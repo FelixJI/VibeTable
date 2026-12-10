@@ -9,6 +9,7 @@ const PLUGIN = "com.vibetable.e2e.network-gateway";
 const OTHER = "com.vibetable.e2e.network-gateway-other";
 const BINARY_LENGTH = 65536 + 257;
 const SECRET_NAME = "synthetic-http-token";
+const HOST_PLUGIN_REQUEST = "PluginSurfaceAPI: received isolated frame request; owner=Host/Go; worker=false";
 const INVALID = "plugin_capability_invalid";
 const upload = Buffer.alloc(BINARY_LENGTH);
 for (let index = 0; index < upload.length; index++) {
@@ -103,6 +104,10 @@ async function waitForFixtureClose(service, route) {
   throw new Error("gateway did not close the fixture response for " + route);
 }
 
+function containsSecret(contents, secret) {
+  return contents.includes(Buffer.from(secret)) || contents.includes(Buffer.from(secret, "utf16le"));
+}
+
 async function includesSecret(directory, secret) {
   const entries = await fs.readdir(directory, { withFileTypes: true }).catch(error => {
     if (error.code === "ENOENT") return [];
@@ -111,12 +116,14 @@ async function includesSecret(directory, secret) {
   for (const entry of entries) {
     if (!entry.isFile() || !/\.(?:jsonl?|log|txt)$/i.test(entry.name)) continue;
     const contents = await fs.readFile(path.join(directory, entry.name));
-    if (contents.includes(Buffer.from(secret)) || contents.includes(Buffer.from(secret, "utf16le"))) return true;
+    if (containsSecret(contents, secret)) return true;
   }
   return false;
 }
 
 export async function runPluginNetworkGateway(page, recorder, runtime) {
+  // The product runner places local-data directly inside Host's readiness directory.
+  const hostTracePath = path.join(path.dirname(runtime.dataRoot), "vibetable-trace.log");
   const capture = await listenGatewayFixture();
   try {
     const service = await listenGatewayFixture(capture.origin);
@@ -167,7 +174,11 @@ export async function runPluginNetworkGateway(page, recorder, runtime) {
       service.setExpectedSecret(syntheticSecret);
       const reused = await value({ action: "configure", name: "binary", origin: service.origin });
       recorder.check("approved origin reuses the same service ID without another input", reused.serviceId === serviceId);
+      const beforeSet = (await fs.stat(hostTracePath)).size;
       const secret = await value({ action: "set", serviceId, name: SECRET_NAME });
+      const afterSet = await fs.readFile(hostTracePath);
+      recorder.check("the real Host trace records frame request metadata during credential registration",
+        afterSet.subarray(beforeSet).includes(HOST_PLUGIN_REQUEST));
       recorder.check("secrets expose only an opaque write/delete API and ordinary storage has no key",
         typeof secret.secretRef === "string" && Object.keys(secret).join(",") === "secretRef"
         && !JSON.stringify(secret).includes(syntheticSecret)
@@ -250,12 +261,15 @@ export async function runPluginNetworkGateway(page, recorder, runtime) {
       await fs.writeFile(path.join(runtime.evidenceDir, "52-network-gateway.json"),
         JSON.stringify({ service: service.requests, redirectTarget: capture.requests }, null, 2));
       if (syntheticSecret) {
-        const [logLeak, evidenceLeak] = await Promise.all([
+        const [logLeak, evidenceLeak, hostTrace] = await Promise.all([
           includesSecret(path.join(runtime.dataRoot, "logs"), syntheticSecret),
           includesSecret(runtime.evidenceDir, syntheticSecret),
+          fs.readFile(hostTracePath),
         ]);
-        recorder.check("the synthetic credential is absent from renderer console, runtime logs and text evidence",
-          !consoleLeak && !logLeak && !evidenceLeak, { consoleLeak, logLeak, evidenceLeak });
+        const hostTraceLeak = containsSecret(hostTrace, syntheticSecret);
+        recorder.check("the synthetic credential is absent from renderer console, Host trace, runtime logs and text evidence",
+          !consoleLeak && !hostTraceLeak && !logLeak && !evidenceLeak,
+          { consoleLeak, hostTraceLeak, logLeak, evidenceLeak });
       }
     }
   } finally {

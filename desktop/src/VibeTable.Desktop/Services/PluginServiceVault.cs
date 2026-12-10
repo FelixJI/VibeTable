@@ -63,7 +63,7 @@ internal sealed class PluginServiceVault(
     {
         Owner owner = GetOwner(surface);
         ValidateName(name);
-        if (string.IsNullOrEmpty(value) || value.Any(char.IsControl) || Encoding.UTF8.GetByteCount(value) > 8192)
+        if (string.IsNullOrEmpty(value) || !PluginServiceHttpExchange.IsHeaderValue(value))
             throw Error();
         string reference = Guid.NewGuid().ToString("N");
         useCurrent(() => Transaction(owner, services =>

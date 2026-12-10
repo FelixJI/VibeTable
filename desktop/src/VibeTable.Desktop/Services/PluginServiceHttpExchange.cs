@@ -95,7 +95,7 @@ internal sealed class PluginServiceHttpExchange
         name.StartsWith("X-Forwarded-", StringComparison.OrdinalIgnoreCase);
 
     private static bool IsToken(char c) => char.IsAsciiLetterOrDigit(c) || "!#$%&'*+-.^_`|~".Contains(c);
-    private static bool IsHeaderValue(string text) => text.Length <= 8192 && text.All(c => c is >= ' ' and <= '~');
+    internal static bool IsHeaderValue(string text) => text.Length <= 8192 && text.All(c => c is >= ' ' and <= '~');
 
     private static void ValidateHeaders(JsonElement headers, string sessionHeader)
     {
