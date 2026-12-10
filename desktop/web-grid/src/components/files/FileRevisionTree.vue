@@ -694,7 +694,7 @@ const diffExportMessage = computed(() => {
 .file-revision-tree { min-height: 0; }
 .diff-details { padding: 12px; }
 .diff-details article { margin: 10px 0; }
-.diff-details article.diff-current { outline: 2px solid var(--vt-accent, #4c6ef5); outline-offset: 4px; border-radius: 4px; }
+.diff-details article.diff-current { outline: 2px solid var(--vt-focus-ring); outline-offset: 4px; border-radius: 4px; }
 .diff-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 8px; }
 .diff-filter { display: inline-flex; align-items: center; gap: 6px; font-size: var(--vt-font-caption); color: var(--vt-fg-muted); }
 .diff-filter select { max-width: 180px; }
@@ -711,10 +711,10 @@ const diffExportMessage = computed(() => {
 .diff-coverage-details { margin: 8px 0; font-size: var(--vt-font-caption); color: var(--vt-fg-muted); }
 .diff-coverage-details summary { cursor: pointer; }
 .diff-coverage { padding-left: 18px; }
-.diff-coverage li[data-coverage-status="partial"], .diff-coverage li[data-coverage-status="notCovered"] { color: var(--vt-fg, inherit); font-weight: 520; }
-.diff-coverage-warning { color: var(--vt-warning, #b7791f); font-weight: 520; }
+.diff-coverage li[data-coverage-status="partial"], .diff-coverage li[data-coverage-status="notCovered"] { color: var(--vt-fg); font-weight: 520; }
+.diff-coverage-warning { color: var(--vt-color-warning); font-weight: 520; }
 .diff-details > p[role="status"], .diff-details > p[role="alert"] { font-size: var(--vt-font-caption); margin: 4px 0; }
-.diff-details > p[role="alert"] { color: var(--vt-danger, #b23a48); }
+.diff-details > p[role="alert"] { color: var(--vt-color-danger); }
 .file-revision-tree > header {
   display: flex;
   align-items: flex-start;
