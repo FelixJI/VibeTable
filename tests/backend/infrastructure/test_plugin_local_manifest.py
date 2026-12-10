@@ -54,6 +54,16 @@ def _entries(**manifest_updates: Any) -> list[tuple[str, bytes]]:
     ]
 
 
+@pytest.mark.parametrize("include_permissions", [False, True])
+def test_optional_permissions_preserve_original_manifest(include_permissions: bool) -> None:
+    entries = _entries(permissions={})
+    manifest = json.loads(entries[0][1])
+    if not include_permissions:
+        del manifest["permissions"]
+    entries[0] = ("manifest.json", json.dumps(manifest).encode())
+    assert validate_plugin_manifest(entries) == manifest
+
+
 def test_accepts_local_worker_with_mutation_and_network_capabilities() -> None:
     manifest = validate_plugin_manifest(_entries())
 

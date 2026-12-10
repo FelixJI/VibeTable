@@ -152,8 +152,8 @@ func TestTransactionAuthorityReadsRemainBoundedWithinOneTransaction(t *testing.T
 	}
 	lock.Lock()
 	defer lock.Unlock()
-	if history <= previousHistory {
-		t.Fatal("a new unchanged transaction reused the previous transaction's model history")
+	if history != 0 || previousHistory != 0 {
+		t.Fatalf("ordinary authorization replayed model history: first=%d now=%d", previousHistory, history)
 	}
 }
 
@@ -204,17 +204,11 @@ func TestTransactionAuthorityRefreshesAfterWritesAndTransactionEnd(t *testing.T)
 						return err
 					}
 				case "schema":
-					table, err := schemaexecution.Describe(t.Context(), tx, tableID)
+					record, err := tx.FindFirstRecordByData("vibetable_tables", "table_id", tableID)
 					if err != nil {
 						return err
 					}
-					collection, err := tx.FindCollectionByNameOrId(table.CollectionID)
-					if err != nil {
-						return err
-					}
-					field, _ := table.Field(f.model.Bindings["headers"].Fields["code"])
-					collection.Fields.GetById(field.Identity.ProviderFieldID).SetHidden(true)
-					if err := tx.Save(collection); err != nil {
+					if err := tx.Delete(record); err != nil {
 						return err
 					}
 				case "ddl":
@@ -225,13 +219,18 @@ func TestTransactionAuthorityRefreshesAfterWritesAndTransactionEnd(t *testing.T)
 					if err := authorize(authorityCtx, tx, tableID, "insert"); err != nil {
 						return err
 					}
-					if history.Load() <= before {
-						t.Fatal("DDL without DML did not refresh model authorization")
+					if history.Load() != before {
+						t.Fatal("ordinary identity replayed model history after DDL")
 					}
 					return rollback
 				}
-				if err := authorize(authorityCtx, tx, tableID, "insert"); err == nil {
-					t.Fatal("same-transaction authority change reused an old grant")
+				authorizationErr := authorize(authorityCtx, tx, tableID, "insert")
+				if change == "history" {
+					if authorizationErr != nil {
+						t.Fatalf("ordinary identity replayed unrelated model progress: %v", authorizationErr)
+					}
+				} else if authorizationErr == nil {
+					t.Fatal("same-transaction authority change reused stale identity or table registration")
 				}
 				if change == "savepoint" {
 					if _, err := tx.DB().NewQuery("ROLLBACK TO authority_test").Execute(); err != nil {
@@ -269,65 +268,52 @@ func TestTransactionAuthorityRefreshesAfterWritesAndTransactionEnd(t *testing.T)
 	}
 }
 
-func TestTransactionAuthorityCannotRetainSavepointPermissionExpansion(t *testing.T) {
-	for _, warm := range []bool{false, true} {
-		t.Run(map[bool]string{false: "first-read-after-write", true: "already-cached"}[warm], func(t *testing.T) {
-			f := newTransactionFixture(t)
-			ctx := withTransactionAuthority(t.Context(), f.workspace, f.input)
-			authorize := transactionAuthorize(f.input, f.workspace)
-			const target = "synthetic-unbound-table"
-			err := f.pb.RunInTransaction(func(tx core.App) error {
-				if err := beginTransactionAuthority(ctx, tx); err != nil {
-					return err
-				}
-				if warm {
-					if err := authorize(ctx, tx, f.model.Bindings["headers"].TableID, "insert"); err != nil {
-						return err
-					}
-				}
-				if err := authorize(t.Context(), tx, target, "insert"); err == nil {
-					t.Fatal("baseline installation already grants the expansion target")
-				}
-				if _, err := tx.DB().NewQuery("SAVEPOINT expand_authority").Execute(); err != nil {
-					return err
-				}
-				record, err := tx.FindFirstRecordByFilter("vibetable_plugin_records", "kind='installation' && project_key={:project} && plugin_id={:plugin}", dbx.Params{"project": f.input.ProjectKey, "plugin": f.input.PluginID})
-				if err != nil {
-					return err
-				}
-				raw, err := json.Marshal(record.GetRaw("payload_json"))
-				if err != nil {
-					return err
-				}
-				var installed map[string]any
-				if err := json.Unmarshal(raw, &installed); err != nil {
-					return err
-				}
-				installed["manifest"].(map[string]any)["permissions"].(map[string]any)["data"] = []pluginReadGrant{{Collection: target, Operations: []string{"create"}, Fields: []string{"id"}}}
-				record.Set("payload_json", installed)
-				if err := tx.Save(record); err != nil {
-					return err
-				}
-				if err := authorize(ctx, tx, target, "insert"); err != nil {
-					return err
-				}
-				if _, err := tx.DB().NewQuery("ROLLBACK TO expand_authority").Execute(); err != nil {
-					return err
-				}
-				if err := authorize(ctx, tx, target, "insert"); err == nil {
-					t.Fatal("rolled-back permission expansion retained a usable grant")
-				}
-				return nil
-			})
-			if err != nil {
-				t.Fatal(err)
-			}
-		})
+func TestTransactionAuthorityCannotRetainSavepointInstallationEnable(t *testing.T) {
+	f := newTransactionFixture(t)
+	store := pluginstore.New(f.pb, f.workspace)
+	disabled, err := store.SetEnabled(t.Context(), f.input.ProjectKey, f.input.PluginID, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var snapshot pluginInstallation
+	if err := json.Unmarshal(disabled, &snapshot); err != nil || snapshot.Status != "disabled" {
+		t.Fatalf("disable did not persist: %+v %v", snapshot, err)
+	}
+	input := f.input
+	input.InstallationRevision = snapshot.Revision + 1
+	ctx := withTransactionAuthority(t.Context(), f.workspace, input)
+	authorize := transactionAuthorize(input, f.workspace)
+	table := f.model.Bindings["headers"].TableID
+	if err := f.pb.RunInTransaction(func(tx core.App) error {
+		if err := beginTransactionAuthority(ctx, tx); err != nil {
+			return err
+		}
+		if err := authorize(ctx, tx, table, "insert"); surfaceErrorCode(t, err) != "plugin_read_denied" {
+			t.Fatalf("disabled installation initially admitted: %v", err)
+		}
+		if _, err := tx.DB().NewQuery("SAVEPOINT enable_authority").Execute(); err != nil {
+			return err
+		}
+		if _, err := pluginstore.New(tx, f.workspace).SetEnabled(ctx, input.ProjectKey, input.PluginID, true); err != nil {
+			return err
+		}
+		if err := authorize(ctx, tx, table, "insert"); err != nil {
+			return err
+		}
+		if _, err := tx.DB().NewQuery("ROLLBACK TO enable_authority").Execute(); err != nil {
+			return err
+		}
+		if err := authorize(ctx, tx, table, "insert"); surfaceErrorCode(t, err) != "plugin_read_denied" {
+			t.Fatalf("rolled-back enable retained a usable installation: %v", err)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
 	}
 }
 
 func TestTransactionAuthorityHookChangesFailAtomically(t *testing.T) {
-	for _, change := range []string{"installation", "history", "epoch", "cancel"} {
+	for _, change := range []string{"installation", "replacement", "epoch", "cancel"} {
 		t.Run(change, func(t *testing.T) {
 			f := newTransactionFixture(t)
 			raw, err := f.call("transaction.preview", map[string]any{"plan": threeTablePlan()})
@@ -346,13 +332,12 @@ func TestTransactionAuthorityHookChangesFailAtomically(t *testing.T) {
 						if _, err := pluginstore.New(tx, f.workspace).SetEnabled(ctx, f.input.ProjectKey, f.input.PluginID, false); err != nil {
 							return nil, err
 						}
-					case "history":
-						installed, err := surfaceInstallation(ctx, tx, f.workspace, f.input)
-						if err != nil {
-							return nil, err
-						}
-						if _, err := pluginstore.New(tx, f.workspace).RecordAuditInTransaction(ctx, modelAudit(f.input, installed, "hook-malformed-authority-history", "model.progress", map[string]any{"contract": "invalid"})); err != nil {
-							return nil, err
+					case "replacement":
+						store := pluginstore.New(tx, f.workspace)
+						for _, enabled := range []bool{false, true} {
+							if _, err := store.SetEnabled(ctx, f.input.ProjectKey, f.input.PluginID, enabled); err != nil {
+								return nil, err
+							}
 						}
 					case "epoch":
 						f.epoch++

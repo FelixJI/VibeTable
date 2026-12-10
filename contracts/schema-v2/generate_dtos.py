@@ -364,7 +364,7 @@ def _generate_python(definitions: list[tuple[str, JsonObject]], root: JsonObject
         "",
         "from typing import Annotated, Literal",
         "",
-        "from pydantic import BaseModel, ConfigDict, Field, JsonValue",
+        "from pydantic import BaseModel, ConfigDict, Field, JsonValue, model_validator",
         "",
         "",
         "def _to_camel(value: str) -> str:",
@@ -392,6 +392,18 @@ def _generate_python(definitions: list[tuple[str, JsonObject]], root: JsonObject
             lines.append("    pass")
         for field, node in properties.items():
             lines.append(_python_property(field, node, required=field in required))
+        if name == "FileSpec":
+            lines.extend(
+                [
+                    "",
+                    '    @model_validator(mode="before")',
+                    "    @classmethod",
+                    "    def read_legacy_download_option(cls, value: object) -> object:",
+                    '        if isinstance(value, dict) and isinstance(value.get("protected"), bool):',
+                    '            return {key: item for key, item in value.items() if key != "protected"}',
+                    "        return value",
+                ]
+            )
         lines.extend(["", ""])
     root_union = _python_type({"oneOf": root["oneOf"]})
     lines.extend([f"type SchemaV2Document = {root_union}", ""])
@@ -480,6 +492,14 @@ def _generate_csharp(definitions: list[tuple[str, JsonObject]]) -> str:
             lines.append(f'    [JsonPropertyName("{field}")]')
             lines.append(
                 f"    {prefix}public {required_keyword}{field_type} {_pascal(field)} {{ get; init; }}"
+            )
+        if name == "FileSpec":
+            lines.extend(
+                [
+                    '    [JsonPropertyName("protected")]',
+                    "    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]",
+                    "    public bool LegacyDownloadOption { get => false; init { } }",
+                ]
             )
         lines.extend(["}", ""])
     return "\n".join(lines).rstrip() + "\n"

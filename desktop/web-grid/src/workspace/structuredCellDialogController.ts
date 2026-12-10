@@ -342,10 +342,10 @@ export function createStructuredCellDialogController(
     try {
       if (type === "file.uploadRequested") {
         await dependencies.bridge.request(type, context);
-      } else if (type === "file.replaceRequested") {
-        await dependencies.bridge.request(type, { ...context, storedName: storedName ?? "" });
       } else {
-        await dependencies.bridge.request(type, { ...context, storedName: storedName ?? "" });
+        const selected = state.attachment.files.find(item => item.storedName === storedName);
+        if (!selected) return;
+        await dependencies.bridge.request(type, { ...context, storedName: selected.storedName, attachmentId: selected.attachmentId });
       }
       if (epoch !== attachmentEpoch || !state.attachment.show) return;
       if (type === "file.removeRequested") {
@@ -394,6 +394,7 @@ export function createStructuredCellDialogController(
         fieldId,
         storedName,
         originalName: file.originalName,
+        attachmentId: file.attachmentId,
       });
       if (!isCurrent()) return;
       if (type === "file.previewRequested") {

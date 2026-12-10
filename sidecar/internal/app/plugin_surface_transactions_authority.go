@@ -13,15 +13,13 @@ type transactionAuthorityKey struct{}
 // Private to one transaction operation; any write invalidates the read snapshot,
 // including installation/schema changes made by synchronous record hooks.
 type transactionAuthorityReads struct {
-	workspace       string
-	input           pluginSurfaceAPIRequest
-	app             core.App
-	stamp           transactionAuthorityStamp
-	dirty           bool
-	installed       *pluginSurfaceInstallation
-	grantModel      *pluginmodel.State
-	schemaRevisions map[string]string
-	model           *pluginmodel.State
+	workspace string
+	input     pluginSurfaceAPIRequest
+	app       core.App
+	stamp     transactionAuthorityStamp
+	dirty     bool
+	installed *pluginSurfaceInstallation
+	model     *pluginmodel.State
 }
 
 type transactionAuthorityStamp struct {
@@ -56,7 +54,7 @@ func transactionAuthority(ctx context.Context, app core.App, workspace string, i
 		// total_changes does not decrease on ROLLBACK TO. Never rebuild a
 		// snapshot after a write, even if a later savepoint rolls that write back.
 		reads.dirty = true
-		reads.installed, reads.grantModel, reads.schemaRevisions, reads.model = nil, nil, nil, nil
+		reads.installed, reads.model = nil, nil
 		return nil, nil
 	}
 	return reads, nil
@@ -79,7 +77,7 @@ func beginTransactionAuthority(ctx context.Context, app core.App) error {
 	}
 	reads.app, reads.stamp, reads.dirty = app, stamp, false
 	app.TxInfo().OnComplete(func(error) error {
-		reads.app, reads.installed, reads.grantModel, reads.schemaRevisions, reads.model = nil, nil, nil, nil, nil
+		reads.app, reads.installed, reads.model = nil, nil, nil
 		return nil
 	})
 	return nil

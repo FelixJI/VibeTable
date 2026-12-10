@@ -23,10 +23,19 @@ async function run(kind: string): Promise<void> {
       output.textContent = JSON.stringify({ kind, status: "succeeded", bytes: content.length });
       return;
     }
+    let operations: Parameters<typeof api.mutation.preview>[0]["operations"] =
+      [{ kind: "create", values: kind === "denied" ? { forbidden: "must not write" } : {} }];
+    if (kind === "delete") {
+      const rows = await api.data.query({
+        contract: "vibetable.plugin-query.v2", collection: table.collection, fields: ["id"], pageSize: 1,
+      });
+      const primaryKey = String(rows.items[0].id);
+      operations = [{ kind: "delete", primaryKey, expectedDigest: rows.rowGuards[primaryKey] }];
+    }
     const preview = await api.mutation.preview({
       contract: "vibetable.surface-mutation-plan.v1", collection: table.collection,
       schemaRevision: table.schemaRevision,
-      operations: [{ kind: "create", values: kind === "denied" ? { forbidden: "must not write" } : {} }],
+      operations,
     });
     submitting = new AbortController(); cancel.disabled = false;
     const receipt = await api.mutation.submit(preview.planId, submitting.signal);

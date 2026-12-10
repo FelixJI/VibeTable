@@ -674,18 +674,6 @@
       "bridgeHost": true
     },
     {
-      "reference": {
-        "source": "product",
-        "method": "file.token"
-      },
-      "family": "core",
-      "status": "active",
-      "routerWeb": false,
-      "routerHost": false,
-      "bridgeWeb": true,
-      "bridgeHost": true
-    },
-    {
       "name": "file.uploadRequested",
       "family": "core",
       "status": "active",

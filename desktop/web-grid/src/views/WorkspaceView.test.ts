@@ -4868,7 +4868,6 @@ describe("WorkspaceView", () => {
         maxBytesPerFile: 1024,
         allowedMimeTypes: ["image/png"],
         thumbnailVariants: [],
-        protected: false,
       },
     };
     seedStructuredTablePage(column);
@@ -5080,7 +5079,6 @@ describe("WorkspaceView", () => {
         maxBytesPerFile: 1024,
         allowedMimeTypes: ["image/png"],
         thumbnailVariants: [],
-        protected: false,
       },
     });
 
@@ -5107,7 +5105,6 @@ describe("WorkspaceView", () => {
           maxBytesPerFile: 1024,
           allowedMimeTypes: ["image/png"],
           thumbnailVariants: [],
-          protected: false,
         },
       },
     });
@@ -5281,7 +5278,7 @@ describe("WorkspaceView", () => {
       mimeType: "image/png",
       size: 12,
       sha256: `sha256:${"b".repeat(64)}`,
-      downloadCapability: "download-1",
+      attachmentId: "ref-1",
       thumbnails: [],
     };
     const request = vi.fn(async (method: string) => {
@@ -5339,7 +5336,6 @@ describe("WorkspaceView", () => {
             maxBytesPerFile: 1024,
             allowedMimeTypes: ["image/png"],
             thumbnailVariants: [],
-            protected: false,
           },
         },
       });

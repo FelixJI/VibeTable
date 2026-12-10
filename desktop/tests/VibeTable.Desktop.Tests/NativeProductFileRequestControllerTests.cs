@@ -414,7 +414,7 @@ public sealed class NativeProductFileRequestControllerTests
                 .ToArray());
         Assert.AreEqual("report.pdf", host.AttachmentTargetSuggestions.Single());
         JsonElement save = gateway.AttachmentSaves.Single();
-        Assert.AreEqual("stored.pdf", save.GetProperty("storedName").GetString());
+        Assert.AreEqual("stable-reference", save.GetProperty("attachmentId").GetString());
         Assert.AreEqual(host.AttachmentTarget, save.GetProperty("outputPath").GetString());
         FakeWebReplySink.Reply download = sink.Replies.Single(
             reply => reply.Type == "file.downloadRequested");
@@ -716,6 +716,8 @@ public sealed class NativeProductFileRequestControllerTests
         }
         if (storedName is not null)
             payload["storedName"] = storedName;
+        if (storedName is not null)
+            payload["attachmentId"] = "stable-reference";
         if (originalName is not null)
             payload["originalName"] = originalName;
         return JsonSerializer.Serialize(payload);

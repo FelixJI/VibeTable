@@ -44,7 +44,6 @@ function size(value: number): string {
         max: policy.maxFiles,
         size: size(policy.maxBytesPerFile),
       }) }}</span>
-      <span v-if="policy.protected" class="protected">{{ t('attachment.protected') }}</span>
     </div>
     <ul v-if="files.length">
       <li v-for="(file, index) in files" :key="file.storedName">
@@ -102,7 +101,6 @@ function size(value: number): string {
 .attachments { display: grid; gap: 7px; min-width: 260px; }
 .attachments__policy { display: flex; align-items: center; gap: 8px; color: var(--vt-fg-muted); font-size: 11px; }
 .attachments__policy strong { color: var(--vt-fg); }
-.protected { padding: 2px 5px; border: 1px solid var(--vt-border); border-radius: 999px; }
 ul { display: grid; gap: 4px; margin: 0; padding: 0; list-style: none; }
 li { display: grid; grid-template-columns: 34px minmax(0, 1fr) repeat(4, auto); align-items: center; gap: 6px; padding: 6px; border: 1px solid var(--vt-border); border-radius: var(--vt-radius-sm); background: var(--vt-bg-subtle); }
 img { width: 34px; height: 34px; object-fit: cover; }

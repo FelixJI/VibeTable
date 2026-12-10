@@ -879,48 +879,6 @@
       ]
     },
     {
-      "id": "rpc.file-token-read",
-      "kind": "rpc",
-      "names": [
-        "file.token"
-      ],
-      "currentPath": [
-        "wpfHost",
-        "goSidecar",
-        "pocketBase"
-      ],
-      "currentRoute": "goSidecar",
-      "classification": "GO_AUTHORITY",
-      "targetOwner": "GO_AUTHORITY",
-      "authority": "GO_AUTHORITY",
-      "effects": {
-        "read": [
-          "file.token"
-        ],
-        "write": [],
-        "notification": [],
-        "state": []
-      },
-      "stateHolders": [
-        "goSidecar",
-        "pocketBase"
-      ],
-      "stateLifetime": "workspace",
-      "cancellation": "cooperative",
-      "timeout": "perHopBounded",
-      "productScenarios": [
-        "02-all-field-schema",
-        "07-attachment-history"
-      ],
-      "targetSlice": "L6",
-      "targetPr": null,
-      "deleteWhen": "Completed: file.token is registered directly with the Go attachment manager; no Python Product adapter remains.",
-      "evidence": [
-        "sidecar/internal/productrpc/attachment.go",
-        "sidecar/internal/app/attachment_routes.go"
-      ]
-    },
-    {
       "id": "rpc.grid-state",
       "kind": "rpc",
       "names": [

@@ -34,7 +34,7 @@ func TestPluginModelRepairCanonicalCompareAndHistory(t *testing.T) {
 	propose := func(id string) modelPreview {
 		return run("model.preview", modelPreviewRequest{Mode: "repair", Mappings: map[string]pluginmodel.Binding{"items": {TableID: field.TableID, Fields: map[string]string{"name": id}}}}).(modelPreview)
 	}
-	// Simulate legacy stale permissions. Ordinary data authority must refuse to issue grants.
+	// Simulate stale model metadata while retaining a current installation.
 	schema, err := schemaexecution.Describe(context.Background(), pb, field.TableID)
 	if err != nil {
 		t.Fatal(err)
@@ -52,8 +52,8 @@ func TestPluginModelRepairCanonicalCompareAndHistory(t *testing.T) {
 	if observation.Status != "stale" || len(observation.Diagnostics) != 1 || observation.Diagnostics[0].Path != "items.name" || observation.Diagnostics[0].Code != "plugin_model_field_access_denied" {
 		t.Fatalf("stale: %+v", observation)
 	}
-	if _, err := surfaceInstallation(context.Background(), pb, workspace, input); err == nil {
-		t.Fatal("stale model conferred data grants")
+	if _, err := surfaceInstallation(context.Background(), pb, workspace, input); err != nil {
+		t.Fatalf("stale model hid installation identity: %v", err)
 	}
 	available := func() []string {
 		catalog := run("model.catalog", map[string]string{}).(map[string]any)
@@ -86,7 +86,7 @@ func TestPluginModelRepairCanonicalCompareAndHistory(t *testing.T) {
 		t.Fatalf("replacement candidates: %v", ids)
 	}
 	a, b := propose(alternative.FieldID), propose(alternative.FieldID)
-	if principal, err := surfaceInstallation(t.Context(), pb, workspace, input); err == nil || len(principal.ModelGrants) != 0 {
+	if _, err := surfaceModelInstallation(t.Context(), pb, workspace, input); err == nil {
 		t.Fatal("reading catalog or previewing a replacement conferred data grants")
 	}
 	if len(a.Changes) != 1 || a.Changes[0].OldField != field.FieldID || a.Changes[0].NewField != alternative.FieldID || a.Status != "pending" {
@@ -99,9 +99,9 @@ func TestPluginModelRepairCanonicalCompareAndHistory(t *testing.T) {
 	if done.Bindings["items"].Fields["name"] != alternative.FieldID || done.Status != "completed" {
 		t.Fatalf("repair: %+v", done)
 	}
-	principal, err := surfaceInstallation(t.Context(), pb, workspace, input)
-	if err != nil || len(principal.ModelGrants) != 1 || principal.ModelGrants[0].Collection != field.TableID || !slices.Equal(principal.ModelGrants[0].Fields, []string{"id", alternative.FieldID}) {
-		t.Fatalf("approved data grants: %+v %v", principal.ModelGrants, err)
+	bound := modelBindings(t, pb, workspace, input)["items"]
+	if bound.TableID != field.TableID || bound.Fields["name"] != alternative.FieldID {
+		t.Fatalf("approved repair binding: %+v", bound)
 	}
 	if replay := run("model.commit", receipt(a.RequestID)).(pluginmodel.State); replay.RequestID != a.RequestID {
 		t.Fatal("retry changed repair")
@@ -198,8 +198,8 @@ func TestPluginModelPhysicalBindingDrift(t *testing.T) {
 					t.Fatalf("native blocked catalog: %+v", catalog)
 				}
 			}
-			if _, err := surfaceInstallation(t.Context(), pb, workspace, input); err == nil {
-				t.Fatal("drifted provider conferred grants")
+			if _, err := surfaceInstallation(t.Context(), pb, workspace, input); err != nil {
+				t.Fatalf("provider drift hid installation identity: %v", err)
 			}
 			if _, err := modelCall(t, pb, workspace, input, domain, "model.commit", map[string]string{"requestId": p.RequestID}); err == nil {
 				t.Fatal("stale completion replayed")
@@ -246,8 +246,8 @@ func TestPluginModelRelationMetadataDrift(t *testing.T) {
 					t.Fatalf("drift %s: %+v", drift, read)
 				}
 			}
-			if _, err := surfaceInstallation(t.Context(), pb, workspace, input); err == nil {
-				t.Fatal("invalid pair granted data access")
+			if _, err := surfaceInstallation(t.Context(), pb, workspace, input); err != nil {
+				t.Fatalf("invalid relationship mapping hid installation identity: %v", err)
 			}
 			for _, endpoint := range []struct{ entity, relation, scalar string }{{"people", "tickets", "name"}, {"tickets", "person", "title"}} {
 				binding := s.Bindings[endpoint.entity]
@@ -314,8 +314,8 @@ func TestPluginModelRelationTargetTableBindingDrift(t *testing.T) {
 	}) {
 		t.Fatalf("blocked catalog discarded related field diagnosis: %+v", page)
 	}
-	if _, err := surfaceInstallation(t.Context(), pb, workspace, input); err == nil {
-		t.Fatal("stale table granted data access")
+	if _, err := surfaceInstallation(t.Context(), pb, workspace, input); err != nil {
+		t.Fatalf("stale table hid installation identity: %v", err)
 	}
 	if _, err := modelCall(t, pb, workspace, input, domain, "model.commit", req); err == nil {
 		t.Fatal("obsolete completion admitted")

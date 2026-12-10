@@ -11,6 +11,7 @@ export interface DataGrant {
 export interface OfflineHostOptions {
   readonly context?: Partial<CommandContext>;
   readonly permissions?: {
+    /** Historical manifest metadata. Registered descriptions determine ordinary business access. */
     readonly data?: readonly DataGrant[];
     readonly files?: readonly ("pickRead" | "pickWrite")[];
     readonly privateStorage?: boolean;
@@ -96,17 +97,9 @@ export function createOfflineHost(options: OfflineHostOptions = {}): OfflineHost
     selectedKeys: [], querySnapshot: null, locale: "zh-CN", theme: "light",
     density: "comfortable", user: {}, hostVersion: "unknown", surfacePhase: "foreground", ...options.context,
   };
-  const grant = (collection: string, operation: "read" | "query") =>
-    options.permissions?.data?.find(item => item.operations.includes(operation)
-      && (item.collection === collection || (item.collection === "$active" && collection === context.collection)));
   const requireV2 = (state: ExecutionState) => {
     if (!["2.x", "3.x"].includes(options.pluginApi ?? "1.x")) reject("plugin_api_unsupported", "plugin API v2 was not declared");
     if (state.cancelRequested) reject("plugin_cancel_requested", "plugin cancellation requested");
-  };
-  const requireQueryGrant = (collection: string) => {
-    const permission = grant(collection, "query");
-    if (!permission?.operations.includes("read")) reject("plugin_read_denied", "plugin read permission is unavailable");
-    return permission;
   };
   const capabilitiesFor = (state: ExecutionState): OfflineDataCapabilities => ({
     context: { read: async () => structuredClone(context) },
@@ -120,21 +113,18 @@ export function createOfflineHost(options: OfflineHostOptions = {}): OfflineHost
         const descriptions = Object.values(options.descriptions ?? {});
         if (request.collection === undefined) {
           return { contract: "vibetable.plugin-data.v2", tables: descriptions
-            .filter(table => grant(table.collection, "query")?.operations.includes("read"))
             .map(({ collection, displayName, schemaRevision }) => ({ collection, displayName, schemaRevision })) };
         }
-        const permission = requireQueryGrant(request.collection);
         const table = options.descriptions?.[request.collection];
-        if (!table) reject("plugin_read_denied", "plugin read permission is unavailable");
-        return { ...table!, fields: table!.fields.filter(field => permission.fields.includes("*")
-          || permission.fields.includes("$configured") || permission.fields.includes(field.fieldId)) };
+        if (!table) reject("plugin_query_failed", "business table is unavailable");
+        return structuredClone(table);
       },
       async query(request: DataQueryRequest): Promise<DataQueryPage> {
         requireV2(state);
         if (!wireObject(request, ["contract", "collection", "fields", "ids", "filters", "sorts", "pageSize", "cursor"])
           || request.contract !== "vibetable.plugin-query.v2" || !Array.isArray(request.fields)
           || request.fields.some(field => typeof field !== "string")) reject("plugin_capability_invalid", "plugin query request is invalid");
-        const permission = requireQueryGrant(request.collection);
+        if (!options.descriptions?.[request.collection]) reject("plugin_query_failed", "business table is unavailable");
         if (["ids", "filters", "sorts", "pageSize"].some(key => (request as unknown as Record<string, unknown>)[key] === null)) reject("plugin_capability_invalid", "plugin query request is invalid");
         const size = request.pageSize ?? 100;
         if (!Number.isInteger(size) || size < 1 || size > 200 || request.ids !== undefined
@@ -142,8 +132,7 @@ export function createOfflineHost(options: OfflineHostOptions = {}): OfflineHost
         const fields = options.descriptions?.[request.collection]?.fields ?? [];
         const requireField = (id: string) => {
           const field = fields.find(item => item.fieldId === id);
-          if (!field || !(permission.fields.includes("*") || permission.fields.includes("$configured")
-            || permission.fields.includes(id)) || id.includes(".")) reject("plugin_read_denied", "plugin read permission is unavailable");
+          if (!field || id.includes(".")) reject("plugin_read_denied", "plugin read permission is unavailable");
           return field;
         };
         request.fields.forEach(requireField);

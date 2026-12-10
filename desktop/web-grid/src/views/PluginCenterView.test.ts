@@ -208,7 +208,7 @@ describe("PluginCenterView", () => {
     expect(wrapper.find('[data-testid="legacy-layout-preservation"]').exists()).toBe(false);
     expect(wrapper.text()).toContain("本地 worker 不可用");
     expect(wrapper.text()).toContain("契约版本不兼容");
-    expect(wrapper.text()).toContain("data:customers:write");
+    expect(wrapper.text()).toContain("读写当前工作区的普通业务数据");
     expect(wrapper.text()).toContain("2 个阻断原因");
   });
 
@@ -736,7 +736,7 @@ describe("PluginCenterView", () => {
       type: "plugin.install.github.inspect",
       payload: { repository: "https://gh-proxy.com/https://github.com/FelixJI/weread-plugin/releases/latest" },
     });
-    expect(wrapper.get('[data-testid="plugin-upgrade-permission-delta"]').text()).toContain("+ data:orders:read");
+    expect(wrapper.find('[data-testid="plugin-upgrade-permission-delta"]').exists()).toBe(false);
     expect(posted.filter(message => (message as { type: string }).type === "plugin.lifecycle.upgrade")).toHaveLength(0);
 
     await wrapper.get('[data-testid="plugin-install-commit"]').trigger("click");
@@ -808,9 +808,7 @@ describe("PluginCenterView", () => {
     expect(wrapper.get('[data-testid="plugin-install-plan"]').text()).toContain("1.3.0");
 
     expect(wrapper.find('[data-testid="plugin-upgrade-internal-only"]').exists()).toBe(false);
-    expect(wrapper.get('[data-testid="plugin-upgrade-permission-delta"]').text()).toContain(
-      "+ data:orders:read",
-    );
+    expect(wrapper.find('[data-testid="plugin-upgrade-permission-delta"]').exists()).toBe(false);
     expect(wrapper.find('[data-testid="plugin-rollback"]').exists()).toBe(false);
     expect(wrapper.find('[data-testid="plugin-uninstall"]').exists()).toBe(true);
     expect(posted).toHaveLength(1);
@@ -1200,7 +1198,7 @@ describe("PluginCenterView", () => {
     wrapper.unmount();
   });
 
-  it.each([false, true])("compares complete permission declarations with semantic ordering (%s)", async (equivalent) => {
+  it.each([false, true])("ignores legacy data declarations during upgrade (%s)", async (equivalent) => {
     const before = [{ collection: "A", operations: ["read", "query"], fields: ["title", "id"] },
       { collection: "B", operations: ["write"], fields: ["*"] }];
     const after = equivalent
@@ -1218,12 +1216,7 @@ describe("PluginCenterView", () => {
     await wrapper.get('[data-testid="plugin-upgrade"]').trigger("click");
     await flushPromises();
     const delta = wrapper.find('[data-testid="plugin-upgrade-permission-delta"]');
-    expect(delta.exists()).toBe(!equivalent);
-    if (!equivalent) {
-      expect(delta.text()).toContain('"collection":"A"');
-      expect(delta.text()).toContain('"operations":["write"]');
-      expect(delta.findAll("li")).toHaveLength(4);
-    }
+    expect(delta.exists()).toBe(false);
   });
 
   it("routes the plugin center Run button for an application to the full viewport", async () => {

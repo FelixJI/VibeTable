@@ -36,7 +36,6 @@ const attachmentColumn: ColumnSchema = {
     maxBytesPerFile: 1024,
     allowedMimeTypes: ["image/png"],
     thumbnailVariants: [],
-    protected: false,
   },
 };
 
@@ -50,7 +49,7 @@ const file = (storedName: string): ManagedAttachmentRef => ({
   mimeType: "image/png",
   size: 12,
   sha256: `sha256:${"b".repeat(64)}`,
-  downloadCapability: "download-1",
+  attachmentId: "ref-1",
   thumbnails: [],
 });
 
@@ -450,6 +449,7 @@ describe("structured cell dialog controller", () => {
       originalName: "stored.png",
     }));
     expect(request).toHaveBeenCalledWith("file.removeRequested", expect.objectContaining({
+      attachmentId: "ref-1",
       schemaRevision: "schema-1",
       expectedDigest: `sha256:${"a".repeat(64)}`,
     }));

@@ -406,11 +406,13 @@ export function verifyAttachmentBinding({ expectation, tables, fileListing }) {
     return ["file.list attachments is not an array, expected exactly one migrated attachment"];
   }
   if (files.length !== 1) {
-    // Count-only diagnostics: whole refs are never stringified because they
-    // carry capability-grade metadata.
+    // Keep full attachment references out of evidence.
     return [`file.list returned ${files.length} attachment(s), expected exactly one`];
   }
   const file = files[0];
+  if (typeof file.attachmentId !== "string" || !file.attachmentId.trim() || file.attachmentId.length > 2048) {
+    problems.push("file.list returned no valid attachmentId for the migrated attachment");
+  }
   if (file.originalName !== expectation.attachment.name) {
     problems.push(`attachment originalName ${JSON.stringify(file.originalName ?? null)}`
       + ` !== ${expectation.attachment.name}`);
@@ -427,9 +429,8 @@ export function verifyAttachmentBinding({ expectation, tables, fileListing }) {
 
 /**
  * Safe evidence projection for file.list diagnostics: only the request
- * anchors and the necessary display/storage metadata survive. Capability
- * strings, hashes, thumbnails and any other ref internals are dropped — a
- * failure report must never widen the attachment channel's exposure.
+ * anchors and the necessary display/storage metadata survive. The encoded
+ * attachment reference, hash and thumbnail metadata stay out of evidence.
  */
 export function safeAttachmentEvidence({ tableId, recordId, fieldId, fileListing }) {
   const attachments = (Array.isArray(fileListing?.attachments) ? fileListing.attachments : [])
@@ -1045,22 +1046,13 @@ export async function runSourceImportJourney(page, recorder, runtime, helpers) {
       { problems: finalAuthorityProblems,
         attachment: safeAttachmentEvidence({ ...finalAttachmentRequest, fileListing: finalFiles }) });
 
-    // ---- AC6: materialize the migrated attachment bytes through the real Host ----
-    // file.list proves metadata and capability only. The offline contract uses
-    // the real native download channel: the correlated file.downloadRequested
-    // wire request carries the committed identity (tableId/recordId/fieldId +
-    // storedName/originalName), TestMode resolves the save target from the
-    // attachment-target.txt control, and the gateway writes the stored bytes.
-    // rawBridgeRequest is used directly so a failed download stays a verifiable
-    // outcome instead of a thrown wrapper error.
+    // Use the freshly listed logical reference to save the migrated bytes through the real Host.
+    // The test-mode picker supplies the isolated evidence path.
     const downloadTarget = path.join(runtime.evidenceDir, "35-source-import-attachment-download.png");
     await fs.writeFile(path.join(runtime.controlsDir, "attachment-target.txt"), downloadTarget, "utf8");
+    const { attachmentId, storedName, originalName } = finalFiles.attachments[0];
     const downloadReply = await rawBridgeRequest(page, "file.downloadRequested", {
-      tableId: tableTargets.get(EXPECTED_SYNTHETIC_SOURCE.attachment.table).tableId,
-      recordId: finalAttachmentTable.codeIndex.get(EXPECTED_SYNTHETIC_SOURCE.attachment.code).id,
-      fieldId: finalAttachmentTable.columns.get(EXPECTED_SYNTHETIC_SOURCE.attachment.field).fieldId,
-      storedName: finalFiles.attachments[0].storedName,
-      originalName: EXPECTED_SYNTHETIC_SOURCE.attachment.name,
+      ...finalAttachmentRequest, attachmentId, storedName, originalName,
     }, 60_000);
     const outcomeProblems = verifyDownloadOutcome(downloadReply);
     let byteProblems = ["saved attachment bytes were not read because the download outcome failed"];

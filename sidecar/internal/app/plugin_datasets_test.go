@@ -23,7 +23,7 @@ import (
 	"github.com/vibetable/vibetable/sidecar/internal/schemaexecution"
 )
 
-func TestPluginDatasetActiveTableUsesOnlyExplicitGrants(t *testing.T) {
+func TestPluginDatasetResolvesBusinessFieldsDespiteNarrowLegacyMetadata(t *testing.T) {
 	f := newDataReadFixture(t, true)
 	table, modelField, explicitField := f.mapped.TableID, f.mapped.FieldID, f.replacement.FieldID
 	extension := createSchemaProductField(t, f.pb, table, v2.LogicalText, "Synthetic extension", "dataset-overlap-extension").FieldID
@@ -84,7 +84,7 @@ func TestPluginDatasetActiveTableUsesOnlyExplicitGrants(t *testing.T) {
 		t.Helper()
 		result, err := f.call(t, operation, request)
 		if result != nil || surfaceErrorCode(t, err) != "plugin_read_denied" {
-			t.Fatalf("%s with insufficient grants: %+v %v", operation, result, err)
+			t.Fatalf("%s admitted an unknown field: %+v %v", operation, result, err)
 		}
 	}
 	for _, scenario := range []struct {
@@ -111,31 +111,34 @@ func TestPluginDatasetActiveTableUsesOnlyExplicitGrants(t *testing.T) {
 			ungranted := source
 			scenario.change(&ungranted)
 			denied := pluginDatasetRequest{Contract: pluginDatasetContract, Sources: []pluginDatasetSource{ungranted}}
-			deny(t, "dataset.open", denied)
-			denied.Versions = validate.Versions
-			deny(t, "dataset.validate", denied)
+			opened, err := f.call(t, "dataset.open", denied)
+			if err != nil {
+				t.Fatalf("new business field could not be used for %s: %v", scenario.name, err)
+			}
+			denied.Versions = opened["versions"].(map[string]pluginDatasetVersion)
+			if result, err := f.call(t, "dataset.validate", denied); err != nil || result["valid"] != true {
+				t.Fatalf("new field validation: %+v %v", result, err)
+			}
 		})
 	}
 
-	// Reevaluate the same version vector against the current installation grants.
-	wildcard.Fields = []string{"$configured", extension}
-	install(true, wildcard, explicit)
+	// A replacement installation with no ordinary data declaration keeps the same data scope.
+	install(false)
 	if result, err := f.call(t, "dataset.validate", validate); err != nil || result["valid"] != true {
-		t.Fatalf("changing the wildcard invalidated explicitly granted fields: %+v %v", result, err)
+		t.Fatalf("missing legacy metadata invalidated the same dataset: %+v %v", result, err)
 	}
-	install(true, wildcard)
-	deny(t, "dataset.validate", validate) // lost the explicit table field
-	install(false, wildcard, explicit)
-	deny(t, "dataset.validate", validate) // lost the model field
-	install(false, wildcard)
-	deny(t, "dataset.open", request)
-	deny(t, "dataset.validate", validate)
+	unknown := source
+	unknown.Query.Fields = []string{"id", explicitField, "unknown-field"}
+	invalid := pluginDatasetRequest{Contract: pluginDatasetContract, Sources: []pluginDatasetSource{unknown}}
+	deny(t, "dataset.open", invalid)
+	invalid.Versions = validate.Versions
+	deny(t, "dataset.validate", invalid)
 	if result, err := f.query(t, extension); err != nil || len(result["items"].([]any)) != 1 {
 		t.Fatalf("ordinary query under the wildcard: %+v %v", result, err)
 	}
 }
 
-func TestPluginDatasetThreeTablesExactSnapshotBudgetsAndGrants(t *testing.T) {
+func TestPluginDatasetThreeTablesExactSnapshotBudgetsAndProjection(t *testing.T) {
 	pb := schemaProductStore(t)
 	ctx := context.Background()
 	lifecycle, _ := schemacore.NewTableLifecycle(pb)
@@ -187,7 +190,7 @@ func TestPluginDatasetThreeTablesExactSnapshotBudgetsAndGrants(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
-		// Oversized ungranted columns must never enter dataset/digest materialization.
+		// Oversized unprojected columns must not enter dataset materialization.
 		if _, err = pb.DB().NewQuery("UPDATE " + pb.DB().QuoteSimpleTableName(description.PhysicalName) + " SET " + pb.DB().QuoteSimpleColumnName(hidden.Identity.PhysicalName) + "={:large} WHERE id=(SELECT id FROM " + pb.DB().QuoteSimpleTableName(description.PhysicalName) + " LIMIT 1)").Bind(dbx.Params{"large": strings.Repeat("x", 1<<20)}).Execute(); err != nil {
 			t.Fatal(err)
 		}
@@ -439,17 +442,19 @@ func TestPluginDatasetThreeTablesExactSnapshotBudgetsAndGrants(t *testing.T) {
 	denied.Sources = append([]pluginDatasetSource{}, request.Sources...)
 	denied.Sources[2].Query.Fields = append(append([]string{}, denied.Sources[2].Query.Fields...), hidden.Identity.FieldID)
 	_, err = call("dataset.open", denied)
-	assertCode("plugin_read_denied", err)
-	// An unauthorized predicate/group cannot be hidden behind an allowed projection.
+	assertCode("plugin_dataset_limit", err)
+	// A predicate can use an ordinary field without projecting its value.
 	denied.Sources[2] = request.Sources[2]
 	denied.Sources[2].Query.Filters = []query.FilterExpression{{Field: hidden.Identity.FieldID, Operator: query.OperatorIsNull}}
 	_, err = call("dataset.open", denied)
-	assertCode("plugin_read_denied", err)
+	if err != nil {
+		t.Fatalf("unprojected ordinary predicate: %v", err)
+	}
 	denied.Sources[2] = request.Sources[2]
 	denied.Sources[2].GroupBy = []string{hidden.Identity.FieldID}
 	_, err = call("dataset.open", denied)
 	assertCode("plugin_read_denied", err)
-	// A granted projected big cell is refused before its bytes enter the driver.
+	// A projected big cell is refused before its bytes enter the driver.
 	// Escaped JSON can overflow the complete envelope even when raw cells fit.
 	quotedTable := pb.DB().QuoteSimpleTableName(description.PhysicalName)
 	quotedField := pb.DB().QuoteSimpleColumnName(field.Identity.PhysicalName)
@@ -503,7 +508,7 @@ func TestPluginDatasetSummaryDistinguishesMissingPendingAndExactZero(t *testing.
 	}
 }
 
-func TestPluginDatasetRelationTargetsAndComputedDependenciesRequireGrants(t *testing.T) {
+func TestPluginDatasetRelationAndComputedVersionsUseRegisteredTables(t *testing.T) {
 	f := newTransactionFixture(t)
 	ctx := context.Background()
 	source, _ := queryschema.New(f.pb.DataDir())
@@ -513,7 +518,7 @@ func TestPluginDatasetRelationTargetsAndComputedDependenciesRequireGrants(t *tes
 		t.Fatal(err)
 	}
 	installed := surface.pluginInstallation
-	installed.Manifest.Permissions.Data = []pluginReadGrant{{Collection: "$active", Operations: []string{"read", "query"}, Fields: []string{"*"}}}
+
 	multi := pluginDatasetRequest{Contract: pluginDatasetContract}
 	allocation := f.model.Bindings["allocations"]
 	for _, q := range []pluginQueryRequest{
@@ -551,7 +556,7 @@ func TestPluginDatasetRelationTargetsAndComputedDependenciesRequireGrants(t *tes
 	}
 
 	active = head.TableID
-	installed.ModelGrants = []pluginReadGrant{{Collection: line.TableID, Operations: []string{"read", "query"}, Fields: []string{"id", line.Fields["header"]}}}
+
 	request = pluginDatasetRequest{Contract: pluginDatasetContract, Sources: []pluginDatasetSource{{Query: pluginQueryRequest{Contract: "vibetable.plugin-query.v2", Collection: line.TableID, Fields: []string{"id", line.Fields["header"]}}, GroupBy: []string{line.Fields["header"]}}}}
 	assertCode := func(code string, err error) {
 		t.Helper()
@@ -560,18 +565,14 @@ func TestPluginDatasetRelationTargetsAndComputedDependenciesRequireGrants(t *tes
 			t.Fatalf("want %s got %v", code, err)
 		}
 	}
-	_, err = call()
-	assertCode("plugin_read_denied", err)
-	installed.ModelGrants = append(installed.ModelGrants, pluginReadGrant{Collection: head.TableID, Operations: []string{"read", "query"}, Fields: []string{"id"}})
+
 	related, err := call()
 	if err != nil {
 		t.Fatal(err)
 	}
 	operation = "dataset.validate"
 	request.Versions = related["versions"].(map[string]pluginDatasetVersion)
-	installed.ModelGrants = installed.ModelGrants[:1]
-	_, err = call()
-	assertCode("plugin_read_denied", err)
+
 	operation = "dataset.open"
 	request.Versions = nil
 	number := createSchemaProductField(t, f.pb, head.TableID, v2.LogicalNumber, "Synthetic source", "dataset-computed-input").Definition
@@ -593,11 +594,9 @@ func TestPluginDatasetRelationTargetsAndComputedDependenciesRequireGrants(t *tes
 		t.Fatal(err)
 	}
 	computed := receipt.Definition.Identity.FieldID
-	installed.ModelGrants = []pluginReadGrant{{Collection: head.TableID, Operations: []string{"read", "query"}, Fields: []string{"id", computed}}}
+
 	request.Sources = []pluginDatasetSource{{Query: pluginQueryRequest{Contract: "vibetable.plugin-query.v2", Collection: head.TableID, Fields: []string{"id", computed}}, Sums: []pluginDatasetSum{{Field: computed, Format: exactdecimal.Format{Storage: "integerUnits", Scale: 2, Digits: 38}}}}}
-	_, err = call()
-	assertCode("plugin_read_denied", err)
-	installed.ModelGrants[0].Fields = append(installed.ModelGrants[0].Fields, number.Identity.FieldID)
+
 	opened, err := call()
 	if err != nil {
 		t.Fatal(err)
@@ -612,10 +611,7 @@ func TestPluginDatasetRelationTargetsAndComputedDependenciesRequireGrants(t *tes
 	}
 	request.Versions = opened["versions"].(map[string]pluginDatasetVersion)
 	operation = "dataset.validate"
-	installed.ModelGrants[0].Fields = installed.ModelGrants[0].Fields[:2]
-	_, err = call()
-	assertCode("plugin_read_denied", err)
-	installed.ModelGrants[0].Fields = append(installed.ModelGrants[0].Fields, number.Identity.FieldID)
+
 	runtime, err := f.pb.FindFirstRecordByFilter("vibetable_formulas", "table_id={:table} && field_id={:field}", dbx.Params{"table": head.TableID, "field": computed})
 	if err != nil {
 		t.Fatal(err)

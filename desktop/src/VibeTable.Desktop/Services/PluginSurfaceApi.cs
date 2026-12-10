@@ -16,6 +16,9 @@ internal sealed partial class PluginSurfaceApi : IDisposable
     private const int MaxBytes = 1024 * 1024;
     // Host-only attachment.stage base64 envelope; ordinary frame/HTTP requests stay at MaxBytes.
     internal const int AttachmentStageRequestBytes = 2 * MaxBytes;
+    private static bool RequiresDestructiveConfirmation(JsonElement plan) =>
+        plan.GetProperty("operations").EnumerateArray().Any(op => op.GetProperty("kind").GetString() == "delete");
+
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
     { UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow };
     // This encoder is only for the Host-to-Go application/json stage body, never HTML or frame output.
@@ -344,7 +347,6 @@ internal sealed partial class PluginSurfaceApi : IDisposable
                     }
                 case "mutation.preview":
                     {
-                        if (surface.Risk is not ("write" or "destructive")) throw Error("plugin_write_denied");
                         if (request.Params.GetProperty("operations").EnumerateArray().Any(item => item.GetProperty("kind").GetString() == "setAttachments")) throw Error("plugin_capability_invalid");
                         JsonElement preview = await CallAsync(surface, request.Method, request.Params, deadline.Token);
                         if (state.Plans.Count >= 8) throw Error("plugin_plan_limit");
@@ -416,13 +418,20 @@ internal sealed partial class PluginSurfaceApi : IDisposable
                                 { contract = "vibetable.import-plans.v1", token = importSource.Token, attempt = importSource.Attempt, idempotencyPrefix = runId }), operation.Token);
                             await CallAsync(surface, "audit.start", JsonSerializer.SerializeToElement(new { taskId, plan = plan.Payload }, Json), operation.Token, commitId: runId);
                             started = true;
-                            // A plugin can request confirmation, but cannot supply or resolve a decision.
-                            var confirmation = _tasks.NativeConfirmation(taskId, plan.Payload, plan.Count);
-                            _reply.PostNotification("plugin.interaction.requested", confirmation.Envelope);
-                            bool approved = await confirmation.Decision.WaitAsync(operation.Token);
+                            if (plan.Archive || RequiresDestructiveConfirmation(plan.Payload))
+                            {
+                                var confirmation = _tasks.NativeConfirmation(taskId, plan.Payload, plan.Count, plan.Archive ? "确认将产物归档到业务记录" : "删除记录需确认");
+                                _reply.PostNotification("plugin.interaction.requested", confirmation.Envelope);
+                                if (!await confirmation.Decision.WaitAsync(operation.Token))
+                                {
+                                    outcome = "rejected";
+                                    Finish(taskId, "cancelled");
+                                    result = new { status = "rejected", taskId };
+                                    break;
+                                }
+                            }
                             operation.Token.ThrowIfCancellationRequested();
                             CurrentSurface(frameToken, source);
-                            if (!approved) { outcome = "rejected"; Finish(taskId, "cancelled"); result = new { status = "rejected", taskId }; break; }
                             await CallAsync(surface, "mutation.preview", plan.Payload, operation.Token);
                             operation.Token.ThrowIfCancellationRequested();
                             committing = true;
@@ -718,7 +727,6 @@ internal sealed partial class PluginSurfaceApi : IDisposable
         ReleaseFiles(token);
         ReleaseDataIo(token);
         ReleaseOutputs(token);
-        _attachmentRefs.TryRemove(token, out _);
         if (_states.TryRemove(token, out var state))
         { state.Lifetime.Cancel(); state.Lifetime.Dispose(); foreach (var plan in state.Plans.Values) { ReleaseImportSource(plan.Source); TrackCleanup(DropAttachmentStagesAsync(state.Identity, plan.Attachments)); } state.Plans.Clear(); state.Cursors.Clear(); state.Datasets.Clear(); state.Snapshots.Clear(); }
     }
@@ -742,7 +750,7 @@ internal sealed partial class PluginSurfaceApi : IDisposable
     internal bool HasWrites => !_writes.IsEmpty;
     private sealed record ApiRequest(string Contract, string SurfaceToken, string RequestId, string Method, JsonElement Params);
     private sealed record Cursor(JsonObject Query, string GoCursor, JsonElement Dependencies, DateTimeOffset Expires, string RequestId);
-    private sealed record Plan(JsonElement Payload, int Count, DateTimeOffset Expires, ImportSource? Source = null, AttachmentStages? Attachments = null);
+    private sealed record Plan(JsonElement Payload, int Count, DateTimeOffset Expires, ImportSource? Source = null, AttachmentStages? Attachments = null, bool Archive = false);
     private sealed class SurfaceState(PluginSurfaceSession identity)
     {
         internal Func<string, Func<Func<bool>, bool>, CancellationToken, Task<bool>>? FrameNotifier { get; set; }

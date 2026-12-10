@@ -80,14 +80,16 @@ type NormalizedOperation struct {
 }
 
 type AttachmentChange struct {
-	FieldID           string
-	UploadHandles     []string
-	RemoveStoredNames []string
+	FieldID             string
+	UploadHandles       []string
+	RemoveStoredNames   []string
+	RemoveAttachmentIDs []string
 }
 
 type AttachmentFinalizer func(core.App, *core.Record) error
 
 type AttachmentManager interface {
+	RetireRemovedReadersOnCommit(core.App, *core.Collection, []NormalizedOperation)
 	Prepare(
 		context.Context,
 		core.App,
@@ -342,9 +344,10 @@ func (kernel *Kernel) preview(ctx context.Context, app core.App, request Request
 				ExpectedRevision: operation.ExpectedRevision,
 				ExpectedDigest:   operation.ExpectedDigest,
 				Attachment: &AttachmentChange{
-					FieldID:           field.Identity.FieldID,
-					UploadHandles:     append([]string(nil), operation.UploadHandles...),
-					RemoveStoredNames: append([]string(nil), operation.RemoveStoredNames...),
+					FieldID:             field.Identity.FieldID,
+					UploadHandles:       append([]string(nil), operation.UploadHandles...),
+					RemoveStoredNames:   append([]string(nil), operation.RemoveStoredNames...),
+					RemoveAttachmentIDs: append([]string(nil), operation.RemoveAttachmentIDs...),
 				},
 			})
 			continue
@@ -686,7 +689,7 @@ func validateRequestShape(request Request) error {
 			}
 			if operation.FieldID != "" ||
 				operation.UploadHandles != nil ||
-				operation.RemoveStoredNames != nil {
+				operation.RemoveStoredNames != nil || operation.RemoveAttachmentIDs != nil {
 				return mutationError(
 					"mutation.operation.invalid", stringPointer(path),
 					"insert and update contain attachment-only fields", nil, false,
@@ -696,7 +699,7 @@ func validateRequestShape(request Request) error {
 			if operation.Values != nil || operation.RawValues != nil ||
 				operation.FieldID != "" ||
 				operation.UploadHandles != nil ||
-				operation.RemoveStoredNames != nil {
+				operation.RemoveStoredNames != nil || operation.RemoveAttachmentIDs != nil {
 				return mutationError(
 					"mutation.operation.invalid", stringPointer(path),
 					"record operation contains unsupported fields", nil, false,

@@ -4024,9 +4024,8 @@ SCENARIO_SCREENSHOTS = {
         "58-integration.png",
         "58-rules.png",
         "58-seed-commit.png",
-        "58-native-pending.json",
-        "58-native-concurrent.png",
-        "58-native-concurrent-second.png",
+        "58-concurrent-receipts.json",
+        "58-concurrent-settled.png",
         "58-archive-confirmation.png",
         "58-picker-t01-cancel.png",
         "58-picker-t01-select.png",
@@ -4045,7 +4044,6 @@ SCENARIO_SCREENSHOTS = {
         "56-transactions.json",
         "56-transactions.png",
         "56-rules.png",
-        "56-cancel.png",
         "56-commit.png",
         "56-balance-rejected.png",
         "56-plugin-transactions-trace.zip",
@@ -4086,9 +4084,9 @@ SCENARIO_SCREENSHOTS = {
         "53-record-manager-list.png",
         "53-record-manager-reopened.png",
         "53-record-manager-trace.zip",
-        "53-confirm-create.png",
-        "53-confirm-update.png",
-        "53-confirm-normalize.png",
+        "53-create.png",
+        "53-update.png",
+        "53-normalize.png",
         "53-confirm-delete-rejected.png",
         "53-confirm-delete-approved.png",
         "52-picker-export-select.png",
@@ -4103,13 +4101,12 @@ SCENARIO_SCREENSHOTS = {
         "52-picker-write-select.png",
         "52-picker-import-select.png",
         "52-picker-export-select.png",
-        "52-confirm-update-rejected.png",
+        "52-confirm-delete-rejected.png",
         "52-confirm-delete-approved.png",
-        "52-confirm-attachment-approved.png",
-        "52-confirm-import-approved.png",
+        "52-attachment-saved.png",
+        "52-import-applied.png",
     ),
     "51-plugin-application-commit-unknown": (
-        "48-native-approved.png",
         "51-commit-recovered.png",
         "51-unknown-commit.json",
         "51-plugin-application-commit-unknown-trace.zip",
@@ -4156,9 +4153,9 @@ SCENARIO_SCREENSHOTS = {
         "53-record-manager-overview.png",
         "53-record-manager-list.png",
         "53-record-manager-reopened.png",
-        "53-confirm-create.png",
-        "53-confirm-update.png",
-        "53-confirm-normalize.png",
+        "53-create.png",
+        "53-update.png",
+        "53-normalize.png",
         "53-confirm-delete-rejected.png",
         "53-confirm-delete-approved.png",
         "52-picker-export-select.png",
@@ -4166,7 +4163,6 @@ SCENARIO_SCREENSHOTS = {
     ),
     "47-plugin-surface-api": (
         "47-surface-read.png",
-        "47-surface-confirm.png",
         "47-surface-saved.png",
         "47-plugin-surface-api-trace.zip",
     ),
@@ -4294,14 +4290,12 @@ def test_integration_evidence_rejects_each_missing_current_proof(
         next_gate.persist_product_e2e_evidence(run.parent, tmp_path / "destination")
 
 
-def test_integration_evidence_requires_the_real_pending_observation_json(
+def test_integration_evidence_requires_concurrent_transaction_receipts(
     tmp_path: Path,
 ) -> None:
-    # The two pending popups cannot each hold the foreground right, so the
-    # passive per-window UIA observation JSON replaces the retired PNG pair.
     run = _scenario_screenshot_run(tmp_path, "58-plugin-integration-evidence", "passed")
-    (run / "58-plugin-integration-evidence" / "58-native-pending.json").unlink()
-    with pytest.raises(ValueError, match=r"58-native-pending\.json"):
+    (run / "58-plugin-integration-evidence" / "58-concurrent-receipts.json").unlink()
+    with pytest.raises(ValueError, match=r"58-concurrent-receipts\.json"):
         next_gate.persist_product_e2e_evidence(run.parent, tmp_path / "destination")
 
 

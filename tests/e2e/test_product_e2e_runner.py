@@ -4177,6 +4177,29 @@ def test_protection_policy_scenario_applies_the_previewed_cleanup_plan_through_u
     assert "reclaimedBytes === 0" in scenario
 
 
+def test_s11_only_allows_native_rejection_in_controlled_ci(monkeypatch: pytest.MonkeyPatch) -> None:
+    request = {
+        "requestId": "synthetic-s11",
+        "action": "click",
+        "buttonId": "plugin-confirm-reject",
+        "stage": "rejected",
+    }
+    monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
+    monkeypatch.delenv("CI", raising=False)
+    assert not runner._allows_s11_native_rejection(request)
+    monkeypatch.setenv("CI", "true")
+    assert not runner._allows_s11_native_rejection(request)
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    assert runner._allows_s11_native_rejection(request)
+    for changes in (
+        {"action": "escape"},
+        {"buttonId": "plugin-confirm-approve"},
+        {"stage": "approved"},
+        {"hwnd": 1},
+    ):
+        assert not runner._allows_s11_native_rejection(request | changes)
+
+
 def test_plugin_invalid_upgrade_is_recorded_as_an_expected_bridge_failure() -> None:
     source = runner.NODE_RUNNER.read_text(encoding="utf-8")
     scenario = source[
@@ -5438,16 +5461,14 @@ def test_realtime_scenario_recovers_a_packaged_backend_with_a_fresh_safe_session
 def test_plugin_confirmation_assertion_is_not_constant_true() -> None:
     source = runner.NODE_RUNNER.read_text(encoding="utf-8")
 
-    constant_true_assertion = (
-        'recorder.check("authorized mutation plan required explicit confirmation", true'
-    )
-    assert constant_true_assertion not in source
     assert (
-        "/VibeTable (最终确认 · 写入|final confirmation · Write)/u.test(await confirmation.innerText())"
+        'successfulTask.state === "succeeded" && successfulTask.collection === pluginTable.tableId'
         in source
     )
+    assert 'await rows() === 1 && await page.locator(".host-confirmation").isHidden()' in source
+    assert "before.runId === pending.runId" in source
     assert "pending.pendingConfirmation.preview.affectedCount === 1" in source
-    assert 'getByTestId("plugin-surface-confirm-approve").click()' in source
+    assert 'task.state === "cancelled" && await rows() === 1' in source
     assert 'getByTestId("plugin-toggle")' in source
     assert 'getByTestId("plugin-upgrade")' in source
     assert 'path.join(runtime.controlsDir, "invalid-plugin-upgrade")' in source

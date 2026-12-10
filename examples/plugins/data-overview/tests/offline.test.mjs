@@ -29,7 +29,6 @@ function fixture(total, overrides = {}) {
     pluginId: "com.vibetable.examples.data-overview", workspaceId: "workspace-a", surfaceToken: "surface-a",
     context: { projectKey: "local:workspace-a", collection: "articles" },
     descriptions: { articles: description },
-    permissions: { data: [{ collection: "$active", operations: ["read", "query"], fields: ["*"] }] },
     queryAdapter: async query => {
       requests.push(structuredClone(query));
       const offset = query.cursor ? Number(query.cursor) : 0;
@@ -70,7 +69,7 @@ for (const total of [0, 550, 6200]) {
   });
 }
 
-test("contains 筛选进入权威查询；未授权字段被拒绝", async () => {
+test("contains 筛选进入权威查询；未知字段被拒绝", async () => {
   const { api, requests } = fixture(550);
   try {
     const { stats } = await collectOverview(api, { fieldId: "title", contains: "row-" });

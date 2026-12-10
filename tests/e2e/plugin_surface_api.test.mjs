@@ -63,7 +63,11 @@ function harness(options = {}) {
     inputs.push([action, buttonId, active.task.taskId]);
     if (active.done) return { status: "failed", error: options.nativeFailure ?? "expected one current owned native plugin window" };
     if (action === "click") {
-      rows[0].text = active.plan.operations[0].values.text; rows[0].revision++;
+      const [deletion, creation] = active.plan.operations;
+      assert.equal(deletion.kind, "delete");
+      assert.equal(deletion.primaryKey, rows[0].id);
+      assert.equal(creation.kind, "create");
+      rows[0] = { id: "replacement-row", text: creation.values.text, revision: rows[0].revision + 1 };
       active.task.state = "succeeded"; active.done = true;
       events.push({ eventType: "action", runId: active.task.runId, outcome: "succeeded" });
       active.resolve({ status: "succeeded", taskId: active.task.taskId, receipt: { committed: true } });

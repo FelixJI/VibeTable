@@ -263,8 +263,11 @@ export async function runPluginIntegration(page, recorder, runtime, helpers) {
   recorder.check("balance-10 head plan is prepared without any business write",
     seedPreview.status === "prepared" && Object.keys(seedPreview.newIds).length === 1
     && Object.keys(seedPreview.newIds.heads).length === 1, { seedPreview });
-  const seedApplied = await confirmOnce("submit", "seed-commit");
-  recorder.check("native confirmation commits exactly the one balance-10 head",
+  const seedApplied = await action("submit");
+  await page.screenshot({ path: path.join(runtime.evidenceDir, "58-seed-commit.png"), fullPage: true });
+  recorder.check("ordinary transaction commits exactly one balance-10 head without a permission prompt",
+    await page.locator(".host-confirmation").isHidden()
+    &&
     seedApplied.status === "applied" && seedApplied.requestId === seedPreview.requestId
     && seedApplied.receipt.rows.length === 1
     && seedApplied.receipt.rows[0].tableId === model.bindings.heads.tableId
@@ -285,31 +288,11 @@ export async function runPluginIntegration(page, recorder, runtime, helpers) {
     throw error;
   }
 
-  const submitting = frame.locator("#concurrent-submit").click();
-  await page.waitForFunction(() => document.querySelectorAll(".host-confirmation").length === 2, null, { timeout: 30000 });
-  const pending = await observePendingConfirmations(runtime, 2);
-  // The two owned popups cannot each hold the single foreground right, so the
-  // real complete passive observation replaces the retired per-window PNGs.
-  await fs.writeFile(path.join(runtime.evidenceDir, "58-native-pending.json"), JSON.stringify(pending));
-  const ownerRoots = new Set(pending.windows.map(window => window.win32OwnerRoot));
-  recorder.check("two real native Host confirmation windows are simultaneously pending",
-    pending.windows.length === 2 && new Set(pending.windows.map(window => window.hwnd)).size === 2
-    && pending.windows.every(window => window.pid === pending.windows[0].pid)
-    && ownerRoots.size === 1 && pending.windows.every(window => window.approveButton.enabled), { pending });
-  let mapping;
-  try {
-    mapping = matchPendingWindowsToRequests(pending.windows, prepared.first, prepared.second);
-    recorder.check("each pending window uniquely binds one prepared request's complete canonical effects",
-      mapping.first !== mapping.second && mapping.shared.length > 0, { mapping });
-  } catch (error) {
-    recorder.check("each pending window uniquely binds one prepared request's complete canonical effects", false,
-      { failure: String(error), firstEffects: pendingEffects(prepared.first), secondEffects: pendingEffects(prepared.second), pending });
-    throw error;
-  }
-
-  const { firstApproval, secondApproval } = await approveConcurrentConfirmations(runtime, recorder, pending, prepared, mapping);
-  await submitting;
+  await frame.locator("#concurrent-submit").click();
   const outcomeRaw = await finish();
+  recorder.check("both prepared requests settle without a permission prompt", await page.locator(".host-confirmation").isHidden());
+  await fs.writeFile(path.join(runtime.evidenceDir, "58-concurrent-receipts.json"), JSON.stringify({ prepared, outcomeRaw }, null, 2));
+  await page.screenshot({ path: path.join(runtime.evidenceDir, "58-concurrent-settled.png"), fullPage: true });
   let outcome;
   try {
     outcome = { ...assertConcurrentOutcome(outcomeRaw, prepared.first, prepared.second), requests: outcomeRaw.requests };
@@ -408,11 +391,11 @@ export async function runPluginIntegration(page, recorder, runtime, helpers) {
     finalAttachmentRow.length === 1 && finalAttachmentRow[0].text === "SYNTHETIC-INTEGRATION-UNCHANGED", { finalAttachmentRow });
 
   await fs.writeFile(path.join(runtime.controlsDir, "58-t01-proof.json"), JSON.stringify({
-    model, seed, prepared, pending, mapping, approvals: { firstApproval, secondApproval },
+    model, seed, prepared,
     outcome: { ...outcome, raw: outcomeRaw }, authority, opened, generated, saved, archived, reopened, reprinted, reopenedAfterChange, reprintedAfterChange,
   }, null, 2));
   await fs.writeFile(path.join(runtime.evidenceDir, "58-integration.json"), JSON.stringify({
-    model, seed, prepared, pending, mapping, approvals: { firstApproval, secondApproval }, outcome: { ...outcome, raw: outcomeRaw }, authority, generated, opened,
+    model, seed, prepared, outcome: { ...outcome, raw: outcomeRaw }, authority, generated, opened,
   }, null, 2));
   await page.screenshot({ path: path.join(runtime.evidenceDir, "58-integration.png"), fullPage: true });
 }

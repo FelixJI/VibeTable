@@ -452,7 +452,6 @@ describe("GridHost history selection", () => {
           maxBytesPerFile: 1024,
           allowedMimeTypes: ["text/plain"],
           thumbnailVariants: [],
-          protected: false,
         },
       }, {
         name: "customer",

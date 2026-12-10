@@ -81,20 +81,13 @@ func TestPluginModelCreateIdentityGrantsAndNativeProtection(t *testing.T) {
 		t.Fatalf("state: %+v", state)
 	}
 	people := state.Bindings["people"]
-	installed, err := surfaceInstallation(context.Background(), pb, workspace, input)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := resolveModelGrants(context.Background(), pb, input.ProjectKey, input.PluginID, &installed.pluginInstallation); err != nil {
-		t.Fatal(err)
-	}
-	grant := installed.grant(people.TableID, "")
-	if grant == nil || pluginHas(grant.Fields, "*") || len(grant.Fields) != 3 {
-		t.Fatalf("grant: %+v", grant)
+	bindings := modelBindings(t, pb, workspace, input)
+	if bindings["people"].TableID != people.TableID {
+		t.Fatal("missing model binding")
 	}
 	userField := createSchemaProductField(t, pb, people.TableID, v2.LogicalText, "用户备注", "model-user-extension")
-	if pluginHas(grant.Fields, userField.FieldID) {
-		t.Fatal("user extension implicitly authorized")
+	if bindings["people"].Fields["name"] == userField.FieldID {
+		t.Fatal("user extension replaced the mapped field")
 	}
 	snapshot, err := schemaexecution.Describe(context.Background(), pb, people.TableID)
 	if err != nil {
@@ -112,8 +105,7 @@ func TestPluginModelCreateIdentityGrantsAndNativeProtection(t *testing.T) {
 	if _, err = domain.Apply(context.Background(), v2.ApplyRequest{PlanID: rename.PlanID, PlanHash: rename.PlanHash, OperationID: "model-rename", Actor: rename.Intent.Actor, Confirmations: []string{}}); err != nil {
 		t.Fatal(err)
 	}
-	installed, err = surfaceInstallation(context.Background(), pb, workspace, input)
-	if err != nil || installed.grant(people.TableID, "") == nil {
+	if modelBindings(t, pb, workspace, input)["people"].TableID != people.TableID {
 		t.Fatalf("rename broke logical binding: %v", err)
 	}
 	snapshot, err = schemaexecution.Describe(context.Background(), pb, people.TableID)
@@ -207,11 +199,7 @@ func TestPluginModelPartialResumeUsesOriginalIdentities(t *testing.T) {
 	if partial.Status != "partial" || partial.Completed != 3 {
 		t.Fatalf("inaccurate partial: %+v", partial)
 	}
-	installed, err := surfaceInstallation(context.Background(), pb, workspace, input)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(installed.ModelGrants) != 0 {
+	if len(modelBindings(t, pb, workspace, input)) != 0 {
 		t.Fatal("partial model granted data access")
 	}
 	observed, err := modelCall(t, pb, workspace, input, domain, "model.status", map[string]any{"requestId": preview.RequestID})
@@ -315,11 +303,7 @@ func TestPluginModelUpgradePreservesValuesAndRejectsPrecisionLoss(t *testing.T) 
 		m.Entities[2].Fields[1].Precision = "integer"
 		m.Entities[2].Fields = append(m.Entities[2].Fields, pluginmodel.Field{Key: "checked", Label: "已核对", Type: v2.LogicalBool})
 	})
-	installed, err := surfaceInstallation(context.Background(), pb, workspace, input)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(installed.ModelGrants) != 0 {
+	if len(modelBindings(t, pb, workspace, input)) != 0 {
 		t.Fatal("upgrade implicitly granted fields")
 	}
 	result, err = modelCall(t, pb, workspace, input, domain, "model.preview", modelPreviewRequest{Mode: "create"})
@@ -342,12 +326,7 @@ func TestPluginModelUpgradePreservesValuesAndRejectsPrecisionLoss(t *testing.T) 
 	if err != nil || saved.GetString(extra.Definition.Identity.PhysicalName) != "必须保留原值" {
 		t.Fatal("upgrade overwrote user extension value")
 	}
-	installed, err = surfaceInstallation(context.Background(), pb, workspace, input)
-	if err != nil {
-		t.Fatal(err)
-	}
-	grant := installed.grant(assets.TableID, "")
-	if grant == nil || pluginHas(grant.Fields, extra.FieldID) {
+	if modelBindings(t, pb, workspace, input)["assets"].Fields["checked"] != done.Bindings["assets"].Fields["checked"] {
 		t.Fatal("upgrade granted extension field")
 	}
 }

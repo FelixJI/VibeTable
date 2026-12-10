@@ -18,7 +18,7 @@ import (
 	"github.com/vibetable/vibetable/sidecar/internal/query"
 	"github.com/vibetable/vibetable/sidecar/internal/queryschema"
 	v2 "github.com/vibetable/vibetable/sidecar/internal/schema/v2"
-	"github.com/vibetable/vibetable/sidecar/internal/schemaexecution"
+	"github.com/vibetable/vibetable/sidecar/internal/schemaapi"
 	"github.com/vibetable/vibetable/sidecar/internal/transactionrules"
 )
 
@@ -56,19 +56,11 @@ type pluginComputedRevision struct {
 	Watermark  string `json:"watermark"`
 }
 type pluginInstallation struct {
-	ModelOutputFields map[[2]string]*pluginmodel.FilePolicy `json:"-"`
-	ModelGrants       []pluginReadGrant                     `json:"-"`
-	// ModelBindingSeq is the per-project audit sequence of the newest completed
-	// model progress record the grants above derive from (nil without one).
-	// pluginstore assigns it when it appends the row (MAX(seq)+1 inside the
-	// caller-owned transaction) and audit rows are never rewritten, so it names
-	// one authority for the whole installation and is never reused.
-	ModelBindingSeq *int64 `json:"-"`
-	InstallationID  string `json:"installationId"`
-	PackageHash     string `json:"packageHash"`
-	Revision        int64  `json:"revision"`
-	Status          string `json:"status"`
-	Manifest        struct {
+	InstallationID string `json:"installationId"`
+	PackageHash    string `json:"packageHash"`
+	Revision       int64  `json:"revision"`
+	Status         string `json:"status"`
+	Manifest       struct {
 		Compatibility struct {
 			PluginAPI string `json:"pluginApi"`
 			Dataset   string `json:"dataset,omitempty"`
@@ -80,18 +72,10 @@ type pluginInstallation struct {
 			// workspace manager enables it in the host; each field must exist in
 			// the sibling model declaration.
 			FieldProtection *fieldprotection.Declaration `json:"fieldProtection,omitempty"`
-			Data            []pluginReadGrant            `json:"data"`
 			PrivateStorage  bool                         `json:"privateStorage"`
 			Files           []string                     `json:"files"`
 		} `json:"permissions"`
 	} `json:"manifest"`
-}
-type pluginReadGrant struct {
-	// Derived from the current native binding only; manifest fields cannot override archive access.
-	outputFields map[[2]string]*pluginmodel.FilePolicy
-	Collection   string   `json:"collection"`
-	Operations   []string `json:"operations"`
-	Fields       []string `json:"fields"`
 }
 
 func pluginDataError(code string) error {
@@ -105,64 +89,6 @@ func pluginHas(values []string, value string) bool {
 	}
 	return false
 }
-func (installation pluginInstallation) grant(table, active string) *pluginReadGrant {
-	return installation.grantFor(table, active, "read", "query")
-}
-
-// explicitReadGrant merges read+query entries naming the table or its active
-// alias. A wildcard entry neither denies nor extends the explicitly granted fields.
-func (installation pluginInstallation) explicitReadGrant(table, active string) *pluginReadGrant {
-	var merged *pluginReadGrant
-	for _, grant := range installation.grants() {
-		if grant.Collection != table && !(grant.Collection == "$active" && table == active) {
-			continue
-		}
-		if !pluginHas(grant.Operations, "read") || !pluginHas(grant.Operations, "query") || pluginHas(grant.Fields, "*") || pluginHas(grant.Fields, "$configured") {
-			continue
-		}
-		if merged == nil {
-			merged = &pluginReadGrant{Collection: table, Operations: []string{"read", "query"}, outputFields: installation.ModelOutputFields, Fields: []string{}}
-		}
-		for _, field := range grant.Fields {
-			if !pluginHas(merged.Fields, field) {
-				merged.Fields = append(merged.Fields, field)
-			}
-		}
-	}
-	return merged
-}
-
-func (installation pluginInstallation) grantFor(table, active string, operations ...string) *pluginReadGrant {
-	var merged *pluginReadGrant
-	for _, grant := range installation.grants() {
-		if grant.Collection != table && !(grant.Collection == "$active" && table == active) {
-			continue
-		}
-		matches := true
-		for _, operation := range operations {
-			matches = matches && pluginHas(grant.Operations, operation)
-		}
-		if !matches {
-			continue
-		}
-		if merged == nil {
-			merged = &pluginReadGrant{Collection: table, Operations: operations, outputFields: installation.ModelOutputFields, Fields: []string{}}
-		}
-		for _, field := range grant.Fields {
-			if !pluginHas(merged.Fields, field) {
-				merged.Fields = append(merged.Fields, field)
-			}
-		}
-	}
-	return merged
-}
-
-func (installation pluginInstallation) grants() []pluginReadGrant {
-	return append(append([]pluginReadGrant{}, installation.Manifest.Permissions.Data...), installation.ModelGrants...)
-}
-
-// This route has no renderer registration. Host supplies execution identity;
-// grants are read from the existing authoritative installation, never the wire.
 func registerPluginDataRoutes(r *router.Router[*core.RequestEvent], app core.App, source *queryschema.Source, workspaceID string, epoch uint64) {
 	r.POST(pluginDataPath, func(event *core.RequestEvent) error {
 		raw, err := io.ReadAll(io.LimitReader(event.Request.Body, maxQueryRequestBytes+1))
@@ -190,9 +116,6 @@ func registerPluginDataRoutes(r *router.Router[*core.RequestEvent], app core.App
 }
 func executePluginData(ctx context.Context, app core.App, source *queryschema.Source, workspaceID string, input pluginDataRequest) (map[string]any, error) {
 	var result map[string]any
-	if input.Operation == "query" || input.Operation == "dataset.open" {
-		ctx = pluginmodel.WithProgressCache(ctx, app)
-	}
 	err := app.RunInTransaction(func(tx core.App) error {
 		store := pluginstore.New(tx, workspaceID)
 		raw, err := store.GetInstallation(ctx, input.ProjectKey, input.PluginID)
@@ -207,9 +130,6 @@ func executePluginData(ctx context.Context, app core.App, source *queryschema.So
 			if installed.Manifest.Compatibility.PluginAPI != "3.x" {
 				return pluginDataError("plugin_api_unsupported")
 			}
-		}
-		if err := resolveModelGrants(ctx, tx, input.ProjectKey, input.PluginID, &installed); err != nil {
-			return err
 		}
 		switch input.Operation {
 		case "dataset.open", "dataset.validate":
@@ -228,33 +148,20 @@ func executePluginData(ctx context.Context, app core.App, source *queryschema.So
 				return pluginDataError("plugin_api_unsupported")
 			}
 			if request.Collection != "" {
-				grant := installed.grant(request.Collection, input.ActiveCollection)
-				if grant == nil {
-					return pluginDataError("plugin_read_denied")
-				}
 				descriptor, schema, err := source.DescribeSelectionTable(ctx, tx, request.Collection)
 				if err != nil {
 					return pluginDataError("plugin_query_failed")
 				}
-				result = pluginTableMetadata(schema, descriptor, *grant)
+				result = pluginTableMetadata(schema, descriptor)
 				return nil
 			}
 			tables := []any{}
-			seen := map[string]bool{}
-			for _, grant := range installed.grants() {
-				id := grant.Collection
-				if id == "$active" {
-					id = input.ActiveCollection
-				}
-				if id == "" || seen[id] || installed.grant(id, input.ActiveCollection) == nil {
-					continue
-				}
-				table, err := schemaexecution.Describe(ctx, tx, id)
-				if err != nil {
-					return pluginDataError("plugin_query_failed")
-				}
-				tables = append(tables, map[string]any{"collection": id, "displayName": table.Snapshot.DisplayName, "schemaRevision": table.Snapshot.SchemaRevision})
-				seen[id] = true
+			catalog, err := schemaapi.New(tx).List(ctx)
+			if err != nil {
+				return pluginDataError("plugin_query_failed")
+			}
+			for _, table := range catalog {
+				tables = append(tables, map[string]any{"collection": table.Snapshot.TableID, "displayName": table.Snapshot.DisplayName, "schemaRevision": table.Snapshot.SchemaRevision})
 			}
 			result = map[string]any{"contract": pluginDataContract, "tables": tables}
 			return nil
@@ -277,12 +184,8 @@ func executePluginData(ctx context.Context, app core.App, source *queryschema.So
 			if size < 1 || size > 200 || request.IDs != nil && len(*request.IDs) > 200 {
 				return pluginDataError("plugin_query_limit")
 			}
-			grant := installed.grant(request.Collection, input.ActiveCollection)
-			if grant == nil {
-				return pluginDataError("plugin_read_denied")
-			}
-			scoped := &pluginQuerySource{source: source, grant: *grant, request: request, expected: input.Dependencies}
-			_, _, err := scoped.DescribeSelectionTable(ctx, tx, request.Collection)
+			scoped := &pluginQuerySource{source: source, request: request, expected: input.Dependencies}
+			_, _, err = scoped.DescribeSelectionTable(ctx, tx, request.Collection)
 			if err != nil {
 				return err
 			}
@@ -342,19 +245,10 @@ func executePluginData(ctx context.Context, app core.App, source *queryschema.So
 	})
 	return result, err
 }
-func pluginAllowed(grant pluginReadGrant, schema v2.SchemaSnapshot) map[string]string {
-	result := map[string]string{}
-	all := pluginHas(grant.Fields, "*") || pluginHas(grant.Fields, "$configured")
-	if all || pluginHas(grant.Fields, "id") {
-		result["id"] = "id"
-	}
+func pluginFieldNames(schema v2.SchemaSnapshot) map[string]string {
+	result := map[string]string{"id": "id"}
 	for _, field := range schema.Fields {
-		if grant.outputFields[[2]string{schema.TableID, field.Identity.FieldID}] != nil {
-			continue
-		}
-		if all || pluginHas(grant.Fields, field.Identity.PhysicalName) || pluginHas(grant.Fields, field.Identity.FieldID) {
-			result[field.Identity.FieldID] = field.Identity.PhysicalName
-		}
+		result[field.Identity.FieldID] = field.Identity.PhysicalName
 	}
 	return result
 }
@@ -385,8 +279,8 @@ func pluginFieldOperators(field query.FieldDescriptor) []string {
 func pluginSortable(field query.FieldDescriptor) bool {
 	return !field.ComputedEnvelope && field.Enum == nil && (field.Type == query.FieldTypeText || field.Type == query.FieldTypeNumber || field.Type == query.FieldTypeBool || field.Type == query.FieldTypeDate)
 }
-func pluginTableMetadata(schema v2.SchemaSnapshot, descriptor query.TableDescriptor, grant pluginReadGrant) map[string]any {
-	allowed := pluginAllowed(grant, schema)
+func pluginTableMetadata(schema v2.SchemaSnapshot, descriptor query.TableDescriptor) map[string]any {
+	allowed := pluginFieldNames(schema)
 	fields := []any{}
 	if _, ok := allowed["id"]; ok {
 		fields = append(fields, map[string]any{"fieldId": "id", "displayName": "ID", "logicalType": "text", "resultType": "text", "readonly": true, "nullable": false, "display": nil, "options": []any{}, "constraints": nil, "filterOperators": pluginFieldOperators(descriptor.Fields["id"]), "sortable": true})
@@ -420,7 +314,6 @@ func pluginTableMetadata(schema v2.SchemaSnapshot, descriptor query.TableDescrip
 type pluginQuerySource struct {
 	readonly   bool
 	source     *queryschema.Source
-	grant      pluginReadGrant
 	request    pluginQueryRequest
 	expected   map[string]pluginComputedRevision
 	current    map[string]pluginComputedRevision
@@ -460,7 +353,7 @@ func (s *pluginQuerySource) DescribeSelectionTable(ctx context.Context, app core
 	if err != nil {
 		return d, schema, pluginDataError("plugin_query_failed")
 	}
-	s.names = pluginAllowed(s.grant, schema)
+	s.names = pluginFieldNames(schema)
 	used := map[string]bool{}
 	require := func(id string) (string, error) {
 		name, ok := s.names[id]

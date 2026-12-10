@@ -198,8 +198,6 @@ internal static class ProductDataRpcRegistry
             (g, p, t) => g.PreviewFormulaAsync(p, t)),
         new("file.list", p => Safe(p) && HasStrings(p, "tableId", "recordId", "fieldId"),
             (g, p, t) => g.ListAttachmentRefsAsync(p, t)),
-        new("file.token", p => Safe(p) && HasStrings(p, "tableId", "recordId", "fieldId", "storedName"),
-            (g, p, t) => g.CreateFileTokenAsync(p, t)),
         new("events.reconcile", p => Safe(p) && HasStrings(p, "tableId", "schemaRevision", "dataRevision"),
             (g, p, t) => g.ReconcileAsync(p, t)),
         new("settings.readWorkCalendar", WorkCalendarPayloadContract.IsValidRead,

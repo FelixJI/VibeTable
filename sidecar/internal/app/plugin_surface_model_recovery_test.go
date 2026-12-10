@@ -36,14 +36,20 @@ func schemaAuditsByKey(t *testing.T, app core.App, collection string, key string
 	return rows
 }
 
-func mustGrants(t *testing.T, pb core.App, workspace string, input pluginSurfaceAPIRequest) pluginSurfaceInstallation {
+func modelBindings(t *testing.T, app core.App, workspace string, input pluginSurfaceAPIRequest) map[string]pluginmodel.Binding {
 	t.Helper()
-	// surfaceInstallation resolves the grants of the newest completed state itself.
-	installed, err := surfaceInstallation(context.Background(), pb, workspace, input)
+	installed, err := surfaceInstallation(t.Context(), app, workspace, input)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return installed
+	progress, err := loadCompletedModel(t.Context(), app, input.ProjectKey, input.PluginID, &installed.pluginInstallation, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if progress == nil {
+		return nil
+	}
+	return progress.State.Bindings
 }
 
 func mustProtected(t *testing.T, pb core.App, tableID string, fieldID string) {
@@ -114,7 +120,7 @@ func TestPluginModelCommitRetryUsesNewOperationIDAndKeepsFailureReceipts(t *test
 	if partial.Status != "partial" || partial.Completed != 4 || partial.ErrorCode == "" {
 		t.Fatalf("inaccurate partial state: %+v", partial)
 	}
-	if len(mustGrants(t, pb, workspace, input).ModelGrants) != 0 {
+	if len(modelBindings(t, pb, workspace, input)) != 0 {
 		t.Fatal("partial model granted data access")
 	}
 	stepID := "model-" + preview.RequestID + "-tickets.title"
@@ -228,12 +234,12 @@ func TestPluginModelCommitRetryUsesNewOperationIDAndKeepsFailureReceipts(t *test
 	}
 
 	// Grants and native protection come from the completed state only.
-	installed := mustGrants(t, pb, workspace, input)
-	if len(installed.ModelGrants) != len(preview.Model.Entities) {
-		t.Fatalf("resumed model grants = %d, want %d", len(installed.ModelGrants), len(preview.Model.Entities))
+	installed := modelBindings(t, pb, workspace, input)
+	if len(installed) != len(preview.Model.Entities) {
+		t.Fatalf("resumed model grants = %d, want %d", len(installed), len(preview.Model.Entities))
 	}
 	for key, binding := range complete.Bindings {
-		if installed.grant(binding.TableID, "") == nil {
+		if installed[key].TableID != binding.TableID {
 			t.Fatalf("resumed model did not grant %s", key)
 		}
 		mustProtected(t, pb, binding.TableID, binding.Fields[firstField(preview.Model, key)])
@@ -429,8 +435,8 @@ func TestPluginModelCommitRejectsStepOnCorruptProgressAppendedMidCommit(t *testi
 	if fields, err := pb.CountRecords("vibetable_fields", dbx.HashExp{"table_id": partial.Bindings["people"].TableID}); err != nil || fields != 0 {
 		t.Fatalf("rejected step left %d field rows: %v", fields, err)
 	}
-	if _, err = surfaceInstallation(context.Background(), pb, workspace, input); err == nil {
-		t.Fatal("corrupt history kept model authority")
+	if _, err = surfaceInstallation(context.Background(), pb, workspace, input); err != nil {
+		t.Fatalf("corrupt model history blocked otherwise valid installation identity: %v", err)
 	}
 	if _, err = modelCall(t, pb, workspace, input, domain, "model.read", map[string]any{}); err == nil {
 		t.Fatal("model.read skipped corrupt progress")
@@ -453,7 +459,7 @@ func TestPluginModelCommitRejectsStepOnCorruptProgressAppendedMidCommit(t *testi
 	if done := result.(pluginmodel.State); done.Status != "completed" || done.Completed != len(preview.Steps) {
 		t.Fatalf("resume after repair: %+v", done)
 	}
-	if len(mustGrants(t, pb, workspace, input).ModelGrants) != 3 {
+	if len(modelBindings(t, pb, workspace, input)) != 3 {
 		t.Fatal("resumed model did not grant its entities")
 	}
 	steps := 0
@@ -573,8 +579,8 @@ func TestPluginModelCompletedStateUnderLegacyKeyKeepsAuthority(t *testing.T) {
 	if len(schemaAuditsByKey(t, pb, "vibetable_plugin_records", legacy)) != 1 || len(schemaAuditsByKey(t, pb, "vibetable_plugin_records", preview.RequestID+":completed")) != 0 {
 		t.Fatal("completed state was not moved under the legacy key")
 	}
-	if installed := mustGrants(t, pb, workspace, input); len(installed.ModelGrants) != 3 {
-		t.Fatalf("completed state under a legacy key granted %d entities", len(installed.ModelGrants))
+	if installed := modelBindings(t, pb, workspace, input); len(installed) != 3 {
+		t.Fatalf("completed state under a legacy key granted %d entities", len(installed))
 	}
 	if result, err = modelCall(t, pb, workspace, input, domain, "model.status", map[string]any{"requestId": preview.RequestID}); err != nil || result.(pluginmodel.State).Status != "completed" {
 		t.Fatalf("completed state under a legacy key is not reported: %v", err)
@@ -600,7 +606,7 @@ func TestPluginModelCompletedStateUnderLegacyKeyKeepsAuthority(t *testing.T) {
 	if done.Bindings["assets"].TableID != assets.TableID || done.Bindings["assets"].Fields["checked"] == "" {
 		t.Fatalf("upgrade on a legacy-key install lost identities: %+v", done.Bindings["assets"])
 	}
-	if installed := mustGrants(t, pb, workspace, input); len(installed.ModelGrants) != 3 {
-		t.Fatalf("upgrade on a legacy-key install granted %d entities", len(installed.ModelGrants))
+	if installed := modelBindings(t, pb, workspace, input); len(installed) != 3 {
+		t.Fatalf("upgrade on a legacy-key install granted %d entities", len(installed))
 	}
 }

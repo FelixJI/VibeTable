@@ -76,7 +76,7 @@ public sealed partial class HostProductRpcInvokerTests
     {
         await using var fixture = await HostFixture.OpenAsync();
         fixture.Http.Result = Json("""
-            {"attachments":[{"contractVersion":"2.0","tableId":"订单","recordId":"r-1","fieldId":"附件","storedName":"stored.pdf","originalName":"发票.pdf","mimeType":"application/pdf","size":7,"sha256":"existing-authoritative-hash","downloadCapability":"download-capability","thumbnails":[]}]}
+            {"attachments":[{"contractVersion":"2.0","tableId":"订单","recordId":"r-1","fieldId":"附件","storedName":"stored.pdf","originalName":"发票.pdf","mimeType":"application/pdf","size":7,"sha256":"existing-authoritative-hash","attachmentId":"stored-object-reference","thumbnails":[]}]}
             """);
         using JsonRpcProductDataGateway gateway = fixture.Gateway();
 
@@ -85,7 +85,7 @@ public sealed partial class HostProductRpcInvokerTests
 
         JsonElement attachment = result.GetProperty("attachments")[0];
         Assert.AreEqual("发票.pdf", attachment.GetProperty("originalName").GetString());
-        Assert.AreEqual("download-capability", attachment.GetProperty("downloadCapability").GetString());
+        Assert.AreEqual("stored-object-reference", attachment.GetProperty("attachmentId").GetString());
         Assert.AreEqual(0, attachment.GetProperty("thumbnails").GetArrayLength());
         Assert.AreEqual(0, fixture.Python.WriteCount);
         Assert.AreEqual("file.list", fixture.Http.Calls.Single().GetProperty("method").GetString());

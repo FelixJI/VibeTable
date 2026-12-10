@@ -14,7 +14,7 @@ from tests.e2e.plugin_datasets import verify_dataset_file
 ROOT = Path(__file__).resolve().parents[2]
 
 
-def test_dataset_example_manifest_pins_version_and_preserves_canonical_grants() -> None:
+def test_dataset_example_manifest_pins_version_and_accepts_legacy_data_declarations() -> None:
     manifest = json.loads(
         (ROOT / "examples/plugins/transaction-conformance/manifest.json").read_text("utf-8")
     )
@@ -22,7 +22,7 @@ def test_dataset_example_manifest_pins_version_and_preserves_canonical_grants() 
         "vibetable.plugin-dataset.v1"
     )
     assert manifest["permissions"]["files"] == ["pickWrite"]
-    # The T01 archive uses only the explicitly granted active attachment table.
+    # The legacy package keeps its original data declaration during validation.
     assert manifest["permissions"]["data"] == [
         {"collection": "$active", "operations": ["read", "query", "update"], "fields": ["*"]}
     ]

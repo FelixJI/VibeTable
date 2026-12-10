@@ -1,6 +1,5 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { nativePluginInput } from "./plugin_applications.mjs";
 
 // Host's Finish(notify) precedes its own bounded audit.finish, so the durable
 // action terminal can land after the task terminal. Observe this run's audit
@@ -18,7 +17,7 @@ export async function waitForDurableActionTerminal(page, rawBridgeRequest, optio
       Math.min(20_000, remaining))).payload;
     observations += 1;
     if (!Array.isArray(audit)) {
-      recorder.check(`native normalization ${decision} audit list must be an array`, false, { audit });
+      recorder.check(`mutation ${decision} audit list must be an array`, false, { audit });
       break;
     }
     terminals = audit.filter(event => event.eventType === "action" && event.runId === runId);
@@ -27,7 +26,7 @@ export async function waitForDurableActionTerminal(page, rawBridgeRequest, optio
     if (step <= 0) break;
     await page.waitForTimeout(step);
   }
-  recorder.check(`native normalization ${decision} has one durable receipt for one authorized row`, terminals.length === 1
+  recorder.check(`mutation ${decision} has one durable receipt for one row`, terminals.length === 1
     && terminals[0].targetCount === 1 && terminals[0].details?.taskId === taskId
     && terminals[0].outcome === expectedOutcome, { terminals, taskId, runId, observations, audit });
   return terminals;
@@ -89,53 +88,38 @@ export async function exerciseSdkExamples(page, recorder, runtime, projectKey, h
       field.append(invalid); field.value = invalid.value; field.dispatchEvent(new Event("change", { bubbles: true }));
     });
     await overview.locator("#status").filter({ hasText: "字段不可读取" }).waitFor({ timeout: 30000 });
-    recorder.check("actual overview refuses a field outside authorized metadata", (await overview.locator("#status").innerText()).includes("字段不可读取"));
+    recorder.check("actual overview refuses a field absent from schema metadata", (await overview.locator("#status").innerText()).includes("字段不可读取"));
     await page.getByRole("button", { name: "关闭插件页面", exact: true }).click();
     await install("normalize-text");
-    for (const decision of ["rejected", "cancelled", "conflict", "approved"]) {
-      await page.getByTestId("nav-tables").click(); await selectTable(page, "E2E SDK Examples");
-      await page.getByTestId("view-keyword").locator("input").fill("Vibe");
-      const cell = page.locator(`.tabulator-cell[tabulator-field="${field}"]`).filter({ hasText: "Vibe" }).first();
-      await cell.waitFor({ timeout: 30000 });
-      await beginBridgeMessageCapture(page, ["plugin.interaction.requested"]);
-      // The row context menu binds exactly this real row; Plugin Center has no selected-row context.
-      await cell.click({ button: "right" });
-      await page.locator(".n-dropdown-option").filter({ hasText: "规范化选中文本" }).click();
-      const runner = page.getByTestId("plugin-headless-runner");
-      await runner.locator(".host-confirmation").waitFor({ timeout: 30000 });
-      const pending = (await waitForCapturedBridgeMessage(page, 30000)).payload.snapshot;
-      const taskId = await runner.locator(".host-runtime:has(.host-confirmation)").getAttribute("data-task-id");
-      const before = await rawBridgeRequest(page, "plugin.task.get", { taskId });
-      const preview = pending.pendingConfirmation.preview;
-      const changes = preview.sampleRows[0]?.values;
-      recorder.check(`native normalization ${decision} merges two text fields into one guarded selected-row update`, before.payload?.runId === pending.runId
-        && before.payload.collection === table.tableId && preview.affectedCount === 1 && preview.sampleRows.length === 1
-        && preview.sampleRows[0].primaryKey === selectedId && changes?.[table.field.fieldId] === "Vibe Table"
-        && changes?.[second.fieldId] === "Same Row"
-        && Object.keys(changes).sort().join() === [table.field.fieldId, second.fieldId].sort().join(), { pending, before });
-      if (decision === "cancelled") await page.getByTestId("plugin-headless-cancel").click();
-      else {
-        if (decision === "conflict") await applyProductMutation(page, table.tableId, [{ kind: "update", recordId: selectedId, values: { [field]: "changed elsewhere" } }], "sdk-concurrent-change");
-        const native = await nativePluginInput(runtime, "click", `plugin-confirm-${decision === "rejected" ? "reject" : "approve"}`, decision === "rejected" ? "rejected" : "approved");
-        recorder.check(`native normalization ${decision} has owned Host input`, native.status === "completed", { native });
-      }
-      const until = Date.now() + 30000; let settled;
-      do {
-        settled = (await rawBridgeRequest(page, "plugin.task.get", { taskId })).payload;
-        if (["succeeded", "failed", "cancelled", "aborted"].includes(settled?.state)) break;
-        await page.waitForTimeout(100);
-      } while (Date.now() < until);
-      const rows = await readRows();
-      const expected = decision === "conflict" ? "changed elsewhere" : decision === "approved" ? "Vibe Table" : initial;
-      const expectedSecond = decision === "approved" ? "Same Row" : secondInitial;
-      recorder.check(`native normalization ${decision} preserves both selected fields and the unselected row`, valueOf(rows, selectedId) === expected && valueOf(rows, otherId) === " keep "
-        && valueOf(rows, selectedId, secondField) === expectedSecond && valueOf(rows, otherId, secondField) === otherSecond
-        && (decision === "approved" ? settled?.state === "succeeded" : decision === "conflict" ? settled?.state === "failed" && settled.error?.code === "mutation.digest_conflict" : settled?.state === "cancelled"), { settled, rows });
-      await page.getByTestId("plugin-headless-close").waitFor({ timeout: 30000 }); await page.getByTestId("plugin-headless-close").click();
-      await waitForDurableActionTerminal(page, rawBridgeRequest, {
-        projectKey, pluginId: "com.vibetable.examples.normalize-text", runId: settled.runId, taskId, decision, until, recorder,
-      });
-      if (decision === "conflict") await applyProductMutation(page, table.tableId, [{ kind: "update", recordId: selectedId, values: { [field]: initial } }], "sdk-reset-synthetic-value");
-    }
+    await page.getByTestId("nav-tables").click();
+    await selectTable(page, "E2E SDK Examples");
+    await page.getByTestId("view-keyword").locator("input").fill("Vibe");
+    const cell = page.locator(`.tabulator-cell[tabulator-field="${field}"]`).filter({ hasText: "Vibe" }).first();
+    await cell.waitFor({ timeout: 30000 });
+    await beginBridgeMessageCapture(page, ["plugin.task.changed"]);
+    // The row context menu binds the real selected row.
+    await cell.click({ button: "right" });
+    await page.locator(".n-dropdown-option").filter({ hasText: "规范化选中文本" }).click();
+    const started = (await waitForCapturedBridgeMessage(page, 30000)).payload.snapshot;
+    const taskId = started.taskId;
+    const until = Date.now() + 30000;
+    let settled;
+    do {
+      settled = (await rawBridgeRequest(page, "plugin.task.get", { taskId })).payload;
+      if (["succeeded", "failed", "cancelled", "aborted"].includes(settled?.state)) break;
+      await page.waitForTimeout(100);
+    } while (Date.now() < until);
+    const rows = await readRows();
+    recorder.check("native normalization updates both selected fields without a permission prompt and preserves the unselected row",
+      settled?.state === "succeeded" && settled.collection === table.tableId
+        && valueOf(rows, selectedId) === "Vibe Table" && valueOf(rows, otherId) === " keep "
+        && valueOf(rows, selectedId, secondField) === "Same Row" && valueOf(rows, otherId, secondField) === otherSecond
+        && await page.getByTestId("plugin-headless-runner").locator(".host-confirmation").isHidden(), { settled, rows });
+    await page.getByTestId("plugin-headless-close").waitFor({ timeout: 30000 });
+    await page.getByTestId("plugin-headless-close").click();
+    await waitForDurableActionTerminal(page, rawBridgeRequest, {
+      projectKey, pluginId: "com.vibetable.examples.normalize-text", runId: settled.runId,
+      taskId, decision: "approved", until, recorder,
+    });
   } finally { await fs.writeFile(sourceControl, originalSource, "utf8"); }
 }

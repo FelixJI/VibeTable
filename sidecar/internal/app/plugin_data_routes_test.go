@@ -6,12 +6,14 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"reflect"
 	"strings"
 	"testing"
 
 	"github.com/pocketbase/pocketbase/core"
 	"github.com/vibetable/vibetable/sidecar/internal/fieldchange"
 	"github.com/vibetable/vibetable/sidecar/internal/jobs"
+	"github.com/vibetable/vibetable/sidecar/internal/mutation"
 	"github.com/vibetable/vibetable/sidecar/internal/pluginstore"
 	"github.com/vibetable/vibetable/sidecar/internal/query"
 	"github.com/vibetable/vibetable/sidecar/internal/queryschema"
@@ -21,7 +23,7 @@ import (
 	"github.com/vibetable/vibetable/sidecar/internal/schemaexecution"
 )
 
-func TestPluginDataRealAuthorityPaginationAndGrants(t *testing.T) {
+func TestPluginDataOrdinaryReadsPreserveProjectionAndPagination(t *testing.T) {
 	pb := schemaProductStore(t)
 	ctx := context.Background()
 	lifecycle, err := schemacore.NewTableLifecycle(pb)
@@ -37,11 +39,11 @@ func TestPluginDataRealAuthorityPaginationAndGrants(t *testing.T) {
 	boolean := createSchemaProductField(t, pb, table.TableID, v2.LogicalBool, "Enabled", "plugin-data-bool").Definition
 	hidden := createSchemaProductField(t, pb, table.TableID, v2.LogicalText, "Secret", "plugin-data-hidden").Definition
 
-	target, err := lifecycle.Create(ctx, v2.TableCreateIntent{DisplayName: "ungranted target title", OperationID: "plugin-data-target", Actor: v2.Actor{ID: "local-user", Kind: "user"}})
+	target, err := lifecycle.Create(ctx, v2.TableCreateIntent{DisplayName: "Other business table", OperationID: "plugin-data-target", Actor: v2.Actor{ID: "local-user", Kind: "user"}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	label := createSchemaProductField(t, pb, target.TableID, v2.LogicalText, "ungranted target label", "plugin-data-target-label").Definition
+	label := createSchemaProductField(t, pb, target.TableID, v2.LogicalText, "Business label", "plugin-data-target-label").Definition
 	defaults, _ := v2.RecommendedDefaults(v2.LogicalRelation)
 	link := applySchemaProductField(t, pb, v2.FieldChangeIntent{Action: v2.ActionCreate, TableID: table.TableID, Draft: &v2.FieldDraft{DisplayName: "Link", LogicalType: v2.LogicalRelation, Value: defaults.Value, Constraints: defaults.Constraints, Storage: defaults.Storage, Display: defaults.Display, Relation: &v2.RelationSpec{TargetTableID: target.TableID, Cardinality: "one", DeletePolicy: "setNull", DisplayField: label.Identity.FieldID}}, RelationPair: &v2.RelationPairDraft{ReciprocalDisplayName: "Backlink", ReciprocalCardinality: "many", SourceDisplayFieldID: hidden.Identity.FieldID}}, "plugin-data-link").Definition
 	targetDescription, err := schemaexecution.Describe(ctx, pb, target.TableID)
@@ -53,7 +55,8 @@ func TestPluginDataRealAuthorityPaginationAndGrants(t *testing.T) {
 		t.Fatal(err)
 	}
 	targetRecord := core.NewRecord(targetCollection)
-	targetRecord.Set(label.Identity.PhysicalName, "ungranted business value")
+	targetRecord.Set(label.Identity.PhysicalName, "A value in the other table")
+	targetRecord.Set(label.Value.Presence.PhysicalName, true)
 	if err = pb.Save(targetRecord); err != nil {
 		t.Fatal(err)
 	}
@@ -72,13 +75,15 @@ func TestPluginDataRealAuthorityPaginationAndGrants(t *testing.T) {
 	if err := pb.RunInTransaction(func(tx core.App) error {
 		for i := 0; i < 550; i++ {
 			r := core.NewRecord(collection)
+			r.Id = fmt.Sprintf("article%08d", i)
 			r.Set(number.Identity.PhysicalName, i/3)
 			r.Set(number.Value.Presence.PhysicalName, i != 0)
 			r.Set(boolean.Identity.PhysicalName, i%2 == 1)
 			r.Set(boolean.Value.Presence.PhysicalName, true)
 			r.Set(date.Identity.PhysicalName, fmt.Sprintf("2025-01-%02d 00:00:00.000Z", i%28+1))
 			r.Set(date.Value.Presence.PhysicalName, i != 1)
-			r.Set(hidden.Identity.PhysicalName, "never-visible")
+			r.Set(hidden.Identity.PhysicalName, "ordinary extension")
+			r.Set(hidden.Value.Presence.PhysicalName, true)
 			r.Set(link.Identity.PhysicalName, targetRecord.Id)
 			r.Set(link.Value.Presence.PhysicalName, true)
 			if err := tx.Save(r); err != nil {
@@ -113,7 +118,7 @@ func TestPluginDataRealAuthorityPaginationAndGrants(t *testing.T) {
 	snapshot["revision"] = 1
 	manifest := snapshot["manifest"].(map[string]any)
 	manifest["compatibility"].(map[string]any)["pluginApi"] = "2.x"
-	manifest["permissions"].(map[string]any)["data"] = []any{map[string]any{"collection": table.TableID, "operations": []string{"read", "query"}, "fields": []string{"id", number.Identity.FieldID, date.Identity.FieldID, boolean.Identity.FieldID, link.Identity.FieldID}}}
+	manifest["permissions"].(map[string]any)["data"] = []any{map[string]any{"collection": table.TableID, "operations": []string{"read"}, "fields": []string{"id"}}}
 	raw, _ := json.Marshal(snapshot)
 	if _, err = store.SaveInstallation(ctx, raw, nil); err != nil {
 		t.Fatal(err)
@@ -131,17 +136,17 @@ func TestPluginDataRealAuthorityPaginationAndGrants(t *testing.T) {
 		t.Fatal(err)
 	}
 	metadataJSON, _ := json.Marshal(metadata)
-	for _, secret := range []string{target.TableID, label.Identity.FieldID, "ungranted target title", "ungranted target label", "ungranted business value"} {
+	for _, secret := range []string{target.TableID, label.Identity.FieldID, "Other business table", "Business label", "A value in the other table"} {
 		if strings.Contains(string(metadataJSON), secret) {
 			t.Fatalf("target metadata leaked %s", secret)
 		}
 	}
 	catalogResult, err := call("describe", pluginDescribeRequest{Accepts: []string{pluginDataContract}}, "", nil)
-	if err != nil || len(catalogResult["tables"].([]any)) != 1 {
+	if err != nil || len(catalogResult["tables"].([]any)) != 2 {
 		t.Fatalf("authorized catalog=%#v err=%v", catalogResult, err)
 	}
 	fields := metadata["fields"].([]any)
-	if len(fields) != 5 {
+	if len(fields) != 6 {
 		t.Fatalf("authorized fields = %v", fields)
 	}
 	size := 200
@@ -149,7 +154,7 @@ func TestPluginDataRealAuthorityPaginationAndGrants(t *testing.T) {
 		request := pluginQueryRequest{Contract: "vibetable.plugin-query.v2", Collection: table.TableID, Fields: []string{"id", number.Identity.FieldID, date.Identity.FieldID, boolean.Identity.FieldID, link.Identity.FieldID}, Sorts: []query.SortCondition{{Field: sortID, Direction: query.SortAscending}}, PageSize: &size}
 		ids := map[string]bool{}
 		captured := []any{}
-		aliases := map[string]string{number.Identity.FieldID: "fld_amount", date.Identity.FieldID: "fld_date", boolean.Identity.FieldID: "fld_enabled", link.Identity.FieldID: "fld_link"}
+		aliases := map[string]string{number.Identity.FieldID: "fld_amount", date.Identity.FieldID: "fld_date", boolean.Identity.FieldID: "fld_enabled", link.Identity.FieldID: "fld_link", hidden.Identity.FieldID: "fld_extension"}
 		cursor := ""
 		var deps map[string]pluginComputedRevision
 		lengths := []int{}
@@ -208,11 +213,11 @@ func TestPluginDataRealAuthorityPaginationAndGrants(t *testing.T) {
 				normalized = append(normalized, f)
 			}
 			description := map[string]any{"contract": pluginDataContract, "collection": "articles", "displayName": "Plugin synthetic 550", "schemaRevision": "schema-fixture", "fields": normalized}
-			fixture := map[string]any{"producer": "sidecar/internal/app/plugin_data_routes_test.go TestPluginDataRealAuthorityPaginationAndGrants", "normalization": "table, field, record IDs and cursor handles replaced by fixture identities; schema revision replaced by schema-fixture; values and capability metadata unchanged", "description": description, "request": map[string]any{"contract": "vibetable.plugin-query.v2", "collection": "articles", "fields": []string{"id", "fld_amount", "fld_date", "fld_enabled", "fld_link"}, "sorts": []any{map[string]any{"field": "fld_amount", "direction": "asc"}}, "pageSize": 200}, "pages": captured, "rejectCases": []any{
-				map[string]any{"name": "hidden projection", "patch": map[string]any{"fields": []string{"fld_hidden"}}, "code": "plugin_read_denied"},
-				map[string]any{"name": "hidden filter", "patch": map[string]any{"filters": []any{map[string]any{"field": "fld_hidden", "operator": "eq", "value": "never-visible"}}}, "code": "plugin_read_denied"},
-				map[string]any{"name": "hidden sort", "patch": map[string]any{"sorts": []any{map[string]any{"field": "fld_hidden"}}}, "code": "plugin_read_denied"},
-				map[string]any{"name": "unauthorized table ID selection", "patch": map[string]any{"collection": "unavailable", "ids": []string{"record-001"}}, "code": "plugin_read_denied"},
+			fixture := map[string]any{"producer": "sidecar/internal/app/plugin_data_routes_test.go TestPluginDataOrdinaryReadsPreserveProjectionAndPagination", "normalization": "table, field, record IDs and cursor handles replaced by fixture identities; schema revision replaced by schema-fixture; values and capability metadata unchanged", "description": description, "request": map[string]any{"contract": "vibetable.plugin-query.v2", "collection": "articles", "fields": []string{"id", "fld_amount", "fld_date", "fld_enabled", "fld_link"}, "sorts": []any{map[string]any{"field": "fld_amount", "direction": "asc"}}, "pageSize": 200}, "pages": captured, "rejectCases": []any{
+				map[string]any{"name": "unknown projection", "patch": map[string]any{"fields": []string{"fld_unknown"}}, "code": "plugin_read_denied"},
+				map[string]any{"name": "unknown filter", "patch": map[string]any{"filters": []any{map[string]any{"field": "fld_unknown", "operator": "eq", "value": "ordinary extension"}}}, "code": "plugin_read_denied"},
+				map[string]any{"name": "unknown sort", "patch": map[string]any{"sorts": []any{map[string]any{"field": "fld_unknown"}}}, "code": "plugin_read_denied"},
+				map[string]any{"name": "unknown table ID selection", "patch": map[string]any{"collection": "unavailable", "ids": []string{"record-001"}}, "code": "plugin_query_failed"},
 				map[string]any{"name": "relation target path", "patch": map[string]any{"fields": []string{"fld_amount.label"}}, "code": "plugin_read_denied"},
 				map[string]any{"name": "raw SQL", "patch": map[string]any{"sql": "select *"}, "code": "plugin_capability_invalid"},
 				map[string]any{"name": "page size exceeds budget", "patch": map[string]any{"pageSize": 201}, "code": "plugin_query_limit"},
@@ -230,14 +235,9 @@ func TestPluginDataRealAuthorityPaginationAndGrants(t *testing.T) {
 
 	// The narrowed plugin descriptor must strip every relation label source
 	// (raw-ID projection is asserted by the pagination loop above, target
-	// privacy by the metadata secret scan near the top).
+	// data exclusion by the metadata scan above).
 	scoped := &pluginQuerySource{
 		source: source,
-		grant: pluginReadGrant{
-			Collection: table.TableID,
-			Operations: []string{"read", "query"},
-			Fields:     []string{"id", number.Identity.FieldID, date.Identity.FieldID, boolean.Identity.FieldID, link.Identity.FieldID},
-		},
 		request: pluginQueryRequest{
 			Contract:   "vibetable.plugin-query.v2",
 			Collection: table.TableID,
@@ -250,7 +250,7 @@ func TestPluginDataRealAuthorityPaginationAndGrants(t *testing.T) {
 	}
 	relation := narrowed.Fields[link.Identity.PhysicalName].Relation
 	if relation == nil || relation.DisplayField != "" || relation.PrimaryDisplayField != "" || len(relation.Fields) != 0 || len(relation.PresenceFields) != 0 {
-		t.Fatalf("plugin relation descriptor kept ungranted label sources: %#v", relation)
+		t.Fatalf("raw-ID descriptor retained relation label sources: %#v", relation)
 	}
 
 	fixtureRaw, err := os.ReadFile("../../../tests/contract/fixtures/plugin-capabilities-v2.json")
@@ -277,7 +277,7 @@ func TestPluginDataRealAuthorityPaginationAndGrants(t *testing.T) {
 			request[k] = v
 		}
 		encoded, _ := json.Marshal(request)
-		wire := strings.NewReplacer("articles", table.TableID, "fld_amount", number.Identity.FieldID, "fld_date", date.Identity.FieldID, "fld_enabled", boolean.Identity.FieldID, "fld_hidden", hidden.Identity.FieldID, "fld_link", link.Identity.FieldID).Replace(string(encoded))
+		wire := strings.NewReplacer("articles", table.TableID, "fld_amount", number.Identity.FieldID, "fld_date", date.Identity.FieldID, "fld_enabled", boolean.Identity.FieldID, "fld_extension", hidden.Identity.FieldID, "fld_link", link.Identity.FieldID).Replace(string(encoded))
 		input.Operation = "query"
 		input.Request = json.RawMessage(wire)
 		input.Cursor = ""
@@ -290,11 +290,25 @@ func TestPluginDataRealAuthorityPaginationAndGrants(t *testing.T) {
 	}
 	for _, request := range []pluginQueryRequest{
 		{Contract: "vibetable.plugin-query.v2", Collection: table.TableID, Fields: []string{hidden.Identity.FieldID}},
-		{Contract: "vibetable.plugin-query.v2", Collection: table.TableID, Fields: []string{"id"}, Filters: []query.FilterExpression{{Field: hidden.Identity.FieldID, Operator: query.OperatorEqual, Value: "never-visible"}}},
-		{Contract: "vibetable.plugin-query.v2", Collection: table.TableID, Fields: []string{"id"}, Sorts: []query.SortCondition{{Field: hidden.Identity.FieldID}}},
+		{Contract: "vibetable.plugin-query.v2", Collection: table.TableID, Fields: []string{"id"}, Filters: []query.FilterExpression{{Field: hidden.Identity.FieldID, Operator: query.OperatorEqual, Value: "ordinary extension"}}},
+		{Contract: "vibetable.plugin-query.v2", Collection: table.TableID, Fields: []string{"id"}, Sorts: []query.SortCondition{{Field: hidden.Identity.FieldID, Direction: query.SortAscending}}},
 	} {
-		if _, err := call("query", request, "", nil); err == nil {
-			t.Fatalf("accepted unauthorized request %#v", request)
+		if page, err := call("query", request, "", nil); err != nil || page["filteredRows"] != int64(550) {
+			t.Fatalf("ordinary extension query %+v: %v %v", request, page, err)
+		}
+	}
+
+	other, err := call("exportQuery", pluginQueryRequest{Contract: "vibetable.plugin-query.v2", Collection: target.TableID, Fields: []string{label.Identity.FieldID}}, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	items := other["items"].([]any)
+	if len(items) != 1 || !reflect.DeepEqual(items[0], map[string]any{label.Identity.FieldID: "A value in the other table"}) {
+		t.Fatalf("export under narrow legacy metadata did not preserve projection: %v", items)
+	}
+	for _, internal := range []string{"_superusers", "vibetable_tables", targetCollection.Name} {
+		if result, err := call("query", pluginQueryRequest{Contract: "vibetable.plugin-query.v2", Collection: internal, Fields: []string{"id"}}, "", nil); result != nil || surfaceErrorCode(t, err) != "plugin_query_failed" {
+			t.Fatalf("internal collection %s produced data: %v %v", internal, result, err)
 		}
 	}
 
@@ -511,5 +525,151 @@ func TestPluginDataComputedFreshnessAndDependencyCursor(t *testing.T) {
 	}
 	if _, ok := cell["diagnostic"]; ok {
 		t.Fatal("internal computed diagnostic leaked")
+	}
+}
+
+func TestPluginInstalledPackagesUseOrdinaryAPIsOnNewBusinessTable(t *testing.T) {
+	const workspace = "11111111-1111-4111-8111-111111111111"
+	const entry = "ui/index.html"
+	ctx := t.Context()
+	pb := schemaProductStore(t)
+	store := pluginstore.New(pb, workspace)
+	source, err := queryschema.New(pb.DataDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	kernel := mutation.New(pb, mutation.MetadataSchemaSource{})
+	call := func(input pluginSurfaceAPIRequest, method string, params any) (any, error) {
+		t.Helper()
+		input.Method = method
+		input.Request, _ = json.Marshal(params)
+		return executePluginSurfaceAPI(ctx, pb, source, kernel, workspace, input, nil)
+	}
+	lifecycle, err := schemacore.NewTableLifecycle(pb)
+	if err != nil {
+		t.Fatal(err)
+	}
+	original, err := lifecycle.Create(ctx, v2.TableCreateIntent{
+		DisplayName: "Legacy declared table", OperationID: "plugin-installed-base",
+		Actor: v2.Actor{Kind: "user", ID: "test"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	inputs := []pluginSurfaceAPIRequest{}
+	for _, example := range []struct {
+		id, hash string
+		legacy   bool
+	}{
+		{"com.example.legacytrust", strings.Repeat("1", 64), true},
+		{"com.example.newtrust", strings.Repeat("2", 64), false},
+	} {
+		manifest := map[string]any{
+			"$schema": "vibetable.plugin-manifest.v2", "pluginId": example.id, "version": "1.0.0",
+			"displayName": map[string]any{}, "description": map[string]any{},
+			"compatibility": map[string]any{"pluginApi": "3.x"},
+			"ui":            map[string]any{"customViews": []any{map[string]any{"viewId": "open", "actionId": "open", "entry": entry}}},
+			"actions":       []any{map[string]any{"actionId": "open", "risk": "read", "mode": "local", "invocation": "manual"}},
+		}
+		if example.legacy {
+			manifest["permissions"] = map[string]any{"data": []any{
+				map[string]any{"collection": original.TableID, "fields": []string{"id"}, "operations": []string{"read"}},
+			}}
+		}
+		packageHash := "sha256:" + example.hash
+		plan, _ := json.Marshal(map[string]any{"planId": "install-" + example.id, "projectRevision": "epoch-7", "projectKey": store.ProjectKey(),
+			"sourceType": "package", "sourceLocation": "host-managed", "packageHash": packageHash, "manifest": manifest, "schemas": map[string]any{}})
+		revision, _ := json.Marshal(map[string]any{"projectKey": store.ProjectKey(), "pluginId": example.id, "version": "1.0.0",
+			"packageHash": packageHash, "localPath": "host-managed", "manifest": manifest, "state": "current"})
+		installed, err := store.CommitInstall(ctx, plan, revision)
+		var snapshot pluginInstallation
+		if err != nil || json.Unmarshal(installed, &snapshot) != nil || snapshot.Status != "disabled" {
+			t.Fatalf("install %s: %v", example.id, err)
+		}
+		input := pluginSurfaceAPIRequest{ProjectKey: store.ProjectKey(), PluginID: example.id, PackageHash: example.hash,
+			InstallationID: snapshot.InstallationID, InstallationRevision: snapshot.Revision, ActionID: "open", Entry: entry, SessionEpoch: 7,
+			ActiveCollection: original.TableID, SurfaceToken: example.id, RequestID: "install-read-" + example.id}
+		if _, err := call(input, "data.describe", pluginDescribeRequest{Accepts: []string{pluginDataContract}}); surfaceErrorCode(t, err) != "plugin_read_denied" {
+			t.Fatalf("disabled package discovered business data: %v", err)
+		}
+		enabled, err := store.SetEnabledForInstallation(ctx, input.ProjectKey, input.PluginID, true, input.InstallationID, input.InstallationRevision)
+		if err != nil || json.Unmarshal(enabled, &snapshot) != nil || snapshot.Status != "enabled" {
+			t.Fatalf("enable %s: %v", example.id, err)
+		}
+		input.InstallationRevision = snapshot.Revision
+		inputs = append(inputs, input)
+	}
+
+	created, err := lifecycle.Create(ctx, v2.TableCreateIntent{
+		DisplayName: "Ordinary plugin-created table", OperationID: "post-enable-business-table",
+		Actor: v2.Actor{Kind: "plugin", ID: inputs[0].PluginID},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	field := createSchemaProductField(t, pb, created.TableID, v2.LogicalText, "Ordinary note", "post-enable-note")
+	for _, input := range inputs {
+		t.Run(input.PluginID, func(t *testing.T) {
+			read := func() map[string]any {
+				t.Helper()
+				result, err := call(input, "data.query", pluginQueryRequest{Contract: "vibetable.plugin-query.v2", Collection: created.TableID, Fields: []string{"id", field.FieldID}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				return result.(map[string]any)
+			}
+			change := func(kind string, row map[string]any) mutation.Receipt {
+				t.Helper()
+				input.RequestID = input.PluginID + "-" + kind
+				operation := map[string]any{"kind": kind}
+				if kind != "delete" {
+					operation["values"] = map[string]any{field.FieldID: kind}
+				}
+				if row != nil {
+					operation["primaryKey"] = row["id"]
+					operation["expectedDigest"] = read()["rowGuards"].(map[string]any)[row["id"].(string)]
+				}
+				plan := map[string]any{"contract": "vibetable.surface-mutation-plan.v1", "collection": created.TableID, "schemaRevision": field.SchemaRevision, "operations": []any{operation}}
+				if _, err := call(input, "mutation.preview", plan); err != nil {
+					t.Fatalf("%s preview failed: %v", kind, err)
+				}
+				if _, err := call(input, "audit.start", map[string]any{"taskId": input.RequestID, "plan": plan}); err != nil {
+					t.Fatalf("%s audit start failed: %v", kind, err)
+				}
+				if kind == "create" {
+					operation["values"] = map[string]any{field.FieldID: "changed-after-audit"}
+					if result, err := call(input, "mutation.commit", plan); result != nil || surfaceErrorCode(t, err) != "plugin_audit_invalid" {
+						t.Fatalf("changed audited plan returned %+v %v", result, err)
+					}
+					operation["values"] = map[string]any{field.FieldID: kind}
+				}
+				result, err := call(input, "mutation.commit", plan)
+				if err != nil {
+					t.Fatalf("%s commit failed: %v", kind, err)
+				}
+				return result.(mutation.Receipt)
+			}
+			var row map[string]any
+			for _, kind := range []string{"create", "update", "delete"} {
+				if receipt := change(kind, row); receipt.Status != mutation.StatusApplied || len(receipt.AffectedRows) != 1 {
+					t.Fatalf("%s receipt: %+v", kind, receipt)
+				}
+				rows := read()["items"].([]any)
+				if kind == "delete" {
+					if len(rows) != 0 {
+						t.Fatalf("deleted row still readable: %+v", rows)
+					}
+					continue
+				}
+				if len(rows) != 1 {
+					t.Fatalf("%s returned %d rows", kind, len(rows))
+				}
+				row = rows[0].(map[string]any)
+				if row[field.FieldID] != kind {
+					t.Fatalf("%s value: %+v", kind, row)
+				}
+			}
+		})
 	}
 }

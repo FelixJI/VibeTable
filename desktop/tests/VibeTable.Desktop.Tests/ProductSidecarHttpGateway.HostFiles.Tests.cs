@@ -48,7 +48,7 @@ public sealed partial class ProductSidecarHttpGatewayTests
                 CollectionAssert.AreEqual(upload ? new[] { "upload_0" } : [], operation.GetProperty("uploadHandles").EnumerateArray().Select(item => item.GetString()).ToArray());
                 CollectionAssert.AreEqual(upload ? Array.Empty<string>() : ["old.pdf"], operation.GetProperty("removeStoredNames").EnumerateArray().Select(item => item.GetString()).ToArray());
                 Assert.AreEqual(upload ? 1 : 0, operation.GetProperty("uploadHandles").GetArrayLength());
-                Assert.AreEqual(upload ? 0 : 1, operation.GetProperty("removeStoredNames").GetArrayLength());
+                CollectionAssert.AreEqual(upload ? Array.Empty<string>() : ["reference-1"], operation.GetProperty("removeAttachmentIds").EnumerateArray().Select(item => item.GetString()).ToArray());
                 return Json("""{"contractVersion":"2.0","status":"applied"}""");
             });
             using var gateway = Gateway(handler);
@@ -56,6 +56,7 @@ public sealed partial class ProductSidecarHttpGatewayTests
             {
                 tableId = "orders", recordId = "row-1", fieldId = "invoice", schemaRevision = "schema_7",
                 expectedDigest = "sha256:" + new string('a', 64), hostPaths = upload ? new[] { path } : [],
+                removeAttachmentIds = upload ? Array.Empty<string>() : ["reference-1"],
                 removeStoredNames = upload ? Array.Empty<string>() : ["old.pdf"],
             }), CancellationToken.None);
             Assert.AreEqual("applied", result.GetProperty("status").GetString());
@@ -68,6 +69,7 @@ public sealed partial class ProductSidecarHttpGatewayTests
     [DataRow("success")]
     [DataRow("variant")]
     [DataRow("truncated")]
+    [DataRow("unknown-length")]
     [DataRow("retired")]
     public async Task NativeAttachmentDownloadCommitsOnlyCompleteCurrentResult(string outcome)
     {
@@ -84,24 +86,20 @@ public sealed partial class ProductSidecarHttpGatewayTests
                 Assert.IsFalse(request.RequestUri!.ToString().Contains(root, StringComparison.Ordinal));
                 routes.Add(request.RequestUri.AbsolutePath);
                 Assert.AreEqual(HttpMethod.Get, request.Method);
-                if (routes.Count == 1)
-                {
-                    Assert.AreEqual("?tableId=orders&recordId=r-1&fieldId=invoice&storedName=stored.txt" + (outcome == "variant" ? "&variant=thumb" : ""), request.RequestUri.Query);
-                    return Json("""{"contractVersion":"2.0","downloadCapability":"opaque-capability"}""");
-                }
-                Assert.AreEqual("?capability=opaque-capability", request.RequestUri.Query);
+                Assert.AreEqual("?attachmentId=stored-object-reference" + (outcome == "variant" ? "&variant=thumb" : ""), request.RequestUri.Query);
                 var response = new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(Encoding.UTF8.GetBytes("new")) };
                 if (outcome == "truncated") response.Content.Headers.ContentLength = 100;
+                if (outcome == "unknown-length") response.Content.Headers.ContentLength = null;
                 return response;
             });
             using var gateway = Gateway(handler);
             using var caller = new CancellationTokenSource();
             var parameters = new Dictionary<string, object?>
-            { ["tableId"] = "orders", ["recordId"] = "r-1", ["fieldId"] = "invoice", ["storedName"] = "stored.txt", ["outputPath"] = path };
+            { ["attachmentId"] = "stored-object-reference", ["outputPath"] = path };
             if (outcome == "variant") parameters["variant"] = "thumb";
             Task<JsonElement> pending = gateway.SaveHostFileAsync(JsonSerializer.SerializeToElement(parameters),
                 commit => { if (outcome == "retired") { caller.Cancel(); caller.Token.ThrowIfCancellationRequested(); } commit(); }, caller.Token);
-            if (outcome == "truncated") await Assert.ThrowsAsync<BackendUnavailableException>(() => pending);
+            if (outcome is "truncated" or "unknown-length") await Assert.ThrowsAsync<BackendUnavailableException>(() => pending);
             else if (outcome == "retired") await Assert.ThrowsAsync<OperationCanceledException>(() => pending);
             else
             {
@@ -111,7 +109,7 @@ public sealed partial class ProductSidecarHttpGatewayTests
                 Assert.AreEqual(3L, receipt.GetProperty("bytes").GetInt64());
             }
             Assert.AreEqual(outcome is "success" or "variant" ? "new" : "old", File.ReadAllText(path));
-            CollectionAssert.AreEqual(new[] { "/api/vibetable/v1/files/token", "/api/vibetable/v1/attachments/download" }, routes);
+            CollectionAssert.AreEqual(new[] { "/api/vibetable/v1/attachments/download" }, routes);
             Assert.AreEqual(1, Directory.GetFiles(root).Length);
         }
         finally { Directory.Delete(root, recursive: true); }
@@ -140,7 +138,7 @@ public sealed partial class ProductSidecarHttpGatewayTests
     private static JsonElement AttachmentRemoveParams() => JsonSerializer.SerializeToElement(new
     {
         tableId = "orders", recordId = "row-1", fieldId = "invoice", schemaRevision = "schema_7",
-        expectedDigest = "sha256:" + new string('a', 64), hostPaths = Array.Empty<string>(), removeStoredNames = new[] { "old.pdf" },
+        expectedDigest = "sha256:" + new string('a', 64), hostPaths = Array.Empty<string>(), removeStoredNames = new[] { "old.pdf" }, removeAttachmentIds = new[] { "reference-1" },
     });
 
     [TestMethod]

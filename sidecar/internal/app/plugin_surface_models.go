@@ -46,51 +46,70 @@ type modelPreviewRequest struct {
 	Mappings map[string]pluginmodel.Binding `json:"mappings,omitempty"`
 }
 
-func resolveModelGrants(ctx context.Context, app core.App, project, plugin string, installed *pluginInstallation) error {
-	_, err := resolveModelGrantState(ctx, app, project, plugin, installed, nil)
+func (installed *pluginSurfaceInstallation) checkModel(ctx context.Context, app core.App, input pluginSurfaceAPIRequest) error {
+	_, err := loadCompletedModel(ctx, app, input.ProjectKey, input.PluginID, &installed.pluginInstallation, nil)
 	return err
 }
 
-func resolveModelGrantState(ctx context.Context, app core.App, project, plugin string, installed *pluginInstallation, revisions map[string]string) (*pluginmodel.State, error) {
-	if installed.Manifest.Permissions.Model == nil {
+func surfaceModelInstallation(ctx context.Context, app core.App, workspace string, input pluginSurfaceAPIRequest) (pluginSurfaceInstallation, error) {
+	installed, err := surfaceInstallation(ctx, app, workspace, input)
+	if err == nil {
+		err = installed.checkModel(ctx, app, input)
+	}
+	return installed, err
+}
+
+func (installed *pluginSurfaceInstallation) archivePolicy(ctx context.Context, app core.App, input pluginSurfaceAPIRequest, table, field string) (*pluginmodel.FilePolicy, error) {
+	model := installed.Manifest.Permissions.Model
+	if model == nil {
 		return nil, nil
 	}
-	if err := installed.Manifest.Permissions.Model.Validate(); err != nil {
-		return nil, pluginDataError("plugin_model_invalid")
+	hasArchive := false
+	for _, entity := range model.Entities {
+		for _, spec := range entity.Fields {
+			if spec.File != nil {
+				hasArchive = true
+				break
+			}
+		}
+		if hasArchive {
+			break
+		}
 	}
-	progress, err := loadCompletedModel(ctx, app, project, plugin, installed, revisions)
+	if !hasArchive {
+		return nil, nil
+	}
+	progress, err := installedModelProgress(ctx, app, input.ProjectKey, input.PluginID, &installed.pluginInstallation)
 	if err != nil || progress == nil {
 		return nil, err
 	}
-	// The record the grants below derive from keeps its audit sequence: a later
-	// completed record (any legitimate remap, even A→B→A) is a different
-	// authority, and read handles name it instead of hashing bindings.
-	seq := progress.Seq
-	installed.ModelBindingSeq = &seq
-	state := &progress.State
-	for _, e := range state.Model.Entities {
-		b := state.Bindings[e.Key]
-		fields := []string{"id"}
-		for _, f := range e.Fields {
-			if f.File != nil {
-				if installed.ModelOutputFields == nil {
-					installed.ModelOutputFields = make(map[[2]string]*pluginmodel.FilePolicy)
-				}
-				installed.ModelOutputFields[[2]string{b.TableID, b.Fields[f.Key]}] = f.File
-				continue
-			}
-			fields = append(fields, b.Fields[f.Key])
+	for _, entity := range model.Entities {
+		binding := progress.State.Bindings[entity.Key]
+		if binding.TableID != table {
+			continue
 		}
-		installed.ModelGrants = append(installed.ModelGrants, pluginReadGrant{Collection: b.TableID, Fields: fields, Operations: e.Operations})
+		for _, spec := range entity.Fields {
+			if spec.File != nil && binding.Fields[spec.Key] == field {
+				return spec.File, validateModelBindings(ctx, app, progress.State, nil)
+			}
+		}
 	}
-	return state, nil
+	return nil, nil
 }
 
-// loadCompletedModel returns the newest completed progress record that matches the
-// installation (id, revision and declared model), with the audit sequence of
-// its record, or nil without one.
 func loadCompletedModel(ctx context.Context, app core.App, project, plugin string, installed *pluginInstallation, revisions map[string]string) (*pluginmodel.Progress, error) {
-	// Grants derive from the newest completed state only.
+	progress, err := installedModelProgress(ctx, app, project, plugin, installed)
+	if err != nil || progress == nil {
+		return nil, err
+	}
+	return progress, validateModelBindings(ctx, app, progress.State, revisions)
+}
+
+// installedModelProgress returns the latest completed binding for this exact installation and model.
+func installedModelProgress(ctx context.Context, app core.App, project, plugin string, installed *pluginInstallation) (*pluginmodel.Progress, error) {
+	if installed.Manifest.Permissions.Model == nil {
+		return nil, nil
+	}
 	completed, err := completedModelHistory(ctx, app, project, plugin)
 	if err != nil {
 		return nil, err
@@ -100,7 +119,7 @@ func loadCompletedModel(ctx context.Context, app core.App, project, plugin strin
 		if s.State.InstallationID != installed.InstallationID || s.State.InstallationRevision != installed.Revision || !pluginmodel.Equal(s.State.Model, *installed.Manifest.Permissions.Model) {
 			continue
 		}
-		return &s, validateModelBindings(ctx, app, s.State, revisions)
+		return &s, nil
 	}
 	return nil, nil
 }
@@ -113,9 +132,6 @@ func executeSurfaceModel(ctx context.Context, app core.App, workspace string, in
 	if stale != nil {
 		// Authentication succeeded but the old binding cannot confer any data access.
 		// Permit inspection and exact repair only. Every write rechecks the old and new identities.
-		if len(installed.ModelGrants) != 0 {
-			return nil, err
-		}
 		switch input.Method {
 		case "model.read", "model.status", "model.catalog":
 		case "model.preview":
@@ -246,9 +262,9 @@ func surfaceModelCatalog(ctx context.Context, app core.App, workspace string, in
 	}
 	var result map[string]any
 	err := app.RunInTransaction(func(tx core.App) error {
-		installed, err := surfaceInstallation(ctx, tx, workspace, input)
+		installed, err := surfaceModelInstallation(ctx, tx, workspace, input)
 		var stale *modelBindingStale
-		if err != nil && !(errors.As(err, &stale) && len(installed.ModelGrants) == 0) {
+		if err != nil && !(errors.As(err, &stale)) {
 			return err
 		}
 		catalog := schemaapi.New(tx)
@@ -615,9 +631,9 @@ func previewSurfaceModel(ctx context.Context, app core.App, workspace string, in
 		return plan, nil
 	}
 	err = runBusinessWrite(ctx, domain.gates, "plugin.model.preview", plan.RequestID, func(ctx context.Context) error {
-		principal, authErr := surfaceInstallation(ctx, app, workspace, input)
+		_, authErr := surfaceModelInstallation(ctx, app, workspace, input)
 		var stale *modelBindingStale
-		if authErr != nil && !(plan.Mode == "repair" && len(plan.Changes) > 0 && len(principal.ModelGrants) == 0 && errors.As(authErr, &stale)) {
+		if authErr != nil && !(plan.Mode == "repair" && len(plan.Changes) > 0 && errors.As(authErr, &stale)) {
 			return authErr
 		}
 		raw := modelAudit(input, installed, plan.RequestID+":preview", "model.preview", plan)
@@ -771,9 +787,9 @@ func commitSurfaceModel(ctx context.Context, app core.App, workspace string, inp
 		return plan.State, pluginDataError("plugin_plan_stale")
 	}
 	save := func(ctx context.Context, tx core.App, s pluginmodel.State, suffix string) error {
-		principal, authErr := surfaceInstallation(ctx, tx, workspace, input)
+		principal, authErr := surfaceModelInstallation(ctx, tx, workspace, input)
 		var stale *modelBindingStale
-		if authErr != nil && !(plan.Mode == "repair" && suffix == "completed" && s.Status == "completed" && principal.ActionRisk != "read" && len(principal.ModelGrants) == 0 && errors.As(authErr, &stale)) {
+		if authErr != nil && !(plan.Mode == "repair" && suffix == "completed" && s.Status == "completed" && principal.ActionRisk != "read" && errors.As(authErr, &stale)) {
 			return authErr
 		}
 		_, err := pluginstore.New(tx, workspace).RecordAuditInTransaction(ctx, modelAudit(input, installed, id+":"+suffix, "model.progress", s))
@@ -807,7 +823,7 @@ func commitSurfaceModel(ctx context.Context, app core.App, workspace string, inp
 				if err != nil {
 					return err
 				}
-				if _, err := surfaceInstallation(ctx, tx, workspace, input); err != nil {
+				if _, err := surfaceModelInstallation(ctx, tx, workspace, input); err != nil {
 					return err
 				}
 				if old.RequestID == id && old.Status == "completed" {

@@ -98,7 +98,7 @@ func projectSchemaDescribe(snapshot v2.SchemaSnapshot, catalog relation.CatalogR
 		if kind == "attachment" && field.File != nil {
 			attachment = map[string]any{
 				"maxFiles": field.File.MaxFiles, "maxBytesPerFile": field.File.MaxBytesPerFile,
-				"allowedMimeTypes": field.File.AllowedMIMETypes, "thumbnailVariants": field.File.Thumbs, "protected": field.File.Protected,
+				"allowedMimeTypes": field.File.AllowedMIMETypes, "thumbnailVariants": field.File.Thumbs,
 			}
 		}
 		capability := capabilities[field.LogicalType]

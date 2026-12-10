@@ -599,7 +599,9 @@ def _run_workspace_v2_smoke(
         assert fixture_path.is_file(), fixture_path
         fixture_manifest = _assert_snapshot_package(fixture_path)
         assert fixture_manifest["metadata"]["formatVersion"] == 2
+        _check_workspace_attachments(sidecar)
         return {
+            "file-upload-download-delete-thumb-protected": "passed",
             "workspace-v2-build-info": "passed",
             "workspace-v2-capabilities": "passed",
             "workspace-v2-legacy-write-rejection": "passed",
@@ -776,6 +778,106 @@ def _read_sse_event(
         result.put({"error": repr(exc)})
 
 
+def _create_image_field(sidecar: Sidecar, table: dict[str, Any]) -> str:
+    attachment_draft = _recommended_field_draft(sidecar, table["tableId"], "images", "file")
+    attachment_draft["file"] = {
+        "maxFiles": 2,
+        "maxBytesPerFile": 1048576,
+        "allowedMimeTypes": ["image/png"],
+        "thumbs": ["64x64"],
+        "protected": True,
+    }
+    return _create_field(
+        sidecar,
+        table,
+        attachment_draft,
+        "create-order-images",
+    )["definition"]["identity"]["fieldId"]
+
+
+def _upload_image(sidecar: Sidecar, table: dict[str, Any], record_id: str, field_id: str) -> str:
+    upload = _mutation(
+        table["tableId"],
+        table["schemaRevision"],
+        "file-upload",
+        [
+            {
+                "kind": "setAttachments",
+                "recordId": record_id,
+                "fieldId": field_id,
+                "uploadHandles": ["image-one"],
+                "removeStoredNames": [],
+            }
+        ],
+    )
+    sidecar.multipart_mutation(upload, "image-one", "pixel.png", PNG_1X1)
+    query = urllib.parse.urlencode(
+        {
+            "tableId": table["tableId"],
+            "recordId": record_id,
+            "fieldId": field_id,
+        }
+    )
+    return f"/api/vibetable/v1/attachments/refs?{query}"
+
+
+def _check_workspace_attachments(sidecar: Sidecar) -> None:
+    table = _create_table(sidecar, "matrix_attachments", "create-attachments")
+    field_id = _create_image_field(sidecar, table)
+    record_id = "matriximage0001"
+    _apply(
+        sidecar,
+        table["tableId"],
+        table["schemaRevision"],
+        "create-image-record",
+        [{"kind": "insert", "recordId": record_id, "values": {}}],
+    )
+    refs_path = _upload_image(sidecar, table, record_id, field_id)
+    refs = sidecar.request("GET", refs_path).json()["attachments"]
+    assert len(refs) == 1
+    assert refs[0]["originalName"] == "pixel.png"
+    assert refs[0]["thumbnails"][0]["variant"] == "64x64"
+    download = sidecar.request(
+        "GET",
+        "/api/vibetable/v1/attachments/download?"
+        + urllib.parse.urlencode({"attachmentId": refs[0]["attachmentId"]}),
+    )
+    assert download.body == PNG_1X1
+    thumb = sidecar.request(
+        "GET",
+        "/api/vibetable/v1/attachments/download?"
+        + urllib.parse.urlencode({"attachmentId": refs[0]["attachmentId"], "variant": "64x64"}),
+    )
+    assert thumb.body.startswith(b"\x89PNG")
+    unauthenticated = urllib.request.Request(f"http://{sidecar.address}{refs_path}")
+    unauthenticated_status = 200
+    try:
+        with urllib.request.urlopen(unauthenticated, timeout=5) as response:
+            unauthenticated_status = response.status
+    except urllib.error.HTTPError as error:
+        with error:
+            unauthenticated_status = error.code
+    assert unauthenticated_status == 401
+    stored_name = refs[0]["storedName"]
+    _apply(
+        sidecar,
+        table["tableId"],
+        table["schemaRevision"],
+        "file-delete",
+        [
+            {
+                "kind": "setAttachments",
+                "recordId": record_id,
+                "fieldId": field_id,
+                "uploadHandles": [],
+                "removeStoredNames": [stored_name],
+                "removeAttachmentIds": [refs[0]["attachmentId"]],
+            }
+        ],
+    )
+    assert sidecar.request("GET", refs_path).json()["attachments"] == []
+
+
 def run_matrix(binary: Path, data_dir: Path) -> dict[str, str]:
     assert binary.is_file(), f"published sidecar missing: {binary}"
     assert (binary.parent / "migrations" / "manifest.json").is_file()
@@ -868,20 +970,7 @@ def run_matrix(binary: Path, data_dir: Path) -> dict[str, str]:
             "create-order-customer-name",
         )["definition"]
 
-        attachment_draft = _recommended_field_draft(sidecar, orders["tableId"], "images", "file")
-        attachment_draft["file"] = {
-            "maxFiles": 2,
-            "maxBytesPerFile": 1048576,
-            "allowedMimeTypes": ["image/png"],
-            "thumbs": ["64x64"],
-            "protected": True,
-        }
-        images = _create_field(
-            sidecar,
-            orders,
-            attachment_draft,
-            "create-order-images",
-        )["definition"]
+        image_field_id = _create_image_field(sidecar, orders)
 
         # Formula creation is last: the existing row deliberately turns it into
         # a durable backfill and the migration fence must not block other fields.
@@ -1064,82 +1153,9 @@ def run_matrix(binary: Path, data_dir: Path) -> dict[str, str]:
         assert event["recordIds"] == [order_id]
         coverage["sse"] = "passed"
 
-        upload = _mutation(
-            orders["tableId"],
-            orders["schemaRevision"],
-            "file-upload",
-            [
-                {
-                    "kind": "setAttachments",
-                    "recordId": order_id,
-                    "fieldId": images["identity"]["fieldId"],
-                    "uploadHandles": ["image-one"],
-                    "removeStoredNames": [],
-                }
-            ],
-        )
-        sidecar.multipart_mutation(upload, "image-one", "pixel.png", PNG_1X1)
-        query = urllib.parse.urlencode(
-            {
-                "tableId": orders["tableId"],
-                "recordId": order_id,
-                "fieldId": images["identity"]["fieldId"],
-            }
-        )
-        refs = sidecar.request("GET", f"/api/vibetable/v1/attachments/refs?{query}").json()[
-            "attachments"
-        ]
-        assert len(refs) == 1
-        assert refs[0]["originalName"] == "pixel.png"
-        assert refs[0]["thumbnails"][0]["variant"] == "64x64"
-        download = sidecar.request(
-            "GET",
-            "/api/vibetable/v1/attachments/download?"
-            + urllib.parse.urlencode({"capability": refs[0]["downloadCapability"]}),
-        )
-        assert download.body == PNG_1X1
-        thumb = sidecar.request(
-            "GET",
-            "/api/vibetable/v1/attachments/download?"
-            + urllib.parse.urlencode(
-                {"capability": refs[0]["thumbnails"][0]["downloadCapability"]}
-            ),
-        )
-        assert thumb.body.startswith(b"\x89PNG")
-        unauthenticated = urllib.request.Request(
-            f"http://{sidecar.address}/api/vibetable/v1/attachments/refs?{query}"
-        )
-        unauthenticated_status = 200
-        try:
-            with urllib.request.urlopen(unauthenticated, timeout=5) as response:
-                unauthenticated_status = response.status
-        except urllib.error.HTTPError as error:
-            with error:
-                unauthenticated_status = error.code
-        assert unauthenticated_status == 401
-        stored_name = refs[0]["storedName"]
-        _apply(
-            sidecar,
-            orders["tableId"],
-            orders["schemaRevision"],
-            "file-delete",
-            [
-                {
-                    "kind": "setAttachments",
-                    "recordId": order_id,
-                    "fieldId": images["identity"]["fieldId"],
-                    "uploadHandles": [],
-                    "removeStoredNames": [stored_name],
-                }
-            ],
-        )
-        assert (
-            sidecar.request("GET", f"/api/vibetable/v1/attachments/refs?{query}").json()[
-                "attachments"
-            ]
-            == []
-        )
-        coverage["file-upload-download-delete-thumb-protected"] = "passed"
+        refs_path = _upload_image(sidecar, orders, order_id, image_field_id)
+        unbound = sidecar.request("GET", refs_path, expected=422).json()
+        assert unbound["code"] == "attachment.workspace_unbound"
 
         history = sidecar.request(
             "GET",

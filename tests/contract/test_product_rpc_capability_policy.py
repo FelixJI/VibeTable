@@ -42,7 +42,7 @@ def test_policy_joins_catalog_and_inventory_with_migrated_current_owners() -> No
     manifest = build_manifest()
 
     assert manifest["contractVersion"] == "2.0"
-    assert len(manifest["rpcMethods"]) == 123
+    assert len(manifest["rpcMethods"]) == 122
     assert len(manifest["eventTopics"]) == 6
     preservation = next(
         item for item in manifest["rpcMethods"] if item["method"] == "pluginPreservation.snapshot"
@@ -112,7 +112,6 @@ def test_policy_joins_catalog_and_inventory_with_migrated_current_owners() -> No
         "field.recycleBin.list",
         "field.settings.describe",
         "file.list",
-        "file.token",
         "formula.draft.validate",
         "formula.preview",
         "formula.validate",
@@ -324,7 +323,6 @@ def test_generated_types_and_current_owner_adapters_are_exact() -> None:
         "field.recycleBin.list",
         "field.settings.describe",
         "file.list",
-        "file.token",
         "formula.draft.validate",
         "formula.preview",
         "formula.validate",

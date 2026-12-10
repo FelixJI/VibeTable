@@ -155,9 +155,15 @@ async function verifyUserData(page, frame, recorder, helpers, userData, stage) {
     && row[mapped.identity.physicalName] === userData.mappedValue
     && row[extra.identity.physicalName] === userData.privateValue, { schema, rows, userData });
   const description = await frameCall(frame, "data.describe", { accepts: ["vibetable.plugin-data.v2"], collection: userData.tableId });
-  recorder.check(`${stage} excludes the user extension from resolved model grants`, Array.isArray(description.result?.fields)
-    && description.result.fields.some(field => field.fieldId === userData.mappedFieldId)
-    && !description.result.fields.some(field => field.fieldId === userData.renamedFieldId || field.fieldId === userData.privateFieldId), { description });
+  const projected = await frameCall(frame, "data.query", {
+    contract: "vibetable.plugin-query.v2", collection: userData.tableId,
+    fields: [userData.privateFieldId], ids: [userData.recordId], pageSize: 1,
+  });
+  recorder.check(`${stage} describes all ordinary fields and honors the explicit extension projection`,
+    [userData.mappedFieldId, userData.renamedFieldId, userData.privateFieldId].every(fieldId =>
+      description.result?.fields?.some(field => field.fieldId === fieldId))
+    && isDeepStrictEqual(projected.result?.items, [{ [userData.privateFieldId]: userData.privateValue }]),
+    { description, projected });
   return { schema, rows, description };
 }
 
@@ -207,7 +213,7 @@ export async function runPluginModels(page, recorder, runtime, helpers, statePat
     await waitForModelCatalog(page, repeated.bindings, beforeCatalog);
     recorder.check("repeated initialization reuses canonical table and field identities", JSON.stringify(first.bindings) === JSON.stringify(repeated.bindings), { repeated });
     const hidden = await frameCall(frame, "model.catalog");
-    recorder.check("plugin frame cannot request the ungranted workspace catalog", Boolean(hidden.error), { hidden });
+    recorder.check("plugin frame cannot request the internal model-management catalog", Boolean(hidden.error), { hidden });
     const assets = first.bindings.assets;
     const replacement = await helpers.createV2Field(page, assets.tableId, "合成替代资产名称", "text");
     const extra = await helpers.createV2Field(page, assets.tableId, "合成用户私有备注", "text");
@@ -223,7 +229,10 @@ export async function runPluginModels(page, recorder, runtime, helpers, statePat
     await installApplication(page, runtime, "model-mapped", MAPPED, "open-model");
     frame = await openApplication(page, MAPPED, "open-model");
     const unconfigured = await frameCall(frame, "data.describe", { accepts: ["vibetable.plugin-data.v2"] });
-    recorder.check("second plugin has no model grant before native mapping", unconfigured.result?.tables?.length === 0, { unconfigured });
+    const unmapped = await frameCall(frame, "model.read");
+    recorder.check("second plugin discovers another installation's tables before its own model mapping",
+      unmapped.result?.status === "unconfigured" && Object.values(first.bindings).every(binding =>
+        unconfigured.result?.tables?.some(table => table.collection === binding.tableId)), { unconfigured, unmapped });
     beforeCatalog = await catalogRevision();
     await frame.locator("#map").click();
     const selections = modelMappingSelections(tables, schemas, first.bindings);
@@ -288,7 +297,10 @@ export async function runPluginModels(page, recorder, runtime, helpers, statePat
     await commitInspectedApplicationUpgrade(page, inspection.payload, helpers);
     frame = await openApplication(page, PLUGIN, "open-model");
     const beforeUpgrade = await frameCall(frame, "data.describe", { accepts: ["vibetable.plugin-data.v2"] });
-    recorder.check("upgraded declaration receives no implicit model grant", beforeUpgrade.result?.tables?.length === 0, { beforeUpgrade });
+    recorder.check("ordinary data remains available before approving the upgraded model schema",
+      beforeUpgrade.result?.tables?.length === 3 && beforeUpgrade.result.tables.some(table => table.collection === assets.tableId),
+      { beforeUpgrade });
+    await verifyUserData(page, frame, recorder, helpers, userData, "before model upgrade");
     beforeCatalog = await catalogRevision();
     await frame.locator("#create").click();
     await nativeModel(runtime, "click", "plugin-model-confirm", "upgrade");

@@ -19,6 +19,7 @@ import (
 	"github.com/vibetable/vibetable/sidecar/internal/productrow"
 	"github.com/vibetable/vibetable/sidecar/internal/query"
 	"github.com/vibetable/vibetable/sidecar/internal/queryschema"
+	v2 "github.com/vibetable/vibetable/sidecar/internal/schema/v2"
 	"github.com/vibetable/vibetable/sidecar/internal/schemaexecution"
 )
 
@@ -28,10 +29,10 @@ func TestPluginSurfaceOutputArchiveIsAtomicImmutableAndReopensOriginalBytes(t *t
 	input, store := surfaceIOInstallation(t, f.pb, workspace, f.tableID, []string{"id", f.fieldID})
 	// Synthetic padding exercises the independent >1 MiB archive path.
 	f.content = append(f.content, bytes.Repeat([]byte("synthetic"), 150000)...)
-	checkOutputArchive(t, f, workspace, input, store, "issued.png", "image/png")
+	checkOutputArchive(t, f, workspace, input, store, "issued.png", "image/png", true)
 }
 
-func TestModelOutputOnlyGrantsArchiveAndReopen(t *testing.T) {
+func TestModelOutputKeepsArchiveWriteRuleAndOrdinaryReadProjection(t *testing.T) {
 	pb, workspace, input, domain := modelFixture(t)
 	input = changeInstalledModel(t, pb, workspace, input, func(m *pluginmodel.Declaration) {
 		f := modelArchiveField()
@@ -81,19 +82,15 @@ func TestModelOutputOnlyGrantsArchiveAndReopen(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, op := range []string{"read", "create", "update"} {
-		grant := installed.grantFor(owner.TableID, input.ActiveCollection, op)
-		if grant == nil || pluginAllowed(*grant, schema.Snapshot)[field] != "" {
-			t.Fatalf("ordinary %s grant: %+v", op, grant)
-		}
+	policy, err := installed.archivePolicy(t.Context(), pb, input, owner.TableID, field)
+	if err != nil || policy == nil {
+		t.Fatalf("missing archive policy: %v", err)
 	}
 	ports := &pluginSurfaceIO{attachments: manager}
-	for _, method := range []string{"attachment.list", "attachment.read", "attachment.stage"} {
-		input.Method = method
-		input.Request, _ = json.Marshal(map[string]any{"collection": owner.TableID, "recordId": id, "fieldId": field})
-		if _, err := executeSurfaceAttachment(t.Context(), pb, workspace, input, ports); surfaceErrorCode(t, err) != "plugin_read_denied" {
-			t.Fatalf("%s: %v", method, err)
-		}
+	input.Method = "attachment.list"
+	input.Request, _ = json.Marshal(map[string]any{"collection": owner.TableID, "recordId": id, "fieldId": field})
+	if _, err := executeSurfaceAttachment(t.Context(), pb, workspace, input, ports); err != nil {
+		t.Fatal(err)
 	}
 	// Even a caller who knows a stored name or an unrelated staged handle cannot replace an issued file.
 	guard := "guard"
@@ -107,7 +104,11 @@ func TestModelOutputOnlyGrantsArchiveAndReopen(t *testing.T) {
 			op["fieldId"] = field
 		}
 		input.Request, _ = json.Marshal(map[string]any{"contract": "vibetable.surface-mutation-plan.v1", "collection": owner.TableID, "schemaRevision": schema.Snapshot.SchemaRevision, "operations": []any{op}})
-		if _, err := surfaceMutationRequest(t.Context(), pb, workspace, input, ports); surfaceErrorCode(t, err) != "plugin_write_denied" {
+		want := "plugin_write_denied"
+		if _, oldWire := op["removeStoredNames"]; oldWire {
+			want = "plugin_capability_invalid"
+		}
+		if _, err := surfaceMutationRequest(t.Context(), pb, workspace, input, ports); surfaceErrorCode(t, err) != want {
 			t.Fatalf("accepted unauthorized mutation: %v", err)
 		}
 	}
@@ -125,8 +126,34 @@ func TestModelOutputOnlyGrantsArchiveAndReopen(t *testing.T) {
 			t.Fatalf("archive field policy: want %s got %v", tc.code, err)
 		}
 	}
-	checkOutputArchive(t, fileListFixture{pb: pb, manager: manager, tableID: owner.TableID, recordID: id, fieldID: field, content: syntheticLedgerXLSX(t)}, workspace, input, store, "issued.xlsx", xlsxArchiveMIME)
+	checkOutputArchive(t, fileListFixture{pb: pb, manager: manager, tableID: owner.TableID, recordID: id, fieldID: field, content: syntheticLedgerXLSX(t)}, workspace, input, store, "issued.xlsx", xlsxArchiveMIME, false)
 	checkOutputDataProjections(t, pb, workspace, input, bindings, extension)
+
+	ordinary := createSchemaProductField(t, pb, owner.TableID, v2.LogicalFile, "Ordinary file", "nonarchive-file")
+	collection, err := pb.FindCollectionByNameOrId(schema.CollectionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	archived, ok := schema.Field(field)
+	if !ok {
+		t.Fatal("model archive field missing")
+	}
+	collection.Fields.GetById(archived.Identity.ProviderFieldID).SetHidden(true)
+	if err := pb.Save(collection); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := installed.archivePolicy(t.Context(), pb, input, owner.TableID, field); err == nil {
+		t.Fatal("stale archive binding passed its model policy")
+	}
+	input.Method = "attachment.stage"
+	input.Request, _ = json.Marshal(map[string]any{
+		"collection": owner.TableID, "recordId": id, "fieldId": ordinary.FieldID,
+		"handle": "ordinary-extension", "fileGrantId": "host-file", "runId": "host-run",
+		"name": "ordinary.png", "base64": base64.StdEncoding.EncodeToString(fileListPNG(t)),
+	})
+	if _, err := executeSurfaceAttachment(t.Context(), pb, workspace, input, ports); err != nil {
+		t.Fatalf("unrelated stale archive binding blocked ordinary attachment staging: %v", err)
+	}
 }
 
 func checkOutputDataProjections(t *testing.T, pb core.App, workspace string, input pluginSurfaceAPIRequest, bindings map[string]pluginmodel.Binding, extension string) {
@@ -149,14 +176,14 @@ func checkOutputDataProjections(t *testing.T, pb core.App, workspace string, inp
 	for _, f := range describe["fields"].([]any) {
 		visible[f.(map[string]any)["fieldId"].(string)] = true
 	}
-	if visible[field] || !visible[owner.Fields["name"]] || !visible[extension] {
+	if !visible[field] || !visible[owner.Fields["name"]] || !visible[extension] {
 		t.Fatalf("mixed grant metadata: %v", visible)
 	}
 	q := pluginQueryRequest{Contract: "vibetable.plugin-query.v2", Collection: owner.TableID}
 	for _, op := range []string{"query", "exportQuery"} {
 		q.Fields = []string{field}
-		if _, err := read(op, q); surfaceErrorCode(t, err) != "plugin_read_denied" {
-			t.Fatalf("%s exposed archive file: %v", op, err)
+		if result, err := read(op, q); err != nil || len(result["items"].([]any)) != 1 || len(result["items"].([]any)[0].(map[string]any)) != 1 {
+			t.Fatalf("%s did not preserve ordinary attachment projection: %v", op, err)
 		}
 		q.Fields = []string{owner.Fields["name"], extension}
 		result, err := read(op, q)
@@ -175,8 +202,8 @@ func checkOutputDataProjections(t *testing.T, pb core.App, workspace string, inp
 		q.Fields = []string{fieldID}
 		return read("dataset.open", pluginDatasetRequest{Contract: pluginDatasetContract, Sources: []pluginDatasetSource{{Query: q}}})
 	}
-	if _, err := dataset(field); surfaceErrorCode(t, err) != "plugin_read_denied" {
-		t.Fatalf("dataset exposed explicitly granted archive field: %v", err)
+	if result, err := dataset(field); err != nil || len(result["sources"].([]any)) != 1 {
+		t.Fatalf("dataset omitted an explicitly projected attachment field: %v", err)
 	}
 	if _, err := dataset(owner.Fields["name"]); err != nil {
 		t.Fatalf("dataset lost ordinary field: %v", err)
@@ -213,7 +240,7 @@ func syntheticLedgerXLSX(t *testing.T) []byte {
 	return data.Bytes()
 }
 
-func checkOutputArchive(t *testing.T, f fileListFixture, workspace string, input pluginSurfaceAPIRequest, store *pluginstore.Service, name, mediaType string) {
+func checkOutputArchive(t *testing.T, f fileListFixture, workspace string, input pluginSurfaceAPIRequest, store *pluginstore.Service, name, mediaType string, removeOrdinary bool) {
 	t.Helper()
 	ctx := t.Context()
 	ports := &pluginSurfaceIO{attachments: f.manager}
@@ -268,7 +295,7 @@ func checkOutputArchive(t *testing.T, f fileListFixture, workspace string, input
 	input.RequestID = "output-archive-run"
 	input.Request, _ = json.Marshal(map[string]any{"contract": "vibetable.surface-mutation-plan.v1", "collection": f.tableID, "schemaRevision": schema.Snapshot.SchemaRevision,
 		"operations": []any{map[string]any{"kind": "setAttachments", "primaryKey": f.recordID, "expectedDigest": page.Rows[0][productrow.DigestField], "fieldId": f.fieldID,
-			"uploadHandles": []string{"output-upload-one"}, "removeStoredNames": []string{}}}})
+			"uploadHandles": []string{"output-upload-one"}, "removeAttachmentIds": []string{}}}})
 	request, err := surfaceMutationRequest(ctx, f.pb, workspace, input, ports)
 	if err != nil {
 		t.Fatal(err)
@@ -276,7 +303,7 @@ func checkOutputArchive(t *testing.T, f fileListFixture, workspace string, input
 	kernel := mutation.New(f.pb, mutation.MetadataSchemaSource{}, mutation.WithAttachmentManager(f.manager))
 	rollback := errors.New("synthetic provenance transaction rollback")
 	_, err = kernel.ApplyWithCommit(ctx, request, func(tx core.App, _ mutation.Receipt) error {
-		if err := surfaceOutputArchiveFinish(ctx, tx, workspace, input, ports); err != nil {
+		if err := surfaceOutputArchiveFinish(ctx, tx, workspace, input, request, ports); err != nil {
 			return err
 		}
 		return rollback
@@ -294,7 +321,7 @@ func checkOutputArchive(t *testing.T, f fileListFixture, workspace string, input
 	commits := 0
 	commit := func(tx core.App, _ mutation.Receipt) error {
 		commits++
-		return surfaceOutputArchiveFinish(ctx, tx, workspace, input, ports)
+		return surfaceOutputArchiveFinish(ctx, tx, workspace, input, request, ports)
 	}
 	if _, err = kernel.ApplyWithCommit(ctx, request, commit); err != nil {
 		t.Fatal(err)
@@ -338,6 +365,54 @@ func checkOutputArchive(t *testing.T, f fileListFixture, workspace string, input
 			t.Fatalf("full version accepted a second archive: %v", err)
 		}
 	}
+	current := input
+	// A different installed plugin can read the business row, but its private
+	// receipt namespace does not resolve this plugin's artifact ID.
+	raw, err := store.GetInstallation(ctx, current.ProjectKey, current.PluginID)
+	var foreign map[string]any
+	if err != nil || json.Unmarshal(raw, &foreign) != nil {
+		t.Fatalf("read installed manifest: %v", err)
+	}
+	input.PluginID = "com.example.foreignartifact"
+	manifest := foreign["manifest"].(map[string]any)
+	manifest["pluginId"] = input.PluginID
+	if _, err := store.SaveInstallation(ctx, installationSnapshot(t, input.ProjectKey, input.PluginID, input.PackageHash, manifest, 1, "enabled"), nil); err != nil {
+		t.Fatal(err)
+	}
+	input.InstallationRevision = 1
+	input.InstallationID = installationRecordID(t, store, input.PluginID)
+	if result, err := call("output.open", map[string]any{"artifactId": "output-issued-one"}); result != nil || surfaceErrorCode(t, err) != "plugin_file_denied" {
+		t.Fatalf("foreign plugin opened a private receipt: %v %v", result, err)
+	}
+	input = current
+
+	page, err = query.NewPort(f.pb, source).QueryPage(ctx, f.tableID, query.TableQuery{Limit: 100})
+	refs, refsErr := f.manager.RefsByID(ctx, f.pb, f.tableID, f.recordID, f.fieldID)
+	if err != nil || refsErr != nil || len(refs) != 1 {
+		t.Fatalf("read issued member: %v %v %v", refs, err, refsErr)
+	}
+	input.RequestID = "ordinary-remove-issued"
+	input.Request, _ = json.Marshal(map[string]any{"contract": "vibetable.surface-mutation-plan.v1", "collection": f.tableID, "schemaRevision": schema.Snapshot.SchemaRevision,
+		"operations": []any{map[string]any{"kind": "setAttachments", "primaryKey": f.recordID, "expectedDigest": page.Rows[0][productrow.DigestField], "fieldId": f.fieldID, "removeAttachmentIds": []string{refs[0].AttachmentID}}}})
+	remove, err := surfaceMutationRequest(ctx, f.pb, workspace, input, ports)
+	if mediaType == xlsxArchiveMIME {
+		if surfaceErrorCode(t, err) != "plugin_write_denied" {
+			t.Fatalf("model-governed archive admitted ordinary removal: %v", err)
+		}
+	} else if removeOrdinary {
+		if err != nil {
+			t.Fatalf("ordinary attachment could not be removed: %v", err)
+		}
+		if _, err := kernel.ApplyWithCommit(ctx, remove, func(tx core.App, _ mutation.Receipt) error {
+			return surfaceOutputArchiveFinish(ctx, tx, workspace, input, remove, ports)
+		}); err != nil {
+			t.Fatalf("ordinary attachment removal was rolled back: %v", err)
+		}
+		if result, err := call("output.open", map[string]any{"artifactId": "output-issued-one"}); result != nil || err == nil {
+			t.Fatalf("removed version remained readable through its receipt: %v %v", result, err)
+		}
+	}
+
 	input.InstallationID = "foreign-installation"
 	if _, err = call("output.open", map[string]any{"artifactId": "output-issued-one"}); err == nil {
 		t.Fatal("foreign installation read an issued artifact")

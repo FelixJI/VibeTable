@@ -8,7 +8,7 @@ const body = source.slice(source.indexOf("export async function runApplicationCo
 
 test("unknown commit requests native recovery, observes sealing, releases the write, and waits for one new page", async () => {
   const events = [];
-  const element = { async click() {}, async fill() {}, async waitFor() {}, async isVisible() { return true; } };
+  const element = { async click() {}, async fill() {}, async waitFor() {}, async isVisible() { return true; }, async isHidden() { return true; } };
   const frame = {
     getByRole: () => element, locator: () => element,
     async evaluate(callback) { return String(callback).includes("window.name") ? "old-token" : "plugin_source_denied"; },
@@ -23,7 +23,7 @@ test("unknown commit requests native recovery, observes sealing, releases the wr
   };
   const nativeInput = async (_runtime, action, buttonId) => {
     events.push(action);
-    assert.equal(buttonId, action === "click" ? "plugin-confirm-approve" : "plugin-recover");
+    assert.equal(buttonId, "plugin-recover");
     return { status: "completed" };
   };
   let refreshed = false;
@@ -72,5 +72,5 @@ test("unknown commit requests native recovery, observes sealing, releases the wr
   const run = new Function("fs", "path", "nativePluginInput", "installApplication", "openApplication", "waitFile",
     `return (${body});`)(fakeFs, path, nativeInput, async () => {}, async () => frame, waitFile);
   await run(page, { check(name, passed) { assert.ok(passed, name); } }, runtime, helpers);
-  assert.deepEqual(events, ["click", "recover", "sealed", "release", "refresh", "screenshot", "receipt"]);
+  assert.deepEqual(events, ["recover", "sealed", "release", "refresh", "screenshot", "receipt"]);
 });

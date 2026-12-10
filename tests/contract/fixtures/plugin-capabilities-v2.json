@@ -244,6 +244,69 @@
           }
         },
         "display": {
+          "kind": "text",
+          "preset": "",
+          "displayScale": 2,
+          "scaleMode": "max",
+          "trimTrailingZeros": true,
+          "useGrouping": true,
+          "currency": "CNY",
+          "percentStorage": "ratio",
+          "unit": null,
+          "precision": "minute",
+          "timezone": "system",
+          "mode": "default",
+          "indent": 0,
+          "trueLabel": "是",
+          "falseLabel": "否"
+        },
+        "displayName": "Secret",
+        "fieldId": "fld_extension",
+        "filterOperators": [
+          "is_null",
+          "is_not_null",
+          "eq",
+          "ne",
+          "in",
+          "contains",
+          "starts_with",
+          "ends_with"
+        ],
+        "logicalType": "text",
+        "nullable": true,
+        "options": [],
+        "readonly": false,
+        "resultType": "text",
+        "sortable": true
+      },
+      {
+        "constraints": {
+          "unique": {
+            "enabled": false,
+            "blankPolicy": "ignoreMissing"
+          },
+          "range": {
+            "min": null,
+            "max": null
+          },
+          "length": {
+            "min": null,
+            "max": null
+          },
+          "pattern": {
+            "enabled": false,
+            "value": ""
+          },
+          "domains": {
+            "only": [],
+            "except": []
+          },
+          "selection": {
+            "min": 0,
+            "max": null
+          }
+        },
+        "display": {
           "kind": "relation",
           "preset": "",
           "displayScale": 2,
@@ -289,63 +352,63 @@
       "items": [
         {
           "fld_amount": 0,
-          "fld_date": "2025-01-03 00:00:00.000Z",
-          "fld_enabled": false,
+          "fld_date": null,
+          "fld_enabled": true,
           "fld_link": "target-record",
           "id": "record-001"
         },
         {
           "fld_amount": 0,
-          "fld_date": null,
-          "fld_enabled": true,
+          "fld_date": "2025-01-03 00:00:00.000Z",
+          "fld_enabled": false,
           "fld_link": "target-record",
           "id": "record-002"
-        },
-        {
-          "fld_amount": 1,
-          "fld_date": "2025-01-06 00:00:00.000Z",
-          "fld_enabled": true,
-          "fld_link": "target-record",
-          "id": "record-003"
         },
         {
           "fld_amount": 1,
           "fld_date": "2025-01-04 00:00:00.000Z",
           "fld_enabled": true,
           "fld_link": "target-record",
-          "id": "record-004"
+          "id": "record-003"
         },
         {
           "fld_amount": 1,
           "fld_date": "2025-01-05 00:00:00.000Z",
           "fld_enabled": false,
           "fld_link": "target-record",
-          "id": "record-005"
+          "id": "record-004"
         },
         {
-          "fld_amount": 2,
-          "fld_date": "2025-01-08 00:00:00.000Z",
+          "fld_amount": 1,
+          "fld_date": "2025-01-06 00:00:00.000Z",
           "fld_enabled": true,
           "fld_link": "target-record",
-          "id": "record-006"
-        },
-        {
-          "fld_amount": 2,
-          "fld_date": "2025-01-09 00:00:00.000Z",
-          "fld_enabled": false,
-          "fld_link": "target-record",
-          "id": "record-007"
+          "id": "record-005"
         },
         {
           "fld_amount": 2,
           "fld_date": "2025-01-07 00:00:00.000Z",
           "fld_enabled": false,
           "fld_link": "target-record",
+          "id": "record-006"
+        },
+        {
+          "fld_amount": 2,
+          "fld_date": "2025-01-08 00:00:00.000Z",
+          "fld_enabled": true,
+          "fld_link": "target-record",
+          "id": "record-007"
+        },
+        {
+          "fld_amount": 2,
+          "fld_date": "2025-01-09 00:00:00.000Z",
+          "fld_enabled": false,
+          "fld_link": "target-record",
           "id": "record-008"
         },
         {
           "fld_amount": 3,
-          "fld_date": "2025-01-12 00:00:00.000Z",
+          "fld_date": "2025-01-10 00:00:00.000Z",
           "fld_enabled": true,
           "fld_link": "target-record",
           "id": "record-009"
@@ -359,28 +422,28 @@
         },
         {
           "fld_amount": 3,
-          "fld_date": "2025-01-10 00:00:00.000Z",
+          "fld_date": "2025-01-12 00:00:00.000Z",
           "fld_enabled": true,
           "fld_link": "target-record",
           "id": "record-011"
         },
         {
           "fld_amount": 4,
-          "fld_date": "2025-01-14 00:00:00.000Z",
-          "fld_enabled": true,
+          "fld_date": "2025-01-13 00:00:00.000Z",
+          "fld_enabled": false,
           "fld_link": "target-record",
           "id": "record-012"
         },
         {
           "fld_amount": 4,
-          "fld_date": "2025-01-15 00:00:00.000Z",
-          "fld_enabled": false,
+          "fld_date": "2025-01-14 00:00:00.000Z",
+          "fld_enabled": true,
           "fld_link": "target-record",
           "id": "record-013"
         },
         {
           "fld_amount": 4,
-          "fld_date": "2025-01-13 00:00:00.000Z",
+          "fld_date": "2025-01-15 00:00:00.000Z",
           "fld_enabled": false,
           "fld_link": "target-record",
           "id": "record-014"
@@ -408,42 +471,42 @@
         },
         {
           "fld_amount": 6,
+          "fld_date": "2025-01-19 00:00:00.000Z",
+          "fld_enabled": false,
+          "fld_link": "target-record",
+          "id": "record-018"
+        },
+        {
+          "fld_amount": 6,
           "fld_date": "2025-01-20 00:00:00.000Z",
           "fld_enabled": true,
           "fld_link": "target-record",
-          "id": "record-018"
+          "id": "record-019"
         },
         {
           "fld_amount": 6,
           "fld_date": "2025-01-21 00:00:00.000Z",
           "fld_enabled": false,
           "fld_link": "target-record",
-          "id": "record-019"
+          "id": "record-020"
         },
         {
-          "fld_amount": 6,
-          "fld_date": "2025-01-19 00:00:00.000Z",
-          "fld_enabled": false,
+          "fld_amount": 7,
+          "fld_date": "2025-01-22 00:00:00.000Z",
+          "fld_enabled": true,
           "fld_link": "target-record",
-          "id": "record-020"
+          "id": "record-021"
         },
         {
           "fld_amount": 7,
           "fld_date": "2025-01-23 00:00:00.000Z",
           "fld_enabled": false,
           "fld_link": "target-record",
-          "id": "record-021"
-        },
-        {
-          "fld_amount": 7,
-          "fld_date": "2025-01-24 00:00:00.000Z",
-          "fld_enabled": true,
-          "fld_link": "target-record",
           "id": "record-022"
         },
         {
           "fld_amount": 7,
-          "fld_date": "2025-01-22 00:00:00.000Z",
+          "fld_date": "2025-01-24 00:00:00.000Z",
           "fld_enabled": true,
           "fld_link": "target-record",
           "id": "record-023"
@@ -457,15 +520,15 @@
         },
         {
           "fld_amount": 8,
-          "fld_date": "2025-01-27 00:00:00.000Z",
-          "fld_enabled": false,
+          "fld_date": "2025-01-26 00:00:00.000Z",
+          "fld_enabled": true,
           "fld_link": "target-record",
           "id": "record-025"
         },
         {
           "fld_amount": 8,
-          "fld_date": "2025-01-26 00:00:00.000Z",
-          "fld_enabled": true,
+          "fld_date": "2025-01-27 00:00:00.000Z",
+          "fld_enabled": false,
           "fld_link": "target-record",
           "id": "record-026"
         },
@@ -478,21 +541,21 @@
         },
         {
           "fld_amount": 9,
-          "fld_date": "2025-01-02 00:00:00.000Z",
-          "fld_enabled": true,
+          "fld_date": "2025-01-01 00:00:00.000Z",
+          "fld_enabled": false,
           "fld_link": "target-record",
           "id": "record-028"
         },
         {
           "fld_amount": 9,
-          "fld_date": "2025-01-01 00:00:00.000Z",
-          "fld_enabled": false,
+          "fld_date": "2025-01-02 00:00:00.000Z",
+          "fld_enabled": true,
           "fld_link": "target-record",
           "id": "record-029"
         },
         {
           "fld_amount": 10,
-          "fld_date": "2025-01-05 00:00:00.000Z",
+          "fld_date": "2025-01-03 00:00:00.000Z",
           "fld_enabled": false,
           "fld_link": "target-record",
           "id": "record-030"
@@ -506,7 +569,7 @@
         },
         {
           "fld_amount": 10,
-          "fld_date": "2025-01-03 00:00:00.000Z",
+          "fld_date": "2025-01-05 00:00:00.000Z",
           "fld_enabled": false,
           "fld_link": "target-record",
           "id": "record-032"
@@ -520,15 +583,15 @@
         },
         {
           "fld_amount": 11,
-          "fld_date": "2025-01-08 00:00:00.000Z",
-          "fld_enabled": true,
+          "fld_date": "2025-01-07 00:00:00.000Z",
+          "fld_enabled": false,
           "fld_link": "target-record",
           "id": "record-034"
         },
         {
           "fld_amount": 11,
-          "fld_date": "2025-01-07 00:00:00.000Z",
-          "fld_enabled": false,
+          "fld_date": "2025-01-08 00:00:00.000Z",
+          "fld_enabled": true,
           "fld_link": "target-record",
           "id": "record-035"
         },
@@ -541,92 +604,92 @@
         },
         {
           "fld_amount": 12,
-          "fld_date": "2025-01-11 00:00:00.000Z",
-          "fld_enabled": false,
+          "fld_date": "2025-01-10 00:00:00.000Z",
+          "fld_enabled": true,
           "fld_link": "target-record",
           "id": "record-037"
         },
         {
           "fld_amount": 12,
-          "fld_date": "2025-01-10 00:00:00.000Z",
-          "fld_enabled": true,
-          "fld_link": "target-record",
-          "id": "record-038"
-        },
-        {
-          "fld_amount": 13,
-          "fld_date": "2025-01-13 00:00:00.000Z",
+          "fld_date": "2025-01-11 00:00:00.000Z",
           "fld_enabled": false,
           "fld_link": "target-record",
-          "id": "record-039"
-        },
-        {
-          "fld_amount": 13,
-          "fld_date": "2025-01-14 00:00:00.000Z",
-          "fld_enabled": true,
-          "fld_link": "target-record",
-          "id": "record-040"
+          "id": "record-038"
         },
         {
           "fld_amount": 13,
           "fld_date": "2025-01-12 00:00:00.000Z",
           "fld_enabled": true,
           "fld_link": "target-record",
-          "id": "record-041"
+          "id": "record-039"
         },
         {
-          "fld_amount": 14,
-          "fld_date": "2025-01-17 00:00:00.000Z",
+          "fld_amount": 13,
+          "fld_date": "2025-01-13 00:00:00.000Z",
           "fld_enabled": false,
           "fld_link": "target-record",
-          "id": "record-042"
+          "id": "record-040"
+        },
+        {
+          "fld_amount": 13,
+          "fld_date": "2025-01-14 00:00:00.000Z",
+          "fld_enabled": true,
+          "fld_link": "target-record",
+          "id": "record-041"
         },
         {
           "fld_amount": 14,
           "fld_date": "2025-01-15 00:00:00.000Z",
           "fld_enabled": false,
           "fld_link": "target-record",
-          "id": "record-043"
+          "id": "record-042"
         },
         {
           "fld_amount": 14,
           "fld_date": "2025-01-16 00:00:00.000Z",
           "fld_enabled": true,
           "fld_link": "target-record",
-          "id": "record-044"
+          "id": "record-043"
         },
         {
-          "fld_amount": 15,
-          "fld_date": "2025-01-20 00:00:00.000Z",
-          "fld_enabled": true,
+          "fld_amount": 14,
+          "fld_date": "2025-01-17 00:00:00.000Z",
+          "fld_enabled": false,
           "fld_link": "target-record",
-          "id": "record-045"
+          "id": "record-044"
         },
         {
           "fld_amount": 15,
           "fld_date": "2025-01-18 00:00:00.000Z",
           "fld_enabled": true,
           "fld_link": "target-record",
-          "id": "record-046"
+          "id": "record-045"
         },
         {
           "fld_amount": 15,
           "fld_date": "2025-01-19 00:00:00.000Z",
           "fld_enabled": false,
           "fld_link": "target-record",
-          "id": "record-047"
+          "id": "record-046"
         },
         {
-          "fld_amount": 16,
-          "fld_date": "2025-01-22 00:00:00.000Z",
+          "fld_amount": 15,
+          "fld_date": "2025-01-20 00:00:00.000Z",
           "fld_enabled": true,
           "fld_link": "target-record",
-          "id": "record-048"
+          "id": "record-047"
         },
         {
           "fld_amount": 16,
           "fld_date": "2025-01-21 00:00:00.000Z",
           "fld_enabled": false,
+          "fld_link": "target-record",
+          "id": "record-048"
+        },
+        {
+          "fld_amount": 16,
+          "fld_date": "2025-01-22 00:00:00.000Z",
+          "fld_enabled": true,
           "fld_link": "target-record",
           "id": "record-049"
         },
@@ -667,36 +730,36 @@
         },
         {
           "fld_amount": 18,
-          "fld_date": "2025-01-01 00:00:00.000Z",
-          "fld_enabled": false,
+          "fld_date": "2025-01-28 00:00:00.000Z",
+          "fld_enabled": true,
           "fld_link": "target-record",
           "id": "record-055"
         },
         {
           "fld_amount": 18,
-          "fld_date": "2025-01-28 00:00:00.000Z",
-          "fld_enabled": true,
+          "fld_date": "2025-01-01 00:00:00.000Z",
+          "fld_enabled": false,
           "fld_link": "target-record",
           "id": "record-056"
-        },
-        {
-          "fld_amount": 19,
-          "fld_date": "2025-01-04 00:00:00.000Z",
-          "fld_enabled": true,
-          "fld_link": "target-record",
-          "id": "record-057"
         },
         {
           "fld_amount": 19,
           "fld_date": "2025-01-02 00:00:00.000Z",
           "fld_enabled": true,
           "fld_link": "target-record",
-          "id": "record-058"
+          "id": "record-057"
         },
         {
           "fld_amount": 19,
           "fld_date": "2025-01-03 00:00:00.000Z",
           "fld_enabled": false,
+          "fld_link": "target-record",
+          "id": "record-058"
+        },
+        {
+          "fld_amount": 19,
+          "fld_date": "2025-01-04 00:00:00.000Z",
+          "fld_enabled": true,
           "fld_link": "target-record",
           "id": "record-059"
         },
@@ -709,50 +772,50 @@
         },
         {
           "fld_amount": 20,
-          "fld_date": "2025-01-07 00:00:00.000Z",
-          "fld_enabled": false,
+          "fld_date": "2025-01-06 00:00:00.000Z",
+          "fld_enabled": true,
           "fld_link": "target-record",
           "id": "record-061"
         },
         {
           "fld_amount": 20,
-          "fld_date": "2025-01-06 00:00:00.000Z",
-          "fld_enabled": true,
+          "fld_date": "2025-01-07 00:00:00.000Z",
+          "fld_enabled": false,
           "fld_link": "target-record",
           "id": "record-062"
-        },
-        {
-          "fld_amount": 21,
-          "fld_date": "2025-01-10 00:00:00.000Z",
-          "fld_enabled": true,
-          "fld_link": "target-record",
-          "id": "record-063"
         },
         {
           "fld_amount": 21,
           "fld_date": "2025-01-08 00:00:00.000Z",
           "fld_enabled": true,
           "fld_link": "target-record",
-          "id": "record-064"
+          "id": "record-063"
         },
         {
           "fld_amount": 21,
           "fld_date": "2025-01-09 00:00:00.000Z",
           "fld_enabled": false,
           "fld_link": "target-record",
-          "id": "record-065"
+          "id": "record-064"
         },
         {
-          "fld_amount": 22,
-          "fld_date": "2025-01-12 00:00:00.000Z",
+          "fld_amount": 21,
+          "fld_date": "2025-01-10 00:00:00.000Z",
           "fld_enabled": true,
           "fld_link": "target-record",
-          "id": "record-066"
+          "id": "record-065"
         },
         {
           "fld_amount": 22,
           "fld_date": "2025-01-11 00:00:00.000Z",
           "fld_enabled": false,
+          "fld_link": "target-record",
+          "id": "record-066"
+        },
+        {
+          "fld_amount": 22,
+          "fld_date": "2025-01-12 00:00:00.000Z",
+          "fld_enabled": true,
           "fld_link": "target-record",
           "id": "record-067"
         },
@@ -772,29 +835,29 @@
         },
         {
           "fld_amount": 23,
-          "fld_date": "2025-01-16 00:00:00.000Z",
-          "fld_enabled": true,
+          "fld_date": "2025-01-15 00:00:00.000Z",
+          "fld_enabled": false,
           "fld_link": "target-record",
           "id": "record-070"
         },
         {
           "fld_amount": 23,
-          "fld_date": "2025-01-15 00:00:00.000Z",
-          "fld_enabled": false,
+          "fld_date": "2025-01-16 00:00:00.000Z",
+          "fld_enabled": true,
           "fld_link": "target-record",
           "id": "record-071"
         },
         {
           "fld_amount": 24,
-          "fld_date": "2025-01-18 00:00:00.000Z",
-          "fld_enabled": true,
+          "fld_date": "2025-01-17 00:00:00.000Z",
+          "fld_enabled": false,
           "fld_link": "target-record",
           "id": "record-072"
         },
         {
           "fld_amount": 24,
-          "fld_date": "2025-01-17 00:00:00.000Z",
-          "fld_enabled": false,
+          "fld_date": "2025-01-18 00:00:00.000Z",
+          "fld_enabled": true,
           "fld_link": "target-record",
           "id": "record-073"
         },
@@ -828,7 +891,7 @@
         },
         {
           "fld_amount": 26,
-          "fld_date": "2025-01-25 00:00:00.000Z",
+          "fld_date": "2025-01-23 00:00:00.000Z",
           "fld_enabled": false,
           "fld_link": "target-record",
           "id": "record-078"
@@ -842,35 +905,35 @@
         },
         {
           "fld_amount": 26,
-          "fld_date": "2025-01-23 00:00:00.000Z",
+          "fld_date": "2025-01-25 00:00:00.000Z",
           "fld_enabled": false,
           "fld_link": "target-record",
           "id": "record-080"
         },
         {
           "fld_amount": 27,
-          "fld_date": "2025-01-28 00:00:00.000Z",
+          "fld_date": "2025-01-26 00:00:00.000Z",
           "fld_enabled": true,
           "fld_link": "target-record",
           "id": "record-081"
         },
         {
           "fld_amount": 27,
-          "fld_date": "2025-01-26 00:00:00.000Z",
-          "fld_enabled": true,
+          "fld_date": "2025-01-27 00:00:00.000Z",
+          "fld_enabled": false,
           "fld_link": "target-record",
           "id": "record-082"
         },
         {
           "fld_amount": 27,
-          "fld_date": "2025-01-27 00:00:00.000Z",
-          "fld_enabled": false,
+          "fld_date": "2025-01-28 00:00:00.000Z",
+          "fld_enabled": true,
           "fld_link": "target-record",
           "id": "record-083"
         },
         {
           "fld_amount": 28,
-          "fld_date": "2025-01-03 00:00:00.000Z",
+          "fld_date": "2025-01-01 00:00:00.000Z",
           "fld_enabled": false,
           "fld_link": "target-record",
           "id": "record-084"
@@ -884,7 +947,7 @@
         },
         {
           "fld_amount": 28,
-          "fld_date": "2025-01-01 00:00:00.000Z",
+          "fld_date": "2025-01-03 00:00:00.000Z",
           "fld_enabled": false,
           "fld_link": "target-record",
           "id": "record-086"
@@ -933,15 +996,15 @@
         },
         {
           "fld_amount": 31,
-          "fld_date": "2025-01-11 00:00:00.000Z",
-          "fld_enabled": false,
+          "fld_date": "2025-01-10 00:00:00.000Z",
+          "fld_enabled": true,
           "fld_link": "target-record",
           "id": "record-093"
         },
         {
           "fld_amount": 31,
-          "fld_date": "2025-01-10 00:00:00.000Z",
-          "fld_enabled": true,
+          "fld_date": "2025-01-11 00:00:00.000Z",
+          "fld_enabled": false,
           "fld_link": "target-record",
           "id": "record-094"
         },
@@ -961,15 +1024,15 @@
         },
         {
           "fld_amount": 32,
-          "fld_date": "2025-01-15 00:00:00.000Z",
-          "fld_enabled": false,
+          "fld_date": "2025-01-14 00:00:00.000Z",
+          "fld_enabled": true,
           "fld_link": "target-record",
           "id": "record-097"
         },
         {
           "fld_amount": 32,
-          "fld_date": "2025-01-14 00:00:00.000Z",
-          "fld_enabled": true,
+          "fld_date": "2025-01-15 00:00:00.000Z",
+          "fld_enabled": false,
           "fld_link": "target-record",
           "id": "record-098"
         },
@@ -982,15 +1045,15 @@
         },
         {
           "fld_amount": 33,
-          "fld_date": "2025-01-18 00:00:00.000Z",
-          "fld_enabled": true,
+          "fld_date": "2025-01-17 00:00:00.000Z",
+          "fld_enabled": false,
           "fld_link": "target-record",
           "id": "record-100"
         },
         {
           "fld_amount": 33,
-          "fld_date": "2025-01-17 00:00:00.000Z",
-          "fld_enabled": false,
+          "fld_date": "2025-01-18 00:00:00.000Z",
+          "fld_enabled": true,
           "fld_link": "target-record",
           "id": "record-101"
         },
@@ -1003,15 +1066,15 @@
         },
         {
           "fld_amount": 34,
-          "fld_date": "2025-01-21 00:00:00.000Z",
-          "fld_enabled": false,
+          "fld_date": "2025-01-20 00:00:00.000Z",
+          "fld_enabled": true,
           "fld_link": "target-record",
           "id": "record-103"
         },
         {
           "fld_amount": 34,
-          "fld_date": "2025-01-20 00:00:00.000Z",
-          "fld_enabled": true,
+          "fld_date": "2025-01-21 00:00:00.000Z",
+          "fld_enabled": false,
           "fld_link": "target-record",
           "id": "record-104"
         },
@@ -1024,15 +1087,15 @@
         },
         {
           "fld_amount": 35,
-          "fld_date": "2025-01-24 00:00:00.000Z",
-          "fld_enabled": true,
+          "fld_date": "2025-01-23 00:00:00.000Z",
+          "fld_enabled": false,
           "fld_link": "target-record",
           "id": "record-106"
         },
         {
           "fld_amount": 35,
-          "fld_date": "2025-01-23 00:00:00.000Z",
-          "fld_enabled": false,
+          "fld_date": "2025-01-24 00:00:00.000Z",
+          "fld_enabled": true,
           "fld_link": "target-record",
           "id": "record-107"
         },
@@ -1101,15 +1164,15 @@
         },
         {
           "fld_amount": 39,
-          "fld_date": "2025-01-07 00:00:00.000Z",
-          "fld_enabled": false,
+          "fld_date": "2025-01-06 00:00:00.000Z",
+          "fld_enabled": true,
           "fld_link": "target-record",
           "id": "record-117"
         },
         {
           "fld_amount": 39,
-          "fld_date": "2025-01-06 00:00:00.000Z",
-          "fld_enabled": true,
+          "fld_date": "2025-01-07 00:00:00.000Z",
+          "fld_enabled": false,
           "fld_link": "target-record",
           "id": "record-118"
         },
@@ -1143,28 +1206,28 @@
         },
         {
           "fld_amount": 41,
-          "fld_date": "2025-01-14 00:00:00.000Z",
+          "fld_date": "2025-01-12 00:00:00.000Z",
           "fld_enabled": true,
           "fld_link": "target-record",
           "id": "record-123"
         },
         {
           "fld_amount": 41,
-          "fld_date": "2025-01-12 00:00:00.000Z",
-          "fld_enabled": true,
+          "fld_date": "2025-01-13 00:00:00.000Z",
+          "fld_enabled": false,
           "fld_link": "target-record",
           "id": "record-124"
         },
         {
           "fld_amount": 41,
-          "fld_date": "2025-01-13 00:00:00.000Z",
-          "fld_enabled": false,
+          "fld_date": "2025-01-14 00:00:00.000Z",
+          "fld_enabled": true,
           "fld_link": "target-record",
           "id": "record-125"
         },
         {
           "fld_amount": 42,
-          "fld_date": "2025-01-17 00:00:00.000Z",
+          "fld_date": "2025-01-15 00:00:00.000Z",
           "fld_enabled": false,
           "fld_link": "target-record",
           "id": "record-126"
@@ -1178,22 +1241,22 @@
         },
         {
           "fld_amount": 42,
-          "fld_date": "2025-01-15 00:00:00.000Z",
+          "fld_date": "2025-01-17 00:00:00.000Z",
           "fld_enabled": false,
           "fld_link": "target-record",
           "id": "record-128"
         },
         {
           "fld_amount": 43,
-          "fld_date": "2025-01-19 00:00:00.000Z",
-          "fld_enabled": false,
+          "fld_date": "2025-01-18 00:00:00.000Z",
+          "fld_enabled": true,
           "fld_link": "target-record",
           "id": "record-129"
         },
         {
           "fld_amount": 43,
-          "fld_date": "2025-01-18 00:00:00.000Z",
-          "fld_enabled": true,
+          "fld_date": "2025-01-19 00:00:00.000Z",
+          "fld_enabled": false,
           "fld_link": "target-record",
           "id": "record-130"
         },
@@ -1206,7 +1269,7 @@
         },
         {
           "fld_amount": 44,
-          "fld_date": "2025-01-23 00:00:00.000Z",
+          "fld_date": "2025-01-21 00:00:00.000Z",
           "fld_enabled": false,
           "fld_link": "target-record",
           "id": "record-132"
@@ -1220,14 +1283,14 @@
         },
         {
           "fld_amount": 44,
-          "fld_date": "2025-01-21 00:00:00.000Z",
+          "fld_date": "2025-01-23 00:00:00.000Z",
           "fld_enabled": false,
           "fld_link": "target-record",
           "id": "record-134"
         },
         {
           "fld_amount": 45,
-          "fld_date": "2025-01-26 00:00:00.000Z",
+          "fld_date": "2025-01-24 00:00:00.000Z",
           "fld_enabled": true,
           "fld_link": "target-record",
           "id": "record-135"
@@ -1241,22 +1304,22 @@
         },
         {
           "fld_amount": 45,
-          "fld_date": "2025-01-24 00:00:00.000Z",
+          "fld_date": "2025-01-26 00:00:00.000Z",
           "fld_enabled": true,
           "fld_link": "target-record",
           "id": "record-137"
         },
         {
           "fld_amount": 46,
-          "fld_date": "2025-01-28 00:00:00.000Z",
-          "fld_enabled": true,
+          "fld_date": "2025-01-27 00:00:00.000Z",
+          "fld_enabled": false,
           "fld_link": "target-record",
           "id": "record-138"
         },
         {
           "fld_amount": 46,
-          "fld_date": "2025-01-27 00:00:00.000Z",
-          "fld_enabled": false,
+          "fld_date": "2025-01-28 00:00:00.000Z",
+          "fld_enabled": true,
           "fld_link": "target-record",
           "id": "record-139"
         },
@@ -1269,63 +1332,63 @@
         },
         {
           "fld_amount": 47,
+          "fld_date": "2025-01-02 00:00:00.000Z",
+          "fld_enabled": true,
+          "fld_link": "target-record",
+          "id": "record-141"
+        },
+        {
+          "fld_amount": 47,
           "fld_date": "2025-01-03 00:00:00.000Z",
           "fld_enabled": false,
           "fld_link": "target-record",
-          "id": "record-141"
+          "id": "record-142"
         },
         {
           "fld_amount": 47,
           "fld_date": "2025-01-04 00:00:00.000Z",
           "fld_enabled": true,
           "fld_link": "target-record",
-          "id": "record-142"
-        },
-        {
-          "fld_amount": 47,
-          "fld_date": "2025-01-02 00:00:00.000Z",
-          "fld_enabled": true,
-          "fld_link": "target-record",
           "id": "record-143"
-        },
-        {
-          "fld_amount": 48,
-          "fld_date": "2025-01-07 00:00:00.000Z",
-          "fld_enabled": false,
-          "fld_link": "target-record",
-          "id": "record-144"
         },
         {
           "fld_amount": 48,
           "fld_date": "2025-01-05 00:00:00.000Z",
           "fld_enabled": false,
           "fld_link": "target-record",
-          "id": "record-145"
+          "id": "record-144"
         },
         {
           "fld_amount": 48,
           "fld_date": "2025-01-06 00:00:00.000Z",
           "fld_enabled": true,
           "fld_link": "target-record",
+          "id": "record-145"
+        },
+        {
+          "fld_amount": 48,
+          "fld_date": "2025-01-07 00:00:00.000Z",
+          "fld_enabled": false,
+          "fld_link": "target-record",
           "id": "record-146"
+        },
+        {
+          "fld_amount": 49,
+          "fld_date": "2025-01-08 00:00:00.000Z",
+          "fld_enabled": true,
+          "fld_link": "target-record",
+          "id": "record-147"
         },
         {
           "fld_amount": 49,
           "fld_date": "2025-01-09 00:00:00.000Z",
           "fld_enabled": false,
           "fld_link": "target-record",
-          "id": "record-147"
-        },
-        {
-          "fld_amount": 49,
-          "fld_date": "2025-01-10 00:00:00.000Z",
-          "fld_enabled": true,
-          "fld_link": "target-record",
           "id": "record-148"
         },
         {
           "fld_amount": 49,
-          "fld_date": "2025-01-08 00:00:00.000Z",
+          "fld_date": "2025-01-10 00:00:00.000Z",
           "fld_enabled": true,
           "fld_link": "target-record",
           "id": "record-149"
@@ -1339,21 +1402,21 @@
         },
         {
           "fld_amount": 50,
-          "fld_date": "2025-01-13 00:00:00.000Z",
-          "fld_enabled": false,
+          "fld_date": "2025-01-12 00:00:00.000Z",
+          "fld_enabled": true,
           "fld_link": "target-record",
           "id": "record-151"
         },
         {
           "fld_amount": 50,
-          "fld_date": "2025-01-12 00:00:00.000Z",
-          "fld_enabled": true,
+          "fld_date": "2025-01-13 00:00:00.000Z",
+          "fld_enabled": false,
           "fld_link": "target-record",
           "id": "record-152"
         },
         {
           "fld_amount": 51,
-          "fld_date": "2025-01-16 00:00:00.000Z",
+          "fld_date": "2025-01-14 00:00:00.000Z",
           "fld_enabled": true,
           "fld_link": "target-record",
           "id": "record-153"
@@ -1367,56 +1430,56 @@
         },
         {
           "fld_amount": 51,
-          "fld_date": "2025-01-14 00:00:00.000Z",
+          "fld_date": "2025-01-16 00:00:00.000Z",
           "fld_enabled": true,
           "fld_link": "target-record",
           "id": "record-155"
         },
         {
           "fld_amount": 52,
-          "fld_date": "2025-01-19 00:00:00.000Z",
+          "fld_date": "2025-01-17 00:00:00.000Z",
           "fld_enabled": false,
           "fld_link": "target-record",
           "id": "record-156"
         },
         {
           "fld_amount": 52,
-          "fld_date": "2025-01-17 00:00:00.000Z",
-          "fld_enabled": false,
+          "fld_date": "2025-01-18 00:00:00.000Z",
+          "fld_enabled": true,
           "fld_link": "target-record",
           "id": "record-157"
         },
         {
           "fld_amount": 52,
-          "fld_date": "2025-01-18 00:00:00.000Z",
-          "fld_enabled": true,
+          "fld_date": "2025-01-19 00:00:00.000Z",
+          "fld_enabled": false,
           "fld_link": "target-record",
           "id": "record-158"
-        },
-        {
-          "fld_amount": 53,
-          "fld_date": "2025-01-22 00:00:00.000Z",
-          "fld_enabled": true,
-          "fld_link": "target-record",
-          "id": "record-159"
         },
         {
           "fld_amount": 53,
           "fld_date": "2025-01-20 00:00:00.000Z",
           "fld_enabled": true,
           "fld_link": "target-record",
-          "id": "record-160"
+          "id": "record-159"
         },
         {
           "fld_amount": 53,
           "fld_date": "2025-01-21 00:00:00.000Z",
           "fld_enabled": false,
           "fld_link": "target-record",
+          "id": "record-160"
+        },
+        {
+          "fld_amount": 53,
+          "fld_date": "2025-01-22 00:00:00.000Z",
+          "fld_enabled": true,
+          "fld_link": "target-record",
           "id": "record-161"
         },
         {
           "fld_amount": 54,
-          "fld_date": "2025-01-25 00:00:00.000Z",
+          "fld_date": "2025-01-23 00:00:00.000Z",
           "fld_enabled": false,
           "fld_link": "target-record",
           "id": "record-162"
@@ -1430,7 +1493,7 @@
         },
         {
           "fld_amount": 54,
-          "fld_date": "2025-01-23 00:00:00.000Z",
+          "fld_date": "2025-01-25 00:00:00.000Z",
           "fld_enabled": false,
           "fld_link": "target-record",
           "id": "record-164"
@@ -1500,36 +1563,36 @@
         },
         {
           "fld_amount": 58,
+          "fld_date": "2025-01-07 00:00:00.000Z",
+          "fld_enabled": false,
+          "fld_link": "target-record",
+          "id": "record-174"
+        },
+        {
+          "fld_amount": 58,
           "fld_date": "2025-01-08 00:00:00.000Z",
           "fld_enabled": true,
           "fld_link": "target-record",
-          "id": "record-174"
+          "id": "record-175"
         },
         {
           "fld_amount": 58,
           "fld_date": "2025-01-09 00:00:00.000Z",
           "fld_enabled": false,
           "fld_link": "target-record",
-          "id": "record-175"
-        },
-        {
-          "fld_amount": 58,
-          "fld_date": "2025-01-07 00:00:00.000Z",
-          "fld_enabled": false,
-          "fld_link": "target-record",
           "id": "record-176"
-        },
-        {
-          "fld_amount": 59,
-          "fld_date": "2025-01-11 00:00:00.000Z",
-          "fld_enabled": false,
-          "fld_link": "target-record",
-          "id": "record-177"
         },
         {
           "fld_amount": 59,
           "fld_date": "2025-01-10 00:00:00.000Z",
           "fld_enabled": true,
+          "fld_link": "target-record",
+          "id": "record-177"
+        },
+        {
+          "fld_amount": 59,
+          "fld_date": "2025-01-11 00:00:00.000Z",
+          "fld_enabled": false,
           "fld_link": "target-record",
           "id": "record-178"
         },
@@ -1542,15 +1605,15 @@
         },
         {
           "fld_amount": 60,
-          "fld_date": "2025-01-14 00:00:00.000Z",
-          "fld_enabled": true,
+          "fld_date": "2025-01-13 00:00:00.000Z",
+          "fld_enabled": false,
           "fld_link": "target-record",
           "id": "record-180"
         },
         {
           "fld_amount": 60,
-          "fld_date": "2025-01-13 00:00:00.000Z",
-          "fld_enabled": false,
+          "fld_date": "2025-01-14 00:00:00.000Z",
+          "fld_enabled": true,
           "fld_link": "target-record",
           "id": "record-181"
         },
@@ -1570,29 +1633,29 @@
         },
         {
           "fld_amount": 61,
-          "fld_date": "2025-01-18 00:00:00.000Z",
-          "fld_enabled": true,
+          "fld_date": "2025-01-17 00:00:00.000Z",
+          "fld_enabled": false,
           "fld_link": "target-record",
           "id": "record-184"
         },
         {
           "fld_amount": 61,
-          "fld_date": "2025-01-17 00:00:00.000Z",
-          "fld_enabled": false,
+          "fld_date": "2025-01-18 00:00:00.000Z",
+          "fld_enabled": true,
           "fld_link": "target-record",
           "id": "record-185"
         },
         {
           "fld_amount": 62,
-          "fld_date": "2025-01-20 00:00:00.000Z",
-          "fld_enabled": true,
+          "fld_date": "2025-01-19 00:00:00.000Z",
+          "fld_enabled": false,
           "fld_link": "target-record",
           "id": "record-186"
         },
         {
           "fld_amount": 62,
-          "fld_date": "2025-01-19 00:00:00.000Z",
-          "fld_enabled": false,
+          "fld_date": "2025-01-20 00:00:00.000Z",
+          "fld_enabled": true,
           "fld_link": "target-record",
           "id": "record-187"
         },
@@ -1605,22 +1668,22 @@
         },
         {
           "fld_amount": 63,
-          "fld_date": "2025-01-24 00:00:00.000Z",
+          "fld_date": "2025-01-22 00:00:00.000Z",
           "fld_enabled": true,
           "fld_link": "target-record",
           "id": "record-189"
         },
         {
           "fld_amount": 63,
-          "fld_date": "2025-01-22 00:00:00.000Z",
-          "fld_enabled": true,
+          "fld_date": "2025-01-23 00:00:00.000Z",
+          "fld_enabled": false,
           "fld_link": "target-record",
           "id": "record-190"
         },
         {
           "fld_amount": 63,
-          "fld_date": "2025-01-23 00:00:00.000Z",
-          "fld_enabled": false,
+          "fld_date": "2025-01-24 00:00:00.000Z",
+          "fld_enabled": true,
           "fld_link": "target-record",
           "id": "record-191"
         },
@@ -1647,22 +1710,22 @@
         },
         {
           "fld_amount": 65,
-          "fld_date": "2025-01-02 00:00:00.000Z",
+          "fld_date": "2025-01-28 00:00:00.000Z",
           "fld_enabled": true,
           "fld_link": "target-record",
           "id": "record-195"
         },
         {
           "fld_amount": 65,
-          "fld_date": "2025-01-28 00:00:00.000Z",
-          "fld_enabled": true,
+          "fld_date": "2025-01-01 00:00:00.000Z",
+          "fld_enabled": false,
           "fld_link": "target-record",
           "id": "record-196"
         },
         {
           "fld_amount": 65,
-          "fld_date": "2025-01-01 00:00:00.000Z",
-          "fld_enabled": false,
+          "fld_date": "2025-01-02 00:00:00.000Z",
+          "fld_enabled": true,
           "fld_link": "target-record",
           "id": "record-197"
         },
@@ -1675,15 +1738,15 @@
         },
         {
           "fld_amount": 66,
-          "fld_date": "2025-01-05 00:00:00.000Z",
-          "fld_enabled": false,
+          "fld_date": "2025-01-04 00:00:00.000Z",
+          "fld_enabled": true,
           "fld_link": "target-record",
           "id": "record-199"
         },
         {
           "fld_amount": 66,
-          "fld_date": "2025-01-04 00:00:00.000Z",
-          "fld_enabled": true,
+          "fld_date": "2025-01-05 00:00:00.000Z",
+          "fld_enabled": false,
           "fld_link": "target-record",
           "id": "record-200"
         }
@@ -1700,28 +1763,28 @@
       "items": [
         {
           "fld_amount": 67,
-          "fld_date": "2025-01-08 00:00:00.000Z",
+          "fld_date": "2025-01-06 00:00:00.000Z",
           "fld_enabled": true,
           "fld_link": "target-record",
           "id": "record-201"
         },
         {
           "fld_amount": 67,
-          "fld_date": "2025-01-06 00:00:00.000Z",
-          "fld_enabled": true,
+          "fld_date": "2025-01-07 00:00:00.000Z",
+          "fld_enabled": false,
           "fld_link": "target-record",
           "id": "record-202"
         },
         {
           "fld_amount": 67,
-          "fld_date": "2025-01-07 00:00:00.000Z",
-          "fld_enabled": false,
+          "fld_date": "2025-01-08 00:00:00.000Z",
+          "fld_enabled": true,
           "fld_link": "target-record",
           "id": "record-203"
         },
         {
           "fld_amount": 68,
-          "fld_date": "2025-01-11 00:00:00.000Z",
+          "fld_date": "2025-01-09 00:00:00.000Z",
           "fld_enabled": false,
           "fld_link": "target-record",
           "id": "record-204"
@@ -1735,22 +1798,22 @@
         },
         {
           "fld_amount": 68,
-          "fld_date": "2025-01-09 00:00:00.000Z",
+          "fld_date": "2025-01-11 00:00:00.000Z",
           "fld_enabled": false,
           "fld_link": "target-record",
           "id": "record-206"
         },
         {
           "fld_amount": 69,
-          "fld_date": "2025-01-13 00:00:00.000Z",
-          "fld_enabled": false,
+          "fld_date": "2025-01-12 00:00:00.000Z",
+          "fld_enabled": true,
           "fld_link": "target-record",
           "id": "record-207"
         },
         {
           "fld_amount": 69,
-          "fld_date": "2025-01-12 00:00:00.000Z",
-          "fld_enabled": true,
+          "fld_date": "2025-01-13 00:00:00.000Z",
+          "fld_enabled": false,
           "fld_link": "target-record",
           "id": "record-208"
         },
@@ -1763,15 +1826,15 @@
         },
         {
           "fld_amount": 70,
-          "fld_date": "2025-01-16 00:00:00.000Z",
-          "fld_enabled": true,
+          "fld_date": "2025-01-15 00:00:00.000Z",
+          "fld_enabled": false,
           "fld_link": "target-record",
           "id": "record-210"
         },
         {
           "fld_amount": 70,
-          "fld_date": "2025-01-15 00:00:00.000Z",
-          "fld_enabled": false,
+          "fld_date": "2025-01-16 00:00:00.000Z",
+          "fld_enabled": true,
           "fld_link": "target-record",
           "id": "record-211"
         },
@@ -1784,84 +1847,84 @@
         },
         {
           "fld_amount": 71,
+          "fld_date": "2025-01-18 00:00:00.000Z",
+          "fld_enabled": true,
+          "fld_link": "target-record",
+          "id": "record-213"
+        },
+        {
+          "fld_amount": 71,
           "fld_date": "2025-01-19 00:00:00.000Z",
           "fld_enabled": false,
           "fld_link": "target-record",
-          "id": "record-213"
+          "id": "record-214"
         },
         {
           "fld_amount": 71,
           "fld_date": "2025-01-20 00:00:00.000Z",
           "fld_enabled": true,
           "fld_link": "target-record",
-          "id": "record-214"
-        },
-        {
-          "fld_amount": 71,
-          "fld_date": "2025-01-18 00:00:00.000Z",
-          "fld_enabled": true,
-          "fld_link": "target-record",
           "id": "record-215"
-        },
-        {
-          "fld_amount": 72,
-          "fld_date": "2025-01-23 00:00:00.000Z",
-          "fld_enabled": false,
-          "fld_link": "target-record",
-          "id": "record-216"
         },
         {
           "fld_amount": 72,
           "fld_date": "2025-01-21 00:00:00.000Z",
           "fld_enabled": false,
           "fld_link": "target-record",
-          "id": "record-217"
+          "id": "record-216"
         },
         {
           "fld_amount": 72,
           "fld_date": "2025-01-22 00:00:00.000Z",
           "fld_enabled": true,
           "fld_link": "target-record",
-          "id": "record-218"
+          "id": "record-217"
         },
         {
-          "fld_amount": 73,
-          "fld_date": "2025-01-25 00:00:00.000Z",
+          "fld_amount": 72,
+          "fld_date": "2025-01-23 00:00:00.000Z",
           "fld_enabled": false,
           "fld_link": "target-record",
-          "id": "record-219"
-        },
-        {
-          "fld_amount": 73,
-          "fld_date": "2025-01-26 00:00:00.000Z",
-          "fld_enabled": true,
-          "fld_link": "target-record",
-          "id": "record-220"
+          "id": "record-218"
         },
         {
           "fld_amount": 73,
           "fld_date": "2025-01-24 00:00:00.000Z",
           "fld_enabled": true,
           "fld_link": "target-record",
+          "id": "record-219"
+        },
+        {
+          "fld_amount": 73,
+          "fld_date": "2025-01-25 00:00:00.000Z",
+          "fld_enabled": false,
+          "fld_link": "target-record",
+          "id": "record-220"
+        },
+        {
+          "fld_amount": 73,
+          "fld_date": "2025-01-26 00:00:00.000Z",
+          "fld_enabled": true,
+          "fld_link": "target-record",
           "id": "record-221"
+        },
+        {
+          "fld_amount": 74,
+          "fld_date": "2025-01-27 00:00:00.000Z",
+          "fld_enabled": false,
+          "fld_link": "target-record",
+          "id": "record-222"
         },
         {
           "fld_amount": 74,
           "fld_date": "2025-01-28 00:00:00.000Z",
           "fld_enabled": true,
           "fld_link": "target-record",
-          "id": "record-222"
-        },
-        {
-          "fld_amount": 74,
-          "fld_date": "2025-01-01 00:00:00.000Z",
-          "fld_enabled": false,
-          "fld_link": "target-record",
           "id": "record-223"
         },
         {
           "fld_amount": 74,
-          "fld_date": "2025-01-27 00:00:00.000Z",
+          "fld_date": "2025-01-01 00:00:00.000Z",
           "fld_enabled": false,
           "fld_link": "target-record",
           "id": "record-224"
@@ -1896,15 +1959,15 @@
         },
         {
           "fld_amount": 76,
-          "fld_date": "2025-01-07 00:00:00.000Z",
-          "fld_enabled": false,
+          "fld_date": "2025-01-06 00:00:00.000Z",
+          "fld_enabled": true,
           "fld_link": "target-record",
           "id": "record-229"
         },
         {
           "fld_amount": 76,
-          "fld_date": "2025-01-06 00:00:00.000Z",
-          "fld_enabled": true,
+          "fld_date": "2025-01-07 00:00:00.000Z",
+          "fld_enabled": false,
           "fld_link": "target-record",
           "id": "record-230"
         },
@@ -1931,7 +1994,7 @@
         },
         {
           "fld_amount": 78,
-          "fld_date": "2025-01-13 00:00:00.000Z",
+          "fld_date": "2025-01-11 00:00:00.000Z",
           "fld_enabled": false,
           "fld_link": "target-record",
           "id": "record-234"
@@ -1945,43 +2008,43 @@
         },
         {
           "fld_amount": 78,
-          "fld_date": "2025-01-11 00:00:00.000Z",
+          "fld_date": "2025-01-13 00:00:00.000Z",
           "fld_enabled": false,
           "fld_link": "target-record",
           "id": "record-236"
         },
         {
           "fld_amount": 79,
+          "fld_date": "2025-01-14 00:00:00.000Z",
+          "fld_enabled": true,
+          "fld_link": "target-record",
+          "id": "record-237"
+        },
+        {
+          "fld_amount": 79,
           "fld_date": "2025-01-15 00:00:00.000Z",
           "fld_enabled": false,
           "fld_link": "target-record",
-          "id": "record-237"
+          "id": "record-238"
         },
         {
           "fld_amount": 79,
           "fld_date": "2025-01-16 00:00:00.000Z",
           "fld_enabled": true,
           "fld_link": "target-record",
-          "id": "record-238"
-        },
-        {
-          "fld_amount": 79,
-          "fld_date": "2025-01-14 00:00:00.000Z",
-          "fld_enabled": true,
-          "fld_link": "target-record",
           "id": "record-239"
-        },
-        {
-          "fld_amount": 80,
-          "fld_date": "2025-01-18 00:00:00.000Z",
-          "fld_enabled": true,
-          "fld_link": "target-record",
-          "id": "record-240"
         },
         {
           "fld_amount": 80,
           "fld_date": "2025-01-17 00:00:00.000Z",
           "fld_enabled": false,
+          "fld_link": "target-record",
+          "id": "record-240"
+        },
+        {
+          "fld_amount": 80,
+          "fld_date": "2025-01-18 00:00:00.000Z",
+          "fld_enabled": true,
           "fld_link": "target-record",
           "id": "record-241"
         },
@@ -1994,36 +2057,36 @@
         },
         {
           "fld_amount": 81,
+          "fld_date": "2025-01-20 00:00:00.000Z",
+          "fld_enabled": true,
+          "fld_link": "target-record",
+          "id": "record-243"
+        },
+        {
+          "fld_amount": 81,
           "fld_date": "2025-01-21 00:00:00.000Z",
           "fld_enabled": false,
           "fld_link": "target-record",
-          "id": "record-243"
+          "id": "record-244"
         },
         {
           "fld_amount": 81,
           "fld_date": "2025-01-22 00:00:00.000Z",
           "fld_enabled": true,
           "fld_link": "target-record",
-          "id": "record-244"
-        },
-        {
-          "fld_amount": 81,
-          "fld_date": "2025-01-20 00:00:00.000Z",
-          "fld_enabled": true,
-          "fld_link": "target-record",
           "id": "record-245"
-        },
-        {
-          "fld_amount": 82,
-          "fld_date": "2025-01-24 00:00:00.000Z",
-          "fld_enabled": true,
-          "fld_link": "target-record",
-          "id": "record-246"
         },
         {
           "fld_amount": 82,
           "fld_date": "2025-01-23 00:00:00.000Z",
           "fld_enabled": false,
+          "fld_link": "target-record",
+          "id": "record-246"
+        },
+        {
+          "fld_amount": 82,
+          "fld_date": "2025-01-24 00:00:00.000Z",
+          "fld_enabled": true,
           "fld_link": "target-record",
           "id": "record-247"
         },
@@ -2036,22 +2099,22 @@
         },
         {
           "fld_amount": 83,
-          "fld_date": "2025-01-28 00:00:00.000Z",
+          "fld_date": "2025-01-26 00:00:00.000Z",
           "fld_enabled": true,
           "fld_link": "target-record",
           "id": "record-249"
         },
         {
           "fld_amount": 83,
-          "fld_date": "2025-01-26 00:00:00.000Z",
-          "fld_enabled": true,
+          "fld_date": "2025-01-27 00:00:00.000Z",
+          "fld_enabled": false,
           "fld_link": "target-record",
           "id": "record-250"
         },
         {
           "fld_amount": 83,
-          "fld_date": "2025-01-27 00:00:00.000Z",
-          "fld_enabled": false,
+          "fld_date": "2025-01-28 00:00:00.000Z",
+          "fld_enabled": true,
           "fld_link": "target-record",
           "id": "record-251"
         },
@@ -2078,21 +2141,21 @@
         },
         {
           "fld_amount": 85,
-          "fld_date": "2025-01-05 00:00:00.000Z",
-          "fld_enabled": false,
+          "fld_date": "2025-01-04 00:00:00.000Z",
+          "fld_enabled": true,
           "fld_link": "target-record",
           "id": "record-255"
         },
         {
           "fld_amount": 85,
-          "fld_date": "2025-01-06 00:00:00.000Z",
-          "fld_enabled": true,
+          "fld_date": "2025-01-05 00:00:00.000Z",
+          "fld_enabled": false,
           "fld_link": "target-record",
           "id": "record-256"
         },
         {
           "fld_amount": 85,
-          "fld_date": "2025-01-04 00:00:00.000Z",
+          "fld_date": "2025-01-06 00:00:00.000Z",
           "fld_enabled": true,
           "fld_link": "target-record",
           "id": "record-257"
@@ -2106,21 +2169,21 @@
         },
         {
           "fld_amount": 86,
-          "fld_date": "2025-01-09 00:00:00.000Z",
-          "fld_enabled": false,
+          "fld_date": "2025-01-08 00:00:00.000Z",
+          "fld_enabled": true,
           "fld_link": "target-record",
           "id": "record-259"
         },
         {
           "fld_amount": 86,
-          "fld_date": "2025-01-08 00:00:00.000Z",
-          "fld_enabled": true,
+          "fld_date": "2025-01-09 00:00:00.000Z",
+          "fld_enabled": false,
           "fld_link": "target-record",
           "id": "record-260"
         },
         {
           "fld_amount": 87,
-          "fld_date": "2025-01-12 00:00:00.000Z",
+          "fld_date": "2025-01-10 00:00:00.000Z",
           "fld_enabled": true,
           "fld_link": "target-record",
           "id": "record-261"
@@ -2134,22 +2197,22 @@
         },
         {
           "fld_amount": 87,
-          "fld_date": "2025-01-10 00:00:00.000Z",
+          "fld_date": "2025-01-12 00:00:00.000Z",
           "fld_enabled": true,
           "fld_link": "target-record",
           "id": "record-263"
         },
         {
           "fld_amount": 88,
-          "fld_date": "2025-01-14 00:00:00.000Z",
-          "fld_enabled": true,
+          "fld_date": "2025-01-13 00:00:00.000Z",
+          "fld_enabled": false,
           "fld_link": "target-record",
           "id": "record-264"
         },
         {
           "fld_amount": 88,
-          "fld_date": "2025-01-13 00:00:00.000Z",
-          "fld_enabled": false,
+          "fld_date": "2025-01-14 00:00:00.000Z",
+          "fld_enabled": true,
           "fld_link": "target-record",
           "id": "record-265"
         },
@@ -2162,42 +2225,42 @@
         },
         {
           "fld_amount": 89,
-          "fld_date": "2025-01-18 00:00:00.000Z",
+          "fld_date": "2025-01-16 00:00:00.000Z",
           "fld_enabled": true,
           "fld_link": "target-record",
           "id": "record-267"
         },
         {
           "fld_amount": 89,
-          "fld_date": "2025-01-16 00:00:00.000Z",
-          "fld_enabled": true,
+          "fld_date": "2025-01-17 00:00:00.000Z",
+          "fld_enabled": false,
           "fld_link": "target-record",
           "id": "record-268"
         },
         {
           "fld_amount": 89,
-          "fld_date": "2025-01-17 00:00:00.000Z",
-          "fld_enabled": false,
+          "fld_date": "2025-01-18 00:00:00.000Z",
+          "fld_enabled": true,
           "fld_link": "target-record",
           "id": "record-269"
+        },
+        {
+          "fld_amount": 90,
+          "fld_date": "2025-01-19 00:00:00.000Z",
+          "fld_enabled": false,
+          "fld_link": "target-record",
+          "id": "record-270"
         },
         {
           "fld_amount": 90,
           "fld_date": "2025-01-20 00:00:00.000Z",
           "fld_enabled": true,
           "fld_link": "target-record",
-          "id": "record-270"
-        },
-        {
-          "fld_amount": 90,
-          "fld_date": "2025-01-21 00:00:00.000Z",
-          "fld_enabled": false,
-          "fld_link": "target-record",
           "id": "record-271"
         },
         {
           "fld_amount": 90,
-          "fld_date": "2025-01-19 00:00:00.000Z",
+          "fld_date": "2025-01-21 00:00:00.000Z",
           "fld_enabled": false,
           "fld_link": "target-record",
           "id": "record-272"
@@ -2211,29 +2274,29 @@
         },
         {
           "fld_amount": 91,
-          "fld_date": "2025-01-24 00:00:00.000Z",
-          "fld_enabled": true,
+          "fld_date": "2025-01-23 00:00:00.000Z",
+          "fld_enabled": false,
           "fld_link": "target-record",
           "id": "record-274"
         },
         {
           "fld_amount": 91,
-          "fld_date": "2025-01-23 00:00:00.000Z",
-          "fld_enabled": false,
+          "fld_date": "2025-01-24 00:00:00.000Z",
+          "fld_enabled": true,
           "fld_link": "target-record",
           "id": "record-275"
         },
         {
           "fld_amount": 92,
-          "fld_date": "2025-01-26 00:00:00.000Z",
-          "fld_enabled": true,
+          "fld_date": "2025-01-25 00:00:00.000Z",
+          "fld_enabled": false,
           "fld_link": "target-record",
           "id": "record-276"
         },
         {
           "fld_amount": 92,
-          "fld_date": "2025-01-25 00:00:00.000Z",
-          "fld_enabled": false,
+          "fld_date": "2025-01-26 00:00:00.000Z",
+          "fld_enabled": true,
           "fld_link": "target-record",
           "id": "record-277"
         },
@@ -2246,28 +2309,28 @@
         },
         {
           "fld_amount": 93,
-          "fld_date": "2025-01-02 00:00:00.000Z",
+          "fld_date": "2025-01-28 00:00:00.000Z",
           "fld_enabled": true,
           "fld_link": "target-record",
           "id": "record-279"
         },
         {
           "fld_amount": 93,
-          "fld_date": "2025-01-28 00:00:00.000Z",
-          "fld_enabled": true,
+          "fld_date": "2025-01-01 00:00:00.000Z",
+          "fld_enabled": false,
           "fld_link": "target-record",
           "id": "record-280"
         },
         {
           "fld_amount": 93,
-          "fld_date": "2025-01-01 00:00:00.000Z",
-          "fld_enabled": false,
+          "fld_date": "2025-01-02 00:00:00.000Z",
+          "fld_enabled": true,
           "fld_link": "target-record",
           "id": "record-281"
         },
         {
           "fld_amount": 94,
-          "fld_date": "2025-01-05 00:00:00.000Z",
+          "fld_date": "2025-01-03 00:00:00.000Z",
           "fld_enabled": false,
           "fld_link": "target-record",
           "id": "record-282"
@@ -2281,56 +2344,56 @@
         },
         {
           "fld_amount": 94,
-          "fld_date": "2025-01-03 00:00:00.000Z",
+          "fld_date": "2025-01-05 00:00:00.000Z",
           "fld_enabled": false,
           "fld_link": "target-record",
           "id": "record-284"
         },
         {
           "fld_amount": 95,
+          "fld_date": "2025-01-06 00:00:00.000Z",
+          "fld_enabled": true,
+          "fld_link": "target-record",
+          "id": "record-285"
+        },
+        {
+          "fld_amount": 95,
           "fld_date": "2025-01-07 00:00:00.000Z",
           "fld_enabled": false,
           "fld_link": "target-record",
-          "id": "record-285"
+          "id": "record-286"
         },
         {
           "fld_amount": 95,
           "fld_date": "2025-01-08 00:00:00.000Z",
           "fld_enabled": true,
           "fld_link": "target-record",
-          "id": "record-286"
-        },
-        {
-          "fld_amount": 95,
-          "fld_date": "2025-01-06 00:00:00.000Z",
-          "fld_enabled": true,
-          "fld_link": "target-record",
           "id": "record-287"
-        },
-        {
-          "fld_amount": 96,
-          "fld_date": "2025-01-11 00:00:00.000Z",
-          "fld_enabled": false,
-          "fld_link": "target-record",
-          "id": "record-288"
         },
         {
           "fld_amount": 96,
           "fld_date": "2025-01-09 00:00:00.000Z",
           "fld_enabled": false,
           "fld_link": "target-record",
-          "id": "record-289"
+          "id": "record-288"
         },
         {
           "fld_amount": 96,
           "fld_date": "2025-01-10 00:00:00.000Z",
           "fld_enabled": true,
           "fld_link": "target-record",
+          "id": "record-289"
+        },
+        {
+          "fld_amount": 96,
+          "fld_date": "2025-01-11 00:00:00.000Z",
+          "fld_enabled": false,
+          "fld_link": "target-record",
           "id": "record-290"
         },
         {
           "fld_amount": 97,
-          "fld_date": "2025-01-14 00:00:00.000Z",
+          "fld_date": "2025-01-12 00:00:00.000Z",
           "fld_enabled": true,
           "fld_link": "target-record",
           "id": "record-291"
@@ -2344,7 +2407,7 @@
         },
         {
           "fld_amount": 97,
-          "fld_date": "2025-01-12 00:00:00.000Z",
+          "fld_date": "2025-01-14 00:00:00.000Z",
           "fld_enabled": true,
           "fld_link": "target-record",
           "id": "record-293"
@@ -2358,57 +2421,57 @@
         },
         {
           "fld_amount": 98,
-          "fld_date": "2025-01-17 00:00:00.000Z",
-          "fld_enabled": false,
+          "fld_date": "2025-01-16 00:00:00.000Z",
+          "fld_enabled": true,
           "fld_link": "target-record",
           "id": "record-295"
         },
         {
           "fld_amount": 98,
-          "fld_date": "2025-01-16 00:00:00.000Z",
-          "fld_enabled": true,
-          "fld_link": "target-record",
-          "id": "record-296"
-        },
-        {
-          "fld_amount": 99,
-          "fld_date": "2025-01-19 00:00:00.000Z",
+          "fld_date": "2025-01-17 00:00:00.000Z",
           "fld_enabled": false,
           "fld_link": "target-record",
-          "id": "record-297"
-        },
-        {
-          "fld_amount": 99,
-          "fld_date": "2025-01-20 00:00:00.000Z",
-          "fld_enabled": true,
-          "fld_link": "target-record",
-          "id": "record-298"
+          "id": "record-296"
         },
         {
           "fld_amount": 99,
           "fld_date": "2025-01-18 00:00:00.000Z",
           "fld_enabled": true,
           "fld_link": "target-record",
-          "id": "record-299"
+          "id": "record-297"
         },
         {
-          "fld_amount": 100,
-          "fld_date": "2025-01-23 00:00:00.000Z",
+          "fld_amount": 99,
+          "fld_date": "2025-01-19 00:00:00.000Z",
           "fld_enabled": false,
           "fld_link": "target-record",
-          "id": "record-300"
+          "id": "record-298"
+        },
+        {
+          "fld_amount": 99,
+          "fld_date": "2025-01-20 00:00:00.000Z",
+          "fld_enabled": true,
+          "fld_link": "target-record",
+          "id": "record-299"
         },
         {
           "fld_amount": 100,
           "fld_date": "2025-01-21 00:00:00.000Z",
           "fld_enabled": false,
           "fld_link": "target-record",
-          "id": "record-301"
+          "id": "record-300"
         },
         {
           "fld_amount": 100,
           "fld_date": "2025-01-22 00:00:00.000Z",
           "fld_enabled": true,
+          "fld_link": "target-record",
+          "id": "record-301"
+        },
+        {
+          "fld_amount": 100,
+          "fld_date": "2025-01-23 00:00:00.000Z",
+          "fld_enabled": false,
           "fld_link": "target-record",
           "id": "record-302"
         },
@@ -2435,36 +2498,36 @@
         },
         {
           "fld_amount": 102,
+          "fld_date": "2025-01-27 00:00:00.000Z",
+          "fld_enabled": false,
+          "fld_link": "target-record",
+          "id": "record-306"
+        },
+        {
+          "fld_amount": 102,
           "fld_date": "2025-01-28 00:00:00.000Z",
           "fld_enabled": true,
           "fld_link": "target-record",
-          "id": "record-306"
+          "id": "record-307"
         },
         {
           "fld_amount": 102,
           "fld_date": "2025-01-01 00:00:00.000Z",
           "fld_enabled": false,
           "fld_link": "target-record",
-          "id": "record-307"
-        },
-        {
-          "fld_amount": 102,
-          "fld_date": "2025-01-27 00:00:00.000Z",
-          "fld_enabled": false,
-          "fld_link": "target-record",
           "id": "record-308"
-        },
-        {
-          "fld_amount": 103,
-          "fld_date": "2025-01-03 00:00:00.000Z",
-          "fld_enabled": false,
-          "fld_link": "target-record",
-          "id": "record-309"
         },
         {
           "fld_amount": 103,
           "fld_date": "2025-01-02 00:00:00.000Z",
           "fld_enabled": true,
+          "fld_link": "target-record",
+          "id": "record-309"
+        },
+        {
+          "fld_amount": 103,
+          "fld_date": "2025-01-03 00:00:00.000Z",
+          "fld_enabled": false,
           "fld_link": "target-record",
           "id": "record-310"
         },
@@ -2477,36 +2540,36 @@
         },
         {
           "fld_amount": 104,
+          "fld_date": "2025-01-05 00:00:00.000Z",
+          "fld_enabled": false,
+          "fld_link": "target-record",
+          "id": "record-312"
+        },
+        {
+          "fld_amount": 104,
           "fld_date": "2025-01-06 00:00:00.000Z",
           "fld_enabled": true,
           "fld_link": "target-record",
-          "id": "record-312"
+          "id": "record-313"
         },
         {
           "fld_amount": 104,
           "fld_date": "2025-01-07 00:00:00.000Z",
           "fld_enabled": false,
           "fld_link": "target-record",
-          "id": "record-313"
-        },
-        {
-          "fld_amount": 104,
-          "fld_date": "2025-01-05 00:00:00.000Z",
-          "fld_enabled": false,
-          "fld_link": "target-record",
           "id": "record-314"
-        },
-        {
-          "fld_amount": 105,
-          "fld_date": "2025-01-09 00:00:00.000Z",
-          "fld_enabled": false,
-          "fld_link": "target-record",
-          "id": "record-315"
         },
         {
           "fld_amount": 105,
           "fld_date": "2025-01-08 00:00:00.000Z",
           "fld_enabled": true,
+          "fld_link": "target-record",
+          "id": "record-315"
+        },
+        {
+          "fld_amount": 105,
+          "fld_date": "2025-01-09 00:00:00.000Z",
+          "fld_enabled": false,
           "fld_link": "target-record",
           "id": "record-316"
         },
@@ -2540,36 +2603,36 @@
         },
         {
           "fld_amount": 107,
-          "fld_date": "2025-01-16 00:00:00.000Z",
+          "fld_date": "2025-01-14 00:00:00.000Z",
           "fld_enabled": true,
           "fld_link": "target-record",
           "id": "record-321"
         },
         {
           "fld_amount": 107,
-          "fld_date": "2025-01-14 00:00:00.000Z",
-          "fld_enabled": true,
+          "fld_date": "2025-01-15 00:00:00.000Z",
+          "fld_enabled": false,
           "fld_link": "target-record",
           "id": "record-322"
         },
         {
           "fld_amount": 107,
-          "fld_date": "2025-01-15 00:00:00.000Z",
-          "fld_enabled": false,
+          "fld_date": "2025-01-16 00:00:00.000Z",
+          "fld_enabled": true,
           "fld_link": "target-record",
           "id": "record-323"
         },
         {
           "fld_amount": 108,
-          "fld_date": "2025-01-18 00:00:00.000Z",
-          "fld_enabled": true,
+          "fld_date": "2025-01-17 00:00:00.000Z",
+          "fld_enabled": false,
           "fld_link": "target-record",
           "id": "record-324"
         },
         {
           "fld_amount": 108,
-          "fld_date": "2025-01-17 00:00:00.000Z",
-          "fld_enabled": false,
+          "fld_date": "2025-01-18 00:00:00.000Z",
+          "fld_enabled": true,
           "fld_link": "target-record",
           "id": "record-325"
         },
@@ -2582,7 +2645,7 @@
         },
         {
           "fld_amount": 109,
-          "fld_date": "2025-01-22 00:00:00.000Z",
+          "fld_date": "2025-01-20 00:00:00.000Z",
           "fld_enabled": true,
           "fld_link": "target-record",
           "id": "record-327"
@@ -2596,7 +2659,7 @@
         },
         {
           "fld_amount": 109,
-          "fld_date": "2025-01-20 00:00:00.000Z",
+          "fld_date": "2025-01-22 00:00:00.000Z",
           "fld_enabled": true,
           "fld_link": "target-record",
           "id": "record-329"
@@ -2624,15 +2687,15 @@
         },
         {
           "fld_amount": 111,
-          "fld_date": "2025-01-27 00:00:00.000Z",
-          "fld_enabled": false,
+          "fld_date": "2025-01-26 00:00:00.000Z",
+          "fld_enabled": true,
           "fld_link": "target-record",
           "id": "record-333"
         },
         {
           "fld_amount": 111,
-          "fld_date": "2025-01-26 00:00:00.000Z",
-          "fld_enabled": true,
+          "fld_date": "2025-01-27 00:00:00.000Z",
+          "fld_enabled": false,
           "fld_link": "target-record",
           "id": "record-334"
         },
@@ -2645,15 +2708,15 @@
         },
         {
           "fld_amount": 112,
-          "fld_date": "2025-01-02 00:00:00.000Z",
-          "fld_enabled": true,
+          "fld_date": "2025-01-01 00:00:00.000Z",
+          "fld_enabled": false,
           "fld_link": "target-record",
           "id": "record-336"
         },
         {
           "fld_amount": 112,
-          "fld_date": "2025-01-01 00:00:00.000Z",
-          "fld_enabled": false,
+          "fld_date": "2025-01-02 00:00:00.000Z",
+          "fld_enabled": true,
           "fld_link": "target-record",
           "id": "record-337"
         },
@@ -2687,28 +2750,28 @@
         },
         {
           "fld_amount": 114,
+          "fld_date": "2025-01-07 00:00:00.000Z",
+          "fld_enabled": false,
+          "fld_link": "target-record",
+          "id": "record-342"
+        },
+        {
+          "fld_amount": 114,
           "fld_date": "2025-01-08 00:00:00.000Z",
           "fld_enabled": true,
           "fld_link": "target-record",
-          "id": "record-342"
+          "id": "record-343"
         },
         {
           "fld_amount": 114,
           "fld_date": "2025-01-09 00:00:00.000Z",
           "fld_enabled": false,
           "fld_link": "target-record",
-          "id": "record-343"
-        },
-        {
-          "fld_amount": 114,
-          "fld_date": "2025-01-07 00:00:00.000Z",
-          "fld_enabled": false,
-          "fld_link": "target-record",
           "id": "record-344"
         },
         {
           "fld_amount": 115,
-          "fld_date": "2025-01-12 00:00:00.000Z",
+          "fld_date": "2025-01-10 00:00:00.000Z",
           "fld_enabled": true,
           "fld_link": "target-record",
           "id": "record-345"
@@ -2722,22 +2785,22 @@
         },
         {
           "fld_amount": 115,
-          "fld_date": "2025-01-10 00:00:00.000Z",
+          "fld_date": "2025-01-12 00:00:00.000Z",
           "fld_enabled": true,
           "fld_link": "target-record",
           "id": "record-347"
         },
         {
           "fld_amount": 116,
-          "fld_date": "2025-01-14 00:00:00.000Z",
-          "fld_enabled": true,
+          "fld_date": "2025-01-13 00:00:00.000Z",
+          "fld_enabled": false,
           "fld_link": "target-record",
           "id": "record-348"
         },
         {
           "fld_amount": 116,
-          "fld_date": "2025-01-13 00:00:00.000Z",
-          "fld_enabled": false,
+          "fld_date": "2025-01-14 00:00:00.000Z",
+          "fld_enabled": true,
           "fld_link": "target-record",
           "id": "record-349"
         },
@@ -2757,15 +2820,15 @@
         },
         {
           "fld_amount": 117,
-          "fld_date": "2025-01-18 00:00:00.000Z",
-          "fld_enabled": true,
+          "fld_date": "2025-01-17 00:00:00.000Z",
+          "fld_enabled": false,
           "fld_link": "target-record",
           "id": "record-352"
         },
         {
           "fld_amount": 117,
-          "fld_date": "2025-01-17 00:00:00.000Z",
-          "fld_enabled": false,
+          "fld_date": "2025-01-18 00:00:00.000Z",
+          "fld_enabled": true,
           "fld_link": "target-record",
           "id": "record-353"
         },
@@ -2792,36 +2855,36 @@
         },
         {
           "fld_amount": 119,
-          "fld_date": "2025-01-24 00:00:00.000Z",
+          "fld_date": "2025-01-22 00:00:00.000Z",
           "fld_enabled": true,
           "fld_link": "target-record",
           "id": "record-357"
         },
         {
           "fld_amount": 119,
-          "fld_date": "2025-01-22 00:00:00.000Z",
-          "fld_enabled": true,
+          "fld_date": "2025-01-23 00:00:00.000Z",
+          "fld_enabled": false,
           "fld_link": "target-record",
           "id": "record-358"
         },
         {
           "fld_amount": 119,
-          "fld_date": "2025-01-23 00:00:00.000Z",
-          "fld_enabled": false,
+          "fld_date": "2025-01-24 00:00:00.000Z",
+          "fld_enabled": true,
           "fld_link": "target-record",
           "id": "record-359"
         },
         {
           "fld_amount": 120,
-          "fld_date": "2025-01-26 00:00:00.000Z",
-          "fld_enabled": true,
+          "fld_date": "2025-01-25 00:00:00.000Z",
+          "fld_enabled": false,
           "fld_link": "target-record",
           "id": "record-360"
         },
         {
           "fld_amount": 120,
-          "fld_date": "2025-01-25 00:00:00.000Z",
-          "fld_enabled": false,
+          "fld_date": "2025-01-26 00:00:00.000Z",
+          "fld_enabled": true,
           "fld_link": "target-record",
           "id": "record-361"
         },
@@ -2834,63 +2897,63 @@
         },
         {
           "fld_amount": 121,
+          "fld_date": "2025-01-28 00:00:00.000Z",
+          "fld_enabled": true,
+          "fld_link": "target-record",
+          "id": "record-363"
+        },
+        {
+          "fld_amount": 121,
           "fld_date": "2025-01-01 00:00:00.000Z",
           "fld_enabled": false,
           "fld_link": "target-record",
-          "id": "record-363"
+          "id": "record-364"
         },
         {
           "fld_amount": 121,
           "fld_date": "2025-01-02 00:00:00.000Z",
           "fld_enabled": true,
           "fld_link": "target-record",
-          "id": "record-364"
-        },
-        {
-          "fld_amount": 121,
-          "fld_date": "2025-01-28 00:00:00.000Z",
-          "fld_enabled": true,
-          "fld_link": "target-record",
           "id": "record-365"
-        },
-        {
-          "fld_amount": 122,
-          "fld_date": "2025-01-05 00:00:00.000Z",
-          "fld_enabled": false,
-          "fld_link": "target-record",
-          "id": "record-366"
         },
         {
           "fld_amount": 122,
           "fld_date": "2025-01-03 00:00:00.000Z",
           "fld_enabled": false,
           "fld_link": "target-record",
-          "id": "record-367"
+          "id": "record-366"
         },
         {
           "fld_amount": 122,
           "fld_date": "2025-01-04 00:00:00.000Z",
           "fld_enabled": true,
           "fld_link": "target-record",
+          "id": "record-367"
+        },
+        {
+          "fld_amount": 122,
+          "fld_date": "2025-01-05 00:00:00.000Z",
+          "fld_enabled": false,
+          "fld_link": "target-record",
           "id": "record-368"
+        },
+        {
+          "fld_amount": 123,
+          "fld_date": "2025-01-06 00:00:00.000Z",
+          "fld_enabled": true,
+          "fld_link": "target-record",
+          "id": "record-369"
         },
         {
           "fld_amount": 123,
           "fld_date": "2025-01-07 00:00:00.000Z",
           "fld_enabled": false,
           "fld_link": "target-record",
-          "id": "record-369"
-        },
-        {
-          "fld_amount": 123,
-          "fld_date": "2025-01-08 00:00:00.000Z",
-          "fld_enabled": true,
-          "fld_link": "target-record",
           "id": "record-370"
         },
         {
           "fld_amount": 123,
-          "fld_date": "2025-01-06 00:00:00.000Z",
+          "fld_date": "2025-01-08 00:00:00.000Z",
           "fld_enabled": true,
           "fld_link": "target-record",
           "id": "record-371"
@@ -2939,49 +3002,49 @@
         },
         {
           "fld_amount": 126,
-          "fld_date": "2025-01-17 00:00:00.000Z",
+          "fld_date": "2025-01-15 00:00:00.000Z",
           "fld_enabled": false,
           "fld_link": "target-record",
           "id": "record-378"
         },
         {
           "fld_amount": 126,
-          "fld_date": "2025-01-15 00:00:00.000Z",
-          "fld_enabled": false,
+          "fld_date": "2025-01-16 00:00:00.000Z",
+          "fld_enabled": true,
           "fld_link": "target-record",
           "id": "record-379"
         },
         {
           "fld_amount": 126,
-          "fld_date": "2025-01-16 00:00:00.000Z",
-          "fld_enabled": true,
+          "fld_date": "2025-01-17 00:00:00.000Z",
+          "fld_enabled": false,
           "fld_link": "target-record",
           "id": "record-380"
-        },
-        {
-          "fld_amount": 127,
-          "fld_date": "2025-01-20 00:00:00.000Z",
-          "fld_enabled": true,
-          "fld_link": "target-record",
-          "id": "record-381"
         },
         {
           "fld_amount": 127,
           "fld_date": "2025-01-18 00:00:00.000Z",
           "fld_enabled": true,
           "fld_link": "target-record",
-          "id": "record-382"
+          "id": "record-381"
         },
         {
           "fld_amount": 127,
           "fld_date": "2025-01-19 00:00:00.000Z",
           "fld_enabled": false,
           "fld_link": "target-record",
+          "id": "record-382"
+        },
+        {
+          "fld_amount": 127,
+          "fld_date": "2025-01-20 00:00:00.000Z",
+          "fld_enabled": true,
+          "fld_link": "target-record",
           "id": "record-383"
         },
         {
           "fld_amount": 128,
-          "fld_date": "2025-01-23 00:00:00.000Z",
+          "fld_date": "2025-01-21 00:00:00.000Z",
           "fld_enabled": false,
           "fld_link": "target-record",
           "id": "record-384"
@@ -2995,28 +3058,28 @@
         },
         {
           "fld_amount": 128,
-          "fld_date": "2025-01-21 00:00:00.000Z",
+          "fld_date": "2025-01-23 00:00:00.000Z",
           "fld_enabled": false,
           "fld_link": "target-record",
           "id": "record-386"
         },
         {
           "fld_amount": 129,
-          "fld_date": "2025-01-25 00:00:00.000Z",
-          "fld_enabled": false,
+          "fld_date": "2025-01-24 00:00:00.000Z",
+          "fld_enabled": true,
           "fld_link": "target-record",
           "id": "record-387"
         },
         {
           "fld_amount": 129,
-          "fld_date": "2025-01-26 00:00:00.000Z",
-          "fld_enabled": true,
+          "fld_date": "2025-01-25 00:00:00.000Z",
+          "fld_enabled": false,
           "fld_link": "target-record",
           "id": "record-388"
         },
         {
           "fld_amount": 129,
-          "fld_date": "2025-01-24 00:00:00.000Z",
+          "fld_date": "2025-01-26 00:00:00.000Z",
           "fld_enabled": true,
           "fld_link": "target-record",
           "id": "record-389"
@@ -3044,43 +3107,43 @@
         },
         {
           "fld_amount": 131,
+          "fld_date": "2025-01-02 00:00:00.000Z",
+          "fld_enabled": true,
+          "fld_link": "target-record",
+          "id": "record-393"
+        },
+        {
+          "fld_amount": 131,
           "fld_date": "2025-01-03 00:00:00.000Z",
           "fld_enabled": false,
           "fld_link": "target-record",
-          "id": "record-393"
+          "id": "record-394"
         },
         {
           "fld_amount": 131,
           "fld_date": "2025-01-04 00:00:00.000Z",
           "fld_enabled": true,
           "fld_link": "target-record",
-          "id": "record-394"
-        },
-        {
-          "fld_amount": 131,
-          "fld_date": "2025-01-02 00:00:00.000Z",
-          "fld_enabled": true,
-          "fld_link": "target-record",
           "id": "record-395"
-        },
-        {
-          "fld_amount": 132,
-          "fld_date": "2025-01-07 00:00:00.000Z",
-          "fld_enabled": false,
-          "fld_link": "target-record",
-          "id": "record-396"
         },
         {
           "fld_amount": 132,
           "fld_date": "2025-01-05 00:00:00.000Z",
           "fld_enabled": false,
           "fld_link": "target-record",
-          "id": "record-397"
+          "id": "record-396"
         },
         {
           "fld_amount": 132,
           "fld_date": "2025-01-06 00:00:00.000Z",
           "fld_enabled": true,
+          "fld_link": "target-record",
+          "id": "record-397"
+        },
+        {
+          "fld_amount": 132,
+          "fld_date": "2025-01-07 00:00:00.000Z",
+          "fld_enabled": false,
           "fld_link": "target-record",
           "id": "record-398"
         },
@@ -3118,99 +3181,99 @@
         },
         {
           "fld_amount": 134,
-          "fld_date": "2025-01-13 00:00:00.000Z",
+          "fld_date": "2025-01-11 00:00:00.000Z",
           "fld_enabled": false,
           "fld_link": "target-record",
           "id": "record-402"
         },
         {
           "fld_amount": 134,
-          "fld_date": "2025-01-11 00:00:00.000Z",
-          "fld_enabled": false,
+          "fld_date": "2025-01-12 00:00:00.000Z",
+          "fld_enabled": true,
           "fld_link": "target-record",
           "id": "record-403"
         },
         {
           "fld_amount": 134,
-          "fld_date": "2025-01-12 00:00:00.000Z",
-          "fld_enabled": true,
-          "fld_link": "target-record",
-          "id": "record-404"
-        },
-        {
-          "fld_amount": 135,
-          "fld_date": "2025-01-15 00:00:00.000Z",
+          "fld_date": "2025-01-13 00:00:00.000Z",
           "fld_enabled": false,
           "fld_link": "target-record",
-          "id": "record-405"
-        },
-        {
-          "fld_amount": 135,
-          "fld_date": "2025-01-16 00:00:00.000Z",
-          "fld_enabled": true,
-          "fld_link": "target-record",
-          "id": "record-406"
+          "id": "record-404"
         },
         {
           "fld_amount": 135,
           "fld_date": "2025-01-14 00:00:00.000Z",
           "fld_enabled": true,
           "fld_link": "target-record",
-          "id": "record-407"
+          "id": "record-405"
         },
         {
-          "fld_amount": 136,
-          "fld_date": "2025-01-19 00:00:00.000Z",
+          "fld_amount": 135,
+          "fld_date": "2025-01-15 00:00:00.000Z",
           "fld_enabled": false,
           "fld_link": "target-record",
-          "id": "record-408"
+          "id": "record-406"
+        },
+        {
+          "fld_amount": 135,
+          "fld_date": "2025-01-16 00:00:00.000Z",
+          "fld_enabled": true,
+          "fld_link": "target-record",
+          "id": "record-407"
         },
         {
           "fld_amount": 136,
           "fld_date": "2025-01-17 00:00:00.000Z",
           "fld_enabled": false,
           "fld_link": "target-record",
-          "id": "record-409"
+          "id": "record-408"
         },
         {
           "fld_amount": 136,
           "fld_date": "2025-01-18 00:00:00.000Z",
           "fld_enabled": true,
           "fld_link": "target-record",
-          "id": "record-410"
+          "id": "record-409"
         },
         {
-          "fld_amount": 137,
-          "fld_date": "2025-01-21 00:00:00.000Z",
+          "fld_amount": 136,
+          "fld_date": "2025-01-19 00:00:00.000Z",
           "fld_enabled": false,
           "fld_link": "target-record",
-          "id": "record-411"
-        },
-        {
-          "fld_amount": 137,
-          "fld_date": "2025-01-22 00:00:00.000Z",
-          "fld_enabled": true,
-          "fld_link": "target-record",
-          "id": "record-412"
+          "id": "record-410"
         },
         {
           "fld_amount": 137,
           "fld_date": "2025-01-20 00:00:00.000Z",
           "fld_enabled": true,
           "fld_link": "target-record",
-          "id": "record-413"
+          "id": "record-411"
         },
         {
-          "fld_amount": 138,
-          "fld_date": "2025-01-24 00:00:00.000Z",
+          "fld_amount": 137,
+          "fld_date": "2025-01-21 00:00:00.000Z",
+          "fld_enabled": false,
+          "fld_link": "target-record",
+          "id": "record-412"
+        },
+        {
+          "fld_amount": 137,
+          "fld_date": "2025-01-22 00:00:00.000Z",
           "fld_enabled": true,
           "fld_link": "target-record",
-          "id": "record-414"
+          "id": "record-413"
         },
         {
           "fld_amount": 138,
           "fld_date": "2025-01-23 00:00:00.000Z",
           "fld_enabled": false,
+          "fld_link": "target-record",
+          "id": "record-414"
+        },
+        {
+          "fld_amount": 138,
+          "fld_date": "2025-01-24 00:00:00.000Z",
+          "fld_enabled": true,
           "fld_link": "target-record",
           "id": "record-415"
         },
@@ -3223,57 +3286,57 @@
         },
         {
           "fld_amount": 139,
-          "fld_date": "2025-01-28 00:00:00.000Z",
+          "fld_date": "2025-01-26 00:00:00.000Z",
           "fld_enabled": true,
           "fld_link": "target-record",
           "id": "record-417"
         },
         {
           "fld_amount": 139,
-          "fld_date": "2025-01-26 00:00:00.000Z",
-          "fld_enabled": true,
+          "fld_date": "2025-01-27 00:00:00.000Z",
+          "fld_enabled": false,
           "fld_link": "target-record",
           "id": "record-418"
         },
         {
           "fld_amount": 139,
-          "fld_date": "2025-01-27 00:00:00.000Z",
-          "fld_enabled": false,
-          "fld_link": "target-record",
-          "id": "record-419"
-        },
-        {
-          "fld_amount": 140,
-          "fld_date": "2025-01-02 00:00:00.000Z",
+          "fld_date": "2025-01-28 00:00:00.000Z",
           "fld_enabled": true,
           "fld_link": "target-record",
-          "id": "record-420"
-        },
-        {
-          "fld_amount": 140,
-          "fld_date": "2025-01-03 00:00:00.000Z",
-          "fld_enabled": false,
-          "fld_link": "target-record",
-          "id": "record-421"
+          "id": "record-419"
         },
         {
           "fld_amount": 140,
           "fld_date": "2025-01-01 00:00:00.000Z",
           "fld_enabled": false,
           "fld_link": "target-record",
-          "id": "record-422"
+          "id": "record-420"
         },
         {
-          "fld_amount": 141,
-          "fld_date": "2025-01-05 00:00:00.000Z",
+          "fld_amount": 140,
+          "fld_date": "2025-01-02 00:00:00.000Z",
+          "fld_enabled": true,
+          "fld_link": "target-record",
+          "id": "record-421"
+        },
+        {
+          "fld_amount": 140,
+          "fld_date": "2025-01-03 00:00:00.000Z",
           "fld_enabled": false,
           "fld_link": "target-record",
-          "id": "record-423"
+          "id": "record-422"
         },
         {
           "fld_amount": 141,
           "fld_date": "2025-01-04 00:00:00.000Z",
           "fld_enabled": true,
+          "fld_link": "target-record",
+          "id": "record-423"
+        },
+        {
+          "fld_amount": 141,
+          "fld_date": "2025-01-05 00:00:00.000Z",
+          "fld_enabled": false,
           "fld_link": "target-record",
           "id": "record-424"
         },
@@ -3307,15 +3370,15 @@
         },
         {
           "fld_amount": 143,
-          "fld_date": "2025-01-11 00:00:00.000Z",
-          "fld_enabled": false,
+          "fld_date": "2025-01-10 00:00:00.000Z",
+          "fld_enabled": true,
           "fld_link": "target-record",
           "id": "record-429"
         },
         {
           "fld_amount": 143,
-          "fld_date": "2025-01-10 00:00:00.000Z",
-          "fld_enabled": true,
+          "fld_date": "2025-01-11 00:00:00.000Z",
+          "fld_enabled": false,
           "fld_link": "target-record",
           "id": "record-430"
         },
@@ -3328,28 +3391,28 @@
         },
         {
           "fld_amount": 144,
-          "fld_date": "2025-01-15 00:00:00.000Z",
+          "fld_date": "2025-01-13 00:00:00.000Z",
           "fld_enabled": false,
           "fld_link": "target-record",
           "id": "record-432"
         },
         {
           "fld_amount": 144,
-          "fld_date": "2025-01-13 00:00:00.000Z",
-          "fld_enabled": false,
+          "fld_date": "2025-01-14 00:00:00.000Z",
+          "fld_enabled": true,
           "fld_link": "target-record",
           "id": "record-433"
         },
         {
           "fld_amount": 144,
-          "fld_date": "2025-01-14 00:00:00.000Z",
-          "fld_enabled": true,
+          "fld_date": "2025-01-15 00:00:00.000Z",
+          "fld_enabled": false,
           "fld_link": "target-record",
           "id": "record-434"
         },
         {
           "fld_amount": 145,
-          "fld_date": "2025-01-18 00:00:00.000Z",
+          "fld_date": "2025-01-16 00:00:00.000Z",
           "fld_enabled": true,
           "fld_link": "target-record",
           "id": "record-435"
@@ -3363,7 +3426,7 @@
         },
         {
           "fld_amount": 145,
-          "fld_date": "2025-01-16 00:00:00.000Z",
+          "fld_date": "2025-01-18 00:00:00.000Z",
           "fld_enabled": true,
           "fld_link": "target-record",
           "id": "record-437"
@@ -3419,15 +3482,15 @@
         },
         {
           "fld_amount": 148,
-          "fld_date": "2025-01-27 00:00:00.000Z",
-          "fld_enabled": false,
+          "fld_date": "2025-01-26 00:00:00.000Z",
+          "fld_enabled": true,
           "fld_link": "target-record",
           "id": "record-445"
         },
         {
           "fld_amount": 148,
-          "fld_date": "2025-01-26 00:00:00.000Z",
-          "fld_enabled": true,
+          "fld_date": "2025-01-27 00:00:00.000Z",
+          "fld_enabled": false,
           "fld_link": "target-record",
           "id": "record-446"
         },
@@ -3454,7 +3517,7 @@
         },
         {
           "fld_amount": 150,
-          "fld_date": "2025-01-05 00:00:00.000Z",
+          "fld_date": "2025-01-03 00:00:00.000Z",
           "fld_enabled": false,
           "fld_link": "target-record",
           "id": "record-450"
@@ -3468,50 +3531,50 @@
         },
         {
           "fld_amount": 150,
-          "fld_date": "2025-01-03 00:00:00.000Z",
+          "fld_date": "2025-01-05 00:00:00.000Z",
           "fld_enabled": false,
           "fld_link": "target-record",
           "id": "record-452"
         },
         {
           "fld_amount": 151,
-          "fld_date": "2025-01-08 00:00:00.000Z",
+          "fld_date": "2025-01-06 00:00:00.000Z",
           "fld_enabled": true,
           "fld_link": "target-record",
           "id": "record-453"
         },
         {
           "fld_amount": 151,
-          "fld_date": "2025-01-06 00:00:00.000Z",
-          "fld_enabled": true,
+          "fld_date": "2025-01-07 00:00:00.000Z",
+          "fld_enabled": false,
           "fld_link": "target-record",
           "id": "record-454"
         },
         {
           "fld_amount": 151,
-          "fld_date": "2025-01-07 00:00:00.000Z",
-          "fld_enabled": false,
+          "fld_date": "2025-01-08 00:00:00.000Z",
+          "fld_enabled": true,
           "fld_link": "target-record",
           "id": "record-455"
-        },
-        {
-          "fld_amount": 152,
-          "fld_date": "2025-01-11 00:00:00.000Z",
-          "fld_enabled": false,
-          "fld_link": "target-record",
-          "id": "record-456"
         },
         {
           "fld_amount": 152,
           "fld_date": "2025-01-09 00:00:00.000Z",
           "fld_enabled": false,
           "fld_link": "target-record",
-          "id": "record-457"
+          "id": "record-456"
         },
         {
           "fld_amount": 152,
           "fld_date": "2025-01-10 00:00:00.000Z",
           "fld_enabled": true,
+          "fld_link": "target-record",
+          "id": "record-457"
+        },
+        {
+          "fld_amount": 152,
+          "fld_date": "2025-01-11 00:00:00.000Z",
+          "fld_enabled": false,
           "fld_link": "target-record",
           "id": "record-458"
         },
@@ -3545,15 +3608,15 @@
         },
         {
           "fld_amount": 154,
-          "fld_date": "2025-01-17 00:00:00.000Z",
-          "fld_enabled": false,
+          "fld_date": "2025-01-16 00:00:00.000Z",
+          "fld_enabled": true,
           "fld_link": "target-record",
           "id": "record-463"
         },
         {
           "fld_amount": 154,
-          "fld_date": "2025-01-16 00:00:00.000Z",
-          "fld_enabled": true,
+          "fld_date": "2025-01-17 00:00:00.000Z",
+          "fld_enabled": false,
           "fld_link": "target-record",
           "id": "record-464"
         },
@@ -3580,28 +3643,28 @@
         },
         {
           "fld_amount": 156,
-          "fld_date": "2025-01-23 00:00:00.000Z",
+          "fld_date": "2025-01-21 00:00:00.000Z",
           "fld_enabled": false,
           "fld_link": "target-record",
           "id": "record-468"
         },
         {
           "fld_amount": 156,
-          "fld_date": "2025-01-21 00:00:00.000Z",
-          "fld_enabled": false,
+          "fld_date": "2025-01-22 00:00:00.000Z",
+          "fld_enabled": true,
           "fld_link": "target-record",
           "id": "record-469"
         },
         {
           "fld_amount": 156,
-          "fld_date": "2025-01-22 00:00:00.000Z",
-          "fld_enabled": true,
+          "fld_date": "2025-01-23 00:00:00.000Z",
+          "fld_enabled": false,
           "fld_link": "target-record",
           "id": "record-470"
         },
         {
           "fld_amount": 157,
-          "fld_date": "2025-01-26 00:00:00.000Z",
+          "fld_date": "2025-01-24 00:00:00.000Z",
           "fld_enabled": true,
           "fld_link": "target-record",
           "id": "record-471"
@@ -3615,14 +3678,14 @@
         },
         {
           "fld_amount": 157,
-          "fld_date": "2025-01-24 00:00:00.000Z",
+          "fld_date": "2025-01-26 00:00:00.000Z",
           "fld_enabled": true,
           "fld_link": "target-record",
           "id": "record-473"
         },
         {
           "fld_amount": 158,
-          "fld_date": "2025-01-01 00:00:00.000Z",
+          "fld_date": "2025-01-27 00:00:00.000Z",
           "fld_enabled": false,
           "fld_link": "target-record",
           "id": "record-474"
@@ -3636,106 +3699,106 @@
         },
         {
           "fld_amount": 158,
-          "fld_date": "2025-01-27 00:00:00.000Z",
+          "fld_date": "2025-01-01 00:00:00.000Z",
           "fld_enabled": false,
           "fld_link": "target-record",
           "id": "record-476"
         },
         {
           "fld_amount": 159,
-          "fld_date": "2025-01-04 00:00:00.000Z",
+          "fld_date": "2025-01-02 00:00:00.000Z",
           "fld_enabled": true,
           "fld_link": "target-record",
           "id": "record-477"
         },
         {
           "fld_amount": 159,
-          "fld_date": "2025-01-02 00:00:00.000Z",
-          "fld_enabled": true,
+          "fld_date": "2025-01-03 00:00:00.000Z",
+          "fld_enabled": false,
           "fld_link": "target-record",
           "id": "record-478"
         },
         {
           "fld_amount": 159,
-          "fld_date": "2025-01-03 00:00:00.000Z",
-          "fld_enabled": false,
+          "fld_date": "2025-01-04 00:00:00.000Z",
+          "fld_enabled": true,
           "fld_link": "target-record",
           "id": "record-479"
-        },
-        {
-          "fld_amount": 160,
-          "fld_date": "2025-01-07 00:00:00.000Z",
-          "fld_enabled": false,
-          "fld_link": "target-record",
-          "id": "record-480"
         },
         {
           "fld_amount": 160,
           "fld_date": "2025-01-05 00:00:00.000Z",
           "fld_enabled": false,
           "fld_link": "target-record",
-          "id": "record-481"
+          "id": "record-480"
         },
         {
           "fld_amount": 160,
           "fld_date": "2025-01-06 00:00:00.000Z",
           "fld_enabled": true,
           "fld_link": "target-record",
-          "id": "record-482"
+          "id": "record-481"
         },
         {
-          "fld_amount": 161,
-          "fld_date": "2025-01-10 00:00:00.000Z",
-          "fld_enabled": true,
+          "fld_amount": 160,
+          "fld_date": "2025-01-07 00:00:00.000Z",
+          "fld_enabled": false,
           "fld_link": "target-record",
-          "id": "record-483"
+          "id": "record-482"
         },
         {
           "fld_amount": 161,
           "fld_date": "2025-01-08 00:00:00.000Z",
           "fld_enabled": true,
           "fld_link": "target-record",
-          "id": "record-484"
+          "id": "record-483"
         },
         {
           "fld_amount": 161,
           "fld_date": "2025-01-09 00:00:00.000Z",
           "fld_enabled": false,
           "fld_link": "target-record",
-          "id": "record-485"
+          "id": "record-484"
         },
         {
-          "fld_amount": 162,
-          "fld_date": "2025-01-13 00:00:00.000Z",
-          "fld_enabled": false,
+          "fld_amount": 161,
+          "fld_date": "2025-01-10 00:00:00.000Z",
+          "fld_enabled": true,
           "fld_link": "target-record",
-          "id": "record-486"
+          "id": "record-485"
         },
         {
           "fld_amount": 162,
           "fld_date": "2025-01-11 00:00:00.000Z",
           "fld_enabled": false,
           "fld_link": "target-record",
-          "id": "record-487"
+          "id": "record-486"
         },
         {
           "fld_amount": 162,
           "fld_date": "2025-01-12 00:00:00.000Z",
           "fld_enabled": true,
           "fld_link": "target-record",
-          "id": "record-488"
+          "id": "record-487"
         },
         {
-          "fld_amount": 163,
-          "fld_date": "2025-01-15 00:00:00.000Z",
+          "fld_amount": 162,
+          "fld_date": "2025-01-13 00:00:00.000Z",
           "fld_enabled": false,
           "fld_link": "target-record",
-          "id": "record-489"
+          "id": "record-488"
         },
         {
           "fld_amount": 163,
           "fld_date": "2025-01-14 00:00:00.000Z",
           "fld_enabled": true,
+          "fld_link": "target-record",
+          "id": "record-489"
+        },
+        {
+          "fld_amount": 163,
+          "fld_date": "2025-01-15 00:00:00.000Z",
+          "fld_enabled": false,
           "fld_link": "target-record",
           "id": "record-490"
         },
@@ -3776,42 +3839,42 @@
         },
         {
           "fld_amount": 165,
-          "fld_date": "2025-01-22 00:00:00.000Z",
-          "fld_enabled": true,
+          "fld_date": "2025-01-21 00:00:00.000Z",
+          "fld_enabled": false,
           "fld_link": "target-record",
           "id": "record-496"
         },
         {
           "fld_amount": 165,
-          "fld_date": "2025-01-21 00:00:00.000Z",
-          "fld_enabled": false,
+          "fld_date": "2025-01-22 00:00:00.000Z",
+          "fld_enabled": true,
           "fld_link": "target-record",
           "id": "record-497"
-        },
-        {
-          "fld_amount": 166,
-          "fld_date": "2025-01-25 00:00:00.000Z",
-          "fld_enabled": false,
-          "fld_link": "target-record",
-          "id": "record-498"
         },
         {
           "fld_amount": 166,
           "fld_date": "2025-01-23 00:00:00.000Z",
           "fld_enabled": false,
           "fld_link": "target-record",
-          "id": "record-499"
+          "id": "record-498"
         },
         {
           "fld_amount": 166,
           "fld_date": "2025-01-24 00:00:00.000Z",
           "fld_enabled": true,
           "fld_link": "target-record",
+          "id": "record-499"
+        },
+        {
+          "fld_amount": 166,
+          "fld_date": "2025-01-25 00:00:00.000Z",
+          "fld_enabled": false,
+          "fld_link": "target-record",
           "id": "record-500"
         },
         {
           "fld_amount": 167,
-          "fld_date": "2025-01-28 00:00:00.000Z",
+          "fld_date": "2025-01-26 00:00:00.000Z",
           "fld_enabled": true,
           "fld_link": "target-record",
           "id": "record-501"
@@ -3825,64 +3888,64 @@
         },
         {
           "fld_amount": 167,
-          "fld_date": "2025-01-26 00:00:00.000Z",
+          "fld_date": "2025-01-28 00:00:00.000Z",
           "fld_enabled": true,
           "fld_link": "target-record",
           "id": "record-503"
         },
         {
           "fld_amount": 168,
+          "fld_date": "2025-01-01 00:00:00.000Z",
+          "fld_enabled": false,
+          "fld_link": "target-record",
+          "id": "record-504"
+        },
+        {
+          "fld_amount": 168,
           "fld_date": "2025-01-02 00:00:00.000Z",
           "fld_enabled": true,
           "fld_link": "target-record",
-          "id": "record-504"
+          "id": "record-505"
         },
         {
           "fld_amount": 168,
           "fld_date": "2025-01-03 00:00:00.000Z",
           "fld_enabled": false,
           "fld_link": "target-record",
-          "id": "record-505"
-        },
-        {
-          "fld_amount": 168,
-          "fld_date": "2025-01-01 00:00:00.000Z",
-          "fld_enabled": false,
-          "fld_link": "target-record",
           "id": "record-506"
-        },
-        {
-          "fld_amount": 169,
-          "fld_date": "2025-01-06 00:00:00.000Z",
-          "fld_enabled": true,
-          "fld_link": "target-record",
-          "id": "record-507"
         },
         {
           "fld_amount": 169,
           "fld_date": "2025-01-04 00:00:00.000Z",
           "fld_enabled": true,
           "fld_link": "target-record",
-          "id": "record-508"
+          "id": "record-507"
         },
         {
           "fld_amount": 169,
           "fld_date": "2025-01-05 00:00:00.000Z",
           "fld_enabled": false,
           "fld_link": "target-record",
-          "id": "record-509"
+          "id": "record-508"
         },
         {
-          "fld_amount": 170,
-          "fld_date": "2025-01-08 00:00:00.000Z",
+          "fld_amount": 169,
+          "fld_date": "2025-01-06 00:00:00.000Z",
           "fld_enabled": true,
           "fld_link": "target-record",
-          "id": "record-510"
+          "id": "record-509"
         },
         {
           "fld_amount": 170,
           "fld_date": "2025-01-07 00:00:00.000Z",
           "fld_enabled": false,
+          "fld_link": "target-record",
+          "id": "record-510"
+        },
+        {
+          "fld_amount": 170,
+          "fld_date": "2025-01-08 00:00:00.000Z",
+          "fld_enabled": true,
           "fld_link": "target-record",
           "id": "record-511"
         },
@@ -3895,15 +3958,15 @@
         },
         {
           "fld_amount": 171,
-          "fld_date": "2025-01-11 00:00:00.000Z",
-          "fld_enabled": false,
+          "fld_date": "2025-01-10 00:00:00.000Z",
+          "fld_enabled": true,
           "fld_link": "target-record",
           "id": "record-513"
         },
         {
           "fld_amount": 171,
-          "fld_date": "2025-01-10 00:00:00.000Z",
-          "fld_enabled": true,
+          "fld_date": "2025-01-11 00:00:00.000Z",
+          "fld_enabled": false,
           "fld_link": "target-record",
           "id": "record-514"
         },
@@ -3944,35 +4007,35 @@
         },
         {
           "fld_amount": 173,
-          "fld_date": "2025-01-18 00:00:00.000Z",
-          "fld_enabled": true,
+          "fld_date": "2025-01-17 00:00:00.000Z",
+          "fld_enabled": false,
           "fld_link": "target-record",
           "id": "record-520"
         },
         {
           "fld_amount": 173,
-          "fld_date": "2025-01-17 00:00:00.000Z",
-          "fld_enabled": false,
+          "fld_date": "2025-01-18 00:00:00.000Z",
+          "fld_enabled": true,
           "fld_link": "target-record",
           "id": "record-521"
+        },
+        {
+          "fld_amount": 174,
+          "fld_date": "2025-01-19 00:00:00.000Z",
+          "fld_enabled": false,
+          "fld_link": "target-record",
+          "id": "record-522"
         },
         {
           "fld_amount": 174,
           "fld_date": "2025-01-20 00:00:00.000Z",
           "fld_enabled": true,
           "fld_link": "target-record",
-          "id": "record-522"
-        },
-        {
-          "fld_amount": 174,
-          "fld_date": "2025-01-21 00:00:00.000Z",
-          "fld_enabled": false,
-          "fld_link": "target-record",
           "id": "record-523"
         },
         {
           "fld_amount": 174,
-          "fld_date": "2025-01-19 00:00:00.000Z",
+          "fld_date": "2025-01-21 00:00:00.000Z",
           "fld_enabled": false,
           "fld_link": "target-record",
           "id": "record-524"
@@ -4000,7 +4063,7 @@
         },
         {
           "fld_amount": 176,
-          "fld_date": "2025-01-27 00:00:00.000Z",
+          "fld_date": "2025-01-25 00:00:00.000Z",
           "fld_enabled": false,
           "fld_link": "target-record",
           "id": "record-528"
@@ -4014,7 +4077,7 @@
         },
         {
           "fld_amount": 176,
-          "fld_date": "2025-01-25 00:00:00.000Z",
+          "fld_date": "2025-01-27 00:00:00.000Z",
           "fld_enabled": false,
           "fld_link": "target-record",
           "id": "record-530"
@@ -4042,15 +4105,15 @@
         },
         {
           "fld_amount": 178,
-          "fld_date": "2025-01-04 00:00:00.000Z",
-          "fld_enabled": true,
+          "fld_date": "2025-01-03 00:00:00.000Z",
+          "fld_enabled": false,
           "fld_link": "target-record",
           "id": "record-534"
         },
         {
           "fld_amount": 178,
-          "fld_date": "2025-01-03 00:00:00.000Z",
-          "fld_enabled": false,
+          "fld_date": "2025-01-04 00:00:00.000Z",
+          "fld_enabled": true,
           "fld_link": "target-record",
           "id": "record-535"
         },
@@ -4084,43 +4147,43 @@
         },
         {
           "fld_amount": 180,
+          "fld_date": "2025-01-09 00:00:00.000Z",
+          "fld_enabled": false,
+          "fld_link": "target-record",
+          "id": "record-540"
+        },
+        {
+          "fld_amount": 180,
           "fld_date": "2025-01-10 00:00:00.000Z",
           "fld_enabled": true,
           "fld_link": "target-record",
-          "id": "record-540"
+          "id": "record-541"
         },
         {
           "fld_amount": 180,
           "fld_date": "2025-01-11 00:00:00.000Z",
           "fld_enabled": false,
           "fld_link": "target-record",
-          "id": "record-541"
-        },
-        {
-          "fld_amount": 180,
-          "fld_date": "2025-01-09 00:00:00.000Z",
-          "fld_enabled": false,
-          "fld_link": "target-record",
           "id": "record-542"
-        },
-        {
-          "fld_amount": 181,
-          "fld_date": "2025-01-14 00:00:00.000Z",
-          "fld_enabled": true,
-          "fld_link": "target-record",
-          "id": "record-543"
         },
         {
           "fld_amount": 181,
           "fld_date": "2025-01-12 00:00:00.000Z",
           "fld_enabled": true,
           "fld_link": "target-record",
-          "id": "record-544"
+          "id": "record-543"
         },
         {
           "fld_amount": 181,
           "fld_date": "2025-01-13 00:00:00.000Z",
           "fld_enabled": false,
+          "fld_link": "target-record",
+          "id": "record-544"
+        },
+        {
+          "fld_amount": 181,
+          "fld_date": "2025-01-14 00:00:00.000Z",
+          "fld_enabled": true,
           "fld_link": "target-record",
           "id": "record-545"
         },
@@ -4165,44 +4228,44 @@
       "totalRows": 550
     }
   ],
-  "producer": "sidecar/internal/app/plugin_data_routes_test.go TestPluginDataRealAuthorityPaginationAndGrants",
+  "producer": "sidecar/internal/app/plugin_data_routes_test.go TestPluginDataOrdinaryReadsPreserveProjectionAndPagination",
   "rejectCases": [
     {
       "code": "plugin_read_denied",
-      "name": "hidden projection",
+      "name": "unknown projection",
       "patch": {
         "fields": [
-          "fld_hidden"
+          "fld_unknown"
         ]
       }
     },
     {
       "code": "plugin_read_denied",
-      "name": "hidden filter",
+      "name": "unknown filter",
       "patch": {
         "filters": [
           {
-            "field": "fld_hidden",
+            "field": "fld_unknown",
             "operator": "eq",
-            "value": "never-visible"
+            "value": "ordinary extension"
           }
         ]
       }
     },
     {
       "code": "plugin_read_denied",
-      "name": "hidden sort",
+      "name": "unknown sort",
       "patch": {
         "sorts": [
           {
-            "field": "fld_hidden"
+            "field": "fld_unknown"
           }
         ]
       }
     },
     {
-      "code": "plugin_read_denied",
-      "name": "unauthorized table ID selection",
+      "code": "plugin_query_failed",
+      "name": "unknown table ID selection",
       "patch": {
         "collection": "unavailable",
         "ids": [

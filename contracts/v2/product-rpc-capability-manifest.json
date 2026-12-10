@@ -162,14 +162,6 @@
       "effect": "read"
     },
     {
-      "method": "file.token",
-      "scope": "workspace",
-      "audience": "rendererPublic",
-      "capabilityId": "file.attachment",
-      "owner": "goSidecar",
-      "effect": "read"
-    },
-    {
       "method": "formula.draft.validate",
       "scope": "workspace",
       "audience": "rendererPublic",

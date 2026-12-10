@@ -6,7 +6,7 @@
 打包生成（`dist/` 不提交）；页面内提供字段选择与“包含”筛选，替代旧
 `inputSchema` 表单输入。
 
-- `context.read` 获取活动表；`data.describe` 读取授权字段元数据；
+- `context.read` 获取活动表；`data.describe` 读取普通业务字段元数据；
 - 文本筛选（contains）只对 `filterOperators` 声明该运算符的字段生成；数值/日期等字段
   禁用筛选输入并保持无过滤统计，不发送不支持的运算符；
 - `data.query` 按 200 条分页跟随 `nextCursor` 直到为空，汇总权威
@@ -16,7 +16,7 @@
 - 页面主题/密度经可信父页展示快照同步，不新增任何权限。
 
 `npm ci`、`npm run typecheck`、`npm test` 使用锁定依赖；`npm test` 先经真实 CLI
-build，再用合成 surface 宿主验证 0/550/6200 行分页、筛选、未授权字段拒绝与
+build，再用合成 surface 宿主验证 0/550/6200 行分页、筛选、无效字段拒绝与
 不完整计算。根目录执行：
 
 ```powershell

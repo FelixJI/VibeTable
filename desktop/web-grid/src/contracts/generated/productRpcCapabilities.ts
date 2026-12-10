@@ -19,7 +19,6 @@ export const PRODUCT_RPC_PUBLIC_METHODS = [
   "field.recycleBin.list",
   "field.settings.describe",
   "file.list",
-  "file.token",
   "formula.draft.validate",
   "formula.preview",
   "formula.validate",

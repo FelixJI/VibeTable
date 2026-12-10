@@ -12,7 +12,11 @@ uv run --frozen --no-sync python tests/e2e/product_e2e_runner.py --package-root 
 
 正式资格仍由 `uv run python qa/next.py --ci` 和 required check 判定。不得为了本机调查设置上述标记并启动真实系统 UI。
 
-场景通过 SDK 查询活动表、拒绝未授予表/未知字段、预览非法混合批次并核零提交；经原生确认拒绝/批准 update、create、delete 和合法自关系更新。普通文件 picker 先真实取消，再实际选择、读取、一次性使用拒绝和保存字面内容；附件实际选择、暂存、原生确认后读回原内容；CSV 导入生成真实任务/预览和批准后的 Go 行，CSV 导出只投影明确字段并逐字核对选定输出。context、通知、任务列表/取消、返回、范围内单调失效、unsubscribe，以及退役旧 token/跨 surface 文件和附件 handle 均有真实调用。unsubscribe 后通过新订阅真实送达作为观察屏障再核旧 listener 零事件；SDK SurfaceTransport 透传原始行为，前后两 surface 各创建/读取/释放12个真实SDK client，每轮必须回到精确 listener baseline=1。辅助合同故意漏 dispose 验证计数断言会失败，不用失效事件恰1冒充 listener 数量。51 独立覆盖提交回执 unknown；52 的批准前任务取消必须无写入。
+场景安装无 `permissions.data`、动作声明为 `risk:"read"` 的插件，查询活动表及安装后新建的业务表。未知字段仍被拒绝，非法混合计划产生零写入。普通更新、创建和自关系更新经预览提交后核对 Go 行。含删除的计划由原生窗口确认，分别验证拒绝、等待确认时取消任务均保留原行，以及批准后恰好删除目标行。
+
+文件选择先取消，再验证读取、一次性文件 grant 和保存内容。附件经原生选择后暂存并提交，SDK 分块读回完整 1 MiB。第二个已启用插件能重新列举并读取同一附件，删除后旧引用失效。原 surface token、跨页面原生文件 grant 和旧临时附件 ID 均被拒绝。CSV 导入预览并提交两条实际业务记录；导出只含所选列，结果中断后沿原任务恢复，并核对实际 CSV 内容。
+
+场景还覆盖上下文、通知、任务列表与取消、返回和订阅的单调失效通知。退订后以新订阅的真实送达为观察点，核实旧监听器未再收到事件。两个 surface 各创建并释放 12 个 SDK 客户端，每轮监听器数量回到基线 1。辅助合同通过漏调 `dispose` 验证计数断言能识别泄漏。场景 51 单独覆盖提交回执未知。
 
 原生 picker 沿既有文件宿主入口走真实 Windows 对话框。只有 E2E controls 中精确 `native-dialog` 且两个 CI 标记均为 `true`，才进入既有 dialog；普通控制缺失/空和非 CI 哨兵继续拒绝。picker 请求是闭集 kind/action，不接受路径。父 runner 从自身 Job 验证 Host，观察器复核 Host PID、`#32770`、闭集标题及通向 VibeTable 的 owner 链；仅观察固定文件名编辑框与接受/取消控件。在每次 SendInput 前再次检查归属、前景、遮挡与编辑焦点，输入只来自本次合成 controls 的四个固定文件。失败时只能再次验证并取消同一 owned dialog；最终 Job cleanup 回收自有进程。没有 UIA Invoke、自动批准、系统设置或打印机操作。
 

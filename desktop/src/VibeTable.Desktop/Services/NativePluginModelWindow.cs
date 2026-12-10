@@ -315,7 +315,7 @@ internal sealed class NativePluginModelWindow : Window
         declaration.GetProperty("type").GetString() == candidate.GetProperty("logicalType").GetString()
         && (!declaration.TryGetProperty("precision", out var precision) || candidate.GetProperty("precision").GetString() == precision.GetString())
         && (!declaration.TryGetProperty("file", out var policy) || candidate.TryGetProperty("file", out var file)
-            && file.GetProperty("protected").GetBoolean() && file.GetProperty("thumbs").GetArrayLength() == 0
+            && file.GetProperty("thumbs").GetArrayLength() == 0
             && file.GetProperty("maxFiles").GetInt32() == policy.GetProperty("maxFiles").GetInt32()
             && file.GetProperty("maxBytesPerFile").GetInt64() == policy.GetProperty("maxBytesPerFile").GetInt64()
             && JsonElement.DeepEquals(file.GetProperty("allowedMimeTypes"), policy.GetProperty("allowedMimeTypes")))

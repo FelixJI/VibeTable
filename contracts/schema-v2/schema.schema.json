@@ -283,13 +283,12 @@
     "FileSpec": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["maxFiles", "maxBytesPerFile", "allowedMimeTypes", "thumbs", "protected"],
+      "required": ["maxFiles", "maxBytesPerFile", "allowedMimeTypes", "thumbs"],
       "properties": {
         "maxFiles": {"type": "integer", "minimum": 1},
         "maxBytesPerFile": {"type": "integer", "minimum": 1},
         "allowedMimeTypes": {"type": "array", "items": {"type": "string"}, "uniqueItems": true},
-        "thumbs": {"type": "array", "items": {"type": "string"}, "uniqueItems": true},
-        "protected": {"type": "boolean"}
+        "thumbs": {"type": "array", "items": {"type": "string"}, "uniqueItems": true}
       }
     },
     "JSONSpec": {

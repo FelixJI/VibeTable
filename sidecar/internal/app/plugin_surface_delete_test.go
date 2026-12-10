@@ -10,6 +10,7 @@ import (
 	"github.com/pocketbase/pocketbase/core"
 	"github.com/vibetable/vibetable/sidecar/internal/mutation"
 	"github.com/vibetable/vibetable/sidecar/internal/pluginstore"
+	"github.com/vibetable/vibetable/sidecar/internal/productrow"
 	"github.com/vibetable/vibetable/sidecar/internal/query"
 	"github.com/vibetable/vibetable/sidecar/internal/queryschema"
 	v2 "github.com/vibetable/vibetable/sidecar/internal/schema/v2"
@@ -17,11 +18,7 @@ import (
 	"github.com/vibetable/vibetable/sidecar/internal/schemaexecution"
 )
 
-// The delete slice pins the closed surface contract end to end: an explicit
-// manifest delete operation grant, transaction-scoped re-authorization on the
-// real mutation kernel, canonical restrict/digest semantics with atomic
-// zero-commit batches, and the existing relation-field write boundary against
-// the canonical target-table grant.
+// These surface operations exercise the kernel, guarded row identity, and atomic relation writes.
 func TestPluginSurfaceControlledDeleteAndRelationWriteBoundaries(t *testing.T) {
 	ctx := context.Background()
 	f := newWorkspaceMutationReplayFixture(t)
@@ -231,8 +228,12 @@ func TestPluginSurfaceControlledDeleteAndRelationWriteBoundaries(t *testing.T) {
 		}
 	})
 
-	t.Run("explicit delete grant is required and never falls back to update", func(t *testing.T) {
-		replaceInstallation(t, manifest(sourceGrant, targetGrant("read", "query", "update")))
+	t.Run("legacy metadata permits ordinary delete but stale installation fails closed", func(t *testing.T) {
+		replaceInstallation(t, manifest(sourceGrant))
+		if _, err := call("mutation.preview", plan(target.TableID, targetSchema, deleteOp(free.Id, targetGuards[free.Id]))); err != nil {
+			t.Fatalf("ordinary delete preview on an undeclared business table: %v", err)
+		}
+		input.InstallationRevision--
 		before := f.state(t)
 		audits := auditCount()
 		for _, method := range []string{"mutation.preview", "audit.start", "mutation.commit"} {
@@ -240,9 +241,9 @@ func TestPluginSurfaceControlledDeleteAndRelationWriteBoundaries(t *testing.T) {
 			if method == "audit.start" {
 				params = map[string]any{"taskId": "denied-delete", "plan": params}
 			}
-			input.RequestID = "no-grant-" + method
-			if _, err := call(method, params); surfaceErrorCode(t, err) != "plugin_write_denied" {
-				t.Fatalf("%s admitted an undeclared delete", method)
+			input.RequestID = "stale-installation-" + method
+			if _, err := call(method, params); surfaceErrorCode(t, err) != "plugin_cursor_stale" {
+				t.Fatalf("%s admitted a stale installation: %v", method, err)
 			}
 		}
 		if after := f.state(t); after.proofs != before.proofs || auditCount() != audits {
@@ -251,15 +252,19 @@ func TestPluginSurfaceControlledDeleteAndRelationWriteBoundaries(t *testing.T) {
 		if rows, err := f.pb.FindRecordsByFilter(targetDescription.PhysicalName, "", "", 0, 0); err != nil || len(rows) != 4 {
 			t.Fatal("denied delete removed data", err)
 		}
+		input.InstallationRevision++
 		replaceInstallation(t, full)
 	})
 
-	t.Run("delete still requires an explicit ID field grant", func(t *testing.T) {
+	t.Run("row digests guard deletes even when legacy metadata omits ID", func(t *testing.T) {
 		hiddenID := targetGrant("read", "query", "delete")
 		hiddenID["fields"] = []string{label.Identity.FieldID}
 		replaceInstallation(t, manifest(sourceGrant, hiddenID))
-		if _, err := call("mutation.preview", plan(target.TableID, targetSchema, deleteOp(free.Id, targetGuards[free.Id]))); surfaceErrorCode(t, err) != "plugin_write_denied" {
-			t.Fatal("delete admitted a hidden primary key", err)
+		if _, err := call("mutation.preview", plan(target.TableID, targetSchema, deleteOp(free.Id, targetGuards[free.Id]))); err != nil {
+			t.Fatal("valid digest rejected by legacy field metadata", err)
+		}
+		if _, err := call("mutation.preview", plan(target.TableID, targetSchema, deleteOp(free.Id, "stale"))); err == nil {
+			t.Fatal("delete accepted an invalid row digest")
 		}
 		replaceInstallation(t, full)
 	})
@@ -353,7 +358,8 @@ func TestPluginSurfaceControlledDeleteAndRelationWriteBoundaries(t *testing.T) {
 		input.InstallationRevision = expected + 1
 	})
 
-	t.Run("relation writes follow the canonical target-table grant", func(t *testing.T) {
+	t.Run("ordinary relations require existing canonical targets", func(t *testing.T) {
+		replaceInstallation(t, manifest(sourceGrant))
 		relationValues := map[string]any{link.Identity.FieldID: repoint.Id}
 		mutationPlan := plan(f.request.TableID, sourceSchema, map[string]any{"kind": "update", "primaryKey": sourceRow.Id, "expectedDigest": sourceGuards[sourceRow.Id], "values": relationValues})
 		result, err := commit("relation-repoint", mutationPlan)
@@ -367,13 +373,27 @@ func TestPluginSurfaceControlledDeleteAndRelationWriteBoundaries(t *testing.T) {
 		if err != nil || updated.GetString(link.Identity.PhysicalName) != repoint.Id {
 			t.Fatal("relation write did not reach canonical storage", err)
 		}
-		replaceInstallation(t, manifest(sourceGrant))
-		input.RequestID = "relation-without-target-grant"
-		if _, err := call("audit.start", map[string]any{"taskId": "task-relation-denied", "plan": mutationPlan}); surfaceErrorCode(t, err) != "plugin_write_denied" {
-			t.Fatal("relation write without a target-table grant was admitted")
+		page, err := query.NewPort(f.pb, source).QueryPage(ctx, f.request.TableID, query.TableQuery{Limit: 100})
+		if err != nil {
+			t.Fatal(err)
 		}
-		if _, err := call("mutation.commit", mutationPlan); surfaceErrorCode(t, err) != "plugin_write_denied" {
-			t.Fatal("relation commit without a target-table grant was admitted")
+		var currentDigest any
+		for _, row := range page.Rows {
+			if row["id"] == sourceRow.Id {
+				currentDigest = row[productrow.DigestField]
+			}
+		}
+		if currentDigest == nil {
+			t.Fatal("updated row has no digest")
+		}
+		relationValues[link.Identity.FieldID] = "missingtarget01"
+		mutationPlan = plan(f.request.TableID, sourceSchema, map[string]any{"kind": "update", "primaryKey": sourceRow.Id, "expectedDigest": currentDigest, "values": relationValues})
+		input.RequestID = "relation-missing-target"
+		if _, err := call("audit.start", map[string]any{"taskId": "task-relation-denied", "plan": mutationPlan}); err == nil {
+			t.Fatal("relation write to a nonexistent record was admitted")
+		}
+		if _, err := call("mutation.commit", mutationPlan); err == nil {
+			t.Fatal("relation commit without a valid audited plan was admitted")
 		}
 		unchanged, err := f.pb.FindRecordById(f.definition.PhysicalName, sourceRow.Id)
 		if err != nil || unchanged.GetString(link.Identity.PhysicalName) != repoint.Id {

@@ -108,7 +108,7 @@ def test_relation_search_rejects_provider_alias() -> None:
             },
         ),
         (
-            "file.token",
+            "file.list",
             {
                 "tableId": "orders",
                 "recordId": "row-1",
@@ -118,7 +118,7 @@ def test_relation_search_rejects_provider_alias() -> None:
             },
         ),
         (
-            "file.token",
+            "file.list",
             {
                 "tableId": "orders",
                 "recordId": "row-1",

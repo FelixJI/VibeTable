@@ -179,7 +179,7 @@ export function buildNormalizationPlan(
   fieldId: string,
 ): NormalizationPreview {
   const field = description.fields.find(item => item.fieldId === fieldId);
-  if (!field || field.readonly || field.logicalType !== "text") throw new Error("当前授权没有可规范化的文本字段。");
+  if (!field || field.readonly || field.logicalType !== "text") throw new Error("当前表没有可规范化的可写文本字段。");
   const changed: { id: string; before: string; after: string }[] = [];
   const operations: { kind: "update"; primaryKey: string; expectedDigest: string; values: JsonObject }[] = [];
   let unchanged = 0;

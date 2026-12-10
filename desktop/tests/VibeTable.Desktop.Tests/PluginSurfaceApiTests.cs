@@ -1099,13 +1099,11 @@ public sealed class PluginSurfaceApiTests
             if (scenario == "unsupported-protocol") response = await fixture.Call("context.read", "{}", version: "vibetable.plugin-api.v99");
             else
             {
-                response = await fixture.Call("mutation.preview", Plan);
-                if (scenario != "read-only")
-                {
-                    string plan = response.GetProperty("result").GetProperty("planId").GetString()!;
-                    response = await fixture.Call("mutation.submit", JsonSerializer.Serialize(new { planId = plan }));
-                    Assert.AreEqual("plugin_plan_stale", Code(await fixture.Call("mutation.submit", JsonSerializer.Serialize(new { planId = plan }))), scenario);
-                }
+                var operation = scenario is "rejected" or "cancel-before-approval" ? DeletePlan : Plan;
+                response = await fixture.Call("mutation.preview", operation);
+                string plan = response.GetProperty("result").GetProperty("planId").GetString()!;
+                response = await fixture.Call("mutation.submit", JsonSerializer.Serialize(new { planId = plan }));
+                Assert.AreEqual("plugin_plan_stale", Code(await fixture.Call("mutation.submit", JsonSerializer.Serialize(new { planId = plan }))), scenario);
             }
             if (item.TryGetProperty("code", out var expectedCode)) Assert.AreEqual(expectedCode.GetString(), Code(response), scenario);
             else Assert.AreEqual(item.GetProperty("status").GetString(), response.GetProperty("result").GetProperty("status").GetString(), scenario);
@@ -1138,8 +1136,7 @@ public sealed class PluginSurfaceApiTests
         Assert.AreEqual(fixture.Surface.SurfaceToken, task.SurfaceToken);
         Assert.AreEqual("record-surface", task.InstallationId);
         Assert.AreEqual(1, fixture.Http.Calls.Count(call => call.GetProperty("method").GetString() == "mutation.commit"));
-        Assert.IsFalse(fixture.Tasks.IsInteractionPending(new(fixture.LastInteraction!.RunId,
-            fixture.LastInteraction.PendingConfirmation!.InteractionId, "approved")));
+        Assert.IsNull(fixture.LastInteraction);
     }
 
     [TestMethod]
@@ -1174,7 +1171,7 @@ public sealed class PluginSurfaceApiTests
         var original = fixture.Surface;
         resources.RegisterInstalled(original.ProjectKey, original.PluginId, original.Revision, original.InstallationId, 1);
         await fixture.Call("context.read", "{}");
-        string plan = (await fixture.Call("mutation.preview", Plan)).GetProperty("result").GetProperty("planId").GetString()!;
+        string plan = (await fixture.Call("mutation.preview", DeletePlan)).GetProperty("result").GetProperty("planId").GetString()!;
         Action reload = () => resources.RegisterInstalled(original.ProjectKey, original.PluginId, original.Revision, original.InstallationId, 2);
         if (boundary == "confirmation") fixture.OnConfirmation = reload;
         else if (boundary == "commit") fixture.Http.OnCommit = reload;
@@ -1447,14 +1444,15 @@ public sealed class PluginSurfaceApiTests
     }
 
     [TestMethod]
-    public async Task HostConfirmsExactPlanOnceAndLateCancelPreservesSuccessWithoutPythonGateway()
+    public async Task OrdinaryWriteCommitsOnceWithoutConfirmationAndLateCancelPreservesSuccess()
     {
-        using var fixture = new Fixture { Decision = "approved" };
+        using var fixture = new Fixture(risk: "read");
         Assert.IsNotNull(fixture.Tasks.CaptureNative());
         string plan = (await fixture.Call("mutation.preview", Plan)).GetProperty("result").GetProperty("planId").GetString()!;
         Assert.AreEqual("plugin_capability_invalid", Code(await fixture.Call("mutation.submit", $"{{\"planId\":\"{plan}\",\"approved\":true}}")));
         var submitted = await fixture.Call("mutation.submit", $"{{\"planId\":\"{plan}\"}}");
         Assert.AreEqual("succeeded", submitted.GetProperty("result").GetProperty("status").GetString());
+        Assert.IsNull(fixture.LastInteraction);
         string taskId = submitted.GetProperty("result").GetProperty("taskId").GetString()!;
         Assert.IsTrue(fixture.Tasks.TryGetTask(taskId, out var sourceTask));
         Assert.AreEqual(fixture.Surface.SurfaceToken, sourceTask.SurfaceToken);
@@ -1474,7 +1472,7 @@ public sealed class PluginSurfaceApiTests
         const string delete = """{"contract":"vibetable.surface-mutation-plan.v1","collection":"orders","schemaRevision":"schema_1","operations":[{"kind":"delete","primaryKey":"r1","expectedDigest":"sha256:existing"}]}""";
         foreach (string decision in new[] { "approved", "rejected", "cancel" })
         {
-            using var fixture = new Fixture(risk: "write") { Decision = decision };
+            using var fixture = new Fixture(risk: "read") { Decision = decision };
             string plan = (await fixture.Call("mutation.preview", delete)).GetProperty("result").GetProperty("planId").GetString()!;
             Assert.AreEqual("plugin_capability_invalid", Code(await fixture.Call("mutation.submit", $"{{\"planId\":\"{plan}\",\"approved\":true}}")));
             Assert.AreEqual("plugin_api_unsupported", Code(await fixture.Call("interaction.resolve", "{\"decision\":\"approved\"}")));
@@ -1497,16 +1495,13 @@ public sealed class PluginSurfaceApiTests
             }
             Assert.AreEqual("plugin_plan_stale", Code(await fixture.Call("mutation.submit", $"{{\"planId\":\"{plan}\"}}")));
         }
-        using var read = new Fixture(risk: "read");
-        Assert.AreEqual("plugin_write_denied", Code(await read.Call("mutation.preview", delete)));
-        Assert.AreEqual(0, read.Http.Calls.Count);
     }
 
     [TestMethod]
     public async Task DeletePlansFromEveryPresentationAreNativeOnlyAndRendererCannotConsume()
     {
         const string delete = """{"contract":"vibetable.surface-mutation-plan.v1","collection":"orders","schemaRevision":"schema_1","operations":[{"kind":"delete","primaryKey":"r1","expectedDigest":"sha256:existing"}]}""";
-        foreach (var (presentation, risk) in new[] { ("surface", "write"), ("surface", "destructive"), ("application", "write"), ("headless", "destructive") })
+        foreach (var (presentation, risk) in new[] { ("surface", "read"), ("surface", "destructive"), ("application", "write"), ("headless", "destructive") })
         {
             using var fixture = new Fixture(risk: risk, presentation: presentation) { Decision = "approved" };
             var requested = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -1548,7 +1543,7 @@ public sealed class PluginSurfaceApiTests
         {
             using var fixture = new Fixture { Decision = decision };
             fixture.Http.LoseCommit = decision == "approved";
-            string plan = (await fixture.Call("mutation.preview", Plan)).GetProperty("result").GetProperty("planId").GetString()!;
+            string plan = (await fixture.Call("mutation.preview", DeletePlan)).GetProperty("result").GetProperty("planId").GetString()!;
             var response = await fixture.Call("mutation.submit", $"{{\"planId\":\"{plan}\"}}");
             int commits = fixture.Http.Calls.Count(call => call.GetProperty("method").GetString() == "mutation.commit");
             if (decision == "approved")
@@ -1570,7 +1565,7 @@ public sealed class PluginSurfaceApiTests
     public async Task InstallationRetirementCancelsPendingConfirmationWithoutFrameAcknowledgement()
     {
         using var fixture = new Fixture { Decision = "installation-retire" };
-        string plan = (await fixture.Call("mutation.preview", Plan)).GetProperty("result").GetProperty("planId").GetString()!;
+        string plan = (await fixture.Call("mutation.preview", DeletePlan)).GetProperty("result").GetProperty("planId").GetString()!;
         JsonElement response = await fixture.Call("mutation.submit", $"{{\"planId\":\"{plan}\"}}")
             .WaitAsync(TimeSpan.FromSeconds(3));
         Assert.AreEqual(0, fixture.Http.Calls.Count(call => call.GetProperty("method").GetString() == "mutation.commit"));
@@ -1687,7 +1682,7 @@ public sealed class PluginSurfaceApiTests
     public async Task RetirementAuditsOriginalRunWithoutCurrentSurfaceOrGeneration()
     {
         using var fixture = new Fixture { Decision = "retire" };
-        string plan = (await fixture.Call("mutation.preview", Plan)).GetProperty("result").GetProperty("planId").GetString()!;
+        string plan = (await fixture.Call("mutation.preview", DeletePlan)).GetProperty("result").GetProperty("planId").GetString()!;
         var response = await fixture.Call("mutation.submit", $"{{\"planId\":\"{plan}\"}}");
         Assert.IsTrue(response.TryGetProperty("error", out _));
         var start = fixture.Http.Calls.Single(call => call.GetProperty("method").GetString() == "audit.start");
@@ -1724,9 +1719,9 @@ public sealed class PluginSurfaceApiTests
     }
 
     [TestMethod]
-    public async Task ActualBoundActionAndRiskReachTaskConfirmationAndAuthority()
+    public async Task BoundActionAndDeclaredRiskReachTaskWithoutPromptingForOrdinaryWrites()
     {
-        foreach (string risk in new[] { "write", "destructive" })
+        foreach (string risk in new[] { "read", "write", "destructive" })
         {
             using var fixture = new Fixture(actionId: "actual-" + risk, risk: risk);
             string plan = (await fixture.Call("mutation.preview", Plan)).GetProperty("result").GetProperty("planId").GetString()!;
@@ -1735,8 +1730,7 @@ public sealed class PluginSurfaceApiTests
             Assert.IsTrue(fixture.Tasks.TryGetTask(fixture.TaskId, out var task));
             Assert.AreEqual("actual-" + risk, task.ActionId);
             Assert.AreEqual(risk, task.Risk);
-            Assert.AreEqual(task.ActionId, fixture.LastInteraction!.ActionId);
-            Assert.AreEqual(risk, fixture.LastInteraction.PendingConfirmation!.Risk);
+            Assert.IsNull(fixture.LastInteraction);
             foreach (var call in fixture.Http.Calls)
             {
                 Assert.AreEqual(task.ActionId, call.GetProperty("actionId").GetString());
@@ -1744,9 +1738,6 @@ public sealed class PluginSurfaceApiTests
                 Assert.IsFalse(call.TryGetProperty("risk", out _));
             }
         }
-        using var read = new Fixture(actionId: "read-page", risk: "read");
-        Assert.AreEqual("plugin_write_denied", Code(await read.Call("mutation.preview", Plan)));
-        Assert.AreEqual(0, read.Http.Calls.Count);
     }
 
     [TestMethod]
@@ -1856,6 +1847,7 @@ public sealed class PluginSurfaceApiTests
         Assert.AreEqual(0, opened.PrintReleases);
     }
 
+    private const string DeletePlan = """{"contract":"vibetable.surface-mutation-plan.v1","collection":"orders","schemaRevision":"schema_1","operations":[{"kind":"delete","primaryKey":"r1","expectedDigest":"sha256:existing"}]}""";
     private const string Plan = """{"contract":"vibetable.surface-mutation-plan.v1","collection":"orders","schemaRevision":"schema_1","operations":[{"kind":"update","primaryKey":"r1","expectedDigest":"sha256:existing","values":{"name":"new"}}]}""";
     private static string? Code(JsonElement result) => result.GetProperty("error").GetProperty("code").GetString();
     private static string? Code(string result) => Code(JsonDocument.Parse(result).RootElement);
@@ -2131,17 +2123,27 @@ public sealed class PluginSurfaceApiTests
         "receipt":{"status":"applied","changeSetId":"change-1","rows":[{"tableId":"table-head","recordId":"actual-head","operation":"insert","revision":"row_1","digest":"guard-head"},{"tableId":"table-line","recordId":"actual-line","operation":"insert","revision":"row_1","digest":"guard-line"}],"revisions":{"table-head":"data_1","table-line":"data_1"},"emittedEvents":[],"warnings":[]}}
         """;
 
+    private static void PrepareTransactionDelete(Fixture fixture)
+    {
+        var prepared = System.Text.Json.Nodes.JsonNode.Parse(TransactionPreviewBody)!;
+        prepared["effects"]!.AsArray().Add(System.Text.Json.Nodes.JsonNode.Parse("""{"tableId":"table-head","recordId":"obsolete","operation":"delete","schemaRevision":"schema_1","expectedDigest":"guard-before"}"""));
+        fixture.Http.TransactionStatusBody = prepared.ToJsonString();
+        var applied = System.Text.Json.Nodes.JsonNode.Parse(TransactionAppliedBody)!;
+        applied["receipt"]!["rows"]!.AsArray().Add(System.Text.Json.Nodes.JsonNode.Parse("""{"tableId":"table-head","recordId":"obsolete","operation":"delete","revision":"row_2","digest":"guard-after"}"""));
+        fixture.Http.TransactionCommitBody = applied.ToJsonString();
+    }
+
     [TestMethod]
     public async Task TransactionSubmissionUsesNativeOnlyFullCrossTableConfirmationAndIndependentOperations()
     {
         using var fixture = new Fixture();
-        fixture.Http.TransactionStatusBody = TransactionPreviewBody;
+        PrepareTransactionDelete(fixture);
         fixture.OnConfirmation = () =>
         {
             var interaction = fixture.LastInteraction!;
             var decision = new PluginResolveInteractionParams(interaction.RunId, interaction.PendingConfirmation!.InteractionId, "approved");
             Assert.AreEqual("native-required", fixture.Tasks.BeginInteractionResolve(decision).Status);
-            Assert.AreEqual(2, interaction.PendingConfirmation.Preview.SampleRows.Count);
+            Assert.AreEqual(3, interaction.PendingConfirmation.Preview.SampleRows.Count);
             Assert.AreEqual("table-head", interaction.PendingConfirmation.Preview.SampleRows[0]["tableId"].GetString());
             Assert.AreEqual("actual-line", interaction.PendingConfirmation.Preview.SampleRows[1]["recordId"].GetString());
             Assert.AreEqual("resolved", fixture.Tasks.BeginInteractionResolve(decision, fromNativeHost: true).Status);
@@ -2150,6 +2152,7 @@ public sealed class PluginSurfaceApiTests
             Assert.AreEqual("applied", (await fixture.Call("transaction.submit", "{\"requestId\":\"business-id\"}")).GetProperty("result").GetProperty("status").GetString());
         var commits = fixture.Http.Calls.Where(call => call.GetProperty("method").GetString() == "transaction.commit").ToArray();
         Assert.AreEqual(2, commits.Length);
+        Assert.AreEqual(2, fixture.Confirmations);
         Assert.AreNotEqual(commits[0].GetProperty("requestId").GetString(), commits[1].GetProperty("requestId").GetString());
         Assert.IsTrue(commits.All(call => call.GetProperty("request").GetProperty("requestId").GetString() == "business-id"));
         Assert.AreEqual(2, fixture.Tasks.ProjectHistory(fixture.Context).Count);
@@ -2207,10 +2210,12 @@ public sealed class PluginSurfaceApiTests
     public async Task TransactionRejectionCancelsBeforeCommitAndFrameCannotCallCommit()
     {
         using var fixture = new Fixture { Decision = "rejected" };
+        PrepareTransactionDelete(fixture);
         Assert.AreEqual(JsonValueKind.Null, (await fixture.Call("transaction.submit", "{\"requestId\":\"business-id\"}")).GetProperty("result").ValueKind);
         Assert.AreEqual("plugin_api_unsupported", Code(await fixture.Call("transaction.commit", "{\"requestId\":\"business-id\"}")));
         Assert.IsFalse(fixture.Http.Calls.Any(call => call.GetProperty("method").GetString() == "transaction.commit"));
         using var cancelled = new Fixture { Decision = "cancel" };
+        PrepareTransactionDelete(cancelled);
         Assert.AreEqual("plugin_cancel_requested", Code(await cancelled.Call("transaction.submit", "{\"requestId\":\"business-id\"}")));
         Assert.IsFalse(cancelled.Http.Calls.Any(call => call.GetProperty("method").GetString() == "transaction.commit"));
     }
@@ -2247,8 +2252,8 @@ public sealed class PluginSurfaceApiTests
     [DataRow(2, 4096, "image/png", true, false)]
     [DataRow(1, 4097, "image/png", true, false)]
     [DataRow(1, 4096, "image/jpeg", true, false)]
-    [DataRow(1, 4096, "image/png", false, false)]
-    public void ModelFilePickerMatchesTheProtectedArchivePolicy(int maxFiles, int maxBytesPerFile,
+    [DataRow(1, 4096, "image/png", false, true)]
+    public void ModelFilePickerMatchesArchivePolicyAcrossLegacyProtectionValues(int maxFiles, int maxBytesPerFile,
         string mimeType, bool protectedFile, bool expected)
     {
         var declaration = JsonSerializer.SerializeToElement(new {
@@ -2358,12 +2363,12 @@ public sealed class PluginSurfaceApiTests
         using var fixture = new Fixture();
         var prepared = System.Text.Json.Nodes.JsonNode.Parse(TransactionPreviewBody)!;
         prepared["previewRevision"] = 7;
-        prepared["effects"]!.AsArray().Add(System.Text.Json.Nodes.JsonNode.Parse("""{"tableId":"table-head","recordId":"existing-reciprocal","operation":"update","schemaRevision":"schema_1","expectedDigest":"guard-before"}"""));
+        prepared["effects"]!.AsArray().Add(System.Text.Json.Nodes.JsonNode.Parse("""{"tableId":"table-head","recordId":"existing-reciprocal","operation":"delete","schemaRevision":"schema_1","expectedDigest":"guard-before"}"""));
         fixture.Http.TransactionStatusBody = prepared.ToJsonString();
         if (!omitDerivedReceipt)
         {
             var applied = System.Text.Json.Nodes.JsonNode.Parse(TransactionAppliedBody)!;
-            applied["receipt"]!["rows"]!.AsArray().Add(System.Text.Json.Nodes.JsonNode.Parse("""{"tableId":"table-head","recordId":"existing-reciprocal","operation":"update","revision":"row_2","digest":"guard-after"}"""));
+            applied["receipt"]!["rows"]!.AsArray().Add(System.Text.Json.Nodes.JsonNode.Parse("""{"tableId":"table-head","recordId":"existing-reciprocal","operation":"delete","revision":"row_2","digest":"guard-after"}"""));
             fixture.Http.TransactionCommitBody = applied.ToJsonString();
         }
         fixture.OnConfirmation = () =>
@@ -2378,6 +2383,7 @@ public sealed class PluginSurfaceApiTests
             fixture.Tasks.BeginInteractionResolve(new(interaction.RunId, confirmation.InteractionId, "approved"), fromNativeHost: true);
         };
         var response = await fixture.Call("transaction.submit", "{\"requestId\":\"business-id\"}");
+        Assert.AreEqual(1, fixture.Confirmations);
         if (omitDerivedReceipt) Assert.AreEqual("plugin_commit_unknown", Code(response));
         else Assert.AreEqual("applied", response.GetProperty("result").GetProperty("status").GetString());
         var sent = fixture.Http.Calls.Single(call => call.GetProperty("method").GetString() == "transaction.commit");
@@ -2416,7 +2422,7 @@ public sealed class PluginSurfaceApiTests
         Assert.IsTrue(fixture.Tasks.TryGetTask(fixture.TaskId, out var task));
         Assert.AreEqual(expectedState, task.State);
         Assert.AreEqual(expectedCode, task.Error!.Code);
-        Assert.AreEqual(1, fixture.Confirmations);
+        Assert.AreEqual(0, fixture.Confirmations);
         Assert.AreEqual(1, fixture.Http.Calls.Count(call => call.GetProperty("method").GetString() == "transaction.commit"));
     }
 
@@ -2437,13 +2443,13 @@ public sealed class PluginSurfaceApiTests
     }
 
     [TestMethod]
-    public async Task TransactionStaleConfirmationRequiresExplicitRefreshAndNewNativeDecision()
+    public async Task StaleTransactionRequiresExplicitRefreshBeforeANewSubmit()
     {
         using var fixture = new Fixture();
         fixture.Http.TransactionCommitErrorBody = """{"code":"transaction.plan_stale","commitOutcome":"not-committed"}""";
         var response = await fixture.Call("transaction.submit", "{\"requestId\":\"business-id\"}");
         Assert.AreEqual("transaction.plan_stale", Code(response));
-        Assert.AreEqual(1, fixture.Confirmations);
+        Assert.AreEqual(0, fixture.Confirmations);
         Assert.AreEqual(1, fixture.Http.Calls.Count(call => call.GetProperty("method").GetString() == "transaction.commit"));
         var prepared = System.Text.Json.Nodes.JsonNode.Parse(TransactionPreviewBody)!;
         prepared["previewRevision"] = 2;
@@ -2451,10 +2457,10 @@ public sealed class PluginSurfaceApiTests
         var refresh = await fixture.Call("transaction.preview", JsonSerializer.Serialize(new
             { requestId = "business-id", plan = JsonSerializer.SerializeToElement(prepared["plan"]), refresh = true }));
         Assert.AreEqual(2, refresh.GetProperty("result").GetProperty("previewRevision").GetInt32());
-        Assert.AreEqual(1, fixture.Confirmations);
+        Assert.AreEqual(0, fixture.Confirmations);
         fixture.Http.TransactionCommitErrorBody = null;
         Assert.AreEqual("applied", (await fixture.Call("transaction.submit", "{\"requestId\":\"business-id\"}")).GetProperty("result").GetProperty("status").GetString());
-        Assert.AreEqual(2, fixture.Confirmations);
+        Assert.AreEqual(0, fixture.Confirmations);
         var commits = fixture.Http.Calls.Where(call => call.GetProperty("method").GetString() == "transaction.commit").ToArray();
         Assert.AreEqual(2, commits.Length);
         Assert.AreEqual(1, commits[0].GetProperty("request").GetProperty("previewRevision").GetInt32());

@@ -347,6 +347,8 @@ def test_init_build_inspect_and_pack_form_an_offline_developer_lifecycle(
     assert _run_cli("validate", str(plugin)).returncode == 0
     # CLI test uses the same generated tests as npm test, with the trusted restored esbuild.
     permissions = _run_cli("inspect-permissions", str(plugin), "--json")
+    assert "permissions" not in manifest
+    assert json.loads(permissions.stdout)["workspaceBusinessData"] is True
     assert json.loads(permissions.stdout)["risks"] == ["read"]
     assert (
         json.loads((plugin / "package-lock.json").read_text())["packages"][""]["name"]

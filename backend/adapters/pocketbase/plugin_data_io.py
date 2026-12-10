@@ -289,7 +289,8 @@ async def export_plugin_data(
     params = ExportParams.model_validate(copied)
     if params.include_relations or params.lookup_ids:
         raise ExportError(
-            "relation labels require an authorized projection", code="plugin_read_denied"
+            "plugin export supports projected field values without relation or lookup expansion",
+            code="plugin_read_denied",
         )
     profile = CollectionProfile.model_validate(
         await client.plugin_surface(

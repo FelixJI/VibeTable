@@ -17,18 +17,7 @@ import (
 	"github.com/vibetable/vibetable/sidecar/internal/schemaexecution"
 )
 
-// snapshot.open / snapshot.validate (#590): one authoritative transaction
-// resolves the installation, every source grant, the exact #589 version vector
-// and the bounded row projection of up to 64 sources, then materializes the
-// whole snapshot in memory. The transaction closes before the Host hands out a
-// handle; pages are slices of that materialization. Every page is revalidated
-// in Go against the current installation, grants and schema revision, so a
-// narrowed grant, a remapped model binding or a schema change fails the page
-// instead of serving rows the plugin may no longer read. A narrowed id grant
-// alone fails only pages that use id; for the others validate reports per
-// source whether row guards keyed by row id may still be served. Data revisions
-// and clock periods deliberately stay out of the page check: an open snapshot is a
-// fixed read point, later row writes never mix into it and never extend it.
+// Snapshot rows are materialized once. Pages revalidate the current installation and schema.
 const (
 	pluginSnapshotContract    = "vibetable.plugin-snapshot.v1"
 	pluginSnapshotMaxSources  = 64
@@ -49,19 +38,11 @@ type pluginSnapshotRequest struct {
 	// validate only: the open result's versions, decoded strictly so a missing
 	// or null member can never pass for a complete known version.
 	Versions pluginPriorVersions `json:"versions,omitempty"`
-	// validate only: the audit sequence of the completed model record the open
-	// reported, or null for none. Decoded strictly (a string or a fraction is
-	// rejected); presence is checked on the raw request, because a decoded nil
-	// is indistinguishable from a missing member.
+	// Host wire compatibility: current opens report null; a legacy model-bound handle is stale.
 	Binding *int64 `json:"binding,omitempty"`
 }
 
-// snapshotUsedFields lists every field ID the query reads with exactly the
-// data.query normalization semantics: the projection, the sorts, the leaves of
-// the filter tree (an AND/OR group is structure only and contributes no field
-// of its own) and, whenever ids is set, "id", because the id filter needs a
-// current grant like any other filter field. They all need a current grant at
-// open and again before every page.
+// snapshotUsedFields identifies the projection, sort and predicate fields required by the query.
 func snapshotUsedFields(r pluginQueryRequest) []string {
 	used := append([]string{}, r.Fields...)
 	var visit func([]query.FilterExpression)
@@ -184,15 +165,6 @@ func snapshotRequestBinding(request pluginSnapshotRequest, raw json.RawMessage) 
 	return request.Binding, nil
 }
 
-// sameSnapshotBinding holds only when the record the open named still is the
-// authoritative one: none equals none, and none never equals a record.
-func sameSnapshotBinding(reported, current *int64) bool {
-	if reported == nil || current == nil {
-		return reported == nil && current == nil
-	}
-	return *reported == *current
-}
-
 func executeSurfaceSnapshot(ctx context.Context, app core.App, source *queryschema.Source, workspace string, input pluginSurfaceAPIRequest) (any, error) {
 	operation := input.Method
 	var request pluginSnapshotRequest
@@ -203,10 +175,13 @@ func executeSurfaceSnapshot(ctx context.Context, app core.App, source *querysche
 	if err != nil {
 		return nil, err
 	}
-	var binding *int64
 	if operation == "snapshot.validate" {
-		if binding, err = snapshotRequestBinding(request, input.Request); err != nil {
+		binding, err := snapshotRequestBinding(request, input.Request)
+		if err != nil {
 			return nil, err
+		}
+		if binding != nil {
+			return nil, pluginDataError("plugin_snapshot_stale")
 		}
 	}
 	// One evaluation instant and one dependency-graph cache for the whole batch:
@@ -221,15 +196,15 @@ func executeSurfaceSnapshot(ctx context.Context, app core.App, source *querysche
 	var identity map[string]bool
 	err = app.RunInTransaction(func(tx core.App) error {
 		// Authorization is resolved exactly once and held by this transaction.
-		installed, err := surfaceInstallation(ctx, tx, workspace, input)
+		_, err := surfaceInstallation(ctx, tx, workspace, input)
 		if err != nil {
 			return err
 		}
 		if operation == "snapshot.validate" {
-			identity, err = validatePluginSnapshot(ctx, tx, installed, input.ActiveCollection, request, known, binding)
+			identity, err = validatePluginSnapshot(ctx, tx, request, known)
 			return err
 		}
-		result, err = openPluginSnapshot(ctx, tx, source, installed, input.ActiveCollection, request)
+		result, err = openPluginSnapshot(ctx, tx, source, request)
 		return err
 	})
 	if err != nil {
@@ -242,37 +217,22 @@ func executeSurfaceSnapshot(ctx context.Context, app core.App, source *querysche
 }
 
 // openPluginSnapshot materializes every source inside the caller's transaction.
-func openPluginSnapshot(ctx context.Context, tx core.App, source *queryschema.Source, installed pluginSurfaceInstallation, active string, request pluginSnapshotRequest) (map[string]any, error) {
+func openPluginSnapshot(ctx context.Context, tx core.App, source *queryschema.Source, request pluginSnapshotRequest) (map[string]any, error) {
 	versions := map[string]pluginDatasetVersion{}
 	outputs := []any{}
 	remainingRows, remainingBytes := pluginSnapshotRows, pluginSnapshotBytes
 	for _, item := range request.Sources {
 		r := item.Query
-		grant := installed.explicitReadGrant(r.Collection, active)
-		if grant == nil {
-			return nil, pluginDataError("plugin_read_denied")
-		}
-		// The version vector is the #589 vector verbatim: same authorization of
-		// the projection (including same-row formula closure), same pinned
-		// instant, same completeness rules. It is computed under the very grant
-		// the rows below are read under, never the merged one.
-		version, err := pluginSourceDataVersionUnder(ctx, tx, grant, pluginVersionsSource{Collection: r.Collection, Fields: r.Fields})
+		version, err := pluginSourceDataVersion(ctx, tx, pluginVersionsSource{Collection: r.Collection, Fields: r.Fields})
 		if err != nil {
 			return nil, err
 		}
-		scoped := &pluginQuerySource{source: source, grant: *grant, request: r, readonly: true}
+		scoped := &pluginQuerySource{source: source, request: r, readonly: true}
 		d, _, err := scoped.DescribeSelectionTable(ctx, tx, r.Collection)
 		if err != nil {
 			return nil, err
 		}
-		// Digest fields stay: row guards are the data.query digest contract. Without
-		// the id grant no guard can ever be keyed, so id is neither projected nor
-		// digested and the full business records behind the rows stay unread.
-		idReadable := scoped.names["id"] != ""
-		d.ProjectionFields = []string{}
-		if idReadable {
-			d.ProjectionFields = append(d.ProjectionFields, "id")
-		}
+		d.ProjectionFields = []string{"id"}
 		for _, id := range r.Fields {
 			if id != "id" {
 				d.ProjectionFields = append(d.ProjectionFields, scoped.names[id])
@@ -286,19 +246,12 @@ func openPluginSnapshot(ctx context.Context, tx core.App, source *queryschema.So
 			}
 			return nil, err
 		}
-		if idReadable {
-			if err := query.AttachRowDigests(ctx, tx, d, rows); err != nil {
-				return nil, err
-			}
+		if err := query.AttachRowDigests(ctx, tx, d, rows); err != nil {
+			return nil, err
 		}
 		remainingRows -= len(rows)
 		items := []map[string]any{}
-		// Row guards are the data.query contract: one digest per row, keyed by
-		// row id, for every row the plugin may address (id granted) whether or
-		// not id is projected. The corpus keeps them aligned with items as
-		// [id, digest] pairs (null where the plugin may not address the row) so
-		// the Host slices any offset without the public rows carrying the id;
-		// whether they may be served is re-decided by every validate.
+		// Guards align with rows, including when the public projection omits id.
 		guards := make([]any, 0, len(rows))
 		computedFields := []string{}
 		complete := true
@@ -312,7 +265,7 @@ func openPluginSnapshot(ctx context.Context, tx core.App, source *queryschema.So
 		}
 		for _, row := range rows {
 			var guard any
-			if id, ok := row["id"].(string); ok && idReadable {
+			if id, ok := row["id"].(string); ok {
 				guard = []any{id, row[productrow.DigestField]}
 			}
 			guards = append(guards, guard)
@@ -346,54 +299,25 @@ func openPluginSnapshot(ctx context.Context, tx core.App, source *queryschema.So
 	if err != nil || len(encoded) > pluginSnapshotBytes {
 		return nil, pluginDataError("plugin_snapshot_limit")
 	}
-	// Host-only: the audit sequence of the completed model record this handle
-	// was opened under (null without one), fixed inside this transaction. The
-	// Host keeps it with the handle, never shows it to the plugin and echoes it
-	// on every validate.
-	result["binding"] = installed.ModelBindingSeq
+	// Preserve the wire member used by existing Hosts.
+	result["binding"] = nil
 	return result, ctx.Err()
 }
 
-// validatePluginSnapshot re-checks every source before a page is served and
-// reports, per collection, whether the plugin may currently read id (the
-// precondition for serving row guards keyed by row id). The completed model
-// record the handle was opened under must still be the authoritative one. Plain
-// sources (no computed projection, no model binding, every used field granted
-// by its canonical ID) are proven by one batched schema-revision read plus
-// in-memory grant checks; anything else falls back to the full Describe +
-// pluginAllowed + formula-closure authorization. A missing batch answer never
-// fails the page: it only moves sources to the slow path.
-func validatePluginSnapshot(ctx context.Context, tx core.App, installed pluginSurfaceInstallation, active string, request pluginSnapshotRequest, known map[string]pluginDatasetVersion, binding *int64) (map[string]bool, error) {
+// Validate every registered source against its materialized schema revision before serving a page.
+func validatePluginSnapshot(ctx context.Context, tx core.App, request pluginSnapshotRequest, known map[string]pluginDatasetVersion) (map[string]bool, error) {
 	identity := map[string]bool{}
-	plain := pluginSnapshotPlainGrants(installed)
 	fast := []string{}
 	slow := []pluginSnapshotSource{}
-	// One value for the whole handle: the audit sequence of the newest completed
-	// model record, fixed by the open inside its authorization transaction and
-	// compared here inside this one. Any later completed record (a remap of any
-	// table or field, even one this projection never reads, and even A→B→A)
-	// carries a new never-reused sequence, and so does none becoming bound; the
-	// authority is re-resolved by surfaceInstallation, never replayed here.
-	if !sameSnapshotBinding(binding, installed.ModelBindingSeq) {
-		return nil, pluginDataError("plugin_snapshot_stale")
-	}
 	for _, item := range request.Sources {
 		r := item.Query
-		grant := installed.explicitReadGrant(r.Collection, active)
-		if grant == nil {
-			return nil, pluginDataError("plugin_read_denied")
-		}
 		version, ok := known[r.Collection]
 		if !ok {
 			return nil, pluginDataError("plugin_snapshot_stale")
 		}
-		covered := plain && len(version.Computed) == 0
-		for _, id := range snapshotUsedFields(r) {
-			covered = covered && pluginHas(grant.Fields, id)
-		}
-		if covered {
+		if len(version.Computed) == 0 {
 			fast = append(fast, r.Collection)
-			identity[r.Collection] = pluginHas(grant.Fields, "id")
+			identity[r.Collection] = true
 		} else {
 			slow = append(slow, item)
 		}
@@ -409,17 +333,13 @@ func validatePluginSnapshot(ctx context.Context, tx core.App, installed pluginSu
 		}
 	}
 	for _, item := range slow {
-		readable, err := pluginSnapshotProjectionCurrent(ctx, tx, installed, active, item.Query, known[item.Query.Collection])
+		readable, err := pluginSnapshotProjectionCurrent(ctx, tx, item.Query, known[item.Query.Collection])
 		if err != nil {
 			return nil, err
 		}
 		identity[item.Query.Collection] = readable
 	}
 	return identity, nil
-}
-
-func pluginSnapshotPlainGrants(installed pluginSurfaceInstallation) bool {
-	return len(installed.ModelGrants) == 0 && len(installed.ModelOutputFields) == 0
 }
 
 func pluginSnapshotSourcesOf(request pluginSnapshotRequest, collections []string) []pluginSnapshotSource {
@@ -474,15 +394,8 @@ func snapshotSchemaRevisions(ctx context.Context, tx core.App, collections []str
 	return revisions, true
 }
 
-// pluginSnapshotProjectionCurrent is the authoritative page check for sources
-// the fast path cannot prove: current grant, current schema revision and the
-// authorization of every used field including same-row formula closure. It
-// also reports whether id is currently readable, i.e. row guards may be served.
-func pluginSnapshotProjectionCurrent(ctx context.Context, tx core.App, installed pluginSurfaceInstallation, active string, r pluginQueryRequest, version pluginDatasetVersion) (bool, error) {
-	grant := installed.explicitReadGrant(r.Collection, active)
-	if grant == nil {
-		return false, pluginDataError("plugin_read_denied")
-	}
+// Computed projections require their current schema and supported dependency closure.
+func pluginSnapshotProjectionCurrent(ctx context.Context, tx core.App, r pluginQueryRequest, version pluginDatasetVersion) (bool, error) {
 	table, err := schemaexecution.Describe(ctx, tx, r.Collection)
 	if errors.Is(err, schemaexecution.ErrTableNotFound) {
 		// The projection was authorized under a table that no longer exists: a
@@ -496,7 +409,7 @@ func pluginSnapshotProjectionCurrent(ctx context.Context, tx core.App, installed
 	if table.Snapshot.SchemaRevision != version.Schema {
 		return false, pluginDataError("plugin_snapshot_stale")
 	}
-	allowed := pluginAllowed(*grant, table.Snapshot)
+	allowed := pluginFieldNames(table.Snapshot)
 	authorize := pluginComputedAuthorizer(table, allowed, "plugin_query_computed_unsupported", nil)
 	for _, id := range snapshotUsedFields(r) {
 		if allowed[id] == "" {

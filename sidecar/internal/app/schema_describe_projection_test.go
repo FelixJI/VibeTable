@@ -121,13 +121,24 @@ func assertDescribeOracle(t *testing.T, wire []byte) {
 			// separately below.
 			stripColumnDisplayField(got)
 			stripRelationDisplayFields(got)
-			assertDescribeAutoNumberRevision(t, corpus.Tables[sample.TableID], got)
-			actual, err := json.Marshal(got)
-			if err != nil {
-				t.Fatal(err)
-			}
 			var wantValue, gotValue any
 			if err := json.Unmarshal(sample.Describe, &wantValue); err != nil {
+				t.Fatal(err)
+			}
+			legacyProtection := map[string]bool{}
+			// The historical consumer exposed the retired attachment read toggle.
+			for _, raw := range wantValue.(map[string]any)["schema"].(map[string]any)["columns"].([]any) {
+				column := raw.(map[string]any)
+				if policy, ok := column["attachmentPolicy"].(map[string]any); ok {
+					if retired, ok := policy["protected"].(bool); ok {
+						legacyProtection[column["fieldId"].(string)] = retired
+						delete(policy, "protected")
+					}
+				}
+			}
+			assertDescribeAutoNumberRevision(t, corpus.Tables[sample.TableID], got, legacyProtection)
+			actual, err := json.Marshal(got)
+			if err != nil {
 				t.Fatal(err)
 			}
 			if err := json.Unmarshal(actual, &gotValue); err != nil {

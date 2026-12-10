@@ -23,8 +23,8 @@
   {"path":["lookup"],"value":{"path":[{"relationFieldId":"f"},{"relationFieldId":"f"},{"relationFieldId":"f"},{"relationFieldId":"f"},{"relationFieldId":"f"},{"relationFieldId":"f"},{"relationFieldId":"f"},{"relationFieldId":"f"},{"relationFieldId":"f"}],"targetFieldId":"f"},"accepted":false},
   {"path":["relation"],"value":{"targetTableId":"t","cardinality":"one","deletePolicy":"restrict","displayFieldId":"","pairId":""},"accepted":false},
   {"path":["relation"],"value":{"targetTableId":"t","cardinality":"one","deletePolicy":"restrict","displayFieldId":"","reciprocalFieldId":""},"accepted":false},
-  {"path":["file"],"value":{"maxFiles":0,"maxBytesPerFile":1,"allowedMimeTypes":[],"thumbs":[],"protected":false},"accepted":false},
-  {"path":["file"],"value":{"maxFiles":1,"maxBytesPerFile":0,"allowedMimeTypes":[],"thumbs":[],"protected":false},"accepted":false},
+  {"path":["file"],"value":{"maxFiles":0,"maxBytesPerFile":1,"allowedMimeTypes":[],"thumbs":[]},"accepted":false},
+  {"path":["file"],"value":{"maxFiles":1,"maxBytesPerFile":0,"allowedMimeTypes":[],"thumbs":[]},"accepted":false},
   {"path":["json"],"value":{"rootType":"any","maxSize":0,"schema":{}},"accepted":false},
   {"path":["json_"],"value":null,"accepted":true}
 ]

@@ -46,7 +46,7 @@ func TestSnapshotRestoreRestoresManagedAttachmentObjects(t *testing.T) {
 	})
 	requireSnapshotRestore(t, err)
 	definition, fileField, record := createSnapshotAttachmentFixture(t, ctx, app)
-	manager, err := attachments.New()
+	manager, err := attachments.New(attachments.WithWorkspaceID("11111111-1111-4111-8111-111111111111"))
 	requireSnapshotRestore(t, err)
 	original := []byte("snapshot original cobaltarchive")
 	originalRef := setSnapshotAttachment(
@@ -62,7 +62,7 @@ func TestSnapshotRestoreRestoresManagedAttachmentObjects(t *testing.T) {
 		t, ctx, app, manager, definition, record.Id, fileField.Identity.FieldID,
 		[]string{originalRef.StoredName}, "replacement", "replacement.txt",
 		[]byte("replacement magentaafter"))
-	if _, err := manager.Open(ctx, app, originalRef.DownloadCapability); err == nil {
+	if _, err := manager.Open(ctx, app, originalRef.AttachmentID, ""); err == nil {
 		t.Fatal("replaced attachment remained readable through its old authority")
 	}
 	previewRaw, _ := json.Marshal(previewSnapshotRestoreParams{
@@ -107,7 +107,7 @@ func TestSnapshotRestoreRestoresManagedAttachmentObjects(t *testing.T) {
 		restoredDefinition.PhysicalName, record.Id,
 	)
 	requireSnapshotRestore(t, err)
-	restoredManager, _ := attachments.New()
+	restoredManager, _ := attachments.New(attachments.WithWorkspaceID("11111111-1111-4111-8111-111111111111"))
 	refs, err := restoredManager.Refs(
 		ctx, reopenedApp, restoredDefinition, restoredRecord,
 		fileField.Identity.FieldID,
@@ -115,7 +115,7 @@ func TestSnapshotRestoreRestoresManagedAttachmentObjects(t *testing.T) {
 	if err != nil || len(refs) != 1 {
 		t.Fatalf("restored refs = %#v, %v", refs, err)
 	}
-	download, err := restoredManager.Open(ctx, reopenedApp, refs[0].DownloadCapability)
+	download, err := restoredManager.Open(ctx, reopenedApp, refs[0].AttachmentID, "")
 	requireSnapshotRestore(t, err)
 	restored, readErr := io.ReadAll(download.Reader)
 	closeErr := download.Reader.Close()
@@ -149,7 +149,7 @@ func createSnapshotAttachmentFixture(t *testing.T, ctx context.Context, app core
 		Storage: recommended.Storage, Display: recommended.Display,
 		File: &v2.FileSpec{
 			MaxFiles: 1, MaxBytesPerFile: 4096,
-			AllowedMIMETypes: []string{"text/plain"}, Thumbs: []string{}, Protected: true,
+			AllowedMIMETypes: []string{"text/plain"}, Thumbs: []string{},
 		},
 	}
 	catalog := fieldchange.NewCatalog(app)

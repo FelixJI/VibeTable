@@ -15,7 +15,6 @@ import (
 	"github.com/vibetable/vibetable/sidecar/internal/mutation"
 	"github.com/vibetable/vibetable/sidecar/internal/pluginstore"
 	"github.com/vibetable/vibetable/sidecar/internal/productrow"
-	"github.com/vibetable/vibetable/sidecar/internal/query"
 	v2 "github.com/vibetable/vibetable/sidecar/internal/schema/v2"
 	"github.com/vibetable/vibetable/sidecar/internal/schemaexecution"
 	"github.com/vibetable/vibetable/sidecar/internal/transactionrules"
@@ -362,12 +361,12 @@ func TestTransactionRulesReadOnlyBoundedDependencies(t *testing.T) {
 	}
 }
 
-func TestTransactionOneDeniedEntityLeavesAllThreeTablesEmpty(t *testing.T) {
-	f := newTransactionFixture(t, "deny-create")
-	_, err := f.call("transaction.preview", map[string]any{"plan": threeTablePlan()})
-	var denied *query.ProductError
-	if !errors.As(err, &denied) || denied.Code != "plugin_write_denied" {
-		t.Fatalf("third entity permission failure=%v", err)
+func TestTransactionInvalidEntityLeavesAllThreeTablesEmpty(t *testing.T) {
+	f := newTransactionFixture(t)
+	plan := threeTablePlan()
+	plan.Operations[2].Values["unknown-entity-field"] = "invalid"
+	if _, err := f.call("transaction.preview", map[string]any{"plan": plan}); err == nil {
+		t.Fatal("third entity accepted an unknown business field")
 	}
 	for _, binding := range f.model.Bindings {
 		table, err := schemaexecution.Describe(context.Background(), f.pb, binding.TableID)
@@ -376,7 +375,7 @@ func TestTransactionOneDeniedEntityLeavesAllThreeTablesEmpty(t *testing.T) {
 		}
 		rows, err := f.pb.FindAllRecords(table.PhysicalName)
 		if err != nil || len(rows) != 0 {
-			t.Fatalf("permission rejection left rows: %d %v", len(rows), err)
+			t.Fatalf("invalid third operation left rows: %d %v", len(rows), err)
 		}
 	}
 }

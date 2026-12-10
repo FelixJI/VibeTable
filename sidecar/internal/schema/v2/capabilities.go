@@ -103,7 +103,7 @@ func CapabilityFor(logicalType LogicalType) (Capability, error) {
 		capability.RelationCardinalities = []string{"one", "many"}
 		capability.RelationDeletePolicies = []string{"setNull", "restrict"}
 	case LogicalFile:
-		capability.AdvancedSettings = []string{"maxFiles", "maxBytes", "mime", "thumbs", "protected"}
+		capability.AdvancedSettings = []string{"maxFiles", "maxBytes", "mime", "thumbs"}
 	case LogicalGeoPoint:
 		capability.AdvancedSettings = []string{"displayScale"}
 	case LogicalJSON:
@@ -192,7 +192,7 @@ func RecommendedDefaults(logicalType LogicalType) (RecommendedValues, error) {
 	if logicalType == LogicalFile {
 		recommended.File = &FileSpec{
 			MaxFiles: 1, MaxBytesPerFile: 5 * 1024 * 1024,
-			AllowedMIMETypes: []string{}, Thumbs: []string{}, Protected: false,
+			AllowedMIMETypes: []string{}, Thumbs: []string{},
 		}
 	}
 	if logicalType == LogicalJSON {

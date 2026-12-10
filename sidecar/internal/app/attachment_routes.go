@@ -40,44 +40,17 @@ func registerAttachmentRoutes(
 		}
 		return request.JSON(http.StatusOK, map[string]any{"attachments": refs})
 	})
-	r.GET("/api/vibetable/v1/files/token", func(request *core.RequestEvent) error {
-		query, err := strictAttachmentQuery(
-			request.Request.URL.Query(),
-			[]string{"tableId", "recordId", "fieldId", "storedName"},
-			[]string{"variant"},
-		)
-		if err != nil {
-			return writeMutationError(
-				request,
-				attachmentRequestError(
-					"tableId, recordId, fieldId, and storedName are required",
-				),
-			)
-		}
-		capability, err := manager.Token(
-			request.Request.Context(), request.App,
-			query["tableId"], query["recordId"], query["fieldId"],
-			query["storedName"], query["variant"],
-		)
-		if err != nil {
-			return writeMutationError(request, err)
-		}
-		return request.JSON(http.StatusOK, map[string]any{
-			"contractVersion":    attachments.ContractVersion,
-			"downloadCapability": capability,
-		})
-	})
 	r.GET("/api/vibetable/v1/attachments/download", func(request *core.RequestEvent) error {
 		query, err := strictAttachmentQuery(
-			request.Request.URL.Query(), []string{"capability"}, nil,
+			request.Request.URL.Query(), []string{"attachmentId"}, []string{"variant"},
 		)
 		if err != nil {
 			return writeMutationError(
-				request, attachmentRequestError("download capability is required"),
+				request, attachmentRequestError("attachment reference is required"),
 			)
 		}
 		download, err := manager.Open(
-			request.Request.Context(), request.App, query["capability"],
+			request.Request.Context(), request.App, query["attachmentId"], query["variant"],
 		)
 		if err != nil {
 			return writeMutationError(request, err)
@@ -94,7 +67,7 @@ func registerAttachmentRoutes(
 			request.Response.Header().Set("Content-Length", strconv.FormatInt(download.Size, 10))
 		}
 		request.Response.WriteHeader(http.StatusOK)
-		if _, err := io.Copy(request.Response, download.Reader); err != nil {
+		if _, err := io.CopyN(request.Response, download.Reader, download.Size); err != nil {
 			return fmt.Errorf("stream managed attachment: %w", err)
 		}
 		return nil

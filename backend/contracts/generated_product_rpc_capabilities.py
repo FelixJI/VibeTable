@@ -28,7 +28,6 @@ PRODUCT_RPC_METHODS_BY_CURRENT_OWNER = {
         "field.recycleBin.list",
         "field.settings.describe",
         "file.list",
-        "file.token",
         "formula.draft.validate",
         "formula.preview",
         "formula.validate",

@@ -75,7 +75,6 @@
     "fileGrantSeconds": 300,
     "pluginDataIoBytes": 33554432,
     "dataIoTasksPerSurface": 8,
-    "attachmentHandlesPerSurface": 64,
     "stagedPluginAttachments": 128,
     "importPlanBytes": 786432,
     "importSampleRows": 20,
@@ -104,12 +103,12 @@
   },
   "datasets": {
     "contract": "vibetable.plugin-dataset.v1",
-    "sources": "1-3 explicit canonical single-table query projections with existing read/query grants; no arbitrary joins, SQL or DSL",
-    "authorization": "explicit field grants or configured model roles; wildcard field grants cannot open datasets; existing single-table wildcard behavior is unchanged",
+    "sources": "1-3 explicit canonical single-table projections over registered business tables in the current workspace",
+    "authorization": "An enabled installation can read all registered business fields.",
     "numbers": "same exactdecimal coefficient arithmetic as transactions; decimalText/integerUnits, scale <= 18 and digits <= 38; sums return fixed-scale strings; unknown/pending/unallocated never become a complete zero",
     "snapshot": "all source schemas, rows, clocks and computed versions are read in one short PocketBase transaction; immutable Host cache is not a second authority",
-    "validation": "every page, summary and export rechecks current installation, grant closure and the full version vector in Go; any change is stale, never silently refreshed",
-    "projection": "explicit canonical fields; relation IDs require target table/id grants; local formula dependencies require recursive field grants; lookup, cross-table computed paths and computed filters are explicitly unsupported",
+    "validation": "Each page, summary and export checks the installation and full version vector.",
+    "projection": "Explicit canonical fields and supported same-row dependencies; lookup, cross-table computed paths and computed filters are unsupported.",
     "computedFields": "each source carries canonical computed field IDs derived only from Go schema descriptors; Host forwards this metadata and unwraps only these fields for CSV; ordinary JSON preserves every key even when named fresh/value/state",
     "limits": { "sources": 3, "rows": 2000, "encodedBytes": 524288, "fieldsPerSource": 16, "sumsPerSource": 8, "groupFields": 2, "perSurface": 2, "total": 8, "seconds": 300, "pageRows": 200 },
     "budget": "SQLite measures only projected cells before driver materialization; all sources share a raw byte budget, then the complete Go JSON envelope including scope, rows, summaries and versions must fit encodedBytes or the open is rejected",
@@ -121,20 +120,20 @@
     "contract": "vibetable.plugin-data-versions.v1",
     "request": "contract plus 1-64 explicit sources {collection, fields} with canonical field IDs covering the plugin's actual projection; optional versions must echo a prior data.versions response for the same projection. Duplicate JSON members, duplicate collections or fields, unknown or incorrectly cased keys, over-limit batches, relation paths and incomplete or null prior versions reject the whole batch before any read",
     "response": "contract, versions keyed by collection with schemaRevision, dataRevision, clockPeriod and computed, and stale (collections whose version differs) only when the request carried versions. The computed map uses projected canonical field IDs, while dataset versions use physical names. Data revisions are non-negative JS-safe integers. Computed fields must be ready with a positive JS-safe definition revision and a nonempty watermark; otherwise the whole batch fails plugin_query_failed. Clock periods come only from clocks referenced by projected computations",
-    "snapshot": "current installation (action/entry binding, installation revision, model binding diagnostics) and every source's canonical schema/data versions are read in exactly one short PocketBase transaction with one pinned formula evaluation instant and one dependency-graph cache for the whole batch; only metadata is read, never business rows, dataset pages or cursors; unchanged versions cost no extra reads",
-    "authorization": "every requested source, projected field and same-row formula dependency must hold current read/query grants or the whole batch fails plugin_read_denied. The source grant is checked before existence. Lookups and formulas with unverifiable dependencies such as cross-table expressions fail plugin_query_computed_unsupported",
+    "snapshot": "current installation (action/entry binding, installation revision) and every source's canonical schema/data versions are read in exactly one short PocketBase transaction with one pinned formula evaluation instant and one dependency-graph cache for the whole batch; only metadata is read, never business rows, dataset pages or cursors; unchanged versions cost no extra reads",
+    "authorization": "Sources must be registered business tables and fields must exist. Cross-table formulas and lookup fail plugin_query_computed_unsupported.",
     "errors": ["plugin_capability_invalid", "plugin_read_denied", "plugin_model_binding_stale", "plugin_query_computed_unsupported", "plugin_query_failed", "plugin_cursor_stale", "plugin_api_unsupported"],
     "oldHosts": "hosts without the method reject it explicitly with plugin_api_unsupported; permission, corruption and identity failures never claim a missing capability and never fall back to another resolution path",
     "limits": { "sources": 64, "fieldsPerSource": 64, "keyBytes": 128, "dataRevision": 9007199254740991 }
   },
   "dataSnapshot": {
     "contract": "vibetable.plugin-snapshot.v1",
-    "request": "contract plus 1-64 explicit sources {query} where query is the ordinary plugin-query.v2 projection (collection, fields, optional ids, filters, sorts) without cursor or pageSize. Duplicate JSON members, duplicate collections or fields, unknown or incorrectly cased keys, explicit nulls, the mere presence of cursor or pageSize inside a query (the SDK rejects that locally with the same code, before any wire call), $-prefixed collections, over-limit batches and relation paths reject the whole request before any read; the authorization rules are data.query's: projection, sort and filter leaf fields need grants (a filter group is structure, not a read) and ids additionally need the id grant at open and again at every validation",
-    "response": "contract, versions keyed by collection (the exact data.versions vector: schemaRevision, dataRevision, clockPeriod and computed keyed by canonical field ID), binding and sources in request order, each with collection, fields, computedFields, items in data.query row shape, rowGuards as exactly one [id, digest] pair per row aligned with items (null where the id grant did not hold at open, in which case no business record is loaded for a guard that would be discarded; items never carry an unprojected id), filteredRows, totalRows and complete; the Host publishes a handle only for a corpus it can slice that way. binding is Host-only: the audit sequence (positive integer) of the completed model record the corpus was authorized under, fixed inside the open transaction, or null without one; the plugin never sees it and the Host replays it verbatim on every validate",
-    "snapshot": "scope, grants, every source version, projection and row are resolved in one short PocketBase transaction with one pinned formula evaluation instant and one dependency-graph cache; rows come from the same bounded read as datasets and the same row digest as data.query; the transaction closes before the plugin receives the handle and no workspace write transaction is held while paging; digests are attached to a page or corpus all-or-nothing, so a cancelled, deleted or unencodable row never leaves a partially guarded result",
-    "pages": "per source in data.query page shape; pages are slices of the materialized snapshot, so later row writes never mix into an open snapshot and never add rows to it. Data revisions and clock periods are not rechecked while paging; schema revision, installation revision, model binding, session identity and the authorization of every projected, filtered and sorted field are rechecked in Go before every page. The validate request replays the plugin's sources, the version vector and the binding; Go resolves the completed model record again inside the same authorization transaction and a different record (a legitimate remap, even under the same installation and schema revisions with every projection still readable; a record that no longer applies; none versus bound) fails plugin_snapshot_stale, so a handle never survives a change of the binding it was opened under and is never revived by mapping back. A validate request without binding, or with anything but a positive integer or null, fails plugin_capability_invalid before any transaction. Every validate reply must carry an explicit valid true (anything else is plugin_snapshot_stale and drops the handle) plus identity, a per-collection map of whether the plugin may currently read id; rowGuards reach the plugin keyed by row id exactly like data.query (projected or not) only for rows whose source identity is currently true, otherwise {} (string digests, at most one per served row, and whenever id is projected every key is a served row's id); a non-null nextOffset is always below filteredRows and only the final slice of a source carries null; items never gain an unprojected id. After the validate round trip the Host re-checks the handle and its absolute expiry before slicing; a cancellation between that endorsement and the delivery of the slice reclaims the existing handle as well, and the SDK delivers no page or batch that lands after its caller aborted: the handle is released and dropped instead",
+    "request": "1-64 explicit canonical single-table sources with fields and optional ids, filters and sorts. Duplicate or unknown keys, nulls, paging parameters, relation paths and out-of-budget requests fail before fetching rows.",
+    "response": "Source order follows the request. Each carries fields, computedFields, projected items, aligned [id, digest] rowGuards, counts and completeness. Versions use the data.versions vector. The Host-only binding member is null.",
+    "snapshot": "scope, installation, every source version, projection and row are resolved in one short PocketBase transaction with one pinned formula evaluation instant and one dependency-graph cache; rows come from the same bounded read as datasets and the same row digest as data.query; the transaction closes before the plugin receives the handle and no workspace write transaction is held while paging; digests are attached to a page or corpus all-or-nothing, so a cancelled, deleted or unencodable row never leaves a partially guarded result",
+    "pages": "Pages slice immutable snapshot rows after validating the current session, installation, handle expiry and schema revisions. Legacy non-null model-bound handles are stale. Every validate response must report valid=true and row identity for each requested source. Unprojected id stays outside public items.",
     "batches": "snapshot.readBatch params are {snapshotId, next: {collection, offset} | null}; the reply is {snapshotId, chunks, next, versions} where chunks tile the sources in request order from that position (empty sources as zero-row chunks, each chunk {collection, items, rowGuards, nextOffset, complete}), the whole batch carries at most batchRows rows and batchBytes across source boundaries (only the batch's very first chunk and very first row are unconditional, so a source whose chunk or next row no longer fits starts the following batch as a whole), next is the exact position to pass back or null once every source is exhausted, and the same single Go revalidation as a page precedes every batch. Byte budgets are measured on the form the bridge actually encodes (the default JSON encoder escapes CJK and HTML-sensitive characters to \\uXXXX, up to six times their raw JSON size): batchBytes counts everything the batch carries — every chunk's two containers and fixed members, every row's item, served guard and separators; the Host budgets every row plus its guard and the version vector at open (encodedBytes, and each row must fit one reply on its own, else plugin_snapshot_limit), and the whole batch reply (envelope, version vector, items and guards) stays inside the 1 MiB frame. A malformed position fails plugin_capability_invalid (an unknown collection plugin_read_denied) after that revalidation and never drops the handle; the SDK checks the reply fail-closed against its own source list",
-    "authorization": "existing read/query grants with explicit fields only, resolved per concrete source table exactly like ordinary reads (the table's own entries plus $active entries while the table is the active table; requests never send $active): an entry carrying * or $configured is skipped whole and never denies or authorizes a source (a field that only such an entry lists grants nothing), so a wildcard next to explicit grants (the active table being a model table whose manifest grant is $active: *) opens on the explicit grants alone and a wildcard alone fails plugin_read_denied; open, validate, the version vector, same-row formula dependency authorization and row guards all use this one grant while describe/query/versions keep the merged one; an active-table change is re-resolved only when Go receives a different activeCollection (the WPF Host binds activeCollection into the session identity and reports plugin_session_stale first): a projection that then lacks an explicit grant for a used field, including a same-row formula dependency re-authorized on the full closure path, fails plugin_read_denied at open and at validate, while a projection that only loses id keeps validating with valid true and identity false (guards withheld); same-row formula dependencies need recursive grants and lookups or cross-table formulas fail plugin_query_computed_unsupported exactly as data.versions; model output fields follow the current completed model binding; a valid remapping invalidates the previous handle with plugin_snapshot_stale, while an invalid current model binding can fail authority resolution with plugin_model_binding_stale",
+    "authorization": "Current Host-bound installation, workspace and registered business tables. Explicit fields and supported computation dependencies resolve against Schema V2.",
     "lifecycle": "opaque surface/workspace/session/installation-bound handle; release, cancel, retirement, expiry and a failed validation reclaim it; SDK close and dispose release ownership; an expired, released or schema-changed handle is plugin_snapshot_stale and never silently refreshed; the perSurface and total limits count in-flight opens from the moment the Host starts materializing until the handle is published or the open fails, so concurrent opens never build a corpus the Host would refuse to publish, and every admission first sweeps handles whose absolute lifetime ran out instead of waiting for the cleanup timer; before publishing, the Host checks that the validate request of the handle (the plugin's sources, the version vector and the binding) fits the frame under the same encoding as every authority call, so an open whose validate could never be sent fails plugin_snapshot_limit as a whole with its reservation handed back",
     "errors": ["plugin_capability_invalid", "plugin_snapshot_stale", "plugin_snapshot_limit", "plugin_query_limit", "plugin_read_denied", "plugin_model_binding_stale", "plugin_query_computed_unsupported", "plugin_query_failed", "plugin_cursor_stale", "plugin_api_unsupported"],
     "oldHosts": "hosts without snapshot methods reject them explicitly with plugin_api_unsupported; permission, corruption and identity failures never claim a missing capability and never fall back to data.query",
@@ -144,7 +143,7 @@
   "model": {
     "contract": "vibetable.plugin-model.v1",
     "declaration": "closed permissions.model logical entities (at most 45) and fields (64 per entity); no arbitrary scripts or SQL",
-    "outputFile": "protected single file, maxBytesPerFile 1..33554432, one exact allowedMimeTypes entry, no thumbs; requires entity update and native archive confirmation; excluded from ordinary model data grants",
+    "outputFile": "Single archive file, maxBytesPerFile 1..33554432, one exact MIME type, no thumbnails; requires entity update and native archive confirmation.",
     "configuration": "create/map/repair through native selection and exact confirmation; manual review follows surface lifetime, with bounded authority I/O and commit",
     "hostOnly": ["model.catalog", "model.preview", "model.commit"],
     "catalog": {
@@ -155,7 +154,7 @@
       "fields": "selected tableId plus required schemaRevision, optional offset; identity, label, type, precision and relation endpoints for reviewable suggestions",
       "validation": "current workspace and installation on every page; selected schema revision on every field page"
     },
-    "authorization": "explicit logical-role grants only after complete configuration; current installation rechecked",
+    "authorization": "Complete configuration binds logical roles to canonical business tables and fields. The installation identity is checked separately.",
     "recovery": "read/status revalidate completed canonical targets; stale carries logical-path diagnostics and grants no model access; repairs compare the previous binding, history and registered dependencies again in the completion transaction",
     "upgrade": "additive upgrades of a completed model commit schema and bindings in one workspace transaction; first initialization retains step progress; renames preserve identity, incompatible changes fail closed"
   },
@@ -180,8 +179,8 @@
     "plan": "transaction.preview persists the normalized plan with a stable requestId; the prepared reply carries effects [{tableId, recordId, operation, schemaRevision, expectedDigest? for rows with a before state}], per-table dataRevisions baselines and a monotonic previewRevision >= 1; temporary references bind pre-allocated row ids across tables and one atomic commit",
     "previewBoundary": "preview computes effects and baselines by reusing the Kernel write session on an in-memory record overlay: no PocketBase writes, file hooks, business receipts or publishers; it confirms only the affected boundary and never claims business rules such as balance or conservation pass early",
     "refresh": "explicit {requestId, plan, refresh: true} on transaction.preview reuses the same requestId with an identical plan, keeps newIds, recomputes effects and baselines and increments previewRevision by exactly one; a different plan is input_conflict; requestIds are never rekeyed or auto-refreshed",
-    "submit": "public transaction.submit stays {requestId}; the Host takes the current prepared version through native confirmation and forwards its previewRevision to Host-only transaction.commit, which requires previewRevision >= 1 and equal to the persisted prepared revision",
-    "commit": "Host-only commit re-verifies, inside the same business transaction, that the actual derived write-set effects and per-table base revisions equal the persisted prepared values; any drift is transaction.plan_stale with zero writes and requires an explicit refresh followed by renewed native confirmation; the persisted applied result keeps newIds and the receipt without effects or baselines",
+    "submit": "transaction.submit consumes the prepared revision. Native confirmation applies to rule registration and destructive effects. The Host sends the exact previewRevision to transaction.commit.",
+    "commit": "Host-only commit re-verifies, inside the same business transaction, that the actual derived write-set effects and per-table base revisions equal the persisted prepared values; any drift is transaction.plan_stale with zero writes and requires an explicit refresh and renewed confirmation for destructive effects; the persisted applied result keeps newIds and the receipt without effects or baselines",
     "recovery": "transaction.submit consumes one requestId exactly once; missing, stale or epoch-expired ids and unprovable outcomes return unknown; verified success is sticky; never auto-replay, rekey or resubmit",
     "errors": [
       "transaction.rules_invalid",
@@ -220,10 +219,7 @@
     "data.subscription.closed"
   ],
   "subscriptions": {
-    "permission": [
-      "read",
-      "query"
-    ],
+    "authority": "current installation and registered business table",
     "scope": "one canonical table per handle",
     "delivery": "coalesced invalidation; requery authorized data",
     "invalidatedFields": [
@@ -257,7 +253,7 @@
   },
   "dataIo": {
     "tasks": "existing HostDataIoTaskRegistry only; scoped handles; status polling",
-    "import": "Python preview, Go plan owner; upsert frozen before native confirmation; canonical single-table mutation <=1000",
+    "import": "Python preview, Go plan owner; upsert operations frozen at preview before submit; canonical single-table mutation <=1000",
     "export": "explicit fields and authorized query; CSV/XLSX ExportService; raw relation ids only",
     "outputReceipt": "verified success is sticky; lost receipt is unknown and never replayed",
     "files": "Host-chosen import/export purpose; same broker; 32 MiB new plugin policy distinct from ordinary 1 MiB",
@@ -275,9 +271,9 @@
     "importPreview": "up to 20 sample rows / 128 KiB; summary covers the complete <=1000-row plan; invalid preview has null planId"
   },
   "attachments": {
-    "handles": "surface-owned opaque references; no raw staged handles, stored names or download tickets",
-    "write": "Host-native file selection, staged principal/record/field/file binding, canonical setAttachments and native confirmation",
-    "read": "current Go installation and field grant checked for each bounded block",
+    "handles": "Stable references bind workspace, table, record, field, stored name and metadata version. Relist legacy temporary handles.",
+    "write": "Native file selection, principal-bound staging, current version/member checks and canonical setAttachments with row guard.",
+    "read": "Each bounded block verifies installation, workspace, registered table, field member and stored version before opening the reader. Blocks stream after releasing the database transaction.",
     "stageTransport": "Host-only attachment.stage JSON envelope <=2 MiB including base64; decoded file <=1 MiB; all other surface HTTP requests <=1 MiB"
   },
   "outputs": {

@@ -94,7 +94,6 @@ async def test_product_rpc_registration_is_closed_and_provider_neutral(
         "field.recycleBin.list",
         "events.reconcile",
         "file.list",
-        "file.token",
         "file.applyHostChange",
         "file.saveHostFile",
         "formula.preview",
@@ -164,14 +163,14 @@ async def test_product_rpc_registration_is_closed_and_provider_neutral(
 @pytest.mark.parametrize(
     ("method", "params"),
     [
-        ("file.token", {"tableId": "orders", "extra": True}),
-        ("file.token", {}),
+        ("file.list", {"tableId": "orders", "extra": True}),
+        ("file.list", {}),
         (
-            "file.token",
+            "file.list",
             {"tableId": 7, "recordId": "row-1", "fieldId": "invoice", "storedName": "s"},
         ),
         (
-            "file.token",
+            "file.list",
             {
                 "tableId": "orders",
                 "recordId": "row-1",

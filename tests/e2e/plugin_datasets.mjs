@@ -1,9 +1,9 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import assert from "node:assert/strict";
-import { nativePluginInput, openApplication } from "./plugin_applications.mjs";
+import { openApplication } from "./plugin_applications.mjs";
 import { picker } from "./plugin_capability_services.mjs";
-import { businessFixture, requestTransactionNativeInput, runPluginTransactions } from "./plugin_transactions.mjs";
+import { businessFixture, runPluginTransactions } from "./plugin_transactions.mjs";
 
 export function exactSyntheticCents(rows, field) {
   return rows.reduce((sum, row) => {
@@ -104,10 +104,8 @@ export async function runPluginDatasets(page, recorder, runtime, helpers) {
   let expectedEffects;
   verify("multi-page fixture has 400 creates and the canonical original head backlink update",
     () => { expectedEffects = assertDatasetSeedPreview(seed, bindings, headId); }, transactionBoundaryDetails(seed, seed?.effects));
-  const approval = await requestTransactionNativeInput(page, frame.locator("#submit"),
-    () => nativePluginInput(runtime, "click", "plugin-confirm-approve", "approved"));
-  recorder.check("multi-page transaction uses the owned native confirmation", approval.status === "completed", { approval });
-  const applied = await finish();
+  const applied = await action("submit");
+  recorder.check("multi-page transaction settles without a permission prompt", await page.locator(".host-confirmation").isHidden());
   verify("receipt commits exactly the 200 lines, 200 allocations and original head backlink from preview",
     () => assertDatasetSeedReceipt(applied, seed, expectedEffects), transactionBoundaryDetails(applied, applied?.receipt?.rows));
   const { heads: header, lines, allocations } = bindings;
@@ -137,13 +135,13 @@ export async function runPluginDatasets(page, recorder, runtime, helpers) {
   verify("public authority has exactly 1/201/201 rows with all forward and reciprocal links and exact amounts",
     () => assertDatasetSeedAuthority(authority, seed, prior.applied), { rows: Object.fromEntries(Object.entries(authority).map(([entity, rows]) => [entity, rows.length])) });
   await frame.locator("#dataset-extension-field").fill(extension.fieldId);
-  const denied = await action("dataset-extension");
-  verify("the active model table's wildcard permits ordinary query and denies dataset projection, filter, grouping and sum",
+  const extended = await action("dataset-extension");
+  verify("ordinary query and dataset both support an explicit extension projection, filter, grouping and sum",
     () => {
-      assert.equal(denied.collection, lines.tableId);
-      assert.deepEqual(denied.items, [{ id: lineId, [extension.fieldId]: extensionValue }]);
-      assert.equal(denied.code, "plugin_read_denied");
-    }, { denied });
+      assert.equal(extended.collection, lines.tableId);
+      assert.deepEqual(extended.items, [{ id: lineId, [extension.fieldId]: extensionValue }]);
+      assert.equal(extended.code, null);
+    }, { extended });
   const opened = await action("dataset");
   const lineSummary = opened.summaries.find(item => item.collection === lines.tableId);
   const allocationSummary = opened.summaries.find(item => item.collection === allocations.tableId);
@@ -204,6 +202,6 @@ export async function runPluginDatasets(page, recorder, runtime, helpers) {
     await action("dataset");
   }
   recorder.check("repeated remounts can reopen a current dataset", await frame.locator("#dataset-state").innerText() === "current");
-  await fs.writeFile(path.join(runtime.evidenceDir, "57-datasets.json"), JSON.stringify({ model: prior.model, seed, transaction: applied, authority, denied, opened, detail, saved, stale, staleExport, refreshed }, null, 2));
+  await fs.writeFile(path.join(runtime.evidenceDir, "57-datasets.json"), JSON.stringify({ model: prior.model, seed, transaction: applied, authority, extended, opened, detail, saved, stale, staleExport, refreshed }, null, 2));
   await page.screenshot({ path: path.join(runtime.evidenceDir, "57-datasets.png"), fullPage: true });
 }

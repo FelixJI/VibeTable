@@ -30,7 +30,7 @@ export function bindFields(section: Section, description: DataDescription): Reco
 
 export async function loadTable(api: SurfaceCapabilities, section: Section, signal?: AbortSignal): Promise<BusinessTable> {
   const catalog = await api.data.describe({ accepts: ["vibetable.plugin-data.v2"] });
-  if (!("tables" in catalog)) throw new Error("未收到授权表目录。");
+  if (!("tables" in catalog)) throw new Error("未收到业务表目录。");
   const matches = catalog.tables.filter(table => table.displayName === definitions[section].table);
   if (matches.length !== 1) throw new Error(`请创建并授权唯一的「${definitions[section].table}」，参见示例 README。`);
   const description = await api.data.describe({ accepts: ["vibetable.plugin-data.v2"], collection: matches[0].collection });

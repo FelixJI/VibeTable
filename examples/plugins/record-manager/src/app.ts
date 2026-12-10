@@ -60,7 +60,7 @@ async function loadDescription(): Promise<DataDescription> {
   const context = await api.context.read();
   if (!context.collection) throw new Error("请先在平台打开一个数据表，再回到本应用。");
   const table = await api.data.describe({ accepts: ["vibetable.plugin-data.v2"], collection: context.collection });
-  if (!("fields" in table)) throw new Error("授权表清单与预期不符。");
+  if (!("fields" in table)) throw new Error("业务表清单与预期不符。");
   description = table;
   selectedFields ??= new Set(table.fields.filter(field => field.fieldId !== "id").map(field => field.fieldId));
   return table;
@@ -77,13 +77,13 @@ async function refreshOverview(): Promise<void> {
     const host = document.querySelector<HTMLElement>("#overview-body")!;
     host.replaceChildren();
     for (const text of [
-      `授权表：${summary.displayName}（${summary.collection}）`,
-      `授权字段：${summary.fieldCount} 个，可编辑 ${summary.editableCount} 个`,
+      `业务表：${summary.displayName}（${summary.collection}）`,
+      `业务字段：${summary.fieldCount} 个，可编辑 ${summary.editableCount} 个`,
       `关系字段：${summary.relations.map(item => `${item.displayName}(${item.fieldId})`).join("、") || "无"}`,
       `权威记录数：${summary.totalRows} 条（来自宿主 totalRows，非逐页累计）`,
     ]) { const p = document.createElement("p"); p.textContent = text; host.appendChild(p); }
     const fieldset = document.createElement("fieldset");
-    const legend = document.createElement("legend"); legend.textContent = "选择列表、表单及导出的授权字段（关系使用目标记录 ID）"; fieldset.appendChild(legend);
+    const legend = document.createElement("legend"); legend.textContent = "选择列表、表单及导出的业务字段（关系使用目标记录 ID）"; fieldset.appendChild(legend);
     for (const field of table.fields.filter(item => item.fieldId !== "id")) {
       const label = document.createElement("label");
       const input = document.createElement("input"); input.type = "checkbox"; input.checked = selectedFields!.has(field.fieldId);

@@ -33,6 +33,24 @@ let context,description,row,field,guard;
 async function read(){context=await call("context.read");description=await call("data.describe",{accepts:["vibetable.plugin-data.v2"],collection:context.collection});field=description.fields.find(f=>!f.readonly&&f.logicalType==="text").fieldId;
  const page=await call("data.query",{contract:"vibetable.plugin-query.v2",collection:context.collection,fields:["id",field],sorts:[{field:"id",direction:"asc"}],pageSize:200});row=page.items[0]||null;guard=row?page.rowGuards[String(row.id)]:null;document.getElementById("rows").textContent=JSON.stringify(page.items);document.getElementById("draft").value=row?row[field]:"";document.getElementById("status").textContent="ready";}
 document.getElementById("save").addEventListener("click",async()=>{try{const preview=await call("mutation.preview",{contract:"vibetable.surface-mutation-plan.v1",collection:description.collection,schemaRevision:description.schemaRevision,operations:[row?{kind:"update",primaryKey:String(row.id),expectedDigest:guard,values:{[field]:document.getElementById("draft").value}}:{kind:"create",values:{[field]:document.getElementById("draft").value}}]});const result=await call("mutation.submit",{planId:preview.planId});document.getElementById("result").textContent=result.status;await read();}catch(error){document.getElementById("result").textContent=error.code||error.message;}});
+document.getElementById("replace").addEventListener("click", async () => {
+  const output = document.getElementById("result");
+  output.textContent = "";
+  try {
+    const preview = await call("mutation.preview", {
+      contract: "vibetable.surface-mutation-plan.v1", collection: description.collection, schemaRevision: description.schemaRevision,
+      operations: [
+        { kind: "delete", primaryKey: String(row.id), expectedDigest: guard },
+        { kind: "create", values: { [field]: document.getElementById("draft").value } },
+      ],
+    });
+    const result = await call("mutation.submit", { planId: preview.planId });
+    await read();
+    output.textContent = result.status;
+  } catch (error) {
+    output.textContent = error.code || error.message;
+  }
+});
 document.getElementById("cancel").addEventListener("click",()=>call("request.cancel",{requestId:window.lastSubmit}));
 document.getElementById("hang").addEventListener("click",()=>{document.getElementById("status").textContent="loop-entered";while(true){}});
 read().catch(e=>document.getElementById("status").textContent=e.code||e.message);

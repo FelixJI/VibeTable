@@ -129,7 +129,6 @@ public sealed class JsonRpcProductDataGateway : IProductDataRpcGateway, IHostCom
     public Task<JsonElement> ValidateFormulaDraftAsync(JsonElement p, CancellationToken t) => Invoke("formula.draft.validate", p, t);
     public Task<JsonElement> PreviewFormulaAsync(JsonElement p, CancellationToken t) => Invoke("formula.preview", p, t);
     public Task<JsonElement> ListAttachmentRefsAsync(JsonElement p, CancellationToken t) => Invoke("file.list", p, t);
-    public Task<JsonElement> CreateFileTokenAsync(JsonElement p, CancellationToken t) => Invoke("file.token", p, t);
     public Task<JsonElement> ApplyHostAttachmentChangeAsync(JsonElement p, CancellationToken t)
         => Invoke("file.applyHostChange", p, t);
     public Task<JsonElement> SaveAttachmentToHostAsync(JsonElement p, CancellationToken t)

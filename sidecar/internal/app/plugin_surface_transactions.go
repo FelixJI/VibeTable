@@ -59,18 +59,12 @@ var errTransactionReplay = errors.New("transaction replay")
 
 func transactionAuthorize(input pluginSurfaceAPIRequest, workspace string) func(context.Context, core.App, string, string) error {
 	return func(ctx context.Context, app core.App, table, kind string) error {
-		current, err := surfaceInstallation(ctx, app, workspace, input)
+		_, err := surfaceInstallation(ctx, app, workspace, input)
 		if err != nil {
 			return err
 		}
-		operation := "update"
-		if kind == "insert" {
-			operation = "create"
-		} else if kind == "delete" {
-			operation = "delete"
-		}
-		if current.grantFor(table, input.ActiveCollection, operation) == nil {
-			return pluginDataError("plugin_write_denied")
+		if _, err := schemaexecution.Describe(ctx, app, table); err != nil {
+			return err
 		}
 		return nil
 	}
@@ -125,7 +119,7 @@ func loadTransactionEvent(ctx context.Context, app core.App, workspace string, i
 }
 
 // A completed receipt survives enable/disable revisions. Recovery uses the
-// current manifest's read grants and the original identities of affected tables.
+// current installation, model semantics and the original identities of affected tables.
 func authorizeTransactionRecovery(ctx context.Context, app core.App, workspace string, input pluginSurfaceAPIRequest, installed pluginSurfaceInstallation, result transactionResult) error {
 	var preview transactionPreview
 	found, err := loadTransactionEvent(ctx, app, workspace, input, result.RequestID, "preview", &preview)
@@ -147,15 +141,17 @@ func authorizeTransactionRecovery(ctx context.Context, app core.App, workspace s
 		if err := modelValidateBindings(ctx, app, state); err != nil {
 			return err
 		}
+		for table := range result.Receipt.Revisions {
+			if _, err := schemaexecution.Describe(ctx, app, table); err != nil {
+				return pluginDataError("plugin_read_denied")
+			}
+		}
 		return authorizeReceiptTables(installed, input.ActiveCollection, preview.Model, state, result.Receipt)
 	}
 	return pluginDataError("plugin_read_denied")
 }
 
 func authorizeReceiptTables(installed pluginSurfaceInstallation, active string, original, current pluginmodel.State, receipt mutation.PlanReceipt) error {
-	// Limit this local read check to grants for unchanged original entities. A
-	// derived table outside the old model still needs an explicit manifest grant.
-	installed.ModelGrants = nil
 	for _, entity := range current.Model.Entities {
 		prior, ok := original.Bindings[entity.Key]
 		if !ok {
@@ -173,12 +169,6 @@ func authorizeReceiptTables(installed pluginSurfaceInstallation, active string, 
 				return pluginDataError("plugin_read_denied")
 			}
 		}
-		installed.ModelGrants = append(installed.ModelGrants, pluginReadGrant{Collection: prior.TableID, Fields: []string{"id"}, Operations: entity.Operations})
-	}
-	for table := range receipt.Revisions {
-		if grant := installed.grant(table, active); grant == nil || !pluginHas(grant.Fields, "id") && !pluginHas(grant.Fields, "*") {
-			return pluginDataError("plugin_read_denied")
-		}
 	}
 	return nil
 }
@@ -194,21 +184,17 @@ func transactionModel(ctx context.Context, app core.App, workspace string, input
 	if _, err := transactionDeclaration(installed); err != nil {
 		return pluginmodel.State{}, err
 	}
-	var state *pluginmodel.State
-	var revisions map[string]string
-	if reads != nil && reads.installed != nil {
-		state, revisions = reads.grantModel, reads.schemaRevisions
-	} else {
-		progress, err := loadCompletedModel(ctx, app, input.ProjectKey, input.PluginID, &installed.pluginInstallation, nil)
-		if err != nil {
-			if progress != nil {
-				return progress.State, err
-			}
-			return pluginmodel.State{}, err
-		}
+	revisions := map[string]string{}
+	progress, err := loadCompletedModel(ctx, app, input.ProjectKey, input.PluginID, &installed.pluginInstallation, revisions)
+	if err != nil {
 		if progress != nil {
-			state = &progress.State
+			return progress.State, err
 		}
+		return pluginmodel.State{}, err
+	}
+	var state *pluginmodel.State
+	if progress != nil {
+		state = &progress.State
 	}
 	if state == nil || state.Revisions == nil {
 		return pluginmodel.State{}, pluginDataError("transaction.model_required")
@@ -262,7 +248,7 @@ func executeSurfaceTransaction(ctx context.Context, app core.App, kernel *mutati
 		var request struct {
 			Declaration transactionrules.Declaration `json:"declaration"`
 		}
-		if decodePluginParams(input.Request, &request) != nil || !reflect.DeepEqual(request.Declaration, declaration) || installed.ActionRisk == "read" {
+		if decodePluginParams(input.Request, &request) != nil || !reflect.DeepEqual(request.Declaration, declaration) {
 			return nil, pluginDataError("transaction.configuration_denied")
 		}
 		registration := transactionrules.Registration{WorkspaceID: workspace, PluginID: input.PluginID, InstallationID: input.InstallationID, Declaration: declaration, Bindings: model.Bindings}
@@ -614,7 +600,7 @@ func prepareSurfaceTransaction(ctx context.Context, app core.App, workspace stri
 			return nil, pluginDataError("transaction.plan_stale")
 		}
 	} else {
-		if input.Method != "transaction.preview" || installed.ActionRisk == "read" {
+		if input.Method != "transaction.preview" {
 			return nil, pluginDataError("plugin_write_denied")
 		}
 		preview = transactionPreview{Contract: transactionrules.Contract, WorkspaceID: workspace, InstallationID: input.InstallationID, InstallationRevision: input.InstallationRevision, RequestID: security.RandomString(24), Epoch: ports.transactionEpoch(), Status: "prepared", Plan: *request.Plan, Model: model, Declaration: declaration, NewIDs: map[string]map[string]string{}}
@@ -624,7 +610,7 @@ func prepareSurfaceTransaction(ctx context.Context, app core.App, workspace stri
 	}
 	if input.Method == "transaction.preview" {
 		preview.Model = model
-	} else if input.Method != "transaction.commit" || installed.ActionRisk == "read" {
+	} else if input.Method != "transaction.commit" {
 		return nil, pluginDataError("plugin_write_denied")
 	}
 	requests, err := transactionRequests(ctx, app, input, installed, preview)
@@ -712,19 +698,10 @@ func transactionRequests(ctx context.Context, app core.App, input pluginSurfaceA
 		}
 		kind := mutation.OperationKind(op.Kind)
 		id := op.RecordID
-		operationName := op.Kind
 		if kind == "create" {
 			kind = mutation.OperationInsert
 			id = p.NewIDs[op.Entity][op.TempID]
 		}
-		if op.Kind == "archive" || op.Kind == "restore" {
-			operationName = "update"
-		}
-		grant := installed.grantFor(binding.TableID, input.ActiveCollection, operationName)
-		if grant == nil {
-			return nil, pluginDataError("plugin_write_denied")
-		}
-		allowed := pluginAllowed(*grant, table.Snapshot)
 		// Derived reciprocal writes have the same current field permissions as explicit writes.
 		for _, field := range table.Snapshot.Fields {
 			if field.Relation == nil || field.Relation.ReciprocalFieldID == "" {
@@ -738,8 +715,7 @@ func transactionRequests(ctx context.Context, app core.App, input pluginSurfaceA
 			if err != nil {
 				return nil, err
 			}
-			targetGrant := installed.grantFor(field.Relation.TargetTableID, input.ActiveCollection, "update")
-			if targetGrant == nil || pluginAllowed(*targetGrant, target.Snapshot)[field.Relation.ReciprocalFieldID] == "" {
+			if _, ok := target.Field(field.Relation.ReciprocalFieldID); !ok {
 				return nil, pluginDataError("plugin_write_denied")
 			}
 		}
@@ -750,7 +726,7 @@ func transactionRequests(ctx context.Context, app core.App, input pluginSurfaceA
 		for name, value := range op.Values {
 			fieldID := binding.Fields[name]
 			field, ok := table.Field(fieldID)
-			if !ok || field.File != nil || fieldID == "" || allowed[fieldID] == "" {
+			if !ok || field.File != nil || fieldID == "" {
 				return nil, pluginDataError("plugin_write_denied")
 			}
 			if field.Relation != nil {
@@ -787,9 +763,6 @@ func transactionRequests(ctx context.Context, app core.App, input pluginSurfaceA
 				value, err = convert(value)
 				if err != nil {
 					return nil, err
-				}
-				if installed.grant(field.Relation.TargetTableID, input.ActiveCollection) == nil {
-					return nil, pluginDataError("plugin_write_denied")
 				}
 			}
 			values[fieldID] = value

@@ -164,6 +164,10 @@ func (kernel *Kernel) ApplyWithCommit(ctx context.Context, request Request, comm
 			return guardErr
 		}
 
+		if kernel.attachments != nil {
+			kernel.attachments.RetireRemovedReadersOnCommit(txApp, collection, preview.Operations)
+		}
+
 		var numberFields []*autonumber.Field
 		for _, operation := range preview.Operations {
 			if operation.Kind == OperationInsert {

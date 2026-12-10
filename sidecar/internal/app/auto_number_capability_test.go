@@ -84,7 +84,7 @@ func assertAndStripAutoNumberCapability(t *testing.T, snapshot map[string]any) {
 	snapshot["capabilities"] = kept
 }
 
-func assertDescribeAutoNumberRevision(t *testing.T, snapshot v2.SchemaSnapshot, result map[string]any) {
+func assertDescribeAutoNumberRevision(t *testing.T, snapshot v2.SchemaSnapshot, result map[string]any, legacyProtection map[string]bool) {
 	t.Helper()
 	definition, err := schemaSnapshotProductResult(snapshot)
 	if err != nil {
@@ -103,6 +103,21 @@ func assertDescribeAutoNumberRevision(t *testing.T, snapshot v2.SchemaSnapshot, 
 	}
 	assertAndStripCommonDisplayPresets(t, definition)
 	assertAndStripAutoNumberCapability(t, definition)
+	// Reconstruct the exact frozen input to the existing capability revision
+	// calculation without reintroducing the retired property in active output.
+	for _, raw := range definition["capabilities"].([]any) {
+		capability := raw.(map[string]any)
+		if capability["logicalType"] == string(v2.LogicalFile) {
+			capability["advancedSettings"] = append(capability["advancedSettings"].([]any), "protected")
+			capability["recommended"].(map[string]any)["file"].(map[string]any)["protected"] = false
+		}
+	}
+	for _, raw := range definition["fields"].([]any) {
+		field := raw.(map[string]any)
+		if value, ok := legacyProtection[field["identity"].(map[string]any)["fieldId"].(string)]; ok {
+			field["file"].(map[string]any)["protected"] = value
+		}
+	}
 	historical, err := describeRevision(definition)
 	if err != nil {
 		t.Fatal(err)

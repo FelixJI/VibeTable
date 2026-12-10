@@ -1918,6 +1918,7 @@ describe("HostBridge", () => {
         recordId: "record-1",
         fieldId: "field-1",
         storedName: "stored.pdf",
+        attachmentId: "ref-1",
         originalName: "report.pdf",
       });
       let settled = false;
@@ -1964,6 +1965,7 @@ describe("HostBridge", () => {
       recordId: "record-1",
       fieldId: "field-1",
       storedName: "stored.pdf",
+        attachmentId: "ref-1",
       originalName: "report.pdf",
     });
 

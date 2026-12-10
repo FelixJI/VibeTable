@@ -15,8 +15,8 @@
     },
     "rpcMethods": {
       "type": "array",
-      "minItems": 123,
-      "maxItems": 123,
+      "minItems": 122,
+      "maxItems": 122,
       "uniqueItems": true,
       "items": {
         "type": "object",

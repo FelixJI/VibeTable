@@ -55,19 +55,23 @@ func validateManifest(value any, pluginID, version string) error {
 	if err := validateObject(manifest, "$schema pluginId version displayName description compatibility permissions actions ui", "pluginId version"); err != nil {
 		return err
 	}
-	for _, key := range []string{"displayName", "description", "compatibility", "permissions", "ui"} {
+	for _, key := range []string{"displayName", "description", "compatibility", "ui"} {
 		if _, ok := manifest[key].(map[string]any); !ok {
 			return invalidPayload()
 		}
 	}
+	permissions, ok := manifest["permissions"].(map[string]any)
+	if _, exists := manifest["permissions"]; exists && !ok {
+		return invalidPayload()
+	}
 	ui := manifest["ui"].(map[string]any)
-	if value, exists := manifest["permissions"].(map[string]any)["transactions"]; exists {
+	if value, exists := permissions["transactions"]; exists {
 		raw, err := json.Marshal(value)
 		if !native || err != nil {
 			return invalidPayload()
 		}
 		declaration, err := transactionrules.Decode(raw)
-		modelRaw, modelErr := json.Marshal(manifest["permissions"].(map[string]any)["model"])
+		modelRaw, modelErr := json.Marshal(permissions["model"])
 		model, decodeErr := pluginmodel.Decode(modelRaw)
 		if err != nil || modelErr != nil || decodeErr != nil || declaration.ModelID != model.ModelID || declaration.ValidatePaths(model) != nil {
 			return invalidPayload()
@@ -77,7 +81,7 @@ func validateManifest(value any, pluginID, version string) error {
 	// installation and decoded strictly on every read, so an undecodable or
 	// unbound suggestion is refused here instead of poisoning the snapshot. It
 	// stays a suggestion: nothing is protected until the host records an enable.
-	if value, exists := manifest["permissions"].(map[string]any)["fieldProtection"]; exists {
+	if value, exists := permissions["fieldProtection"]; exists {
 		raw, err := json.Marshal(value)
 		if !native || err != nil || len(raw) > fieldProtectionDeclarationBudget {
 			return invalidPayload()
@@ -86,7 +90,7 @@ func validateManifest(value any, pluginID, version string) error {
 		if json.Unmarshal(raw, &declaration) != nil {
 			return invalidPayload()
 		}
-		modelRaw, modelErr := json.Marshal(manifest["permissions"].(map[string]any)["model"])
+		modelRaw, modelErr := json.Marshal(permissions["model"])
 		var model *pluginmodel.Declaration
 		if modelErr == nil {
 			model, modelErr = pluginmodel.Decode(modelRaw)
@@ -95,7 +99,7 @@ func validateManifest(value any, pluginID, version string) error {
 			return invalidPayload()
 		}
 	}
-	if value, exists := manifest["permissions"].(map[string]any)["model"]; exists {
+	if value, exists := permissions["model"]; exists {
 		raw, err := json.Marshal(value)
 		if !native || err != nil {
 			return invalidPayload()

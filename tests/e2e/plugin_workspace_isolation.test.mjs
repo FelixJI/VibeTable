@@ -54,7 +54,7 @@ async function harness(options = {}) {
           return { eof, base64: bytes.toString("base64") };
         }
         if (method === "file.release") { released.push(params.grantId); grants.delete(params.grantId); return { released: true }; }
-        if (method === "data.query") return deny("plugin_read_denied");
+        if (method === "data.query") return deny("plugin_query_failed");
         throw new Error(`unhandled method ${method}`);
       };
       try { return await callback(argument); }
