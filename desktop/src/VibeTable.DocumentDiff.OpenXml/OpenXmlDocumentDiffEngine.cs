@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.IO.Compression;
 using System.Text;
 using System.Xml;
@@ -113,6 +114,59 @@ public sealed class OpenXmlDocumentDiffEngine : IDocumentDiffEngine
             return beforeFormat == OpenXmlFormat.Xlsx
                 ? DocumentDiffOutcome.Failed(DocumentDiffFailureKind.Unsupported)
                 : DocumentDiffOutcome.Changed;
+        }
+    }
+
+    public static async Task<(DocumentDiffLocation Location, string Status, string? Text, bool Truncated, string? Reason)>
+        ReadChangeContextAsync(DocumentDiffFormat format, DocumentDiffChange change, bool before,
+            DocumentContentSource source, int maxCharacters, CancellationToken token)
+    {
+        if (maxCharacters is < 1 or > 8192) throw new ArgumentOutOfRangeException(nameof(maxCharacters));
+        token.ThrowIfCancellationRequested();
+        var context = change.SourceContext;
+        if (context is null) return (change.Location, "unsupported", null, false, "unsupportedLocation");
+        var anchor = before ? context.Before : context.After;
+        if (anchor is null) return (change.Location, "unavailable", null, false, "missingSide");
+        var location = anchor.Location;
+        try
+        {
+            string? text;
+            switch (format, context.Kind)
+            {
+                case (DocumentDiffFormat.Text, DocumentDiffSourceKind.Lines):
+                    var lines = await DocumentDiffEngine.ReadChangedLinesAsync(source, anchor, token).ConfigureAwait(false);
+                    if (lines.BudgetExceeded) return (location, "unavailable", null, false, "readBudgetExceeded");
+                    text = lines.Text;
+                    break;
+                case (DocumentDiffFormat.Docx, DocumentDiffSourceKind.Paragraph) when location.Part == DocumentDiffPart.Body:
+                    text = await DocxSemanticDiff.ReadContextAsync(source, location, token).ConfigureAwait(false);
+                    break;
+                case (DocumentDiffFormat.Xlsx, DocumentDiffSourceKind.Cell or DocumentDiffSourceKind.Formula or DocumentDiffSourceKind.CellValue)
+                    when location.Part == DocumentDiffPart.Worksheet:
+                    text = await XlsxSemanticDiff.ReadContextAsync(source, location, context.Kind, token).ConfigureAwait(false);
+                    break;
+                default:
+                    return (location, "unsupported", null, false, "unsupportedLocation");
+            }
+            token.ThrowIfCancellationRequested();
+            if (text is null) return (location, "unavailable", null, false, "sourceTextUnavailable");
+            if (text.Length <= maxCharacters) return (location, "available", text, false, null);
+            int length = 0;
+            while (length < maxCharacters)
+            {
+                token.ThrowIfCancellationRequested();
+                int next = length + StringInfo.GetNextTextElementLength(text.AsSpan(length));
+                if (next > maxCharacters) break;
+                length = next;
+            }
+            return (location, "available", text[..length], true, null);
+        }
+        catch (DiffBudgetExceededException) { return (location, "unavailable", null, false, "readBudgetExceeded"); }
+        catch (NotSupportedException) { return (location, "unsupported", null, false, "unsupportedLocation"); }
+        catch (Exception error) when (error is InvalidDataException or IOException or UnauthorizedAccessException
+            or XmlException or ArgumentException or OverflowException or FormatException)
+        {
+            return (location, "unavailable", null, false, "sourceTextUnavailable");
         }
     }
 

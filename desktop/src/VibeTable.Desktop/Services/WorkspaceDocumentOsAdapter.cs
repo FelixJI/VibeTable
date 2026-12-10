@@ -29,6 +29,7 @@ public sealed class WorkspaceDocumentOsAdapter : IWorkspaceDocumentCommands, IDi
     private readonly IWorkspaceHostEpochLeaseSource? _epochLeaseSource;
     private readonly DocumentDiffArtifactBroker? _diffArtifacts;
     private readonly WorkspaceDocumentDiffCoordinator? _diffCoordinator;
+    private readonly WorkspaceDocumentDiffCoordinator? _pluginDiffCoordinator;
     private readonly SemaphoreSlim _listGate = new(1, 1);
     private sealed class ImportItem(string relativePath, string source, bool directory = false)
     {
@@ -106,6 +107,8 @@ public sealed class WorkspaceDocumentOsAdapter : IWorkspaceDocumentCommands, IDi
                 epochLeaseSource,
                 diffEngine,
                 _diffArtifacts, diffWorkerExecutablePath, canExportComparisonArtifact: true);
+            _pluginDiffCoordinator = new WorkspaceDocumentDiffCoordinator(epochLeaseSource, diffEngine,
+                _diffArtifacts, diffWorkerExecutablePath, retainContext: true);
         }
         else if (diffEngine is not null || diffTempRoot is not null)
         {
@@ -375,6 +378,37 @@ public sealed class WorkspaceDocumentOsAdapter : IWorkspaceDocumentCommands, IDi
             historicalRevisionId,
             expectedEffectiveRevisionId,
             cancellationToken);
+    }
+
+    internal (WorkspaceDocumentBinding Binding, WorkspaceDocumentDiffCoordinator Coordinator) BindPluginDiff(
+        PluginProjectContext project)
+    {
+        WorkspaceDocumentBinding? binding = _bindingProvider();
+        if (_disposed || binding is null || binding.SessionEpoch != project.SessionGeneration ||
+            $"local:{binding.WorkspaceId:N}" != project.ProjectKey)
+            throw new PluginSurfacePolicyException("plugin_session_stale", "插件工作区已变更。");
+        if (_pluginDiffCoordinator is null || !binding.RpcMethods.Contains(QueryDocumentsMethod) ||
+            !binding.RpcMethods.Contains(MaterializeDiffPairMethod) || !binding.RpcMethods.Contains(AssertEffectiveRevisionMethod))
+            throw new PluginSurfacePolicyException("plugin_api_unsupported", "当前工作区不支持文档比较。");
+        return (binding, _pluginDiffCoordinator);
+    }
+
+    internal async Task<DocumentDiffSessionResult> OpenPluginDiffAsync(WorkspaceDocumentBinding binding,
+        WorkspaceDocumentDiffCoordinator coordinator, Guid documentId, Guid historical, Guid effective,
+        CancellationToken token)
+    {
+        var query = DocumentQueryInput.Default with
+        {
+            Filters = [new DocumentFilterInput { Field = "documentId", Operator = "eq",
+                Value = JsonSerializer.SerializeToElement(documentId) }],
+            Limit = 1,
+        };
+        var page = await ReadDocumentsAsync(binding, query, token).ConfigureAwait(false);
+        if (page.Documents is not [var doc] || doc.DocumentId != documentId ||
+            doc.Status != FileDocumentStatus.Active || doc.EffectiveRevisionId != effective)
+            return DocumentDiffSessionResult.Failed(DocumentDiffSessionFailure.Stale);
+        return await coordinator.CompareAsync(binding, documentId, doc.RelativePath, doc.EffectiveRevisionId,
+            documentId.ToString("D"), historical.ToString("D"), effective.ToString("D"), token).ConfigureAwait(false);
     }
 
     public Task<DocumentDiffChangePageResult> ReadDiffPageAsync(DocumentDiffChangePageRequest request,
@@ -665,6 +699,7 @@ public sealed class WorkspaceDocumentOsAdapter : IWorkspaceDocumentCommands, IDi
     public void RotateCapabilityEpoch()
     {
         CloseDiffSessions();
+        _pluginDiffCoordinator?.CloseAllSessions();
         _capabilities.RotateEpoch();
     }
 

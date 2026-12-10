@@ -1,0 +1,24 @@
+{
+  "$schema": "vibetable.plugin-manifest.v2",
+  "pluginId": "com.vibetable.e2e.document-diff",
+  "version": "1.0.0",
+  "displayName": { "zh-CN": "合成文档差异验收" },
+  "compatibility": { "minHostVersion": "0.5.3", "pluginApi": "3.x" },
+  "permissions": {
+    "data": [],
+    "files": [],
+    "privateStorage": false,
+    "network": { "domains": [], "methods": [] }
+  },
+  "actions": [{
+    "actionId": "compare-fixtures",
+    "displayName": { "zh-CN": "比较合成修订" },
+    "mode": "local",
+    "risk": "read",
+    "invocation": "manual",
+    "placements": [],
+    "presentation": "headless",
+    "entry": "ui/compare.js"
+  }],
+  "ui": { "customViews": [] }
+}

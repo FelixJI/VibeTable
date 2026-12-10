@@ -17,6 +17,7 @@ internal sealed class WorkspaceDocumentDiffCoordinator
     private readonly DocumentDiffArtifactBroker _artifacts;
     private readonly string? _workerExecutablePath;
     private readonly bool _canExportComparisonArtifact;
+    private readonly bool _retainContext;
     private readonly ConcurrentDictionary<Guid, ReadySession> _sessions = [];
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
     internal const int MaxPageBytes = 64 * 1024;
@@ -28,7 +29,7 @@ internal sealed class WorkspaceDocumentDiffCoordinator
         IWorkspaceHostEpochLeaseSource epochLeaseSource,
         IDocumentDiffEngine engine,
         DocumentDiffArtifactBroker artifacts, string? workerExecutablePath = null,
-        bool canExportComparisonArtifact = false)
+        bool canExportComparisonArtifact = false, bool retainContext = false)
     {
         _epochLeaseSource = epochLeaseSource
             ?? throw new ArgumentNullException(nameof(epochLeaseSource));
@@ -36,10 +37,11 @@ internal sealed class WorkspaceDocumentDiffCoordinator
         _artifacts = artifacts ?? throw new ArgumentNullException(nameof(artifacts));
         _workerExecutablePath = workerExecutablePath;
         _canExportComparisonArtifact = canExportComparisonArtifact;
+        _retainContext = retainContext;
         _artifacts.SessionClosed += id => _sessions.TryRemove(id, out _);
     }
 
-    public async Task<DocumentDiffSessionResult> CompareAsync(
+    public Task<DocumentDiffSessionResult> CompareAsync(
         WorkspaceDocumentBinding binding,
         DocumentCapabilityDescriptor descriptor,
         string entryHandle,
@@ -47,14 +49,22 @@ internal sealed class WorkspaceDocumentDiffCoordinator
         string expectedEffectiveRevisionId,
         CancellationToken cancellationToken)
     {
-        ArgumentNullException.ThrowIfNull(binding);
         ArgumentNullException.ThrowIfNull(descriptor);
+        return CompareAsync(binding, descriptor.DocumentId, descriptor.RelativePath, descriptor.EffectiveRevisionId,
+            entryHandle, historicalRevisionId, expectedEffectiveRevisionId, cancellationToken);
+    }
+
+    internal async Task<DocumentDiffSessionResult> CompareAsync(WorkspaceDocumentBinding binding, Guid documentId,
+        string relativePath, Guid? currentEffectiveId, string entryHandle, string historicalRevisionId,
+        string expectedEffectiveRevisionId, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(binding);
         ArgumentException.ThrowIfNullOrWhiteSpace(entryHandle);
         if (!Guid.TryParse(historicalRevisionId, out Guid historicalId) ||
             historicalId == Guid.Empty ||
             !Guid.TryParse(expectedEffectiveRevisionId, out Guid expectedId) ||
             expectedId == Guid.Empty ||
-            descriptor.EffectiveRevisionId != expectedId)
+            currentEffectiveId != expectedId)
         {
             return Failure(
                 entryHandle,
@@ -92,7 +102,7 @@ internal sealed class WorkspaceDocumentDiffCoordinator
                     binding.SessionEpoch);
                 MaterializedDiffPair pair = await MaterializeAsync(
                     binding,
-                    descriptor,
+                    documentId,
                     historicalId,
                     expectedId,
                     artifacts.InputDirectory,
@@ -110,7 +120,7 @@ internal sealed class WorkspaceDocumentDiffCoordinator
                 string indexPath = artifacts.PrepareArtifact(DocumentDiffArtifactKind.ChangeIndex, "changes.jsonl");
                 DocumentDiffDetails? workerDetails = null;
                 long[]? workerOffsets = null;
-                if (_workerExecutablePath is not null && (Path.GetExtension(descriptor.RelativePath)
+                if (_workerExecutablePath is not null && (Path.GetExtension(relativePath)
                         .Equals(".docx", StringComparison.OrdinalIgnoreCase) ||
                         pair.EffectiveMimeType == "application/vnd.openxmlformats-officedocument.wordprocessingml.document"))
                     (workerDetails, workerOffsets) = await CompareDocxAsync(artifacts, indexPath,
@@ -120,11 +130,11 @@ internal sealed class WorkspaceDocumentDiffCoordinator
                     : await _engine.CompareAsync(
                     new DocumentDiffRequest(
                         ContentSource(
-                            descriptor.RelativePath,
+                            relativePath,
                             pair.HistoricalMimeType,
                             artifacts.HistoricalInputPath),
                         ContentSource(
-                            descriptor.RelativePath,
+                            relativePath,
                             pair.EffectiveMimeType,
                             artifacts.EffectiveInputPath)),
                     linkedCancellation.Token).ConfigureAwait(false);
@@ -142,7 +152,7 @@ internal sealed class WorkspaceDocumentDiffCoordinator
 
                 DocumentDiffSessionResult? assertionFailure = await AssertEffectiveAsync(
                     binding,
-                    descriptor.DocumentId,
+                    documentId,
                     historicalId,
                     pair.HistoricalContentHash,
                     expectedId,
@@ -155,7 +165,7 @@ internal sealed class WorkspaceDocumentDiffCoordinator
                     return assertionFailure;
                 inputs.ConfirmSourceStable();
                 DocumentDiffDetails details = outcome.Details ?? ShallowDetails(outcome,
-                    descriptor.RelativePath, pair.EffectiveMimeType);
+                    relativePath, pair.EffectiveMimeType);
                 var offsets = new List<long>();
                 if (workerOffsets is not null) offsets.AddRange(workerOffsets);
                 if (workerOffsets is null)
@@ -164,7 +174,7 @@ internal sealed class WorkspaceDocumentDiffCoordinator
                     foreach (DocumentDiffChange change in details.Changes)
                     {
                         linkedCancellation.Token.ThrowIfCancellationRequested();
-                        byte[] line = JsonSerializer.SerializeToUtf8Bytes(change, JsonOptions);
+                        byte[] line = DocumentDiffChangeIndex.Serialize(change);
                         if (line.Length + 1 > MaxPageBytes - 1024) throw new JsonException("Diff change exceeds page budget.");
                         offsets.Add(index.Position);
                         await index.WriteAsync(line, linkedCancellation.Token).ConfigureAwait(false);
@@ -172,7 +182,7 @@ internal sealed class WorkspaceDocumentDiffCoordinator
                     }
                 }
                 // Recheck after writing the derived index; a ready session must still be current.
-                assertionFailure = await AssertEffectiveAsync(binding, descriptor.DocumentId,
+                assertionFailure = await AssertEffectiveAsync(binding, documentId,
                     historicalId, pair.HistoricalContentHash, expectedId, pair.EffectiveContentHash,
                     entryHandle, historicalRevisionId, lease, linkedCancellation.Token).ConfigureAwait(false);
                 if (assertionFailure is not null) return assertionFailure;
@@ -180,14 +190,21 @@ internal sealed class WorkspaceDocumentDiffCoordinator
                 Guid sessionId = Guid.NewGuid();
                 var session = CreateSession(sessionId, entryHandle, historicalId, expectedId, details,
                     _canExportComparisonArtifact);
-                var ready = new ReadySession(binding.WorkspaceId, binding.SessionEpoch, descriptor.DocumentId,
-                    pair, entryHandle, offsets.ToArray(), descriptor.RelativePath, session);
+                var ready = new ReadySession(binding.WorkspaceId, binding.SessionEpoch, documentId,
+                    pair, entryHandle, offsets.ToArray(), relativePath, session,
+                    _retainContext ? details.Changes.Select((change, index) => (change.ChangeId, index))
+                        .ToDictionary(item => item.ChangeId, item => item.index) : null);
                 _sessions[sessionId] = ready;
-                try { artifacts.Complete(sessionId); }
+                try
+                {
+                    if (_retainContext) artifacts.PinContextInputs(workerDetails is not null);
+                    artifacts.Complete(sessionId);
+                }
                 catch { _sessions.TryRemove(sessionId, out _); throw; }
                 if (!_sessions.ContainsKey(sessionId) || !_epochLeaseSource.IsCurrent(lease) || linkedCancellation.IsCancellationRequested)
                 {
-                    CloseSession(sessionId);
+                    // We just published this artifact. A close racing Complete may already have revoked its metadata.
+                    _artifacts.CloseSession(sessionId);
                     return Failure(entryHandle, historicalRevisionId, expectedEffectiveRevisionId, "stale");
                 }
                 return DocumentDiffSessionResult.Ready(session);
@@ -281,6 +298,58 @@ internal sealed class WorkspaceDocumentDiffCoordinator
         }
     }
 
+    internal async Task AssertSessionCurrentAsync(WorkspaceDocumentBinding binding, Guid sessionId, CancellationToken token)
+    {
+        if (!_sessions.TryGetValue(sessionId, out var session) || session.WorkspaceId != binding.WorkspaceId ||
+            session.SessionEpoch != binding.SessionEpoch ||
+            !_epochLeaseSource.TryCaptureHost(binding.WorkspaceId, binding.SessionEpoch, Guid.NewGuid(), out var lease) ||
+            lease is null) throw new DocumentDiffArtifactUnavailableException();
+        using (lease)
+        using (var linked = CancellationTokenSource.CreateLinkedTokenSource(token, lease.CancellationToken))
+        {
+            if (await AssertPageCurrentAsync(binding, session, lease, linked.Token).ConfigureAwait(false) is not null ||
+                !HasSession(sessionId)) throw new DocumentDiffArtifactUnavailableException();
+        }
+    }
+
+    internal async Task<object> ReadChangeContextAsync(WorkspaceDocumentBinding binding, Guid sessionId,
+        Guid changeId, bool before, int maxCharacters, CancellationToken cancellationToken)
+    {
+        if (!_sessions.TryGetValue(sessionId, out var session) || session.WorkspaceId != binding.WorkspaceId ||
+            session.SessionEpoch != binding.SessionEpoch || session.ChangeOffsets is null ||
+            !_epochLeaseSource.TryCaptureHost(binding.WorkspaceId, binding.SessionEpoch, Guid.NewGuid(), out var lease) ||
+            lease is null) throw new DocumentDiffArtifactUnavailableException();
+        using (lease)
+        using (var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, lease.CancellationToken))
+        {
+            var token = linked.Token;
+            async Task RequireCurrentAsync()
+            {
+                if (await AssertPageCurrentAsync(binding, session, lease, token).ConfigureAwait(false) is not null ||
+                    !HasSession(sessionId)) throw new DocumentDiffArtifactUnavailableException();
+                token.ThrowIfCancellationRequested();
+            }
+
+            await RequireCurrentAsync().ConfigureAwait(false);
+            if (!session.ChangeOffsets.TryGetValue(changeId, out int offset))
+                throw new ArgumentException("Unknown session change.", nameof(changeId));
+            await using var index = _artifacts.OpenRead(sessionId, binding.WorkspaceId, binding.SessionEpoch,
+                DocumentDiffArtifactKind.ChangeIndex);
+            var changes = await ReadIndexPageAsync(index.Stream, session.Offsets, offset, 1, token).ConfigureAwait(false);
+            if (changes is not [var change] || change.ChangeId != changeId) throw new JsonException("Invalid change offset.");
+            await using var input = _artifacts.OpenContextRead(sessionId, binding.WorkspaceId, binding.SessionEpoch, before);
+            var source = new DocumentContentSource(Path.GetFileName(session.RelativePath),
+                before ? session.Pair.HistoricalMimeType : session.Pair.EffectiveMimeType, input.Stream.Length,
+                _ => ValueTask.FromResult(input.Stream));
+            var context = await VibeTable.DocumentDiff.OpenXml.OpenXmlDocumentDiffEngine.ReadChangeContextAsync(
+                session.Session.Format, change, before, source, maxCharacters, token).ConfigureAwait(false);
+            await RequireCurrentAsync().ConfigureAwait(false);
+            return new { sessionId, changeId, side = before ? "before" : "after", session.DocumentId,
+                revisionId = before ? session.Pair.HistoricalRevisionId : session.Pair.EffectiveRevisionId,
+                context.Location, context.Status, context.Text, context.Truncated, context.Reason };
+        }
+    }
+
     private static async Task<List<DocumentDiffChange>> ReadIndexPageAsync(
         Stream stream, long[] offsets, int start, int limit, CancellationToken token)
     {
@@ -296,8 +365,7 @@ internal sealed class WorkspaceDocumentDiffCoordinator
             int size = Encoding.UTF8.GetByteCount(line);
             if (bytes + size > MaxPageBytes - 1024 && changes.Count > 0) break;
             bytes += size;
-            changes.Add(JsonSerializer.Deserialize<DocumentDiffChange>(line, JsonOptions)
-                ?? throw new JsonException("Invalid change index."));
+            changes.Add(DocumentDiffChangeIndex.Deserialize(line));
         }
         return changes;
     }
@@ -314,7 +382,11 @@ internal sealed class WorkspaceDocumentDiffCoordinator
         return DocumentDiffChangePageResult.Failed(DocumentDiffPageFailure.Stale);
     }
 
-    public void CloseSession(Guid sessionId) => _artifacts.CloseSession(sessionId);
+    public void CloseSession(Guid sessionId)
+    {
+        // UI and plugin coordinators share a broker, but only the issuing coordinator owns the session.
+        if (_sessions.ContainsKey(sessionId)) _artifacts.CloseSession(sessionId);
+    }
 
     public bool HasSession(Guid sessionId)
         => _sessions.ContainsKey(sessionId) && _artifacts.TryUseSession(sessionId, () => true);
@@ -514,8 +586,7 @@ internal sealed class WorkspaceDocumentDiffCoordinator
                     int size = Encoding.UTF8.GetByteCount(line) + 1;
                     if (size > MaxPageBytes - 1024 || changes.Count == 20_000)
                         throw new JsonException("Worker change exceeds the page budget.");
-                    DocumentDiffChange change = JsonSerializer.Deserialize<DocumentDiffChange>(line, JsonOptions)
-                        ?? throw new JsonException("Missing worker change.");
+                    DocumentDiffChange change = DocumentDiffChangeIndex.Deserialize(line);
                     if (!ids.Add(change.ChangeId)) throw new JsonException("Duplicate worker change.");
                     foreach (DocumentDiffRichSnippet? snippet in new[] { change.Before, change.After })
                         if (snippet is not null && (snippet.Runs.Sum(run => (long)run.Text.Length) > 2048 ||
@@ -576,7 +647,7 @@ internal sealed class WorkspaceDocumentDiffCoordinator
 
     private sealed record ReadySession(Guid WorkspaceId, ulong SessionEpoch, Guid DocumentId,
         MaterializedDiffPair Pair, string EntryHandle, long[] Offsets, string RelativePath,
-        DocumentDiffSession Session)
+        DocumentDiffSession Session, IReadOnlyDictionary<Guid, int>? ChangeOffsets)
     {
         public ConcurrentDictionary<string, int> Cursors { get; } = new(StringComparer.Ordinal);
         public ConcurrentDictionary<int, string> CursorNames { get; } = [];
@@ -584,7 +655,7 @@ internal sealed class WorkspaceDocumentDiffCoordinator
 
     private async Task<MaterializedDiffPair> MaterializeAsync(
         WorkspaceDocumentBinding binding,
-        DocumentCapabilityDescriptor descriptor,
+        Guid documentId,
         Guid historicalRevisionId,
         Guid expectedEffectiveRevisionId,
         string destination,
@@ -594,7 +665,7 @@ internal sealed class WorkspaceDocumentDiffCoordinator
         string grantId = $"host-path-grant://{Guid.NewGuid():D}";
         JsonElement parameters = JsonSerializer.SerializeToElement(new
         {
-            documentId = descriptor.DocumentId.ToString("D"),
+            documentId = documentId.ToString("D"),
             historicalRevisionId = historicalRevisionId.ToString("D"),
             expectedEffectiveRevisionId = expectedEffectiveRevisionId.ToString("D"),
             pathGrant = grantId,
@@ -631,7 +702,7 @@ internal sealed class WorkspaceDocumentDiffCoordinator
             RequiredString(result, "effectiveMimeType"),
             RequiredString(result, "historicalContentHash"),
             RequiredString(result, "effectiveContentHash"));
-        if (pair.DocumentId != descriptor.DocumentId ||
+        if (pair.DocumentId != documentId ||
             pair.HistoricalRevisionId != historicalRevisionId ||
             pair.EffectiveRevisionId != expectedEffectiveRevisionId ||
             !File.Exists(Path.Combine(destination, "historical.content")) ||

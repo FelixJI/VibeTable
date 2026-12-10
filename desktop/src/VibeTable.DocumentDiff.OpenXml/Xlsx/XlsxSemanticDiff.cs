@@ -6,6 +6,19 @@ namespace VibeTable.DocumentDiff.OpenXml;
 
 internal static partial class XlsxSemanticDiff
 {
+    internal static async Task<string?> ReadContextAsync(DocumentContentSource source, DocumentDiffLocation location,
+        DocumentDiffSourceKind kind, CancellationToken token)
+    {
+        Workbook workbook = await ReadAsync(source, token).ConfigureAwait(false);
+        Sheet? sheet = workbook.Sheets.Find(s => s.Name == location.SheetName);
+        if (sheet is null || location.CellAddress is null || !sheet.Cells.TryGetValue(location.CellAddress, out var cell)
+            || cell.Row - 1 != location.RowIndex || cell.Column - 1 != location.ColumnIndex) return null;
+        // Shared formula dependents can have no formula text of their own.
+        if (kind == DocumentDiffSourceKind.Formula || kind == DocumentDiffSourceKind.Cell && cell.Formula is not null)
+            return string.IsNullOrEmpty(cell.SourceFormula) ? null : cell.SourceFormula;
+        return cell.SourceValue;
+    }
+
     internal static async Task<DocumentDiffOutcome> CompareAsync(DocumentDiffRequest request, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(request);
@@ -75,16 +88,18 @@ internal static partial class XlsxSemanticDiff
             {
                 ct.ThrowIfCancellationRequested();
                 Cell? oldCell = b.Cells.GetValueOrDefault(address), newCell = a.Cells.GetValueOrDefault(address);
-                if (oldCell is null || newCell is null) { AddCell(a.Name, oldCell, newCell); continue; }
+                if (oldCell is null || newCell is null) { AddCell(a.Name, oldCell, newCell, b.Name); continue; }
                 if (oldCell.Value != newCell.Value)
                     Add(DocumentDiffChangeKind.Replace, a.Name, address,
-                        "value: " + oldCell.Value, "value: " + newCell.Value);
+                        "value: " + oldCell.Value, "value: " + newCell.Value, sourceKind: DocumentDiffSourceKind.CellValue, beforeSheet: b.Name);
                 if (oldCell.Formula != newCell.Formula)
                     Add(DocumentDiffChangeKind.Replace, a.Name, address,
-                        "formula: " + (oldCell.Formula ?? "<none>"), "formula: " + (newCell.Formula ?? "<none>"));
+                        "formula: " + (oldCell.Formula ?? "<none>"), "formula: " + (newCell.Formula ?? "<none>"),
+                        sourceKind: DocumentDiffSourceKind.Formula, beforeSheet: b.Name);
                 if (oldCell.Cache != newCell.Cache)
                     Add(DocumentDiffChangeKind.Replace, a.Name, address,
-                        "cache: " + (oldCell.Cache ?? "<none>"), "cache: " + (newCell.Cache ?? "<none>"));
+                        "cache: " + (oldCell.Cache ?? "<none>"), "cache: " + (newCell.Cache ?? "<none>"),
+                        sourceKind: DocumentDiffSourceKind.CellValue, beforeSheet: b.Name);
                 if (oldCell.Style != newCell.Style)
                     Add(DocumentDiffChangeKind.Format, a.Name, address,
                         "style: " + DisplayStyle(oldCell.Style), "style: " + DisplayStyle(newCell.Style));
@@ -117,12 +132,13 @@ internal static partial class XlsxSemanticDiff
             changes.Count(c => c.After is not null), changes.Count(c => c.Before is not null)))
             with { Details = new(DocumentDiffFormat.Xlsx, changes.AsReadOnly(), coverage) };
 
-        void AddCell(string sheet, Cell? b, Cell? a) => Add(
+        void AddCell(string sheet, Cell? b, Cell? a, string? beforeSheet = null) => Add(
             b is null ? DocumentDiffChangeKind.Insert : DocumentDiffChangeKind.Delete,
-            sheet, (a ?? b)!.Address, b is null ? null : CellText(b), a is null ? null : CellText(a));
+            sheet, (a ?? b)!.Address, b is null ? null : CellText(b), a is null ? null : CellText(a),
+            sourceKind: DocumentDiffSourceKind.Cell, beforeSheet: beforeSheet);
 
         void Add(DocumentDiffChangeKind kind, string sheet, string? address, string? oldText,
-            string? newText, int? row = null)
+            string? newText, int? row = null, DocumentDiffSourceKind? sourceKind = null, string? beforeSheet = null)
         {
             ct.ThrowIfCancellationRequested();
             if (changes.Count == MaxChanges) throw new DiffBudgetExceededException();
@@ -133,10 +149,16 @@ internal static partial class XlsxSemanticDiff
                 row = first.Row - 1;
                 column = first.Column - 1;
             }
-            changes.Add(new(Guid.NewGuid(), kind, new(DocumentDiffPart.Worksheet,
-                rowIndex: row, columnIndex: column, sheetName: sheet, cellAddress: address),
-                Snippet(oldText, DocumentDiffRichRunRole.Deleted),
-                Snippet(newText, DocumentDiffRichRunRole.Inserted), DocumentDiffConfidence.Normalized));
+            DocumentDiffLocation Location(string name) => new(DocumentDiffPart.Worksheet,
+                rowIndex: row, columnIndex: column, sheetName: name, cellAddress: address);
+            var location = Location(sheet);
+            changes.Add(new(Guid.NewGuid(), kind, location, Snippet(oldText, DocumentDiffRichRunRole.Deleted),
+                Snippet(newText, DocumentDiffRichRunRole.Inserted), DocumentDiffConfidence.Normalized)
+            {
+                SourceContext = sourceKind is null ? null : new(sourceKind.Value,
+                    oldText is null ? null : new(Location(beforeSheet ?? sheet)),
+                    newText is null ? null : new(location)),
+            });
         }
 
         DocumentDiffRichSnippet? Snippet(string? text, DocumentDiffRichRunRole role)

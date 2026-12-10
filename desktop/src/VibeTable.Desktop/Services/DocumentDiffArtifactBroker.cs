@@ -142,6 +142,14 @@ internal sealed class DocumentDiffArtifactBroker : IDisposable
         Guid workspaceId,
         ulong sessionEpoch,
         DocumentDiffArtifactKind kind)
+        => OpenRead(sessionId, workspaceId, sessionEpoch, kind, null);
+
+    internal DocumentDiffArtifactReadLease OpenContextRead(Guid sessionId, Guid workspaceId,
+        ulong sessionEpoch, bool before)
+        => OpenRead(sessionId, workspaceId, sessionEpoch, null, before);
+
+    private DocumentDiffArtifactReadLease OpenRead(Guid sessionId, Guid workspaceId, ulong sessionEpoch,
+        DocumentDiffArtifactKind? kind, bool? before)
     {
         lock (_gate)
         {
@@ -149,8 +157,7 @@ internal sealed class DocumentDiffArtifactBroker : IDisposable
             if (!_sessions.TryGetValue(sessionId, out ArtifactSession? session) ||
                 session.WorkspaceId != workspaceId ||
                 session.SessionEpoch != sessionEpoch ||
-                session.ExpiresAt <= _timeProvider.GetUtcNow() ||
-                !session.Artifacts.TryGetValue(kind, out string? relativePath))
+                session.ExpiresAt <= _timeProvider.GetUtcNow())
             {
                 if (session is not null && session.ExpiresAt <= _timeProvider.GetUtcNow())
                     CloseSessionLocked(sessionId, session);
@@ -159,6 +166,9 @@ internal sealed class DocumentDiffArtifactBroker : IDisposable
             if (!_operations.TryGetValue(session.OperationId, out OperationState? state) ||
                 state.Manifest.State != "ready")
                 throw new DocumentDiffArtifactUnavailableException();
+            string? relativePath = kind is { } artifact ? session.Artifacts.GetValueOrDefault(artifact)
+                : before == true ? state.HistoricalContextPath : state.EffectiveContextPath;
+            if (relativePath is null) throw new DocumentDiffArtifactUnavailableException();
             string path = ResolveKnownFile(state, relativePath);
             if (!File.Exists(path) || IsReparsePoint(path))
                 throw new DocumentDiffArtifactUnavailableException();
@@ -354,6 +364,24 @@ internal sealed class DocumentDiffArtifactBroker : IDisposable
         }
     }
 
+    internal void PinContextInputs(OperationState state, bool normalizedDocx)
+    {
+        lock (_gate)
+        {
+            RequireRunning(state);
+            if (state.ActiveInputGeneration is null || state.StableInputGeneration != state.ActiveInputGeneration)
+                throw new InvalidOperationException("Context requires stable materialized inputs.");
+            state.HistoricalContextPath = normalizedDocx ? "normalized/historical.final.docx" : "input/historical.content";
+            state.EffectiveContextPath = normalizedDocx ? "normalized/effective.final.docx" : "input/effective.content";
+            foreach (string relative in new[] { state.HistoricalContextPath, state.EffectiveContextPath })
+            {
+                string path = ResolveKnownFile(state, relative);
+                EnsureSafeDirectory(Path.GetDirectoryName(path)!, create: false);
+                state.ContextGuards.Add(OpenGuard(path));
+            }
+        }
+    }
+
     internal void Complete(OperationState state, Guid sessionId)
     {
         if (sessionId == Guid.Empty)
@@ -484,6 +512,8 @@ internal sealed class DocumentDiffArtifactBroker : IDisposable
 
     private void TryFinalizeCleanup(OperationState state)
     {
+        foreach (FileStream guard in state.ContextGuards) guard.Dispose();
+        state.ContextGuards.Clear();
         if (state.Manifest.State == "retained") return;
         if (state.ActiveInputGeneration is not null || state.ActiveReaders != 0)
         {
@@ -847,6 +877,9 @@ internal sealed class DocumentDiffArtifactBroker : IDisposable
         public long? ActiveInputGeneration { get; set; }
         public long? VerifiedInputGeneration { get; set; }
         public long? StableInputGeneration { get; set; }
+        public string? HistoricalContextPath { get; set; }
+        public string? EffectiveContextPath { get; set; }
+        public List<FileStream> ContextGuards { get; } = [];
         public int ActiveReaders { get; set; }
         public bool Closing { get; set; }
     }
@@ -930,6 +963,12 @@ internal sealed class DocumentDiffArtifactOperation : IDisposable
     {
         ThrowIfDisposed();
         _broker.RetainArtifacts(_state);
+    }
+
+    internal void PinContextInputs(bool normalizedDocx)
+    {
+        ThrowIfDisposed();
+        _broker.PinContextInputs(_state, normalizedDocx);
     }
 
     public void Complete(Guid sessionId)

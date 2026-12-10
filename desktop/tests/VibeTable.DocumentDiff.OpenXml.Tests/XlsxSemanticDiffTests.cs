@@ -17,6 +17,29 @@ public sealed class XlsxSemanticDiffTests
         string? Rows = null);
 
     [TestMethod]
+    public async Task ContextResolvesOriginalValueAndFormulaAcrossRename()
+    {
+        byte[] before = Package([new("旧表", "<c r=\"A1\"><f>1+2</f><v>3.00</v></c>")]);
+        byte[] after = Package([new("新表", "<c r=\"A1\"><f>2+2</f><v>4.00</v></c>")]);
+        var changes = (await Details(before, after)).Changes;
+        var cell = changes.Where(c => c.Location.CellAddress == "A1").ToArray();
+        Assert.AreEqual(2, cell.Length);
+        foreach (var (change, oldText, newText) in new[] { (cell[0], "1+2", "2+2"), (cell[1], "3.00", "4.00") })
+        {
+            var left = await OpenXmlDocumentDiffEngine.ReadChangeContextAsync(DocumentDiffFormat.Xlsx, change, true, Source(before), 64, default);
+            var right = await OpenXmlDocumentDiffEngine.ReadChangeContextAsync(DocumentDiffFormat.Xlsx, change, false, Source(after), 64, default);
+            Assert.AreEqual("旧表", left.Location.SheetName);
+            Assert.AreEqual("新表", right.Location.SheetName);
+            Assert.AreEqual(oldText, left.Text);
+            Assert.AreEqual(newText, right.Text);
+        }
+        var rename = await OpenXmlDocumentDiffEngine.ReadChangeContextAsync(DocumentDiffFormat.Xlsx,
+            changes.Single(c => c.Location.CellAddress is null), true, Source(before), 64, default);
+        Assert.AreEqual("unsupported", rename.Status);
+        Assert.IsNull(rename.Text);
+    }
+
+    [TestMethod]
     public async Task TypedValues_ReportsCompleteIndependentOracle()
     {
         byte[] before = Package([new("数据",

@@ -19,6 +19,8 @@ export interface OfflineSurfaceOptions extends OfflineHostOptions {
   readonly versionsAdapter?: (params: Readonly<Record<string, unknown>>, signal: AbortSignal) => Promise<unknown>;
   /** Explicit Go-produced `data.openSnapshot` authority adapter (#590); absent means an old Host that rejects the method. */
   readonly snapshotAdapter?: (method: string, params: Readonly<Record<string, unknown>>, signal: AbortSignal) => Promise<unknown>;
+  /** Explicit Host-produced `documentDiff.*` authority adapter (#657); absent means an old Host that rejects the method. */
+  readonly documentDiffAdapter?: (method: string, params: Readonly<Record<string, unknown>>, signal: AbortSignal) => Promise<unknown>;
 }
 function fail(code: string): never { throw new PluginCapabilityError(code, "Synthetic surface request rejected."); }
 const object = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === "object" && !Array.isArray(value);
@@ -51,6 +53,10 @@ export function createOfflineSurfaceHost(options: OfflineSurfaceOptions) {
     if (method.startsWith("snapshot.")) {
       if (!options.snapshotAdapter) fail("plugin_api_unsupported");
       return options.snapshotAdapter(method, params, signal);
+    }
+    if (method.startsWith("documentDiff.")) {
+      if (!options.documentDiffAdapter) fail("plugin_api_unsupported");
+      return options.documentDiffAdapter(method, params, signal);
     }
     if (method.startsWith("model.")) fail("plugin_api_unsupported");
     // Persistent field protection (#591) is a Host-only administrator decision

@@ -16,6 +16,40 @@ public sealed class OpenXmlDocumentDiffEngineTests
         "application/vnd.openxmlformats-officedocument.presentationml.presentation";
 
     [TestMethod]
+    public async Task ChangedLinesUsePrivateSideOffsetsAndPreserveSourceNewlines()
+    {
+        string prefix = new('字', 2500);
+        var before = Content("old.txt", null, Encoding.UTF8.GetBytes("anchor\nold\r\nsecond\nend"));
+        var after = Content("new.txt", null, Encoding.UTF8.GetBytes("insert\nanchor\n" + prefix + "👩🏽‍💻\rnew\nend"));
+        var outcome = await new OpenXmlDocumentDiffEngine().CompareAsync(new(before, after), default);
+        var edit = outcome.Details!.Changes.Single(c => c.Kind == DocumentDiffChangeKind.Replace);
+        string indexLine = Encoding.UTF8.GetString(DocumentDiffChangeIndex.Serialize(edit));
+        edit = DocumentDiffChangeIndex.Deserialize(indexLine);
+        string publicChange = System.Text.Json.JsonSerializer.Serialize(edit);
+        using var page = System.Text.Json.JsonDocument.Parse(publicChange);
+        Assert.AreEqual(6, page.RootElement.EnumerateObject().Count());
+
+        var left = await OpenXmlDocumentDiffEngine.ReadChangeContextAsync(DocumentDiffFormat.Text, edit, true, before, 4096, default);
+        var right = await OpenXmlDocumentDiffEngine.ReadChangeContextAsync(DocumentDiffFormat.Text, edit, false, after, 4096, default);
+        Assert.AreEqual("old\r\nsecond", left.Text);
+        Assert.AreEqual(1, left.Location.ParagraphIndex);
+        Assert.AreEqual(prefix + "👩🏽‍💻\rnew", right.Text);
+        Assert.AreEqual(2, right.Location.ParagraphIndex);
+        Assert.IsFalse(right.Truncated);
+        var clipped = await OpenXmlDocumentDiffEngine.ReadChangeContextAsync(DocumentDiffFormat.Text, edit, false, after, 2502, default);
+        Assert.AreEqual(prefix, clipped.Text);
+        Assert.IsTrue(clipped.Truncated);
+
+        var insert = outcome.Details.Changes.Single(c => c.Kind == DocumentDiffChangeKind.Insert);
+        var absent = await OpenXmlDocumentDiffEngine.ReadChangeContextAsync(DocumentDiffFormat.Text, insert, true, before, 64, default);
+        Assert.AreEqual("unavailable", absent.Status);
+        Assert.AreEqual("missingSide", absent.Reason);
+        Assert.IsNull(absent.Text);
+        await Assert.ThrowsExactlyAsync<OperationCanceledException>(() => OpenXmlDocumentDiffEngine.ReadChangeContextAsync(
+            DocumentDiffFormat.Text, edit, true, before, 4096, new CancellationToken(true)));
+    }
+
+    [TestMethod]
     public async Task CompareAsync_DocxVisibleTextChanged_ReturnsLineDetails()
     {
         IDocumentDiffEngine engine = new OpenXmlDocumentDiffEngine();

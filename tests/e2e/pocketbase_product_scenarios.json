@@ -122,9 +122,10 @@
   {
     "id": "14-document-diff",
     "title": "真实文件历史版本比较",
-    "requirement": "通过 host-only picker 导入真实 TXT 历史版本并以 restore 验证无变化会话，再经真实 upgrade 建立含77组插入/删除/替换的合成修订；从 FileRevisionTree 执行唯一 V2 session/page 路由，核对首屏≤50项、完整before/after oracle、分类计数与稳定标识、关闭后的会话过期和产物清理、effective CAS 的 stale 失败，以及 renderer 原始 materializeDiffPair 请求被拒绝。 同包 XLSX 格式/内容语料核对全部3/11组独立oracle、工作表/单元格位置、公式与缓存独立及缓存未重算警告；两sheet、10004实际稀疏cell、XFD1048576跨度和20万字共享串比较75处变化，首屏有界、完整分页稳定ID、原件及历史只读、关闭过期清理和真实截图。在仅加载首屏时导出 HTML 和 JSON，核对全部 77 条的顺序及来源版本；区分 XLSX 的公式与缓存值变化。随后通过同包受限 Worker 核对 DOCX 合同金额由 100 万元变为 120 万元的段落位置，比较基础字符/段落格式和已有修订副本，精确核对3组格式/结构变化与0组归一化变化、覆盖提示、具体位置与安全渲染、权威修订和有效指针不变及关闭清理，并记录经身份核对的 Job 成员内存采样。",
+    "requirement": "通过 host-only picker 导入真实 TXT 历史版本并以 restore 验证无变化会话，再经真实 upgrade 建立含77组插入/删除/替换的合成修订；从 FileRevisionTree 执行唯一 V2 session/page 路由，核对首屏≤50项、完整before/after oracle、分类计数与稳定标识、关闭后的会话过期和产物清理、effective CAS 的 stale 失败，以及 renderer 原始 materializeDiffPair 请求被拒绝。 同包 XLSX 格式/内容语料核对全部3/11组独立oracle、工作表/单元格位置、公式与缓存独立及缓存未重算警告；两sheet、10004实际稀疏cell、XFD1048576跨度和20万字共享串比较75处变化，首屏有界、完整分页稳定ID、原件及历史只读、关闭过期清理和真实截图。在仅加载首屏时导出 HTML 和 JSON，核对全部 77 条的顺序及来源版本；区分 XLSX 的公式与缓存值变化。随后通过同包受限 Worker 核对 DOCX 合同金额由 100 万元变为 120 万元的段落位置，比较基础字符/段落格式和已有修订副本，精确核对3组格式/结构变化与0组归一化变化、覆盖提示、具体位置与安全渲染、权威修订和有效指针不变及关闭清理，并记录经身份核对的 Job 成员内存采样。经真实安装入口安装由正式 SDK 构建的合成插件；关闭内置比较时由插件独立打开正式 TXT 修订对，分页核对完整内置 JSON 导出的顺序、位置、片段和覆盖提示，在同一插件会话中关闭内置窗口后读取超过摘要长度的两侧原文及 Unicode 安全限长结果，再核对插件关闭后的会话失效与产物清理。",
     "capabilities": [
-      "file-history.diff"
+      "file-history.diff",
+      "plugin.document-diff"
     ]
   },
   {
@@ -347,6 +348,7 @@
       "formula.collections",
       "lookup.aggregation",
       "file-history.diff",
+      "plugin.document-diff",
       "file-history.query",
       "workspace-search.query",
       "workspace-search.rebuild",
