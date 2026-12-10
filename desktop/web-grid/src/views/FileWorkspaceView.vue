@@ -15,6 +15,8 @@ import { parseFileFolders } from "@/contracts/workspaceV2Bridge";
 import { requestWorkspaceV2UiAction } from "@/services/workspaceV2UiPort";
 import { useWorkspaceSessionStore } from "@/stores/workspaceSessionStore";
 import { useHostBridge } from "@/services/bridgeContext";
+import { createClipboardService } from "@/services/clipboardService";
+import type { DocumentDiffReportFormat } from "@/contracts";
 import type {
   FileDocumentFilter,
   FileDocumentFilterField,
@@ -47,6 +49,8 @@ const emit = defineEmits<{
 const store = useDocumentWorkspaceStore();
 const protection = useWorkspaceProtectionStore();
 const service = createDocumentWorkspaceService((intent) => emit("intent", intent));
+// Created on demand so mounting without a host bridge (unit tests) stays side-effect free.
+const copyDiffLocation = (text: string): Promise<void> => createClipboardService(useHostBridge()).writeText(text);
 const menu = ref<{ entry: DocumentEntry; x: number; y: number } | null>(null);
 const detailTarget = ref<{ entryHandle: string; mode: "inline" | "text" | "properties" } | null>(null);
 const detailEntry = computed(() => store.entries.find(entry => entry.entryHandle === detailTarget.value?.entryHandle));
@@ -438,6 +442,14 @@ function cancelFileDiff(): void {
   if (target) service.cancelDiff(target.entryHandle, target.operationId);
 }
 
+function exportFileDiff(format: DocumentDiffReportFormat): void {
+  const result = store.diffResult;
+  // Only a ready session that the host declared exportable may start an export;
+  // the host re-validates currency and never reports a retired session as saved.
+  if (result?.outcome !== "ready" || !result.session.canExportComparisonArtifact) return;
+  service.exportDiff(result.session.sessionId, format);
+}
+
 function isExternalFileDrag(event: DragEvent): boolean {
   // Reading the type list is enough to distinguish a native file drag. Do not
   // enumerate DataTransfer.files/items or read non-standard File.path values.
@@ -640,6 +652,11 @@ watch(
         :diff-next-cursor="store.diffNextCursor"
         :diff-page-busy="store.diffPageBusy"
         :diff-error="store.diffError"
+        :diff-export-busy="store.diffExportBusy"
+        :diff-export-outcome="store.diffExportOutcome"
+        :diff-export-error="store.diffExportError"
+        :diff-document-path="store.primaryEntry?.relativePath ?? null"
+        :copy-text="copyDiffLocation"
         @tab="store.showInspector"
         @preview="service.preview($event.entryHandle)"
         @history="history"
@@ -651,6 +668,7 @@ watch(
         @cancel-file-diff="cancelFileDiff"
         @close-file-diff="cancelFileDiff"
         @next-diff-page="store.diffResult?.outcome === 'ready' && service.diffPage(store.diffResult.session.sessionId, store.diffNextCursor)"
+        @export-file-diff="exportFileDiff"
       />
     </div>
 

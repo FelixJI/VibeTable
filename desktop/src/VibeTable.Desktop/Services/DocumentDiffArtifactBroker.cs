@@ -176,13 +176,23 @@ internal sealed class DocumentDiffArtifactBroker : IDisposable
         }
     }
 
+    public bool TryUseSession(Guid sessionId, Func<bool> action)
+    {
+        lock (_gate)
+        {
+            return !_disposed && _sessions.TryGetValue(sessionId, out ArtifactSession? session)
+                && session.ExpiresAt > _timeProvider.GetUtcNow() && action();
+        }
+    }
+
     public void CloseSession(Guid sessionId)
     {
         lock (_gate)
         {
-            if (_disposed || !_sessions.TryGetValue(sessionId, out ArtifactSession? session))
-                return;
-            CloseSessionLocked(sessionId, session);
+            if (_sessions.TryGetValue(sessionId, out ArtifactSession? session))
+                CloseSessionLocked(sessionId, session);
+            else
+                SessionClosed?.Invoke(sessionId);
         }
     }
 

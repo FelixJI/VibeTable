@@ -16,20 +16,26 @@ internal sealed class WorkspaceDocumentDiffCoordinator
     private readonly IDocumentDiffEngine _engine;
     private readonly DocumentDiffArtifactBroker _artifacts;
     private readonly string? _workerExecutablePath;
+    private readonly bool _canExportComparisonArtifact;
     private readonly ConcurrentDictionary<Guid, ReadySession> _sessions = [];
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
     internal const int MaxPageBytes = 64 * 1024;
+    /// <summary>Changes per export page; independent of the renderer's cursors and page size.</summary>
+    internal const int ExportPageSize = 200;
+    private static readonly TimeSpan ExportBudget = TimeSpan.FromMinutes(5);
 
     public WorkspaceDocumentDiffCoordinator(
         IWorkspaceHostEpochLeaseSource epochLeaseSource,
         IDocumentDiffEngine engine,
-        DocumentDiffArtifactBroker artifacts, string? workerExecutablePath = null)
+        DocumentDiffArtifactBroker artifacts, string? workerExecutablePath = null,
+        bool canExportComparisonArtifact = false)
     {
         _epochLeaseSource = epochLeaseSource
             ?? throw new ArgumentNullException(nameof(epochLeaseSource));
         _engine = engine ?? throw new ArgumentNullException(nameof(engine));
         _artifacts = artifacts ?? throw new ArgumentNullException(nameof(artifacts));
         _workerExecutablePath = workerExecutablePath;
+        _canExportComparisonArtifact = canExportComparisonArtifact;
         _artifacts.SessionClosed += id => _sessions.TryRemove(id, out _);
     }
 
@@ -172,9 +178,10 @@ internal sealed class WorkspaceDocumentDiffCoordinator
                 if (assertionFailure is not null) return assertionFailure;
                 linkedCancellation.Token.ThrowIfCancellationRequested();
                 Guid sessionId = Guid.NewGuid();
-                var session = CreateSession(sessionId, entryHandle, historicalId, expectedId, details);
+                var session = CreateSession(sessionId, entryHandle, historicalId, expectedId, details,
+                    _canExportComparisonArtifact);
                 var ready = new ReadySession(binding.WorkspaceId, binding.SessionEpoch, descriptor.DocumentId,
-                    pair, entryHandle, offsets.ToArray());
+                    pair, entryHandle, offsets.ToArray(), descriptor.RelativePath, session);
                 _sessions[sessionId] = ready;
                 try { artifacts.Complete(sessionId); }
                 catch { _sessions.TryRemove(sessionId, out _); throw; }
@@ -243,23 +250,8 @@ internal sealed class WorkspaceDocumentDiffCoordinator
                 DocumentDiffSessionResult? stale = await AssertPageCurrentAsync(binding, session, lease, linked.Token)
                     .ConfigureAwait(false);
                 if (stale is not null) return InvalidatePage(request.SessionId);
-                var changes = new List<DocumentDiffChange>();
-                int bytes = 0;
-                if (start < session.Offsets.Length)
-                {
-                    artifact.Stream.Position = session.Offsets[start];
-                    using var reader = new StreamReader(artifact.Stream, Encoding.UTF8, leaveOpen: true);
-                    while (start + changes.Count < session.Offsets.Length && changes.Count < request.Limit)
-                    {
-                        string line = await reader.ReadLineAsync(linked.Token).ConfigureAwait(false)
-                            ?? throw new JsonException("Incomplete change index.");
-                        int size = Encoding.UTF8.GetByteCount(line);
-                        if (bytes + size > MaxPageBytes - 1024 && changes.Count > 0) break;
-                        bytes += size;
-                        changes.Add(JsonSerializer.Deserialize<DocumentDiffChange>(line, JsonOptions)
-                            ?? throw new JsonException("Invalid change index."));
-                    }
-                }
+                List<DocumentDiffChange> changes = await ReadIndexPageAsync(
+                    artifact.Stream, session.Offsets, start, request.Limit, linked.Token).ConfigureAwait(false);
                 stale = await AssertPageCurrentAsync(binding, session, lease, linked.Token).ConfigureAwait(false);
                 if (stale is not null || !_sessions.ContainsKey(request.SessionId))
                     return InvalidatePage(request.SessionId);
@@ -289,6 +281,27 @@ internal sealed class WorkspaceDocumentDiffCoordinator
         }
     }
 
+    private static async Task<List<DocumentDiffChange>> ReadIndexPageAsync(
+        Stream stream, long[] offsets, int start, int limit, CancellationToken token)
+    {
+        var changes = new List<DocumentDiffChange>();
+        if (start >= offsets.Length) return changes;
+        stream.Position = offsets[start];
+        using var reader = new StreamReader(stream, Encoding.UTF8, leaveOpen: true);
+        int bytes = 0;
+        while (start + changes.Count < offsets.Length && changes.Count < limit)
+        {
+            string line = await reader.ReadLineAsync(token).ConfigureAwait(false)
+                ?? throw new JsonException("Incomplete change index.");
+            int size = Encoding.UTF8.GetByteCount(line);
+            if (bytes + size > MaxPageBytes - 1024 && changes.Count > 0) break;
+            bytes += size;
+            changes.Add(JsonSerializer.Deserialize<DocumentDiffChange>(line, JsonOptions)
+                ?? throw new JsonException("Invalid change index."));
+        }
+        return changes;
+    }
+
     private Task<DocumentDiffSessionResult?> AssertPageCurrentAsync(WorkspaceDocumentBinding binding,
         ReadySession session, WorkspaceRequestEpochLease lease, CancellationToken token)
         => AssertEffectiveAsync(binding, session.DocumentId, session.Pair.HistoricalRevisionId,
@@ -301,10 +314,120 @@ internal sealed class WorkspaceDocumentDiffCoordinator
         return DocumentDiffChangePageResult.Failed(DocumentDiffPageFailure.Stale);
     }
 
-    public void CloseSession(Guid sessionId)
+    public void CloseSession(Guid sessionId) => _artifacts.CloseSession(sessionId);
+
+    public bool HasSession(Guid sessionId)
+        => _sessions.ContainsKey(sessionId) && _artifacts.TryUseSession(sessionId, () => true);
+
+    public async Task<DocumentDiffExportResult> ExportAsync(
+        WorkspaceDocumentBinding binding, DocumentDiffExportRequest request, string directory,
+        CancellationToken cancellationToken)
     {
-        _sessions.TryRemove(sessionId, out _);
-        _artifacts.CloseSession(sessionId);
+        DocumentDiffExportResult Fail(string reason)
+            => DocumentDiffExportResult.Failed(request.SessionId, request.Format, reason);
+
+        if (!_sessions.TryGetValue(request.SessionId, out ReadySession? session))
+            return Fail("sessionExpired");
+        if (session.WorkspaceId != binding.WorkspaceId || session.SessionEpoch != binding.SessionEpoch ||
+            !_epochLeaseSource.TryCaptureHost(binding.WorkspaceId, binding.SessionEpoch,
+                Guid.NewGuid(), out WorkspaceRequestEpochLease? lease) || lease is null)
+            return Fail("stale");
+
+        using (lease)
+        using (var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, lease.CancellationToken))
+        {
+            linked.CancelAfter(ExportBudget);
+            CancellationToken token = linked.Token;
+            string temporary = Path.Combine(directory, $".vibetable-diff-report-{Guid.NewGuid():N}.tmp");
+            bool temporaryCreated = false;
+            try
+            {
+                await using DocumentDiffArtifactReadLease artifact = _artifacts.OpenRead(request.SessionId,
+                    binding.WorkspaceId, binding.SessionEpoch, DocumentDiffArtifactKind.ChangeIndex);
+                if (await AssertPageCurrentAsync(binding, session, lease, token).ConfigureAwait(false) is not null)
+                    return Invalidate();
+
+                DateTimeOffset exportedAt = DateTimeOffset.UtcNow;
+                int count = 0;
+                int pages = 0;
+                var seen = new HashSet<Guid>();
+                await using (var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write,
+                    FileShare.None, 64 * 1024, FileOptions.Asynchronous))
+                {
+                    temporaryCreated = true;
+                    using IDocumentDiffReportSink sink = DocumentDiffReportWriter.Create(request.Format, stream);
+                    await sink.WriteHeaderAsync(new DocumentDiffReportHeader(binding.WorkspaceId, binding.SessionEpoch,
+                        session.RelativePath, session.Session, exportedAt), token).ConfigureAwait(false);
+                    do
+                    {
+                        token.ThrowIfCancellationRequested();
+                        if (!HasSession(request.SessionId)) return Fail("stale");
+                        List<DocumentDiffChange> page = await ReadIndexPageAsync(
+                            artifact.Stream, session.Offsets, count, ExportPageSize, token).ConfigureAwait(false);
+                        foreach (DocumentDiffChange change in page)
+                            if (!seen.Add(change.ChangeId)) throw new JsonException("Duplicate change in index.");
+                        await sink.WriteChangesAsync(page, token).ConfigureAwait(false);
+                        count += page.Count;
+                        pages++;
+                    }
+                    while (count < session.Offsets.Length);
+
+                    int summaryCount = session.Session.Summary.TotalChangeGroups;
+                    if (count > summaryCount || (count < summaryCount && !session.Session.Coverage.Truncated))
+                        throw new JsonException("Change index does not match the session summary.");
+                    await sink.WriteFooterAsync(new DocumentDiffReportFooter(pages, count, Complete: true,
+                        session.Session.Coverage.Truncated,
+                        session.Session.Coverage.Areas.Any(area => area.Status != DocumentDiffCoverageStatus.Covered)),
+                        token).ConfigureAwait(false);
+                }
+                string fileName = DocumentDiffReportWriter.SuggestFileName(
+                    session.RelativePath, session.Session, request.Format, exportedAt);
+                string target = Path.Combine(directory, fileName);
+                if (await AssertPageCurrentAsync(binding, session, lease, token).ConfigureAwait(false) is not null)
+                    return Invalidate();
+
+                bool saved = _epochLeaseSource.TryUseCurrent(lease, () => _artifacts.TryUseSession(request.SessionId, () =>
+                {
+                    token.ThrowIfCancellationRequested();
+                    try { File.Move(temporary, target); }
+                    catch (IOException) when (File.Exists(target) || Directory.Exists(target))
+                    {
+                        throw new DocumentFileOperationException(
+                            "目标中存在同名文件，请选择其他文件夹。", "DOCUMENT_EXPORT_CONFLICT");
+                    }
+                    temporaryCreated = false;
+                    return true;
+                }));
+                if (!saved) return Fail("stale");
+                return DocumentDiffExportResult.Saved(request.SessionId, request.Format, fileName, pages, count);
+            }
+            catch (DocumentDiffArtifactUnavailableException)
+            {
+                return Fail("sessionExpired");
+            }
+            catch (OperationCanceledException)
+            {
+                return Fail(!_epochLeaseSource.IsCurrent(lease) || !HasSession(request.SessionId)
+                    ? "stale" : cancellationToken.IsCancellationRequested ? "cancelled" : "timeout");
+            }
+            finally
+            {
+                if (temporaryCreated)
+                {
+                    try { File.Delete(temporary); }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                    {
+                        System.Diagnostics.Trace.TraceWarning("Unable to remove temporary document diff report.");
+                    }
+                }
+            }
+        }
+
+        DocumentDiffExportResult Invalidate()
+        {
+            CloseSession(request.SessionId);
+            return Fail("stale");
+        }
     }
 
     public void CloseAllSessions()
@@ -313,7 +436,7 @@ internal sealed class WorkspaceDocumentDiffCoordinator
     }
 
     private static DocumentDiffSession CreateSession(Guid id, string handle, Guid historical,
-        Guid effective, DocumentDiffDetails details)
+        Guid effective, DocumentDiffDetails details, bool canExportComparisonArtifact)
     {
         int Count(DocumentDiffChangeKind kind) => details.Changes.Count(change => change.Kind == kind);
         var summary = details.Summary ?? new DocumentDiffSummary(details.Changes.Count, details.Changes.Count,
@@ -332,7 +455,7 @@ internal sealed class WorkspaceDocumentDiffCoordinator
             warnings.Add(DocumentDiffWarning.PartialCoverage);
         return new DocumentDiffSession(id, handle, historical, effective, details.Format,
             details.Format == DocumentDiffFormat.Xlsx ? DocumentDiffProvider.XlsxBuiltIn : DocumentDiffProvider.BuiltIn,
-            DocumentDiffFidelity.Structural, summary, details.Coverage, warnings, false, false);
+            DocumentDiffFidelity.Structural, summary, details.Coverage, warnings, false, canExportComparisonArtifact);
     }
 
     private async Task<(DocumentDiffDetails Details, long[] Offsets)> CompareDocxAsync(
@@ -452,7 +575,8 @@ internal sealed class WorkspaceDocumentDiffCoordinator
     }
 
     private sealed record ReadySession(Guid WorkspaceId, ulong SessionEpoch, Guid DocumentId,
-        MaterializedDiffPair Pair, string EntryHandle, long[] Offsets)
+        MaterializedDiffPair Pair, string EntryHandle, long[] Offsets, string RelativePath,
+        DocumentDiffSession Session)
     {
         public ConcurrentDictionary<string, int> Cursors { get; } = new(StringComparer.Ordinal);
         public ConcurrentDictionary<int, string> CursorNames { get; } = [];

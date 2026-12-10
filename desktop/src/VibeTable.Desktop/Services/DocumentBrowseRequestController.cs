@@ -44,6 +44,7 @@ public sealed class DocumentBrowseRequestController
             "document.diffCancelRequested" or
             "document.diffPageRequested" or
             "document.diffCloseRequested" or
+            "document.diffExportRequested" or
             "document.pickRequested" or
             "document.relinkRequested";
 
@@ -90,6 +91,7 @@ public sealed class DocumentBrowseRequestController
             "document.diffCancelRequested" => CancelDiffAsync(request),
             "document.diffPageRequested" => DiffPageAsync(request),
             "document.diffCloseRequested" => CloseDiffAsync(request),
+            "document.diffExportRequested" => DiffExportAsync(request),
             "document.pickRequested" => RejectAsync(
                 request,
                 "文件导入协议尚未就绪。",
@@ -442,6 +444,35 @@ public sealed class DocumentBrowseRequestController
         return Task.CompletedTask;
     }
 
+    private async Task DiffExportAsync(RoutedWebRequest request)
+    {
+        WorkspaceGeneration? workspace = RequireWorkspaceGeneration(request);
+        if (workspace is null) return;
+        string? format = GetString(request.Payload, "format");
+        if (!HasExactProperties(request.Payload, "sessionId", "format") ||
+            !Guid.TryParseExact(GetString(request.Payload, "sessionId"), "D", out Guid sessionId) ||
+            sessionId == Guid.Empty || format is not ("html" or "json"))
+        {
+            Reject(request, "文档差异报告导出参数无效。", "BAD_PAYLOAD");
+            return;
+        }
+        try
+        {
+            DocumentDiffExportResult result = await workspace.Documents!.ExportDiffReportAsync(
+                sessionId, format, CancellationToken.None).ConfigureAwait(false);
+            lock (_workspaceGate)
+            {
+                if (!ReferenceEquals(workspace, _workspace))
+                    Reject(request, "工作区会话已切换，请刷新后重试。", "DOCUMENT_SESSION_STALE");
+                else if (result.Failure is "stale" or "sessionExpired")
+                    Reject(request, "比较会话已失效，未生成差异报告；请重新比较后再导出。", "DOCUMENT_DIFF_EXPORT_STALE");
+                else
+                    _reply.PostResponse("document.diffExportCompleted", request.RequestId, result);
+            }
+        }
+        catch (Exception exception) { PostFailure(request, exception, "DOCUMENT_DIFF_EXPORT_FAILED"); }
+    }
+
     private bool TryCreateDiffState(
         RoutedWebRequest request,
         out string operationId,
@@ -640,6 +671,14 @@ public sealed class DocumentBrowseRequestController
                 (candidateCode, "版本历史加载失败，请稍后重试。"),
             "DOCUMENT_ACTION_FAILED" =>
                 (candidateCode, "文档操作失败，请稍后重试。"),
+            "DOCUMENT_DIFF_EXPORT_STALE" =>
+                (candidateCode, "比较会话已失效，未生成差异报告；请重新比较后再导出。"),
+            "DOCUMENT_DIFF_EXPORT_FAILED" =>
+                (candidateCode, "差异报告导出失败，请重试。"),
+            "DOCUMENT_DIFF_EXPORT_UNAVAILABLE" =>
+                (candidateCode, "当前桌面宿主未提供差异报告导出能力。"),
+            "DOCUMENT_EXPORT_CONFLICT" =>
+                (candidateCode, "导出目标不可用：请选择工作区以外、没有同名文件的文件夹。"),
             _ => GetSafeFallback(fallbackCode),
         };
 
@@ -652,6 +691,8 @@ public sealed class DocumentBrowseRequestController
                 (fallbackCode, "版本历史加载失败，请稍后重试。"),
             "DOCUMENT_ACTION_FAILED" =>
                 (fallbackCode, "文档操作失败，请稍后重试。"),
+            "DOCUMENT_DIFF_EXPORT_FAILED" =>
+                (fallbackCode, "差异报告导出失败，请重试。"),
             _ => ("DOCUMENT_OPERATION_FAILED", "文档操作失败，请稍后重试。"),
         };
 

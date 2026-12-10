@@ -4,7 +4,7 @@ import type {
   PluginFieldProtectionListItem, PluginFieldProtectionProject, PluginFieldProtectionRelease,
 } from "./pluginFieldProtection";
 import type { ImportHistoryResult } from "./importManagement";
-import type { DocumentDiffSessionResult, DocumentDiffChangePageRequest, DocumentDiffChangePageResult } from "./documentDiffV2";
+import type { DocumentDiffSessionResult, DocumentDiffChangePageRequest, DocumentDiffChangePageResult, DocumentDiffExportRequest, DocumentDiffExportResult } from "./documentDiffV2";
 import type { WorkCalendarOverride } from "@/calendar/workCalendar";
 
 export interface SharedWorkCalendarResult { readonly overrides: WorkCalendarOverride[]; readonly revision: string }
@@ -1596,6 +1596,7 @@ export type WebMessageType =
   | "document.diffCancelRequested"
   | "document.diffPageRequested"
   | "document.diffCloseRequested"
+  | "document.diffExportRequested"
   | "document.revealRequested"
   | "document.relinkRequested"
   // Table-admin requests.
@@ -1735,6 +1736,7 @@ export type HostMessageType =
   | "document.diffCancelCompleted"
   | "document.diffPageCompleted"
   | "document.diffCloseCompleted"
+  | "document.diffExportCompleted"
   | "document.operationFailed"
   | "document.workspaceChanged"
   // Collections-changed notifications.
@@ -2068,6 +2070,7 @@ export interface HostPayloadMap {
   "document.diffCancelCompleted": DocumentDiffCancelCompletedPayload;
   "document.diffPageCompleted": DocumentDiffChangePageResult;
   "document.diffCloseCompleted": { readonly sessionId: string };
+  "document.diffExportCompleted": DocumentDiffExportResult;
   "document.operationFailed": DocumentOperationFailedPayload;
   "document.workspaceChanged": DocumentWorkspaceChangedPayload;
   // Collections-changed notifications.
@@ -2290,6 +2293,7 @@ export interface WebPayloadMap {
   "document.diffCancelRequested": DocumentDiffCancelRequestedPayload;
   "document.diffPageRequested": DocumentDiffChangePageRequest;
   "document.diffCloseRequested": { readonly sessionId: string };
+  "document.diffExportRequested": DocumentDiffExportRequest;
   "document.revealRequested": DocumentHandlePayload;
   "document.relinkRequested": DocumentOpaqueHandlePayload;
   // Table-admin requests.

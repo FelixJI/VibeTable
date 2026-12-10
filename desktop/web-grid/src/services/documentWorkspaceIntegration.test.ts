@@ -3,7 +3,7 @@ import { effectScope } from "vue";
 import { createPinia, setActivePinia } from "pinia";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { HostBridge } from "@/bridge/hostBridge";
+import { BridgeOperationError, type HostBridge } from "@/bridge/hostBridge";
 import { useWorkspaceSessionStore } from "@/stores/workspaceSessionStore";
 import type { FileDocumentQuery } from "@/contracts";
 import { useDocumentWorkspaceStore } from "@/stores/documentWorkspaceStore";
@@ -798,6 +798,113 @@ describe("document workspace bridge integration", () => {
       ["document.diffCloseRequested", { sessionId: previousSessionId }],
       ["document.diffCloseRequested", { sessionId: nextSessionId }],
     ]);
+  });
+
+  it("exports a comparison from the first entry, binds the reply to the session, and never keeps a stale session alive", async () => {
+    const sessionId = "77777777-7777-4777-8777-777777777777";
+    const historicalRevisionId = "33333333-3333-4333-8333-333333333333";
+    const effectiveRevisionId = "22222222-2222-4222-8222-222222222222";
+    let reply: unknown = { sessionId, format: "json", outcome: "saved", failure: null,
+      fileName: "报告.diff.33333333-22222222.20260812-100000.json", pagesRead: 3, changeCount: 401 };
+    let failure: unknown = null;
+    let activeSessionId = sessionId;
+    const request = vi.fn(async (type: string) => {
+      if (type === "document.diffRequested") return {
+        outcome: "ready", failure: null,
+        session: {
+          contractVersion: "2.0", sessionId: activeSessionId, entryHandle: "export-1", historicalRevisionId, effectiveRevisionId,
+          format: "docx", provider: "builtIn", fidelity: "structural",
+          summary: { totalChangeGroups: 401, rawRevisionCount: 401, insertions: 0, deletions: 0,
+            replacements: 400, moves: 0, formattingChanges: 0, tableChanges: 0, commentChanges: 0, otherChanges: 1 },
+          coverage: { truncated: false, areas: [{ area: "visibleText", status: "covered" }] },
+          warnings: [], canOpenComparisonArtifact: false, canExportComparisonArtifact: true,
+        },
+      };
+      if (type === "document.diffPageRequested") return { outcome: "ready", failure: null, page: {
+        sessionId: activeSessionId, nextCursor: "next", changes: [{ changeId: "99999999-9999-4999-8999-999999999999",
+          kind: "other", before: null, after: null, confidence: "exact",
+          location: { part: "body", paragraphIndex: 0, sectionIndex: null, nearestHeading: null,
+            tableIndex: null, rowIndex: null, columnIndex: null, sheetName: null, cellAddress: null } }],
+      } };
+      if (type === "document.diffExportRequested") {
+        if (failure) throw failure;
+        return reply;
+      }
+      return { entries: [entry({ entryHandle: "export-1" })], nextCursor: null, topologyRevision: 1 };
+    });
+    setHostBridgeForTesting({ request, on: vi.fn(() => () => undefined) } as unknown as HostBridge);
+    const scope = effectScope();
+    const service = scope.run(useDocumentWorkspaceService)!;
+    const store = useDocumentWorkspaceStore();
+
+    try {
+      service.dispatch({ type: "document.listRequested", scope: { kind: "global" }, authority: "workspace", query: defaultDocumentQuery() });
+      await flushPromises();
+      service.dispatch({ type: "document.diffRequested", entryHandle: "export-1", operationId: "export-1", historicalRevisionId,
+        expectedEffectiveRevisionId: effectiveRevisionId });
+      await flushPromises();
+      expect(store.diffResult?.session?.canExportComparisonArtifact).toBe(true);
+
+      // Saved: the outcome carries the host's page and change counts and the comparison stays usable.
+      service.dispatch({ type: "document.diffExportRequested", sessionId, format: "json" });
+      expect(store.diffExportBusy).toBe(true);
+      expect(store.diffExportOutcome).toBeNull();
+      await flushPromises();
+      expect(request).toHaveBeenCalledWith("document.diffExportRequested", { sessionId, format: "json" });
+      expect(store).toMatchObject({ diffPhase: "ready", diffExportBusy: false,
+        diffExportOutcome: { outcome: "saved", format: "json", pagesRead: 3, changeCount: 401, fileName: "报告.diff.33333333-22222222.20260812-100000.json" } });
+
+      // Cancelled picker: no file, no failure, comparison intact.
+      reply = { sessionId, format: "html", outcome: "cancelled", failure: null, fileName: null, pagesRead: null, changeCount: null };
+      service.dispatch({ type: "document.diffExportRequested", sessionId, format: "html" });
+      await flushPromises();
+      expect(store).toMatchObject({ diffPhase: "ready", diffExportBusy: false, diffExportError: null,
+        diffExportOutcome: { outcome: "cancelled", format: "html" } });
+
+      // A conflict leaves only the export unsuccessful with the host code for the UI to localize.
+      failure = new BridgeOperationError({ message: "导出目标不可用", code: "DOCUMENT_EXPORT_CONFLICT" });
+      service.dispatch({ type: "document.diffExportRequested", sessionId, format: "html" });
+      await flushPromises();
+      expect(store).toMatchObject({ diffPhase: "ready", diffExportBusy: false, diffExportOutcome: null, diffExportError: "DOCUMENT_EXPORT_CONFLICT" });
+
+      // A reply bound to another session or format is not accepted as this export's success.
+      failure = null;
+      reply = { sessionId: "88888888-8888-4888-8888-888888888888", format: "html", outcome: "saved", failure: null, fileName: "x.html", pagesRead: 1, changeCount: 1 };
+      service.dispatch({ type: "document.diffExportRequested", sessionId, format: "html" });
+      await flushPromises();
+      expect(store).toMatchObject({ diffPhase: "ready", diffExportBusy: false, diffExportOutcome: null, diffExportError: "DOCUMENT_DIFF_EXPORT_FAILED" });
+
+      // The host retiring the comparison during export mirrors the retirement here instead of keeping a dead session.
+      failure = new BridgeOperationError({ message: "比较会话已失效", code: "DOCUMENT_DIFF_EXPORT_STALE" });
+      service.dispatch({ type: "document.diffExportRequested", sessionId, format: "json" });
+      await flushPromises();
+      expect(store).toMatchObject({ diffPhase: "failed", diffExportBusy: false, diffResult: null, diffError: "exportStale" });
+      const calls = request.mock.calls.length;
+      service.dispatch({ type: "document.diffExportRequested", sessionId, format: "json" });
+      await flushPromises();
+      expect(request.mock.calls).toHaveLength(calls);
+
+      // A picker from the previous comparison can return after a second comparison has opened.
+      const compare = () => service.dispatch({ type: "document.diffRequested", entryHandle: "export-1",
+        operationId: crypto.randomUUID(), historicalRevisionId, expectedEffectiveRevisionId: effectiveRevisionId });
+      failure = null;
+      compare();
+      await flushPromises();
+      const late = lateDeferred<unknown>();
+      reply = late.promise;
+      service.dispatch({ type: "document.diffExportRequested", sessionId, format: "json" });
+      expect(store.diffExportBusy).toBe(true);
+      activeSessionId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+      compare();
+      await flushPromises();
+      late.resolve({ sessionId, format: "json", outcome: "saved", fileName: "old.json",
+        pagesRead: 3, changeCount: 401, failure: null });
+      await flushPromises();
+      expect(store).toMatchObject({ diffPhase: "ready", diffExportBusy: false, diffExportOutcome: null,
+        diffExportError: null, diffResult: { session: { sessionId: activeSessionId } } });
+    } finally {
+      scope.stop();
+    }
   });
 
   it("isolates a superseded diff cancellation while still reporting the current cancellation failure", async () => {

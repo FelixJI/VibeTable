@@ -386,6 +386,27 @@
       "bridgeHost": true
     },
     {
+      "name": "document.diffExportCompleted",
+      "family": "core",
+      "status": "active",
+      "routerWeb": false,
+      "routerHost": true,
+      "bridgeWeb": false,
+      "bridgeHost": true
+    },
+    {
+      "name": "document.diffExportRequested",
+      "family": "core",
+      "status": "active",
+      "routerWeb": true,
+      "routerHost": false,
+      "bridgeWeb": true,
+      "bridgeHost": false,
+      "responses": [
+        "document.diffExportCompleted"
+      ]
+    },
+    {
       "name": "document.diffPageCompleted",
       "family": "core",
       "status": "active",

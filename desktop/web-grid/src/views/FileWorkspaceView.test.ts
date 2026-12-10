@@ -5,7 +5,9 @@ import { createPinia, setActivePinia } from "pinia";
 import { useWorkspaceSessionStore } from "@/stores/workspaceSessionStore";
 import { setWorkspaceV2UiPort } from "@/services/workspaceV2UiPort";
 import FileWorkspaceView from "./FileWorkspaceView.vue";
-import { useHostBridge } from "@/services/bridgeContext";
+import { setHostBridgeForTesting, useHostBridge } from "@/services/bridgeContext";
+import type { HostBridge } from "@/bridge/hostBridge";
+import { parseDocumentDiffSessionResult, type DocumentDiffChange } from "@/contracts";
 import { useDocumentWorkspaceStore } from "@/stores/documentWorkspaceStore";
 import type { DocumentEntry } from "@/stores/documentWorkspaceStore";
 import { useWorkspaceProtectionStore } from "@/stores/workspaceProtectionStore";
@@ -598,6 +600,80 @@ describe("FileWorkspaceView", () => {
         /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
       ),
     }]);
+  });
+
+  it("exports only an exportable ready comparison and copies real locations through the clipboard bridge", async () => {
+    const sessionId = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+    const historicalRevisionId = "33333333-3333-4333-8333-333333333333";
+    const effectiveRevisionId = "55555555-5555-4555-8555-555555555555";
+    const request = vi.fn(async (type: string): Promise<unknown> => {
+      if (type === "clipboard.writeText") return { written: true };
+      throw new Error(`unexpected bridge request: ${type}`);
+    });
+    setHostBridgeForTesting({ request, on: () => () => undefined } as unknown as HostBridge);
+    const store = useDocumentWorkspaceStore();
+    store.setEntries([entry({
+      documentId: "33333333-3333-4333-8333-333333333333",
+      entryHandle: "diff-2",
+      displayName: "报价表.xlsx",
+      relativePath: "docs/报价表.xlsx",
+      effectiveRevisionId,
+      capabilities: ["history", "diff"],
+    })]);
+    const wrapper = mount(FileWorkspaceView);
+    store.selectAt(0);
+    store.showInspector("history");
+    const session = {
+      contractVersion: "2.0", sessionId, entryHandle: "diff-2", historicalRevisionId, effectiveRevisionId,
+      format: "xlsx", provider: "xlsxBuiltIn", fidelity: "structural",
+      summary: { totalChangeGroups: 1, rawRevisionCount: 1, insertions: 0, deletions: 0, replacements: 1,
+        moves: 0, formattingChanges: 0, tableChanges: 0, commentChanges: 0, otherChanges: 0 },
+      coverage: { truncated: false, areas: [{ area: "worksheetValues", status: "covered" }, { area: "images", status: "notCovered" }] },
+      warnings: ["partialCoverage"], canOpenComparisonArtifact: false, canExportComparisonArtifact: true,
+    };
+    const change: DocumentDiffChange = { changeId: "99999999-9999-4999-8999-999999999999", kind: "replace",
+      location: { part: "worksheet", paragraphIndex: null, sectionIndex: null, nearestHeading: null, tableIndex: null,
+        rowIndex: null, columnIndex: null, sheetName: "报价表", cellAddress: "D2" },
+      before: { runs: [{ text: "=B2*C2", role: "context", bold: null, italic: null, underline: null, strike: null,
+        fontSizePt: null, fontFamily: null, foreground: null, background: null, styleName: null }] },
+      after: { runs: [{ text: "=B2*C2*(1-E2)", role: "inserted", bold: null, italic: null, underline: null, strike: null,
+        fontSizePt: null, fontFamily: null, foreground: null, background: null, styleName: null }] }, confidence: "exact" };
+    try {
+      const generation = store.beginDiff("diff-2", historicalRevisionId, effectiveRevisionId);
+      store.completeDiff(generation, parseDocumentDiffSessionResult({ outcome: "ready", failure: null, session }));
+      store.completeDiffPage(generation, { outcome: "ready", failure: null, page: { sessionId, changes: [change], nextCursor: null } });
+      await wrapper.vm.$nextTick();
+
+      const exports = () => wrapper.emitted("intent")?.map((events) => events[0])
+        .filter((intent) => (intent as { type: string }).type === "document.diffExportRequested");
+      await wrapper.get('[data-testid="diff-export-html"]').trigger("click");
+      await wrapper.get('[data-testid="diff-export-json"]').trigger("click");
+      expect(exports()).toEqual([
+        { type: "document.diffExportRequested", sessionId, format: "html" },
+        { type: "document.diffExportRequested", sessionId, format: "json" },
+      ]);
+      expect(request).not.toHaveBeenCalled();
+
+      await wrapper.get('[data-testid="diff-copy-location"]').trigger("click");
+      await flushPromises();
+      expect(request).toHaveBeenCalledExactlyOnceWith("clipboard.writeText", {
+        text: "docs/报价表.xlsx · 工作表 · 报价表 · D2 · part=worksheet sheetName=报价表 cellAddress=D2",
+      });
+      expect(wrapper.get('[data-testid="diff-copy-location"]').text()).toBe("已复制位置");
+
+      // A session without a host-declared export path exposes no export intent even if asked directly.
+      store.completeDiff(generation, parseDocumentDiffSessionResult({ outcome: "ready", failure: null,
+        session: { ...session, sessionId: "dddddddd-dddd-4ddd-8ddd-dddddddddddd", canExportComparisonArtifact: false } }));
+      await wrapper.vm.$nextTick();
+      expect(wrapper.find('[data-testid="diff-export-html"]').exists()).toBe(false);
+      wrapper.getComponent(DocumentInspector).vm.$emit("exportFileDiff", "html");
+      await flushPromises();
+      expect(wrapper.emitted("intent")?.map((events) => (events[0] as { type: string }).type)
+        .filter((type) => type === "document.diffExportRequested")).toHaveLength(2);
+    } finally {
+      wrapper.unmount();
+      setHostBridgeForTesting(null);
+    }
   });
 
   it("confirms a recoverable unlink with the current effective revision CAS", async () => {

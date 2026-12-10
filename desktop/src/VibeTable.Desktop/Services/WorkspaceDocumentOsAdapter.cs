@@ -105,7 +105,7 @@ public sealed class WorkspaceDocumentOsAdapter : IWorkspaceDocumentCommands, IDi
             _diffCoordinator = new WorkspaceDocumentDiffCoordinator(
                 epochLeaseSource,
                 diffEngine,
-                _diffArtifacts, diffWorkerExecutablePath);
+                _diffArtifacts, diffWorkerExecutablePath, canExportComparisonArtifact: true);
         }
         else if (diffEngine is not null || diffTempRoot is not null)
         {
@@ -385,6 +385,55 @@ public sealed class WorkspaceDocumentOsAdapter : IWorkspaceDocumentCommands, IDi
 
     public void CloseDiffSession(Guid sessionId) => _diffCoordinator?.CloseSession(sessionId);
     public void CloseDiffSessions() => _diffCoordinator?.CloseAllSessions();
+
+    public async Task<DocumentDiffExportResult> ExportDiffReportAsync(
+        Guid sessionId,
+        string format,
+        CancellationToken cancellationToken)
+    {
+        WorkspaceDocumentBinding binding = RequireBinding();
+        WorkspaceDocumentDiffCoordinator coordinator = _diffCoordinator
+            ?? throw new DocumentFileOperationException(
+                "当前桌面宿主未提供差异报告导出能力。", "DOCUMENT_DIFF_EXPORT_UNAVAILABLE");
+        var request = new DocumentDiffExportRequest(sessionId, format);
+        if (!coordinator.HasSession(sessionId))
+            return DocumentDiffExportResult.Failed(sessionId, format, "sessionExpired");
+        string? destination;
+        try
+        {
+            destination = await _filePicker.PickFileAsync(
+                DocumentFilePickPurpose.ExportDiffReport, null, cancellationToken).ConfigureAwait(false);
+            cancellationToken.ThrowIfCancellationRequested();
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            return DocumentDiffExportResult.Failed(sessionId, format, "cancelled");
+        }
+        if (_disposed || _bindingProvider() is not WorkspaceDocumentBinding current ||
+            current.WorkspaceId != binding.WorkspaceId || current.SessionEpoch != binding.SessionEpoch ||
+            !coordinator.HasSession(sessionId))
+            return DocumentDiffExportResult.Failed(sessionId, format, "stale");
+        if (destination is null) return DocumentDiffExportResult.Cancelled(sessionId, format);
+        string directory = ValidateExportDirectory(binding.Root, destination);
+        return await coordinator.ExportAsync(binding, request, directory, cancellationToken).ConfigureAwait(false);
+    }
+
+    private static string ValidateExportDirectory(string workspaceRoot, string destination)
+    {
+        if (!Path.IsPathFullyQualified(destination))
+            throw new DocumentFileOperationException("导出目录不可用。", "DOCUMENT_EXPORT_CONFLICT");
+        var directory = new DirectoryInfo(destination);
+        for (DirectoryInfo? parent = directory; parent is not null; parent = parent.Parent)
+        {
+            if (!parent.Exists || parent.Attributes.HasFlag(FileAttributes.ReparsePoint))
+                throw new DocumentFileOperationException(
+                    "导出目录不存在或已移动，请重新选择。", "DOCUMENT_EXPORT_CONFLICT");
+        }
+        if (IsWithin(workspaceRoot, directory.FullName))
+            throw new DocumentFileOperationException(
+                "请选择工作区以外的导出目录。", "DOCUMENT_EXPORT_CONFLICT");
+        return directory.FullName;
+    }
 
     public async Task<WorkspaceDocumentImportResult?> ImportFromPickerAsync(
         CancellationToken cancellationToken, string destinationFolder = "")

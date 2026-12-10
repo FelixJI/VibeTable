@@ -2782,6 +2782,27 @@ def _scenario_runtime_directory(evidence_root: Path, scenario: Scenario) -> Path
     return (evidence_root / "_runtime" / scenario_number).resolve()
 
 
+def _write_amount_diff_documents(controls_dir: Path) -> None:
+    template = (
+        ROOT
+        / "desktop/tests/VibeTable.DocumentDiff.OpenXml.Tests/TestData/Qualification"
+        / "docx/cjk-before.docx"
+    )
+    original = "合同状态为甲。".encode()
+    with zipfile.ZipFile(template) as source:
+        for version, amount in (("before", 100), ("after", 120)):
+            with zipfile.ZipFile(controls_dir / f"amount-{version}.docx", "w") as target:
+                for part in source.infolist():
+                    data = source.read(part)
+                    if part.filename == "word/document.xml":
+                        if data.count(original) != 1:
+                            raise ValueError(
+                                "The amount fixture requires a single contract paragraph"
+                            )
+                        data = data.replace(original, f"合同金额为{amount}万元。".encode())
+                    target.writestr(part.filename, data, compress_type=part.compress_type)
+
+
 def _write_sparse_diff_workbooks(controls_dir: Path) -> None:
     """Reuse a real closed OPC fixture for 10,004 sparse cells and 75 known changes."""
     fixture = (
@@ -3363,6 +3384,7 @@ def run_scenario(
         persistent_run is None or persistent_run.phase == "seed"
     ):
         _write_sparse_diff_workbooks(controls_dir)
+        _write_amount_diff_documents(controls_dir)
     if scenario.id == "18-workspace-search":
         for fixture_name, document_name in (
             ("docx-contract-split", "search-visible.docx"),

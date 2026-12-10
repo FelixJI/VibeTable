@@ -1,6 +1,8 @@
 import { getCurrentScope, onScopeDispose, watch } from "vue";
 import type { DocumentAuthority } from "@/stores/documentWorkspaceStore";
-import { parseDocumentDiffSessionResult, parseDocumentDiffChangePageResult } from "@/contracts/documentDiffV2";
+import { parseDocumentDiffSessionResult, parseDocumentDiffChangePageResult, parseDocumentDiffExportResult } from "@/contracts/documentDiffV2";
+import type { DocumentDiffReportFormat } from "@/contracts/documentDiffV2";
+import { BridgeOperationError, BridgeTimeoutError } from "@/bridge/hostBridge";
 import type { DocumentCapability, DocumentEntry } from "@/stores/documentWorkspaceStore";
 import { useDocumentWorkspaceStore } from "@/stores/documentWorkspaceStore";
 import { registerWorkspaceEpochReset } from "@/stores/workspaceSessionStore";
@@ -22,6 +24,7 @@ export type DocumentWorkspaceScope =
 export type DocumentWorkspaceIntent =
   | { readonly type: "document.diffPageRequested"; readonly sessionId: string; readonly cursor: string | null; readonly limit: number }
   | { readonly type: "document.diffCloseRequested"; readonly sessionId: string }
+  | { readonly type: "document.diffExportRequested"; readonly sessionId: string; readonly format: DocumentDiffReportFormat }
   | { readonly type: "document.listRequested"; readonly scope: DocumentWorkspaceScope; readonly authority: DocumentAuthority; readonly query: FileDocumentQuery }
   | { readonly type: "document.importRequested"; readonly scope: DocumentWorkspaceScope; readonly mode?: "folder"; readonly folder?: string }
   | { readonly type: "document.externalDropRequested"; readonly scope: DocumentWorkspaceScope; readonly files: readonly File[]; readonly folder?: string }
@@ -58,6 +61,7 @@ export interface DocumentWorkspaceService {
   cancelDiff(entryHandle: string, operationId?: string): void;
   diffPage(sessionId: string, cursor: string | null): void;
   closeDiff(sessionId: string): void;
+  exportDiff(sessionId: string, format: DocumentDiffReportFormat): void;
   reveal(entryHandle: string): void;
   relink(handle: string): void;
 }
@@ -73,6 +77,7 @@ export function createDocumentWorkspaceService(
   return {
     diffPage: (sessionId, cursor) => dispatch({ type: "document.diffPageRequested", sessionId, cursor, limit: 50 }),
     closeDiff: (sessionId) => dispatch({ type: "document.diffCloseRequested", sessionId }),
+    exportDiff: (sessionId, format) => dispatch({ type: "document.diffExportRequested", sessionId, format }),
     list: (scope, authority, query = defaultDocumentQuery()) => dispatch({
       type: "document.listRequested", scope, authority, query,
     }),
@@ -281,6 +286,31 @@ export function useDocumentWorkspaceService(): {
         case "document.diffCloseRequested":
           if (store.diffResult?.session?.sessionId === intent.sessionId) store.cancelDiff();
           return;
+        case "document.diffExportRequested": {
+          const generation = store.beginDiffExport(intent.sessionId);
+          if (generation === null) return;
+          const request = { sessionId: intent.sessionId, format: intent.format };
+          try {
+            const result = parseDocumentDiffExportResult(
+              await bridge.request(intent.type, request), request);
+            if (epoch === ownerEpoch) store.completeDiffExport(generation, result);
+          } catch (error) {
+            if (epoch !== ownerEpoch) return;
+            const code = error instanceof BridgeOperationError ? error.code ?? "DOCUMENT_DIFF_EXPORT_FAILED"
+              : error instanceof BridgeTimeoutError ? "timeout" : "DOCUMENT_DIFF_EXPORT_FAILED";
+            if (code === "DOCUMENT_DIFF_EXPORT_STALE" || code === "DOCUMENT_SESSION_STALE") {
+              // The host retired the comparison while exporting; mirror that
+              // instead of keeping a session that can no longer be paged.
+              if (ownedDiffSessionId === intent.sessionId) ownedDiffSessionId = undefined;
+              store.failDiff(generation, "exportStale");
+            } else {
+              // A conflict, an unavailable picker, or an I/O failure leaves the
+              // comparison itself intact and only the export unsuccessful.
+              store.failDiffExport(generation, code);
+            }
+          }
+          return;
+        }
       }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);

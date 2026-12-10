@@ -8834,9 +8834,40 @@ async function qualifyDocumentDiff(page, recorder, runtime) {
   await page.getByTestId("diff-next-page").waitFor({ state: "visible", timeout: 30_000 });
   const firstCount = await page.locator("[data-change-id]").count();
   recorder.check("first screen has a bounded change count", firstCount > 0 && firstCount <= 50 && firstCount < 77, { firstCount });
+  const reportDir = path.join(runtime.evidenceDir, "diff-reports");
+  await fs.mkdir(reportDir, { recursive: true });
+  const pickerControl = path.join(runtime.controlsDir, "document-source.txt");
+  const previousSource = await fs.readFile(pickerControl);
+  const reports = {};
+  try {
+    await fs.writeFile(pickerControl, reportDir, "utf8");
+    for (const format of ["json", "html"]) {
+      await beginBridgeMessageCapture(page, ["document.diffExportCompleted"]);
+      await page.getByTestId(`diff-export-${format}`).click();
+      const exported = await waitForCapturedBridgeMessage(page, 30_000);
+      const receipt = exported.payload;
+      recorder.check(`the Host saved the entire ${format} report before loading the next UI page`,
+        receipt?.outcome === "saved" && receipt.sessionId === changed.payload.session.sessionId
+          && receipt.changeCount === 77 && path.basename(receipt.fileName) === receipt.fileName, { receipt });
+      reports[format] = await fs.readFile(path.join(reportDir, receipt.fileName), "utf8");
+    }
+  } finally {
+    await fs.writeFile(pickerControl, previousSource);
+  }
   await page.getByTestId("diff-next-page").click();
   await page.waitForFunction(() => document.querySelectorAll("[data-change-id]").length === 77);
   const ids = await page.locator("[data-change-id]").evaluateAll(nodes => nodes.map(node => node.getAttribute("data-change-id")));
+  const report = JSON.parse(reports.json);
+  recorder.check("the JSON report preserves the source comparison and every ordered change",
+    isDeepStrictEqual(report.session, changed.payload.session) && report.export.complete
+      && report.export.changeCount === 77 && isDeepStrictEqual(report.changes.map(change => change.changeId), ids),
+    { sessionId: report.session?.sessionId, pagination: report.export });
+  const htmlIds = Array.from(reports.html.matchAll(/<article class="change" id="change-([a-f0-9]+)"/g), match => match[1]);
+  recorder.check("the offline HTML contains every change from the two actual revisions",
+    isDeepStrictEqual(htmlIds, ids.map(id => id.replaceAll("-", "")))
+      && reports.html.includes(changed.payload.session.historicalRevisionId)
+      && reports.html.includes(changed.payload.session.effectiveRevisionId),
+    { count: htmlIds.length });
   const text = await page.getByTestId("diff-details").innerText();
   const oraclePresent = Array.from({ length: 75 }, (_, index) => index)
     .every(index => text.includes(`old ${index}`) && text.includes(`new ${index}`));
@@ -8916,12 +8947,16 @@ async function qualifyDocumentDiff(page, recorder, runtime) {
 
   const docxFixtures = path.resolve(path.dirname(fileURLToPath(import.meta.url)),
     "../../desktop/tests/VibeTable.DocumentDiff.OpenXml.Tests/TestData/Qualification/docx");
-  for (const [name, before, after, normalized] of [
-    ["document-format.docx", "format-before.docx", "format-after.docx", false],
-    ["document-existing-revisions.docx", "existing-revisions.docx", "existing-revisions.docx", true],
+  for (const [name, before, after] of [
+    ["document-format.docx", "format-before.docx", "format-after.docx"],
+    ["document-existing-revisions.docx", "existing-revisions.docx", "existing-revisions.docx"],
+    ["document-amount.docx", "amount-before.docx", "amount-after.docx"],
   ]) {
+    const normalized = before === after;
+    const formatOnly = before === "format-before.docx";
+    const fixtureDir = before === "amount-before.docx" ? runtime.controlsDir : docxFixtures;
     const syntheticSource = path.join(runtime.controlsDir, name);
-    await fs.copyFile(path.join(docxFixtures, before), syntheticSource);
+    await fs.copyFile(path.join(fixtureDir, before), syntheticSource);
     await fs.writeFile(path.join(runtime.controlsDir, "document-source.txt"), `${syntheticSource}\n`, "utf8");
     await page.getByTestId("document-import").click();
     const docxRow = page.locator('[data-testid^="document-row-"]').filter({ hasText: name });
@@ -8938,7 +8973,7 @@ async function qualifyDocumentDiff(page, recorder, runtime) {
         documentId: imported.documentId, expectedEffectiveRevisionId: historical, historicalRevisionId: historical,
       });
     } else {
-      await fs.copyFile(path.join(docxFixtures, after), syntheticSource);
+      await fs.copyFile(path.join(fixtureDir, after), syntheticSource);
       await fs.writeFile(path.join(runtime.controlsDir, "file-upgrade-source.txt"), `${syntheticSource}\n`, "utf8");
       await rawWorkspaceV2Request(page, "fileHistory.upgrade", {
         documentId: imported.documentId, revisionId: historical, pathGrant: "host-picker://file-upgrade",
@@ -8955,16 +8990,19 @@ async function qualifyDocumentDiff(page, recorder, runtime) {
     recorder.check(`DOCX ${name} uses the actual Worker session`, compared.payload?.outcome === "ready"
       && session?.format === "docx" && session?.historicalRevisionId === historical,
     { compared });
-    recorder.check(`DOCX ${name} reports an independent complete group oracle`,
-      session.summary.totalChangeGroups === (normalized ? 0 : 3)
-        && session.summary.formattingChanges === (normalized ? 0 : 2)
-        && session.summary.otherChanges === (normalized ? 0 : 1)
-        && session.summary.insertions === 0 && session.summary.deletions === 0
-        && session.summary.replacements === 0 && session.summary.moves === 0
-        && session.summary.tableChanges === 0 && session.summary.commentChanges === 0, { summary: session.summary });
+    if (formatOnly || normalized) {
+      recorder.check(`DOCX ${name} reports an independent complete group oracle`,
+        session.summary.totalChangeGroups === (normalized ? 0 : 3)
+          && session.summary.formattingChanges === (normalized ? 0 : 2)
+          && session.summary.otherChanges === (normalized ? 0 : 1)
+          && session.summary.insertions === 0 && session.summary.deletions === 0
+          && session.summary.replacements === 0 && session.summary.moves === 0
+          && session.summary.tableChanges === 0 && session.summary.commentChanges === 0, { summary: session.summary });
+    }
     recorder.check(`DOCX ${name} declares coverage and normalization honestly`,
       session.warnings.includes("partialCoverage")
-        && session.warnings.includes("existingRevisionsNormalized") === normalized
+        && (!normalized || session.warnings.includes("existingRevisionsNormalized"))
+        && (!formatOnly || !session.warnings.includes("existingRevisionsNormalized"))
         && session.coverage.areas.some(item => item.area === "visibleText" && item.status === "covered")
         && session.coverage.areas.some(item => item.area === "fields" && item.status === "notCovered"),
     { coverage: session.coverage, warnings: session.warnings });
@@ -8973,12 +9011,24 @@ async function qualifyDocumentDiff(page, recorder, runtime) {
       await page.getByTestId("diff-details").locator("[data-change-id]").first().waitFor({ state: "visible", timeout: 30_000 });
     }
     const details = await page.getByTestId("diff-details").innerText();
-    recorder.check(`DOCX ${name} renders specific locations and readable results`, normalized
-      ? details.includes("已有修订已在副本中接受后比较")
-      : details.includes("段落格式") && details.includes("仅格式变化的相同正文")
-        && details.includes("段落 1") && await page.locator('[data-change-id]').count() === 3,
-    { details });
-    if (!normalized) {
+    if (!formatOnly && !normalized) {
+      const amount = page.locator("[data-change-id]").filter({ hasText: "段落" })
+        .filter({ hasText: "100万元" }).filter({ hasText: "120万元" });
+      await amount.getByTestId("diff-expand").click();
+      await amount.getByTestId("diff-change-meta").waitFor({ state: "visible" });
+      const amountText = await amount.innerText();
+      recorder.check("DOCX amount change is readable at its paragraph location",
+        amountText.includes("段落 1") && amountText.includes("100万元") && amountText.includes("120万元"), { amountText });
+      await amount.scrollIntoViewIfNeeded();
+      await page.screenshot({ path: path.join(runtime.evidenceDir, "14-docx-amount.png"), fullPage: true });
+    } else {
+      recorder.check(`DOCX ${name} renders specific locations and readable results`, normalized
+        ? details.includes("已有修订已在副本中接受后比较")
+        : details.includes("段落格式") && details.includes("仅格式变化的相同正文")
+          && details.includes("段落 1") && await page.locator('[data-change-id]').count() === 3,
+      { details });
+    }
+    if (formatOnly) {
       const sizes = await page.locator('[data-change-id] span').evaluateAll(nodes => nodes
         .filter(node => node.textContent.includes("仅格式变化的相同正文"))
         .map(node => getComputedStyle(node).fontSize));
@@ -8994,7 +9044,7 @@ async function qualifyDocumentDiff(page, recorder, runtime) {
         && newTree.result.effectiveRevisionId === session.effectiveRevisionId,
     { originalHistorical, unchangedHistorical, effectiveRevisionId: newTree.result.effectiveRevisionId });
     let closed = await closeDocumentDiffThroughUi(page, session.sessionId);
-    if (!normalized) {
+    if (formatOnly) {
       const cancelled = await startAndCancelDocumentDiffThroughUi(page);
       recorder.check("actual DOCX cancellation returns no ready session", cancelled.payload?.outcome === "failure"
         && cancelled.payload?.failure === "cancelled" && cancelled.payload?.session === null, { cancelled });
@@ -9134,6 +9184,14 @@ async function qualifyDocumentDiff(page, recorder, runtime) {
     recorder.check(`XLSX ${caseName} renders sheet-cell and cache warning`, text.includes("公式未重新计算")
       && text.includes(caseName === "sparse" ? "待删除工作表" : "报价表")
       && text.includes(caseName === "sparse" ? "A1" : "B7"), { text: text.slice(0, 3000) });
+    if (caseName === "content") {
+      const formula = renderedChanges.filter({ hasText: "公式变化" }).filter({ hasText: "D12" });
+      const cached = renderedChanges.filter({ hasText: "公式缓存值变化" }).filter({ hasText: "D12" });
+      recorder.check("the formula edit and its saved value are separately readable at D12",
+        (await formula.innerText()).includes("B12*C12*(1-E12)") && (await cached.innerText()).includes("108"));
+      await formula.scrollIntoViewIfNeeded();
+      await page.screenshot({ path: path.join(runtime.evidenceDir, "14-xlsx-formula-cache.png"), fullPage: true });
+    }
     if (caseName !== "sparse") {
       await page.locator("[data-change-id]").first().scrollIntoViewIfNeeded();
       await page.screenshot({ path: path.join(runtime.evidenceDir, `14-xlsx-${caseName}.png`), fullPage: true });

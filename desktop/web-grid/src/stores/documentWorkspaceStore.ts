@@ -1,6 +1,6 @@
 import { computed, ref } from "vue";
 import { defineStore } from "pinia";
-import type { DocumentDiffCompletedPayload, DocumentDiffChange, DocumentDiffChangePageResult } from "@/contracts";
+import type { DocumentDiffCompletedPayload, DocumentDiffChange, DocumentDiffChangePageResult, DocumentDiffExportResult } from "@/contracts";
 import { registerWorkspaceEpochReset } from "@/stores/workspaceSessionStore";
 
 export type DocumentAuthority = "workspace";
@@ -46,6 +46,9 @@ export type DocumentWorkspacePhase = "idle" | "loading" | "ready" | "failed";
 export type DocumentDiffPhase = "idle" | "busy" | "ready" | "failed";
 export type InspectorTab = "preview" | "history";
 
+/** Last settled host-side report export for the current comparison session. */
+export type DocumentDiffExportOutcome = Exclude<DocumentDiffExportResult, { outcome: "failed" }>;
+
 export const useDocumentWorkspaceStore = defineStore("documentWorkspace", () => {
   const phase = ref<DocumentWorkspacePhase>("idle");
   const entries = ref<readonly DocumentEntry[]>([]);
@@ -73,6 +76,9 @@ export const useDocumentWorkspaceStore = defineStore("documentWorkspace", () => 
     readonly effectiveRevisionId: string;
   } | null>(null);
   const diffError = ref<string | null>(null);
+  const diffExportBusy = ref(false);
+  const diffExportOutcome = ref<DocumentDiffExportOutcome | null>(null);
+  const diffExportError = ref<string | null>(null);
   let diffGeneration = 0;
 
   function resetDiff(): void {
@@ -84,6 +90,9 @@ export const useDocumentWorkspaceStore = defineStore("documentWorkspace", () => 
     diffPageBusy.value = false;
     diffTarget.value = null;
     diffError.value = null;
+    diffExportBusy.value = false;
+    diffExportOutcome.value = null;
+    diffExportError.value = null;
   }
 
   registerWorkspaceEpochReset("document-workspace", () => {
@@ -288,6 +297,9 @@ export const useDocumentWorkspaceStore = defineStore("documentWorkspace", () => 
     diffNextCursor.value = null;
     diffPageBusy.value = false;
     diffError.value = null;
+    diffExportBusy.value = false;
+    diffExportOutcome.value = null;
+    diffExportError.value = null;
     diffTarget.value = {
       entryHandle,
       operationId,
@@ -321,6 +333,9 @@ export const useDocumentWorkspaceStore = defineStore("documentWorkspace", () => 
     diffNextCursor.value = null;
     diffPhase.value = "failed";
     diffError.value = message;
+    // A retired comparison has nothing left to export; drop its export state too.
+    diffExportBusy.value = false;
+    diffExportOutcome.value = null;
     return true;
   }
 
@@ -353,6 +368,42 @@ export const useDocumentWorkspaceStore = defineStore("documentWorkspace", () => 
   }
 
   function currentDiffGeneration(): number { return diffGeneration; }
+
+  /**
+   * Starts a host-side report export for the ready session. Returns the diff
+   * generation that owns the export, or null when the session is not the
+   * current ready one or an export is already in flight.
+   */
+  function beginDiffExport(sessionId: string): number | null {
+    const session = diffResult.value?.session;
+    if (diffPhase.value !== "ready" || !session?.canExportComparisonArtifact || session.sessionId !== sessionId || diffExportBusy.value) {
+      return null;
+    }
+    diffExportOutcome.value = null;
+    diffExportError.value = null;
+    diffExportBusy.value = true;
+    return diffGeneration;
+  }
+
+  function completeDiffExport(generation: number, result: DocumentDiffExportResult): boolean {
+    if (generation !== diffGeneration || !diffExportBusy.value) return false;
+    if (result.sessionId !== diffResult.value?.session?.sessionId) return false;
+    diffExportBusy.value = false;
+    if (result.outcome === "failed") {
+      diffExportError.value = result.failure;
+    } else {
+      diffExportOutcome.value = result;
+    }
+    return true;
+  }
+
+  function failDiffExport(generation: number, code: string): boolean {
+    if (generation !== diffGeneration) return false;
+    diffExportBusy.value = false;
+    // Stable host error code (DOCUMENT_EXPORT_CONFLICT, timeout, …) so the UI can localize it.
+    diffExportError.value = code;
+    return true;
+  }
 
   function clear(): void {
     phase.value = "idle";
@@ -390,6 +441,9 @@ export const useDocumentWorkspaceStore = defineStore("documentWorkspace", () => 
     diffPageBusy,
     diffTarget,
     diffError,
+    diffExportBusy,
+    diffExportOutcome,
+    diffExportError,
     visibleEntries,
     beginLoad,
     setEntries,
@@ -408,6 +462,9 @@ export const useDocumentWorkspaceStore = defineStore("documentWorkspace", () => 
     currentDiffGeneration,
     failDiff,
     cancelDiff,
+    beginDiffExport,
+    completeDiffExport,
+    failDiffExport,
     clear,
   };
 });
