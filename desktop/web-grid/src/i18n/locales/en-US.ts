@@ -1601,7 +1601,7 @@ export const messages: Record<string, string> = {
   "workspaceV2.fileTree.diff.before": "Historical revision",
   "workspaceV2.fileTree.diff.after": "Current revision",
   "workspaceV2.fileTree.diff.warning.partialCoverage": "Coverage is partial; this does not establish equality of the whole file. Check each coverage area.",
-  "workspaceV2.fileTree.diff.warning.resultTruncated": "Change snippets were truncated; category counts retain the complete result.",
+  "workspaceV2.fileTree.diff.warning.resultTruncated": "The comparison was truncated. The changes and counts shown cover only the retained results.",
   "workspaceV2.fileTree.diff.failure.sessionExpired": "The comparison session expired. Compare again.",
   "workspaceV2.fileTree.diff.failure.invalidCursor": "The comparison page expired. Compare again.",
   "workspaceV2.fileTree.diff.failure.timeout": "Comparison timed out. Try again.",

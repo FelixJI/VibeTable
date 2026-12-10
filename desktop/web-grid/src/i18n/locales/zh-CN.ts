@@ -1601,7 +1601,7 @@ export const messages: Record<string, string> = {
   "workspaceV2.fileTree.diff.before": "修订前",
   "workspaceV2.fileTree.diff.after": "当前版本",
   "workspaceV2.fileTree.diff.warning.partialCoverage": "仅部分内容被覆盖，不能据此断定完整文件无差异。请逐项查看覆盖区域。",
-  "workspaceV2.fileTree.diff.warning.resultTruncated": "变化片段已截断，分类计数保留完整结果。",
+  "workspaceV2.fileTree.diff.warning.resultTruncated": "比较结果已截断。此处仅显示本次比较保留的变化和计数。",
   "workspaceV2.fileTree.diff.failure.sessionExpired": "比较会话已过期，请重新比较。",
   "workspaceV2.fileTree.diff.failure.invalidCursor": "比较分页已失效，请重新比较。",
   "workspaceV2.fileTree.diff.failure.timeout": "比较超时，请重试。",
