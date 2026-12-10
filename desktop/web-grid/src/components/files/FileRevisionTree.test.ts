@@ -222,7 +222,7 @@ describe("FileRevisionTree", () => {
     await wrapper.setProps({ diffResult: { ...result, session: { ...result.session,
       warnings: ["partialCoverage", "resultTruncated"],
       coverage: { truncated: true, areas: [{ area: "visibleText", status: "notCovered" }] } } } });
-    expect(wrapper.get('[data-testid="diff-zero-limited"]').exists()).toBe(true);
+    expect(wrapper.find('[data-testid="diff-zero-limited"]').exists()).toBe(true);
     expect(wrapper.text()).toContain("比较结果已截断。此处仅显示本次比较保留的变化和计数。");
     await wrapper.setProps({ diffResult: { ...result, session: { ...result.session, warnings: [],
       coverage: { truncated: false, areas: [{ area: "visibleText", status: "covered" }] } } } });
