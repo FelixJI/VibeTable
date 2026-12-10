@@ -482,6 +482,7 @@ public partial class MainWindow : Window
                 fileHost: new WindowsNativeProductFileHost(this, () => [], _e2eControlsDir, _attachmentPreviewRoot, _attachmentPreview),
                 pickFile: pick => Dispatcher.InvokeAsync(pick).Task,
                 dataIo: () => _productGateway?.CapturePluginDataIo() ?? throw new BackendUnavailableException("Plugin DataIO is unavailable."),
+                documents: () => _documentWorkspace,
                 refreshModelCatalog: (snapshot, token) => _productRealtime?.RefreshCatalogAsync(snapshot, token, "plugin_model") ?? Task.CompletedTask);
             var preferences = new AppPreferencesUseCases(
                 _appPreferencesService,

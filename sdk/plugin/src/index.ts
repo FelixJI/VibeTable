@@ -29,6 +29,12 @@ export { SURFACE_DATA_VERSIONS_CONTRACT, DATA_VERSIONS_LIMITS, isDataVersion, sa
 export type { DataVersion, DataVersionSource, DataVersionsRequest, DataVersions, SurfaceDataVersions } from "./surface-versions.js";
 export { SURFACE_SNAPSHOT_CONTRACT, SNAPSHOT_LIMITS } from "./surface-snapshot.js";
 export type { DataSnapshotSource, DataSnapshotRequest, DataSnapshotVersion, DataSnapshotSourceInfo, DataSnapshotInfo, DataSnapshotChunk, DataSnapshotPage, DataSnapshotPosition, DataSnapshotBatch, DataSnapshot, SurfaceDataSnapshot } from "./surface-snapshot.js";
+export { DOCUMENT_DIFF_LIMITS } from "./surface-document-diff.js";
+export type { DocumentDiffFormat, DocumentDiffProvider, DocumentDiffFidelity, DocumentDiffCoverageArea, DocumentDiffCoverageStatus, DocumentDiffWarning,
+  DocumentDiffChangeKind, DocumentDiffConfidence, DocumentDiffPart, DocumentDiffRichRunRole, DocumentDiffSide, DocumentDiffContextStatus,
+  DocumentDiffSummary, DocumentDiffCoverageEntry, DocumentDiffCoverage, DocumentDiffRichRun, DocumentDiffRichSnippet, DocumentDiffLocation, DocumentDiffChange,
+  DocumentDiffOpenRequest, DocumentDiffSession, DocumentDiffPageRequest, DocumentDiffChangePage, DocumentDiffContextRequest, DocumentDiffContext,
+  DocumentDiffOptions, SurfaceDocumentDiff } from "./surface-document-diff.js";
 export type { SurfaceTransaction, TransactionDeclaration, TransactionDecimal, TransactionRule, GroupTarget, GroupReference, StateRelationCase, ReversalSpec, AuthorityRef, AllocationSpec, SettlementSpec, ChangeEvidenceSpec, TransactionReference, TransactionValue,
   TransactionOperation, TransactionPlan, TransactionEffect, TransactionPreview, TransactionApplied, TransactionUnknown, TransactionStatus } from "./surface-transaction.js";
 

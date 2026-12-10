@@ -52,8 +52,10 @@ internal sealed partial class PluginSurfaceApi : IDisposable
         Func<HostSessionFileBroker>? files = null, INativeProductFileHost? fileHost = null,
         Func<Func<string?>, Task<string?>>? pickFile = null, Func<PluginDataIoPort>? dataIo = null,
         Func<ProductSidecarGenerationSnapshot, CancellationToken, Task>? refreshModelCatalog = null,
-        Func<JsonElement, CancellationToken, Task<bool>>? confirmModel = null)
+        Func<JsonElement, CancellationToken, Task<bool>>? confirmModel = null,
+        Func<WorkspaceDocumentOsAdapter?>? documents = null)
     {
+        _documents = documents;
         _preparePrint = preparePrint; _showPrint = showPrint; _releasePrint = releasePrint;
         _refreshModelCatalog = refreshModelCatalog;
         _confirmModel = confirmModel ?? NativePluginModelWindow.ConfirmAsync;
@@ -62,7 +64,7 @@ internal sealed partial class PluginSurfaceApi : IDisposable
         _subscriptionSource = subscriptionSource;
         _surfaces.Closed += RetireState;
         _http = new HttpClient(handler ?? new SocketsHttpHandler { UseProxy = false, AllowAutoRedirect = false }) { Timeout = Timeout.InfiniteTimeSpan };
-        _datasetExpiry = new Timer(_ => { SweepDatasets(); SweepSnapshots(); }, null, TimeSpan.FromSeconds(30), TimeSpan.FromSeconds(30));
+        _datasetExpiry = new Timer(_ => { SweepDatasets(); SweepSnapshots(); SweepDocumentDiffs(); }, null, TimeSpan.FromSeconds(30), TimeSpan.FromSeconds(30));
     }
 
     internal async Task<string> HandleAsync(string frameToken, string source, string raw)
@@ -78,6 +80,7 @@ internal sealed partial class PluginSurfaceApi : IDisposable
         (string Handle, Dataset Dataset)? replyDataset = null;
         string? createdSnapshot = null;
         string? usedSnapshot = null;
+        OwnedDocumentDiff? replyDiff = null;
         try
         {
             if (Encoding.UTF8.GetByteCount(raw) > MaxBytes)
@@ -113,7 +116,7 @@ internal sealed partial class PluginSurfaceApi : IDisposable
             foreach (var expired in state.Cursors.Where(pair => pair.Value.Expires < DateTimeOffset.UtcNow)) state.Cursors.TryRemove(expired.Key, out _);
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(state.Lifetime.Token);
             if (request.Method != "model.configure")
-                deadline.CancelAfter((request.Method == "mutation.submit" || request.Method is "transaction.configure" or "transaction.submit" or "file.pickRead" or "file.pickWrite" or "data.import.start" or "data.export.start" or "dataset.export" or "attachments.previewChange" or "output.save") ? TimeSpan.FromMinutes(2) : TimeSpan.FromSeconds(15));
+                deadline.CancelAfter(request.Method == "documentDiff.open" ? TimeSpan.FromSeconds(45) : (request.Method == "mutation.submit" || request.Method is "transaction.configure" or "transaction.submit" or "file.pickRead" or "file.pickWrite" or "data.import.start" or "data.export.start" or "dataset.export" or "attachments.previewChange" or "output.save") ? TimeSpan.FromMinutes(2) : TimeSpan.FromSeconds(15));
             if (request.Method == "request.cancel")
             {
                 var target = ReadHandle(request.Params, "requestId");
@@ -124,6 +127,8 @@ internal sealed partial class PluginSurfaceApi : IDisposable
                 foreach (var pair in state.Cursors.Where(pair => pair.Value.RequestId == target)) state.Cursors.TryRemove(pair.Key, out _);
                 foreach (var pair in state.Datasets.Where(pair => pair.Value.RequestId == target)) RemoveDataset(state, pair.Key);
                 foreach (var pair in state.Snapshots.Where(pair => pair.Value.RequestId == target)) state.Snapshots.TryRemove(pair.Key, out _);
+                foreach (var diff in state.DocumentDiffs.Values.Where(diff => diff.OpenRequest == target))
+                    ReleaseDocumentDiff(state, diff);
                 return Reply(requestId, new { cancelRequested = true });
             }
             if (request.Method == "data.io.cancel")
@@ -136,6 +141,13 @@ internal sealed partial class PluginSurfaceApi : IDisposable
                 try { await HandleDataIoAsync(surface, state, request.Method, request.Params, deadline.Token); }
                 finally { state.Cancelling.TryRemove(requestId, out _); }
                 return Reply(requestId, new { cancelRequested = true });
+            }
+            if (request.Method == "documentDiff.close")
+            {
+                ExactFile(request.Params, "sessionId");
+                var diff = RequireDocumentDiff(state, DiffId(request.Params, "sessionId"));
+                if (!ReleaseDocumentDiff(state, diff)) throw Error("plugin_session_stale");
+                return Reply(requestId, new { released = true });
             }
             if (request.Method == "file.release")
             {
@@ -177,6 +189,15 @@ internal sealed partial class PluginSurfaceApi : IDisposable
             object? result;
             switch (request.Method)
             {
+                case "documentDiff.open":
+                    (replyDiff, result) = await OpenDocumentDiffAsync(requestGeneration, surface, state, requestId,
+                        request.Params, deadline.Token);
+                    break;
+                case "documentDiff.page":
+                case "documentDiff.context":
+                    replyDiff = RequireDocumentDiff(state, DiffId(request.Params, "sessionId"));
+                    result = await ReadDocumentDiffAsync(surface, replyDiff, request.Method, request.Params, deadline.Token);
+                    break;
                 case "dataset.open":
                     var openedDataset = await OpenDatasetAsync(requestGeneration, surface, state, requestId, request.Params, deadline.Token);
                     replyDataset = (openedDataset.Handle, openedDataset.Dataset);
@@ -490,10 +511,21 @@ internal sealed partial class PluginSurfaceApi : IDisposable
             if (Encoding.UTF8.GetByteCount(response) > MaxBytes) throw Error("plugin_message_too_large");
             if (!committed && replyDataset is { } owner)
                 UseDatasetOwner(requestGeneration, surface, state, owner.Handle, owner.Dataset, deadline.Token);
+            if (replyDiff is not null)
+            {
+                // Recheck the revision pair after the final installation check and reply serialization.
+                using var delivery = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token, replyDiff.Closed);
+                await replyDiff.Coordinator.AssertSessionCurrentAsync(replyDiff.Binding, replyDiff.Id, delivery.Token);
+                UseDocumentDiffOwner(requestGeneration, surface, state, replyDiff, deadline.Token);
+            }
             return response;
         }
         catch (Exception ex)
         {
+            bool diffClosed = replyDiff?.Closed.IsCancellationRequested == true;
+            if (state is not null && replyDiff is not null && (request?.Method == "documentDiff.open" ||
+                ex is not (ArgumentException or PluginSurfacePolicyException { Code: "plugin_capability_invalid" })))
+                ReleaseDocumentDiff(state, replyDiff);
             if (createdCursor is not null) state?.Cursors.TryRemove(createdCursor, out _);
             if (state is not null && replyDataset is { } owner
                 && (request?.Method == "dataset.open" || ex is OperationCanceledException
@@ -507,6 +539,12 @@ internal sealed partial class PluginSurfaceApi : IDisposable
             {
                 PluginSurfacePolicyException policy => policy.Code,
                 SurfaceAuthorityException authorityError => authorityError.Code,
+                DocumentDiffArtifactUnavailableException => "plugin_session_stale",
+                DocumentFileOperationException { Code: "DOCUMENT_SESSION_STALE" } => "plugin_session_stale",
+                DocumentFileOperationException => "plugin_request_failed",
+                OperationCanceledException when request?.Method.StartsWith("documentDiff.", StringComparison.Ordinal) == true &&
+                    (diffClosed || state?.Lifetime.IsCancellationRequested == true) &&
+                    state?.Cancelled.ContainsKey(requestId ?? "") != true => "plugin_session_stale",
                 OperationCanceledException when state?.Cancelled.ContainsKey(requestId ?? "") == true => "plugin_cancel_requested",
                 OperationCanceledException => "plugin_timeout",
                 _ => "plugin_capability_invalid",
@@ -728,7 +766,7 @@ internal sealed partial class PluginSurfaceApi : IDisposable
         ReleaseDataIo(token);
         ReleaseOutputs(token);
         if (_states.TryRemove(token, out var state))
-        { state.Lifetime.Cancel(); state.Lifetime.Dispose(); foreach (var plan in state.Plans.Values) { ReleaseImportSource(plan.Source); TrackCleanup(DropAttachmentStagesAsync(state.Identity, plan.Attachments)); } state.Plans.Clear(); state.Cursors.Clear(); state.Datasets.Clear(); state.Snapshots.Clear(); }
+        { state.Lifetime.Cancel(); state.Lifetime.Dispose(); foreach (var diff in state.DocumentDiffs.Values) ReleaseDocumentDiff(state, diff); foreach (var plan in state.Plans.Values) { ReleaseImportSource(plan.Source); TrackCleanup(DropAttachmentStagesAsync(state.Identity, plan.Attachments)); } state.Plans.Clear(); state.Cursors.Clear(); state.Datasets.Clear(); state.Snapshots.Clear(); }
     }
     public void Dispose() { _datasetExpiry.Dispose(); _surfaces.Closed -= RetireState; foreach (string token in _states.Keys) Retire(token); _ = DisposeHttpAsync(); }
     private void TrackCleanup(Task cleanup)
@@ -767,6 +805,8 @@ internal sealed partial class PluginSurfaceApi : IDisposable
         internal ConcurrentDictionary<string, Snapshot> Snapshots { get; } = new();
         /// <summary>In-flight snapshot.open reservations; guarded by the snapshot gate, never by this object.</summary>
         internal int SnapshotOpens { get; set; }
+        internal ConcurrentDictionary<Guid, OwnedDocumentDiff> DocumentDiffs { get; } = new();
+        internal int DocumentDiffOpens { get; set; }
         internal ConcurrentDictionary<string, Plan> Plans { get; } = new();
     }
 }

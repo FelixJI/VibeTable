@@ -13,7 +13,7 @@ using VibeTable.Infrastructure.PocketBase;
 namespace VibeTable.Desktop.Tests;
 
 [TestClass]
-public sealed class PluginSurfaceApiTests
+public sealed partial class PluginSurfaceApiTests
 {
     internal const string DatasetBody = """{"contract":"vibetable.plugin-dataset.v1","scope":[{"query":{"contract":"vibetable.plugin-query.v2","collection":"orders","fields":["id","amount"]},"groupBy":[],"sums":[]}],"versions":{"orders":{"schemaRevision":"s1","dataRevision":1,"clockPeriod":"","computed":{}}},"sources":[{"collection":"orders","fields":["id","amount"],"computedFields":[],"items":[{"id":"a","amount":"9007199254740993.01"},{"id":"b","amount":"0.01"}],"filteredRows":2,"totalRows":2,"complete":true,"summary":{"count":2,"complete":true,"sums":[{"field":"amount","value":"9007199254740993.02","complete":true}],"groups":[]}}]}""";
     private const string DatasetRequest = """{"contract":"vibetable.plugin-dataset.v1","sources":[]}""";
@@ -2507,7 +2507,8 @@ public sealed class PluginSurfaceApiTests
         private readonly ProductAuthorityEpoch _authority = new();
         private string? _taskId;
         internal string TaskId => _taskId!;
-        internal Fixture(PluginProjectContext? context = null, string actionId = "save", string risk = "destructive", string presentation = "surface", string phase = PluginSurfacePhases.Foreground)
+        internal Fixture(PluginProjectContext? context = null, string actionId = "save", string risk = "destructive", string presentation = "surface", string phase = PluginSurfacePhases.Foreground,
+            WorkspaceDocumentOsAdapter? documents = null)
         {
             Context = context ?? Context;
             _authority.Transition(Context);
@@ -2526,7 +2527,7 @@ public sealed class PluginSurfaceApiTests
                     BeforeGenerationUse?.Invoke();
                     return _generationCurrent && action();
                 });
-            Api = new(Surfaces, Tasks, () => _generation, this, Http,
+            Api = new(Surfaces, Tasks, () => _generation, this, Http, documents: () => documents,
                 preparePrint: (surface, _, token) => PreparePrint(surface, token),
                 showPrint: () => { Prints++; OnPrint?.Invoke(); },
                 releasePrint: _ => { PrintReleases++; return Task.CompletedTask; },

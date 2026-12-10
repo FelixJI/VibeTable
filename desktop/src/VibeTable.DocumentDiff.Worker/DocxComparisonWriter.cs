@@ -32,7 +32,7 @@ internal static class DocxComparisonWriter
         {
             foreach (DocumentDiffChange change in details.Changes)
             {
-                byte[] line = JsonSerializer.SerializeToUtf8Bytes(change, JsonOptions);
+                byte[] line = DocumentDiffChangeIndex.Serialize(change);
                 if (line.Length + 1 > 64 * 1024 - 1024 || index.Position + line.Length + 1 > 64L * 1024 * 1024)
                     throw new DiffBudgetExceededException();
                 await index.WriteAsync(line).ConfigureAwait(false);

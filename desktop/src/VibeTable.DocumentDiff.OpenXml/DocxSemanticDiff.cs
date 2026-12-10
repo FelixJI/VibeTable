@@ -36,6 +36,13 @@ internal static class DocxSemanticDiff
         { return DocumentDiffOutcome.Failed(DocumentDiffFailureKind.Io); }
     }
 
+    internal static async Task<string?> ReadContextAsync(DocumentContentSource source,
+        DocumentDiffLocation location, CancellationToken token)
+    {
+        using var package = await DocxPackageReader.OpenAsync(source, token).ConfigureAwait(false);
+        return new Comparison(token).ReadBodyContext(DocxPartSelection.Read(package, token), location);
+    }
+
     private sealed class Comparison(CancellationToken token)
     {
         private readonly List<DocumentDiffChange> _changes = [];
@@ -48,6 +55,19 @@ internal static class DocxSemanticDiff
         private int _revisionId;
         private int _rawCount;
         public bool Truncated { get; set; }
+
+        public string? ReadBodyContext(DocxPartSelection selection, DocumentDiffLocation location)
+        {
+            CountSelection(selection);
+            var body = selection.MainDocument.Root!.Element(W + "body");
+            var paragraphs = Read(body, DocumentDiffPart.Body, 0);
+            if (location.ParagraphIndex is int index)
+                return index < paragraphs.Count && paragraphs[index].Location == location
+                    ? paragraphs[index].Text : null;
+            if (location.TableIndex is not int tableIndex || tableIndex >= Tables(body).Length) return null;
+            var table = Tables(body)[tableIndex];
+            return string.Join("\n", paragraphs.Where(p => p.Element.Ancestors().Contains(table)).Select(p => p.Text));
+        }
 
         public void Compare(DocxPartSelection before, DocxPartSelection after)
         {
@@ -118,8 +138,11 @@ internal static class DocxSemanticDiff
                 string oldShape = i < oldTables.Length ? TableShape(oldTables[i]) : "";
                 string newShape = i < newTables.Length ? TableShape(newTables[i]) : "";
                 if (oldShape != newShape)
-                    Add(DocumentDiffChangeKind.Table, new(part, sectionIndex: section, tableIndex: i),
-                        ShapeSnippet(oldShape), ShapeSnippet(newShape));
+                {
+                    var location = new DocumentDiffLocation(part, sectionIndex: section, tableIndex: i);
+                    Add(DocumentDiffChangeKind.Table, location, ShapeSnippet(oldShape), ShapeSnippet(newShape),
+                        BodyContext(i < oldTables.Length ? location : null, i < newTables.Length ? location : null));
+                }
             }
         }
 
@@ -232,23 +255,30 @@ internal static class DocxSemanticDiff
             return output.AsReadOnly();
         }
 
+        private static DocumentDiffSourceContext? BodyContext(DocumentDiffLocation? before, DocumentDiffLocation? after)
+        {
+            if ((after ?? before)?.Part != DocumentDiffPart.Body) return null;
+            return new(DocumentDiffSourceKind.Paragraph, before is null ? null : new(before), after is null ? null : new(after));
+        }
+
         private void CompareParagraph(Paragraph? before, Paragraph? after, bool coarse = false)
         {
             token.ThrowIfCancellationRequested();
             var location = after?.Location ?? before!.Location;
+            var context = BodyContext(before?.Location, after?.Location);
             string oldText = before?.Text ?? "";
             string newText = after?.Text ?? "";
             if (before is null || after is null)
             {
                 if (oldText.Length == 0 && newText.Length == 0)
-                { Add(DocumentDiffChangeKind.Other, location, null, null); return; }
+                { Add(DocumentDiffChangeKind.Other, location, null, null, context); return; }
             }
             if (coarse)
             {
                 Add(oldText.Length == 0 ? DocumentDiffChangeKind.Insert : newText.Length == 0
                         ? DocumentDiffChangeKind.Delete : DocumentDiffChangeKind.Replace, location,
                     Snippet(before?.Runs, DocumentDiffRichRunRole.Deleted),
-                    Snippet(after?.Runs, DocumentDiffRichRunRole.Inserted));
+                    Snippet(after?.Runs, DocumentDiffRichRunRole.Inserted), context);
                 return;
             }
             int budget = TakeCells(CjkDiffTokenizer.Tokenize(oldText).ToArray(), CjkDiffTokenizer.Tokenize(newText).ToArray());
@@ -268,12 +298,12 @@ internal static class DocxSemanticDiff
                 var oldSnippet = Clip(change.Before);
                 var newSnippet = Clip(change.After);
                 _changes.Add(new(change.ChangeId, SnippetKind(change.Kind, oldSnippet, newSnippet),
-                    change.Location, oldSnippet, newSnippet, change.Confidence));
+                    change.Location, oldSnippet, newSnippet, change.Confidence) { SourceContext = context });
             }
             if (before is not null && after is not null && CanonicalParagraph(before.Element.Element(W + "pPr"))
                 != CanonicalParagraph(after.Element.Element(W + "pPr")))
                 Add(oldText.Length > 0 && newText.Length > 0 ? DocumentDiffChangeKind.Format : DocumentDiffChangeKind.Other,
-                    location, ParagraphFormattingSnippet(before), ParagraphFormattingSnippet(after));
+                    location, ParagraphFormattingSnippet(before), ParagraphFormattingSnippet(after), context);
         }
 
         private DocumentDiffRichSnippet? ParagraphFormattingSnippet(Paragraph paragraph)
@@ -343,11 +373,12 @@ internal static class DocxSemanticDiff
         }
 
         private void Add(DocumentDiffChangeKind kind, DocumentDiffLocation location,
-            DocumentDiffRichSnippet? before, DocumentDiffRichSnippet? after)
+            DocumentDiffRichSnippet? before, DocumentDiffRichSnippet? after, DocumentDiffSourceContext? context = null)
         {
             _rawCount = checked(_rawCount + (kind == DocumentDiffChangeKind.Replace ? 2 : 1));
             if (_changes.Count == MaxGroups) { Truncated = true; return; }
-            _changes.Add(new(Guid.NewGuid(), SnippetKind(kind, before, after), location, before, after, DocumentDiffConfidence.Normalized));
+            _changes.Add(new(Guid.NewGuid(), SnippetKind(kind, before, after), location, before, after, DocumentDiffConfidence.Normalized)
+                { SourceContext = context });
         }
 
         private static DocumentDiffChangeKind SnippetKind(DocumentDiffChangeKind kind,

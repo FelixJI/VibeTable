@@ -12,6 +12,25 @@ public sealed class DocxSemanticDiffTests
     private const string R = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
 
     [TestMethod]
+    public async Task BodyTableContextReturnsFullParagraphFromActualSide()
+    {
+        string prefix = new('文', 2300);
+        var before = Package(Body(P("stable"), Table(Cell(P(prefix + "旧尾")))));
+        var after = Package(Body(P("insert"), P("stable"), Table(Cell(P(prefix + "新尾")))));
+        var outcome = await DocxSemanticDiff.CompareAsync(new(before, after), default);
+        var edit = outcome.Details!.Changes.Single(c => c.Location.TableIndex == 0);
+        edit = DocumentDiffChangeIndex.Deserialize(Encoding.UTF8.GetString(DocumentDiffChangeIndex.Serialize(edit)));
+        var left = await OpenXmlDocumentDiffEngine.ReadChangeContextAsync(DocumentDiffFormat.Docx, edit, true, before, 4096, default);
+        var right = await OpenXmlDocumentDiffEngine.ReadChangeContextAsync(DocumentDiffFormat.Docx, edit, false, after, 4096, default);
+        Assert.AreEqual(prefix + "旧尾", left.Text);
+        Assert.AreEqual(prefix + "新尾", right.Text);
+        Assert.AreEqual(1, left.Location.ParagraphIndex);
+        Assert.AreEqual(2, right.Location.ParagraphIndex);
+        Assert.AreEqual(0, right.Location.ColumnIndex);
+        Assert.AreEqual(0, right.Location.RowIndex);
+    }
+
+    [TestMethod]
     public async Task CjkCharactersAlignAcrossRunsAndKeepBothDirectStyles()
     {
         string prefix = new('中', 300);

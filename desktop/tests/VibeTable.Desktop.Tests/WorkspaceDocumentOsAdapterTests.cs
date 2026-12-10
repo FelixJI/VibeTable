@@ -9,7 +9,7 @@ using VibeTable.Workspace.Diff;
 namespace VibeTable.Desktop.Tests;
 
 [TestClass]
-public sealed class WorkspaceDocumentOsAdapterTests
+public sealed partial class WorkspaceDocumentOsAdapterTests
 {
     [TestMethod]
     public void DocumentControllerHandlesOnlyTheClosedBrowseAndDiffUnion()
@@ -1813,7 +1813,7 @@ public sealed class WorkspaceDocumentOsAdapterTests
             : Path.Combine(repo, "desktop/src/VibeTable.Desktop/bin", configuration,
                 "net10.0-windows/resources/document-diff/VibeTable.DocumentDiff.Worker.exe");
         var coordinator = new WorkspaceDocumentDiffCoordinator(new FakeEpochLeaseSource(),
-            new InspectingDiffEngine(), broker, worker);
+            new InspectingDiffEngine(), broker, worker, retainContext: true);
         var compared = await coordinator.CompareAsync(binding, capabilities.Resolve(handle, "diff", WorkspaceId, 7),
             handle, "44444444-4444-4444-8444-444444444444", RevisionId.ToString("D"), CancellationToken.None);
         if (mode == "ready")
@@ -1828,6 +1828,13 @@ public sealed class WorkspaceDocumentOsAdapterTests
             Assert.IsNotNull(page.Page.NextCursor);
             var next = await coordinator.ReadPageAsync(binding, new(compared.Session.SessionId, page.Page.NextCursor, 50), CancellationToken.None);
             Assert.AreEqual(2, next.Page!.Changes.Count);
+            DocumentDiffChange change = page.Page.Changes.Concat(next.Page.Changes).First(c => c.SourceContext?.After is not null);
+            var context = await coordinator.ReadChangeContextAsync(binding, compared.Session.SessionId, change.ChangeId,
+                false, 4096, CancellationToken.None);
+            JsonElement wire = JsonSerializer.SerializeToElement(context, new JsonSerializerOptions(JsonSerializerDefaults.Web));
+            Assert.AreEqual("available", wire.GetProperty("status").GetString());
+            Assert.AreEqual(JsonValueKind.Null, wire.GetProperty("sourceRange").ValueKind);
+            Assert.IsFalse(string.IsNullOrEmpty(wire.GetProperty("text").GetString()));
             coordinator.CloseSession(compared.Session.SessionId);
         }
         else

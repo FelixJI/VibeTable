@@ -30,7 +30,7 @@ internal static partial class XlsxSemanticDiff
         @"(?:[Zz]|[+-][0-9]{2}:[0-9]{2})$", RegexOptions.CultureInvariant | RegexOptions.NonBacktracking);
 
     private sealed record Cell(string Address, int Row, int Column, string Value,
-        string? Formula, string? Cache, string Style);
+        string? Formula, string? Cache, string Style, string? SourceValue, string? SourceFormula);
     private sealed record Sheet(string Name, uint Id, string Target, int Order, string Visibility,
         Dictionary<string, Cell> Cells, SortedSet<string> Merges,
         SortedSet<int> HiddenRows, List<(int Min, int Max)> HiddenColumns);
@@ -259,7 +259,7 @@ internal static partial class XlsxSemanticDiff
                     XElement? inline = Only(element, "is");
                     XElement? formula = Only(element, "f");
                     string type = (string?)element.Attribute("t") ?? "n";
-                    string cellValue = Value(type, value, inline, shared);
+                    string cellValue = Value(type, value, inline, shared, out string? sourceValue);
                     Consume(cellValue);
                     string? formulaValue = null;
                     string? cache = null;
@@ -289,7 +289,8 @@ internal static partial class XlsxSemanticDiff
                         cache = value is null ? "missing" : cellValue;
                         cellValue = type is "s" or "str" ? "text" : TypeName(type);
                     }
-                    if (!cells.TryAdd(address, new(address, r, column, cellValue, formulaValue, cache, styles[styleIndex])))
+                    if (!cells.TryAdd(address, new(address, r, column, cellValue, formulaValue, cache,
+                        styles[styleIndex], sourceValue, formula?.Value)))
                         throw new InvalidDataException("Duplicate cell address.");
                 }
             }
@@ -550,7 +551,7 @@ internal static partial class XlsxSemanticDiff
         "b" => "boolean", "e" => "error", "d" => "date",
         _ => throw new InvalidDataException("Invalid cell type."),
     };
-    private static string Value(string type, XElement? value, XElement? inline, List<string> shared)
+    private static string Value(string type, XElement? value, XElement? inline, List<string> shared, out string? sourceValue)
     {
         string name = TypeName(type);
         if (value?.HasElements == true || value is not null && inline is not null)
@@ -558,15 +559,17 @@ internal static partial class XlsxSemanticDiff
         if (type == "inlineStr")
         {
             if (value is not null || inline is null) throw new InvalidDataException("Missing inline string.");
-            return "text: " + Text(inline);
+            sourceValue = Text(inline);
+            return "text: " + sourceValue;
         }
         if (inline is not null) throw new InvalidDataException("Unexpected inline string.");
+        sourceValue = value?.Value;
         if (value is null) return name + ": <empty>";
         string raw = value.Value;
         return name + ": " + (type switch
         {
-            "s" => shared[Index(raw, shared.Count - 1, zero: true)],
-            "str" => DecodeString(raw),
+            "s" => sourceValue = shared[Index(raw, shared.Count - 1, zero: true)],
+            "str" => sourceValue = DecodeString(raw),
             "n" => Number(raw),
             "b" => Boolean(raw) ? "true" : "false",
             "e" => raw is "#NULL!" or "#DIV/0!" or "#VALUE!" or "#REF!" or "#NAME?" or "#NUM!" or

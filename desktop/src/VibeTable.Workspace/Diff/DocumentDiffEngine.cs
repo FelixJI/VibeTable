@@ -242,7 +242,11 @@ public sealed class DocumentDiffEngine : IDocumentDiffEngine
                 new DocumentDiffLocation(DocumentDiffPart.Body, paragraphIndex: edit.OldStart),
                 Snippet(removed, DocumentDiffRichRunRole.Deleted, previous, next, ref truncated),
                 Snippet(added, DocumentDiffRichRunRole.Inserted, previous, next, ref truncated),
-                DocumentDiffConfidence.Exact));
+                DocumentDiffConfidence.Exact)
+            {
+                SourceContext = new(DocumentDiffSourceKind.Lines, Anchor(edit.OldStart, removed.Count),
+                    Anchor(edit.NewStart, added.Count)),
+            });
         }
 
         var outcome = changes.Count == 0
@@ -252,6 +256,28 @@ public sealed class DocumentDiffEngine : IDocumentDiffEngine
             DocumentDiffFormat.Text, changes.ToArray(), new DocumentDiffCoverage(
                 [new(DocumentDiffCoverageArea.VisibleText, DocumentDiffCoverageStatus.Covered)],
                 truncated)) };
+    }
+
+    private static DocumentDiffSourceAnchor? Anchor(int start, int count) => count == 0 ? null
+        : new(new DocumentDiffLocation(DocumentDiffPart.Body, paragraphIndex: start), count);
+
+    public static async Task<(string? Text, bool BudgetExceeded)> ReadChangedLinesAsync(DocumentContentSource source,
+        DocumentDiffSourceAnchor anchor, CancellationToken cancellationToken)
+    {
+        if (anchor.Location.Part != DocumentDiffPart.Body || anchor.Location.ParagraphIndex is not int start ||
+            anchor.LineCount <= 0) return (null, false);
+        await using var stream = await source.OpenReadAsync(cancellationToken).ConfigureAwait(false);
+        var separators = new List<string>();
+        var lines = await ReadLinesAsync(stream, cancellationToken, separators).ConfigureAwait(false);
+        if (lines is null) return (null, true);
+        if (start > lines.Count - anchor.LineCount) return (null, false);
+        var text = new StringBuilder(lines[start]);
+        for (int offset = 1; offset < anchor.LineCount; offset++)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            text.Append(separators[start + offset - 1]).Append(lines[start + offset]);
+        }
+        return (text.ToString(), false);
     }
 
     private static DocumentDiffOutcome LimitedTextComparison()
@@ -269,7 +295,8 @@ public sealed class DocumentDiffEngine : IDocumentDiffEngine
 
     private static async Task<List<string>?> ReadLinesAsync(
         Stream stream,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        List<string>? separators = null)
     {
         using var reader = new StreamReader(
             stream,
@@ -314,6 +341,7 @@ public sealed class DocumentDiffEngine : IDocumentDiffEngine
                         if (previousWasCarriageReturn)
                         {
                             previousWasCarriageReturn = false;
+                            if (separators is not null) separators[^1] = "\r\n";
                             continue;
                         }
 
@@ -321,6 +349,7 @@ public sealed class DocumentDiffEngine : IDocumentDiffEngine
                         {
                             return null;
                         }
+                        separators?.Add("\n");
 
                         continue;
                     }
@@ -332,6 +361,7 @@ public sealed class DocumentDiffEngine : IDocumentDiffEngine
                             return null;
                         }
 
+                        separators?.Add("\r");
                         previousWasCarriageReturn = true;
                         continue;
                     }

@@ -609,6 +609,7 @@ public sealed record DocumentDiffChange
         Confidence = confidence;
     }
 
+    [JsonIgnore] public DocumentDiffSourceContext? SourceContext { get; set; }
     [JsonPropertyName("changeId")] public Guid ChangeId { get; }
     [JsonPropertyName("kind")] public DocumentDiffChangeKind Kind { get; }
     [JsonPropertyName("location")] public DocumentDiffLocation Location { get; }

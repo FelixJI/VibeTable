@@ -15,6 +15,7 @@ import { exerciseSdkExamples, waitForDurableActionTerminal } from "./plugin_sdk_
 import { runPluginApplications, runHeadlessBudget, commitInspectedApplicationUpgrade, nativePluginInput } from "./plugin_applications.mjs";
 import { runApplicationSecurity, selectExpectedPluginSecurityConsoleEntries } from "./plugin_application_security.mjs";
 import { runPluginSurfaceApi } from "./plugin_surface_api.mjs";
+import { installDocumentDiffPlugin, openPluginDiff, startDocumentDiffPlugin, verifyPluginTextDiff } from "./plugin_document_diff.mjs";
 import { seedSnapshotPluginWorkspace, captureImportedSnapshotWorkspace, sourceRetainedSnapshotPackages, resumeWorkspaceSnapshotPackage } from "./workspace_snapshot_package.mjs";
 import fs from "node:fs/promises";
 import { execFileSync } from "node:child_process";
@@ -8717,7 +8718,9 @@ async function scenario14(page, recorder, _network, runtime, shell = waitForShel
 
 async function qualifyDocumentDiff(page, recorder, runtime) {
   const qualifiedFiles = [];
+  await installDocumentDiffPlugin(page, recorder, runtime);
   const sourcePath = path.join(runtime.controlsDir, "document-diff-source.txt");
+  const artifactRoot = path.join(runtime.dataRoot, "shell", "document-diff");
   // The 153-line edited tail takes the full text beyond the old LCS matrix budget.
   const prefix = Array.from({ length: 10_000 - 153 }, (_, index) => `共同正文 ${index}`);
   const beforeLines = [...prefix, "deleted-only", "start"];
@@ -8726,6 +8729,11 @@ async function qualifyDocumentDiff(page, recorder, runtime) {
     beforeLines.push(`old ${index}`, `anchor ${index}`);
     afterLines.push(`new ${index}`, `anchor ${index}`);
   }
+  // A 128-code-unit slice would split the emoji in these replacement lines.
+  const beforeContextIndex = beforeLines.length - 2;
+  const afterContextIndex = afterLines.length - 2;
+  beforeLines[beforeContextIndex] = "old 74 ".padEnd(127, "a") + "😀" + "甲".repeat(2600) + "旧版结尾";
+  afterLines[afterContextIndex] = "new 74 ".padEnd(127, "b") + "😀" + "乙".repeat(2600) + "新版结尾";
   beforeLines.push("end");
   afterLines.push("end", "inserted-only");
   await fs.writeFile(sourcePath, `${beforeLines.join("\n")}\n`, "utf8");
@@ -8808,6 +8816,7 @@ async function qualifyDocumentDiff(page, recorder, runtime) {
       && completed.payload?.session?.summary?.totalChangeGroups === 0
       && (await resultAlert.innerText()).trim().length > 0,
   { completed, text: await resultAlert.innerText() });
+  await closeDocumentDiffThroughUi(page, completed.payload.session.sessionId);
 
   // The picker source is a synthetic fixture; immutable workspace revisions are never edited.
   await fs.writeFile(sourcePath, `${afterLines.join("\n")}\n`, "utf8");
@@ -8820,6 +8829,19 @@ async function qualifyDocumentDiff(page, recorder, runtime) {
   recorder.check("host picker upgrade registers the synthetic changed revision",
     typeof effectiveRevisionId === "string" && effectiveRevisionId !== restored.result?.revisionId,
   { upgraded: upgraded.result });
+  const plugin = await startDocumentDiffPlugin(page);
+  await page.getByTestId("nav-files").click();
+  await workspace.waitFor({ state: "visible", timeout: 30_000 });
+  const pluginSession = await openPluginDiff(page, recorder, plugin, {
+    documentId: document.documentId, historicalRevisionId, effectiveRevisionId,
+  });
+  const pluginPage = await plugin.call("page", { sessionId: pluginSession.sessionId, limit: 7 });
+  recorder.check("the installed SDK starts with a bounded page before the built-in compare is opened",
+    pluginPage.sessionId === pluginSession.sessionId && pluginPage.changes.length === 7
+      && typeof pluginPage.nextCursor === "string", { pluginPage });
+  const pluginArtifacts = await fs.readdir(artifactRoot);
+  recorder.check("the plugin retains an independent comparison artifact directory",
+    pluginArtifacts.length === 1, { pluginArtifacts });
   await refreshDocumentRow("document-diff-source.txt", refreshedHandleAttribute);
   const changedRow = page.locator('[data-testid^="document-row-"]').filter({ hasText: "document-diff-source.txt" });
   entryHandle = (await changedRow.getAttribute("data-testid"))?.replace(/^document-row-/u, "");
@@ -8856,8 +8878,11 @@ async function qualifyDocumentDiff(page, recorder, runtime) {
   } finally {
     await fs.writeFile(pickerControl, previousSource);
   }
-  await page.getByTestId("diff-next-page").click();
-  await page.waitForFunction(() => document.querySelectorAll("[data-change-id]").length === 77);
+  while (await page.getByTestId("diff-next-page").count()) {
+    const previous = await page.locator("[data-change-id]").count();
+    await page.getByTestId("diff-next-page").click();
+    await page.waitForFunction(count => document.querySelectorAll("[data-change-id]").length > count, previous);
+  }
   const ids = await page.locator("[data-change-id]").evaluateAll(nodes => nodes.map(node => node.getAttribute("data-change-id")));
   const report = JSON.parse(reports.json);
   recorder.check("the 10000-line report preserves absolute source locations",
@@ -8888,10 +8913,19 @@ async function qualifyDocumentDiff(page, recorder, runtime) {
   const expired = await rawBridgeRequest(page, "document.diffPageRequested", {
     sessionId: closed.payload.sessionId, cursor: null, limit: 50,
   }, 30_000, ["document.diffPageCompleted"]);
-  const artifactRoot = path.join(runtime.dataRoot, "shell", "document-diff");
-  const remaining = fsSync.existsSync(artifactRoot) ? await fs.readdir(artifactRoot) : [];
-  recorder.check("closed session expires and removes all known comparison artifacts",
-    expired.payload?.failure === "sessionExpired" && remaining.length === 0, { expired, remaining });
+  const remaining = await fs.readdir(artifactRoot);
+  recorder.check("closing the built-in comparison expires its session and leaves only the plugin artifacts",
+    expired.payload?.failure === "sessionExpired" && isDeepStrictEqual(remaining, pluginArtifacts),
+    { expired, remaining, pluginArtifacts });
+  await page.getByTestId("diff-details").waitFor({ state: "hidden", timeout: 30_000 });
+  await verifyPluginTextDiff(recorder, plugin, pluginSession, pluginPage, report, {
+    before: { index: beforeContextIndex, text: beforeLines[beforeContextIndex] },
+    after: { index: afterContextIndex, text: afterLines[afterContextIndex] },
+  });
+  const afterPluginClose = await fs.readdir(artifactRoot);
+  recorder.check("closing the plugin comparison also removes its retained comparison artifacts",
+    afterPluginClose.length === 0, { afterPluginClose });
+  await plugin.finish();
 
   const staleRefreshMarker = new Date().toISOString();
   const staleAdvance = await rawWorkspaceV2Request(page, "fileHistory.restore", {

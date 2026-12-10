@@ -303,6 +303,37 @@ if (after.stale!.length) throw new Error("读取期间来源已变化，请重�
 - 整批固定一次公式求值时刻并共享依赖图缓存。`clockPeriod` 只反映投影中公式及其同表依赖引用的时钟。
   单个来源没有时钟引用时为 `""`。
 
+## 插件读取文档版本差异
+
+在已安装且启用的插件页面中，`client.documentDiff.open` 接受当前工作区文件历史中的 `documentId`、`historicalRevisionId` 和 `effectiveRevisionId`。插件可以单独发起比较，内置比较窗口可以保持关闭。结果中的 `coverage`、`fidelity` 和 `warnings` 描述本次比较能覆盖的内容。旧宿主返回 `plugin_api_unsupported` 时，插件应提示该能力不可用。
+
+```ts
+const { sessionId } = await client.documentDiff.open({
+  documentId, historicalRevisionId, effectiveRevisionId,
+});
+try {
+  let cursor: string | null = null;
+  do {
+    const page = await client.documentDiff.page({ sessionId, cursor, limit: 50 });
+    for (const change of page.changes) {
+      const context = await client.documentDiff.context({
+        sessionId, changeId: change.changeId, side: "after",
+      });
+      if (context.status === "available") {
+        showText(context.text, context.truncated);
+      } else {
+        showMissingContext(context.reason);
+      }
+    }
+    cursor = page.nextCursor;
+  } while (cursor !== null);
+} finally {
+  await client.documentDiff.close({ sessionId });
+}
+```
+
+`before` 对应历史版本，`after` 对应有效版本。上下文返回实际读取的 `revisionId` 和变更位置。对于按行定位的文本，`sourceRange.startLine` 从零开始，`lineCount` 是该侧变更涉及的完整行数，即使返回的文本在第一行内截断也可定位。其他来源使用结构位置，`sourceRange` 为 `null`。需要更长原文时，可指定 `maxCharacters`（默认 4096，上限 8192），并检查 `truncated`。所选侧缺失或提供方无法读取原文时，使用返回的状态和原因展示结果。页面关闭或宿主会话失效后，丢弃旧句柄和游标，再用正式修订引用发起比较。`changeId` 只在当前会话内标识变更；保存报告时，一并记录文档、两侧实际修订、来源位置以及本次取用的上下文。
+
 ## 多来源只读快照：data.openSnapshot
 
 API 3.x 增量能力 `vibetable.plugin-snapshot.v1`（私有 wire `snapshot.open` / `snapshot.page` /

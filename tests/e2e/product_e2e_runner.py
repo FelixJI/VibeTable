@@ -3385,6 +3385,10 @@ def run_scenario(
     ):
         _write_sparse_diff_workbooks(controls_dir)
         _write_amount_diff_documents(controls_dir)
+
+        from tests.e2e.plugin_capability_packages import _pack_example
+
+        _pack_example(ROOT / "tests/e2e/fixtures/document-diff", controls_dir, "document-diff")
     if scenario.id == "18-workspace-search":
         for fixture_name, document_name in (
             ("docx-contract-split", "search-visible.docx"),
