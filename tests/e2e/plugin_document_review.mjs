@@ -17,11 +17,12 @@ const BEFORE = "合同金额100万元，付款日12月10日，验收后付款。
 const AFTER = "合同金额120万元，付款日12月20日，交货后付款。";
 const FORMAT = "仅格式变化的相同正文";
 const DETAIL = "检查金额、付款日期及付款条件的变更。";
-const STOP = "/v1/workflows/tasks/review-cancel/stop";
+const stopPath = task => `/v1/workflows/tasks/${task}/stop`;
 
 async function listenDifyFixture() {
   const requests = [];
   const queued = [];
+  let finishHeld;
   const server = http.createServer(async (request, response) => {
     const received = {
       path: request.url,
@@ -30,7 +31,11 @@ async function listenDifyFixture() {
       closedEarly: false,
     };
     requests.push(received);
-    response.on("close", () => { received.closedEarly = !response.writableEnded; });
+    const started = performance.now();
+    response.on("close", () => {
+      received.closedEarly = !response.writableEnded;
+      received.elapsedMs = Math.round(performance.now() - started);
+    });
     try {
       response.setHeader("Content-Type", "application/json");
       function json(value) { response.end(JSON.stringify(value)); }
@@ -44,8 +49,9 @@ async function listenDifyFixture() {
       }
       const payload = JSON.parse(body);
       received.user = payload.user;
-      if (request.url === STOP) {
-        json({ result: "success" });
+      if (request.url === stopPath("cancel-confirmed") || request.url === stopPath("cancel-lost")) {
+        if (request.url === stopPath("cancel-lost")) response.destroy();
+        else json({ result: "success" });
         return;
       }
       received.mode = payload.response_mode;
@@ -56,12 +62,17 @@ async function listenDifyFixture() {
         return;
       }
       received.case = next;
+      if (next === "timeout") return;
+      if (next === "invalid-json") {
+        response.end('{"data":');
+        return;
+      }
       const source = received.input.sources.find(item => item.after?.text === AFTER);
       const sourceId = next === "invalid-source" ? "unrelated-source" : source?.sourceId;
-      const title = next === "blocking" ? "阻塞审查建议" : "流式审查建议";
+      const title = next === "late" ? "旧版本迟到建议" : next === "blocking" ? "阻塞审查建议" : "流式审查建议";
       const suggestions = next === "empty" || received.input.batch.index > 1 ? [] : [{ sourceId, title, detail: DETAIL }];
       const runId = "workflow-" + requests.length;
-      const taskId = next === "cancel" ? "review-cancel" : "task-" + requests.length;
+      const taskId = next.startsWith("cancel-") ? next : "task-" + requests.length;
       const data = {
         id: runId,
         workflow_id: "synthetic-workflow",
@@ -70,6 +81,17 @@ async function listenDifyFixture() {
         error: next === "failed" ? "fixture workflow failed" : null,
       };
       if (received.mode === "blocking") {
+        if (next === "late") {
+          finishHeld = async () => {
+            if (response.destroyed) throw new Error("held workflow disconnected before its late result");
+            const finished = once(response, "close");
+            json({ task_id: taskId, workflow_run_id: runId, data });
+            await finished;
+            if (!response.writableFinished) throw new Error("held workflow did not deliver its late result");
+            received.finished = true;
+          };
+          return;
+        }
         json({ task_id: taskId, workflow_run_id: runId, data });
         return;
       }
@@ -78,7 +100,7 @@ async function listenDifyFixture() {
         event: name, task_id: taskId, workflow_run_id: runId, data: body,
       })}\r\n\r\n`;
       response.write(event("workflow_started", { id: runId, workflow_id: data.workflow_id }));
-      if (next === "cancel") return;
+      if (next.startsWith("cancel-")) return;
       if (next === "cut-off") {
         response.end();
         return;
@@ -101,6 +123,10 @@ async function listenDifyFixture() {
     origin: "http://127.0.0.1:" + server.address().port,
     requests,
     enqueue(...outcomes) { queued.push(...outcomes); },
+    async finishHeld() {
+      if (!finishHeld) throw new Error("no held workflow response");
+      await finishHeld();
+    },
     async close() {
       const closed = once(server, "close");
       server.close();
@@ -154,6 +180,18 @@ export async function runDocumentReview(page, recorder, runtime, helpers, picker
       await source.evaluate(element => element === document.activeElement)
       && (await source.textContent()).includes(BEFORE)
       && (await source.textContent()).includes(AFTER));
+  }
+  async function assertFormattingSource(sourceId) {
+    const source = frame.locator(`[data-testid="review-source"][data-source-id="${sourceId}"]`);
+    const formatted = await source.locator('details[data-testid="review-source-format"][open]').allInnerTexts();
+    recorder.check("the report displays the 14 pt revision beside its differently styled original",
+      formatted.length === 2 && !/14\s*pt/.test(formatted[0]) && /14\s*pt/.test(formatted[1]),
+    { formatted });
+  }
+  async function waitForFixture(predicate, label) {
+    const deadline = Date.now() + 5000;
+    while (!predicate() && Date.now() < deadline) await delay(50);
+    if (!predicate()) throw new Error(`Dify fixture did not observe ${label}`);
   }
 
   const fixture = await listenDifyFixture();
@@ -243,8 +281,12 @@ export async function runDocumentReview(page, recorder, runtime, helpers, picker
       && terms.after.revisionId === effectiveRevisionId
       && terms.before.location?.part === "body" && Number.isInteger(terms.before.location.paragraphIndex)
       && terms.after.location?.part === "body" && Number.isInteger(terms.after.location.paragraphIndex)
-      && format?.before?.text === FORMAT, { input });
+      && format?.before?.text === FORMAT
+      && format.before.richRuns?.some(run => run.text === FORMAT && run.fontSizePt === null)
+      && format.after.richRuns?.some(run => run.text === FORMAT && run.fontSizePt === 14),
+    { input });
     await assertSuggestion("阻塞审查建议", terms.sourceId);
+    await assertFormattingSource(format.sourceId);
 
     await useMode("streaming");
     const [streamed, streamedLast] = await run(["streaming", "streaming"], "complete");
@@ -268,43 +310,73 @@ export async function runDocumentReview(page, recorder, runtime, helpers, picker
     { saved });
 
     await useMode("blocking");
-    for (const outcomes of [["failed"], ["invalid-source"], ["empty", "empty"]]) {
+    for (const outcomes of [["failed"], ["invalid-json"], ["invalid-source"], ["empty", "empty"]]) {
       await run(outcomes, outcomes[0] === "empty" ? "complete" : "failed");
       recorder.check(`${outcomes[0]} leaves only the deterministic local evidence`,
         await review("suggestion").count() === 0 && (await review("report").textContent()).includes(AFTER));
     }
     await run(["blocking", "failed"], "partial");
     await assertSuggestion("阻塞审查建议", terms.sourceId);
+    await review("timeout").fill("2");
+    await review("configure").click();
+    await uiState("service-status", "ready");
+    const [timedOut] = await run(["timeout"], "failed");
+    await waitForFixture(() => timedOut.closedEarly, "the held request close after timeout");
+    recorder.check("a two-second configured timeout closes the request and retains only local evidence",
+      timedOut.elapsedMs >= 1000 && fixture.requests.at(-1) === timedOut
+      && await review("suggestion").count() === 0
+      && (await review("report").textContent()).includes(AFTER));
+    await review("timeout").fill("20");
     await useMode("streaming");
     await run(["cut-off"], "failed");
     recorder.check("a stream that ends before workflow_finished still permits local evidence review",
       await review("suggestion").count() === 0 && (await review("report").textContent()).includes(AFTER));
-    const requestCount = fixture.requests.length;
-    fixture.enqueue("cancel");
-    await review("run").click();
-    await frame.locator('[data-testid="review-status"][data-has-task="true"]').waitFor({ timeout: 15000 });
-    await review("cancel").click();
-    await phase("cancelled");
-    await frame.locator('[data-testid="review-status"][data-remote-stop="confirmed"]').waitFor({ timeout: 15000 });
-    const cancellation = fixture.requests.find(request => request.case === "cancel");
-    const stop = fixture.requests.filter(request => request.path === STOP);
-    const deadline = Date.now() + 5000;
-    while (!cancellation?.closedEarly && Date.now() < deadline) await delay(50);
-    recorder.check("local streaming cancellation closes transport and sends exactly one stop with the original user",
-      cancellation?.closedEarly && stop.length === 1 && stop[0].method === "POST"
-      && stop[0].authorized && stop[0].user === cancellation.user && cancellation.user === blocked.user
-      && fixture.requests.length === requestCount + 2);
+    for (const [task, status] of [["cancel-confirmed", "confirmed"], ["cancel-lost", "failed"]]) {
+      const requestCount = fixture.requests.length;
+      fixture.enqueue(task);
+      await review("run").click();
+      await frame.locator('[data-testid="review-status"][data-has-task="true"]').waitFor({ timeout: 15000 });
+      await review("cancel").click();
+      await phase("cancelled");
+      await frame.locator(`[data-testid="review-status"][data-remote-stop="${status}"]`).waitFor({ timeout: 15000 });
+      const cancellation = fixture.requests.find(request => request.case === task);
+      const stop = fixture.requests.filter(request => request.path === stopPath(task));
+      await waitForFixture(() => cancellation?.closedEarly, "the locally cancelled stream close");
+      recorder.check(`local cancellation reports the ${status} stop receipt without replaying either request`,
+        stop.length === 1 && stop[0].method === "POST" && (status !== "failed" || stop[0].closedEarly)
+        && stop[0].authorized && stop[0].user === cancellation.user && cancellation.user === blocked.user
+        && fixture.requests.length === requestCount + 2);
+      await review("open").click();
+      await phase("ready");
+    }
 
-    await page.getByTestId("plugin-app-return").click();
     const afterReview = await readTree();
     recorder.check("analysis and native save preserve materialized bytes, the same revision tree and effective pointer",
       isDeepStrictEqual(beforeReview, afterReview)
       && (await fs.readFile(materialized)).equals(await fs.readFile(control("review-after.docx"))),
     { beforeReview, afterReview });
-    await goToFiles();
-    await historyUi(page, DOC, effectiveRevisionId);
-    const restored = await replicaUiMethod(page, recorder, "fileHistory.restore", () =>
-      originalRow.getByRole("button", { name: /^(用此内容创建新版|Create version with this content)$/ }).click());
+    await useMode("blocking");
+    const beforeLate = fixture.requests.length;
+    fixture.enqueue("late");
+    await review("run").click();
+    await waitForFixture(() => fixture.requests.at(-1)?.case === "late", "the held workflow start");
+    const late = fixture.requests.at(-1);
+    // Use the same public restore command as the version tree while its plugin frame stays mounted.
+    const restored = await rawWorkspaceV2Request(page, "fileHistory.restore", {
+      documentId, expectedEffectiveRevisionId: effectiveRevisionId, historicalRevisionId,
+    });
+    const newEffectiveRevisionId = restored.result?.revisionId;
+    recorder.check("a real workspace restore advances authority while the old-version request is held",
+      Boolean(newEffectiveRevisionId) && newEffectiveRevisionId !== effectiveRevisionId
+      && (await readTree()).effectiveRevisionId === newEffectiveRevisionId
+      && isDeepStrictEqual(late.input.pair, pair), { restored });
+    await phase("running");
+    await fixture.finishHeld();
+    await phase("stale");
+    recorder.check("the same plugin surface rejects a successfully delivered late old-version suggestion",
+      late.finished && fixture.requests.length === beforeLate + 1 && await review("suggestion").count() === 0);
+
+    await page.getByTestId("plugin-app-return").click();
     await openPlugin();
     await review("pair-json").fill(JSON.stringify(pair));
     await review("open").click();
@@ -314,9 +386,10 @@ export async function runDocumentReview(page, recorder, runtime, helpers, picker
     await uiState("file-status", "opened");
     await phase("historical");
     await assertSuggestion("流式审查建议", terms.sourceId);
+    await assertFormattingSource(format.sourceId);
     recorder.check("native reopen after the source revision changes uses the saved evidence without a workflow replay",
-      reopened.input === "SendInput" && fixture.requests.length === requestCount + 2
-      && restored.result.revisionId !== pair.effectiveRevisionId && isDeepStrictEqual(
+      reopened.input === "SendInput" && fixture.requests.length === beforeLate + 1
+      && newEffectiveRevisionId !== pair.effectiveRevisionId && isDeepStrictEqual(
         JSON.parse(await fs.readFile(control(REPORT), "utf8")), report), { reopened });
 
     await page.getByTestId("plugin-app-return").click();
@@ -324,10 +397,10 @@ export async function runDocumentReview(page, recorder, runtime, helpers, picker
     await page.locator('button[data-testid="plugin-toggle"].enabled').click();
     await page.getByTestId(NAV).waitFor({ state: "hidden" });
     await goToFiles();
-    const updatedTree = await historyUi(page, DOC, restored.result.revisionId);
+    const updatedTree = await historyUi(page, DOC, newEffectiveRevisionId);
     const disabled = await compare(updatedTree.locator(`[data-revision-id="${effectiveRevisionId}"]`));
     recorder.check("disabling the review plugin leaves local document comparison usable",
-      disabled.historicalRevisionId === effectiveRevisionId && disabled.effectiveRevisionId === restored.result.revisionId
+      disabled.historicalRevisionId === effectiveRevisionId && disabled.effectiveRevisionId === newEffectiveRevisionId
       && disabled.summary.replacements > 0 && disabled.summary.formattingChanges > 0, { disabled });
     await closeDocumentDiffThroughUi(page, disabled.sessionId);
   } finally {

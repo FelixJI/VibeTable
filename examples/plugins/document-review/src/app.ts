@@ -1,7 +1,9 @@
 import { createSurfaceClient, PluginCapabilityError, type DocumentDiffOpenRequest } from "@vibetable/plugin-sdk";
 import type { DifySettings } from "./dify.js";
 import { parseReport, ReviewController, serializeReport, type ReviewReport, type ReviewState } from "./review.js";
-import { endpoint, projectIdentity, readPair, readSettings, SETTINGS_KEY, settingsFor } from "./app-settings.js";
+import {
+  DEFAULT_TIMEOUT_MS, endpoint, projectIdentity, readPair, readSettings, SETTINGS_KEY, settingsFor, waitTimeoutMs,
+} from "./app-settings.js";
 import { renderReport } from "./app-report.js";
 
 const byId = <T extends HTMLElement>(id: string): T => document.getElementById(id) as T;
@@ -51,6 +53,7 @@ function mount(client: ReturnType<typeof createSurfaceClient>): void {
   const origin = byId<HTMLInputElement>("origin");
   const apiPath = byId<HTMLInputElement>("api-path");
   const mode = byId<HTMLSelectElement>("mode");
+  const timeout = byId<HTMLInputElement>("timeout");
   const key = byId<HTMLInputElement>("api-key");
   const serviceStatus = byId<HTMLParagraphElement>("service-status");
   const run = byId<HTMLButtonElement>("run");
@@ -160,7 +163,8 @@ function mount(client: ReturnType<typeof createSurfaceClient>): void {
   pairForm.addEventListener("submit", event => { event.preventDefault(); if (!pairFields.disabled && !open.disabled) void loadPair(); });
 
   function serviceCaption(): string {
-    return settings ? "已配置 · " + settings.origin + settings.apiPath + " · " + modes[settings.mode] : "先配置 Dify 服务即可启动分析。";
+    return settings ? "已配置 · " + settings.origin + settings.apiPath + " · " + modes[settings.mode] +
+      " · 每批最多 " + (settings.timeoutMs ?? DEFAULT_TIMEOUT_MS) / 1000 + " 秒" : "先配置 Dify 服务即可启动分析。";
   }
 
   function fillService(): void {
@@ -168,6 +172,7 @@ function mount(client: ReturnType<typeof createSurfaceClient>): void {
     origin.value = settings.origin;
     apiPath.value = settings.apiPath;
     mode.value = settings.mode;
+    timeout.value = String((settings.timeoutMs ?? DEFAULT_TIMEOUT_MS) / 1000);
   }
 
   serviceForm.addEventListener("input", () => {
@@ -178,8 +183,11 @@ function mount(client: ReturnType<typeof createSurfaceClient>): void {
 
   async function configure(): Promise<void> {
     let address: ReturnType<typeof endpoint>;
-    try { address = endpoint(origin.value, apiPath.value); }
-    catch (error) {
+    let timeoutMs: number;
+    try {
+      address = endpoint(origin.value, apiPath.value);
+      timeoutMs = waitTimeoutMs(timeout.valueAsNumber);
+    } catch (error) {
       setStatus(serviceStatus, "error", error instanceof Error ? error.message : "请核对服务地址和 API 路径。");
       return;
     }
@@ -200,12 +208,13 @@ function mount(client: ReturnType<typeof createSurfaceClient>): void {
       // 宿主将服务名称绑定到 origin。切换地址时需要取得另一个原生服务授权。
       const label = "Dify " + address.origin;
       const name = label.length <= 128 ? label : "Dify 文档审阅 " + crypto.randomUUID();
-      const binding = previous ?? await client.services.configure({ name, origin: address.origin });
+      const binding = previous && !value
+        ? previous : await client.services.configure({ name, origin: address.origin });
       const secretRef = value
         ? (await client.secrets.set({ serviceId: binding.serviceId, name: "workflow-api-key", value })).secretRef
         : previous?.secretRef;
       if (!secretRef) throw new Error("缺少密钥引用。");
-      const next = settingsFor(address, selectedMode, binding.serviceId, secretRef);
+      const next = settingsFor({ ...address, mode: selectedMode, serviceId: binding.serviceId, secretRef, timeoutMs }, settings, Boolean(value));
       await client.storage.set(SETTINGS_KEY, { ...next });
       settings = next;
       serviceDirty = false;
@@ -290,7 +299,9 @@ function mount(client: ReturnType<typeof createSurfaceClient>): void {
     try {
       workspaceId = projectIdentity((await client.context.read()).projectKey);
       try {
-        settings = readSettings(await client.storage.get(SETTINGS_KEY));
+        const loaded = readSettings(await client.storage.get(SETTINGS_KEY));
+        if (loaded?.migratedUser) await client.storage.set(SETTINGS_KEY, { ...loaded.settings });
+        settings = loaded?.settings ?? null;
         fillService();
         setStatus(serviceStatus, settings ? "ready" : "unconfigured", serviceCaption());
       } catch (error) {

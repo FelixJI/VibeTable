@@ -3,7 +3,10 @@ import type { DifySettings } from "./dify.js";
 
 const revisionFields = ["documentId", "historicalRevisionId", "effectiveRevisionId"] as const;
 export const SETTINGS_KEY = "document-review-dify-v1";
-const DIFY_USER = "vibetable-document-review";
+export const DEFAULT_TIMEOUT_MS = 120_000;
+const USER_PREFIX = "vibetable-review-";
+const generatedUser = /^vibetable-review-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+type ReviewSettings = DifySettings & { timeoutMs: number };
 
 function record(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -54,19 +57,39 @@ export function endpoint(originInput: string, pathInput: string): Pick<DifySetti
   return { origin: url.origin, apiPath: path === "/" ? path : path.replace(/\/$/, "") };
 }
 
-export function settingsFor(
-  address: Pick<DifySettings, "origin" | "apiPath">,
-  mode: DifySettings["mode"], serviceId: string, secretRef: string,
-): DifySettings {
-  return { ...address, mode, serviceId, secretRef, user: DIFY_USER };
+export function waitTimeoutMs(seconds: number): number {
+  if (!Number.isInteger(seconds) || seconds < 1 || seconds > DEFAULT_TIMEOUT_MS / 1000) {
+    throw new Error("每批等待时限应为 1～120 秒的整数。");
+  }
+  return seconds * 1000;
 }
 
-export function readSettings(value: unknown): DifySettings | null {
+function newUser(): string {
+  return USER_PREFIX + crypto.randomUUID();
+}
+
+export function settingsFor(input: Omit<ReviewSettings, "user">, previous: DifySettings | null, changedCredential: boolean): ReviewSettings {
+  const sameTarget = previous && previous.origin === input.origin && previous.apiPath === input.apiPath &&
+    previous.serviceId === input.serviceId && previous.secretRef === input.secretRef;
+  const user = sameTarget && !changedCredential ? previous.user : newUser();
+  return { ...input, user };
+}
+
+export function readSettings(value: unknown): { settings: ReviewSettings; migratedUser: boolean } | null {
   if (!record(value) || typeof value.origin !== "string" || typeof value.apiPath !== "string" ||
       typeof value.serviceId !== "string" || !value.serviceId || typeof value.secretRef !== "string" || !value.secretRef ||
-      (value.mode !== "blocking" && value.mode !== "streaming")) return null;
-  try { return settingsFor(endpoint(value.origin, value.apiPath), value.mode, value.serviceId, value.secretRef); }
-  catch { return null; }
+      (value.mode !== "blocking" && value.mode !== "streaming") ||
+      (value.timeoutMs !== undefined && typeof value.timeoutMs !== "number")) return null;
+  try {
+    const address = endpoint(value.origin, value.apiPath);
+    const timeoutMs = value.timeoutMs === undefined ? DEFAULT_TIMEOUT_MS : waitTimeoutMs(value.timeoutMs / 1000);
+    const storedUser = typeof value.user === "string" && generatedUser.test(value.user) ? value.user : null;
+    const settings: ReviewSettings = { ...address, mode: value.mode, serviceId: value.serviceId, secretRef: value.secretRef,
+      timeoutMs, user: storedUser ?? newUser() };
+    return { settings, migratedUser: !storedUser };
+  } catch {
+    return null;
+  }
 }
 
 export function projectIdentity(projectKey: string): string {

@@ -103,6 +103,12 @@ button.primary { border-color: var(--vt-plugin-primary); font-weight: 700; }
 .source > .meta { margin-block-end: 9px; }
 .side { padding: 10px; background: var(--vt-plugin-surface); min-width: 0; }
 .side pre { white-space: pre-wrap; margin-block: 8px 0; font: inherit; }
+.source-format { margin-block-start: 10px; }
+.format-run { padding-block: 8px; border-block-end: 1px solid var(--vt-plugin-border); }
+.format-run:last-child { border-block-end: 0; }
+.format-run dl { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-block: 6px 0; }
+.format-run dt, .format-run dd { display: inline; margin: 0; }
+.format-run dt { margin-inline-end: 4px; color: var(--vt-plugin-text-muted); }
 .suggestion p { white-space: pre-wrap; margin-block: 4px 9px; }
 .suggestion button { color: var(--vt-plugin-text); }
 :root[data-theme="high-contrast"] { forced-color-adjust: auto; }

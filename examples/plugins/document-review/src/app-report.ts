@@ -1,4 +1,4 @@
-import type { DocumentDiffLocation } from "@vibetable/plugin-sdk";
+import type { DocumentDiffLocation, DocumentDiffRichRun } from "@vibetable/plugin-sdk";
 import type { ReviewReport } from "./review.js";
 
 type Source = ReviewReport["sources"][number];
@@ -47,7 +47,46 @@ export function displayLocation(value: DocumentDiffLocation): string {
   return labels.join(" · ");
 }
 
-function displaySide(side: Side, label: string): HTMLElement {
+const runRoles: Record<DocumentDiffRichRun["role"], string> = {
+  context: "上下文", inserted: "新增", deleted: "删除", changed: "修改",
+};
+
+export function describeRun(run: DocumentDiffRichRun): [string, string][] {
+  const flag = (value: boolean | null): string => value === null ? "未知" : value ? "有" : "无";
+  return [
+    ["粗体", flag(run.bold)], ["斜体", flag(run.italic)],
+    ["下划线", flag(run.underline)], ["删除线", flag(run.strike)],
+    ["字号", run.fontSizePt === null ? "未知" : run.fontSizePt + " pt"],
+    ["字体", run.fontFamily ?? "未知"], ["前景色", run.foreground ?? "未知"],
+    ["背景色", run.background ?? "未知"], ["样式", run.styleName ?? "未知"],
+  ];
+}
+
+function displayFormat(side: Side, show: boolean): HTMLElement {
+  const runs = side.richRuns;
+  if (runs === null) return element("p", "宿主未提供此侧的富文本片段。", "meta");
+
+  const format = element("details", undefined, "source-format");
+  format.dataset.testid = "review-source-format";
+  format.open = show;
+  const label = "富文本格式 · " + runs.length + " 个片段" + (side.richRunsTruncated ? "（已截断）" : "");
+  format.append(element("summary", label));
+  for (const run of runs) {
+    const item = element("div", undefined, "format-run");
+    item.append(element("p", runRoles[run.role], "meta"), element("pre", run.text));
+    const properties = element("dl");
+    for (const [name, value] of describeRun(run)) {
+      const property = element("div");
+      property.append(element("dt", name), element("dd", value));
+      properties.append(property);
+    }
+    item.append(properties);
+    format.append(item);
+  }
+  return format;
+}
+
+function displaySide(side: Side, label: string, showFormat: boolean): HTMLElement {
   const panel = element("div", undefined, "side");
   panel.append(element("h4", label), element("p", "修订 " + side.revisionId, "meta"), element("p", displayLocation(side.location), "meta"));
   if (side.sourceRange) {
@@ -64,6 +103,7 @@ function displaySide(side: Side, label: string): HTMLElement {
     const unavailable = side.status === "unsupported" ? "此位置的原文读取受限" : "此侧无可用原文";
     panel.append(element("p", side.reason ? unavailable + "（" + side.reason + "）" : unavailable, "meta"));
   }
+  panel.append(displayFormat(side, showFormat));
   return panel;
 }
 
@@ -102,7 +142,9 @@ export function renderReport(target: HTMLElement, report: ReviewReport): void {
     card.dataset.sourceId = source.sourceId;
     card.tabIndex = -1;
     const sides = element("div", undefined, "sides");
-    sides.append(displaySide(source.before, "历史修订"), displaySide(source.after, "报告对应的有效修订"));
+    const showFormat = source.kind === "format";
+    sides.append(displaySide(source.before, "历史修订", showFormat),
+      displaySide(source.after, "报告对应的有效修订", showFormat));
     card.append(element("h4", source.sourceId + " · " + kinds[source.kind]),
       element("p", displayLocation(source.location) + " · " + confidences[source.confidence], "meta"), sides);
     facts.append(card);

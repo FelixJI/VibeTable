@@ -12,6 +12,7 @@ export interface DifySettings {
   secretRef: string;
   mode: "blocking" | "streaming";
   user: string;
+  timeoutMs?: number;
 }
 
 /** One run gets the SDK maximum request duration; the stop receipt is quick. */
@@ -219,10 +220,14 @@ export async function runWorkflow(
   network: PluginNetwork, settings: DifySettings, reviewInput: string, signal: AbortSignal, onTask: (id: string) => void,
 ): Promise<unknown> {
   const target = resolveTarget(settings);
+  const timeout = settings.timeoutMs ?? runTimeoutMs;
+  if (!Number.isInteger(timeout) || timeout < 1000 || timeout > runTimeoutMs) {
+    throw invalid("工作流请求时限应在 1 至 120 秒之间");
+  }
   const payload = { inputs: { review_input: reviewInput }, response_mode: settings.mode, user: target.user };
   if (settings.mode === "blocking") {
     const reply = parseJson(
-      await post(network, target, "/workflows/run", payload, json, runTimeoutMs, maxRunBytes, signal, readText),
+      await post(network, target, "/workflows/run", payload, json, timeout, maxRunBytes, signal, readText),
       "Dify 响应不是有效的 JSON",
     );
     if (!isRecord(reply) || !isRecord(reply.data) || typeof reply.data.status !== "string") {
@@ -232,7 +237,7 @@ export async function runWorkflow(
     return decodeOutputs(reply.data.outputs);
   }
   const stream = createEventStream(onTask);
-  await post(network, target, "/workflows/run", payload, eventStream, runTimeoutMs, maxRunBytes, signal,
+  await post(network, target, "/workflows/run", payload, eventStream, timeout, maxRunBytes, signal,
     (body, limit) => readBody(body, limit, stream.feed));
   if (!stream.done) throw malformed("Dify 事件流在 workflow_finished 前结束");
   return stream.result;

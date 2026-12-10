@@ -42,8 +42,9 @@
               <label>服务地址<input id="origin" data-testid="review-origin" type="url" placeholder="https://dify.example.com" required spellcheck="false"></label>
               <label>API 路径<input id="api-path" data-testid="review-api-path" value="/v1" required spellcheck="false" maxlength="256"></label>
               <label>响应模式<select id="mode" data-testid="review-mode"><option value="blocking">阻塞</option><option value="streaming">流式</option></select></label>
+              <label>每批等待时限（秒）<input id="timeout" data-testid="review-timeout" type="number" min="1" max="120" step="1" value="120" required></label>
               <label>API 密钥<input id="api-key" data-testid="review-api-key" type="password" autocomplete="new-password" aria-describedby="key-hint"></label>
-              <p class="muted" id="key-hint">已配置的服务可留空以保留现有密钥。</p>
+              <p class="muted" id="key-hint">已配置的服务可留空以继续使用现有密钥和终端标识。</p>
               <button type="submit" data-testid="review-configure">保存服务配置</button>
             </fieldset>
           </form>

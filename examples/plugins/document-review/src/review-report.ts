@@ -1,16 +1,77 @@
 import type {
   DocumentDiffChangeKind, DocumentDiffConfidence, DocumentDiffContext, DocumentDiffLocation,
-  DocumentDiffOpenRequest, DocumentDiffSession,
+  DocumentDiffOpenRequest, DocumentDiffRichRun, DocumentDiffRichSnippet, DocumentDiffSession,
 } from "@vibetable/plugin-sdk";
 
 export const REVIEW_LIMITS = {
   sources: 24, batchSize: 4, contextCharacters: 512, snippetCharacters: 256,
+  richRuns: 6, richRunBytes: 2048, styleCharacters: 48,
   suggestionsPerBatch: 12, inputBytes: 64 * 1024, reportBytes: 1024 * 1024,
 } as const;
 
+interface ReviewSnippet {
+  snippet: string | null;
+  snippetTruncated: boolean;
+  richRuns: DocumentDiffRichRun[] | null;
+  richRunsTruncated: boolean;
+}
+const styleStrings = ["fontFamily", "foreground", "background", "styleName"] as const;
+const encoder = new TextEncoder();
+const jsonBytes = (value: unknown): number => encoder.encode(JSON.stringify(value)).length;
+function prefix(text: string, limit: number): string {
+  return text.length <= limit ? text : text.slice(0, limit).replace(/[\uD800-\uDBFF]$/, "");
+}
+
+export function captureSnippet(source: DocumentDiffRichSnippet | null): ReviewSnippet {
+  if (!source) return { snippet: null, snippetTruncated: false, richRuns: null, richRunsTruncated: false };
+  let snippet = "";
+  let snippetTruncated = false;
+  for (const run of source.runs) {
+    const text = prefix(run.text, REVIEW_LIMITS.snippetCharacters - snippet.length);
+    snippet += text;
+    if (text.length !== run.text.length) { snippetTruncated = true; break; }
+  }
+
+  const richRuns: DocumentDiffRichRun[] = [];
+  let bytes = 2; // JSON array brackets; subsequent runs additionally need a comma.
+  let copied = 0;
+  let richRunsTruncated = snippetTruncated;
+  for (const original of source.runs.slice(0, REVIEW_LIMITS.richRuns)) {
+    if (copied === snippet.length) break;
+    const run = { ...original, text: snippet.slice(copied, copied + original.text.length) };
+    for (const key of styleStrings) {
+      const value = original[key];
+      if (value !== null && value.length > REVIEW_LIMITS.styleCharacters) {
+        run[key] = prefix(value, REVIEW_LIMITS.styleCharacters);
+        richRunsTruncated = true;
+      }
+    }
+    const remaining = REVIEW_LIMITS.richRunBytes - bytes - (richRuns.length ? 1 : 0);
+    if (jsonBytes(run) > remaining) {
+      // Preserve this run's style if at least one complete character fits.
+      let room = remaining - jsonBytes({ ...run, text: "" });
+      let text = "";
+      for (const character of run.text) {
+        const size = jsonBytes(character) - 2;
+        if (size > room) break;
+        text += character;
+        room -= size;
+      }
+      run.text = text;
+    }
+    if (!run.text) break;
+    bytes += jsonBytes(run) + (richRuns.length ? 1 : 0);
+    richRuns.push(run);
+    copied += run.text.length;
+    if (run.text.length < original.text.length) break;
+  }
+  richRunsTruncated ||= copied !== snippet.length;
+  return { snippet, snippetTruncated, richRuns, richRunsTruncated };
+}
+
 export type ReviewSide = Pick<DocumentDiffContext,
   "revisionId" | "location" | "sourceRange" | "status" | "text" | "truncated" | "reason"
-> & { snippet: string | null; snippetTruncated: boolean };
+> & ReviewSnippet;
 export interface ReviewSource {
   sourceId: string;
   kind: DocumentDiffChangeKind;
@@ -88,12 +149,36 @@ function location(value: unknown): asserts value is DocumentDiffLocation {
     if (value.rowIndex !== null || value.columnIndex !== null) check(value.tableIndex !== null);
   }
 }
+function richEvidence(value: Record<string, unknown>) {
+  check(typeof value.richRunsTruncated === "boolean");
+  if (value.snippet === null) {
+    check(value.richRuns === null && !value.richRunsTruncated);
+    return;
+  }
+  check(typeof value.snippet === "string" && Array.isArray(value.richRuns)
+    && value.richRuns.length > 0 && value.richRuns.length <= REVIEW_LIMITS.richRuns
+    && jsonBytes(value.richRuns) <= REVIEW_LIMITS.richRunBytes);
+  let text = "";
+  for (const run of value.richRuns) {
+    record(run, "text role bold italic underline strike fontSizePt fontFamily foreground background styleName");
+    check(typeof run.text === "string" && run.text.length > 0 && listed(run.role, "context inserted deleted changed"));
+    check(["bold", "italic", "underline", "strike"].every(key => run[key] === null || typeof run[key] === "boolean"));
+    check(run.fontSizePt === null || typeof run.fontSizePt === "number" && Number.isFinite(run.fontSizePt) && run.fontSizePt > 0);
+    check(styleStrings.every(key => run[key] === null || typeof run[key] === "string"
+      && run[key].length > 0 && run[key].length <= REVIEW_LIMITS.styleCharacters));
+    text += run.text;
+  }
+  check(value.snippet.startsWith(text));
+  if (!value.richRunsTruncated) check(!value.snippetTruncated && value.snippet === text);
+}
+
 function side(value: unknown, revisionId: unknown, format: unknown): asserts value is ReviewSide {
-  record(value, "revisionId location sourceRange status text truncated reason snippet snippetTruncated");
+  record(value, "revisionId location sourceRange status text truncated reason snippet snippetTruncated richRuns richRunsTruncated");
   check(value.revisionId === revisionId && typeof value.truncated === "boolean"
     && typeof value.snippetTruncated === "boolean");
   check(value.snippet === null ? !value.snippetTruncated
     : typeof value.snippet === "string" && value.snippet.length <= REVIEW_LIMITS.snippetCharacters);
+  richEvidence(value);
   location(value.location);
   if (value.sourceRange !== null) {
     record(value.sourceRange, "startLine lineCount");

@@ -26,11 +26,14 @@ const location = {
   part: "body", sectionIndex: null, paragraphIndex: 0, nearestHeading: null,
   tableIndex: null, rowIndex: null, columnIndex: null, sheetName: null, cellAddress: null,
 };
-const snippet = text => ({ runs: [{ text }] });
-function host(size) {
+const run = (text, styles = {}) => ({ text, role: "changed", bold: null, italic: null, underline: null,
+  strike: null, fontSizePt: null, fontFamily: null, foreground: null, background: null, styleName: null, ...styles });
+const snippet = text => ({ runs: [run(text)] });
+function host(size, makeSnippet = snippet) {
   const changes = Array.from({ length: size }, (_, i) => ({
     changeId: "ephemeral-change-" + i, kind: i === 0 ? "format" : "replace", confidence: "exact",
-    location, before: snippet(i === 0 ? "排版" : "旧金额"), after: snippet(i === 0 ? "排版" : "新金额"),
+    location, before: makeSnippet(i === 0 ? "排版" : "旧金额", "before"),
+    after: makeSnippet(i === 0 ? "排版" : "新金额", "after"),
   }));
   let generation = 0;
   const sessions = new Map();
@@ -232,4 +235,85 @@ test("阻塞模式取消后忽略仍然成功结束的工作流", async () => {
   assert.deepEqual(controller.state.report.suggestions, []);
   assert.equal(parseReport(serializeReport(controller.state.report)).outcome, "cancelled");
   assert.equal(requests.length, 1);
+});
+
+test("文字相同的分段角色和格式变化进入模型输入、保存及重新读回", async () => {
+  const before = [run("金额", { role: "context" }), run("120", { role: "deleted", bold: false,
+    foreground: "000000", fontFamily: "宋体", fontSizePt: 11, styleName: "正文" })];
+  const after = [run("金额", { role: "context" }), run("120", { role: "inserted", bold: true,
+    italic: true, underline: false, strike: false, foreground: "AABBCC", background: "EEEEEE",
+    fontFamily: "黑体", fontSizePt: 12, styleName: "强调" })];
+  const diff = host(1, (_, side) => ({ runs: side === "before" ? before : after }));
+  let input;
+  const controller = new ReviewController(diff, { async request(request) {
+    input = requestInput(request);
+    return answer("S1");
+  } }, () => {});
+  await controller.open(workspace, pair);
+  await controller.analyze(settings);
+  assert.equal(controller.state.phase, "complete");
+  const saved = serializeReport(controller.state.report);
+  const [persisted] = parseReport(saved).sources;
+  assert.deepEqual(input.sources, [persisted]);
+  assert.equal(persisted.kind, "format");
+  assert.equal(persisted.before.snippet, persisted.after.snippet);
+  assert.deepEqual(persisted.before.richRuns, before);
+  assert.deepEqual(persisted.after.richRuns, after);
+  assert.equal(persisted.before.richRunsTruncated, false);
+  assert.equal(persisted.after.richRunsTruncated, false);
+  for (const mutate of [
+    s => { delete s.richRuns[0].italic; },
+    s => { s.richRuns[0].external = true; },
+    s => { s.richRuns[1].bold = "true"; },
+    s => { s.richRuns[1].fontSizePt = -1; },
+    s => { s.richRuns[1].role = "normal"; },
+    s => { s.richRuns[1].styleName = "长".repeat(REVIEW_LIMITS.styleCharacters + 1); },
+    s => { s.richRuns[0].text = "编造证据"; },
+    s => { s.richRuns.pop(); },
+    s => { s.richRuns = null; },
+  ]) {
+    const candidate = JSON.parse(saved);
+    mutate(candidate.sources[0].after);
+    assert.throws(() => parseReport(JSON.stringify(candidate)));
+  }
+});
+
+test("格式段数、样式长度和序列化字节分别受限，整批仍可发送并标示截断", async () => {
+  // Short runs exercise the run-count limit even when their plain text still fits.
+  const many = Array.from({ length: REVIEW_LIMITS.richRuns + 2 }, () => run("甲"));
+  // Control characters grow during JSON encoding, exercising the byte cap independently of UTF-16 length.
+  const large = Array.from({ length: 5 }, () => run("\u0001".repeat(50),
+    { styleName: "样".repeat(90), fontFamily: "🦊".repeat(40), foreground: "橙".repeat(90) }));
+  const diff = host(REVIEW_LIMITS.batchSize, (_, side) => ({ runs: side === "before" ? many : large }));
+  let input;
+  const controller = new ReviewController(diff, { async request(request) {
+    input = requestInput(request);
+    return answer("S1");
+  } }, () => {});
+  await controller.open(workspace, pair);
+  await controller.analyze(settings);
+  assert.equal(controller.state.phase, "complete");
+  assert.equal(input.sources.length, REVIEW_LIMITS.batchSize);
+  assert.ok(Buffer.byteLength(JSON.stringify(input)) < REVIEW_LIMITS.inputBytes);
+  const source = input.sources[0];
+  assert.equal(source.before.richRuns.length, REVIEW_LIMITS.richRuns);
+  assert.equal(source.before.richRunsTruncated, true);
+  assert.equal(source.before.snippetTruncated, false);
+  assert.equal(source.after.richRuns[0].styleName.length, REVIEW_LIMITS.styleCharacters);
+  assert.ok(source.after.richRuns[0].fontFamily.isWellFormed());
+  assert.equal(source.after.richRunsTruncated, true);
+  assert.equal(source.after.snippetTruncated, false);
+  assert.ok(source.after.richRuns.map(r => r.text).join("").length < source.after.snippet.length);
+  assert.ok(Buffer.byteLength(JSON.stringify(source.after.richRuns)) <= REVIEW_LIMITS.richRunBytes);
+  const saved = serializeReport(controller.state.report);
+  assert.deepEqual(parseReport(saved).sources, input.sources);
+  for (const mutate of [
+    s => { s.before.richRuns.push(s.before.richRuns[0]); },
+    s => { s.after.richRuns = Array(5).fill(s.after.richRuns[0]); },
+    s => { s.after.richRunsTruncated = false; },
+  ]) {
+    const candidate = JSON.parse(saved);
+    mutate(candidate.sources[0]);
+    assert.throws(() => parseReport(JSON.stringify(candidate)));
+  }
 });

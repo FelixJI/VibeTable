@@ -1,10 +1,10 @@
 import type {
-  DocumentDiffChange, DocumentDiffOpenRequest, DocumentDiffRichSnippet, DocumentDiffSession,
+  DocumentDiffChange, DocumentDiffOpenRequest, DocumentDiffSession,
   DocumentDiffSide, PluginNetwork, SurfaceDocumentDiff,
 } from "@vibetable/plugin-sdk";
 import { runWorkflow, stopWorkflow, type DifySettings } from "./dify.js";
 import {
-  REVIEW_LIMITS, readSuggestions, serializeReport, type ReviewReport, type ReviewSide, type ReviewSource,
+  REVIEW_LIMITS, captureSnippet, readSuggestions, serializeReport, type ReviewReport, type ReviewSide, type ReviewSource,
 } from "./review-report.js";
 export * from "./review-report.js";
 
@@ -19,20 +19,6 @@ export interface ReviewState {
 interface WorkflowCall { settings: DifySettings; taskId: string | null }
 const initial: ReviewState = { phase: "idle", report: null, message: "", hasTask: false, remoteStop: "none" };
 const staleMessage = "原比较会话已失效或无法确认版本，请重新打开所选版本。";
-
-function boundedSnippet(snippet: DocumentDiffRichSnippet | null): Pick<ReviewSide, "snippet" | "snippetTruncated"> {
-  if (!snippet) return { snippet: null, snippetTruncated: false };
-  let result = "";
-  for (const run of snippet.runs) {
-    const remaining = REVIEW_LIMITS.snippetCharacters - result.length;
-    if (run.text.length > remaining) {
-      const prefix = run.text.slice(0, remaining).replace(/[\uD800-\uDBFF]$/, "");
-      return { snippet: result + prefix, snippetTruncated: true };
-    }
-    result += run.text;
-  }
-  return { snippet: result, snippetTruncated: false };
-}
 
 export class ReviewController {
   state: ReviewState = initial;
@@ -82,7 +68,7 @@ export class ReviewController {
       sessionId, changeId: change.changeId, side, maxCharacters: REVIEW_LIMITS.contextCharacters,
     }, { signal });
     const { revisionId, location, sourceRange, status, text, truncated, reason } = context;
-    return { revisionId, location, sourceRange, status, text, truncated, reason, ...boundedSnippet(change[side]) };
+    return { revisionId, location, sourceRange, status, text, truncated, reason, ...captureSnippet(change[side]) };
   }
 
   async open(workspaceId: string, pair: DocumentDiffOpenRequest): Promise<void> {

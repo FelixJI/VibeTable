@@ -98,6 +98,9 @@ test("a timeout after the service accepts a workflow closes the body without a s
     })(), async close() { closed = true; } };
   } };
   await assert.rejects(run(network), error => error === timeout);
-  assert.deepEqual(timeouts, [120_000]);
+  await assert.rejects(runWorkflow(network, { ...settings, timeoutMs: 2000 }, "{}", signal, () => {}),
+    error => error === timeout);
+  await assert.rejects(runWorkflow(network, { ...settings, timeoutMs: -1 }, "{}", signal, () => {}));
+  assert.deepEqual(timeouts, [120_000, 2000]);
   assert.equal(closed, true);
 });
