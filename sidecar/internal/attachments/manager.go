@@ -1085,6 +1085,9 @@ func (manager *Manager) Refs(
 	record *core.Record,
 	fieldID string,
 ) ([]Ref, error) {
+	if manager.workspace == "" {
+		return nil, attachmentError("attachment.workspace_unbound", "attachment references require a bound workspace", false)
+	}
 	field, err := attachmentField(definition, fieldID)
 	if err != nil {
 		return nil, err
