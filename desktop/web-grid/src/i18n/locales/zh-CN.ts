@@ -1614,6 +1614,7 @@ export const messages: Record<string, string> = {
   "workspaceV2.fileTree.diff.failure.invalidContent": "文件内容无效，无法完成比较。",
   "workspaceV2.fileTree.diff.failure.io": "读取版本内容失败，请重试。",
   "workspaceV2.fileTree.diff.failure.cancelled": "比较已取消。",
+  "workspaceV2.fileTree.diff.failure.exportStale": "比较会话已失效，未生成差异报告。请重新比较后导出。",
   "workspaceV2.fileTree.diff.failure.stale": "当前版本已变化，请刷新版本树后重试。",
   "workspaceV2.fileTree.diff.failure.generic": "无法完成版本比较，请重试。",
   "workspaceV2.fileTree.diff.filter.label": "类型筛选",

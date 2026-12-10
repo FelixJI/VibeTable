@@ -1614,6 +1614,7 @@ export const messages: Record<string, string> = {
   "workspaceV2.fileTree.diff.failure.invalidContent": "The file content is invalid and cannot be compared.",
   "workspaceV2.fileTree.diff.failure.io": "The revision content could not be read. Try again.",
   "workspaceV2.fileTree.diff.failure.cancelled": "The comparison was cancelled.",
+  "workspaceV2.fileTree.diff.failure.exportStale": "This comparison expired before the report was saved. Compare the revisions again to export it.",
   "workspaceV2.fileTree.diff.failure.stale": "The current version changed. Refresh the revision tree and try again.",
   "workspaceV2.fileTree.diff.failure.generic": "The versions could not be compared. Try again.",
   "workspaceV2.fileTree.diff.filter.label": "Change type",

@@ -464,12 +464,10 @@ public sealed class DocumentBrowseRequestController
             {
                 if (!ReferenceEquals(workspace, _workspace))
                     Reject(request, "工作区会话已切换，请刷新后重试。", "DOCUMENT_SESSION_STALE");
-                else if (result.Outcome != "failed")
-                    _reply.PostResponse("document.diffExportCompleted", request.RequestId, result);
-                else if (result.Failure == "timeout")
-                    Reject(request, "差异报告生成超时，请重试。", "DOCUMENT_DIFF_EXPORT_FAILED");
-                else
+                else if (result.Failure is "stale" or "sessionExpired")
                     Reject(request, "比较会话已失效，未生成差异报告；请重新比较后再导出。", "DOCUMENT_DIFF_EXPORT_STALE");
+                else
+                    _reply.PostResponse("document.diffExportCompleted", request.RequestId, result);
             }
         }
         catch (Exception exception) { PostFailure(request, exception, "DOCUMENT_DIFF_EXPORT_FAILED"); }

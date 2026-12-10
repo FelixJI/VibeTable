@@ -302,7 +302,7 @@ export function useDocumentWorkspaceService(): {
               // The host retired the comparison while exporting; mirror that
               // instead of keeping a session that can no longer be paged.
               if (ownedDiffSessionId === intent.sessionId) ownedDiffSessionId = undefined;
-              store.failDiff(generation, error instanceof Error ? error.message : String(error));
+              store.failDiff(generation, "exportStale");
             } else {
               // A conflict, an unavailable picker, or an I/O failure leaves the
               // comparison itself intact and only the export unsuccessful.

@@ -34,7 +34,17 @@ internal static class DocumentDiffReportWriter
         foreach (char invalid in Path.GetInvalidFileNameChars())
             stem = stem.Replace(invalid, '_');
         if (string.IsNullOrWhiteSpace(stem)) stem = "document";
-        return $"{stem}.diff.{session.HistoricalRevisionId.ToString("N")[..8]}-{session.EffectiveRevisionId.ToString("N")[..8]}.{now.ToLocalTime():yyyyMMdd-HHmmss}.{format}";
+        string timestamp = now.ToLocalTime().ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture);
+        string suffix = $".diff.{session.HistoricalRevisionId.ToString("N")[..8]}-{session.EffectiveRevisionId.ToString("N")[..8]}.{timestamp}.{format}";
+        const int MaxWindowsFileNameLength = 255;
+        int stemBudget = MaxWindowsFileNameLength - suffix.Length;
+        if (stem.Length > stemBudget)
+        {
+            // The component limit counts UTF-16 code units, including both halves of a surrogate pair.
+            if (char.IsSurrogatePair(stem, stemBudget - 1)) stemBudget--;
+            stem = stem[..stemBudget];
+        }
+        return stem + suffix;
     }
 
     private static string Timestamp(DateTimeOffset value)

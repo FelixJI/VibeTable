@@ -1948,14 +1948,8 @@ public sealed class WorkspaceDocumentOsAdapterTests
             new(compared.SessionId, null, 1), CancellationToken.None);
         Assert.AreEqual(count > 1, first.Page!.NextCursor is not null);
 
-        var sink = new FakeWebReplySink();
-        var controller = new DocumentBrowseRequestController(sink);
-        controller.SetWorkspace(adapter);
-        string payload = JsonSerializer.Serialize(new { sessionId = compared.SessionId, format = "json" });
-        await controller.DispatchAsync(Request("document.diffExportRequested", "json-report", payload));
-        FakeWebReplySink.Reply? completed = await sink.WaitForAsync("document.diffExportCompleted");
-        Assert.IsNotNull(completed);
-        Assert.AreEqual("json-report", completed.RequestId);
+        FakeWebReplySink.Reply completed = await ExportThroughControllerAsync(adapter, compared.SessionId, "json");
+        Assert.AreEqual("document.diffExportCompleted", completed.Type);
         var json = (DocumentDiffExportResult)completed.Payload!;
         Assert.AreEqual("saved", json.Outcome);
         Assert.AreEqual(count, json.ChangeCount);
@@ -2061,7 +2055,114 @@ public sealed class WorkspaceDocumentOsAdapterTests
         }
     }
 
-    private static RecordingHandler DiffExportHandler()
+    [TestMethod]
+    public async Task ExportFitsLongFileNameWithoutSplittingASurrogatePair()
+    {
+        using var directory = new TemporaryDirectory();
+        string exportDirectory = Directory.CreateDirectory(Path.Combine(directory.Path, "exports")).FullName;
+        var picker = new RecordingPicker { Selected = exportDirectory };
+        string retainedStem = new string('字', 210);
+        string relativePath = "reports/" + retainedStem + "📄尾部内容.txt";
+        using WorkspaceV2HttpGateway gateway = Gateway(DiffExportHandler(relativePath));
+        using WorkspaceDocumentOsAdapter adapter = DiffExportAdapter(directory.Path, gateway, picker,
+            new FakeEpochLeaseSource(), ScriptedDetails([]), relativePath);
+        DocumentDiffSession session = await CompareForExportAsync(adapter);
+
+        DocumentDiffExportResult result = await adapter.ExportDiffReportAsync(
+            session.SessionId, "html", CancellationToken.None);
+
+        Assert.AreEqual("saved", result.Outcome);
+        string fileName = result.FileName!;
+        string versionPair = session.HistoricalRevisionId.ToString("N")[..8] + "-" + session.EffectiveRevisionId.ToString("N")[..8];
+        Assert.StartsWith(retainedStem + ".diff." + versionPair + ".", fileName);
+        Assert.AreEqual(254, fileName.Length);
+        Assert.IsTrue(System.Text.RegularExpressions.Regex.IsMatch(fileName, @"\.\d{8}-\d{6}\.html$"));
+        Assert.IsTrue(File.Exists(Path.Combine(exportDirectory, fileName)));
+    }
+
+    [TestMethod]
+    [DataRow("html", 1)]
+    [DataRow("json", 2)]
+    public async Task ExportNeverCommitsWhenTheIndexEndsBeforeALaterPage(string format, int retainedPages)
+    {
+        using var directory = new TemporaryDirectory();
+        string exportDirectory = Directory.CreateDirectory(Path.Combine(directory.Path, "exports")).FullName;
+        var picker = new RecordingPicker { Selected = exportDirectory };
+        const int pageSize = WorkspaceDocumentDiffCoordinator.ExportPageSize;
+        int retainedChanges = pageSize * retainedPages;
+        DocumentDiffChange[] indexed = Enumerable.Range(0, retainedChanges + 1).Select(_ =>
+            new DocumentDiffChange(Guid.NewGuid(), DocumentDiffChangeKind.Other, new(DocumentDiffPart.Body),
+                null, null, DocumentDiffConfidence.Exact)).ToArray();
+        using WorkspaceV2HttpGateway gateway = Gateway(DiffExportHandler());
+        using WorkspaceDocumentOsAdapter adapter = DiffExportAdapter(
+            directory.Path, gateway, picker, new FakeEpochLeaseSource(), ScriptedDetails(indexed));
+        DocumentDiffSession session = await CompareForExportAsync(adapter);
+        string index = Directory.GetFiles(Path.Combine(directory.Path, "diff-sessions"),
+            "changes.jsonl", SearchOption.AllDirectories).Single();
+        string[] rows = await File.ReadAllLinesAsync(index);
+        Assert.HasCount(retainedChanges + 1, rows);
+        long retainedBytes = rows.Take(retainedChanges).Sum(row => (long)Encoding.UTF8.GetByteCount(row) + 1);
+        using (FileStream stream = File.OpenWrite(index))
+            stream.SetLength(retainedBytes);
+        string? cursor = null;
+        for (int page = 0; page < retainedPages; page++)
+        {
+            DocumentDiffChangePageResult prior = await adapter.ReadDiffPageAsync(
+                new(session.SessionId, cursor, pageSize), CancellationToken.None);
+            Assert.IsNotNull(prior.Page);
+            Assert.HasCount(pageSize, prior.Page.Changes);
+            cursor = prior.Page.NextCursor;
+            Assert.IsNotNull(cursor);
+        }
+
+        FakeWebReplySink.Reply reply = await ExportThroughControllerAsync(adapter, session.SessionId, format);
+
+        Assert.AreEqual("operation.failed", reply.Type);
+        Assert.AreEqual("DOCUMENT_DIFF_EXPORT_FAILED",
+            JsonSerializer.SerializeToElement(reply.Payload).GetProperty("code").GetString());
+        Assert.IsEmpty(Directory.GetFileSystemEntries(exportDirectory));
+    }
+
+    [TestMethod]
+    public async Task ExportReportsTimeoutWithoutRetiringTheComparison()
+    {
+        using var directory = new TemporaryDirectory();
+        string exportDirectory = Directory.CreateDirectory(Path.Combine(directory.Path, "exports")).FullName;
+        var picker = new RecordingPicker { Selected = exportDirectory };
+        var epochs = new FakeEpochLeaseSource();
+        using WorkspaceV2HttpGateway gateway = Gateway(DiffExportHandler());
+        using WorkspaceDocumentOsAdapter adapter = DiffExportAdapter(
+            directory.Path, gateway, picker, epochs, ScriptedDetails(ScriptedChanges(1)));
+        DocumentDiffSession session = await CompareForExportAsync(adapter);
+        epochs.BeforeUseCurrent = () => throw new OperationCanceledException("Synthetic export timeout.");
+
+        FakeWebReplySink.Reply reply = await ExportThroughControllerAsync(adapter, session.SessionId, "json");
+
+        Assert.AreEqual("document.diffExportCompleted", reply.Type);
+        var result = (DocumentDiffExportResult)reply.Payload!;
+        Assert.AreEqual("failed", result.Outcome);
+        Assert.AreEqual("timeout", result.Failure);
+        Assert.IsNull(result.FileName);
+        Assert.IsEmpty(Directory.GetFileSystemEntries(exportDirectory));
+        DocumentDiffChangePageResult page = await adapter.ReadDiffPageAsync(
+            new(session.SessionId, null, 1), CancellationToken.None);
+        Assert.AreEqual(DocumentDiffResultOutcome.Ready, page.Outcome);
+    }
+
+    private static async Task<FakeWebReplySink.Reply> ExportThroughControllerAsync(
+        WorkspaceDocumentOsAdapter adapter, Guid sessionId, string format)
+    {
+        var sink = new FakeWebReplySink();
+        var controller = new DocumentBrowseRequestController(sink);
+        controller.SetWorkspace(adapter);
+        await controller.DispatchAsync(Request("document.diffExportRequested", "export-report",
+            JsonSerializer.Serialize(new { sessionId, format })));
+        FakeWebReplySink.Reply reply = sink.Replies.Single();
+        Assert.AreEqual("export-report", reply.RequestId);
+        return reply;
+    }
+
+    private static RecordingHandler DiffExportHandler(string relativePath = "reports/报价表.txt")
         => new(request =>
         {
             using JsonDocument body = JsonDocument.Parse(request.Content!.ReadAsStringAsync().GetAwaiter().GetResult());
@@ -2069,7 +2170,7 @@ public sealed class WorkspaceDocumentOsAdapterTests
             switch (root.GetProperty("method").GetString())
             {
                 case WorkspaceDocumentOsAdapter.QueryDocumentsMethod:
-                    return RpcSuccess(root, DocumentQueryResult(FileDocumentSummary("reports/报价表.txt", 3)));
+                    return RpcSuccess(root, DocumentQueryResult(FileDocumentSummary(relativePath, 3)));
                 case WorkspaceDocumentOsAdapter.MaterializeDiffPairMethod:
                     using (JsonDocument grant = JsonDocument.Parse(DecodeGrant(request)))
                     {
@@ -2087,10 +2188,10 @@ public sealed class WorkspaceDocumentOsAdapterTests
 
     private static WorkspaceDocumentOsAdapter DiffExportAdapter(
         string root, WorkspaceV2HttpGateway gateway, RecordingPicker picker,
-        FakeEpochLeaseSource epochs, DocumentDiffDetails details)
+        FakeEpochLeaseSource epochs, DocumentDiffDetails details, string relativePath = "reports/报价表.txt")
     {
         string workspaceRoot = Path.Combine(root, "workspace");
-        string file = Path.Combine(workspaceRoot, "files", "reports", "报价表.txt");
+        string file = Path.Combine(workspaceRoot, "files", relativePath);
         Directory.CreateDirectory(Path.GetDirectoryName(file)!);
         File.WriteAllText(file, "current leaf");
         return Adapter(workspaceRoot, gateway,

@@ -807,11 +807,12 @@ describe("document workspace bridge integration", () => {
     let reply: unknown = { sessionId, format: "json", outcome: "saved", failure: null,
       fileName: "报告.diff.33333333-22222222.20260812-100000.json", pagesRead: 3, changeCount: 401 };
     let failure: unknown = null;
+    let activeSessionId = sessionId;
     const request = vi.fn(async (type: string) => {
       if (type === "document.diffRequested") return {
         outcome: "ready", failure: null,
         session: {
-          contractVersion: "2.0", sessionId, entryHandle: "export-1", historicalRevisionId, effectiveRevisionId,
+          contractVersion: "2.0", sessionId: activeSessionId, entryHandle: "export-1", historicalRevisionId, effectiveRevisionId,
           format: "docx", provider: "builtIn", fidelity: "structural",
           summary: { totalChangeGroups: 401, rawRevisionCount: 401, insertions: 0, deletions: 0,
             replacements: 400, moves: 0, formattingChanges: 0, tableChanges: 0, commentChanges: 0, otherChanges: 1 },
@@ -820,7 +821,7 @@ describe("document workspace bridge integration", () => {
         },
       };
       if (type === "document.diffPageRequested") return { outcome: "ready", failure: null, page: {
-        sessionId, nextCursor: "next", changes: [{ changeId: "99999999-9999-4999-8999-999999999999",
+        sessionId: activeSessionId, nextCursor: "next", changes: [{ changeId: "99999999-9999-4999-8999-999999999999",
           kind: "other", before: null, after: null, confidence: "exact",
           location: { part: "body", paragraphIndex: 0, sectionIndex: null, nearestHeading: null,
             tableIndex: null, rowIndex: null, columnIndex: null, sheetName: null, cellAddress: null } }],
@@ -877,11 +878,30 @@ describe("document workspace bridge integration", () => {
       failure = new BridgeOperationError({ message: "比较会话已失效", code: "DOCUMENT_DIFF_EXPORT_STALE" });
       service.dispatch({ type: "document.diffExportRequested", sessionId, format: "json" });
       await flushPromises();
-      expect(store).toMatchObject({ diffPhase: "failed", diffExportBusy: false, diffResult: null, diffError: "比较会话已失效" });
+      expect(store).toMatchObject({ diffPhase: "failed", diffExportBusy: false, diffResult: null, diffError: "exportStale" });
       const calls = request.mock.calls.length;
       service.dispatch({ type: "document.diffExportRequested", sessionId, format: "json" });
       await flushPromises();
       expect(request.mock.calls).toHaveLength(calls);
+
+      // A picker from the previous comparison can return after a second comparison has opened.
+      const compare = () => service.dispatch({ type: "document.diffRequested", entryHandle: "export-1",
+        operationId: crypto.randomUUID(), historicalRevisionId, expectedEffectiveRevisionId: effectiveRevisionId });
+      failure = null;
+      compare();
+      await flushPromises();
+      const late = lateDeferred<unknown>();
+      reply = late.promise;
+      service.dispatch({ type: "document.diffExportRequested", sessionId, format: "json" });
+      expect(store.diffExportBusy).toBe(true);
+      activeSessionId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+      compare();
+      await flushPromises();
+      late.resolve({ sessionId, format: "json", outcome: "saved", fileName: "old.json",
+        pagesRead: 3, changeCount: 401, failure: null });
+      await flushPromises();
+      expect(store).toMatchObject({ diffPhase: "ready", diffExportBusy: false, diffExportOutcome: null,
+        diffExportError: null, diffResult: { session: { sessionId: activeSessionId } } });
     } finally {
       scope.stop();
     }
