@@ -9,11 +9,13 @@ internal static class TextLineAlignment
     private const int MaxSearchComparisons = 250_000;
 
     public static List<LineChange>? Compare(
-        List<string> before, List<string> after, CancellationToken cancellationToken)
+        List<string> before, List<string> after, bool isExtractedText, CancellationToken cancellationToken)
     {
         int start = 0, oldEnd = before.Count, newEnd = after.Count;
         if ((long)oldEnd * newEnd > MaxLcsCells)
         {
+            if (isExtractedText) return null;
+
             // Leave small inputs untrimmed to preserve their existing LCS tie-breaking.
             while (start < oldEnd && start < newEnd && before[start] == after[start])
             {

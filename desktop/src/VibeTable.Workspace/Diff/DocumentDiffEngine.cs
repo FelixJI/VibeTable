@@ -97,7 +97,11 @@ public sealed class DocumentContentSource
 
 public sealed record DocumentDiffRequest(
     DocumentContentSource Before,
-    DocumentContentSource After);
+    DocumentContentSource After)
+{
+    // Shallow Office projections retain the matrix-only line comparison contract.
+    public bool IsExtractedText { get; init; }
+}
 
 /// <summary>Provider output consumed by the shared revision-session lifecycle.</summary>
 public sealed record DocumentDiffDetails(
@@ -216,7 +220,7 @@ public sealed class DocumentDiffEngine : IDocumentDiffEngine
         cancellationToken.ThrowIfCancellationRequested();
         if (beforeLines is null || afterLines is null) return LimitedTextComparison();
 
-        var edits = TextLineAlignment.Compare(beforeLines, afterLines, cancellationToken);
+        var edits = TextLineAlignment.Compare(beforeLines, afterLines, request.IsExtractedText, cancellationToken);
         cancellationToken.ThrowIfCancellationRequested();
         if (edits is null) return LimitedTextComparison();
 

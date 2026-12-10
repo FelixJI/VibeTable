@@ -76,7 +76,7 @@ public sealed class OpenXmlDocumentDiffEngine : IDocumentDiffEngine
                 request.After,
                 cancellationToken).ConfigureAwait(false);
             var textOutcome = await _core.CompareAsync(
-                new DocumentDiffRequest(TextSource(beforeText), TextSource(afterText)),
+                new DocumentDiffRequest(TextSource(beforeText), TextSource(afterText)) { IsExtractedText = true },
                 cancellationToken).ConfigureAwait(false);
             return textOutcome.Kind == DocumentDiffOutcomeKind.Identical
                 ? DocumentDiffOutcome.Changed
