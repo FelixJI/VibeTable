@@ -291,16 +291,14 @@ test("the committed graph matches the fixture loop and reciprocal backlinks", ()
 });
 
 test("attachment binding ties the row cell to the canonical ManagedAttachmentRef", () => {
-  // Canonical wire per contracts/v2/fixtures/managed-attachment-ref.json: the
-  // display identity is `originalName`; `downloadCapability`/`sha256` are
-  // capability-grade metadata that must never leak into evidence.
+  // Canonical wire per contracts/v2/fixtures/managed-attachment-ref.json.
   const canonicalRef = (overrides = {}) => ({
     originalName: "qa-source-import.png",
     storedName: "stored-a1.png",
     mimeType: "image/png",
     size: 70,
     sha256: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
-    downloadCapability: "filecap_SECRET_01HZX",
+    attachmentId: "listed-attachment-reference",
     ...overrides,
   });
   const args = {
@@ -308,6 +306,12 @@ test("attachment binding ties the row cell to the canonical ManagedAttachmentRef
     fileListing: { attachments: [canonicalRef()] },
   };
   assert.deepEqual(verifyAttachmentBinding(args), []);
+  for (const attachmentId of [undefined, " ", "x".repeat(2049)]) {
+    assert.ok(verifyAttachmentBinding({
+      ...args,
+      fileListing: { attachments: [canonicalRef({ attachmentId })] },
+    }).some((problem) => problem.includes("attachmentId")));
+  }
   const renamed = { attachments: [canonicalRef({ originalName: "迁移改名.png" })] };
   assert.ok(verifyAttachmentBinding({ ...args, fileListing: renamed })
     .some((p) => p.includes("originalName") && p.includes("迁移改名.png")));
@@ -392,7 +396,7 @@ test("attachment failure text and evidence redact capability-grade metadata", as
     originalName: "qa-source-import.png", storedName: "stored-a1.png",
     mimeType: "image/png", size: 70,
     sha256: "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
-    downloadCapability: "filecap_SECRET_01HZX",
+    attachmentId: "encoded_attachment_identity",
   };
   const tables = verifiedTables();
   const base = { expectation: EXPECTED_SYNTHETIC_SOURCE, tables };
@@ -402,7 +406,7 @@ test("attachment failure text and evidence redact capability-grade metadata", as
   });
   const text = problems.join(" | ");
   assert.ok(problems.some((p) => p.includes("expected exactly one")));
-  for (const secret of ["filecap_SECRET_01HZX", "ffffffffffff", "originalName"]) {
+  for (const secret of ["encoded_attachment_identity", "ffffffffffff", "originalName"]) {
     assert.equal(text.includes(secret), false, `failure text must not leak ${secret}`);
   }
   // The evidence projection keeps only the necessary safe metadata.
@@ -418,7 +422,7 @@ test("attachment failure text and evidence redact capability-grade metadata", as
   assert.deepEqual(Object.keys(evidence.attachments[0]).sort(),
     ["mimeType", "originalName", "size", "storedName"]);
   const evidenceText = JSON.stringify(evidence);
-  for (const forbidden of ["filecap", "downloadCapability", "sha256", "ffffffff", "url", "token"]) {
+  for (const forbidden of ["encoded_attachment_identity", "attachmentId", "sha256", "ffffffff", "url", "token"]) {
     assert.equal(evidenceText.includes(forbidden), false, `evidence must not carry ${forbidden}`);
   }
   assert.deepEqual(module.safeAttachmentEvidence({ fileListing: null }),
