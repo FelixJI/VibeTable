@@ -8950,12 +8950,13 @@ async function qualifyDocumentDiff(page, recorder, runtime) {
   for (const [name, before, after] of [
     ["document-format.docx", "format-before.docx", "format-after.docx"],
     ["document-existing-revisions.docx", "existing-revisions.docx", "existing-revisions.docx"],
-    ["document-amount.docx", "content-before.docx", "content-after.docx"],
+    ["document-amount.docx", "amount-before.docx", "amount-after.docx"],
   ]) {
     const normalized = before === after;
     const formatOnly = before === "format-before.docx";
+    const fixtureDir = before === "amount-before.docx" ? runtime.controlsDir : docxFixtures;
     const syntheticSource = path.join(runtime.controlsDir, name);
-    await fs.copyFile(path.join(docxFixtures, before), syntheticSource);
+    await fs.copyFile(path.join(fixtureDir, before), syntheticSource);
     await fs.writeFile(path.join(runtime.controlsDir, "document-source.txt"), `${syntheticSource}\n`, "utf8");
     await page.getByTestId("document-import").click();
     const docxRow = page.locator('[data-testid^="document-row-"]').filter({ hasText: name });
@@ -8972,7 +8973,7 @@ async function qualifyDocumentDiff(page, recorder, runtime) {
         documentId: imported.documentId, expectedEffectiveRevisionId: historical, historicalRevisionId: historical,
       });
     } else {
-      await fs.copyFile(path.join(docxFixtures, after), syntheticSource);
+      await fs.copyFile(path.join(fixtureDir, after), syntheticSource);
       await fs.writeFile(path.join(runtime.controlsDir, "file-upgrade-source.txt"), `${syntheticSource}\n`, "utf8");
       await rawWorkspaceV2Request(page, "fileHistory.upgrade", {
         documentId: imported.documentId, revisionId: historical, pathGrant: "host-picker://file-upgrade",
@@ -9012,12 +9013,12 @@ async function qualifyDocumentDiff(page, recorder, runtime) {
     const details = await page.getByTestId("diff-details").innerText();
     if (!formatOnly && !normalized) {
       const amount = page.locator("[data-change-id]").filter({ hasText: "段落" })
-        .filter({ hasText: "100" }).filter({ hasText: "120" }).first();
+        .filter({ hasText: "100万元" }).filter({ hasText: "120万元" });
       await amount.getByTestId("diff-expand").click();
       await amount.getByTestId("diff-change-meta").waitFor({ state: "visible" });
       const amountText = await amount.innerText();
       recorder.check("DOCX amount change is readable at its paragraph location",
-        amountText.includes("段落") && amountText.includes("100") && amountText.includes("120"), { amountText });
+        amountText.includes("段落 1") && amountText.includes("100万元") && amountText.includes("120万元"), { amountText });
       await amount.scrollIntoViewIfNeeded();
       await page.screenshot({ path: path.join(runtime.evidenceDir, "14-docx-amount.png"), fullPage: true });
     } else {
