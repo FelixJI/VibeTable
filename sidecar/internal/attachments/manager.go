@@ -297,6 +297,23 @@ func (manager *Manager) Prepare(
 		files = append(files, file)
 		remaining = append(remaining, file)
 	}
+	if len(change.RemoveStoredNames) != 0 {
+		tx := app.TxInfo()
+		if tx == nil {
+			return nil, attachmentError("mutation.attachment.storage_failed", "attachment removal requires a transaction", false)
+		}
+		reads := workspaceReads(app)
+		// Register before the record is saved: our callback runs after commit,
+		// before PocketBase's file field deletes removed objects.
+		tx.OnComplete(func(commitErr error) error {
+			if commitErr == nil {
+				for _, name := range change.RemoveStoredNames {
+					reads.retire(record.BaseFilesPath() + "/" + name)
+				}
+			}
+			return nil
+		})
+	}
 	record.Set(field.Identity.PhysicalName, remaining)
 	if err := manager.fault("after_prepare"); err != nil {
 		return nil, attachmentError(
@@ -433,6 +450,10 @@ func (manager *Manager) DeleteRecord(
 	tx.OnComplete(func(transactionErr error) error {
 		if transactionErr != nil {
 			return nil
+		}
+		reads := workspaceReads(app)
+		for _, metadata := range records {
+			reads.retire(prefix + metadata.GetString("stored_name"))
 		}
 		if err := manager.fault("before_record_storage_cleanup"); err != nil {
 			return attachmentError(
@@ -1233,10 +1254,11 @@ func openOriginal(ctx context.Context, app core.App, claims Reference) (*Downloa
 		return nil, attachmentError("attachment.storage_failed", "attachment storage is unavailable", true)
 	}
 	fsys.SetContext(ctx)
-	return openStoredOriginal(fsys, record.BaseFilesPath()+"/"+claims.StoredName, metadata)
+	return openStoredOriginal(workspaceReads(app), fsys, record.BaseFilesPath()+"/"+claims.StoredName, metadata)
 }
 
 func (manager *Manager) openThumbnail(ctx context.Context, app core.App, claims Reference, variant string) (*Download, error) {
+	reads := workspaceReads(app)
 	var originalKey, cacheKey string
 	err := app.RunInTransaction(func(tx core.App) error {
 		record, metadata, err := resolveReference(tx, claims, variant)
@@ -1268,7 +1290,7 @@ func (manager *Manager) openThumbnail(ctx context.Context, app core.App, claims 
 		if err := manager.fault("before_thumbnail_create"); err != nil {
 			return nil, err
 		}
-		if err := fsys.CreateThumb(originalKey, cacheKey, variant); err != nil {
+		if err := reads.createThumb(ctx, app, fsys, claims, originalKey, cacheKey, variant); err != nil {
 			fsys.SetContext(context.WithoutCancel(ctx))
 			_ = fsys.Delete(cacheKey)
 			return nil, err
@@ -1292,11 +1314,11 @@ func (manager *Manager) openThumbnail(ctx context.Context, app core.App, claims 
 		if err != nil {
 			return attachmentError("attachment.file_missing", "attachment thumbnail is missing", false)
 		}
-		reader, err := fsys.GetReader(cacheKey)
+		reader, err := openManagedReader(reads, fsys, originalKey, cacheKey)
 		if err != nil {
 			return attachmentError("attachment.file_missing", "attachment thumbnail is missing", false)
 		}
-		download = &Download{Reader: &filesystemReader{ReadSeekCloser: reader, filesystem: fsys}, Name: metadata.GetString("original_name"), ContentType: attributes.ContentType, Size: attributes.Size}
+		download = &Download{Reader: reader, Name: metadata.GetString("original_name"), ContentType: attributes.ContentType, Size: attributes.Size}
 		return nil
 	})
 	if err != nil {
@@ -1328,7 +1350,7 @@ func OpenForIndex(
 
 // The caller has resolved this object through the current business record.
 // The opened reader stays bound to the original object through delivery.
-func openStoredOriginal(fsys *filesystem.System, key string, metadata *core.Record) (*Download, error) {
+func openStoredOriginal(reads *activeReads, fsys *filesystem.System, key string, metadata *core.Record) (*Download, error) {
 	size := int64(metadata.GetFloat("size"))
 	if size <= 0 || size > maxStagedBytes || !hashPattern.MatchString(metadata.GetString("hash")) {
 		_ = fsys.Close()
@@ -1343,24 +1365,67 @@ func openStoredOriginal(fsys *filesystem.System, key string, metadata *core.Reco
 		_ = fsys.Close()
 		return nil, attachmentError("attachment.size_mismatch", "attachment size does not match metadata", false)
 	}
-	reader, err := fsys.GetReader(key)
+	reader, err := openManagedReader(reads, fsys, key, key)
 	if err != nil {
 		_ = fsys.Close()
 		return nil, attachmentError("attachment.file_missing", "attachment file is missing", false)
 	}
 	return &Download{
-		Reader: &filesystemReader{ReadSeekCloser: reader, filesystem: fsys},
+		Reader: reader,
 		Name:   metadata.GetString("original_name"), ContentType: attributes.ContentType, Size: size,
 	}, nil
 }
 
 type filesystemReader struct {
-	io.ReadSeekCloser
+	mu         sync.Mutex
+	stream     io.ReadSeekCloser
 	filesystem *filesystem.System
+	release    func()
+}
+
+func openManagedReader(reads *activeReads, fsys *filesystem.System, memberKey, storageKey string) (*filesystemReader, error) {
+	stream, err := fsys.GetReader(storageKey)
+	if err != nil {
+		return nil, err
+	}
+	reader := &filesystemReader{filesystem: fsys, stream: stream}
+	reader.release = sync.OnceFunc(reads.track(memberKey, func() { _ = reader.closeStream() }))
+	return reader, nil
+}
+
+func (reader *filesystemReader) Read(p []byte) (int, error) {
+	reader.mu.Lock()
+	defer reader.mu.Unlock()
+	if reader.stream == nil {
+		return 0, io.ErrClosedPipe
+	}
+	return reader.stream.Read(p)
+}
+
+func (reader *filesystemReader) Seek(offset int64, whence int) (int64, error) {
+	reader.mu.Lock()
+	defer reader.mu.Unlock()
+	if reader.stream == nil {
+		return 0, io.ErrClosedPipe
+	}
+	return reader.stream.Seek(offset, whence)
+}
+
+func (reader *filesystemReader) closeStream() error {
+	reader.mu.Lock()
+	defer reader.mu.Unlock()
+	if reader.stream == nil {
+		return nil
+	}
+	err := errors.Join(reader.stream.Close(), reader.filesystem.Close())
+	reader.stream = nil
+	return err
 }
 
 func (reader *filesystemReader) Close() error {
-	return errors.Join(reader.ReadSeekCloser.Close(), reader.filesystem.Close())
+	err := reader.closeStream()
+	reader.release()
+	return err
 }
 
 func (manager *Manager) Integrity(

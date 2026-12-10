@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"errors"
 	"fmt"
 	"image"
@@ -12,6 +13,7 @@ import (
 	"image/png"
 	"io"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -360,12 +362,25 @@ func TestManagedAttachmentsUploadReplaceDownloadIntegrityRollbackAndDelete(t *te
 		t.Fatalf("version archive fault did not roll back %#v", got)
 	}
 	assertRecordCount(t, app, "vibetable_attachment_versions", 0)
+	held, err := manager.Open(ctx, app, currentRefs[0].AttachmentID, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Reader.Close()
+	var first [1]byte
+	if _, err := io.ReadFull(held.Reader, first[:]); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := apply("replace", mutation.Operation{
 		Kind: mutation.OperationSetAttachments, RecordID: &recordID,
 		FieldID: documentsID, UploadHandles: []string{"upload_two"},
 		RemoveStoredNames: []string{names[0]}, RemoveAttachmentIDs: []string{currentRefs[0].AttachmentID},
 	}); err != nil {
-		t.Fatalf("replace attachment: %#v", err)
+		t.Fatalf("replace while reading: %v", err)
+	}
+	oldTail, readOldErr := io.ReadAll(held.Reader)
+	if !errors.Is(readOldErr, io.ErrClosedPipe) || len(oldTail) != 0 || first[0] != 'f' {
+		t.Fatalf("retired reader returned a successful or mixed tail: %q %v", oldTail, readOldErr)
 	}
 	manager.Drop("upload_two")
 	record, _ = app.FindRecordById(collection, recordID)
@@ -704,6 +719,21 @@ func TestManagedAttachmentsUploadReplaceDownloadIntegrityRollbackAndDelete(t *te
 	}
 }
 
+// PocketBase holds the actual source reader until CreateThumb returns, including
+// while it opens the writer for the derived image.
+type pausedThumbnailApp struct {
+	core.App
+	enter func(*filesystem.NewWriterEvent) error
+}
+
+func (app *pausedThumbnailApp) NewFilesystem() (*filesystem.System, error) {
+	fsys, err := app.App.NewFilesystem()
+	if err == nil {
+		fsys.OnNewWriter().BindFunc(app.enter)
+	}
+	return fsys, err
+}
+
 func TestManagedAttachmentDirectOriginalCachedThumbnailAndExplicitIntegrity(
 	t *testing.T,
 ) {
@@ -931,21 +961,91 @@ func TestManagedAttachmentDirectOriginalCachedThumbnailAndExplicitIntegrity(
 		},
 		"attachment.size_mismatch",
 	)
-	// A late fill must recheck its original member before serving a reader.
+	// Remove the record after the decoder has opened its output writer:
+	// unlike the earlier hook this is inside PocketBase, with the source still open.
 	if err := fsys.Upload(imageContent, managedKey); err != nil {
 		t.Fatal(err)
 	}
-	fillStep = duringFill("after_thumbnail_create", mutation.Operation{
-		Kind: mutation.OperationSetAttachments, RecordID: &recordID, FieldID: imagesID,
-		RemoveStoredNames: storedNames, RemoveAttachmentIDs: []string{refs[0].AttachmentID},
-	})
-	assertAttachmentOpenError(t, func() error {
-		obsolete, err := manager.Open(ctx, app, refs[0].AttachmentID, "2x2")
+	entered, unblock := make(chan struct{}), make(chan struct{})
+	release := sync.OnceFunc(func() { close(unblock) })
+	defer release()
+	probed := &pausedThumbnailApp{App: app, enter: func(event *filesystem.NewWriterEvent) error {
+		close(entered)
+		<-unblock
+		return event.Next()
+	}}
+	fillDone := make(chan error, 1)
+	go func() {
+		obsolete, err := manager.Open(ctx, probed, refs[0].AttachmentID, "2x2")
 		if obsolete != nil {
 			_ = obsolete.Reader.Close()
 		}
-		return err
-	}, "attachment.not_found")
+		fillDone <- err
+	}()
+	select {
+	case <-entered:
+	case err := <-fillDone:
+		t.Fatalf("cold fill ended before opening the writer: %v", err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("cold fill did not open its writer")
+	}
+	// Keep a hot derived reader as well: record removal must release both objects.
+	heldThumb, err := manager.Open(ctx, app, refs[0].AttachmentID, "1x1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer heldThumb.Reader.Close()
+	var first [1]byte
+	if _, err := io.ReadFull(heldThumb.Reader, first[:]); err != nil {
+		t.Fatal(err)
+	}
+	removed := make(chan error, 1)
+	go func() {
+		_, err := apply("delete_during_thumbnail", mutation.Operation{Kind: mutation.OperationDelete, RecordID: &recordID})
+		removed <- err
+	}()
+	// The row must be gone while the original reader is still pinned. The
+	// post-commit cleanup can wait for that file without holding SQLite's writer.
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		_, err := app.FindRecordById(collection, recordID)
+		if errors.Is(err, sql.ErrNoRows) {
+			break
+		}
+		if err != nil || time.Now().After(deadline) {
+			release()
+			t.Fatalf("record deletion did not commit during the cold fill: %v", err)
+		}
+		time.Sleep(time.Millisecond)
+	}
+	release()
+	select {
+	case err := <-removed:
+		if err != nil {
+			t.Fatalf("record storage cleanup: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("record cleanup waited for thumbnail revalidation")
+	}
+	if err := <-fillDone; err == nil {
+		t.Fatal("obsolete thumbnail returned success")
+	}
+	if _, err := heldThumb.Reader.Read(first[:]); !errors.Is(err, io.ErrClosedPipe) {
+		t.Fatalf("retired thumbnail reader reported %v", err)
+	}
+	if _, err := heldThumb.Reader.Seek(0, io.SeekStart); !errors.Is(err, io.ErrClosedPipe) {
+		t.Fatalf("retired thumbnail reader accepted seek: %v", err)
+	}
+	oldObjects, err := fsys.List(record.BaseFilesPath() + "/")
+	if err != nil || len(oldObjects) != 0 {
+		t.Fatalf("record file objects remain: %v %v", oldObjects, err)
+	}
+	assertRecordCount(t, app, "vibetable_attachment_versions", 1)
+	assertRecordCount(t, app, "vibetable_attachment_meta", 0)
+	report, err = manager.Integrity(ctx, app)
+	if err != nil || !report.Valid {
+		t.Fatalf("integrity after concurrent delete: %+v %v", report, err)
+	}
 
 }
 
