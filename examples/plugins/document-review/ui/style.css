@@ -1,0 +1,109 @@
+:root {
+  color-scheme: light;
+  --vt-plugin-bg: #fff;
+  --vt-plugin-surface: #f5f7fa;
+  --vt-plugin-text: #232833;
+  --vt-plugin-text-muted: #536079;
+  --vt-plugin-border: #c9d0dc;
+  --vt-plugin-primary: #285cc4;
+  --vt-plugin-danger: #ad352c;
+  --vt-plugin-radius: 6px;
+  --gutter: 24px;
+  font: 14px/1.6 "Segoe UI", "Microsoft YaHei UI", sans-serif;
+  color: var(--vt-plugin-text);
+  background: var(--vt-plugin-bg);
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --vt-plugin-bg: #161a21;
+  --vt-plugin-surface: #212731;
+  --vt-plugin-text: #e1e5ed;
+  --vt-plugin-text-muted: #acb9ce;
+  --vt-plugin-border: #474f5b;
+  --vt-plugin-primary: #8babff;
+  --vt-plugin-danger: #f6a29c;
+}
+:root[data-density="compact"] { --gutter: 16px; }
+* { box-sizing: border-box; }
+body { margin: 0; }
+main { max-width: 1200px; margin-inline: auto; padding: var(--gutter); }
+h1, h2, h3, h4, p { margin-block: 0; }
+h1 { font-size: clamp(22px, 3vw, 30px); font-weight: 660; }
+h2 { font-size: 18px; }
+h3 { font-size: 16px; }
+h4 { font-size: 14px; }
+.page-header, .section-header, .actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.page-header { padding-block-end: 16px; border-bottom: 1px solid var(--vt-plugin-border); }
+.actions { justify-content: start; }
+.setup, .sides { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+.setup { margin-block-start: 16px; }
+.panel {
+  display: grid;
+  align-content: start;
+  gap: 10px;
+  padding: var(--gutter);
+  border: 1px solid var(--vt-plugin-border);
+  border-radius: var(--vt-plugin-radius);
+}
+fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
+.fields { display: grid; gap: 10px; }
+details > .fields, details > form, .manual { margin-block: 8px 12px; }
+summary, button { cursor: pointer; }
+summary { font-weight: 600; }
+label { display: block; font-weight: 600; }
+label input, label select, textarea { display: block; width: 100%; margin-block-start: 3px; }
+input, textarea, select, button {
+  font: inherit;
+  color: inherit;
+  background: var(--vt-plugin-bg);
+  border: 1px solid var(--vt-plugin-border);
+  border-radius: var(--vt-plugin-radius);
+  padding: 6px 11px;
+  min-width: 0;
+}
+textarea { resize: vertical; }
+button { width: fit-content; min-height: 36px; }
+button:hover:not(:disabled) { background: var(--vt-plugin-surface); }
+button:disabled { cursor: default; opacity: .6; }
+button.primary { border-color: var(--vt-plugin-primary); font-weight: 700; }
+:focus-visible { outline: 2px solid var(--vt-plugin-primary); outline-offset: 3px; }
+.muted, .status, .meta { color: var(--vt-plugin-text-muted); }
+.status:not(:empty) { margin-block: 7px; }
+.status[data-state="error"] { color: var(--vt-plugin-danger); }
+.status, .muted, .review-status, .report { overflow-wrap: anywhere; }
+.review-status {
+  margin-block: 18px;
+  padding: 10px 14px;
+  background: var(--vt-plugin-surface);
+  border-inline-start: 3px solid var(--vt-plugin-primary);
+}
+.review-status[data-phase="failed"], .review-status[data-phase="stale"] {
+  border-inline-start-color: var(--vt-plugin-danger);
+}
+.report .section-header { margin-block-end: 10px; }
+.report h3 { margin-block: 18px 7px; }
+.metrics { margin-block: 12px; font-weight: 650; }
+.coverage-grid { margin: 8px 0 14px; padding-inline-start: 24px; columns: 2 210px; }
+.report-pair { margin-block: 6px; }
+.report-pair dt { font-weight: 600; }
+.report-pair dd { margin-inline-start: 0; margin-block-end: 4px; }
+.source, .suggestion {
+  margin-block-start: 10px;
+  padding: 12px;
+  border: 1px solid var(--vt-plugin-border);
+  border-radius: var(--vt-plugin-radius);
+}
+.source:focus { outline: 2px solid var(--vt-plugin-primary); outline-offset: 2px; }
+.source > .meta { margin-block-end: 9px; }
+.side { padding: 10px; background: var(--vt-plugin-surface); min-width: 0; }
+.side pre { white-space: pre-wrap; margin-block: 8px 0; font: inherit; }
+.suggestion p { white-space: pre-wrap; margin-block: 4px 9px; }
+.suggestion button { color: var(--vt-plugin-text); }
+:root[data-theme="high-contrast"] { forced-color-adjust: auto; }
+@media (max-width: 660px) { .setup, .sides { grid-template-columns: 1fr; } }

@@ -91,6 +91,9 @@ def test_quality_node_stage_checks_plugins_and_preserves_web_coverage(
         (("npm", "run", "typecheck"), "examples/plugins/simple-erp"),
         (("npm", "run", "test"), "examples/plugins/simple-erp"),
         (("npm", "run", "build"), "examples/plugins/simple-erp"),
+        (("npm", "run", "typecheck"), "examples/plugins/document-review"),
+        (("npm", "run", "test"), "examples/plugins/document-review"),
+        (("npm", "run", "build"), "examples/plugins/document-review"),
         (("npm", "run", "test:coverage"), "desktop/web-grid"),
     ]
 
@@ -99,7 +102,7 @@ def test_quality_node_stage_checks_plugins_and_preserves_web_coverage(
     ("project", "script", "expected_calls"),
     [
         ("examples/plugins/data-overview", "test", 4),
-        ("desktop/web-grid", "test:coverage", 18),
+        ("desktop/web-grid", "test:coverage", 21),
     ],
 )
 def test_node_stage_stops_on_plugin_or_web_failure(
@@ -1494,10 +1497,10 @@ def test_artifacts_directory_is_explicit_and_repository_relative(
 @pytest.mark.parametrize(
     ("lane", "expected"),
     [
-        ("core", ["bootstrap", "npm-ci", "npm-ci", "npm-ci", "npm-ci", "npm-ci", "npm-ci"]),
+        ("core", ["bootstrap", *(["npm-ci"] * 7)]),
         (
             "quality",
-            ["bootstrap", "w64devkit", "npm-ci", "npm-ci", "npm-ci", "npm-ci", "npm-ci", "npm-ci"],
+            ["bootstrap", "w64devkit", *(["npm-ci"] * 7)],
         ),
         ("race-a", ["w64devkit"]),
         ("race-b", ["w64devkit"]),
@@ -1509,7 +1512,7 @@ def test_artifacts_directory_is_explicit_and_repository_relative(
         ("race-h", ["w64devkit"]),
         ("resilience", ["uv-sync", "npm-ci", "npm-ci", "npm-ci", "npm-ci"]),
         ("data-io", ["uv-sync", "npm-ci"]),
-        ("file-io", ["w64devkit", "uv-sync", "npm-ci", "npm-ci", "npm-ci"]),
+        ("file-io", ["w64devkit", "uv-sync", "npm-ci", "npm-ci", "npm-ci", "npm-ci"]),
         ("release", []),
     ],
 )
@@ -1600,6 +1603,7 @@ def test_resilience_prepare_restores_the_example_plugins_its_e2e_rebuilds(
         ("npm ci", "desktop/web-grid"),
         ("npm ci", "sdk/plugin"),
         ("npm ci", "examples/plugins/surface-data-editor"),
+        ("npm ci", "examples/plugins/document-review"),
     ]
 
 

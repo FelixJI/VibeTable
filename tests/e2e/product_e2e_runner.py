@@ -2811,6 +2811,26 @@ def _write_amount_diff_documents(controls_dir: Path) -> None:
                     target.writestr(part.filename, data, compress_type=part.compress_type)
 
 
+def _write_review_diff_documents(controls_dir: Path) -> None:
+    fixtures = (
+        ROOT / "desktop/tests/VibeTable.DocumentDiff.OpenXml.Tests/TestData/Qualification/docx"
+    )
+    for version, terms in (
+        ("before", "合同金额100万元，付款日12月10日，验收后付款。"),
+        ("after", "合同金额120万元，付款日12月20日，交货后付款。"),
+    ):
+        with (
+            zipfile.ZipFile(fixtures / f"format-{version}.docx") as source,
+            zipfile.ZipFile(controls_dir / f"review-{version}.docx", "w") as target,
+        ):
+            for part in source.infolist():
+                data = source.read(part)
+                if part.filename == "word/document.xml":
+                    paragraph = f"<w:p><w:r><w:t>{terms}</w:t></w:r></w:p>".encode()
+                    data = data.replace(b"<w:sectPr ", paragraph + b"<w:sectPr ", 1)
+                target.writestr(part.filename, data, compress_type=part.compress_type)
+
+
 def _write_sparse_diff_workbooks(controls_dir: Path) -> None:
     """Reuse a real closed OPC fixture for 10,004 sparse cells and 75 known changes."""
     fixture = (
@@ -3288,12 +3308,15 @@ def run_scenario(
         prepare_application_packages(controls_dir)
     if scenario.id == "52-plugin-capability-services":
         from tests.e2e.plugin_capability_packages import (
+            _pack_example,
             prepare_capability_packages,
             prepare_network_gateway_packages,
         )
 
         prepare_capability_packages(controls_dir)
         prepare_network_gateway_packages(controls_dir)
+        _pack_example(ROOT / "examples/plugins/document-review", controls_dir, "document-review")
+        _write_review_diff_documents(controls_dir)
     if scenario.id == "54-plugin-models":
         from tests.e2e.plugin_model_packages import prepare_model_packages
 

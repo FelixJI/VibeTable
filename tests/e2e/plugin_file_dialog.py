@@ -18,6 +18,8 @@ TITLES = {
     "write": "保存托管附件",
     "import": "Import table data",
     "export": "Export table data",
+    "review-save": "保存托管附件",
+    "review-open": "Replace attachment",
     "base": "导入飞书 .base 文件",
     # Both S35 main-path import entries hit the same Host
     # NativeProductFileRequestController.SelectImportSource dialog.
@@ -37,6 +39,8 @@ FILES = {
     "write": "52-output.bin",
     "import": "52-import.csv",
     "export": "52-export.csv",
+    "review-save": "document-review.json",
+    "review-open": "document-review.json",
     # Fixed synthetic .base envelope written by the scenario 35 journey into
     # the same Job-owned controls root; the picker never accepts a path.
     "base": "35-feishu-base-import.base",
@@ -97,6 +101,7 @@ def validate_file_request(request: dict[str, Any], controls: Path) -> Path:
         in {
             "read",
             "import",
+            "review-open",
             "base",
             "import-unicode-csv",
             "import-unicode-xlsx",

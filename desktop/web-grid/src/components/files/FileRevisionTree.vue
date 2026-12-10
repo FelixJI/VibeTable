@@ -341,6 +341,23 @@ function revisionComment(comment: string): string {
 }
 
 const diffFeedback = ref<HTMLElement | null>(null);
+const pairCopyFeedback = ref<{ key: string; succeeded: boolean } | null>(null);
+function revisionPair(historicalRevisionId: string): string {
+  const { documentId, effectiveRevisionId } = props.tree!;
+  return JSON.stringify({ documentId, historicalRevisionId, effectiveRevisionId });
+}
+
+async function copyRevisionPair(historicalRevisionId: string): Promise<void> {
+  if (!props.tree?.effectiveRevisionId || !props.copyText) return;
+  const key = revisionPair(historicalRevisionId);
+  try {
+    await props.copyText(key);
+    pairCopyFeedback.value = { key, succeeded: true };
+  } catch {
+    pairCopyFeedback.value = { key, succeeded: false };
+  }
+}
+
 async function compareRevision(revision: FileRevisionV2): Promise<void> {
   emit("compare", revision);
   await nextTick();
@@ -650,6 +667,19 @@ const diffExportMessage = computed(() => {
             @keydown.stop
           >
             {{ t("workspaceV2.fileTree.diff.compare") }}
+          </NButton>
+          <NButton
+            v-if="canCompare && copyText && tree?.effectiveRevisionId && !isProvisional(row.revision) && !row.effective"
+            size="tiny"
+            quaternary
+            :disabled="busy"
+            data-testid="file-history-copy-version-pair"
+            aria-live="polite"
+            @click="copyRevisionPair(row.revision.revisionId)"
+            @keydown.stop
+          >
+            {{ t(pairCopyFeedback?.key !== revisionPair(row.revision.revisionId) ? 'workspaceV2.fileTree.diff.copyPair'
+              : pairCopyFeedback.succeeded ? 'workspaceV2.fileTree.diff.pairCopied' : 'workspace.clipboard.copy.failed') }}
           </NButton>
           <NButton
             v-if="!isProvisional(row.revision)"

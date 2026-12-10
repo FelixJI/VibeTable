@@ -367,6 +367,7 @@ describe("FileRevisionTree", () => {
   });
 
   it("offers a closed compare action only for non-effective revisions", async () => {
+    const copyText = vi.fn(async (_text: string) => undefined);
     const wrapper = mount(FileRevisionTree, {
       props: {
         tree: {
@@ -378,6 +379,13 @@ describe("FileRevisionTree", () => {
         canCompare: true,
       },
     });
+    await wrapper.setProps({ copyText });
+    await wrapper.get('[data-testid="file-history-copy-version-pair"]').trigger("click");
+    expect(JSON.parse(copyText.mock.calls[0]![0])).toEqual({
+      documentId: "opaque-document", historicalRevisionId: revisions[0]!.revisionId,
+      effectiveRevisionId: revisions[2]!.revisionId,
+    });
+    expect(wrapper.emitted("compare")).toBeUndefined();
     const compare = wrapper.get('[data-testid="compare-revision"]');
     expect(compare.text()).toBe("查看变化摘要");
     await compare.trigger("click");

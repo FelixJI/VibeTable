@@ -8,8 +8,8 @@
 ## 当前声明范围
 
 - 场景：57
-- 唯一能力：78
-- 场景—能力关联：154
+- 唯一能力：79
+- 场景—能力关联：156
 - `release.smoke` 场景：5
 
 ## 能力到场景
@@ -57,7 +57,8 @@
 | `plugin.attachments` | <code>52-plugin-capability-services</code>（无 Worker 插件文件与完整能力服务）、<code>55-plugin-surface-outputs</code>（插件有界模板产物保存、归档与原样重印）、<code>58-plugin-integration-evidence</code>（普通事务并发争用与实际数据集 T01 产物闭环） |
 | `plugin.data-io` | <code>52-plugin-capability-services</code>（无 Worker 插件文件与完整能力服务）、<code>53-record-manager</code>（无 Worker 记录管理应用完整用户路径） |
 | `plugin.datasets` | <code>57-plugin-datasets</code>（三表一致数据集、逐分汇总与同源原生导出）、<code>58-plugin-integration-evidence</code>（普通事务并发争用与实际数据集 T01 产物闭环） |
-| `plugin.document-diff` | <code>14-document-diff</code>（真实文件历史版本比较）、<code>39-file-workflow-combination</code>（同包同UUID计算链与文件全流程组合） |
+| `plugin.document-diff` | <code>14-document-diff</code>（真实文件历史版本比较）、<code>39-file-workflow-combination</code>（同包同UUID计算链与文件全流程组合）、<code>52-plugin-capability-services</code>（无 Worker 插件文件与完整能力服务） |
+| `plugin.document-review` | <code>52-plugin-capability-services</code>（无 Worker 插件文件与完整能力服务） |
 | `plugin.files` | <code>52-plugin-capability-services</code>（无 Worker 插件文件与完整能力服务） |
 | `plugin.headless` | <code>50-plugin-headless-budget</code>（无界面插件原生执行预算） |
 | `plugin.isolation` | <code>49-plugin-application-security</code>（完整插件应用真实安全壳与renderer恢复） |
@@ -149,7 +150,7 @@
 | <code>49-plugin-application-security</code> | 完整插件应用真实安全壳与renderer恢复 | 同包真实WebView2 CSP跨插件脚本/fetch/内联/编码穿越、顶层导航、伪造消息与宿主对象拒绝；合成死循环后真实WPF SendInput停止与同env恢复、旧renderer释放和token拒绝；真实renderer崩溃自动恢复且数据保留；实际明暗主题、受控GitHub runner系统高对比及finally恢复、125%内容scale与实际DPI观察；截图记录真实WebView应用及恢复侧栏，原生菜单SendInput、系统对比度回执与CPU前后进程另存原始证据。 | `plugin.applications`、`plugin.isolation`、`workspace.recovery` |
 | <code>50-plugin-headless-budget</code> | 无界面插件原生执行预算 | 真实合成模块不finish并持续timer，在实际frame创建后的两分钟原生预算到期后撤权和恢复；隐藏frame被释放、旧token拒绝、原生界面仍可操作；应用页面不设总寿命。 | `plugin.applications`、`plugin.headless`、`plugin.surface-api` |
 | <code>51-plugin-application-commit-unknown</code> | 完整应用原生中止与提交回执未知 | 同包真实插件无前序记录写入，在既有Go after_record合成barrier处无通用权限确认地启动唯一创建操作；Native SendInput停止并确认生产恢复封token后释放barrier，新renderer保留Host unknown并独立读取权威数据，不误报回滚、不重放、不恢复旧token。 | `plugin.applications`、`plugin.mutation`、`workspace.recovery` |
-| <code>52-plugin-capability-services</code> | 无 Worker 插件文件与完整能力服务 | 独立file-io场景在合成工作区以真实SDK编译无Worker应用；Job-owned原生picker取消/选择和SendInput精确确认拒绝/批准，普通文件逐字节读写、普通附件添加和导入预览任务直接提交，并经真实 SDK 读取完整 1 MiB 附件、显式字段CSV导出实际落盘；无 data 声明且 read 风险的插件读取启用后新增表，创建、修改、删除记录及写入合法自关系、非法批次零提交、范围内单调失效通知、任务成功和批准前取消零提交、context/通知/返回、拒绝退休的 surface token、跨 surface 原生文件 grant 和旧附件 ID，稳定附件引用在另一启用插件中可读、移除后失效。受控 loopback 服务验证原生精确 origin 审批、非 AI 二进制 POST、64 KiB 分块及 16/32 MiB 上限、取消/超时/迭代早退真实关闭、POST 不重放、跨 origin 或跨插件凭据隔离及删除撤销。真实打印保持48、unknown保持51独立门禁；非受控CI不得打开本场景原生对话框。 | `plugin.surface-api`、`plugin.mutation`、`plugin.files`、`plugin.attachments`、`plugin.data-io`、`plugin.subscriptions`、`plugin.ui-services`、`plugin.network-gateway` |
+| <code>52-plugin-capability-services</code> | 无 Worker 插件文件与完整能力服务 | 独立file-io场景在合成工作区以真实SDK编译无Worker应用；Job-owned原生picker取消/选择和SendInput精确确认拒绝/批准，普通文件逐字节读写、普通附件添加和导入预览任务直接提交，并经真实 SDK 读取完整 1 MiB 附件、显式字段CSV导出实际落盘；无 data 声明且 read 风险的插件读取启用后新增表，创建、修改、删除记录及写入合法自关系、非法批次零提交、范围内单调失效通知、任务成功和批准前取消零提交、context/通知/返回、拒绝退休的 surface token、跨 surface 原生文件 grant 和旧附件 ID，稳定附件引用在另一启用插件中可读、移除后失效。受控 loopback 服务验证原生精确 origin 审批、非 AI 二进制 POST、64 KiB 分块及 16/32 MiB 上限、取消/超时/迭代早退真实关闭、POST 不重放、跨 origin 或跨插件凭据隔离及删除撤销。同包安装独立文档审查应用，关闭内置比较后分批分析合成 DOCX 的金额、日期、条款及纯格式变动。受控 Dify v1 覆盖阻塞和 UTF-8 分块流式响应、流提前结束、HTTP 200 业务失败、无效来源、空结果、部分完成、本地取消与远端停止回执。建议定位回实际来源，原生保存报告并在源版本更新后重新打开，禁用插件后仍能使用内置比较。真实打印保持48、unknown保持51独立门禁；非受控CI不得打开本场景原生对话框。 | `plugin.surface-api`、`plugin.mutation`、`plugin.files`、`plugin.attachments`、`plugin.data-io`、`plugin.subscriptions`、`plugin.ui-services`、`plugin.network-gateway`、`plugin.document-diff`、`plugin.document-review` |
 | <code>53-record-manager</code> | 无 Worker 记录管理应用完整用户路径 | 同一WPF/WebView2包在独立合成工作区安装真实记录管理源码构建包，核对三页路由与权威总数、创建/修改、无需通用权限确认的批量规范化、外部失效刷新、真实CSV原生选址与落盘、重开、受控删除拒绝及批准、禁用恢复与持久记录。保留52原能力门禁；沿既有Host-owned进程清理及证据归档，无静态demo替代。 | `plugin.applications`、`plugin.surface-api`、`plugin.mutation`、`plugin.data-io`、`plugin.subscriptions` |
 | <code>54-plugin-models</code> | 插件受控三表建模、手动映射与无损升级 | 真实WPF/WebView2合成插件经原生精确计划确认创建三表及原生关系，重复初始化保持canonical身份；原生映射异名逻辑字段至已有表，未映射和升级待确认期间均可读取普通业务表及用户扩展字段；确认增量字段后重开恢复持久绑定，frame 仍不能请求内部建模目录。 | `plugin.surface-api`、`plugin.models`、`plugin.lifecycle`、`schema.v2` |
 | <code>55-plugin-surface-outputs</code> | 插件有界模板产物保存、归档与原样重印 | 真实WPF/WebView2中的合成插件通过公开SDK生成普通及大于1MiB的XLSX，原生选址落盘、Host确认归档；重开页面读取不可变原产物并原样重印，新模板生成新实例，超出32MiB明确拒绝。独立ZIP/XML读取器核对文件内容与字节一致，保存和重印不改变业务字段。 | `plugin.surface-api`、`plugin.output.artifacts`、`plugin.attachments` |
