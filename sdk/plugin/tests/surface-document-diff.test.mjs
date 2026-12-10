@@ -33,7 +33,7 @@ function channel() {
 const last = transport => transport.calls.at(-1);
 const wire = (transport, method) => transport.calls.filter(call => call.method === method);
 async function open(transport, client, reply = session()) {
-  const pending = client.documentDiff.open({ ...ids, extra: "never sent" });
+  const pending = client.documentDiff.open({ ...ids, documentId: ids.documentId.toUpperCase(), extra: "never sent" });
   assert.equal(last(transport).method, "documentDiff.open");
   assert.deepEqual(last(transport).params, ids);
   transport.reply(last(transport), reply);
@@ -87,15 +87,16 @@ test("documentDiff open/page/context/close send exactly the wire fields and veri
   assert.equal(read.reason, null);
   const after = client.documentDiff.context({ sessionId: "diff-1", changeId: "c1", side: "after", maxCharacters: 4 });
   assert.deepEqual(last(transport).params, { sessionId: "diff-1", changeId: "c1", side: "after", maxCharacters: 4 });
-  transport.reply(last(transport), context({ changeId: "c1", side: "after", revisionId: ids.effectiveRevisionId, text: "new ", truncated: true }));
+  transport.reply(last(transport), context({ changeId: "c1", side: "after", revisionId: ids.effectiveRevisionId, sourceRange: { startLine: 3, lineCount: 4 }, text: "new ", truncated: true }));
   const cut = await after;
   assert.equal(cut.revisionId, ids.effectiveRevisionId);
   assert.equal(cut.truncated, true);
+  assert.deepEqual(cut.sourceRange, { startLine: 3, lineCount: 4 });
   // An unsupported location names the cause and carries no text.
   const unsupported = client.documentDiff.context({ sessionId: "diff-1", changeId: "c3", side: "before" });
   transport.reply(last(transport), context({ changeId: "c3", status: "unsupported", text: null, reason: "unsupportedLocation" }));
   assert.deepEqual(await unsupported, { sessionId: "diff-1", changeId: "c3", side: "before", documentId: ids.documentId, revisionId: ids.historicalRevisionId,
-    location, status: "unsupported", text: null, truncated: false, reason: "unsupportedLocation" });
+    location, sourceRange: null, status: "unsupported", text: null, truncated: false, reason: "unsupportedLocation" });
 
   const closing = client.documentDiff.close({ sessionId: "diff-1" });
   assert.equal(last(transport).method, "documentDiff.close");
@@ -388,5 +389,36 @@ test("open outlasts the Host's 45s deadline and only times out after it, with a 
   t.mock.timers.tick(20_000);
   await assert.rejects(reading, refuses("plugin_timeout"));
   assert.equal(last(transport).method, "request.cancel");
+  client.dispose();
+});
+
+test("binary changes without snippets and whitespace-only runs are valid V2 data", async () => {
+  const transport = channel(), client = sdk.createSurfaceClient("surface", transport);
+  await open(transport, client);
+  const reading = client.documentDiff.page({ sessionId: "diff-1" });
+  transport.reply(last(transport), changePage([
+    { ...deleted, before: null, after: null, kind: "other" },
+    { ...inserted, after: snippet(run("\n", "context")) },
+  ], null));
+  const page = await reading;
+  assert.equal(page.changes[0].before, null);
+  assert.equal(page.changes[1].after.runs[0].text, "\n");
+  client.dispose();
+});
+
+test("a read cancelled before dispatch preserves ownership; close invalidates a delayed reply", async () => {
+  const transport = channel(), client = sdk.createSurfaceClient("surface", transport);
+  await open(transport, client);
+  const sent = transport.calls.length;
+  await assert.rejects(client.documentDiff.page({ sessionId: "diff-1" }, { signal: AbortSignal.abort() }), refuses("plugin_cancel_requested"));
+  assert.equal(transport.calls.length, sent);
+  const reading = client.documentDiff.page({ sessionId: "diff-1" });
+  const readRequest = last(transport);
+  const closing = client.documentDiff.close({ sessionId: "diff-1" });
+  assert.equal(last(transport).method, "documentDiff.close");
+  transport.reply(last(transport), { released: true });
+  await closing;
+  transport.reply(readRequest, changePage([inserted], null));
+  await assert.rejects(reading, refuses("plugin_session_stale"));
   client.dispose();
 });

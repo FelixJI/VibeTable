@@ -126,7 +126,8 @@ public sealed class OpenXmlDocumentDiffEngine : IDocumentDiffEngine
         var context = change.SourceContext;
         if (context is null) return (change.Location, "unsupported", null, false, "unsupportedLocation");
         var anchor = before ? context.Before : context.After;
-        if (anchor is null) return (change.Location, "unavailable", null, false, "missingSide");
+        if (anchor is null || anchor.Missing)
+            return (anchor?.Location ?? change.Location, "unavailable", null, false, "missingSide");
         var location = anchor.Location;
         try
         {

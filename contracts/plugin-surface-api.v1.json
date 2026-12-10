@@ -108,7 +108,7 @@
   "documentDiff": {
     "open": "A foreground surface supplies documentId, historicalRevisionId and effectiveRevisionId. The owned session reports its version pair, format, provider, fidelity, summary, coverage and warnings.",
     "page": "Read V2 changes with an opaque cursor scoped to the session. A null nextCursor marks the last page.",
-    "context": "Read before or after for one session-local changeId. The result names the actual revision and location, status, text, truncated and reason. maxCharacters defaults to 4096 and is limited to 8192.",
+    "context": "Read before or after for one session-local changeId. The result names the actual revision and location, status, text, truncated and reason. For line-based text, sourceRange is {startLine, lineCount} for the original side before truncation (zero-based); otherwise it is null. maxCharacters defaults to 4096 and is limited to 8192.",
     "close": "Release the surface-owned comparison independently of the built-in comparison window. Expired or retired session handles return plugin_session_stale."
   },
   "datasets": {

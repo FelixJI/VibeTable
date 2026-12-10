@@ -106,6 +106,8 @@ export async function verifyPluginTextDiff(recorder, plugin, session, firstPage,
         && context.location?.part === change.location.part && context.location?.paragraphIndex === source.index
         && context.text.length <= 4096 && context.truncated === false && context.reason === null
         && bounded.status === "available" && bounded.truncated === true
+        && isDeepStrictEqual(context.sourceRange, { startLine: source.index, lineCount: 1 })
+        && isDeepStrictEqual(bounded.sourceRange, context.sourceRange)
         && bounded.text === source.text.slice(0, 127)
         && isDeepStrictEqual(bounded.location, context.location), {
       side, revisionId, source: context.location, snippetLength: snippet.length,

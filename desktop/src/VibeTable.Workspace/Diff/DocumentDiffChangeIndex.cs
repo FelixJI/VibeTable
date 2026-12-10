@@ -3,9 +3,9 @@ using System.Text.Json.Serialization.Metadata;
 
 namespace VibeTable.Workspace.Diff;
 
-public enum DocumentDiffSourceKind { Lines, Paragraph, Cell, Formula, CellValue }
+public enum DocumentDiffSourceKind { Lines, Paragraph, Cell, Formula, CellValue, LocationOnly }
 
-public sealed record DocumentDiffSourceAnchor(DocumentDiffLocation Location, int LineCount = 1);
+public sealed record DocumentDiffSourceAnchor(DocumentDiffLocation Location, int LineCount = 1, bool Missing = false);
 
 public sealed record DocumentDiffSourceContext(DocumentDiffSourceKind Kind,
     DocumentDiffSourceAnchor? Before, DocumentDiffSourceAnchor? After);

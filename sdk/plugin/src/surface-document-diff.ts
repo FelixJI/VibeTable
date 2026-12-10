@@ -140,6 +140,8 @@ export interface DocumentDiffContext {
   readonly documentId: string;
   readonly revisionId: string;
   readonly location: DocumentDiffLocation;
+  /** Full line span on this revision, including any text omitted by the character budget. */
+  readonly sourceRange: { readonly startLine: number; readonly lineCount: number } | null;
   readonly status: DocumentDiffContextStatus;
   readonly text: string | null;
   readonly truncated: boolean;
@@ -239,7 +241,7 @@ function readLocation(value: unknown): DocumentDiffLocation | null {
 function readRun(value: unknown): DocumentDiffRichRun | null {
   if (!object(value) || !keys(value, ["text", "role"], [...RUN_FLAGS, "fontSizePt", ...RUN_TEXTS])) return null;
   const { text, role, bold, italic, underline, strike, fontSizePt, fontFamily, foreground, background, styleName } = value;
-  if (!identifier(text) || !oneOf(role, RUN_ROLES) || !optionalFlag(bold) || !optionalFlag(italic) || !optionalFlag(underline) || !optionalFlag(strike)
+  if (typeof text !== "string" || text.length === 0 || !oneOf(role, RUN_ROLES) || !optionalFlag(bold) || !optionalFlag(italic) || !optionalFlag(underline) || !optionalFlag(strike)
     || !optionalSize(fontSizePt) || !optionalText(fontFamily) || !optionalText(foreground) || !optionalText(background) || !optionalText(styleName)) return null;
   return { text, role, bold: bold ?? null, italic: italic ?? null, underline: underline ?? null, strike: strike ?? null, fontSizePt: fontSizePt ?? null,
     fontFamily: fontFamily ?? null, foreground: foreground ?? null, background: background ?? null, styleName: styleName ?? null };
@@ -263,7 +265,7 @@ function readChange(value: unknown): DocumentDiffChange | null {
   if (before === undefined || after === undefined) return null;
   const hasBefore = before !== null, hasAfter = after !== null;
   const compatible = value.kind === "insert" ? !hasBefore && hasAfter : value.kind === "delete" ? hasBefore && !hasAfter
-    : value.kind === "replace" || value.kind === "move" || value.kind === "format" ? hasBefore && hasAfter : hasBefore || hasAfter;
+    : value.kind === "replace" || value.kind === "move" || value.kind === "format" ? hasBefore && hasAfter : value.kind === "other" || hasBefore || hasAfter;
   const location = readLocation(value.location);
   if (!compatible || !location) return null;
   return { changeId: value.changeId, kind: value.kind, location, before, after, confidence: value.confidence };
@@ -324,7 +326,7 @@ function readChangePage(value: unknown, request: { readonly sessionId: string; r
   return { sessionId: request.sessionId, changes, nextCursor: nextCursor ?? null };
 }
 function readContext(value: unknown, session: DocumentDiffSession, request: DocumentDiffContextRequest & { readonly maxCharacters: number }): DocumentDiffContext | null {
-  if (!object(value) || !keys(value, ["sessionId", "changeId", "side", "documentId", "revisionId", "location", "status", "truncated"], ["text", "reason"])) return null;
+  if (!object(value) || !keys(value, ["sessionId", "changeId", "side", "documentId", "revisionId", "location", "status", "truncated"], ["text", "reason", "sourceRange"])) return null;
   // The text must come from the revision of the side that was asked for, never the other one.
   const revisionId = request.side === "before" ? session.historicalRevisionId : session.effectiveRevisionId;
   if (value.sessionId !== request.sessionId || value.changeId !== request.changeId || value.side !== request.side
@@ -332,6 +334,13 @@ function readContext(value: unknown, session: DocumentDiffSession, request: Docu
   const location = readLocation(value.location);
   const { text, reason } = value;
   if (!location || typeof value.truncated !== "boolean" || !optionalString(text) || !optionalText(reason)) return null;
+  const range = value.sourceRange;
+  let sourceRange: DocumentDiffContext["sourceRange"] = null;
+  if (range != null) {
+    if (!object(range) || !keys(range, ["startLine", "lineCount"]) || !count(range.startLine)
+      || !count(range.lineCount) || range.lineCount < 1 || range.startLine !== location.paragraphIndex) return null;
+    sourceRange = { startLine: range.startLine, lineCount: range.lineCount };
+  }
   const content = text ?? null, cause = reason ?? null;
   if (value.status === "available") {
     if (content === null || content.length > request.maxCharacters || cause !== null) return null;
@@ -339,7 +348,7 @@ function readContext(value: unknown, session: DocumentDiffSession, request: Docu
     if (content !== null || value.truncated !== false || cause === null) return null;
   } else return null;
   return { sessionId: request.sessionId, changeId: request.changeId, side: request.side, documentId: session.documentId, revisionId,
-    location, status: value.status, text: content, truncated: value.truncated, reason: cause };
+    location, sourceRange, status: value.status, text: content, truncated: value.truncated, reason: cause };
 }
 
 /** Host replies that ended the comparison itself (expiry, retirement, a timed-out or cancelled read):
@@ -362,6 +371,7 @@ export function createSurfaceDocumentDiff(call: Call, release: (method: string, 
   };
   const use = async <T>(method: string, params: unknown, sessionId: string, token?: AbortSignal): Promise<T> => {
     if (!owned.has(sessionId)) throw stale();
+    if (token?.aborted) throw new PluginCapabilityError("plugin_cancel_requested", "Document diff read cancelled.");
     try { return await call<T>(method, params, token); }
     catch (error) {
       if (error instanceof PluginCapabilityError && Ended.has(error.code)) owned.delete(sessionId);
@@ -372,7 +382,10 @@ export function createSurfaceDocumentDiff(call: Call, release: (method: string, 
   // from ends right there: the Host cancels and releases an abandoned read the same way. Checked
   // synchronously in the turn the reply resolves, never a microtask later.
   const deliver = <T>(result: T, sessionId: string, token?: AbortSignal): T => {
-    if (!closed && !token?.aborted) return result;
+    if (!closed && !token?.aborted) {
+      require(sessionId);
+      return result;
+    }
     owned.delete(sessionId);
     if (!closed) release("documentDiff.close", { sessionId });
     throw closed ? surfaceClosed() : new PluginCapabilityError("plugin_cancel_requested", "Document diff read cancelled.");
@@ -400,7 +413,7 @@ export function createSurfaceDocumentDiff(call: Call, release: (method: string, 
         throw invalid("Document diff request is invalid.");
       }
       // Exactly the three revision references travel; the caller's object itself is never sent.
-      const stable: DocumentDiffOpenRequest = { documentId: request.documentId, historicalRevisionId: request.historicalRevisionId, effectiveRevisionId: request.effectiveRevisionId };
+      const stable: DocumentDiffOpenRequest = { documentId: request.documentId.toLowerCase(), historicalRevisionId: request.historicalRevisionId.toLowerCase(), effectiveRevisionId: request.effectiveRevisionId.toLowerCase() };
       const result: unknown = await call("documentDiff.open", stable, token);
       // A comparison the Host created for an open this surface will not keep is released only once
       // its id is confirmable and not one this surface already owns (a malformed or colliding reply

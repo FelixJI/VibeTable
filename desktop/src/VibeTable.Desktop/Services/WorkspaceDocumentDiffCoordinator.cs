@@ -344,9 +344,13 @@ internal sealed class WorkspaceDocumentDiffCoordinator
             var context = await VibeTable.DocumentDiff.OpenXml.OpenXmlDocumentDiffEngine.ReadChangeContextAsync(
                 session.Session.Format, change, before, source, maxCharacters, token).ConfigureAwait(false);
             await RequireCurrentAsync().ConfigureAwait(false);
+            var lineContext = change.SourceContext;
+            var anchor = before ? lineContext?.Before : lineContext?.After;
+            var sourceRange = session.Session.Format == DocumentDiffFormat.Text && lineContext?.Kind == DocumentDiffSourceKind.Lines &&
+                anchor?.Location.ParagraphIndex is int startLine ? new { startLine, anchor.LineCount } : null;
             return new { sessionId, changeId, side = before ? "before" : "after", session.DocumentId,
                 revisionId = before ? session.Pair.HistoricalRevisionId : session.Pair.EffectiveRevisionId,
-                context.Location, context.Status, context.Text, context.Truncated, context.Reason };
+                context.Location, sourceRange, context.Status, context.Text, context.Truncated, context.Reason };
         }
     }
 

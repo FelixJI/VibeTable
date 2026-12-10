@@ -46,6 +46,13 @@ public sealed partial class PluginSurfaceApiTests
         Assert.AreEqual("available", context.GetProperty("status").GetString());
         Assert.AreEqual(new string('Y', 3000), context.GetProperty("text").GetString());
         Assert.IsTrue(context.GetProperty("truncated").GetBoolean());
+        Assert.AreEqual(1, context.GetProperty("sourceRange").GetProperty("startLine").GetInt32());
+        Assert.AreEqual(3, context.GetProperty("sourceRange").GetProperty("lineCount").GetInt32());
+        var beforeRequest = new { sessionId = id, bad.changeId, side = "before", maxCharacters = 2 };
+        var before = (await f.Call("documentDiff.context", JsonSerializer.Serialize(beforeRequest))).GetProperty("result");
+        Assert.AreEqual("ol", before.GetProperty("text").GetString());
+        Assert.AreEqual(1, before.GetProperty("sourceRange").GetProperty("startLine").GetInt32());
+        Assert.AreEqual(2, before.GetProperty("sourceRange").GetProperty("lineCount").GetInt32());
         Assert.AreEqual(workspace.EffectiveRevisionId, context.GetProperty("revisionId").GetGuid());
         Assert.AreEqual(JsonValueKind.Null, (await f.Call("documentDiff.page", JsonSerializer.Serialize(new { sessionId = id, cursor })))
             .GetProperty("result").GetProperty("nextCursor").ValueKind);
@@ -154,8 +161,8 @@ public sealed partial class WorkspaceDocumentOsAdapterTests
 
         internal PluginDiffWorkspace()
         {
-            string before = "old\nsame\nold tail";
-            string after = new string('Y', 3200) + "\nsame\nnew tail";
+            string before = "intro\nold\nold second\nsame\nold tail";
+            string after = "intro\n" + new string('Y', 3200) + "\nnew second\nnew third\nsame\nnew tail";
             // The materialization API returns authority-produced digests of both synthetic revisions.
             static string RevisionHash(string text) => "sha256:" + Convert.ToHexStringLower(
                 System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(text)));

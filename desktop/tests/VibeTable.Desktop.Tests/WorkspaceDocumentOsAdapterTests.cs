@@ -1833,6 +1833,7 @@ public sealed partial class WorkspaceDocumentOsAdapterTests
                 false, 4096, CancellationToken.None);
             JsonElement wire = JsonSerializer.SerializeToElement(context, new JsonSerializerOptions(JsonSerializerDefaults.Web));
             Assert.AreEqual("available", wire.GetProperty("status").GetString());
+            Assert.AreEqual(JsonValueKind.Null, wire.GetProperty("sourceRange").ValueKind);
             Assert.IsFalse(string.IsNullOrEmpty(wire.GetProperty("text").GetString()));
             coordinator.CloseSession(compared.Session.SessionId);
         }

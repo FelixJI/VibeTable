@@ -8878,8 +8878,11 @@ async function qualifyDocumentDiff(page, recorder, runtime) {
   } finally {
     await fs.writeFile(pickerControl, previousSource);
   }
-  await page.getByTestId("diff-next-page").click();
-  await page.waitForFunction(() => document.querySelectorAll("[data-change-id]").length === 77);
+  while (await page.getByTestId("diff-next-page").count()) {
+    const previous = await page.locator("[data-change-id]").count();
+    await page.getByTestId("diff-next-page").click();
+    await page.waitForFunction(count => document.querySelectorAll("[data-change-id]").length > count, previous);
+  }
   const ids = await page.locator("[data-change-id]").evaluateAll(nodes => nodes.map(node => node.getAttribute("data-change-id")));
   const report = JSON.parse(reports.json);
   recorder.check("the 10000-line report preserves absolute source locations",
