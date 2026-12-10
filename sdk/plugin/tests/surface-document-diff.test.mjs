@@ -43,7 +43,7 @@ const refuses = code => error => error.code === code;
 
 test("documentDiff open/page/context/close send exactly the wire fields and verify the comparison they reference", async () => {
   const transport = channel(), client = sdk.createSurfaceClient("surface", transport);
-  const opened = await open(transport, client);
+  const opened = await open(transport, client, session({ format: "text" }));
   assert.equal(opened.sessionId, "diff-1");
   assert.equal(opened.documentId, ids.documentId);
   assert.equal(opened.historicalRevisionId, ids.historicalRevisionId);
@@ -241,6 +241,7 @@ test("original-text context is bounded by the requested budget and its status sh
   // Text longer than the UI summary budget the caller asked for is never served.
   await assert.rejects(ask({}, context({ text: "x".repeat(4097) })), refuses("plugin_transport_failed"));
   await assert.rejects(ask({ maxCharacters: 8 }, context({ text: "x".repeat(9), truncated: true })), refuses("plugin_transport_failed"));
+  await assert.rejects(ask({}, context({ sourceRange: { startLine: 3, lineCount: 1 } })), refuses("plugin_transport_failed"));
   await assert.rejects(ask({}, context({ reason: "unsupportedLocation" })), refuses("plugin_transport_failed"));
   await assert.rejects(ask({}, context({ status: "unavailable", text: "old text" })), refuses("plugin_transport_failed"));
   await assert.rejects(ask({}, context({ status: "unavailable", text: null, reason: null })), refuses("plugin_transport_failed"));
@@ -316,6 +317,10 @@ test("a Host that ended the comparison drops local ownership; a refused cursor k
     const pending = client.documentDiff.page({ sessionId: "diff-1" });
     transport.reply(last(transport), undefined, code);
     await assert.rejects(pending, refuses(code));
+    if (code === "plugin_timeout") {
+      assert.equal(last(transport).method, "documentDiff.close");
+      transport.reply(last(transport), { released: true });
+    }
     const sent = transport.calls.length;
     assert.deepEqual(await client.documentDiff.close({ sessionId: "diff-1" }), { released: true });
     assert.equal(transport.calls.length, sent, `${code}: the Host already released it`);
@@ -334,8 +339,9 @@ test("a Host that ended the comparison drops local ownership; a refused cursor k
   await retry;
   // Concurrent closes of one comparison share nothing once the first was acknowledged.
   await open(transport, client);
+  const previousCloses = wire(transport, "documentDiff.close").length;
   const [a, b] = [client.documentDiff.close({ sessionId: "diff-1" }), client.documentDiff.close({ sessionId: "diff-1" })];
-  assert.equal(wire(transport, "documentDiff.close").length, 4);
+  assert.equal(wire(transport, "documentDiff.close").length, previousCloses + 2);
   transport.reply(wire(transport, "documentDiff.close").at(-2), { released: true });
   transport.reply(wire(transport, "documentDiff.close").at(-1), undefined, "plugin_session_stale");
   await a;
@@ -388,7 +394,9 @@ test("open outlasts the Host's 45s deadline and only times out after it, with a 
   const reading = client.documentDiff.context({ sessionId: "diff-1", changeId: "c2", side: "before" });
   t.mock.timers.tick(20_000);
   await assert.rejects(reading, refuses("plugin_timeout"));
-  assert.equal(last(transport).method, "request.cancel");
+  assert.deepEqual(transport.calls.slice(-2).map(call => call.method), ["request.cancel", "documentDiff.close"]);
+  assert.deepEqual(last(transport).params, { sessionId: "diff-1" });
+  transport.reply(last(transport), { released: true });
   client.dispose();
 });
 

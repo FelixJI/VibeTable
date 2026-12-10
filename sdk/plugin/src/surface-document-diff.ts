@@ -337,7 +337,7 @@ function readContext(value: unknown, session: DocumentDiffSession, request: Docu
   const range = value.sourceRange;
   let sourceRange: DocumentDiffContext["sourceRange"] = null;
   if (range != null) {
-    if (!object(range) || !keys(range, ["startLine", "lineCount"]) || !count(range.startLine)
+    if (session.format !== "text" || !object(range) || !keys(range, ["startLine", "lineCount"]) || !count(range.startLine)
       || !count(range.lineCount) || range.lineCount < 1 || range.startLine !== location.paragraphIndex) return null;
     sourceRange = { startLine: range.startLine, lineCount: range.lineCount };
   }
@@ -374,7 +374,10 @@ export function createSurfaceDocumentDiff(call: Call, release: (method: string, 
     if (token?.aborted) throw new PluginCapabilityError("plugin_cancel_requested", "Document diff read cancelled.");
     try { return await call<T>(method, params, token); }
     catch (error) {
-      if (error instanceof PluginCapabilityError && Ended.has(error.code)) owned.delete(sessionId);
+      if (error instanceof PluginCapabilityError && Ended.has(error.code) && owned.delete(sessionId)) {
+        // A local deadline may fire after the Host retired the request but before its reply arrived.
+        if (error.code === "plugin_timeout") release("documentDiff.close", { sessionId });
+      }
       throw error;
     }
   };
