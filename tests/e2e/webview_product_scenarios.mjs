@@ -12451,13 +12451,13 @@ const scenarios = {
     waitForShell, createSimpleTable, rawBridgeRequest, beginBridgeMessageCapture, waitForCapturedBridgeMessage, selectTable,
   }),
   "52-plugin-capability-services": async (page, recorder, _network, runtime) => {
-    const result = await runCapabilityServices(page, recorder, runtime,
-      { waitForShell, createSimpleTable, createV2Field, applyProductMutation, rawBridgeRequest, selectTable });
+    await waitForShell(page, recorder, { requireDatabaseOpened: true });
     await runDocumentReview(page, recorder, runtime, {
       beginBridgeMessageCapture, closeDocumentDiffThroughUi, installDocumentDiffReadCaptureInPage,
       rawWorkspaceV2Request, replicaUiMethod, waitForCapturedBridgeMessage,
     }, picker);
-    return result;
+    return runCapabilityServices(page, recorder, runtime,
+      { createSimpleTable, createV2Field, applyProductMutation, rawBridgeRequest, selectTable });
   },
   "53-record-manager": (page, recorder, _network, runtime) => runRecordManagerProduct(page, recorder, runtime, { waitForShell, createSimpleTable, applyProductMutation, rawBridgeRequest }),
   "54-plugin-models": (page, recorder, _network, runtime) => runPluginModels(page, recorder, runtime, { waitForShell, rawBridgeRequest, beginBridgeMessageCapture, waitForCapturedBridgeMessage, activateRestartedWorkspace, applyProductMutation, createV2Field }),

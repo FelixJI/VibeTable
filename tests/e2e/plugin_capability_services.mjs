@@ -41,7 +41,6 @@ export async function runCapabilityServices(page, recorder, runtime, helpers) {
   const evidence = { nativePickers: [], receipts: {}, authority: [], scope: {} };
   const save = () => fs.writeFile(path.join(runtime.evidenceDir, "52-capability-services.json"), JSON.stringify(evidence, null, 2));
   try {
-    await helpers.waitForShell(page, recorder, { requireDatabaseOpened: true });
     await page.getByTestId("nav-tables").click();
     const table = await helpers.createSimpleTable(page, "Capability Services", "Text");
     await helpers.createV2Field(page, table.tableId, "Attachments", "file");

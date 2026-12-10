@@ -235,10 +235,25 @@ export async function runDocumentReview(page, recorder, runtime, helpers, picker
     // Enter the actual UI-selected pair without changing the runner's OS clipboard.
     await review("pair-json").fill(JSON.stringify(pair));
     await review("open").click();
-    await phase("ready");
+    await frame.locator('[data-testid="review-status"]:is([data-phase="ready"], [data-phase="failed"], [data-phase="stale"])')
+      .waitFor({ timeout: 30000 }).catch(() => {});
+    const initial = await review("status").evaluate(status => ({
+      phase: status.dataset.phase,
+      message: status.textContent?.trim().slice(0, 300),
+      remoteStop: status.dataset.remoteStop,
+      hasTask: status.dataset.hasTask,
+    }), null, { timeout: 2000 }).catch(() => ({ phase: "missing" }));
+    recorder.check("the installed review opens the real revision pair", initial.phase === "ready",
+      { initial, outboundRequests: fixture.requests.length });
     recorder.check("installed review loads deterministic evidence with built-in details closed",
       await page.getByTestId("diff-details").isHidden()
-      && (await review("report").textContent()).includes(AFTER));
+      && (await review("report").textContent()).includes(AFTER) && fixture.requests.length === 0);
+    if (process.env.GITHUB_ACTIONS !== "true" || process.env.CI !== "true") {
+      throw new Error("Initial document review opened. The remaining S52 steps require controlled GitHub CI native input.");
+    }
+    for (const name of ["attachment-target.txt", "attachment-replacement-source.txt"]) {
+      await fs.writeFile(control(name), "native-dialog\n");
+    }
 
     await review("service-config").locator("summary").click();
     await review("origin").fill(fixture.origin);

@@ -40,7 +40,6 @@ function setStatus(node: HTMLElement, state: string, message: string): void {
 }
 
 function mount(client: ReturnType<typeof createSurfaceClient>): void {
-  const pairForm = byId<HTMLFormElement>("pair-form");
   const pairFields = byId<HTMLFieldSetElement>("pair-fields");
   const pastedPair = byId<HTMLTextAreaElement>("pair-json");
   const documentId = byId<HTMLInputElement>("document-id");
@@ -48,7 +47,7 @@ function mount(client: ReturnType<typeof createSurfaceClient>): void {
   const effectiveRevisionId = byId<HTMLInputElement>("effective-revision-id");
   const open = byId<HTMLButtonElement>("open");
 
-  const serviceForm = byId<HTMLFormElement>("service-form");
+  const saveSettings = byId<HTMLButtonElement>("configure");
   const serviceFields = byId<HTMLFieldSetElement>("service-fields");
   const origin = byId<HTMLInputElement>("origin");
   const apiPath = byId<HTMLInputElement>("api-path");
@@ -160,7 +159,7 @@ function mount(client: ReturnType<typeof createSurfaceClient>): void {
     }
   }
 
-  pairForm.addEventListener("submit", event => { event.preventDefault(); if (!pairFields.disabled && !open.disabled) void loadPair(); });
+  open.addEventListener("click", () => { if (!pairFields.disabled && !open.disabled) void loadPair(); });
 
   function serviceCaption(): string {
     return settings ? "已配置 · " + settings.origin + settings.apiPath + " · " + modes[settings.mode] +
@@ -175,7 +174,7 @@ function mount(client: ReturnType<typeof createSurfaceClient>): void {
     timeout.value = String((settings.timeoutMs ?? DEFAULT_TIMEOUT_MS) / 1000);
   }
 
-  serviceForm.addEventListener("input", () => {
+  serviceFields.addEventListener("input", () => {
     serviceDirty = true;
     setStatus(serviceStatus, "unconfigured", "服务配置有修改，请保存后启动分析。");
     render();
@@ -228,7 +227,7 @@ function mount(client: ReturnType<typeof createSurfaceClient>): void {
     }
   }
 
-  serviceForm.addEventListener("submit", event => { event.preventDefault(); if (!serviceFields.disabled) void configure(); });
+  saveSettings.addEventListener("click", () => { if (!serviceFields.disabled) void configure(); });
   run.addEventListener("click", () => { if (!run.disabled && settings) void review.analyze(settings); });
   cancel.addEventListener("click", () => { if (!cancel.disabled) void review.cancel(); });
 
