@@ -8718,8 +8718,10 @@ async function scenario14(page, recorder, _network, runtime, shell = waitForShel
 async function qualifyDocumentDiff(page, recorder, runtime) {
   const qualifiedFiles = [];
   const sourcePath = path.join(runtime.controlsDir, "document-diff-source.txt");
-  const beforeLines = ["deleted-only", "start"];
-  const afterLines = ["start"];
+  // The 153-line edited tail takes the full text beyond the old LCS matrix budget.
+  const prefix = Array.from({ length: 10_000 - 153 }, (_, index) => `共同正文 ${index}`);
+  const beforeLines = [...prefix, "deleted-only", "start"];
+  const afterLines = [...prefix, "start"];
   for (let index = 0; index < 75; index += 1) {
     beforeLines.push(`old ${index}`, `anchor ${index}`);
     afterLines.push(`new ${index}`, `anchor ${index}`);
@@ -8858,6 +8860,12 @@ async function qualifyDocumentDiff(page, recorder, runtime) {
   await page.waitForFunction(() => document.querySelectorAll("[data-change-id]").length === 77);
   const ids = await page.locator("[data-change-id]").evaluateAll(nodes => nodes.map(node => node.getAttribute("data-change-id")));
   const report = JSON.parse(reports.json);
+  recorder.check("the 10000-line report preserves absolute source locations",
+    beforeLines.length === 10_000 && afterLines.length === 10_000
+      && report.changes[0]?.location.paragraphIndex === prefix.length
+      && report.changes.at(-1)?.location.paragraphIndex === beforeLines.length
+      && report.changes.slice(1, -1).every((change, index) =>
+        change.location.paragraphIndex === prefix.length + 2 + 2 * index), { prefixLength: prefix.length });
   recorder.check("the JSON report preserves the source comparison and every ordered change",
     isDeepStrictEqual(report.session, changed.payload.session) && report.export.complete
       && report.export.changeCount === 77 && isDeepStrictEqual(report.changes.map(change => change.changeId), ids),

@@ -97,7 +97,11 @@ public sealed class DocumentContentSource
 
 public sealed record DocumentDiffRequest(
     DocumentContentSource Before,
-    DocumentContentSource After);
+    DocumentContentSource After)
+{
+    // Shallow Office projections retain the matrix-only line comparison contract.
+    public bool IsExtractedText { get; init; }
+}
 
 /// <summary>Provider output consumed by the shared revision-session lifecycle.</summary>
 public sealed record DocumentDiffDetails(
@@ -121,7 +125,6 @@ public sealed class DocumentDiffEngine : IDocumentDiffEngine
     private const int BufferSize = 64 * 1024;
     private const int MaxTextCharacters = 4 * 1024 * 1024;
     private const int MaxTextLines = 20_000;
-    private const long MaxLcsCells = 4_000_000;
 
     private static readonly UTF8Encoding StrictUtf8 = new(
         encoderShouldEmitUTF8Identifier: false,
@@ -214,27 +217,54 @@ public sealed class DocumentDiffEngine : IDocumentDiffEngine
             .ConfigureAwait(false);
         var beforeLines = await ReadLinesAsync(beforeStream, cancellationToken).ConfigureAwait(false);
         var afterLines = await ReadLinesAsync(afterStream, cancellationToken).ConfigureAwait(false);
-        if (beforeLines is null || afterLines is null)
+        cancellationToken.ThrowIfCancellationRequested();
+        if (beforeLines is null || afterLines is null) return LimitedTextComparison();
+
+        var edits = TextLineAlignment.Compare(beforeLines, afterLines, request.IsExtractedText, cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
+        if (edits is null) return LimitedTextComparison();
+
+        var changes = new List<DocumentDiffChange>(edits.Count);
+        int addedLines = 0, removedLines = 0;
+        bool truncated = false;
+        foreach (var edit in edits)
         {
-            return DocumentDiffOutcome.Changed;
+            cancellationToken.ThrowIfCancellationRequested();
+            var removed = beforeLines.GetRange(edit.OldStart, edit.OldEnd - edit.OldStart);
+            var added = afterLines.GetRange(edit.NewStart, edit.NewEnd - edit.NewStart);
+            removedLines += removed.Count;
+            addedLines += added.Count;
+            string? previous = edit.OldStart > 0 ? beforeLines[edit.OldStart - 1] : null;
+            string? next = edit.OldEnd < beforeLines.Count ? beforeLines[edit.OldEnd] : null;
+            changes.Add(new DocumentDiffChange(Guid.NewGuid(),
+                removed.Count == 0 ? DocumentDiffChangeKind.Insert
+                    : added.Count == 0 ? DocumentDiffChangeKind.Delete : DocumentDiffChangeKind.Replace,
+                new DocumentDiffLocation(DocumentDiffPart.Body, paragraphIndex: edit.OldStart),
+                Snippet(removed, DocumentDiffRichRunRole.Deleted, previous, next, ref truncated),
+                Snippet(added, DocumentDiffRichRunRole.Inserted, previous, next, ref truncated),
+                DocumentDiffConfidence.Exact));
         }
 
-        var cellCount = (long)beforeLines.Count * afterLines.Count;
-        if (cellCount > MaxLcsCells)
-        {
-            return DocumentDiffOutcome.Changed;
-        }
-
-        var (lcs, changes, truncated) = CompareLines(beforeLines, afterLines, cancellationToken);
-        var addedLines = afterLines.Count - lcs;
-        var removedLines = beforeLines.Count - lcs;
-        var outcome = addedLines == 0 && removedLines == 0
+        var outcome = changes.Count == 0
             ? DocumentDiffOutcome.Changed
             : DocumentDiffOutcome.ChangedWithDetails(addedLines, removedLines);
         return outcome with { Details = new DocumentDiffDetails(
-            DocumentDiffFormat.Text, changes, new DocumentDiffCoverage(
+            DocumentDiffFormat.Text, changes.ToArray(), new DocumentDiffCoverage(
                 [new(DocumentDiffCoverageArea.VisibleText, DocumentDiffCoverageStatus.Covered)],
                 truncated)) };
+    }
+
+    private static DocumentDiffOutcome LimitedTextComparison()
+    {
+        return DocumentDiffOutcome.Changed with
+        {
+            Details = new DocumentDiffDetails(DocumentDiffFormat.Text, [],
+                new DocumentDiffCoverage(
+                    [new(DocumentDiffCoverageArea.VisibleText, DocumentDiffCoverageStatus.NotCovered)], true))
+            {
+                Warnings = [DocumentDiffWarning.PartialCoverage, DocumentDiffWarning.ResultTruncated],
+            },
+        };
     }
 
     private static async Task<List<string>?> ReadLinesAsync(
@@ -334,64 +364,6 @@ public sealed class DocumentDiffEngine : IDocumentDiffEngine
         lines.Add(currentLine.ToString());
         currentLine.Clear();
         return true;
-    }
-
-    private static (int Length, DocumentDiffChange[] Changes, bool Truncated) CompareLines(
-        IReadOnlyList<string> before,
-        IReadOnlyList<string> after,
-        CancellationToken cancellationToken)
-    {
-        // MaxLcsCells bounds the shorter input to at most 2,000 lines.
-        var lengths = new ushort[before.Count + 1, after.Count + 1];
-        for (var beforeIndex = before.Count - 1; beforeIndex >= 0; beforeIndex--)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            for (var afterIndex = after.Count - 1; afterIndex >= 0; afterIndex--)
-            {
-                if ((afterIndex & 255) == 0)
-                {
-                    cancellationToken.ThrowIfCancellationRequested();
-                }
-
-                lengths[beforeIndex, afterIndex] = before[beforeIndex] == after[afterIndex]
-                    ? checked((ushort)(lengths[beforeIndex + 1, afterIndex + 1] + 1))
-                    : Math.Max(lengths[beforeIndex + 1, afterIndex], lengths[beforeIndex, afterIndex + 1]);
-            }
-        }
-        var changes = new List<DocumentDiffChange>();
-        bool truncated = false;
-        int b = 0, a = 0;
-        while (b < before.Count || a < after.Count)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            if (b < before.Count && a < after.Count && before[b] == after[a])
-            {
-                b++;
-                a++;
-                continue;
-            }
-            int location = b;
-            var removed = new List<string>();
-            var added = new List<string>();
-            while (b < before.Count || a < after.Count)
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                if (b < before.Count && a < after.Count && before[b] == after[a]) break;
-                if (a < after.Count && (b == before.Count || lengths[b, a + 1] > lengths[b + 1, a]))
-                    added.Add(after[a++]);
-                else
-                    removed.Add(before[b++]);
-            }
-            changes.Add(new DocumentDiffChange(Guid.NewGuid(),
-                removed.Count == 0 ? DocumentDiffChangeKind.Insert
-                    : added.Count == 0 ? DocumentDiffChangeKind.Delete : DocumentDiffChangeKind.Replace,
-                new DocumentDiffLocation(DocumentDiffPart.Body, paragraphIndex: location),
-                Snippet(removed, DocumentDiffRichRunRole.Deleted, location > 0 ? before[location - 1] : null,
-                    b < before.Count ? before[b] : null, ref truncated),
-                Snippet(added, DocumentDiffRichRunRole.Inserted, location > 0 ? before[location - 1] : null,
-                    b < before.Count ? before[b] : null, ref truncated), DocumentDiffConfidence.Exact));
-        }
-        return (lengths[0, 0], changes.ToArray(), truncated);
     }
 
     private static DocumentDiffRichSnippet? Snippet(List<string> lines, DocumentDiffRichRunRole role,

@@ -219,6 +219,11 @@ describe("FileRevisionTree", () => {
       "本次比较有 1 个区域仅部分覆盖、1 个区域未覆盖；未覆盖区域不参与比较，不能据此认定两个版本完全相同。");
     expect(wrapper.text()).not.toContain("文件内容完全相同");
     expect(wrapper.get('[data-testid="diff-coverage"]').attributes("open")).toBeDefined();
+    await wrapper.setProps({ diffResult: { ...result, session: { ...result.session,
+      warnings: ["partialCoverage", "resultTruncated"],
+      coverage: { truncated: true, areas: [{ area: "visibleText", status: "notCovered" }] } } } });
+    expect(wrapper.find('[data-testid="diff-zero-limited"]').exists()).toBe(true);
+    expect(wrapper.text()).toContain("比较结果已截断。此处仅显示本次比较保留的变化和计数。");
     await wrapper.setProps({ diffResult: { ...result, session: { ...result.session, warnings: [],
       coverage: { truncated: false, areas: [{ area: "visibleText", status: "covered" }] } } } });
     expect(wrapper.find('[data-testid="diff-zero-limited"]').exists()).toBe(false);
