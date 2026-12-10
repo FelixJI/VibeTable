@@ -76,12 +76,12 @@ export async function commitInspectedApplicationUpgrade(page, plan, helpers) {
     .payload.find(item => item.pluginId === plan.manifest.pluginId);
 }
 
-export async function nativePluginInput(runtime, action, buttonId, stage) {
+export async function nativePluginInput(runtime, action, buttonId, stage, origin) {
   const requestId = `native-plugin-${Date.now()}-${Math.random().toString(16).slice(2)}`;
   const target = path.join(runtime.evidenceDir, "plugin-native-request.json");
-  await fs.writeFile(`${target}.tmp`, JSON.stringify({ requestId, action, buttonId, stage }));
+  await fs.writeFile(`${target}.tmp`, JSON.stringify({ requestId, action, buttonId, stage, origin }));
   await fs.rename(`${target}.tmp`, target);
-  const deadline = Date.now() + 15000;
+  const deadline = Date.now() + (origin ? 18000 : 15000);
   while (Date.now() < deadline) {
     const result = await fs.readFile(path.join(runtime.evidenceDir, "plugin-native-result.json"), "utf8")
       .then(JSON.parse).catch(error => { if (error.code === "ENOENT") return null; throw error; });

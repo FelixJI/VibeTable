@@ -2498,6 +2498,14 @@ def _run_node_runner_guarded(
                         "status": "failed",
                         "error": "scenario 11 only allows owned native rejection in controlled GitHub CI",
                     }
+                elif scenario != "52-plugin-capability-services" and str(
+                    plugin_native_request.get("buttonId", "")
+                ).startswith("plugin-service-"):
+                    native_result = {
+                        "requestId": native_id,
+                        "status": "failed",
+                        "error": "native service approval is only authorized in scenario 52",
+                    }
                 elif command[command.index("--scenario") + 1] == "54-plugin-models" or (
                     command[command.index("--scenario") + 1]
                     in {
@@ -3279,9 +3287,13 @@ def run_scenario(
 
         prepare_application_packages(controls_dir)
     if scenario.id == "52-plugin-capability-services":
-        from tests.e2e.plugin_capability_packages import prepare_capability_packages
+        from tests.e2e.plugin_capability_packages import (
+            prepare_capability_packages,
+            prepare_network_gateway_packages,
+        )
 
         prepare_capability_packages(controls_dir)
+        prepare_network_gateway_packages(controls_dir)
     if scenario.id == "54-plugin-models":
         from tests.e2e.plugin_model_packages import prepare_model_packages
 

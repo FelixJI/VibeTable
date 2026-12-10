@@ -27,6 +27,14 @@
     "snapshot.page",
     "snapshot.readBatch",
     "snapshot.release",
+    "services.configure",
+    "secrets.set",
+    "secrets.delete",
+    "network.open",
+    "network.write",
+    "network.send",
+    "network.read",
+    "network.close",
     "documentDiff.open",
     "documentDiff.page",
     "documentDiff.context",
@@ -104,6 +112,13 @@
     "outputBlockBytes": 262144,
     "outputsPerSurface": 2,
     "outputLifetimeSeconds": 600
+  },
+  "externalServices": {
+    "ownership": "Service IDs belong to one installed plugin in the current workspace and identify an approved HTTP(S) origin. Secret references are scoped to that owner and service. Request IDs belong to the calling surface.",
+    "credentials": "services.configure returns {serviceId,origin} after native confirmation. secrets.set accepts {serviceId,name,value} and returns {secretRef}; secrets.delete accepts {serviceId,secretRef} and returns {deleted:true}.",
+    "request": "network.open accepts {serviceId,url,method,headers?,timeoutMs?} and returns {requestId}. Each header is a string or {secretRef,prefix?}. network.write takes {requestId,data} (base64) and returns {accepted:true}. network.send returns {status,headers}.",
+    "response": "network.read pulls one block as {data,done}. network.close returns {closed:true}. Closing or cancelling stops local transport. A sent request can still have effects at the service.",
+    "limits": {"blockBytes": 65536, "uploadBytes": 16777216, "responseBytes": 33554432, "requestsPerSurface": 2, "requestsTotal": 8, "defaultTimeoutMs": 30000, "maxTimeoutMs": 120000}
   },
   "documentDiff": {
     "open": "A foreground surface supplies documentId, historicalRevisionId and effectiveRevisionId. The owned session reports its version pair, format, provider, fidelity, summary, coverage and warnings.",

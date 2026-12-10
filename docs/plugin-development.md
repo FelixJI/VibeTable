@@ -333,8 +333,7 @@ Manifest 只声明实现实际消费的 capability：
 - 已安装并启用的插件可通过正式 API 访问当前工作区所有普通业务表，包括其它插件创建的表与安装后增加的字段。没有其它声明时可省略 `permissions` 或提供空对象。旧 `permissions.data` 仅作包元数据兼容；
 - `permissions.files`：只有调用原生文件选择能力时才声明；
 - `permissions.privateStorage`：只有使用插件私有设置时才声明；
-- `permissions.network`：插件页面不能直接使用浏览器网络全局；不要用空 domain 或无消费者的
-  method 预留未来权限；
+- 外部服务地址由用户经 `client.services.configure` 确认，插件使用 `client.network.request`。页面继续受既有 CSP 约束。详见 [Plugin API 的外部服务章节](plugin-api.md#连接用户配置的外部服务)。
 - `actions[].risk` 用于动作展示及审计。实际删除等操作需要宿主原生确认。
 
 插件的公共类型应使用 SDK 的 `JsonObject`/`JsonValue`，不要用宽泛 `unknown` 或 `Any`

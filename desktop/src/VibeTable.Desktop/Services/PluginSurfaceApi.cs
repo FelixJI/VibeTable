@@ -53,9 +53,10 @@ internal sealed partial class PluginSurfaceApi : IDisposable
         Func<Func<string?>, Task<string?>>? pickFile = null, Func<PluginDataIoPort>? dataIo = null,
         Func<ProductSidecarGenerationSnapshot, CancellationToken, Task>? refreshModelCatalog = null,
         Func<JsonElement, CancellationToken, Task<bool>>? confirmModel = null,
-        Func<WorkspaceDocumentOsAdapter?>? documents = null)
+        Func<WorkspaceDocumentOsAdapter?>? documents = null, PluginServiceVault? serviceVault = null)
     {
         _documents = documents;
+        _serviceVault = serviceVault;
         _preparePrint = preparePrint; _showPrint = showPrint; _releasePrint = releasePrint;
         _refreshModelCatalog = refreshModelCatalog;
         _confirmModel = confirmModel ?? NativePluginModelWindow.ConfirmAsync;
@@ -81,6 +82,9 @@ internal sealed partial class PluginSurfaceApi : IDisposable
         string? createdSnapshot = null;
         string? usedSnapshot = null;
         OwnedDocumentDiff? replyDiff = null;
+        PluginServiceHttpExchange? network = null;
+        bool networkDone = false;
+        long requestStarted = System.Diagnostics.Stopwatch.GetTimestamp();
         try
         {
             if (Encoding.UTF8.GetByteCount(raw) > MaxBytes)
@@ -115,13 +119,16 @@ internal sealed partial class PluginSurfaceApi : IDisposable
                 if (state.Plans.TryRemove(expired.Key, out var oldPlan)) { ReleaseImportSource(oldPlan.Source); TrackCleanup(DropAttachmentStagesAsync(surface, oldPlan.Attachments)); }
             foreach (var expired in state.Cursors.Where(pair => pair.Value.Expires < DateTimeOffset.UtcNow)) state.Cursors.TryRemove(expired.Key, out _);
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(state.Lifetime.Token);
-            if (request.Method != "model.configure")
+            int networkTimeout = request.Method == "network.open" ? DiffLimit(request.Params, "timeoutMs", 30_000, 120_000) : 0;
+            if (request.Method == "network.open") deadline.CancelAfter(networkTimeout);
+            else if (request.Method is not ("model.configure" or "services.configure" or "network.send" or "network.read" or "network.write"))
                 deadline.CancelAfter(request.Method == "documentDiff.open" ? TimeSpan.FromSeconds(45) : (request.Method == "mutation.submit" || request.Method is "transaction.configure" or "transaction.submit" or "file.pickRead" or "file.pickWrite" or "data.import.start" or "data.export.start" or "dataset.export" or "attachments.previewChange" or "output.save") ? TimeSpan.FromMinutes(2) : TimeSpan.FromSeconds(15));
             if (request.Method == "request.cancel")
             {
                 var target = ReadHandle(request.Params, "requestId");
                 CancelSubscriptionRequest(frameToken, target);
                 if (state.Pending.TryGetValue(target, out var active)) { state.Cancelled[target] = true; await active.CancelAsync(); }
+                StopNetworkForSurface(state, target);
                 // Cancel before scanning: allocation may finish between the Pending lookup and this request.
                 // The query checks its token before publishing; an already delivered handle is reclaimed here.
                 foreach (var pair in state.Cursors.Where(pair => pair.Value.RequestId == target)) state.Cursors.TryRemove(pair.Key, out _);
@@ -141,6 +148,11 @@ internal sealed partial class PluginSurfaceApi : IDisposable
                 try { await HandleDataIoAsync(surface, state, request.Method, request.Params, deadline.Token); }
                 finally { state.Cancelling.TryRemove(requestId, out _); }
                 return Reply(requestId, new { cancelRequested = true });
+            }
+            if (request.Method == "network.close")
+            {
+                StopNetwork(state, ReadHandle(request.Params, "requestId"), "plugin_cancel_requested");
+                return Reply(requestId, new { closed = true });
             }
             if (request.Method == "documentDiff.close")
             {
@@ -189,6 +201,28 @@ internal sealed partial class PluginSurfaceApi : IDisposable
             object? result;
             switch (request.Method)
             {
+                case "services.configure":
+                case "secrets.set":
+                case "secrets.delete":
+                    result = await ManageServiceAsync(requestGeneration, surface, state, request.Method, request.Params, deadline.Token);
+                    break;
+                case "network.open":
+                    if (_serviceVault is null) throw Error("plugin_api_unsupported");
+                    await AuthorizeServiceAsync(surface, deadline.Token);
+                    network = OpenNetwork(requestGeneration, surface, state, requestId, request.Params,
+                        networkTimeout, requestStarted, deadline.Token);
+                    result = new { requestId = network.Id };
+                    break;
+                case "network.write":
+                case "network.send":
+                case "network.read":
+                    if (_serviceVault is null) throw Error("plugin_api_unsupported");
+                    string networkId = request.Method == "network.write" ? ServiceText(request.Params, "requestId")
+                        : ReadHandle(request.Params, "requestId");
+                    network = EnterNetwork(requestGeneration, state, networkId);
+                    (result, networkDone) = await UseNetworkAsync(requestGeneration, surface, state, network,
+                        request.Method, request.Params, deadline.Token);
+                    break;
                 case "documentDiff.open":
                     (replyDiff, result) = await OpenDocumentDiffAsync(requestGeneration, surface, state, requestId,
                         request.Params, deadline.Token);
@@ -518,10 +552,28 @@ internal sealed partial class PluginSurfaceApi : IDisposable
                 await replyDiff.Coordinator.AssertSessionCurrentAsync(replyDiff.Binding, replyDiff.Id, delivery.Token);
                 UseDocumentDiffOwner(requestGeneration, surface, state, replyDiff, deadline.Token);
             }
+            if (network is not null)
+                UseServiceOwner(requestGeneration, surface, state, deadline.Token, () =>
+                {
+                    lock (_networkGate)
+                    {
+                        CheckExchange(network);
+                        if (networkDone) StopNetwork(state, network.Id, "plugin_session_stale");
+                    }
+                });
             return response;
         }
         catch (Exception ex)
         {
+            string? networkStopped = null;
+            if (network is not null && state is not null)
+            {
+                lock (_networkGate)
+                {
+                    networkStopped = network.StopCode ?? (network.Expired ? "plugin_timeout" : null);
+                    StopNetwork(state, network.Id, networkStopped ?? "plugin_session_stale");
+                }
+            }
             bool diffClosed = replyDiff?.Closed.IsCancellationRequested == true;
             if (state is not null && replyDiff is not null && (request?.Method == "documentDiff.open" ||
                 ex is not (ArgumentException or PluginSurfacePolicyException { Code: "plugin_capability_invalid" })))
@@ -535,7 +587,7 @@ internal sealed partial class PluginSurfaceApi : IDisposable
             // A cancellation that landed between the endorsed slice and its delivery ends the
             // existing handle too: a page the plugin never received is not re-served from it.
             if (usedSnapshot is not null && ex is OperationCanceledException) state?.Snapshots.TryRemove(usedSnapshot, out _);
-            string code = committing ? "plugin_commit_unknown" : ex switch
+            string code = committing ? "plugin_commit_unknown" : networkStopped ?? ex switch
             {
                 PluginSurfacePolicyException policy => policy.Code,
                 SurfaceAuthorityException authorityError => authorityError.Code,
@@ -545,13 +597,19 @@ internal sealed partial class PluginSurfaceApi : IDisposable
                 OperationCanceledException when request?.Method.StartsWith("documentDiff.", StringComparison.Ordinal) == true &&
                     (diffClosed || state?.Lifetime.IsCancellationRequested == true) &&
                     state?.Cancelled.ContainsKey(requestId ?? "") != true => "plugin_session_stale",
+                OperationCanceledException when state?.Lifetime.IsCancellationRequested == true &&
+                    (network is not null || request?.Method is "network.open" or "services.configure" or "secrets.set" or "secrets.delete") => "plugin_session_stale",
                 OperationCanceledException when state?.Cancelled.ContainsKey(requestId ?? "") == true => "plugin_cancel_requested",
                 OperationCanceledException => "plugin_timeout",
                 _ => "plugin_capability_invalid",
             };
             return JsonSerializer.Serialize(new { contract = Contract, requestId, error = new { code, message = "插件请求未完成。" } }, Json);
         }
-        finally { if (admitted && requestId is not null) { state?.Pending.TryRemove(requestId, out _); state?.Cancelled.TryRemove(requestId, out _); } }
+        finally
+        {
+            if (network is not null) LeaveNetwork(network);
+            if (admitted && requestId is not null) { state?.Pending.TryRemove(requestId, out _); state?.Cancelled.TryRemove(requestId, out _); }
+        }
     }
 
     // Only correlates a rejected envelope. Never admits identity or reads params.
@@ -766,7 +824,7 @@ internal sealed partial class PluginSurfaceApi : IDisposable
         ReleaseDataIo(token);
         ReleaseOutputs(token);
         if (_states.TryRemove(token, out var state))
-        { state.Lifetime.Cancel(); state.Lifetime.Dispose(); foreach (var diff in state.DocumentDiffs.Values) ReleaseDocumentDiff(state, diff); foreach (var plan in state.Plans.Values) { ReleaseImportSource(plan.Source); TrackCleanup(DropAttachmentStagesAsync(state.Identity, plan.Attachments)); } state.Plans.Clear(); state.Cursors.Clear(); state.Datasets.Clear(); state.Snapshots.Clear(); }
+        { StopNetworkForSurface(state); state.Lifetime.Cancel(); state.Lifetime.Dispose(); foreach (var diff in state.DocumentDiffs.Values) ReleaseDocumentDiff(state, diff); foreach (var plan in state.Plans.Values) { ReleaseImportSource(plan.Source); TrackCleanup(DropAttachmentStagesAsync(state.Identity, plan.Attachments)); } state.Plans.Clear(); state.Cursors.Clear(); state.Datasets.Clear(); state.Snapshots.Clear(); }
     }
     public void Dispose() { _datasetExpiry.Dispose(); _surfaces.Closed -= RetireState; foreach (string token in _states.Keys) Retire(token); _ = DisposeHttpAsync(); }
     private void TrackCleanup(Task cleanup)
@@ -805,6 +863,7 @@ internal sealed partial class PluginSurfaceApi : IDisposable
         internal ConcurrentDictionary<string, Snapshot> Snapshots { get; } = new();
         /// <summary>In-flight snapshot.open reservations; guarded by the snapshot gate, never by this object.</summary>
         internal int SnapshotOpens { get; set; }
+        internal Queue<string> NetworkTimeouts { get; } = new();
         internal ConcurrentDictionary<Guid, OwnedDocumentDiff> DocumentDiffs { get; } = new();
         internal int DocumentDiffOpens { get; set; }
         internal ConcurrentDictionary<string, Plan> Plans { get; } = new();

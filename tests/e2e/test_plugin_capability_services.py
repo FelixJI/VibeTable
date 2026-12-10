@@ -14,7 +14,10 @@ import pytest
 from backend.infrastructure.plugin_package import inspect_plugin_package
 from qa.product_scenario_manifest import load_scenarios
 from qa.release_eligibility import FILE_IO_SCENARIO_IDS
-from tests.e2e.plugin_capability_packages import prepare_capability_packages
+from tests.e2e.plugin_capability_packages import (
+    prepare_capability_packages,
+    prepare_network_gateway_packages,
+)
 from tests.e2e.plugin_file_dialog import select_control, validate_file_request
 
 
@@ -147,6 +150,39 @@ def test_capability_services_is_an_independent_file_lane_and_uses_owned_native_p
     source = (root / "tests/e2e/product_e2e_runner.py").read_text(encoding="utf-8")
     assert "file_result = handle_file_dialog(" in source
     assert "host_scope=host_scope" in source
+
+
+def test_network_gateway_packages_bundle_the_real_sdk_without_worker(tmp_path: Path) -> None:
+    prepare_network_gateway_packages(tmp_path)
+    for name in ("network-gateway", "network-gateway-other"):
+        archive = tmp_path / f"{name}.vtplugin"
+        inspected = inspect_plugin_package(archive)
+        assert inspected.manifest["pluginId"] == f"com.vibetable.e2e.{name}"
+        assert inspected.manifest["permissions"]["network"] == {"domains": [], "methods": []}
+        with zipfile.ZipFile(archive) as package:
+            manifest = json.loads(package.read("manifest.json"))
+            assert all("workerEntry" not in action for action in manifest["actions"])
+            script = package.read("ui/gateway.js").decode()
+            assert "services.configure" in script
+            assert "secrets.set" in script
+            assert "network.open" in script
+            assert "@vibetable/plugin-sdk" not in script
+
+
+@pytest.mark.parametrize("origin", ["http://example.invalid:8080", "http://127.0.0.1:65536"])
+def test_network_native_approval_rejects_origins_outside_the_fixture(origin: str) -> None:
+    from tests.e2e.plugin_application_native import _validate_request
+
+    request = {
+        "requestId": "test",
+        "action": "click",
+        "buttonId": "plugin-service-approve",
+        "stage": "network-approved",
+        "origin": "http://127.0.0.1:32123",
+    }
+    _validate_request(request)
+    with pytest.raises(ValueError, match="loopback fixture"):
+        _validate_request(request | {"origin": origin})
 
 
 def test_picker_rechecks_job_identity_before_any_native_input(monkeypatch, tmp_path: Path) -> None:

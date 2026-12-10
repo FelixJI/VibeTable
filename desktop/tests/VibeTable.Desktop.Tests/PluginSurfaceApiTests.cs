@@ -2508,7 +2508,7 @@ public sealed partial class PluginSurfaceApiTests
         private string? _taskId;
         internal string TaskId => _taskId!;
         internal Fixture(PluginProjectContext? context = null, string actionId = "save", string risk = "destructive", string presentation = "surface", string phase = PluginSurfacePhases.Foreground,
-            WorkspaceDocumentOsAdapter? documents = null)
+            WorkspaceDocumentOsAdapter? documents = null, PluginServiceVault? serviceVault = null)
         {
             Context = context ?? Context;
             _authority.Transition(Context);
@@ -2527,7 +2527,7 @@ public sealed partial class PluginSurfaceApiTests
                     BeforeGenerationUse?.Invoke();
                     return _generationCurrent && action();
                 });
-            Api = new(Surfaces, Tasks, () => _generation, this, Http, documents: () => documents,
+            Api = new(Surfaces, Tasks, () => _generation, this, Http, documents: () => documents, serviceVault: serviceVault,
                 preparePrint: (surface, _, token) => PreparePrint(surface, token),
                 showPrint: () => { Prints++; OnPrint?.Invoke(); },
                 releasePrint: _ => { PrintReleases++; return Task.CompletedTask; },

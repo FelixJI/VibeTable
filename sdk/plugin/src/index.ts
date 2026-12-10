@@ -40,3 +40,5 @@ export type { SurfaceTransaction, TransactionDeclaration, TransactionDecimal, Tr
 
 export { SURFACE_OUTPUT_CONTRACT, SURFACE_OUTPUT_MAX_BYTES } from "./surface-output.js";
 export type { SurfaceOutput, SurfaceOutputClient, SurfaceOutputOptions, SurfaceOutputReceipt, SurfaceOutputSource } from "./surface-output.js";
+
+export type { PluginServices, PluginServiceBinding, PluginSecrets, PluginNetwork, PluginNetworkRequest, PluginNetworkResponse } from "./surface-network.js";

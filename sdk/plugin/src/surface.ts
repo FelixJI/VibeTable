@@ -1,3 +1,4 @@
+import { createExternalServices, type PluginServices, type PluginSecrets, type PluginNetwork } from "./surface-network.js";
 import { createSurfacePresentationClient, type SurfaceParentTransport, type SurfacePresentation, type SurfaceTask } from "./surface-ui.js";
 import type { SurfaceFieldProtection } from "./surface-protection.js";
 import type { DataCatalog, DataDescription, DataDescribeRequest, DataQueryPage, DataQueryRequest } from "./data.js";
@@ -111,6 +112,9 @@ export interface SurfaceCapabilities {
   readonly dataset: SurfaceDatasets;
   readonly model: SurfaceModel;
   /** (#657) Foreground-only, read-only document comparison owned by this surface; see SurfaceDocumentDiff. */
+  readonly services: PluginServices;
+  readonly secrets: PluginSecrets;
+  readonly network: PluginNetwork;
   readonly documentDiff: SurfaceDocumentDiff;
   readonly fieldProtection: SurfaceFieldProtection;
   readonly transaction: SurfaceTransaction;
@@ -259,11 +263,11 @@ export function createSurfaceClient(surfaceToken: string, transport?: SurfaceTra
     else request.resolve(reply.result);
   };
   channel.addEventListener("message", receive);
-  function call<T>(method: string, params: unknown, signal?: AbortSignal, onSent?: () => void): Promise<T> {
+  function call<T>(method: string, params: unknown, signal?: AbortSignal, onSent?: () => void, timeoutMs?: number): Promise<T> {
     if (closed) return Promise.reject(new PluginCapabilityError("plugin_surface_closed", "Plugin surface closed."));
     // Releases stay admissible while the normal budget is full, exactly like the Host admits them.
-    const releaseMethod = method === "data.unsubscribe" || method === "data.releaseCursor" || method === "dataset.release" || method === "snapshot.release" || method === "documentDiff.close";
-    const releases = [...pending.values()].filter(request => request.method === "data.unsubscribe" || request.method === "data.releaseCursor" || request.method === "dataset.release" || request.method === "snapshot.release" || request.method === "documentDiff.close").length;
+    const releaseMethod = method === "data.unsubscribe" || method === "data.releaseCursor" || method === "dataset.release" || method === "snapshot.release" || method === "documentDiff.close" || method === "network.close";
+    const releases = [...pending.values()].filter(request => request.method === "data.unsubscribe" || request.method === "data.releaseCursor" || request.method === "dataset.release" || request.method === "snapshot.release" || request.method === "documentDiff.close" || request.method === "network.close").length;
     const ioCancels = [...pending.values()].filter(request => request.method === "data.io.cancel").length;
     if (releaseMethod ? releases >= 8 : method === "data.io.cancel" ? ioCancels >= 8 : pending.size - releases - ioCancels >= 8)
       return Promise.reject(new PluginCapabilityError("plugin_concurrency_limit", "Too many requests."));
@@ -290,7 +294,7 @@ export function createSurfaceClient(surfaceToken: string, transport?: SurfaceTra
         cleanup();
         cancel();
         reject(new PluginCapabilityError(method === "mutation.submit" || method === "transaction.submit" || method === "transaction.configure" || method === "file.write" || method === "output.save" || method === "dataset.export" ? "plugin_commit_unknown" : "plugin_timeout", "Request deadline exceeded; no automatic retry."));
-      }, method === "documentDiff.open" ? DOCUMENT_DIFF_LIMITS.openTimeoutMs : method === "mutation.submit" || method === "transaction.submit" || method === "transaction.configure" || method === "output.save" || method === "file.pickRead" || method === "file.pickWrite" || method === "data.import.start" || method === "data.export.start" || method === "dataset.export" || method === "attachments.previewChange" ? 125_000 : 20_000);
+      }, timeoutMs ?? (method === "documentDiff.open" ? DOCUMENT_DIFF_LIMITS.openTimeoutMs : method === "services.configure" || method === "mutation.submit" || method === "transaction.submit" || method === "transaction.configure" || method === "output.save" || method === "file.pickRead" || method === "file.pickWrite" || method === "data.import.start" || method === "data.export.start" || method === "dataset.export" || method === "attachments.previewChange" ? 125_000 : 20_000));
       pending.set(requestId, { method, resolve: value => resolve(value as T), reject, timer, cleanup });
       signal?.addEventListener("abort", cancel, { once: true });
       try { channel!.postMessage({ contract: SURFACE_API_CONTRACT, surfaceToken, requestId, method, params }); onSent?.(); }
@@ -577,6 +581,7 @@ export function createSurfaceClient(surfaceToken: string, transport?: SurfaceTra
   const outputs = createSurfaceOutputClient(call, release);
   const datasets = createSurfaceDatasets(call, release);
   const snapshots = createSurfaceSnapshot(call, release);
+  const external = createExternalServices((method, params, signal, deadline) => call(method, params, signal, undefined, deadline), release);
   const diffs = createSurfaceDocumentDiff(call, release);
   const adoptContext = (context: WireCommandContext): CommandContext => {
     // The Host is the phase authority; a Host without the lifecycle contract never pre-warms. The
@@ -596,6 +601,7 @@ export function createSurfaceClient(surfaceToken: string, transport?: SurfaceTra
   return {
     dataset: datasets,
     model: createSurfaceModel(call),
+    services: external.services, secrets: external.secrets, network: external.network,
     documentDiff: diffs,
     fieldProtection: { status: () => call("fieldProtection.status", {}) },
     transaction: createSurfaceTransaction(call),
@@ -661,6 +667,7 @@ export function createSurfaceClient(surfaceToken: string, transport?: SurfaceTra
       closed = true;
       datasets.dispose();
       snapshots.dispose();
+      external.dispose();
       diffs.dispose();
       outputs.dispose();
       presentation.dispose();
@@ -679,7 +686,7 @@ export function createSurfaceClient(surfaceToken: string, transport?: SurfaceTra
       for (const [requestId, request] of pending) {
         // An open that already finished on the Host leaves a comparison the caller will never see:
         // cancelling that request makes the Host release it; every owned one is closed above.
-        if (["data.query", "data.subscribe", "file.pickRead", "file.pickWrite", "data.import.start", "data.export.start", "dataset.open", "dataset.export", "snapshot.open", "attachments.previewChange", "documentDiff.open"].includes(request.method)) release("request.cancel", { requestId });
+        if (["data.query", "data.subscribe", "file.pickRead", "file.pickWrite", "data.import.start", "data.export.start", "dataset.open", "dataset.export", "snapshot.open", "attachments.previewChange", "documentDiff.open", "network.open", "services.configure"].includes(request.method)) release("request.cancel", { requestId });
         clearTimeout(request.timer);
         request.cleanup();
         request.reject((request.method === "mutation.submit" || request.method === "transaction.submit" || request.method === "transaction.configure" || request.method === "file.write" || request.method === "model.configure" || request.method === "output.save" || request.method === "dataset.export")

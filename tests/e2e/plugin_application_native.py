@@ -29,6 +29,12 @@ _ALLOWED_BUTTONS = frozenset(
 )
 
 _CONFIRMATION_TITLE = "VibeTable 插件确认"
+_SERVICE_TITLE = "允许插件连接服务"
+_SERVICE_BUTTONS = {
+    "plugin-service-approve": "network-approved",
+    "plugin-service-cancel": "network-declined",
+}
+_LOOPBACK_ORIGIN = re.compile(r"http://127\.0\.0\.1:([1-9][0-9]{0,4})")
 _EXPECT_EFFECT_OPERATIONS = frozenset({"insert", "update", "delete", "archive", "restore"})
 _EXPECT_EFFECT_PATTERN = re.compile(r"^([A-Za-z0-9_-]{1,64}):([A-Za-z0-9_-]{1,64}):([a-z]{4,7})$")
 
@@ -57,6 +63,20 @@ def _validate_request(request: dict[str, Any]) -> None:
         "confirm-exact",
     }
     base = {"requestId", "action", "buttonId", "stage"}
+    if request.get("buttonId") in _SERVICE_BUTTONS:
+        origin = request.get("origin")
+        match = _LOOPBACK_ORIGIN.fullmatch(origin) if isinstance(origin, str) else None
+        if (
+            set(request) != base | {"origin"}
+            or request["action"] != "click"
+            or request["stage"] != _SERVICE_BUTTONS[request["buttonId"]]
+            or not match
+            or int(match.group(1)) > 65535
+            or not isinstance(request.get("requestId"), str)
+            or not 1 <= len(request["requestId"]) <= 128
+        ):
+            raise ValueError("native service approval is restricted to the loopback fixture")
+        return
     if request.get("action") == "confirm-pending":
         if set(request) != base | {"expectCount"}:
             raise ValueError("native plugin request fields are invalid")
@@ -746,6 +766,74 @@ def _handle_confirmation_exact(
     }
 
 
+def _handle_service_approval(
+    native: Any,
+    observer: Path,
+    host_pid: int,
+    request: dict[str, Any],
+    evidence: Path,
+    *,
+    deadline: float,
+) -> dict[str, Any]:
+    while time.monotonic() < deadline:
+        windows = [
+            item["hwnd"]
+            for item in native.windows()
+            if item["pid"] == host_pid and item["visible"] and item["title"] == _SERVICE_TITLE
+        ]
+        if len(windows) > 1:
+            raise ValueError("the service fixture requires exactly one approval window")
+        if windows:
+            break
+        time.sleep(0.05)
+    else:
+        raise OSError("the owned service approval window did not appear")
+    hwnd = windows[0]
+    owner = _owned_confirmation_root(native, hwnd, host_pid)
+    native.foreground(hwnd, host_pid)
+    screenshot = evidence / f"52-{request['stage']}.png"
+    observation, button = _observe_owned_chrome(
+        native, observer, hwnd, host_pid, request, screenshot, deadline=deadline
+    )
+    _require_complete_confirmation_text(observation)
+    origin_controls = [
+        item
+        for item in observation["texts"]
+        if item["id"] == "PluginServiceOrigin" and item["pid"] == host_pid
+    ]
+    plugin_labels = [
+        item["name"]
+        for item in observation["texts"]
+        if item["id"] == "PluginServicePlugin" and item["pid"] == host_pid
+    ]
+    if (
+        observation["automationId"] != "PluginServiceApproval"
+        or len(origin_controls) != 1
+        or origin_controls[0]["name"] != request["origin"]
+        or plugin_labels != ["插件  com.vibetable.e2e.network-gateway"]
+    ):
+        raise ValueError("the real service confirmation did not match the requested origin")
+    x = button["x"] + button["width"] / 2
+    y = button["y"] + button["height"] / 2
+    if (
+        _owned_confirmation_root(native, hwnd, host_pid) != owner
+        or native.user32.GetForegroundWindow() != hwnd
+        or native._root_at(x, y) != hwnd
+        or time.monotonic() >= deadline
+    ):
+        raise OSError("service approval lost its owned input target")
+    _send_input(native, x=x, y=y)
+    return {
+        "requestId": request["requestId"],
+        "status": "completed",
+        "action": "click",
+        "boundOrigin": request["origin"],
+        "observation": observation,
+        "screenshot": str(screenshot),
+        "input": "SendInput",
+    }
+
+
 def handle_plugin_native_request(
     request: dict[str, Any], *, host_pid: int, evidence: Path
 ) -> dict[str, Any]:
@@ -759,6 +847,15 @@ def handle_plugin_native_request(
             runner._prepare_native_uia_observer()
         native = runner._DocumentNativeWindows()
         confirm = request["buttonId"].startswith("plugin-confirm-")
+        if request["buttonId"] in _SERVICE_BUTTONS:
+            return _handle_service_approval(
+                native,
+                runner.NATIVE_UIA_OBSERVER_EXE,
+                host_pid,
+                request,
+                evidence,
+                deadline=deadline,
+            )
         if request["action"] == "confirm-pending":
             return _handle_confirmation_pending(
                 native,
