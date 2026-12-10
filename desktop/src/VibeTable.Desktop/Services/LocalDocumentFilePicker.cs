@@ -20,6 +20,8 @@ public enum DocumentFilePickPurpose
     RelinkMissing,
     ImportFolder,
     ExportFolder,
+    /// <summary>Chooses the folder that receives an offline document diff report.</summary>
+    ExportDiffReport,
 }
 
 /// <summary>
@@ -46,7 +48,9 @@ internal sealed class TestModeLocalDocumentFilePicker : ILocalDocumentFilePicker
         try
         {
             string source = Path.GetFullPath(File.ReadAllText(control).Trim());
-            if (purpose is DocumentFilePickPurpose.ImportFolder or DocumentFilePickPurpose.ExportFolder ? !Directory.Exists(source) : !File.Exists(source))
+            if (purpose is not (DocumentFilePickPurpose.ImportFolder
+                or DocumentFilePickPurpose.ExportFolder
+                or DocumentFilePickPurpose.ExportDiffReport) ? !File.Exists(source) : !Directory.Exists(source))
             {
                 throw new DocumentFileOperationException(
                     "测试文件选择器没有可用的源文件。",

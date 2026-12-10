@@ -25,6 +25,9 @@ public interface IWorkspaceHostEpochLeaseSource
         out WorkspaceRequestEpochLease? lease);
 
     bool IsCurrent(WorkspaceRequestEpochLease? lease);
+
+    bool TryUseCurrent(WorkspaceRequestEpochLease? lease, Func<bool> action)
+        => IsCurrent(lease) && action();
 }
 
 public sealed class WorkspaceSessionEnvelopeFilter :
@@ -204,6 +207,9 @@ public sealed class WorkspaceSessionEnvelopeFilter :
         => lease is not null &&
             !lease.CancellationToken.IsCancellationRequested &&
             _sessions.Accept(lease.Scope);
+
+    bool IWorkspaceHostEpochLeaseSource.TryUseCurrent(WorkspaceRequestEpochLease? lease, Func<bool> action)
+        => TryUseCurrent(lease, action);
 
     internal bool TryUseCurrent(WorkspaceRequestEpochLease? lease, Func<bool> action)
         => lease is not null && _sessions.TryUseCurrentSession(

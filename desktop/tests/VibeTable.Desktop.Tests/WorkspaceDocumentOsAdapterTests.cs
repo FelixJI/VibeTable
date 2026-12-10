@@ -22,6 +22,9 @@ public sealed class WorkspaceDocumentOsAdapterTests
             "document.previewRequested",
             "document.diffRequested",
             "document.diffCancelRequested",
+            "document.diffPageRequested",
+            "document.diffCloseRequested",
+            "document.diffExportRequested",
             "document.pickRequested",
             "document.relinkRequested",
         })
@@ -146,6 +149,51 @@ public sealed class WorkspaceDocumentOsAdapterTests
         var page = (DocumentDiffChangePageResult)sink.Replies.Last().Payload!;
         Assert.AreEqual(DocumentDiffPageFailure.SessionExpired, page.Failure);
         Assert.IsNull(page.Page);
+    }
+
+    [TestMethod]
+    public async Task ExportRequiresAnExactPayloadAndNeverReportsARetiredSessionAsExported()
+    {
+        using var directory = new TemporaryDirectory();
+        using var handler = new RecordingHandler(_ => throw new AssertFailedException("An export must not fetch data."));
+        using var gateway = Gateway(handler);
+        var picker = new RecordingPicker { Selected = directory.Path };
+        using var adapter = Adapter(directory.Path, gateway, [], new FakeEpochLeaseSource(),
+            new InspectingDiffEngine(), Path.Combine(directory.Path, "diff"), picker);
+        var sink = new FakeWebReplySink();
+        var controller = new DocumentBrowseRequestController(sink);
+        controller.SetWorkspace(adapter);
+        var sessionId = Guid.NewGuid();
+
+        // Malformed payloads are rejected before any picker or session is touched.
+        await controller.DispatchAsync(Request("document.diffExportRequested", "extra",
+            JsonSerializer.Serialize(new { sessionId, format = "html", path = directory.Path })));
+        await controller.DispatchAsync(Request("document.diffExportRequested", "format",
+            JsonSerializer.Serialize(new { sessionId, format = "pdf" })));
+        await controller.DispatchAsync(Request("document.diffExportRequested", "zero",
+            JsonSerializer.Serialize(new { sessionId = Guid.Empty, format = "html" })));
+        CollectionAssert.AreEqual(
+            new[] { "BAD_PAYLOAD", "BAD_PAYLOAD", "BAD_PAYLOAD" },
+            sink.Replies.Select(reply => JsonSerializer.SerializeToElement(reply.Payload).GetProperty("code").GetString()).ToArray());
+        Assert.IsTrue(picker.Last == default);
+
+        // An unknown or closed session fails as stale without a picker and without a report.
+        await controller.DispatchAsync(Request("document.diffExportRequested", "expired",
+            JsonSerializer.Serialize(new { sessionId, format = "html" })));
+        Assert.AreEqual("operation.failed", sink.Replies.Last().Type);
+        Assert.AreEqual("DOCUMENT_DIFF_EXPORT_STALE",
+            JsonSerializer.SerializeToElement(sink.Replies.Last().Payload).GetProperty("code").GetString());
+        Assert.IsTrue(picker.Last == default);
+        Assert.IsEmpty(Directory.GetFiles(directory.Path, "*", SearchOption.AllDirectories));
+
+        // Without a diff coordinator the adapter never claims export support.
+        using var bare = Adapter(directory.Path, gateway, []);
+        controller.SetWorkspace(bare);
+        await controller.DispatchAsync(Request("document.diffExportRequested", "unavailable",
+            JsonSerializer.Serialize(new { sessionId, format = "html" })));
+        Assert.AreEqual("DOCUMENT_DIFF_EXPORT_UNAVAILABLE",
+            JsonSerializer.SerializeToElement(sink.Replies.Last().Payload).GetProperty("code").GetString());
+        Assert.IsEmpty(sink.Replies.Where(reply => reply.Type == "document.diffExportCompleted"));
     }
 
     [TestMethod]
@@ -1882,6 +1930,261 @@ public sealed class WorkspaceDocumentOsAdapterTests
         CollectionAssert.AreEqual(after, File.ReadAllBytes(Path.Combine(fixtures, "format-after.xlsx")));
     }
 
+    [TestMethod]
+    [DataRow(401, true)]
+    [DataRow(0, false)]
+    public async Task ExportReadsTheWholeSessionInOrder(int count, bool truncated)
+    {
+        using var directory = new TemporaryDirectory();
+        string exportDirectory = Directory.CreateDirectory(Path.Combine(directory.Path, "exports")).FullName;
+        var picker = new RecordingPicker { Selected = exportDirectory };
+        DocumentDiffChange[] scripted = ScriptedChanges(count);
+        using WorkspaceV2HttpGateway gateway = Gateway(DiffExportHandler());
+        using WorkspaceDocumentOsAdapter adapter = DiffExportAdapter(
+            directory.Path, gateway, picker, new FakeEpochLeaseSource(), ScriptedDetails(scripted, truncated));
+        DocumentDiffSession compared = await CompareForExportAsync(adapter);
+        Assert.IsTrue(compared.CanExportComparisonArtifact);
+        DocumentDiffChangePageResult first = await adapter.ReadDiffPageAsync(
+            new(compared.SessionId, null, 1), CancellationToken.None);
+        Assert.AreEqual(count > 1, first.Page!.NextCursor is not null);
+
+        var sink = new FakeWebReplySink();
+        var controller = new DocumentBrowseRequestController(sink);
+        controller.SetWorkspace(adapter);
+        string payload = JsonSerializer.Serialize(new { sessionId = compared.SessionId, format = "json" });
+        await controller.DispatchAsync(Request("document.diffExportRequested", "json-report", payload));
+        FakeWebReplySink.Reply? completed = await sink.WaitForAsync("document.diffExportCompleted");
+        Assert.IsNotNull(completed);
+        Assert.AreEqual("json-report", completed.RequestId);
+        var json = (DocumentDiffExportResult)completed.Payload!;
+        Assert.AreEqual("saved", json.Outcome);
+        Assert.AreEqual(count, json.ChangeCount);
+        Assert.IsTrue(json.PagesRead >= Math.Max(1, (count + 199) / 200));
+        Assert.AreEqual(DocumentFilePickPurpose.ExportDiffReport, picker.Last.Purpose);
+        string jsonText = await File.ReadAllTextAsync(Path.Combine(exportDirectory, json.FileName!));
+        using (JsonDocument report = JsonDocument.Parse(jsonText))
+        {
+            JsonElement root = report.RootElement;
+            Assert.AreEqual(1, root.GetProperty("reportVersion").GetInt32());
+            Assert.AreEqual(WorkspaceId, root.GetProperty("workspaceId").GetGuid());
+            Assert.AreEqual(7UL, root.GetProperty("sessionEpoch").GetUInt64());
+            Assert.AreEqual("reports/报价表.txt", root.GetProperty("document").GetProperty("relativePath").GetString());
+            var web = new JsonSerializerOptions(JsonSerializerDefaults.Web);
+            Assert.IsTrue(JsonElement.DeepEquals(JsonSerializer.SerializeToElement(compared, web), root.GetProperty("session")));
+            Assert.IsTrue(JsonElement.DeepEquals(JsonSerializer.SerializeToElement(scripted, web), root.GetProperty("changes")));
+            JsonElement export = root.GetProperty("export");
+            Assert.IsTrue(export.GetProperty("complete").GetBoolean());
+            Assert.AreEqual(truncated, export.GetProperty("engineTruncated").GetBoolean());
+            Assert.AreEqual(truncated, export.GetProperty("coverageLimited").GetBoolean());
+            Assert.AreEqual(json.PagesRead, export.GetProperty("pagesRead").GetInt32());
+            Assert.AreEqual(count, export.GetProperty("changeCount").GetInt32());
+        }
+
+        DocumentDiffExportResult html = await adapter.ExportDiffReportAsync(
+            compared.SessionId, "html", CancellationToken.None);
+        Assert.AreEqual("saved", html.Outcome);
+        Assert.AreEqual(json.PagesRead, html.PagesRead);
+        string htmlText = await File.ReadAllTextAsync(Path.Combine(exportDirectory, html.FileName!));
+        Assert.StartsWith("<!DOCTYPE html>", htmlText);
+        Assert.Contains("Content-Security-Policy", htmlText);
+        Assert.DoesNotContain("<script", htmlText);
+        Assert.DoesNotContain("<link", htmlText);
+        Assert.Contains(WorkspaceId.ToString("D"), htmlText);
+        Assert.Contains(compared.HistoricalRevisionId.ToString("D"), htmlText);
+        Assert.Contains(compared.EffectiveRevisionId.ToString("D"), htmlText);
+        Assert.Contains($"导出完成。从首条起分页读取 {html.PagesRead} 页，共 {count} 条。", htmlText);
+        if (count > 0)
+        {
+            Assert.Contains("&lt;img src=x onerror=alert(1)&gt;", htmlText);
+            Assert.DoesNotContain("<img", htmlText);
+            Assert.Contains("👩🏻‍💻", WebUtility.HtmlDecode(htmlText));
+            Assert.Contains("e\u0301", WebUtility.HtmlDecode(htmlText));
+            Assert.Contains("part=body paragraphIndex=2", htmlText);
+            Assert.Contains("修订前样式：粗体", htmlText);
+            Assert.Contains("part=worksheet sheetName=报价表 cellAddress=D2", htmlText);
+            Assert.Contains("引擎结果截断</dt><dd>是", htmlText);
+        }
+        int next = 0;
+        foreach (DocumentDiffChange change in scripted)
+        {
+            int at = htmlText.IndexOf($"id=\"change-{change.ChangeId:N}\"", next, StringComparison.Ordinal);
+            Assert.IsTrue(at >= next);
+            next = at + 1;
+        }
+
+        picker.Selected = null;
+        Assert.AreEqual("cancelled", (await adapter.ExportDiffReportAsync(
+            compared.SessionId, "html", CancellationToken.None)).Outcome);
+        picker.Selected = exportDirectory;
+        adapter.CloseDiffSession(compared.SessionId);
+        Assert.AreEqual("sessionExpired", (await adapter.ExportDiffReportAsync(
+            compared.SessionId, "html", CancellationToken.None)).Failure);
+        CollectionAssert.AreEquivalent(new[] { json.FileName, html.FileName },
+            Directory.GetFiles(exportDirectory).Select(Path.GetFileName).ToArray());
+    }
+
+    [TestMethod]
+    [DataRow("closed", "stale")]
+    [DataRow("epochChanged", "stale")]
+    [DataRow("cancelled", "cancelled")]
+    public async Task ExportChecksCurrentSessionAndCancellationWhenPublishing(string interrupt, string failure)
+    {
+        using var directory = new TemporaryDirectory();
+        using var cancellation = new CancellationTokenSource();
+        string exportDirectory = Directory.CreateDirectory(Path.Combine(directory.Path, "exports")).FullName;
+        var picker = new RecordingPicker { Selected = exportDirectory };
+        var epochs = new FakeEpochLeaseSource();
+        using WorkspaceV2HttpGateway gateway = Gateway(DiffExportHandler());
+        using WorkspaceDocumentOsAdapter adapter = DiffExportAdapter(
+            directory.Path, gateway, picker, epochs, ScriptedDetails(ScriptedChanges(1)));
+        DocumentDiffSession compared = await CompareForExportAsync(adapter);
+        epochs.BeforeUseCurrent = () =>
+        {
+            Assert.HasCount(1, Directory.GetFiles(exportDirectory, "*.tmp"));
+            if (interrupt == "closed") adapter.CloseDiffSession(compared.SessionId);
+            if (interrupt == "epochChanged") epochs.Current = false;
+            if (interrupt == "cancelled") cancellation.Cancel();
+        };
+
+        DocumentDiffExportResult result = await adapter.ExportDiffReportAsync(
+            compared.SessionId, "html", cancellation.Token);
+
+        Assert.AreEqual("failed", result.Outcome);
+        Assert.AreEqual(failure, result.Failure);
+        Assert.IsNull(result.FileName);
+        Assert.HasCount(0, Directory.GetFileSystemEntries(exportDirectory));
+        if (interrupt == "cancelled")
+        {
+            DocumentDiffChangePageResult page = await adapter.ReadDiffPageAsync(
+                new(compared.SessionId, null, 1), CancellationToken.None);
+            Assert.AreEqual(DocumentDiffResultOutcome.Ready, page.Outcome);
+        }
+    }
+
+    private static RecordingHandler DiffExportHandler()
+        => new(request =>
+        {
+            using JsonDocument body = JsonDocument.Parse(request.Content!.ReadAsStringAsync().GetAwaiter().GetResult());
+            JsonElement root = body.RootElement;
+            switch (root.GetProperty("method").GetString())
+            {
+                case WorkspaceDocumentOsAdapter.QueryDocumentsMethod:
+                    return RpcSuccess(root, DocumentQueryResult(FileDocumentSummary("reports/报价表.txt", 3)));
+                case WorkspaceDocumentOsAdapter.MaterializeDiffPairMethod:
+                    using (JsonDocument grant = JsonDocument.Parse(DecodeGrant(request)))
+                    {
+                        string destination = grant.RootElement.GetProperty("path").GetString()!;
+                        File.WriteAllText(Path.Combine(destination, WorkspaceDocumentDiffCoordinator.HistoricalFileName), "before");
+                        File.WriteAllText(Path.Combine(destination, WorkspaceDocumentDiffCoordinator.EffectiveFileName), "after");
+                    }
+                    return RpcSuccess(root, DiffPair(materialized: true));
+                case WorkspaceDocumentOsAdapter.AssertEffectiveRevisionMethod:
+                    return RpcSuccess(root, DiffPair(materialized: false));
+                default:
+                    throw new AssertFailedException(root.GetRawText());
+            }
+        });
+
+    private static WorkspaceDocumentOsAdapter DiffExportAdapter(
+        string root, WorkspaceV2HttpGateway gateway, RecordingPicker picker,
+        FakeEpochLeaseSource epochs, DocumentDiffDetails details)
+    {
+        string workspaceRoot = Path.Combine(root, "workspace");
+        string file = Path.Combine(workspaceRoot, "files", "reports", "报价表.txt");
+        Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+        File.WriteAllText(file, "current leaf");
+        return Adapter(workspaceRoot, gateway,
+            [WorkspaceDocumentOsAdapter.QueryDocumentsMethod, WorkspaceDocumentOsAdapter.MaterializeDiffPairMethod,
+                WorkspaceDocumentOsAdapter.AssertEffectiveRevisionMethod],
+            epochs, new ScriptedDiffEngine(() => details), Path.Combine(root, "diff-sessions"), picker);
+    }
+
+    private static async Task<DocumentDiffSession> CompareForExportAsync(WorkspaceDocumentOsAdapter adapter)
+    {
+        DocumentBridgeEntry entry = (await adapter.ListGlobalAsync(CancellationToken.None)).Entries.Single();
+        DocumentDiffSessionResult compared = await adapter.CompareAsync(
+            entry.EntryHandle, "44444444-4444-4444-8444-444444444444",
+            RevisionId.ToString("D"), CancellationToken.None);
+        Assert.AreEqual(DocumentDiffResultOutcome.Ready, compared.Outcome);
+        return compared.Session!;
+    }
+
+    private static DocumentDiffChange[] ScriptedChanges(int count)
+    {
+        string[] texts =
+        [
+            "100万元", "120万元", "e\u0301", "👩🏻‍💻", "<img src=x onerror=alert(1)>", "报价表 & \"折扣\"", "中\u200d文",
+        ];
+        var changes = new List<DocumentDiffChange>(count);
+        for (int index = 0; index < count; index++)
+        {
+            var kind = (DocumentDiffChangeKind)(index % 8);
+            var beforeRun = new DocumentDiffRichRun(
+                texts[index % texts.Length], DocumentDiffRichRunRole.Deleted,
+                bold: index % 3 == 0 ? true : (bool?)null,
+                fontSizePt: index % 5 == 0 ? 12 : (double?)null,
+                fontFamily: index % 7 == 0 ? "Aptos" : null);
+            var afterRun = new DocumentDiffRichRun(
+                texts[(index + 1) % texts.Length], DocumentDiffRichRunRole.Inserted,
+                italic: index % 4 == 0 ? false : (bool?)null,
+                foreground: index % 6 == 0 ? "#123456" : null);
+            DocumentDiffRichSnippet? before = kind == DocumentDiffChangeKind.Insert
+                ? null : new DocumentDiffRichSnippet([beforeRun]);
+            DocumentDiffRichSnippet? after = kind == DocumentDiffChangeKind.Delete
+                ? null : new DocumentDiffRichSnippet([afterRun]);
+            DocumentDiffLocation location = index % 2 == 0
+                ? new DocumentDiffLocation(DocumentDiffPart.Body, paragraphIndex: index,
+                    nearestHeading: index % 9 == 0 ? "第三节 <金额>" : null)
+                : new DocumentDiffLocation(DocumentDiffPart.Worksheet, sheetName: "报价表", cellAddress: $"D{index + 1}");
+            changes.Add(new DocumentDiffChange(Guid.NewGuid(), kind, location, before, after, DocumentDiffConfidence.Exact));
+        }
+        return changes.ToArray();
+    }
+
+    private static DocumentDiffDetails ScriptedDetails(DocumentDiffChange[] changes, bool truncated = false)
+    {
+        int Of(DocumentDiffChangeKind kind) => changes.Count(change => change.Kind == kind);
+        return new DocumentDiffDetails(
+            DocumentDiffFormat.Text,
+            changes,
+            new DocumentDiffCoverage([new(DocumentDiffCoverageArea.VisibleText,
+                truncated ? DocumentDiffCoverageStatus.Partial : DocumentDiffCoverageStatus.Covered)], truncated))
+        {
+            Summary = new DocumentDiffSummary(
+                changes.Length, changes.Length, Of(DocumentDiffChangeKind.Insert), Of(DocumentDiffChangeKind.Delete),
+                Of(DocumentDiffChangeKind.Replace), Of(DocumentDiffChangeKind.Move), Of(DocumentDiffChangeKind.Format),
+                Of(DocumentDiffChangeKind.Table), Of(DocumentDiffChangeKind.Comment), Of(DocumentDiffChangeKind.Other)),
+        };
+    }
+
+    private static string DiffPair(bool materialized)
+    {
+        var fields = new Dictionary<string, object>
+        {
+            ["documentId"] = DocumentId,
+            ["historicalRevisionId"] = "44444444-4444-4444-8444-444444444444",
+            ["effectiveRevisionId"] = RevisionId,
+            ["historicalContentHash"] = BeforeHash,
+            ["effectiveContentHash"] = AfterHash,
+        };
+        if (materialized)
+        {
+            fields["historicalMimeType"] = "text/plain";
+            fields["effectiveMimeType"] = "text/plain";
+        }
+        else
+        {
+            fields["stable"] = true;
+        }
+        return JsonSerializer.Serialize(fields);
+    }
+
+    private sealed class ScriptedDiffEngine(Func<DocumentDiffDetails> details) : IDocumentDiffEngine
+    {
+        public Task<DocumentDiffOutcome> CompareAsync(DocumentDiffRequest request, CancellationToken cancellationToken)
+            => Task.FromResult(DocumentDiffOutcome.Changed with { Details = details() });
+    }
+
     private sealed class PublicationTimeProvider : TimeProvider
     {
         public DateTimeOffset Now { get; set; } = DateTimeOffset.UtcNow;
@@ -2176,7 +2479,15 @@ public sealed class WorkspaceDocumentOsAdapterTests
             return true;
         }
 
+        public Action? BeforeUseCurrent { get; set; }
+
         public bool IsCurrent(WorkspaceRequestEpochLease? lease) => Current && lease is not null;
+
+        public bool TryUseCurrent(WorkspaceRequestEpochLease? lease, Func<bool> action)
+        {
+            BeforeUseCurrent?.Invoke();
+            return IsCurrent(lease) && action();
+        }
     }
 
     private sealed class TemporaryDirectory : IDisposable

@@ -8,8 +8,8 @@ import type { FileRevisionTreeProjection } from "@/stores/workspaceProtectionSto
 import InlineDocumentPreview from "./InlineDocumentPreview.vue";
 import FileRevisionTree from "@/components/files/FileRevisionTree.vue";
 import { t } from "@/i18n";
-import type { DocumentDiffCompletedPayload, DocumentDiffChange } from "@/contracts";
-import type { DocumentDiffPhase } from "@/stores/documentWorkspaceStore";
+import type { DocumentDiffCompletedPayload, DocumentDiffChange, DocumentDiffReportFormat } from "@/contracts";
+import type { DocumentDiffExportOutcome, DocumentDiffPhase } from "@/stores/documentWorkspaceStore";
 
 const props = defineProps<{
   entry: DocumentEntry | null;
@@ -24,6 +24,11 @@ const props = defineProps<{
   diffNextCursor?: string | null;
   diffPageBusy?: boolean;
   diffError?: string | null;
+  diffExportBusy?: boolean;
+  diffExportOutcome?: DocumentDiffExportOutcome | null;
+  diffExportError?: string | null;
+  diffDocumentPath?: string | null;
+  copyText?: (text: string) => Promise<void>;
 }>();
 
 const effectiveTab = computed<InspectorTab>(() =>
@@ -49,6 +54,7 @@ const emit = defineEmits<{
   cancelFileDiff: [];
   nextDiffPage: [];
   closeFileDiff: [];
+  exportFileDiff: [format: DocumentDiffReportFormat];
 }>();
 
 function unavailableTitle(entry: DocumentEntry): string {
@@ -188,6 +194,11 @@ async function moveTab(event: KeyboardEvent, currentTab: InspectorTab): Promise<
           :diff-next-cursor="diffNextCursor"
           :diff-page-busy="diffPageBusy"
           :diff-error="diffError"
+          :diff-export-busy="diffExportBusy"
+          :diff-export-outcome="diffExportOutcome"
+          :diff-export-error="diffExportError"
+          :diff-document-path="diffDocumentPath"
+          :copy-text="copyText"
           @restore="emit('restoreFileRevision', entry, $event)"
           @upgrade="emit('upgradeFileRevision', entry, $event)"
           @activate="emit('activateFileRevision', entry, $event)"
@@ -195,6 +206,7 @@ async function moveTab(event: KeyboardEvent, currentTab: InspectorTab): Promise<
           @cancel-compare="emit('cancelFileDiff')"
           @next-page="emit('nextDiffPage')"
           @close-compare="emit('closeFileDiff')"
+          @export-compare="emit('exportFileDiff', $event)"
         />
       </section>
     </template>

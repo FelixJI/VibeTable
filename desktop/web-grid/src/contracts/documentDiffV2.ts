@@ -149,6 +149,50 @@ export interface DocumentDiffChangePage {
 
 export type DocumentDiffPageFailure = "sessionExpired" | "invalidCursor" | "cancelled" | "stale" | "timeout";
 
+export type DocumentDiffReportFormat = "html" | "json";
+
+/** Renderer request to write one ready comparison session to a folder the user picks natively. */
+export interface DocumentDiffExportRequest {
+  readonly sessionId: string;
+  readonly format: DocumentDiffReportFormat;
+}
+
+export type DocumentDiffExportFailure = "sessionExpired" | "stale" | "cancelled" | "timeout";
+
+/**
+ * Correlated reply for `document.diffExportRequested`. Only `saved` means a
+ * report exists on disk; `cancelled` means the user closed the picker and
+ * `failed` means the session was no longer current while it was written.
+ */
+export type DocumentDiffExportResult =
+  | {
+      readonly outcome: "saved";
+      readonly sessionId: string;
+      readonly format: DocumentDiffReportFormat;
+      readonly fileName: string;
+      readonly pagesRead: number;
+      readonly changeCount: number;
+      readonly failure: null;
+    }
+  | {
+      readonly outcome: "cancelled";
+      readonly sessionId: string;
+      readonly format: DocumentDiffReportFormat;
+      readonly fileName: null;
+      readonly pagesRead: null;
+      readonly changeCount: null;
+      readonly failure: null;
+    }
+  | {
+      readonly outcome: "failed";
+      readonly sessionId: string;
+      readonly format: DocumentDiffReportFormat;
+      readonly fileName: null;
+      readonly pagesRead: null;
+      readonly changeCount: null;
+      readonly failure: DocumentDiffExportFailure;
+    };
+
 export type DocumentDiffChangePageResult =
   | { readonly outcome: "ready"; readonly page: DocumentDiffChangePage; readonly failure: null }
   | { readonly outcome: "failure"; readonly page: null; readonly failure: DocumentDiffPageFailure };
@@ -505,4 +549,57 @@ export function parseDocumentDiffChangePageResult(
     page: { sessionId: producedSessionId, changes, nextCursor },
     failure: null,
   };
+}
+
+export function createDocumentDiffExportRequest(value: unknown): DocumentDiffExportRequest {
+  const source = record(value, "document diff export request");
+  exact(source, ["sessionId", "format"], "document diff export request");
+  return {
+    sessionId: uuid(source.sessionId, "document diff export sessionId"),
+    format: oneOf(source.format, ["html", "json"] as const, "document diff export format"),
+  };
+}
+
+export function parseDocumentDiffExportResult(
+  value: unknown,
+  requestValue: DocumentDiffExportRequest,
+): DocumentDiffExportResult {
+  const request = createDocumentDiffExportRequest(requestValue);
+  const source = record(value, "document diff export result");
+  exact(source, ["sessionId", "format", "outcome", "fileName", "pagesRead", "changeCount", "failure"],
+    "document diff export result");
+  const sessionId = uuid(source.sessionId, "document diff export sessionId");
+  if (sessionId !== request.sessionId) {
+    throw new Error("document diff export result does not match its request");
+  }
+  const format = oneOf(source.format, ["html", "json"] as const, "document diff export format");
+  if (format !== request.format) {
+    throw new Error("document diff export result format does not match its request");
+  }
+  if (source.outcome === "saved" && source.failure === null) {
+    const fileName = nonBlankString(source.fileName, "document diff export fileName");
+    if (fileName.includes("/") || fileName.includes("\\") || fileName === "." || fileName === "..") {
+      throw new Error("document diff export fileName must be a bare file name");
+    }
+    const pagesRead = safeInteger(source.pagesRead, "document diff export pagesRead");
+    if (pagesRead < 1) throw new Error("document diff export pagesRead must be positive");
+    return {
+      outcome: "saved", sessionId, format, fileName, pagesRead,
+      changeCount: safeInteger(source.changeCount, "document diff export changeCount"), failure: null,
+    };
+  }
+  if (source.outcome === "cancelled" && source.failure === null && source.fileName === null
+    && source.pagesRead === null && source.changeCount === null) {
+    return { outcome: "cancelled", sessionId, format, fileName: null, pagesRead: null, changeCount: null, failure: null };
+  }
+  if (source.outcome === "failed" && source.fileName === null
+    && source.pagesRead === null && source.changeCount === null) {
+    return {
+      outcome: "failed", sessionId, format, fileName: null, pagesRead: null, changeCount: null,
+      failure: oneOf(source.failure, [
+        "sessionExpired", "stale", "cancelled", "timeout",
+      ] as const, "document diff export failure"),
+    };
+  }
+  throw new Error("document diff export result is invalid");
 }

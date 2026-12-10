@@ -26,7 +26,7 @@
 - 结果：52/52 passed、0 failed、0 skipped。
 - 当前 manifest gap：5（`54-plugin-models`、`55-plugin-surface-outputs`、`56-plugin-transactions`、`57-plugin-datasets`、`58-plugin-integration-evidence`）。
 - 当前 manifest surplus：无。
-- 当前 manifest changed：11（`02-all-field-schema`、`07-attachment-history`、`11-plugin-mutation`、`15-workspace-snapshot-package`、`34-relation-lookup-data-io`、`47-plugin-surface-api`、`48-plugin-applications`、`49-plugin-application-security`、`51-plugin-application-commit-unknown`、`52-plugin-capability-services`、`53-record-manager`）。
+- 当前 manifest changed：12（`02-all-field-schema`、`07-attachment-history`、`11-plugin-mutation`、`14-document-diff`、`15-workspace-snapshot-package`、`34-relation-lookup-data-io`、`47-plugin-surface-api`、`48-plugin-applications`、`49-plugin-application-security`、`51-plugin-application-commit-unknown`、`52-plugin-capability-services`、`53-record-manager`）。
 
 S15 在工作区切换与快照包导入基础上增加了带插件状态的冷启动验收。它检查目标模型绑定、私有设置和缺包恢复，并验证源工作区保留的原包。
 

@@ -354,6 +354,9 @@ const HOST_OWNED_TERMINAL_STATE_MESSAGES: ReadonlySet<WebMessageType> = new Set(
   "legacyLayout.exportRequested",
   "legacyLayout.reportRequested",
   "pluginPreservation.exportRequested",
+  // Blocks on a native folder picker and then streams every page of the
+  // comparison; the host reports a retired session as operation.failed.
+  "document.diffExportRequested",
 ]);
 
 function containsHostPickerSentinel(value: unknown): boolean {
@@ -922,7 +925,8 @@ export function createHostBridge(options: HostBridgeOptions = {}): HostBridge {
     payload: WebPayloadMap[K],
   ): { readonly requestId: string; readonly sent: boolean; readonly promise: Promise<unknown> } {
     const requestId = generateRequestId();
-    const retiresWithWorkspace = type === "pluginPreservation.exportRequested"
+    const retiresWithWorkspace = type === "document.diffExportRequested"
+      || type === "pluginPreservation.exportRequested"
       || type === "legacyLayout.reportRequested"
       || type === "legacyLayout.exportRequested"
       || type === "settings.readWorkCalendar" || type === "gridState.get"

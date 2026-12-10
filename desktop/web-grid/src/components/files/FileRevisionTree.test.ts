@@ -103,6 +103,126 @@ describe("FileRevisionTree", () => {
     await wrapper.get('[data-testid="diff-close"]').trigger("click");
     expect(wrapper.emitted("nextPage")).toHaveLength(1);
     expect(wrapper.emitted("closeCompare")).toHaveLength(1);
+    // The host did not declare an export path for this session: no export affordance.
+    expect(wrapper.find('[data-testid="diff-export-html"]').exists()).toBe(false);
+    expect(wrapper.find('[data-testid="diff-export-json"]').exists()).toBe(false);
+  });
+
+  it("offers export only when the host declares it, filters and walks changes, expands raw details and copies a real location", async () => {
+    const session = {
+      contractVersion: "2.0", sessionId: "77777777-7777-4777-8777-777777777777", entryHandle: "docx",
+      historicalRevisionId: revisions[0]!.revisionId, effectiveRevisionId: revisions[2]!.revisionId,
+      format: "docx", provider: "builtIn", fidelity: "structural",
+      summary: { totalChangeGroups: 2, rawRevisionCount: 2, insertions: 0, deletions: 0, replacements: 1,
+        moves: 0, formattingChanges: 1, tableChanges: 0, commentChanges: 0, otherChanges: 0 },
+      coverage: { truncated: false, areas: [{ area: "visibleText", status: "covered" }, { area: "images", status: "notCovered" }] },
+      warnings: ["partialCoverage"], canExportComparisonArtifact: true, canOpenComparisonArtifact: false,
+    };
+    const result = parseDocumentDiffSessionResult({ outcome: "ready", failure: null, session });
+    if (result.outcome !== "ready") throw new Error("Expected a ready fixture.");
+    const run = { text: "100万元", role: "context" as const, bold: null, italic: null, underline: null,
+      strike: null, fontSizePt: null, fontFamily: null, foreground: null, background: null, styleName: null };
+    const replaced: DocumentDiffChange = { changeId: "88888888-8888-4888-8888-888888888888", kind: "replace",
+      location: { part: "body", paragraphIndex: 1, sectionIndex: null, nearestHeading: "二、报价", tableIndex: null,
+        rowIndex: null, columnIndex: null, sheetName: null, cellAddress: null },
+      before: { runs: [run, { ...run, text: "90万元", role: "deleted" }] },
+      after: { runs: [{ ...run, text: "100万元", role: "inserted" }] }, confidence: "exact" };
+    const formatted: DocumentDiffChange = { changeId: "99999999-9999-4999-8999-999999999999", kind: "format",
+      location: { part: "worksheet", paragraphIndex: null, sectionIndex: null, nearestHeading: null, tableIndex: null,
+        rowIndex: null, columnIndex: null, sheetName: "报价表", cellAddress: "D2" },
+      before: { runs: [{ ...run, text: "formula: B2*C2" }] },
+      after: { runs: [{ ...run, text: "formula: B2*C2", role: "changed", bold: true, fontSizePt: 14, fontFamily: "微软雅黑" }] },
+      confidence: "normalized" };
+    const copyText = vi.fn(async (_text: string): Promise<void> => undefined);
+    const wrapper = mount(FileRevisionTree, { props: { tree: null, busy: false, diffPhase: "ready", diffResult: result,
+      diffChanges: [replaced, formatted], diffDocumentPath: "docs/报价表.docx", copyText } });
+
+    // Export is a typed intent; the view owns the service call.
+    await wrapper.get('[data-testid="diff-export-html"]').trigger("click");
+    await wrapper.get('[data-testid="diff-export-json"]').trigger("click");
+    expect(wrapper.emitted("exportCompare")).toEqual([["html"], ["json"]]);
+
+    // Walking starts at the first change and marks it current for assistive technology.
+    expect(wrapper.get('[data-testid="diff-previous"]').attributes("disabled")).toBeDefined();
+    await wrapper.get('[data-testid="diff-next"]').trigger("click");
+    expect(wrapper.get('[data-testid="diff-position"]').text()).toBe("显示 2 / 2 条");
+    expect(wrapper.get(`[data-change-id="${replaced.changeId}"]`).attributes("aria-current")).toBe("true");
+    await wrapper.get('[data-testid="diff-next"]').trigger("click");
+    expect(wrapper.get(`[data-change-id="${formatted.changeId}"]`).attributes("aria-current")).toBe("true");
+    expect(wrapper.get('[data-testid="diff-next"]').attributes("disabled")).toBeDefined();
+
+    // Type filtering keeps the host's order and exposes the raw coordinates on demand.
+    const filter = wrapper.get('[data-testid="diff-kind-filter"]');
+    expect(filter.findAll("option").map(option => option.text())).toEqual(["全部类型", "替换 (1)", "格式 (1)"]);
+    await filter.setValue("format");
+    expect(wrapper.findAll("[data-change-id]")).toHaveLength(1);
+    expect(wrapper.get('[data-testid="diff-position"]').text()).toBe("显示 1 / 2 条");
+    expect(wrapper.find('[data-testid="diff-change-meta"]').exists()).toBe(false);
+    await wrapper.get('[data-testid="diff-expand"]').trigger("click");
+    const meta = wrapper.get('[data-testid="diff-change-meta"]').text();
+    expect(meta).toContain("part=worksheet sheetName=报价表 cellAddress=D2");
+    expect(meta).toContain("粗体");
+    expect(meta).toContain("字号 14 pt");
+    expect(meta).toContain("字体 微软雅黑");
+    expect(meta).toContain("归一化后匹配");
+    await wrapper.get('[data-testid="diff-expand"]').trigger("click");
+    expect(wrapper.find('[data-testid="diff-change-meta"]').exists()).toBe(false);
+
+    // Copying a location carries the document path, the readable place and the raw coordinates.
+    await wrapper.get('[data-testid="diff-copy-location"]').trigger("click");
+    await flushPromises();
+    expect(copyText).toHaveBeenCalledWith("docs/报价表.docx · 工作表 · 报价表 · D2 · part=worksheet sheetName=报价表 cellAddress=D2");
+    expect(wrapper.get('[data-testid="diff-copy-location"]').text()).toBe("已复制位置");
+
+    // A filter that matches nothing says so instead of showing an empty list.
+    await wrapper.setProps({ diffChanges: [replaced] });
+    expect(wrapper.get('[data-testid="diff-filter-empty"]').text()).toContain("当前筛选下没有变化");
+    expect(wrapper.findAll("[data-change-id]")).toHaveLength(0);
+
+    // A new comparison session starts with the filter cleared.
+    await wrapper.setProps({ diffResult: { ...result, session: { ...result.session, sessionId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa" } }, diffChanges: [replaced, formatted] });
+    expect(wrapper.findAll("[data-change-id]")).toHaveLength(2);
+    expect((wrapper.get('[data-testid="diff-kind-filter"]').element as HTMLSelectElement).value).toBe("all");
+
+    // Coverage is explained in Chinese, and limited coverage is visible by default with a warning.
+    const coverage = wrapper.get('[data-testid="diff-coverage"]');
+    expect(coverage.attributes("open")).toBeDefined();
+    expect(coverage.text()).toContain("0 个区域仅部分覆盖，1 个区域未覆盖");
+    expect(coverage.get('[data-coverage-area="images"]').text()).toBe("图片: 未覆盖");
+    expect(coverage.get('[data-coverage-area="visibleText"]').text()).toBe("可见文本: 已覆盖");
+    expect(wrapper.find('[data-testid="diff-zero-limited"]').exists()).toBe(false);
+
+    // Export state is reported faithfully: busy, saved with page/change counts, or a localized failure.
+    await wrapper.setProps({ diffExportBusy: true });
+    expect(wrapper.get('[data-testid="diff-export-busy"]').text()).toContain("正在读取全部变化");
+    await wrapper.setProps({ diffExportBusy: false, diffExportOutcome: { sessionId: result.session.sessionId, failure: null, outcome: "saved",
+      fileName: "报价表.diff.11111111-55555555.20260812-100000.html", format: "html", pagesRead: 3, changeCount: 2 } });
+    expect(wrapper.get('[data-testid="diff-export-saved"]').text()).toBe("已导出 报价表.diff.11111111-55555555.20260812-100000.html（读取 3 页，共 2 条变化）。");
+    await wrapper.setProps({ diffExportOutcome: null, diffExportError: "DOCUMENT_EXPORT_CONFLICT" });
+    expect(wrapper.get('[data-testid="diff-export-error"]').text()).toContain("导出目标不可用");
+    await wrapper.setProps({ diffExportError: "WEIRD" });
+    expect(wrapper.get('[data-testid="diff-export-error"]').text()).toBe("差异报告导出失败（WEIRD），请重试。");
+  });
+
+  it("refuses to call two versions identical when uncovered areas were never compared", async () => {
+    const session = { contractVersion: "2.0", sessionId: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", entryHandle: "docx",
+      historicalRevisionId: revisions[0]!.revisionId, effectiveRevisionId: revisions[2]!.revisionId,
+      format: "docx", provider: "builtIn", fidelity: "structural",
+      summary: { totalChangeGroups: 0, rawRevisionCount: 0, insertions: 0, deletions: 0, replacements: 0,
+        moves: 0, formattingChanges: 0, tableChanges: 0, commentChanges: 0, otherChanges: 0 },
+      coverage: { truncated: false, areas: [{ area: "visibleText", status: "partial" }, { area: "headersFooters", status: "notCovered" }] },
+      warnings: ["partialCoverage"], canExportComparisonArtifact: false, canOpenComparisonArtifact: false };
+    const result = parseDocumentDiffSessionResult({ outcome: "ready", failure: null, session });
+    if (result.outcome !== "ready") throw new Error("Expected a ready fixture.");
+    const wrapper = mount(FileRevisionTree, { props: { tree: null, busy: false, diffPhase: "ready", diffResult: result, diffChanges: [] } });
+    expect(wrapper.get('[data-testid="diff-zero-limited"]').text()).toBe(
+      "本次比较有 1 个区域仅部分覆盖、1 个区域未覆盖；未覆盖区域不参与比较，不能据此认定两个版本完全相同。");
+    expect(wrapper.text()).not.toContain("文件内容完全相同");
+    expect(wrapper.get('[data-testid="diff-coverage"]').attributes("open")).toBeDefined();
+    await wrapper.setProps({ diffResult: { ...result, session: { ...result.session, warnings: [],
+      coverage: { truncated: false, areas: [{ area: "visibleText", status: "covered" }] } } } });
+    expect(wrapper.find('[data-testid="diff-zero-limited"]').exists()).toBe(false);
+    expect(wrapper.get('[data-testid="diff-coverage"]').attributes("open")).toBeUndefined();
   });
 
   beforeEach(() => setActivePinia(createPinia()));
