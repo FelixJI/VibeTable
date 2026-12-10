@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { installApplication, openApplication, nativePluginInput } from "./plugin_applications.mjs";
+import { runPluginNetworkGateway } from "./plugin_network_gateway.mjs";
 const ID = "com.vibetable.e2e.capability-services";
 const OTHER = "com.vibetable.e2e.capability-other";
 export function requireReceipt(receipt, label) {
@@ -194,6 +195,7 @@ export async function runCapabilityServices(page, recorder, runtime, helpers) {
     evidence.scope = { foreign, reread, relisted, stale, retiredId, oldAttachment, firstToken: token, newToken: await frame.evaluate(() => window.name) };
     await page.screenshot({ path: path.join(runtime.evidenceDir, "52-capability-services.png"), fullPage: true });
     await page.getByTestId("plugin-app-return").click();
+    await runPluginNetworkGateway(page, recorder, runtime);
     await save();
     return { tableId: table.tableId, nodeWorkerDisabled: true };
   } finally { await save(); }

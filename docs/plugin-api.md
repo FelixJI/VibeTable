@@ -149,7 +149,7 @@ if (outcome.status === "rejected") return; // 保留表单，不显示“保存�
 更新操作形态为 `{kind:"update", primaryKey, expectedDigest, values}`，删除为
 `{kind:"delete", primaryKey, expectedDigest}`。`expectedDigest` 必须取自最近查询的
 `page.rowGuards[primaryKey]`，不能本地计算。它是 Go 的既有并发保护契约。计划每次 1–1000 个
-操作，覆盖单表；任一冲突整批失败。跨表业务使用下述 transaction 能力；SQL、任意 HTTP/RPC 不在插件 API 中。
+操作，覆盖单表；任一冲突整批失败。跨表业务使用下述 transaction 能力；外部服务使用单独配置的服务连接，业务表通过上述数据 API 访问。
 
 `planId` 绑定当前页面和精确计划且一次消费，插件不能传 `approved`。用户拒绝不写入；
 `plugin_commit_unknown` 表示未获得可确认结果，可能已经写入，必须核对记录与任务，不能自动重放。
@@ -302,6 +302,36 @@ if (after.stale!.length) throw new Error("读取期间来源已变化，请重�
   投影公式尚未就绪或缺少有效的定义版本时，整批报 `plugin_query_failed`；读取方可在计算完成后重新核对。
 - 整批固定一次公式求值时刻并共享依赖图缓存。`clockPeriod` 只反映投影中公式及其同表依赖引用的时钟。
   单个来源没有时钟引用时为 `""`。
+
+## 连接用户配置的外部服务
+
+插件在设置页调用 `client.services.configure({name, origin})`。宿主向用户显示插件和目标服务，确认后返回 `serviceId` 以及规范化的 `origin`。同一插件安装在同一工作区可复用已确认的配置。要连接另一个 origin，请配置一个新名称。服务可以是用户指定的本机或局域网 HTTP 地址，也可以是通过正常证书验证的 HTTPS 地址。
+
+在插件的凭据输入流程中调用 `client.secrets.set({serviceId, name, value})`，仅保存它返回的 `secretRef`。按相同名称更新凭据，或用 `client.secrets.delete({serviceId, secretRef})` 删除。宿主使用 Windows 当前用户保护凭据，并在向已确认的服务发请求时注入指定头。设置界面用密码输入框，提交后清空输入。普通插件设置只需保存服务引用和凭据引用。
+
+```ts
+const response = await client.network.request({
+  serviceId,
+  url: new URL("/reports", origin).href,
+  method: "POST",
+  headers: {
+    "Content-Type": "application/json",
+    Authorization: { secretRef, prefix: "Bearer " },
+  },
+  body: new TextEncoder().encode(JSON.stringify(report)),
+}, { signal });
+try {
+  for await (const bytes of response.body) {
+    consumeBytes(response.status, bytes);
+  }
+} finally {
+  await response.close();
+}
+```
+
+`status` 和 `headers` 是 HTTP 响应。插件可以读取错误响应的正文，并按自己的协议处理状态码。响应体按需提供 `Uint8Array`，多字节字符和事件都有可能跨块。需要文本时对同一个 `TextDecoder` 使用 `decode(bytes, {stream:true})`，流结束后再调用一次 `decode()`。重定向由插件处理，每次新请求都校验目标服务。上传最多 16 MiB，响应最多 32 MiB，每个 surface 同时最多 2 个请求。默认整次超时为 30 秒，可用 `timeoutMs` 指定至多 120 秒。
+
+取消、退出迭代或关闭响应会终止本地传输。已发送的写请求可能已在服务端生效；远端任务的状态、查询或停止由插件按服务协议处理。旧宿主会返回 `plugin_api_unsupported`。
 
 ## 插件读取文档版本差异
 

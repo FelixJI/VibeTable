@@ -47,6 +47,17 @@ def prepare_capability_packages(controls: Path) -> None:
     pack_plugin(target, controls / "capability-other.vtplugin")
 
 
+def prepare_network_gateway_packages(controls: Path) -> None:
+    _pack_example(ROOT / "tests/e2e/fixtures/network-gateway", controls, "network-gateway")
+    network_target = controls / "network-gateway"
+    network_manifest = json.loads((network_target / "manifest.json").read_text(encoding="utf-8"))
+    network_manifest["pluginId"] = "com.vibetable.e2e.network-gateway-other"
+    (network_target / "manifest.json").write_text(
+        json.dumps(network_manifest, ensure_ascii=False), encoding="utf-8"
+    )
+    pack_plugin(network_target, controls / "network-gateway-other.vtplugin")
+
+
 def _pack_example(source: Path, controls: Path, name: str, *, manifest: dict | None = None) -> None:
     """Build and pack a real repository example through the plugin CLI."""
     target = controls / name

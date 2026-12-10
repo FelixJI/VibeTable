@@ -483,7 +483,8 @@ public partial class MainWindow : Window
                 pickFile: pick => Dispatcher.InvokeAsync(pick).Task,
                 dataIo: () => _productGateway?.CapturePluginDataIo() ?? throw new BackendUnavailableException("Plugin DataIO is unavailable."),
                 documents: () => _documentWorkspace,
-                refreshModelCatalog: (snapshot, token) => _productRealtime?.RefreshCatalogAsync(snapshot, token, "plugin_model") ?? Task.CompletedTask);
+                refreshModelCatalog: (snapshot, token) => _productRealtime?.RefreshCatalogAsync(snapshot, token, "plugin_model") ?? Task.CompletedTask,
+                serviceVault: new PluginServiceVault(_productDataRoot, PluginServiceVaultApproval.ConfirmAsync));
             var preferences = new AppPreferencesUseCases(
                 _appPreferencesService,
                 new AppPreferencesEffects(
