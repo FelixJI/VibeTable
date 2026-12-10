@@ -50,8 +50,8 @@ func TestOutputFileMapsOnlyExactProtectedPolicy(t *testing.T) {
 	}
 	for name, change := range map[string]func(*v2.FileSpec){
 		"size": func(p *v2.FileSpec) { p.MaxBytesPerFile++ }, "count": func(p *v2.FileSpec) { p.MaxFiles++ },
-		"mime":   func(p *v2.FileSpec) { p.AllowedMIMETypes = []string{"application/zip"} },
-		"public": func(p *v2.FileSpec) { p.Protected = false }, "thumbnail": func(p *v2.FileSpec) { p.Thumbs = []string{"24x24"} },
+		"mime":      func(p *v2.FileSpec) { p.AllowedMIMETypes = []string{"application/zip"} },
+		"thumbnail": func(p *v2.FileSpec) { p.Thumbs = []string{"24x24"} },
 	} {
 		s := *draft.File
 		change(&s)

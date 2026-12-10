@@ -10,10 +10,14 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/pocketbase/pocketbase/apis"
 	"github.com/pocketbase/pocketbase/core"
 	"github.com/pocketbase/pocketbase/tools/router"
+	"github.com/vibetable/vibetable/sidecar/internal/attachments"
+	"github.com/vibetable/vibetable/sidecar/internal/auth"
 	"github.com/vibetable/vibetable/sidecar/internal/mutation"
 	"github.com/vibetable/vibetable/sidecar/internal/queryschema"
+	"github.com/vibetable/vibetable/sidecar/internal/schemaexecution"
 )
 
 func TestPluginSurfaceAttachmentStageHTTPWireBudgets(t *testing.T) {
@@ -105,5 +109,187 @@ func TestPluginSurfaceAttachmentWireBudgetMatchesContract(t *testing.T) {
 	}
 	if contract.Limits["attachmentStageRequestBytes"] != pluginSurfaceAttachmentStageRequestBytes || contract.Limits["messageBytes"] != maxMutationRequestBytes || contract.Limits["fileBytes"] != 1<<20 {
 		t.Fatalf("attachment encoded/decoded or ordinary budget drift: %+v", contract.Limits)
+	}
+}
+
+func TestPluginSurfaceStableAttachmentBlocksAndSessionBoundary(t *testing.T) {
+	const workspace = "11111111-1111-4111-8111-111111111111"
+	const size = 1 << 20
+	const blockSize = 256 << 10
+	f := newFileListFixtureWithLimit(t, size)
+	original := f.content
+	f.content = bytes.Repeat([]byte{17}, size)
+	copy(f.content, original)
+	for i := 1; i < size/blockSize; i++ {
+		f.content[i*blockSize] = byte(i)
+	}
+	f.upload(t)
+	input, store := surfaceIOInstallation(t, f.pb, workspace, f.tableID, []string{"id"}, "read")
+	source, err := queryschema.New(f.pb.DataDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ports := &pluginSurfaceIO{attachments: f.manager}
+	kernel := mutation.New(f.pb, mutation.MetadataSchemaSource{}, mutation.WithAttachmentManager(f.manager))
+	r, err := apis.NewRouter(f.pb)
+	if err != nil {
+		t.Fatal(err)
+	}
+	session, key, err := auth.Generate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	bindVibetableSessionAuth(r, session)
+	registerAttachmentRoutes(r, f.manager)
+	registerPluginSurfaceAPIRoutes(r, f.pb, source, kernel, workspace, input.SessionEpoch, nil, ports)
+	mux, err := r.BuildMux()
+	if err != nil {
+		t.Fatal(err)
+	}
+	post := func(input pluginSurfaceAPIRequest, credential, method string, request any) *httptest.ResponseRecorder {
+		t.Helper()
+		input.Method = method
+		input.Request, _ = json.Marshal(request)
+		body, _ := json.Marshal(input)
+		req := httptest.NewRequest(http.MethodPost, pluginSurfaceAPIPath, bytes.NewReader(body))
+		req.Header.Set(auth.HeaderName, credential)
+		response := httptest.NewRecorder()
+		mux.ServeHTTP(response, req)
+		return response
+	}
+	listParams := map[string]any{"collection": f.tableID, "recordId": f.recordID, "fieldId": f.fieldID}
+	response := post(input, key, "attachment.list", listParams)
+	var listed struct {
+		Items []struct {
+			ID string `json:"attachmentId"`
+		} `json:"items"`
+	}
+	if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &listed) != nil || len(listed.Items) != 1 {
+		t.Fatalf("list returned %d %s", response.Code, response.Body)
+	}
+	id := listed.Items[0].ID
+	ref, err := attachments.ParseReference(id, workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	schema, err := schemaexecution.Describe(t.Context(), f.pb, f.tableID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	paths := []string{
+		"/api/vibetable/v1/attachments/download?attachmentId=" + id,
+		"/api/files/" + schema.CollectionID + "/" + f.recordID + "/" + ref.StoredName,
+	}
+	for _, credential := range []string{"", "wrong-session"} {
+		for _, path := range paths {
+			req := httptest.NewRequest(http.MethodGet, path, nil)
+			req.Header.Set(auth.HeaderName, credential)
+			response := httptest.NewRecorder()
+			mux.ServeHTTP(response, req)
+			if response.Code != http.StatusUnauthorized {
+				t.Fatalf("unauthenticated file route %s returned %d", path, response.Code)
+			}
+		}
+	}
+	for _, path := range paths {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		req.Header.Set(auth.HeaderName, key)
+		response := httptest.NewRecorder()
+		mux.ServeHTTP(response, req)
+		if response.Code != http.StatusOK || !bytes.Equal(response.Body.Bytes(), f.content) {
+			t.Fatalf("authenticated file route %s returned %d (%d bytes)", path, response.Code, response.Body.Len())
+		}
+	}
+	read := func(input pluginSurfaceAPIRequest, reference string, offset int) *httptest.ResponseRecorder {
+		return post(input, key, "attachment.read", map[string]any{"attachmentId": reference, "offset": offset})
+	}
+	for offset := 0; offset < size; offset += blockSize {
+		response := read(input, id, offset)
+		var block struct {
+			Base64 string
+			EOF    bool
+		}
+		if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &block) != nil {
+			t.Fatalf("block %d returned %d %s", offset, response.Code, response.Body)
+		}
+		content, err := base64.StdEncoding.DecodeString(block.Base64)
+		if err != nil || !bytes.Equal(content, f.content[offset:offset+blockSize]) || block.EOF != (offset+blockSize == size) {
+			t.Fatalf("wrong block bytes or EOF at %d: len=%d eof=%v err=%v", offset, len(content), block.EOF, err)
+		}
+	}
+	again := post(input, key, "attachment.list", listParams)
+	listed.Items = nil
+	if again.Code != http.StatusOK || json.Unmarshal(again.Body.Bytes(), &listed) != nil || len(listed.Items) != 1 || listed.Items[0].ID != id {
+		t.Fatalf("repeated list changed the stable attachment reference: %d %s", again.Code, again.Body)
+	}
+
+	for _, change := range []func(*attachments.Reference){
+		func(ref *attachments.Reference) { ref.Workspace = "22222222-2222-4222-8222-222222222222" },
+		func(ref *attachments.Reference) { ref.TableID = "vibetable_tables" },
+		func(ref *attachments.Reference) { ref.RecordID = "anotherrecord01" },
+		func(ref *attachments.Reference) { ref.FieldID = "another-field" },
+		func(ref *attachments.Reference) { ref.StoredName = "../outside.png" },
+		func(ref *attachments.Reference) { ref.Version = "another-version" },
+	} {
+		tampered := ref
+		change(&tampered)
+		if response := read(input, tampered.Encode(), blockSize); response.Code != http.StatusConflict || bytes.Contains(response.Body.Bytes(), []byte(`"base64"`)) {
+			t.Fatalf("invalid reference returned %d %s", response.Code, response.Body)
+		}
+	}
+	if response := read(input, "33333333-3333-4333-8333-333333333333", blockSize); response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), "plugin_file_denied") {
+		t.Fatalf("retired alias returned %d %s", response.Code, response.Body)
+	}
+
+	// A valid reference to one slot cannot authorize removal from a different slot.
+	for _, mutationSlot := range [][2]string{{"anotherrecord01", f.fieldID}, {f.recordID, "another-field"}} {
+		response := post(input, key, "mutation.preview", map[string]any{
+			"contract": "vibetable.surface-mutation-plan.v1", "collection": f.tableID, "schemaRevision": schema.Snapshot.SchemaRevision,
+			"operations": []any{map[string]any{"kind": "setAttachments", "primaryKey": mutationSlot[0], "fieldId": mutationSlot[1], "expectedDigest": "guard", "removeAttachmentIds": []string{id}}},
+		})
+		if response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), "plugin_file_denied") {
+			t.Fatalf("cross-slot removal returned %d %s", response.Code, response.Body)
+		}
+	}
+
+	replacement := bytes.Clone(f.content)
+	replacement[blockSize]++
+	if err := f.manager.Stage("replacement-blocks", "replacement.png", replacement); err != nil {
+		t.Fatal(err)
+	}
+	_, err = kernel.Apply(t.Context(), mutation.Request{
+		ContractVersion: "2.0", RequestID: "replace-blocks", IdempotencyKey: "replace-blocks", TableID: f.tableID,
+		SchemaRevision: schema.Snapshot.SchemaRevision, Actor: mutation.Actor{Type: "user", ID: "test"},
+		Operations: []mutation.Operation{{Kind: mutation.OperationSetAttachments, RecordID: &f.recordID, FieldID: f.fieldID, RemoveStoredNames: []string{ref.StoredName}, UploadHandles: []string{"replacement-blocks"}}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if response := read(input, id, blockSize); response.Code != http.StatusConflict || bytes.Contains(response.Body.Bytes(), []byte(`"base64"`)) {
+		t.Fatalf("old file version streamed replacement bytes: %d %s", response.Code, response.Body)
+	}
+	refs, err := f.manager.RefsByID(t.Context(), f.pb, f.tableID, f.recordID, f.fieldID)
+	if err != nil || len(refs) != 1 || refs[0].AttachmentID == id {
+		t.Fatalf("replacement did not get a new reference: %v %v", refs, err)
+	}
+	newID := refs[0].AttachmentID
+	if response := read(input, newID, blockSize); response.Code != http.StatusOK {
+		t.Fatalf("replacement reference returned %d %s", response.Code, response.Body)
+	}
+	stale := input
+	stale.SessionEpoch--
+	if response := read(stale, newID, blockSize); response.Code != http.StatusBadRequest {
+		t.Fatalf("stale epoch read bytes: %d", response.Code)
+	}
+	stale = input
+	stale.InstallationID = "stale-installation"
+	if response := read(stale, newID, blockSize); response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), "plugin_cursor_stale") {
+		t.Fatalf("stale installation read bytes: %d %s", response.Code, response.Body)
+	}
+	if _, err := store.SetEnabled(t.Context(), input.ProjectKey, input.PluginID, false); err != nil {
+		t.Fatal(err)
+	}
+	if response := read(input, newID, blockSize); response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), "plugin_read_denied") {
+		t.Fatalf("disabled installation read bytes: %d %s", response.Code, response.Body)
 	}
 }

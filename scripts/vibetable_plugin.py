@@ -107,9 +107,10 @@ def _command_validate(args: argparse.Namespace) -> int:
 
 
 def _permission_report(manifest: dict[str, Any]) -> dict[str, Any]:
-    permissions = manifest["permissions"]
+    permissions = manifest.get("permissions", {})
     return {
         "pluginId": manifest["pluginId"],
+        "workspaceBusinessData": not _is_legacy_worker_manifest(manifest),
         "data": permissions.get("data", []),
         "files": permissions.get("files", []),
         "privateStorage": permissions.get("privateStorage", False),
@@ -136,14 +137,16 @@ def _command_inspect_permissions(args: argparse.Namespace) -> int:
     if report.get("legacy"):
         print(f"旧 Worker 包: {_legacy_migration_hint()}")
     print(f"风险: {', '.join(report['risks']) or '无'}")
+    if report["workspaceBusinessData"]:
+        print("安装并启用后，插件可读写当前工作区的普通业务表和字段。")
     for declaration in report["data"]:
         operations = ", ".join(declaration["operations"])
         fields = ", ".join(declaration.get("fields", [])) or "(未声明)"
-        print(f"数据: {declaration['collection']} [{operations}] 字段 [{fields}]")
+        print(f"旧清单数据声明: {declaration['collection']} [{operations}] 字段 [{fields}]")
     print(f"文件能力: {', '.join(report['files']) or '无'}")
     print(f"私有存储: {'是' if report['privateStorage'] else '否'}")
     if report["dataset"] is not None:
-        print(f"数据集: {report['dataset']}；复用显式读授权，同源导出仍需原生文件授权")
+        print(f"数据集: {report['dataset']}；按显式投影读取；导出由用户选择目标文件")
     if report["transactions"] is not None:
         declaration = report["transactions"]
         print(
@@ -266,12 +269,6 @@ def _command_init(args: argparse.Namespace) -> int:
         "displayName": {"zh-CN": args.display_name},
         "description": {"zh-CN": args.description or args.display_name},
         "compatibility": {"minHostVersion": __version__, "pluginApi": "3.x"},
-        "permissions": {
-            "data": [],
-            "files": [],
-            "privateStorage": False,
-            "network": {"domains": [], "methods": []},
-        },
         "actions": actions,
         "ui": {"customViews": []},
     }

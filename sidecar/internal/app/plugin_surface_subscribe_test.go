@@ -13,11 +13,7 @@ import (
 	"github.com/vibetable/vibetable/sidecar/internal/schemacore"
 )
 
-// The subscription authorization gate pins the closed contract: only a
-// currently enabled installation (matching id/revision/package) with an
-// explicit read+query grant receives the authorized collection identity —
-// never revisions or row fields — while revocation, missing grants
-// and unknown tables fail closed.
+// Subscriptions return the identity of a registered business table for a current installation.
 func TestPluginSurfaceAuthorizeSubscriptionReturnsOnlyAuthorizedCollections(t *testing.T) {
 	ctx := context.Background()
 	f := newWorkspaceMutationReplayFixture(t)
@@ -30,11 +26,14 @@ func TestPluginSurfaceAuthorizeSubscriptionReturnsOnlyAuthorizedCollections(t *t
 	kernel := mutation.New(f.pb, mutation.MetadataSchemaSource{})
 	pluginID, hash := "com.example.surface-subscribe", strings.Repeat("f", 64)
 	manifest := func(data ...map[string]any) map[string]any {
-		return map[string]any{"$schema": "vibetable.plugin-manifest.v2", "pluginId": pluginID, "version": "1.0.0", "displayName": map[string]any{}, "description": map[string]any{},
+		manifest := map[string]any{"$schema": "vibetable.plugin-manifest.v2", "pluginId": pluginID, "version": "1.0.0", "displayName": map[string]any{}, "description": map[string]any{},
 			"compatibility": map[string]any{"pluginApi": "3.x"},
-			"permissions":   map[string]any{"data": data},
 			"actions":       []any{map[string]any{"actionId": "save", "risk": "read", "mode": "local", "invocation": "manual"}},
 			"ui":            map[string]any{"customViews": []any{map[string]any{"viewId": "save", "actionId": "save", "entry": "ui/index.html"}}}}
+		if len(data) != 0 {
+			manifest["permissions"] = map[string]any{"data": data}
+		}
+		return manifest
 	}
 	save := func(m map[string]any, revision int64, expected *int64) {
 		t.Helper()
@@ -44,7 +43,7 @@ func TestPluginSurfaceAuthorizeSubscriptionReturnsOnlyAuthorizedCollections(t *t
 	}
 	granted := map[string]any{"collection": f.request.TableID, "operations": []string{"read", "query"}, "fields": []string{"*"}}
 	writeOnly := map[string]any{"collection": f.request.TableID, "operations": []string{"create", "update", "delete"}, "fields": []string{"*"}}
-	save(manifest(granted), 1, nil)
+	save(manifest(), 1, nil)
 	// PocketBase owns the installation identity; echo the persisted id exactly
 	// as the Host does after a real install.
 	savedInstallation, identityErr := store.GetInstallation(ctx, store.ProjectKey(), pluginID)
@@ -120,23 +119,28 @@ func TestPluginSurfaceAuthorizeSubscriptionReturnsOnlyAuthorizedCollections(t *t
 	if err != nil {
 		t.Fatal(err)
 	}
-	if result, err := call(hidden.TableID); surfaceErrorCode(t, err) != "plugin_read_denied" || result != nil {
-		t.Fatal("hidden existing table leaked subscription metadata")
+	if result, err := call(hidden.TableID); err != nil || len(result) != 1 || result["collection"] != hidden.TableID {
+		t.Fatalf("table created after enable could not be subscribed: %v %v", result, err)
+	}
+	for _, internal := range []string{"_superusers", "vibetable_tables"} {
+		if result, err := call(internal); result != nil || surfaceErrorCode(t, err) != "plugin_read_denied" {
+			t.Fatalf("internal subscription identified %s: %v %v", internal, result, err)
+		}
 	}
 
-	// A write-only grant never authorizes a subscription.
+	// Historical access declarations do not determine the business subscription scope.
 	readOnly := map[string]any{"collection": f.request.TableID, "operations": []string{"read"}, "fields": []string{"*"}}
 	expected := int64(3)
 	save(manifest(readOnly), 4, &expected)
 	input.InstallationRevision = 4
-	if _, err := call(f.request.TableID); surfaceErrorCode(t, err) != "plugin_read_denied" {
-		t.Fatal("read without query grant admitted subscription")
+	if _, err := call(f.request.TableID); err != nil {
+		t.Fatalf("legacy read-only metadata blocked subscription: %v", err)
 	}
 	expected = 4
 	save(manifest(writeOnly), 5, &expected)
 	input.InstallationRevision = 5
-	if _, err := call(f.request.TableID); surfaceErrorCode(t, err) != "plugin_read_denied" {
-		t.Fatal("write-only grant must not authorize subscriptions")
+	if _, err := call(f.request.TableID); err != nil {
+		t.Fatalf("legacy write-only metadata blocked subscription: %v", err)
 	}
 
 	// A stale installation identity fails closed even with a read grant.

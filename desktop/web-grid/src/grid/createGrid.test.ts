@@ -783,7 +783,6 @@ describe("buildColumns (with editSchema — Task M3)", () => {
             maxBytesPerFile: 1024,
             allowedMimeTypes: ["application/pdf"],
             thumbnailVariants: [],
-            protected: false,
           },
         },
       ],

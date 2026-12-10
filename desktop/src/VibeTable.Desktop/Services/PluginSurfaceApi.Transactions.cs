@@ -24,7 +24,6 @@ internal sealed partial class PluginSurfaceApi
             ValidateTransactionResult(result, surface, id);
             return result;
         }
-        if (surface.Risk is not ("write" or "destructive")) throw Error("plugin_write_denied");
         JsonElement confirmationPlan;
         JsonElement? previewPlan = null;
         int count;
@@ -133,23 +132,27 @@ internal sealed partial class PluginSurfaceApi
         try
         {
             _reply.PostNotification("plugin.task.changed", task.Envelope);
-            var summary = new List<IReadOnlyDictionary<string, JsonElement>>();
-            if (method == "transaction.configure") summary.Add(new Dictionary<string, JsonElement>
-                { ["modelId"] = parameters.GetProperty("declaration").GetProperty("modelId").Clone(),
-                    ["version"] = parameters.GetProperty("declaration").GetProperty("version").Clone() });
-            else
+            if (method == "transaction.configure" || RequiresDestructiveConfirmation(confirmationPlan))
             {
-                summary.Add(new Dictionary<string, JsonElement> { ["previewRevision"] = previewPlan!.Value.GetProperty("previewRevision").Clone(),
-                    ["dataRevisions"] = previewPlan.Value.GetProperty("dataRevisions").Clone() });
-                foreach (var group in confirmationPlan.GetProperty("operations").EnumerateArray().GroupBy(op => op.GetProperty("tableId").GetString()))
-                    summary.Add(new Dictionary<string, JsonElement> { ["tableId"] = JsonSerializer.SerializeToElement(group.Key),
-                        ["operations"] = JsonSerializer.SerializeToElement(group.GroupBy(op => op.GetProperty("kind").GetString()).ToDictionary(kinds => kinds.Key!, kinds => kinds.Count())) });
+                var summary = new List<IReadOnlyDictionary<string, JsonElement>>();
+                if (method == "transaction.configure") summary.Add(new Dictionary<string, JsonElement>
+                    { ["modelId"] = parameters.GetProperty("declaration").GetProperty("modelId").Clone(),
+                        ["version"] = parameters.GetProperty("declaration").GetProperty("version").Clone() });
+                else
+                {
+                    summary.Add(new Dictionary<string, JsonElement> { ["previewRevision"] = previewPlan!.Value.GetProperty("previewRevision").Clone(),
+                        ["dataRevisions"] = previewPlan.Value.GetProperty("dataRevisions").Clone() });
+                    foreach (var group in confirmationPlan.GetProperty("operations").EnumerateArray().GroupBy(op => op.GetProperty("tableId").GetString()))
+                        summary.Add(new Dictionary<string, JsonElement> { ["tableId"] = JsonSerializer.SerializeToElement(group.Key),
+                            ["operations"] = JsonSerializer.SerializeToElement(group.GroupBy(op => op.GetProperty("kind").GetString()).ToDictionary(kinds => kinds.Key!, kinds => kinds.Count())) });
+                }
+                var confirmation = _tasks.NativeConfirmation(taskId, confirmationPlan, count, title, summary, exact: true);
+                _reply.PostNotification("plugin.interaction.requested", confirmation.Envelope);
+                bool approved = await confirmation.Decision.WaitAsync(operation.Token);
+                operation.Token.ThrowIfCancellationRequested();
+                if (!approved) { FinishTransaction(taskId, "cancelled"); return null; }
             }
-            var confirmation = _tasks.NativeConfirmation(taskId, confirmationPlan, count, title, summary, exact: true);
-            _reply.PostNotification("plugin.interaction.requested", confirmation.Envelope);
-            bool approved = await confirmation.Decision.WaitAsync(operation.Token);
             operation.Token.ThrowIfCancellationRequested();
-            if (!approved) { FinishTransaction(taskId, "cancelled"); return null; }
             CurrentSurface(surface.SurfaceToken, surface.DocumentUri.AbsoluteUri);
             committing = true;
             var commitParameters = previewPlan is { } preparedPlan ? JsonSerializer.SerializeToElement(new

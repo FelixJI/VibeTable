@@ -474,7 +474,7 @@ onBeforeUnmount(() => { cancelPluginPreservation(); service.dispose(); });
           class="primary-button"
           :disabled="!store.projectContextReady || store.busy || !!store.installPlan.blockingReasons?.length"
           @click="commitPlan"
-        >{{ plannedUpgradePluginId ? '批准变更并升级' : '批准权限并安装' }}</button>
+        >{{ plannedUpgradePluginId ? '确认升级' : '信任并安装' }}</button>
       </div>
     </section>
 

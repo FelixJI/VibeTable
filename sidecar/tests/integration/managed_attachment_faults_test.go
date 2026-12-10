@@ -71,7 +71,7 @@ func newAttachmentFaultFixture(
 	fileDraft := fieldDraftForIntegration(t, v2.LogicalFile, attachmentFaultFieldDisplayName)
 	fileDraft.File = &v2.FileSpec{
 		MaxFiles: 4, MaxBytesPerFile: 4096,
-		AllowedMIMETypes: []string{"text/plain"}, Thumbs: []string{}, Protected: true,
+		AllowedMIMETypes: []string{"text/plain"}, Thumbs: []string{},
 	}
 	fileReceipt := createV2IntegrationField(
 		t, ctx, app, table.TableID, fileDraft, "attachment_faults_documents",
@@ -92,9 +92,7 @@ func newAttachmentFaultFixture(
 		resetApp(t, app)
 		t.Fatalf("read attachment fault Schema V2 execution view: %v", err)
 	}
-	manager, err := attachments.New(
-		options...,
-	)
+	manager, err := attachments.New(append([]attachments.Option{attachments.WithWorkspaceID("11111111-1111-4111-8111-111111111111")}, options...)...)
 	if err != nil {
 		resetApp(t, app)
 		t.Fatal(err)
@@ -536,7 +534,7 @@ func TestManagedAttachmentsProcessExitDuringUploadLeavesNoDurableState(t *testin
 	runAttachmentCrashHelper(t, "upload", dataDir, "", 31)
 	app := bootstrapApp(t, dataDir)
 	defer resetApp(t, app)
-	manager, err := attachments.New()
+	manager, err := attachments.New(attachments.WithWorkspaceID("11111111-1111-4111-8111-111111111111"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -554,7 +552,7 @@ func TestManagedAttachmentsProcessExitDuringCommitReportsAndRecoversOrphans(t *t
 	runAttachmentCrashHelper(t, "commit", dataDir, "", 32)
 	app := bootstrapApp(t, dataDir)
 	defer resetApp(t, app)
-	manager, err := attachments.New()
+	manager, err := attachments.New(attachments.WithWorkspaceID("11111111-1111-4111-8111-111111111111"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -587,7 +585,7 @@ func TestManagedAttachmentsProcessExitDuringCleanupReportsAndRecoversOrphans(t *
 	oldName := strings.TrimSpace(string(oldNameBytes))
 	app := bootstrapApp(t, dataDir)
 	defer resetApp(t, app)
-	manager, err := attachments.New()
+	manager, err := attachments.New(attachments.WithWorkspaceID("11111111-1111-4111-8111-111111111111"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -814,7 +812,7 @@ func TestManagedAttachmentsWholeBackupRestorePreservesReferencesHashesContentAnd
 	sourceDownload, err := fixture.manager.Open(
 		context.Background(),
 		fixture.app,
-		sourceRefs[0].DownloadCapability,
+		sourceRefs[0].AttachmentID, "",
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -871,7 +869,7 @@ func TestManagedAttachmentsWholeBackupRestorePreservesReferencesHashesContentAnd
 	}
 	restoredApp := bootstrapApp(t, restoredDir)
 	defer resetApp(t, restoredApp)
-	restoredManager, err := attachments.New()
+	restoredManager, err := attachments.New(attachments.WithWorkspaceID("11111111-1111-4111-8111-111111111111"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -901,7 +899,7 @@ func TestManagedAttachmentsWholeBackupRestorePreservesReferencesHashesContentAnd
 	restoredDownload, err := restoredManager.Open(
 		context.Background(),
 		restoredApp,
-		restoredRefs[0].DownloadCapability,
+		restoredRefs[0].AttachmentID, "",
 	)
 	if err != nil {
 		t.Fatal(err)

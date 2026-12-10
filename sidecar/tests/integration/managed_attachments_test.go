@@ -42,7 +42,7 @@ func TestManagedAttachmentsUploadReplaceDownloadIntegrityRollbackAndDelete(t *te
 	fileDraft.File = &v2.FileSpec{
 		MaxFiles: 2, MaxBytesPerFile: 1024,
 		AllowedMIMETypes: []string{"text/plain"},
-		Thumbs:           []string{}, Protected: true,
+		Thumbs:           []string{},
 	}
 	documents := createV2IntegrationField(
 		t, ctx, app, table.TableID, fileDraft, "managed_attachments_documents",
@@ -78,7 +78,7 @@ func TestManagedAttachmentsUploadReplaceDownloadIntegrityRollbackAndDelete(t *te
 	failAfterMetadata := false
 	failAfterVersionArchive := false
 	manager, err := attachments.New(
-		attachments.WithClock(func() time.Time { return now }),
+		attachments.WithWorkspaceID("11111111-1111-4111-8111-111111111111"),
 		attachments.WithFaultInjector(func(point string) error {
 			if failAfterMetadata && point == "after_metadata" {
 				return errors.New("injected")
@@ -187,13 +187,7 @@ func TestManagedAttachmentsUploadReplaceDownloadIntegrityRollbackAndDelete(t *te
 		refs[0].SHA256 == "" {
 		t.Fatalf("managed refs %#v err=%v", refs, err)
 	}
-	token, err := manager.Token(
-		ctx, app, definition.Snapshot.TableID, recordID, documentsID, names[0], "",
-	)
-	if err != nil || token == "" {
-		t.Fatalf("issue file token: token=%q err=%v", token, err)
-	}
-	download, err := manager.Open(ctx, app, refs[0].DownloadCapability)
+	download, err := manager.Open(ctx, app, refs[0].AttachmentID, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -202,18 +196,15 @@ func TestManagedAttachmentsUploadReplaceDownloadIntegrityRollbackAndDelete(t *te
 	if err != nil || closeErr != nil || string(content) != "first file" {
 		t.Fatalf("download content=%q read=%v close=%v", content, err, closeErr)
 	}
-	if _, err := manager.Open(ctx, app, refs[0].DownloadCapability+"tampered"); err == nil {
-		t.Fatal("tampered capability was accepted")
+	if _, err := manager.Open(ctx, app, refs[0].AttachmentID+"tampered", ""); err == nil {
+		t.Fatal("malformed reference was accepted")
 	}
-	now = now.Add(5 * time.Minute)
-	if _, err := manager.Open(ctx, app, token); err == nil {
-		t.Fatal("expired capability was accepted")
-	}
-	now = now.Add(-5 * time.Minute)
-	if _, err := manager.Token(
-		ctx, app, definition.Snapshot.TableID, recordID, documentsID, "missing.txt", "",
-	); err == nil {
-		t.Fatal("token was issued for a missing attachment")
+	now = now.Add(6 * time.Minute)
+	for i := 0; i <= 4096; i++ {
+		repeated, err := manager.Refs(ctx, app, execution, record, documentsID)
+		if err != nil || len(repeated) != 1 || repeated[0].AttachmentID != refs[0].AttachmentID {
+			t.Fatalf("reference changed after repeated listing %d: %#v %v", i, repeated, err)
+		}
 	}
 	report, err := manager.Integrity(ctx, app)
 	if err != nil || !report.Valid {
@@ -341,11 +332,22 @@ func TestManagedAttachmentsUploadReplaceDownloadIntegrityRollbackAndDelete(t *te
 	if err := manager.Stage("upload_two", "second.txt", []byte("second file")); err != nil {
 		t.Fatal(err)
 	}
+	_, err = apply("stale-removal", mutation.Operation{
+		Kind: mutation.OperationSetAttachments, RecordID: &recordID, FieldID: documentsID,
+		RemoveStoredNames: []string{names[0]}, RemoveAttachmentIDs: []string{refs[0].AttachmentID},
+	})
+	if !errors.As(err, &productErr) || productErr.Code != "attachment.metadata_missing" {
+		t.Fatalf("stale removal changed the current member: %v", err)
+	}
+	currentRefs, err := manager.Refs(ctx, app, execution, record, documentsID)
+	if err != nil || len(currentRefs) != 1 || currentRefs[0].AttachmentID == refs[0].AttachmentID {
+		t.Fatalf("restored metadata did not establish a new current version: refs=%v err=%v", currentRefs, err)
+	}
 	failAfterVersionArchive = true
 	_, err = apply("replace", mutation.Operation{
 		Kind: mutation.OperationSetAttachments, RecordID: &recordID,
 		FieldID: documentsID, UploadHandles: []string{"upload_two"},
-		RemoveStoredNames: []string{names[0]},
+		RemoveStoredNames: []string{names[0]}, RemoveAttachmentIDs: []string{currentRefs[0].AttachmentID},
 	})
 	failAfterVersionArchive = false
 	if !errors.As(err, &productErr) ||
@@ -361,7 +363,7 @@ func TestManagedAttachmentsUploadReplaceDownloadIntegrityRollbackAndDelete(t *te
 	if _, err := apply("replace", mutation.Operation{
 		Kind: mutation.OperationSetAttachments, RecordID: &recordID,
 		FieldID: documentsID, UploadHandles: []string{"upload_two"},
-		RemoveStoredNames: []string{names[0]},
+		RemoveStoredNames: []string{names[0]}, RemoveAttachmentIDs: []string{currentRefs[0].AttachmentID},
 	}); err != nil {
 		t.Fatalf("replace attachment: %#v", err)
 	}
@@ -540,7 +542,7 @@ func TestManagedAttachmentsUploadReplaceDownloadIntegrityRollbackAndDelete(t *te
 		t.Fatalf("restored attachment refs %#v err=%v", restoredRefs, err)
 	}
 	restoredDownload, err := manager.Open(
-		ctx, app, restoredRefs[0].DownloadCapability,
+		ctx, app, restoredRefs[0].AttachmentID, "",
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -702,7 +704,7 @@ func TestManagedAttachmentsUploadReplaceDownloadIntegrityRollbackAndDelete(t *te
 	}
 }
 
-func TestManagedAttachmentOpenRejectsTamperedProtectedOriginalAndThumbnail(
+func TestManagedAttachmentDirectOriginalCachedThumbnailAndExplicitIntegrity(
 	t *testing.T,
 ) {
 	app := bootstrapApp(t, queryTempDir(t))
@@ -722,7 +724,6 @@ func TestManagedAttachmentOpenRejectsTamperedProtectedOriginalAndThumbnail(
 		MaxBytesPerFile:  1 << 20,
 		AllowedMIMETypes: []string{"image/png"},
 		Thumbs:           []string{"1x1"},
-		Protected:        true,
 	}
 	images := createV2IntegrationField(
 		t, ctx, app, table.TableID, fileDraft, "protected_images_file",
@@ -744,7 +745,7 @@ func TestManagedAttachmentOpenRejectsTamperedProtectedOriginalAndThumbnail(
 	now := time.Date(2026, 7, 24, 9, 0, 0, 0, time.UTC)
 	manager, err := attachments.New(
 
-		attachments.WithClock(func() time.Time { return now }))
+		attachments.WithWorkspaceID("11111111-1111-4111-8111-111111111111"))
 
 	if err != nil {
 		t.Fatal(err)
@@ -817,10 +818,10 @@ func TestManagedAttachmentOpenRejectsTamperedProtectedOriginalAndThumbnail(
 		ctx, app, execution, record, imagesID,
 	)
 	if err != nil || len(refs) != 1 || len(refs[0].Thumbnails) != 1 {
-		t.Fatalf("protected image refs %#v err=%v", refs, err)
+		t.Fatalf("managed image refs %#v err=%v", refs, err)
 	}
 	original, err := manager.Open(
-		ctx, app, refs[0].DownloadCapability,
+		ctx, app, refs[0].AttachmentID, "",
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -837,7 +838,7 @@ func TestManagedAttachmentOpenRejectsTamperedProtectedOriginalAndThumbnail(
 		)
 	}
 	thumbnail, err := manager.Open(
-		ctx, app, refs[0].Thumbnails[0].DownloadCapability,
+		ctx, app, refs[0].AttachmentID, refs[0].Thumbnails[0].Variant,
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -850,16 +851,9 @@ func TestManagedAttachmentOpenRejectsTamperedProtectedOriginalAndThumbnail(
 	if _, decodeErr := png.Decode(bytes.NewReader(thumbnailContent)); decodeErr != nil {
 		t.Fatalf("decode generated thumbnail: %v", decodeErr)
 	}
-	verifiedSnapshot, err := manager.Open(
-		ctx, app, refs[0].DownloadCapability,
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
-
 	storedNames := record.GetStringSlice(imagesName)
 	if len(storedNames) != 1 {
-		t.Fatalf("stored protected image names %#v", storedNames)
+		t.Fatalf("stored image names %#v", storedNames)
 	}
 	fsys, err := app.NewFilesystem()
 	if err != nil {
@@ -872,27 +866,26 @@ func TestManagedAttachmentOpenRejectsTamperedProtectedOriginalAndThumbnail(
 	if err := fsys.Upload(sameSizeTamper, managedKey); err != nil {
 		t.Fatal(err)
 	}
-	snapshotContent, readErr := io.ReadAll(verifiedSnapshot.Reader)
-	closeErr = verifiedSnapshot.Reader.Close()
-	if readErr != nil || closeErr != nil ||
-		!bytes.Equal(snapshotContent, imageContent) {
-		t.Fatalf(
-			"verified snapshot changed after source tamper: read=%v close=%v equal=%v",
-			readErr,
-			closeErr,
-			bytes.Equal(snapshotContent, imageContent),
-		)
+	current, err := manager.Open(ctx, app, refs[0].AttachmentID, "")
+	if err != nil {
+		t.Fatal(err)
 	}
-	assertAttachmentOpenError(
-		t,
-		func() error {
-			_, openErr := manager.Open(
-				ctx, app, refs[0].DownloadCapability,
-			)
-			return openErr
-		},
-		"attachment.hash_mismatch",
-	)
+	content, readErr := io.ReadAll(current.Reader)
+	if closeErr := current.Reader.Close(); readErr != nil || closeErr != nil || !bytes.Equal(content, sameSizeTamper) {
+		t.Fatalf("direct reader: %v %v", readErr, closeErr)
+	}
+	report, err := manager.Integrity(ctx, app)
+	if err != nil || report.Valid || len(report.CorruptFiles) != 1 {
+		t.Fatalf("explicit integrity: %+v %v", report, err)
+	}
+	hot, err := manager.Open(ctx, app, refs[0].AttachmentID, refs[0].Thumbnails[0].Variant)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cached, err := io.ReadAll(hot.Reader)
+	if closeErr := hot.Reader.Close(); err != nil || closeErr != nil || !bytes.Equal(cached, thumbnailContent) {
+		t.Fatalf("hot thumbnail: %v %v", err, closeErr)
+	}
 	if err := fsys.Upload(imageContent[:len(imageContent)-1], managedKey); err != nil {
 		t.Fatal(err)
 	}
@@ -900,7 +893,7 @@ func TestManagedAttachmentOpenRejectsTamperedProtectedOriginalAndThumbnail(
 		t,
 		func() error {
 			_, openErr := manager.Open(
-				ctx, app, refs[0].Thumbnails[0].DownloadCapability,
+				ctx, app, refs[0].AttachmentID, "",
 			)
 			return openErr
 		},

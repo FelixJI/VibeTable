@@ -1,4 +1,4 @@
-/** Complete permission items preserve the scope/operations/fields association. */
+/** Normalize independent capability declarations for upgrade comparisons. */
 function canonical(value: unknown): string {
   if (Array.isArray(value)) return `[${[...new Set(value.map(canonical))].sort().join(",")}]`;
   if (value !== null && typeof value === "object") {
@@ -8,19 +8,10 @@ function canonical(value: unknown): string {
   return JSON.stringify(value) ?? "null";
 }
 
-/** Readable overview. The full per-scope declarations remain available for approval. */
-export function permissionOverview(permissions: Readonly<Record<string, unknown>>): string[] {
-  const result: string[] = [];
+/** Show the installation trust boundary alongside independent capabilities. */
+export function permissionOverview(permissions: Readonly<Record<string, unknown>> = {}): string[] {
+  const result = ["安装并启用后，插件可通过正式 API 读写当前工作区的普通业务数据，包括以后新增的表和字段。"];
   const verbs: Record<string, string> = { read: "读取", query: "查询", create: "新增", update: "修改", delete: "删除", write: "写入" };
-  if (Array.isArray(permissions.data)) {
-    for (const scope of permissions.data) {
-      if (!scope || typeof scope !== "object" || !Array.isArray(scope.operations) || !Array.isArray(scope.fields)) continue;
-      const table = scope.collection === "$active" ? "当前表" : String(scope.collection);
-      const operations = scope.operations.map((op: string) => verbs[op] ?? op).join("、");
-      const fields = scope.fields.includes("*") ? "全部字段" : scope.fields.join("、");
-      result.push(`${table} · ${operations} · ${fields}`);
-    }
-  }
   if (Array.isArray(permissions.files) && permissions.files.length) {
     result.push(`文件操作 · ${permissions.files.map(item => typeof item === "string" ? item : canonical(item)).join("、")}`);
   }
@@ -31,7 +22,7 @@ export function permissionOverview(permissions: Readonly<Record<string, unknown>
   }
   const protection = permissions.fieldProtection;
   if (protection && typeof protection === "object" && "fields" in protection && Array.isArray(protection.fields)) {
-    result.push(`字段保护 · ${protection.fields.length} 个字段`);
+    result.push(`字段写保护建议 · ${protection.fields.length} 个字段，启用后仅所属插件可写入`);
   }
   if (permissions.privateStorage === true) result.push("保存插件专属数据");
   if (permissions.model && typeof permissions.model === "object" && "entities" in permissions.model
@@ -45,9 +36,9 @@ export function permissionOverview(permissions: Readonly<Record<string, unknown>
   return result;
 }
 
-export function permissionDeclarations(permissions: Readonly<Record<string, unknown>>): string[] {
+export function permissionDeclarations(permissions: Readonly<Record<string, unknown>> = {}): string[] {
   const declarations = Object.entries(permissions).flatMap(([kind, value]) => {
-    if (value === false || value === null || value === undefined) return [];
+    if (kind === "data" || value === false || value === null || value === undefined) return [];
     if (kind === "model") return [modelDeclaration(value)];
     const items = Array.isArray(value) ? value : [value];
     return items.map(item => `${kind}:${typeof item === "object" && item !== null ? canonical(item) : String(item)}`);
@@ -71,5 +62,5 @@ function modelDeclaration(value: unknown): string {
     }).sort().join("；") : "无";
     return `${String(entity.label)}(${String(entity.key)}) [${operations}] {${fields}}`;
   }).sort();
-  return `数据模型 ${String(model.modelId)} v${String(model.version)}：${entities.join(" / ")}。初始化或映射需原生确认，完成后仅授权所列字段；新增字段需重新确认。`;
+  return `数据模型 ${String(model.modelId)} v${String(model.version)}：${entities.join(" / ")}。初始化或变更表与字段的映射需原生确认。`;
 }

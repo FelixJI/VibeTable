@@ -55,9 +55,7 @@ def test_inventory_covers_the_fresh_product_catalog_with_migrated_current_owners
         "pocketBase",
     )
     assert file_list.evidence[0] == "sidecar/internal/productrpc/attachment.go"
-    file_token = inventory.require("rpc", "file.token")
-    assert file_token.current_route == "goSidecar"
-    assert file_token.evidence[0] == ("sidecar/internal/productrpc/attachment.go")
+    assert "file.token" not in catalog["rpcMethods"]
     reconcile = inventory.require("rpc", "events.reconcile")
     assert reconcile.current_route == "goSidecar"
     assert reconcile.target_owner == "GO_AUTHORITY"
@@ -75,7 +73,6 @@ def test_inventory_covers_the_fresh_product_catalog_with_migrated_current_owners
         "field.recycleBin.list",
         "field.settings.describe",
         "file.list",
-        "file.token",
         "formula.draft.validate",
         "formula.preview",
         "formula.validate",
@@ -322,7 +319,7 @@ def test_inventory_rejects_temporary_bff_without_a_python_route(tmp_path: Path) 
     source = _inventory_source()
     groups = source["groups"]
     assert isinstance(groups, list)
-    group = next(item for item in groups if item["id"] == "rpc.file-token-read")
+    group = next(item for item in groups if item["id"] == "rpc.file-list-read")
     group["currentRoute"] = "goSidecar"
     group["classification"] = "TEMPORARY_BFF"
 
@@ -331,7 +328,7 @@ def test_inventory_rejects_temporary_bff_without_a_python_route(tmp_path: Path) 
         inventory_path=_write_inventory(tmp_path, source),
     )
 
-    assert error.subjects == ("rpc.file-token-read",)
+    assert error.subjects == ("rpc.file-list-read",)
 
 
 def test_require_reports_unknown_entries() -> None:

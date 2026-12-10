@@ -1,15 +1,11 @@
 package app
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"strings"
 	"testing"
 
-	"github.com/pocketbase/dbx"
 	"github.com/pocketbase/pocketbase"
 	"github.com/pocketbase/pocketbase/core"
 	"github.com/vibetable/vibetable/sidecar/internal/pluginmodel"
@@ -19,10 +15,7 @@ import (
 	"github.com/vibetable/vibetable/sidecar/internal/schemaexecution"
 )
 
-// dataReadFixture 在既有映射 fixture（existingModelMapping）之上准备两个文本字段与一行数据，
-// 只授予显式 id 读权限并提交一次映射：mapped.FieldID 与 replacement.FieldID 只能经 completed
-// 模型授权投影。#588 的缓存只服务 data.query / dataset.open，因此连续读取走真实的
-// executePluginData query（投影 id + 具体字段）与 dataset.open，以“能否投影出该列的值”观察授权。
+// dataReadFixture provides one mapped and one unmapped business field on the same seeded row.
 type dataReadFixture struct {
 	pb          *pocketbase.PocketBase
 	workspace   string
@@ -116,34 +109,6 @@ func (f *dataReadFixture) open(t *testing.T, fieldID string) error {
 	return nil
 }
 
-// warm 连续读取两次并确认第二次命中；返回此时的缓存统计。
-func (f *dataReadFixture) warm(t *testing.T) pluginmodel.ProgressCacheStats {
-	t.Helper()
-	f.readField(t, f.mapped.FieldID)
-	f.readField(t, f.mapped.FieldID)
-	warm := pluginmodel.ProgressCacheStatsFor(f.pb)
-	if warm.Hits == 0 {
-		t.Fatalf("second read did not hit the cached history: %+v", warm)
-	}
-	return warm
-}
-
-// readField 经 query 投影 fieldID 并要求得到它的种子值。
-func (f *dataReadFixture) readField(t *testing.T, fieldID string) {
-	t.Helper()
-	result, err := f.query(t, fieldID)
-	requireProjected(t, result, err, fieldID, dataReadSeedValue)
-}
-
-func (f *dataReadFixture) historyCount(t *testing.T) int {
-	t.Helper()
-	history, err := pluginmodel.History(context.Background(), f.pb, f.input.ProjectKey, f.input.PluginID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return len(history)
-}
-
 func (f *dataReadFixture) latestCompleted(t *testing.T) pluginmodel.Progress {
 	t.Helper()
 	history, err := pluginmodel.History(context.Background(), f.pb, f.input.ProjectKey, f.input.PluginID)
@@ -181,223 +146,63 @@ func requireProjected(t *testing.T, result map[string]any, err error, fieldID, w
 	}
 }
 
-// 旧历史首次读取逐条解码；连续的 query 与 dataset.open 命中同一份已验证历史且不再解码。
-func TestPluginDataQueryHistoryCacheFirstReadThenHit(t *testing.T) {
-	for _, method := range []string{"query", "dataset.open"} {
-		t.Run(method, func(t *testing.T) {
-			f := newDataReadFixture(t, true)
-			total := f.historyCount(t)
-			read := func() {
-				t.Helper()
-				if method == "query" {
-					f.readField(t, f.mapped.FieldID)
-					return
-				}
-				if err := f.open(t, f.mapped.FieldID); err != nil {
-					t.Fatal(err)
-				}
-			}
-			before := pluginmodel.ProgressCacheStatsFor(f.pb)
-			read()
-			cold := pluginmodel.ProgressCacheStatsFor(f.pb)
-			if cold.Reads != before.Reads+1 || cold.Hits != before.Hits || cold.Decoded != before.Decoded+uint64(total) {
-				t.Fatalf("first read must decode every record once: before=%+v cold=%+v history=%d", before, cold, total)
-			}
-			read()
-			warm := pluginmodel.ProgressCacheStatsFor(f.pb)
-			if warm.Reads != cold.Reads+1 || warm.Hits != cold.Hits+1 || warm.Decoded != cold.Decoded {
-				t.Fatalf("second read must hit without decoding: cold=%+v warm=%+v", cold, warm)
-			}
-		})
-	}
-}
-
-// 命中读取的 schema 修订来自当前表而不是缓存时的表。
-func TestPluginDataQueryCacheHitReportsCurrentSchemaRevision(t *testing.T) {
+func TestPluginOrdinaryReadsSkipModelProgress(t *testing.T) {
 	f := newDataReadFixture(t, true)
-	f.warm(t)
+	before := pluginmodel.ProgressCacheStatsFor(f.pb)
+	for _, target := range []struct{ id, value string }{
+		{f.mapped.FieldID, dataReadSeedValue},
+		{f.replacement.FieldID, dataReadOtherSeedValue},
+	} {
+		result, err := f.query(t, target.id)
+		requireProjected(t, result, err, target.id, target.value)
+		if err := f.open(t, target.id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if after := pluginmodel.ProgressCacheStatsFor(f.pb); after != before {
+		t.Fatalf("ordinary reads consulted model history: before=%+v after=%+v", before, after)
+	}
+
+	extension := createSchemaProductField(t, f.pb, f.mapped.TableID, v2.LogicalText, "Extension", "read-new-extension")
 	result, err := f.query(t, f.mapped.FieldID)
 	requireProjected(t, result, err, f.mapped.FieldID, dataReadSeedValue)
-	table, err := schemaexecution.Describe(context.Background(), f.pb, f.mapped.TableID)
-	if err != nil {
-		t.Fatal(err)
+	if result["schemaRevision"] != extension.SchemaRevision {
+		t.Fatalf("ordinary read used stale schema: %v want %v", result["schemaRevision"], extension.SchemaRevision)
 	}
-	if result["schemaRevision"] != table.Snapshot.SchemaRevision {
-		t.Fatalf("cached read reported schema revision %v, current table has %v", result["schemaRevision"], table.Snapshot.SchemaRevision)
+	if _, err := f.query(t, extension.FieldID); err != nil {
+		t.Fatalf("field added after enable requires a new installation: %v", err)
 	}
 }
 
-// 撤权后的首次请求：安装停用优先于任何缓存授权；重新启用（安装修订已变）后旧修订的
-// completed 状态不再授予字段，缓存不能沿用停用前的授权。
-func TestPluginDataQueryAfterRevocationChecksCurrentInstallation(t *testing.T) {
+func TestPluginOrdinaryReadsStillRequireCurrentInstallation(t *testing.T) {
 	f := newDataReadFixture(t, true)
-	ctx := context.Background()
-	warm := f.warm(t)
 	store := pluginstore.New(f.pb, f.workspace)
-	if _, err := store.SetEnabled(ctx, f.input.ProjectKey, f.input.PluginID, false); err != nil {
-		t.Fatal(err)
+	for _, enabled := range []bool{false, true} {
+		if _, err := store.SetEnabled(t.Context(), f.input.ProjectKey, f.input.PluginID, enabled); err != nil {
+			t.Fatal(err)
+		}
+		want := "plugin_read_denied"
+		if enabled {
+			want = "plugin_cursor_stale"
+		}
+		if _, err := f.query(t, f.mapped.FieldID); surfaceErrorCode(t, err) != want {
+			t.Fatalf("enabled=%t with original identity: %v", enabled, err)
+		}
 	}
-	if _, err := f.query(t, f.mapped.FieldID); err == nil || !strings.Contains(err.Error(), "plugin_read_denied") {
-		t.Fatalf("first read after revocation was authorized: %v", err)
-	}
-	if current := pluginmodel.ProgressCacheStatsFor(f.pb); current.Hits != warm.Hits || current.Decoded != warm.Decoded {
-		t.Fatalf("revoked read consulted the cached history: warm=%+v current=%+v", warm, current)
-	}
-	if _, err := store.SetEnabled(ctx, f.input.ProjectKey, f.input.PluginID, true); err != nil {
-		t.Fatal(err)
-	}
-	raw, err := store.GetInstallation(ctx, f.input.ProjectKey, f.input.PluginID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var snapshot struct {
-		Revision int64 `json:"revision"`
-	}
-	if err = json.Unmarshal(raw, &snapshot); err != nil || snapshot.Revision <= f.input.InstallationRevision {
-		t.Fatalf("enable did not bump the installation revision: %+v %v", snapshot, err)
+	raw, err := store.GetInstallation(t.Context(), f.input.ProjectKey, f.input.PluginID)
+	var snapshot pluginInstallation
+	if err != nil || json.Unmarshal(raw, &snapshot) != nil || snapshot.Revision <= f.input.InstallationRevision {
+		t.Fatalf("could not read the replacement revision: %+v %v", snapshot, err)
 	}
 	f.input.InstallationRevision = snapshot.Revision
-	if result, err := f.query(t, "id"); err != nil || len(result["items"].([]any)) != 1 {
-		t.Fatalf("explicit id grant must survive re-enabling: %v", err)
-	}
-	if _, err = f.query(t, f.mapped.FieldID); err == nil || !strings.Contains(err.Error(), "plugin_read_denied") {
-		t.Fatalf("first read after re-enabling reused the completed state of an older installation revision: %v", err)
-	}
-}
-
-// 重映射后的首次读取只解码新增记录并反映新绑定；物理字段漂移后即使命中历史也必须给出绑定诊断。
-func TestPluginDataQueryAfterRemapAndSchemaDriftUsesCurrentAuthority(t *testing.T) {
-	f := newDataReadFixture(t, false)
-	ctx := context.Background()
-	if _, err := f.query(t, f.mapped.FieldID); err != nil {
-		t.Fatal(err)
-	}
-	warm := pluginmodel.ProgressCacheStatsFor(f.pb)
-	count := f.historyCount(t)
-	f.remap(t, f.replacement.FieldID)
-	f.seed(t)
 	result, err := f.query(t, f.replacement.FieldID)
 	requireProjected(t, result, err, f.replacement.FieldID, dataReadOtherSeedValue)
-	current := pluginmodel.ProgressCacheStatsFor(f.pb)
-	appended := uint64(f.historyCount(t) - count)
-	if appended == 0 {
-		t.Fatal("remapping appended no progress")
-	}
-	if current.Hits != warm.Hits+1 || current.Decoded != warm.Decoded+appended {
-		t.Fatalf("remapped read must decode only appended records: warm=%+v current=%+v appended=%d", warm, current, appended)
-	}
-	if _, err = f.query(t, f.mapped.FieldID); err == nil || !strings.Contains(err.Error(), "plugin_read_denied") {
-		t.Fatalf("first read after remapping kept the old binding: %v", err)
-	}
-
-	// 物理字段漂移（与修复测试相同的触发方式）：缓存命中也不能跳过绑定诊断。
-	table, err := schemaexecution.Describe(ctx, f.pb, f.mapped.TableID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	collection, err := f.pb.FindCollectionByNameOrId(table.PhysicalName)
-	if err != nil {
-		t.Fatal(err)
-	}
-	collection.Fields.GetByName(f.replacement.Definition.Identity.PhysicalName).SetHidden(true)
-	if err = f.pb.Save(collection); err != nil {
-		t.Fatal(err)
-	}
-	beforeDrift := pluginmodel.ProgressCacheStatsFor(f.pb)
-	if _, err = f.query(t, f.replacement.FieldID); err == nil || !strings.Contains(err.Error(), "plugin_model_binding_stale") {
-		t.Fatalf("cached read skipped binding diagnostics after schema drift: %v", err)
-	}
-	if current = pluginmodel.ProgressCacheStatsFor(f.pb); current.Hits != beforeDrift.Hits+1 || current.Decoded != beforeDrift.Decoded {
-		t.Fatalf("drift read should hit the unchanged history: before=%+v current=%+v", beforeDrift, current)
-	}
 }
 
-// 回滚的事务不得把未提交进度留给下一次读取；同 id、同 seq、等长的内容替换不得被当作命中。
-func TestPluginDataQueryIgnoresRolledBackAndEqualLengthReplacedHistory(t *testing.T) {
+func TestPluginCorruptModelProgressDoesNotGrantOrBlockOrdinaryData(t *testing.T) {
 	f := newDataReadFixture(t, true)
-	ctx := context.Background()
-	warm := f.warm(t)
-	total := uint64(f.historyCount(t))
-
-	// 事务内追加一条会改变绑定的合法进度，并在事务内经缓存路径读取后回滚。
-	uncommitted := f.latestCompleted(t).State
-	uncommitted.RequestID = "rolled-back-synthetic-model"
-	uncommitted.Bindings = map[string]pluginmodel.Binding{"items": {TableID: f.mapped.TableID, Fields: map[string]string{"name": f.replacement.FieldID}}}
-	rollback := errors.New("rollback synthetic progress")
 	err := f.pb.RunInTransaction(func(tx core.App) error {
-		installed, err := surfaceInstallation(ctx, tx, f.workspace, f.input)
-		if err != nil {
-			return err
-		}
-		f.appendProgress(t, tx, installed, "rolled-back-synthetic-progress", uncommitted)
-		inside, err := completedModelHistory(pluginmodel.WithProgressCache(ctx, tx), tx, f.input.ProjectKey, f.input.PluginID)
-		if err != nil {
-			return err
-		}
-		for _, state := range inside {
-			if state.State.RequestID == uncommitted.RequestID {
-				return rollback
-			}
-		}
-		return errors.New("transaction read did not observe its own uncommitted progress")
-	})
-	if !errors.Is(err, rollback) {
-		t.Fatal(err)
-	}
-	// 事务内的缓存读取确实看到了未提交记录：前缀命中且只解码了它。
-	inTransaction := pluginmodel.ProgressCacheStatsFor(f.pb)
-	if inTransaction.Hits != warm.Hits+1 || inTransaction.Decoded != warm.Decoded+1 {
-		t.Fatalf("in-transaction cached read must decode only its own record: warm=%+v in-transaction=%+v", warm, inTransaction)
-	}
-	f.readField(t, f.mapped.FieldID)
-	afterRollback := pluginmodel.ProgressCacheStatsFor(f.pb)
-	if afterRollback.Hits != inTransaction.Hits+1 || afterRollback.Decoded != inTransaction.Decoded {
-		t.Fatalf("rollback must reuse only the visible prefix: in-transaction=%+v after=%+v total=%d", inTransaction, afterRollback, total)
-	}
-	if _, err = f.query(t, f.replacement.FieldID); err == nil || !strings.Contains(err.Error(), "plugin_read_denied") {
-		t.Fatalf("rolled-back progress leaked into the next read: %v", err)
-	}
-	afterDenied := pluginmodel.ProgressCacheStatsFor(f.pb)
-
-	// 等长替换：权威记录 id、seq 与字节长度都不变，只有绑定字段不同。
-	latest := f.latestCompleted(t)
-	record, err := f.pb.FindFirstRecordByFilter("vibetable_plugin_records", "kind='audit' && project_key={:project} && plugin_id={:plugin} && seq={:seq}", dbx.Params{"project": f.input.ProjectKey, "plugin": f.input.PluginID, "seq": latest.Seq})
-	if err != nil {
-		t.Fatal(err)
-	}
-	raw, err := json.Marshal(record.GetRaw("payload_json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	occurrences := bytes.Count(raw, []byte(f.mapped.FieldID))
-	if len(f.mapped.FieldID) != len(f.replacement.FieldID) || occurrences != 1 {
-		t.Fatalf("equal-length replacement precondition: %d vs %d bytes, occurrences=%d", len(f.mapped.FieldID), len(f.replacement.FieldID), occurrences)
-	}
-	replaced := bytes.Replace(raw, []byte(f.mapped.FieldID), []byte(f.replacement.FieldID), 1)
-	if len(replaced) != len(raw) {
-		t.Fatalf("replacement changed the record length: %d vs %d", len(replaced), len(raw))
-	}
-	if _, err = f.pb.DB().NewQuery("UPDATE vibetable_plugin_records SET payload_json={:payload} WHERE id={:id}").Bind(dbx.Params{"payload": string(replaced), "id": record.Id}).Execute(); err != nil {
-		t.Fatal(err)
-	}
-	result, err := f.query(t, f.replacement.FieldID)
-	requireProjected(t, result, err, f.replacement.FieldID, dataReadOtherSeedValue)
-	final := pluginmodel.ProgressCacheStatsFor(f.pb)
-	if final.Hits != afterDenied.Hits+1 || final.Decoded != afterDenied.Decoded+1 {
-		t.Fatalf("only the replaced record must be decoded again: before=%+v final=%+v total=%d", afterDenied, final, total)
-	}
-	if _, err = f.query(t, f.mapped.FieldID); err == nil || !strings.Contains(err.Error(), "plugin_read_denied") {
-		t.Fatalf("equal-length replacement was served as a cache hit: %v", err)
-	}
-}
-
-// 追加损坏进度时 fail-closed：已缓存的历史不能掩盖新追加的损坏记录，且失败结果从不入缓存。
-func TestPluginDataQueryFailsClosedOnAppendedCorruptProgress(t *testing.T) {
-	f := newDataReadFixture(t, true)
-	ctx := context.Background()
-	warm := f.warm(t)
-	err := f.pb.RunInTransaction(func(tx core.App) error {
-		installed, err := surfaceInstallation(ctx, tx, f.workspace, f.input)
+		installed, err := surfaceInstallation(t.Context(), tx, f.workspace, f.input)
 		if err != nil {
 			return err
 		}
@@ -407,50 +212,16 @@ func TestPluginDataQueryFailsClosedOnAppendedCorruptProgress(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for i := 0; i < 2; i++ {
-		if _, err = f.query(t, f.mapped.FieldID); err == nil {
-			t.Fatalf("query %d served authority from history containing corrupt progress", i)
-		}
-		if err = f.open(t, f.mapped.FieldID); err == nil {
-			t.Fatalf("dataset.open %d served authority from history containing corrupt progress", i)
-		}
-		if current := pluginmodel.ProgressCacheStatsFor(f.pb); current.Hits != warm.Hits {
-			t.Fatalf("read %d over a corrupt append was counted as a hit: warm=%+v current=%+v", i, warm, current)
-		}
+	if states, err := pluginmodel.States(t.Context(), f.pb, f.input.ProjectKey, f.input.PluginID); err == nil || states != nil {
+		t.Fatalf("corrupt progress admitted to model state: %+v %v", states, err)
 	}
-	if states, err := pluginmodel.States(ctx, f.pb, f.input.ProjectKey, f.input.PluginID); err == nil || states != nil {
-		t.Fatalf("uncached history disagrees with the cached reads: %d %v", len(states), err)
+	before := pluginmodel.ProgressCacheStatsFor(f.pb)
+	result, err := f.query(t, f.mapped.FieldID)
+	requireProjected(t, result, err, f.mapped.FieldID, dataReadSeedValue)
+	if err := f.open(t, f.replacement.FieldID); err != nil {
+		t.Fatal(err)
 	}
-}
-
-// 安装升级（安装修订变化）后的首次读取不得沿用旧修订的 completed 授权；新修订下重新提交映射后
-// 首次读取只解码新增记录。
-func TestPluginDataQueryAfterInstallationUpgradeRebindsFromNewRevision(t *testing.T) {
-	f := newDataReadFixture(t, true)
-	warm := f.warm(t)
-	count := f.historyCount(t)
-	previous := f.input.InstallationRevision
-	f.input = changeInstalledModel(t, f.pb, f.workspace, f.input, func(*pluginmodel.Declaration) {})
-	if f.input.InstallationRevision <= previous {
-		t.Fatal("upgrade did not bump the installation revision")
-	}
-	if result, err := f.query(t, "id"); err != nil || len(result["items"].([]any)) != 1 {
-		t.Fatalf("explicit id grant must survive the upgrade: %v", err)
-	}
-	if current := pluginmodel.ProgressCacheStatsFor(f.pb); current.Hits != warm.Hits+1 || current.Decoded != warm.Decoded {
-		t.Fatalf("unchanged history after upgrade must hit: warm=%+v current=%+v", warm, current)
-	}
-	if _, err := f.query(t, f.mapped.FieldID); err == nil || !strings.Contains(err.Error(), "plugin_read_denied") {
-		t.Fatalf("first read after upgrade reused authority of installation revision %d: %v", previous, err)
-	}
-	f.remap(t, f.mapped.FieldID)
-	appended := uint64(f.historyCount(t) - count)
-	if appended == 0 {
-		t.Fatal("remapping appended no progress")
-	}
-	f.readField(t, f.mapped.FieldID)
-	// 被拒绝的那次读取同样命中未变化的历史；重新映射后的读取只解码追加记录。
-	if final := pluginmodel.ProgressCacheStatsFor(f.pb); final.Hits != warm.Hits+3 || final.Decoded != warm.Decoded+appended {
-		t.Fatalf("read after upgrade remapping must decode only appended records: warm=%+v final=%+v appended=%d", warm, final, appended)
+	if after := pluginmodel.ProgressCacheStatsFor(f.pb); after != before {
+		t.Fatalf("ordinary reads consulted corrupt history: before=%+v after=%+v", before, after)
 	}
 }

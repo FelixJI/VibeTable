@@ -186,7 +186,7 @@ def test_missing_referent_cannot_generate(kind: str, name: str) -> None:
 def test_authority_reference_does_not_copy_metadata() -> None:
     catalog = build_catalog()
     references = [m["reference"] for m in catalog["messages"] if "reference" in m]
-    assert sum("method" in ref for ref in references) == 65
+    assert sum("method" in ref for ref in references) == 64
     assert sum("topic" in ref for ref in references) == 6
     assert all(ref["source"] == "product" for ref in references)
     assert all(set(ref) in ({"source", "method"}, {"source", "topic"}) for ref in references)

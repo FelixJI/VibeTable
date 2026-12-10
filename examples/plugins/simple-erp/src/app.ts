@@ -189,7 +189,7 @@ async function refresh(): Promise<void> {
   tables.clear(); render();
   while (subscriptions.length) { await api.data.unsubscribe(subscriptions[0]); subscriptions.shift(); }
   const catalog = await api.data.describe({ accepts: ["vibetable.plugin-data.v2"] });
-  if (!("tables" in catalog)) throw new Error("未收到授权表目录。");
+  if (!("tables" in catalog)) throw new Error("未收到业务表目录。");
   // Subscribe before reading so changes during the initial read cannot be missed.
   stale = false;
   for (const definition of Object.values(definitions)) {

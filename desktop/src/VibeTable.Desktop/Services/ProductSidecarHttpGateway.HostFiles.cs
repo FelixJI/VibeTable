@@ -17,10 +17,13 @@ public sealed partial class ProductSidecarHttpGateway
     internal Task<JsonElement> ApplyHostFileChangeAsync(JsonElement parameters, CancellationToken token)
     {
         if (!HasExactProperties(parameters, "tableId", "recordId", "fieldId", "schemaRevision",
-                "expectedDigest", "hostPaths", "removeStoredNames"))
+                "expectedDigest", "hostPaths", "removeStoredNames", "removeAttachmentIds"))
             throw new JsonException("Invalid Host attachment parameters.");
         string[] paths = FileStrings(parameters, "hostPaths");
         string[] removals = FileStrings(parameters, "removeStoredNames");
+        string[] references = FileStrings(parameters, "removeAttachmentIds");
+        if (removals.Length != references.Length || references.Any(id => id.Length > 2048))
+            throw new JsonException("Invalid attachment references.");
         string digest = FileText(parameters, "expectedDigest");
         if (paths.Length + removals.Length == 0 || digest.Length != 71
             || !digest.StartsWith("sha256:", StringComparison.Ordinal)
@@ -33,7 +36,7 @@ public sealed partial class ProductSidecarHttpGateway
             contractVersion = "2.0", requestId, idempotencyKey = $"attachment:{requestId}",
             tableId = FileText(parameters, "tableId"), schemaRevision = FileText(parameters, "schemaRevision"),
             operations = new[] { new { kind = "setAttachments", recordId = FileText(parameters, "recordId"),
-                fieldId = FileText(parameters, "fieldId"), uploadHandles = handles, removeStoredNames = removals } },
+                fieldId = FileText(parameters, "fieldId"), uploadHandles = handles, removeStoredNames = removals, removeAttachmentIds = references } },
             actor = new { type = "user", id = "local-user", displayName = (string?)null },
             expectedRevision = (string?)null, expectedDigest = digest,
         });
@@ -78,31 +81,23 @@ public sealed partial class ProductSidecarHttpGateway
     {
         bool hasVariant = parameters.TryGetProperty("variant", out _);
         if (!HasExactProperties(parameters, hasVariant
-                ? ["tableId", "recordId", "fieldId", "storedName", "outputPath", "variant"]
-                : ["tableId", "recordId", "fieldId", "storedName", "outputPath"]))
+                ? ["outputPath", "attachmentId", "variant"]
+                : ["outputPath", "attachmentId"]))
             throw new JsonException("Invalid Host attachment parameters.");
         string target = HostFilePath(FileText(parameters, "outputPath"));
         if (!Directory.Exists(Path.GetDirectoryName(target)))
             throw new IOException("Attachment output directory is unavailable.");
-        string[] names = hasVariant
-            ? ["tableId", "recordId", "fieldId", "storedName", "variant"]
-            : ["tableId", "recordId", "fieldId", "storedName"];
-        string query = string.Join("&", names.Select(name => $"{name}={Uri.EscapeDataString(FileText(parameters, name))}"));
+        string query = "attachmentId=" + Uri.EscapeDataString(FileText(parameters, "attachmentId"));
+        if (hasVariant) query += "&variant=" + Uri.EscapeDataString(FileText(parameters, "variant"));
         return RunCallAsync(token, async callToken =>
         {
-            using HttpRequestMessage tokenRequest = CreateRequest(HttpMethod.Get, $"api/vibetable/v1/files/token?{query}");
-            JsonElement issued = await SendFileJsonAsync(tokenRequest, callToken).ConfigureAwait(false);
-            if (!HasExactProperties(issued, "contractVersion", "downloadCapability")
-                || FileText(issued, "contractVersion") != "2.0")
-                throw InvalidResponse();
-            string capability = FileText(issued, "downloadCapability");
             using HttpRequestMessage request = CreateRequest(HttpMethod.Get,
-                $"api/vibetable/v1/attachments/download?capability={Uri.EscapeDataString(capability)}");
+                $"api/vibetable/v1/attachments/download?{query}");
             using HttpResponseMessage response = await _client.SendAsync(request,
                 HttpCompletionOption.ResponseHeadersRead, callToken).ConfigureAwait(false);
             if (response.StatusCode != HttpStatusCode.OK) throw Unavailable();
-            if (response.Content.Headers.ContentLength is > MaxAttachmentDownloadBytes)
-                throw new IOException("Managed attachment download is too large.");
+            if (response.Content.Headers.ContentLength is not long expected || expected <= 0 || expected > MaxAttachmentDownloadBytes)
+                throw new IOException("Managed attachment download has an invalid length.");
             string temporary = Path.Combine(Path.GetDirectoryName(target)!, $".vibetable-attachment-{Guid.NewGuid():N}.part");
             try
             {
@@ -111,9 +106,9 @@ public sealed partial class ProductSidecarHttpGateway
                 await using (var output = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write,
                     FileShare.None, 64 * 1024, FileOptions.Asynchronous | FileOptions.SequentialScan))
                 {
-                    count = await CopyFileBoundedAsync(input, output, MaxAttachmentDownloadBytes, callToken)
+                    count = await CopyFileBoundedAsync(input, output, expected, callToken)
                         .ConfigureAwait(false);
-                    if (response.Content.Headers.ContentLength is long expected && count != expected)
+                    if (count != expected)
                         throw new IOException("Managed attachment download was incomplete.");
                     await output.FlushAsync(callToken).ConfigureAwait(false);
                     output.Flush(flushToDisk: true);

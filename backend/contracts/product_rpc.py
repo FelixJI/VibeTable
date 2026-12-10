@@ -375,18 +375,6 @@ PRODUCT_RPC_REGISTRY: dict[str, type[ProductParams]] = {
             "fieldId": (str,),
         },
     ),
-    "file.token": _closed_params(
-        "FileTokenParams",
-        allowed=("tableId", "recordId", "fieldId", "storedName", "variant"),
-        required=("tableId", "recordId", "fieldId", "storedName"),
-        field_types={
-            "tableId": (str,),
-            "recordId": (str,),
-            "fieldId": (str,),
-            "storedName": (str,),
-            "variant": (str,),
-        },
-    ),
     # Trusted-host-only methods. They are registered on the private pipe but
     # deliberately absent from the renderer ProductDataRpcRegistry.
     "file.applyHostChange": _closed_params(
@@ -399,6 +387,7 @@ PRODUCT_RPC_REGISTRY: dict[str, type[ProductParams]] = {
             "expectedDigest",
             "hostPaths",
             "removeStoredNames",
+            "removeAttachmentIds",
         ),
         required=(
             "tableId",
@@ -408,6 +397,7 @@ PRODUCT_RPC_REGISTRY: dict[str, type[ProductParams]] = {
             "expectedDigest",
             "hostPaths",
             "removeStoredNames",
+            "removeAttachmentIds",
         ),
         field_types={
             "tableId": (str,),
@@ -417,30 +407,22 @@ PRODUCT_RPC_REGISTRY: dict[str, type[ProductParams]] = {
             "expectedDigest": (str,),
             "hostPaths": (list,),
             "removeStoredNames": (list,),
+            "removeAttachmentIds": (list,),
         },
     ),
     "file.saveHostFile": _closed_params(
         "FileSaveHostFileParams",
         allowed=(
-            "tableId",
-            "recordId",
-            "fieldId",
-            "storedName",
+            "attachmentId",
             "variant",
             "outputPath",
         ),
         required=(
-            "tableId",
-            "recordId",
-            "fieldId",
-            "storedName",
+            "attachmentId",
             "outputPath",
         ),
         field_types={
-            "tableId": (str,),
-            "recordId": (str,),
-            "fieldId": (str,),
-            "storedName": (str,),
+            "attachmentId": (str,),
             "variant": (str,),
             "outputPath": (str,),
         },

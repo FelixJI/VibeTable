@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { waitForDurableActionTerminal } from "./plugin_sdk_examples.mjs";
 
 export async function runPluginSurfaceApi(page, recorder, runtime, helpers) {
   const { waitForShell, createSimpleTable, applyProductMutation, rawBridgeRequest,
@@ -74,37 +75,21 @@ export async function runPluginSurfaceApi(page, recorder, runtime, helpers) {
   recorder.check("real isolated SDK query completes 200/200/150 pages without Worker",
     (await status.innerText()).includes("550") && (await status.innerText()).includes("200/200/150"), { status: await status.innerText() });
   await page.screenshot({ path: path.join(runtime.evidenceDir, "47-surface-read.png"), fullPage: true });
-  for (const decision of ["rejected", "cancelled", "approved"]) {
-    await frame.locator("#draft").fill(`native-${decision}`);
-    await beginBridgeMessageCapture(page, ["plugin.task.changed"]);
-    await save.click();
-    const started = await waitForCapturedBridgeMessage(page, 30_000);
-    const taskId = started.payload?.snapshot?.taskId;
-    recorder.check(`surface ${decision} receives Host-owned task`, Boolean(taskId), { started });
-    const confirmation = page.locator(".host-confirmation");
-    await confirmation.waitFor({ timeout: 30_000 });
-    recorder.check(`surface ${decision} cannot approve its own plan`,
-      /VibeTable (最终确认 · 写入|final confirmation · Write)/u.test(await confirmation.innerText()), { confirmation: await confirmation.innerText() });
-    if (decision === "approved") {
-      await page.screenshot({ path: path.join(runtime.evidenceDir, "47-surface-confirm.png"), fullPage: true });
-      await page.getByTestId("plugin-surface-confirm-approve").click();
-    } else if (decision === "rejected") await confirmation.getByRole("button", { name: "拒绝", exact: true }).click();
-    else await frame.locator("#cancel").click();
-    await waitEnabled();
-    const task = await rawBridgeRequest(page, "plugin.task.get", { taskId });
-    recorder.check(`surface ${decision} has authoritative terminal and expected data`,
-      task.payload?.state === (decision === "approved" ? "succeeded" : "cancelled")
-        && await value() === (decision === "approved" ? "native-approved" : original), { task, current: await value() });
-    const audit = await rawBridgeRequest(page, "plugin.audit.list", {
-      projectKey, pluginId: "com.vibetable.examples.surface-data-editor",
-    });
-    const events = Array.isArray(audit.payload) ? audit.payload : [];
-    recorder.check(`surface ${decision} has a durable terminal linked to its Host run`,
-      events.some(event => event.eventType === "action"
-        && event.runId === task.payload.runId && event.actionId === "open-editor"
-        && event.details?.taskId === taskId
-        && event.outcome === (decision === "approved" ? "succeeded" : decision)), { events, taskId });
-  }
+  await frame.locator("#draft").fill("native-saved");
+  await beginBridgeMessageCapture(page, ["plugin.task.changed"]);
+  await save.click();
+  const started = await waitForCapturedBridgeMessage(page, 30_000);
+  const taskId = started.payload?.snapshot?.taskId;
+  await waitEnabled();
+  const task = await rawBridgeRequest(page, "plugin.task.get", { taskId });
+  recorder.check("ordinary surface update reaches the Host and Go without a permission prompt",
+    Boolean(taskId) && task.payload?.state === "succeeded" && await value() !== original
+      && await value() === "native-saved" && await page.locator(".host-confirmation").isHidden(),
+    { started, task, current: await value() });
+  await waitForDurableActionTerminal(page, rawBridgeRequest, {
+    projectKey, pluginId: "com.vibetable.examples.surface-data-editor", runId: task.payload.runId,
+    taskId, decision: "approved", until: Date.now() + 30000, recorder,
+  });
   await page.screenshot({ path: path.join(runtime.evidenceDir, "47-surface-saved.png"), fullPage: true });
   recorder.check("surface task preserves installation identity", (await frame.locator("#result").innerText()).includes("保存成功"));
 

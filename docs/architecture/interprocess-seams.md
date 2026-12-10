@@ -139,7 +139,7 @@ Host 导出命令在 registry 的同一锁内获取终态 Task，替代 100ms �
 参数边界、分组投影与公开错误；默认 Host composition 验证 Go epoch、远端错误及关闭取消均不 fallback，S02 通过现有分组／汇总控件覆盖产品链路。
 `lookup.valuePage` 经同一policy直达既有Go relation服务，以目录revision和稳定fieldId绑定来源分页；
 Python专属分页转译已删除；lookup.query也已迁移，供冻结独立输入和其他路径使用的revision helper保留。完整原件与资格状态见[分页资格](../quality/lookup-value-page.md)。
-`file.token` 按生成 policy 归 Go sidecar；本地 import/export task 与文件 grant 由 Host 持有，Python 仅保留执行上下文，见下文。
+附件列表返回稳定的对象版本引用，Host 通过会话认证直接向 Go 请求该对象；本地 import/export task 与文件 grant 由 Host 持有，Python 仅保留执行上下文，见下文。
 `HostProductRpcInvokerTests` 在 typed gateway seam 使用实际 HTTP/JSON-RPC adapter 和 session drain
 验证此契约；进程和网络由测试 peer 提供。
 `HostProductRpcCompositionTests` 通过真实 factory/runtime、Python supervisor 和 session close，验证

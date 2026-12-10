@@ -58,7 +58,7 @@ export async function runRecordManagerProduct(page, recorder, runtime, helpers) 
     let frame = await openApplication(page, ID, ACTION);
     await frame.locator("#overview-body").filter({ hasText: "权威记录数：1 条" }).waitFor({ timeout: 30000 });
     evidence.overview = await frame.locator("#overview-body").innerText();
-    recorder.check("record-manager installation contributes a ready application with authoritative overview", evidence.overview.includes("授权字段") && evidence.overview.includes("权威记录数：1 条"));
+    recorder.check("record-manager installation contributes a ready application with authoritative overview", evidence.overview.includes("业务字段") && evidence.overview.includes("权威记录数：1 条"));
     await page.screenshot({ path: path.join(runtime.evidenceDir, "53-record-manager-overview.png"), fullPage: true });
     const confirm = async (label, approved = true) => {
       await page.locator(".host-confirmation").waitFor({ timeout: 30000 });
@@ -69,10 +69,15 @@ export async function runRecordManagerProduct(page, recorder, runtime, helpers) 
       await frame.locator("#status").filter({ hasText: approved ? "已提交。" : "宿主拒绝，未写入。" }).waitFor({ timeout: 30000 });
       await save();
     };
+    const waitForSave = async (label, status) => {
+      await frame.locator("#status").filter({ hasText: status }).waitFor({ timeout: 30000 });
+      recorder.check(`${label} settles without a general permission prompt`, await page.locator(".host-confirmation").isHidden());
+      await page.screenshot({ path: path.join(runtime.evidenceDir, `53-${label}.png`), fullPage: true });
+    };
     await frame.locator('nav a[data-page="detail"]').click();
     const input = () => frame.locator(`#record-form input[data-field-id="${field.fieldId}"]`);
     await input().fill("record-manager-created");
-    await frame.getByRole("button", { name: "预览并创建", exact: true }).click(); await confirm("create");
+    await frame.getByRole("button", { name: "预览并创建", exact: true }).click(); await waitForSave("create", "创建：已提交。");
     let rows = await authority();
     const created = rows.find(row => row[field.physicalName] === "record-manager-created");
     recorder.check("record-manager create reaches authority exactly once", rows.length === 2 && !!created);
@@ -80,10 +85,10 @@ export async function runRecordManagerProduct(page, recorder, runtime, helpers) 
     const createdRow = frame.locator("#list-body tr").filter({ hasText: "record-manager-created" }); await createdRow.waitFor(); await createdRow.click();
     await waitForRecordEditForm(frame, field.fieldId, "record-manager-created");
     await input().fill("record-manager-updated");
-    await frame.getByRole("button", { name: "预览并保存", exact: true }).click(); await confirm("update");
+    await frame.getByRole("button", { name: "预览并保存", exact: true }).click(); await waitForSave("update", "保存：已提交。");
     rows = await authority();
     recorder.check("record-manager edits preserve exact record identity", rows.length === 2 && rows.some(row => row.id === created.id && row[field.physicalName] === "record-manager-updated"));
-    await frame.getByRole("button", { name: "预览批量规范化文本", exact: true }).click(); await confirm("normalize");
+    await frame.getByRole("button", { name: "预览批量规范化文本", exact: true }).click(); await waitForSave("normalize", "批量规范化：已提交。");
     rows = await authority();
     recorder.check("record-manager normalization changes raw whitespace only", rows.length === 2 && rows.some(row => row[field.physicalName] === "record-manager padded"));
     // A real external authority write must reach the live subscription; no swallowed wait.

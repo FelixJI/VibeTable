@@ -70,9 +70,10 @@ type Operation struct {
 	ExpectedRevision *string
 	ExpectedDigest   *string
 
-	FieldID           string
-	UploadHandles     []string
-	RemoveStoredNames []string
+	FieldID             string
+	UploadHandles       []string
+	RemoveStoredNames   []string
+	RemoveAttachmentIDs []string
 }
 
 func (operation Operation) MarshalJSON() ([]byte, error) {
@@ -113,14 +114,15 @@ func (operation Operation) MarshalJSON() ([]byte, error) {
 		})
 	case OperationSetAttachments:
 		return json.Marshal(struct {
-			Kind              OperationKind `json:"kind"`
-			RecordID          string        `json:"recordId"`
-			FieldID           string        `json:"fieldId"`
-			UploadHandles     []string      `json:"uploadHandles"`
-			RemoveStoredNames []string      `json:"removeStoredNames"`
+			Kind                OperationKind `json:"kind"`
+			RecordID            string        `json:"recordId"`
+			FieldID             string        `json:"fieldId"`
+			UploadHandles       []string      `json:"uploadHandles"`
+			RemoveStoredNames   []string      `json:"removeStoredNames"`
+			RemoveAttachmentIDs []string      `json:"removeAttachmentIds,omitempty"`
 		}{
 			operation.Kind, dereference(operation.RecordID), operation.FieldID,
-			nonNilStrings(operation.UploadHandles), nonNilStrings(operation.RemoveStoredNames),
+			nonNilStrings(operation.UploadHandles), nonNilStrings(operation.RemoveStoredNames), operation.RemoveAttachmentIDs,
 		})
 	default:
 		return nil, fmt.Errorf("unknown mutation operation kind %q", operation.Kind)
@@ -194,11 +196,12 @@ func (operation *Operation) UnmarshalJSON(raw []byte) error {
 		operation.ExpectedDigest = decoded.ExpectedDigest
 	case OperationSetAttachments:
 		var decoded struct {
-			Kind              OperationKind `json:"kind"`
-			RecordID          string        `json:"recordId"`
-			FieldID           string        `json:"fieldId"`
-			UploadHandles     []string      `json:"uploadHandles"`
-			RemoveStoredNames []string      `json:"removeStoredNames"`
+			Kind                OperationKind `json:"kind"`
+			RecordID            string        `json:"recordId"`
+			FieldID             string        `json:"fieldId"`
+			UploadHandles       []string      `json:"uploadHandles"`
+			RemoveStoredNames   []string      `json:"removeStoredNames"`
+			RemoveAttachmentIDs []string      `json:"removeAttachmentIds,omitempty"`
 		}
 		if err := decodeObject(raw, &decoded, "kind", "recordId", "fieldId", "uploadHandles", "removeStoredNames"); err != nil {
 			return err
@@ -209,6 +212,7 @@ func (operation *Operation) UnmarshalJSON(raw []byte) error {
 		}
 		operation.RecordID, operation.FieldID = &decoded.RecordID, decoded.FieldID
 		operation.UploadHandles, operation.RemoveStoredNames = decoded.UploadHandles, decoded.RemoveStoredNames
+		operation.RemoveAttachmentIDs = decoded.RemoveAttachmentIDs
 	default:
 		return fmt.Errorf("unknown mutation operation kind %q", header.Kind)
 	}

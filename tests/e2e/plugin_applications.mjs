@@ -149,7 +149,8 @@ export async function exerciseApplicationConfirmationExpiry(page, frame, recorde
       const row = page.items[0];
       const preview = await call("mutation.preview", { contract: "vibetable.surface-mutation-plan.v1",
         collection: description.collection, schemaRevision: description.schemaRevision,
-        operations: [{ kind: "update", primaryKey: String(row.id), expectedDigest: page.rowGuards[String(row.id)], values: { [field]: value } }] });
+        operations: [{ kind: "delete", primaryKey: String(row.id), expectedDigest: page.rowGuards[String(row.id)] },
+          { kind: "create", values: { [field]: value } }] });
       const probe = window.__applicationConfirmationQualification = { planId: preview.planId, terminal: null };
       void call("mutation.submit", { planId: preview.planId }).then(
         result => { probe.terminal = { result }; }, error => { probe.terminal = { error: error.code ?? error.message }; });
@@ -218,7 +219,9 @@ export async function exerciseApplicationConfirmationExpiry(page, frame, recorde
   recorder.check("fresh plan recovers through one actual native approval and one durable success",
     approved.status === "completed" && receipt.result?.status === "succeeded" && receipt.result.taskId === fresh.taskId
       && receipt.result.receipt && confirmedTask.state === "succeeded"
-      && confirmedRows.length === original.length && Object.values(confirmedRows[0]).includes("native-approved")
+      && confirmedRows.length === original.length
+      && confirmedRows.some(row => row.id !== original[0].id && Object.values(row).includes("native-approved"))
+      && !confirmedRows.some(row => row.id === original[0].id)
       && confirmedAudit.filter(event => event.eventType === "action" && event.runId === fresh.runId
         && event.outcome === "succeeded").length === 1, { approved, receipt, task: confirmedTask, rows: confirmedRows });
   const repeated = await replay(fresh.planId);
@@ -376,7 +379,7 @@ export async function exerciseApplicationWorkspaceIsolation(page, recorder, runt
     }, { oldToken, grantId: held.grantId, collection: state.tableId });
     recorder.check("old workspace token, unread grant and table cannot authorize the same plugin in the new workspace",
       denied.token.code === "plugin_source_denied" && denied.grant.code === "plugin_file_denied"
-        && denied.table.code === "plugin_read_denied" && originalFrame.isDetached()
+        && denied.table.code === "plugin_query_failed" && originalFrame.isDetached()
         && !JSON.stringify(denied).includes("synthetic original") && !JSON.stringify(denied).includes("WORKSPACE_A_PRIVATE_FILE"), { denied, oldFrameDetached: originalFrame.isDetached() });
     await fs.writeFile(readControl, `${secondFile}\n`);
     const freshFile = await frame.evaluate(async () => {
@@ -536,7 +539,7 @@ export async function runPluginApplications(page, recorder, runtime, helpers, st
       (await frame.evaluate(() => call("context.read"))).collection === state.tableId);
     const concurrent = await frame.evaluate(async () => {
       const plans = [];
-      for (let i=0;i<8;i++) plans.push(await call("mutation.preview", {contract:"vibetable.surface-mutation-plan.v1",collection:description.collection,schemaRevision:description.schemaRevision,operations:[{kind:"update",primaryKey:String(row.id),expectedDigest:guard,values:{[field]:"must-not-commit"}}]}));
+      for (let i=0;i<8;i++) plans.push(await call("mutation.preview", {contract:"vibetable.surface-mutation-plan.v1",collection:description.collection,schemaRevision:description.schemaRevision,operations:[{kind:"delete",primaryKey:String(row.id),expectedDigest:guard}]}));
       const submissions = plans.map(plan => call("mutation.submit", {planId:plan.planId}).catch(error=>error.code));
       const ids = [...pending.keys()];
       await new Promise(resolve=>setTimeout(resolve,300));
@@ -594,7 +597,7 @@ export async function runPluginApplications(page, recorder, runtime, helpers, st
     await frame.getByRole("link", { name: "详情", exact: true }).click();
     await frame.locator("#draft").fill(`native-${decision}`);
     await beginBridgeMessageCapture(page, ["plugin.interaction.requested"]);
-    await frame.locator("#save").click();
+    await frame.locator("#replace").click();
     const pending = await waitForCapturedBridgeMessage(page, 30000);
     const task = pending.payload.snapshot;
     const forgedDecision = await rawBridgeRequest(page, "plugin.interaction.resolve", {
@@ -611,9 +614,12 @@ export async function runPluginApplications(page, recorder, runtime, helpers, st
   await selectPlugin(page, A);
   await fs.writeFile(path.join(runtime.controlsDir, "plugin-source.txt"), `${path.join(runtime.controlsDir, "app-upgrade.vtplugin")}\n`);
   await page.getByTestId("plugin-upgrade").click();
-  await page.getByTestId("plugin-upgrade-permission-delta").waitFor();
-  recorder.check("upgrade exposes the permission increment before approval",
-    (await page.getByTestId("plugin-upgrade-permission-delta").innerText()).includes("create"));
+  const installPlan = page.getByTestId("plugin-install-plan");
+  await installPlan.waitFor();
+  recorder.check("legacy data grants do not create an upgrade approval delta",
+    (await installPlan.innerText()).includes("读写当前工作区的普通业务数据")
+      && (await installPlan.innerText()).includes("本次升级权限无变化。")
+      && await page.getByTestId("plugin-upgrade-permission-delta").isHidden());
   await page.getByTestId("plugin-install-cancel").click();
   const before = (await rawBridgeRequest(page, "plugin.catalog.list", { projectKey: state.projectKey })).payload.find(item => item.pluginId === A);
   await beginBridgeMessageCapture(page, ["plugin.install.inspect", "operation.failed"]);

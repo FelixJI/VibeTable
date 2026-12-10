@@ -39,7 +39,7 @@
         "zh-CN": "打开真实变更与文件验证"
       },
       "mode": "local",
-      "risk": "write",
+      "risk": "read",
       "invocation": "manual",
       "placements": [
         "table.toolbar"

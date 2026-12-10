@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, JsonValue
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, model_validator
 
 
 def _to_camel(value: str) -> str:
@@ -215,7 +215,13 @@ class FileSpec(SchemaV2WireModel):
     max_bytes_per_file: Annotated[int, Field(ge=1)]
     allowed_mime_types: list[str]
     thumbs: list[str]
-    protected: bool
+
+    @model_validator(mode="before")
+    @classmethod
+    def read_legacy_download_option(cls, value: object) -> object:
+        if isinstance(value, dict) and isinstance(value.get("protected"), bool):
+            return {key: item for key, item in value.items() if key != "protected"}
+        return value
 
 
 class JSONSpec(SchemaV2WireModel):

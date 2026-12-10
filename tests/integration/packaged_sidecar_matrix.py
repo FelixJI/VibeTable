@@ -1095,15 +1095,13 @@ def run_matrix(binary: Path, data_dir: Path) -> dict[str, str]:
         download = sidecar.request(
             "GET",
             "/api/vibetable/v1/attachments/download?"
-            + urllib.parse.urlencode({"capability": refs[0]["downloadCapability"]}),
+            + urllib.parse.urlencode({"attachmentId": refs[0]["attachmentId"]}),
         )
         assert download.body == PNG_1X1
         thumb = sidecar.request(
             "GET",
             "/api/vibetable/v1/attachments/download?"
-            + urllib.parse.urlencode(
-                {"capability": refs[0]["thumbnails"][0]["downloadCapability"]}
-            ),
+            + urllib.parse.urlencode({"attachmentId": refs[0]["attachmentId"], "variant": "64x64"}),
         )
         assert thumb.body.startswith(b"\x89PNG")
         unauthenticated = urllib.request.Request(
@@ -1130,6 +1128,7 @@ def run_matrix(binary: Path, data_dir: Path) -> dict[str, str]:
                     "fieldId": images["identity"]["fieldId"],
                     "uploadHandles": [],
                     "removeStoredNames": [stored_name],
+                    "removeAttachmentIds": [refs[0]["attachmentId"]],
                 }
             ],
         )

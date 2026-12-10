@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/pocketbase/pocketbase/core"
+	"github.com/vibetable/vibetable/sidecar/internal/attachments"
 	"github.com/vibetable/vibetable/sidecar/internal/importvalue"
 	"github.com/vibetable/vibetable/sidecar/internal/mutation"
 	"github.com/vibetable/vibetable/sidecar/internal/pluginstore"
@@ -34,7 +35,7 @@ func surfaceIOInstallation(t *testing.T, app core.App, workspace, table string, 
 	return pluginSurfaceAPIRequest{ProjectKey: store.ProjectKey(), PluginID: pluginID, ActionID: "save", Entry: "ui/index.html", PackageHash: hash, SessionEpoch: 7, InstallationRevision: 1, InstallationID: installationRecordID(t, store, pluginID), ActiveCollection: table, SurfaceToken: "surface-a", RequestID: "files-request"}, store
 }
 
-func TestPluginSurfaceImportFreezesUpsertAndRechecksAuthoritativeFieldGrants(t *testing.T) {
+func TestPluginSurfaceImportFreezesUpsertAndRechecksInstallationAndFields(t *testing.T) {
 	ctx := context.Background()
 	f := newWorkspaceMutationReplayFixture(t)
 	workspace := "11111111-1111-4111-8111-111111111111"
@@ -67,22 +68,22 @@ func TestPluginSurfaceImportFreezesUpsertAndRechecksAuthoritativeFieldGrants(t *
 		input.Request, _ = json.Marshal(request)
 		return executePluginSurfaceAPI(ctx, f.pb, source, kernel, workspace, input, nil, ports)
 	}
-	if _, err = call("data.ioProfile", map[string]any{"collection": table.Snapshot.TableID, "operation": "read", "fields": []string{secret.Identity.FieldID}}); surfaceErrorCode(t, err) != "plugin_read_denied" {
-		t.Fatalf("hidden field profile: %v", err)
+	if _, err = call("data.ioProfile", map[string]any{"collection": table.Snapshot.TableID, "operation": "read", "fields": []string{"unknown-field"}}); surfaceErrorCode(t, err) != "plugin_read_denied" {
+		t.Fatalf("unknown field profile: %v", err)
 	}
 	profile, err := call("data.ioProfile", map[string]any{"collection": table.Snapshot.TableID, "operation": "read", "fields": []string{name}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	raw, _ := json.Marshal(profile)
-	if strings.Contains(string(raw), secret.Identity.FieldID) {
-		t.Fatal("hidden field leaked into profile")
+	if !strings.Contains(string(raw), secret.Identity.FieldID) {
+		t.Fatal("profile omitted ordinary field metadata")
 	}
 	mint := func(values map[string]any) (any, error) {
 		return call("import.mint", map[string]any{"contract": importPlanContract, "collection": table.Snapshot.TableID, "grantId": "host-source", "schemaRevision": table.Snapshot.SchemaRevision, "capabilityHash": table.Snapshot.SchemaRevision, "sourceHash": "existing-source-contract", "mode": "upsert", "upsertKey": key.Identity.FieldID, "rows": []any{map[string]any{"sourceRow": 2, "values": values, "diagnostics": []any{}, "relationResolutions": []any{}}}})
 	}
-	if _, err = mint(map[string]any{key.Identity.FieldID: "existing", secret.Identity.FieldID: "leak"}); surfaceErrorCode(t, err) != "plugin_write_denied" {
-		t.Fatalf("hidden import field: %v", err)
+	if _, err = mint(map[string]any{key.Identity.FieldID: "existing", "unknown-field": "bad"}); surfaceErrorCode(t, err) != "plugin_write_denied" {
+		t.Fatalf("unknown import field: %v", err)
 	}
 
 	created, createErr := mint(map[string]any{key.Identity.FieldID: "new-key", name: "created"})
@@ -254,7 +255,7 @@ func TestPluginSurfaceUpsertPreviewFollowsActualMatchesWithInsertRequiredChecks(
 	}
 }
 
-func TestPluginSurfaceUpsertPreviewUsesActualOperationGrantPerRow(t *testing.T) {
+func TestPluginSurfaceUpsertPreviewUsesSchemaDespiteLegacyOperations(t *testing.T) {
 	ctx := context.Background()
 	f := newWorkspaceMutationReplayFixture(t)
 	workspace := "11111111-1111-4111-8111-111111111111"
@@ -280,14 +281,6 @@ func TestPluginSurfaceUpsertPreviewUsesActualOperationGrantPerRow(t *testing.T) 
 	seed := mutation.Request{ContractVersion: "2.0", RequestID: "grant-seed", IdempotencyKey: "grant-seed", TableID: table.Snapshot.TableID, SchemaRevision: table.Snapshot.SchemaRevision, Actor: mutation.Actor{Type: "user", ID: "test"}, Operations: []mutation.Operation{{Kind: mutation.OperationInsert, RecordID: &existingID, Values: map[string]any{key.Identity.FieldID: "existing", name: "seed"}}}}
 	if _, err = kernel.Apply(ctx, seed); err != nil {
 		t.Fatal(err)
-	}
-	hasDiagnostic := func(row importvalue.ResultRow, field, code string) bool {
-		for _, diagnostic := range row.Diagnostics {
-			if diagnostic.Field == field && diagnostic.Code == code {
-				return true
-			}
-		}
-		return false
 	}
 	preview := func(call func(string, any) (any, error), rows ...map[string]any) (importvalue.Result, error) {
 		out, err := call("import.preview", map[string]any{"collection": table.Snapshot.TableID, "schemaRevision": table.Snapshot.SchemaRevision, "mode": "upsert", "upsertKey": key.Identity.FieldID, "rows": rows})
@@ -319,7 +312,7 @@ func TestPluginSurfaceUpsertPreviewUsesActualOperationGrantPerRow(t *testing.T) 
 			map[string]any{"collection": collection, "operations": []string{"read", "query", "create"}, "fields": []string{"id", name, key.Identity.FieldID, createOnly.Identity.FieldID}},
 			map[string]any{"collection": collection, "operations": []string{"update"}, "fields": []string{"id", name, key.Identity.FieldID, updateOnly.Identity.FieldID}},
 		})
-		// ioProfile must not advertise the create/update union as both writable lists.
+		// ioProfile advertises schema-writable fields on both lists.
 		profile, err := call("data.ioProfile", map[string]any{"collection": collection, "operation": "create", "fields": []string{}, "mode": "upsert"})
 		if err != nil {
 			t.Fatal(err)
@@ -332,10 +325,10 @@ func TestPluginSurfaceUpsertPreviewUsesActualOperationGrantPerRow(t *testing.T) 
 			}
 			return false
 		}
-		if !column("create_fields", createOnly.Identity.FieldID) || column("create_fields", updateOnly.Identity.FieldID) {
+		if !column("create_fields", createOnly.Identity.FieldID) || !column("create_fields", updateOnly.Identity.FieldID) {
 			t.Fatalf("create_fields is not the create grant: %v", profile.(map[string]any)["create_fields"])
 		}
-		if !column("update_fields", updateOnly.Identity.FieldID) || column("update_fields", createOnly.Identity.FieldID) {
+		if !column("update_fields", updateOnly.Identity.FieldID) || !column("update_fields", createOnly.Identity.FieldID) {
 			t.Fatalf("update_fields is not the update grant: %v", profile.(map[string]any)["update_fields"])
 		}
 		if !column("fields", createOnly.Identity.FieldID) || !column("fields", updateOnly.Identity.FieldID) {
@@ -356,15 +349,15 @@ func TestPluginSurfaceUpsertPreviewUsesActualOperationGrantPerRow(t *testing.T) 
 		if len(normalized.Rows[0].Diagnostics) != 0 || len(normalized.Rows[1].Diagnostics) != 0 {
 			t.Fatalf("authorized heterogeneous rows were denied: %+v %+v", normalized.Rows[0].Diagnostics, normalized.Rows[1].Diagnostics)
 		}
-		if !hasDiagnostic(normalized.Rows[2], createOnly.Identity.FieldID, "field.grant.denied") {
+		if len(normalized.Rows[2].Diagnostics) != 0 {
 			t.Fatalf("matched update row kept a create-only field without a diagnostic: %+v", normalized.Rows[2].Diagnostics)
 		}
-		if !hasDiagnostic(normalized.Rows[3], updateOnly.Identity.FieldID, "field.grant.denied") {
+		if len(normalized.Rows[3].Diagnostics) != 0 {
 			t.Fatalf("new insert row kept an update-only field without a diagnostic: %+v", normalized.Rows[3].Diagnostics)
 		}
 	})
 
-	t.Run("missing update grant previews checkable diagnostics and mint stays authoritative", func(t *testing.T) {
+	t.Run("legacy create-only metadata allows an ordinary update plan", func(t *testing.T) {
 		call := install("com.example.grants.create", []any{
 			map[string]any{"collection": collection, "operations": []string{"read", "query", "create"}, "fields": []string{"id", name, key.Identity.FieldID}},
 		})
@@ -375,7 +368,7 @@ func TestPluginSurfaceUpsertPreviewUsesActualOperationGrantPerRow(t *testing.T) 
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !hasDiagnostic(normalized.Rows[0], key.Identity.FieldID, "import.operation.denied") {
+		if len(normalized.Rows[0].Diagnostics) != 0 {
 			t.Fatalf("matched row without an update grant was not checkable: %+v", normalized.Rows[0].Diagnostics)
 		}
 		if len(normalized.Rows[1].Diagnostics) != 0 {
@@ -384,12 +377,15 @@ func TestPluginSurfaceUpsertPreviewUsesActualOperationGrantPerRow(t *testing.T) 
 		mint := func(values map[string]any) (any, error) {
 			return call("import.mint", map[string]any{"contract": importPlanContract, "collection": collection, "grantId": "host-source", "schemaRevision": table.Snapshot.SchemaRevision, "capabilityHash": table.Snapshot.SchemaRevision, "sourceHash": "grant-source-contract", "mode": "upsert", "upsertKey": key.Identity.FieldID, "rows": []any{map[string]any{"sourceRow": 2, "values": values, "diagnostics": []any{}, "relationResolutions": []any{}}}})
 		}
-		if _, err = mint(map[string]any{key.Identity.FieldID: "existing", name: "after"}); surfaceErrorCode(t, err) != "plugin_write_denied" {
-			t.Fatalf("mint did not reject the ungranted update: %v", err)
+		if _, err = mint(map[string]any{key.Identity.FieldID: "existing", name: "after"}); err != nil {
+			t.Fatalf("mint rejected a valid update: %v", err)
+		}
+		if _, err = mint(map[string]any{key.Identity.FieldID: "existing", "unknown-field": "after"}); surfaceErrorCode(t, err) != "plugin_write_denied" {
+			t.Fatalf("mint accepted an unknown field: %v", err)
 		}
 	})
 
-	t.Run("missing create grant denies only the insert rows", func(t *testing.T) {
+	t.Run("legacy update-only metadata allows ordinary inserts", func(t *testing.T) {
 		call := install("com.example.grants.update", []any{
 			map[string]any{"collection": collection, "operations": []string{"read", "query", "update"}, "fields": []string{"id", name, key.Identity.FieldID}},
 		})
@@ -403,7 +399,7 @@ func TestPluginSurfaceUpsertPreviewUsesActualOperationGrantPerRow(t *testing.T) 
 		if len(normalized.Rows[0].Diagnostics) != 0 {
 			t.Fatalf("matched update row was denied: %+v", normalized.Rows[0].Diagnostics)
 		}
-		if !hasDiagnostic(normalized.Rows[1], key.Identity.FieldID, "import.operation.denied") {
+		if len(normalized.Rows[1].Diagnostics) != 0 {
 			t.Fatalf("insert row without a create grant was not checkable: %+v", normalized.Rows[1].Diagnostics)
 		}
 	})
@@ -530,7 +526,7 @@ func TestPluginSurfaceAttachmentsBindOwnerFieldAndUseCanonicalKernel(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	plan, _ := json.Marshal(map[string]any{"contract": "vibetable.surface-mutation-plan.v1", "collection": f.tableID, "schemaRevision": table.Snapshot.SchemaRevision, "operations": []any{map[string]any{"kind": "setAttachments", "primaryKey": f.recordID, "expectedDigest": digest, "fieldId": f.fieldID, "uploadHandles": []string{"host-upload"}, "removeStoredNames": []string{}}}})
+	plan, _ := json.Marshal(map[string]any{"contract": "vibetable.surface-mutation-plan.v1", "collection": f.tableID, "schemaRevision": table.Snapshot.SchemaRevision, "operations": []any{map[string]any{"kind": "setAttachments", "primaryKey": f.recordID, "expectedDigest": digest, "fieldId": f.fieldID, "uploadHandles": []string{"host-upload"}, "removeAttachmentIds": []string{}}}})
 	input.Request = plan
 	input.SurfaceToken = "surface-b"
 	if _, err = surfaceMutationRequest(ctx, f.pb, workspace, input, ports); surfaceErrorCode(t, err) != "plugin_write_denied" {
@@ -556,14 +552,19 @@ func TestPluginSurfaceAttachmentsBindOwnerFieldAndUseCanonicalKernel(t *testing.
 	if err != nil || len(refs) != 1 {
 		t.Fatal(err)
 	}
-	block, err := call("attachment.read", map[string]any{"collection": f.tableID, "recordId": f.recordID, "fieldId": f.fieldID, "storedName": refs[0].StoredName, "offset": 0})
+	block, err := call("attachment.read", map[string]any{"attachmentId": refs[0].AttachmentID, "offset": 0})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if block.(map[string]any)["base64"] != base64.StdEncoding.EncodeToString(f.content) {
 		t.Fatal("attachment read differs")
 	}
-	if _, err = call("attachment.read", map[string]any{"collection": f.tableID, "recordId": "other-record", "fieldId": f.fieldID, "storedName": refs[0].StoredName, "offset": 0}); err == nil {
+	ref, err := attachments.ParseReference(refs[0].AttachmentID, workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref.RecordID = "anotherrecord01"
+	if _, err = call("attachment.read", map[string]any{"attachmentId": ref.Encode(), "offset": 0}); err == nil {
 		t.Fatal("attachment crossed records")
 	}
 	if _, err = call("attachment.drop", map[string]any{"handles": []string{"host-upload"}}); err != nil {

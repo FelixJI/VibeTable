@@ -13,7 +13,7 @@ let held: Awaited<ReturnType<typeof api.file.pickRead>>;
 let subscription: Awaited<ReturnType<typeof api.data.subscribe>>;
 const query = () => api.data.query({ contract: "vibetable.plugin-query.v2", collection: description.collection, fields: ["id", field, relation], pageSize: 200 });
 const code = async (operation: () => Promise<unknown>) => { try { await operation(); return "accepted"; } catch (error) { return String((error as { code?: string }).code ?? error); } };
-async function rawForeignRead(handle: string, attachmentRead = false) {
+async function rawForeignRead(handle: string) {
   const browser = globalThis as typeof globalThis & { chrome?: { webview?: SurfaceTransport } };
   const channel = browser.chrome?.webview, requestId = crypto.randomUUID();
   if (!channel) throw new Error("native frame transport unavailable");
@@ -27,7 +27,7 @@ async function rawForeignRead(handle: string, attachmentRead = false) {
       resolve(typeof error === "object" && error !== null && "code" in error && typeof error.code === "string" ? error.code : "accepted");
     };
     channel.addEventListener("message", receive);
-    channel.postMessage({ contract: "vibetable.plugin-api.v1", requestId, surfaceToken: window.name, method: attachmentRead ? "attachments.read" : "file.read", params: attachmentRead ? { attachmentId: handle, offset: 0 } : { grantId: handle } });
+    channel.postMessage({ contract: "vibetable.plugin-api.v1", requestId, surfaceToken: window.name, method: "file.read", params: { grantId: handle } });
   });
 }
 async function execute(action: string, value: string = "") {
@@ -52,19 +52,37 @@ async function execute(action: string, value: string = "") {
     const rows = await query(), first = rows.items[0];
     const operations = value === "create" ? [{ kind: "create" as const, values: { [field]: "plugin-created" } }]
       : value === "relation" ? [{ kind: "update" as const, primaryKey: String(first.id), expectedDigest: rows.rowGuards[String(first.id)], values: { [relation]: String(rows.items[1].id) } }]
-      : value === "delete" ? [{ kind: "delete" as const, primaryKey: String(first.id), expectedDigest: rows.rowGuards[String(first.id)] }]
+      : value.startsWith("delete:") ? rows.items.filter(row => row[field] === value.slice(7)).map(row => ({ kind: "delete" as const, primaryKey: String(row.id), expectedDigest: rows.rowGuards[String(row.id)] }))
       : [{ kind: "update" as const, primaryKey: String(first.id), expectedDigest: rows.rowGuards[String(first.id)], values: { [field]: "plugin-updated" } }];
     preview = await api.mutation.preview({ contract: "vibetable.surface-mutation-plan.v1", collection: description.collection, schemaRevision: description.schemaRevision, operations }); return preview;
   }
-  if (action === "denyCollection") return code(() => api.data.query({ contract: "vibetable.plugin-query.v2", collection: value, fields: ["id"], pageSize: 1 }));
-  if (action === "denyField") return code(() => api.data.query({ contract: "vibetable.plugin-query.v2", collection: description.collection, fields: ["field_not_granted"], pageSize: 1 }));
+  if (action === "otherTable") {
+    const other = await api.data.describe({ accepts: ["vibetable.plugin-data.v2"], collection: value }) as DataDescription;
+    const otherField = other.fields.find(item => item.displayName === "Text")!.fieldId;
+    const page = await api.data.query({ contract: "vibetable.plugin-query.v2", collection: value, fields: [otherField], pageSize: 1 });
+    return { fieldId: otherField, value: page.items[0]?.[otherField] };
+  }
+  if (action === "denyField") return code(() => api.data.query({ contract: "vibetable.plugin-query.v2", collection: description.collection, fields: ["unknown_field"], pageSize: 1 }));
   if (action === "invalidBatch") return code(async () => api.mutation.preview({ contract: "vibetable.surface-mutation-plan.v1", collection: description.collection, schemaRevision: description.schemaRevision, operations: [{ kind: "create", values: { [field]: "MUST_NOT_COMMIT" } }, { kind: "create", values: { unknown_field: "invalid" } }] }));
   if (action === "submit") return api.mutation.submit(preview.planId);
   if (action === "snapshot") return { rows: await query(), events, markerEvents, tasks: await api.tasks.list() };
   if (action === "attach") { const rows = await query(), first = rows.items[0]; const result = await api.attachments.previewChange({ collection: description.collection, recordId: String(first.id), fieldId: attachment, expectedDigest: rows.rowGuards[String(first.id)], addFile: true }); if (result) preview = result; return result; }
-  if (action === "attachments") { const rows = await query(), first = rows.items[0]; const list = await api.attachments.list({ collection: description.collection, recordId: String(first.id), fieldId: attachment }); return { list, contents: await Promise.all(list.map(async item => new TextDecoder().decode(await api.attachments.read(item.attachmentId)))) }; }
+  if (action === "attachments") return api.attachments.list({ collection: description.collection, recordId: value, fieldId: attachment });
+  if (action === "removeAttachment") {
+    const { recordId, attachmentId } = JSON.parse(value) as { recordId: string; attachmentId: string };
+    const rows = await api.data.query({ contract: "vibetable.plugin-query.v2", collection: description.collection, fields: ["id"], ids: [recordId], pageSize: 1 });
+    const plan = await api.attachments.previewChange({ collection: description.collection, recordId, fieldId: attachment,
+      expectedDigest: rows.rowGuards[recordId], removeAttachmentIds: [attachmentId] });
+    if (!plan) throw new Error("attachment removal did not return a plan");
+    preview = plan;
+    return plan;
+  }
+  if (action === "attachmentBytes") {
+    const bytes = await api.attachments.read(value);
+    return { length: bytes.length, matches: bytes.every((byte, index) => byte === 32 + ((index + Math.floor(index / 262144)) % 95)) };
+  }
+  if (action === "deniedAttachment") return code(() => api.attachments.read(value));
   if (action === "cancelTask") { const list = await api.tasks.list(); const current = list.find(item => item.state === "queued" || item.state === "running"); if (!current) throw new Error("no current cancellable task"); return { taskId: current.taskId, receipt: await api.tasks.cancel(current.taskId) }; }
-  if (action === "foreignAttachment") return rawForeignRead(value, true);
   if (action === "foreignRead") return rawForeignRead(value);
   if (action === "staleContext") { const old = createSurfaceClient(value, observed.transport); try { return await code(() => old.context.read()); } finally { old.dispose(); observed.requireBaseline(1); } }
   if (action === "listeners") {

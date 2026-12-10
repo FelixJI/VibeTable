@@ -105,12 +105,10 @@ internal sealed partial class PluginSurfaceApi
         {
             JsonElement content = await CallAsync(surface, "snapshot.open", parameters, token);
             if (content.GetProperty("contract").GetString() != SnapshotContract) throw Error("plugin_snapshot_limit");
-            // The authority names the record the corpus was authorized under: a positive audit sequence or
-            // null. It stays Host-only and is replayed verbatim on every validate.
+            // The Host echoes the wire binding for validation. Current snapshots use null.
             if (!content.TryGetProperty("binding", out var binding) || !(binding.ValueKind == JsonValueKind.Null || binding.ValueKind == JsonValueKind.Number && binding.TryGetInt64(out var sequence) && sequence >= 1)) throw Error("plugin_capability_invalid");
             long? bound = binding.ValueKind == JsonValueKind.Null ? null : binding.GetInt64();
-            // The corpus keeps one [id, digest] pair per row aligned with items (null where id was
-            // not granted at open); a corpus that cannot be sliced that way is never published. Its
+            // One guard slot per row keeps paging aligned even if a row has no identity. Its
             // budget is measured the way the bridge will encode it, row by row, so every row's
             // serving cost is known before the first page: the corpus (rows, guards, version vector)
             // stays within SnapshotBytes and each row fits one reply on its own, because a batch's
@@ -147,8 +145,7 @@ internal sealed partial class PluginSurfaceApi
                     if (envelope + versionBytes + chunkBytes[i] + size > MaxBytes) throw Error("plugin_snapshot_limit");
             if (corpus > SnapshotBytes) throw Error("plugin_snapshot_limit");
             // The validation request replays the plugin's own sources, the version vector Go produced
-            // and the binding Go fixed; Go re-authorizes the projections, compares schema revisions and
-            // checks that the same completed record still applies.
+            // and the original wire binding. Go checks the installation, projections and schema revisions.
             var validation = JsonSerializer.SerializeToElement(new { contract = SnapshotContract, sources = parameters.GetProperty("sources"), versions = content.GetProperty("versions"), binding = bound });
             // Every page and batch of this handle starts with that request. An open reply may sit near
             // the frame limit while returning few rows, and the plugin's sources plus the version
@@ -340,11 +337,8 @@ internal sealed partial class PluginSurfaceApi
 
     /// <summary>
     /// Rows [offset, end) of one snapshot source plus the row guards of exactly that range. Guards
-    /// follow the data.query contract: keyed by row id for every row, projected or not, whenever
-    /// the current authorization lets the plugin read id (identity). The corpus keeps them aligned
-    /// with items, one [id, digest] pair per row (null where id was not granted at open), so any
-    /// offset slices without the public rows carrying an unprojected id; without identity nothing
-    /// keyed by a row id leaves the Host.
+    /// are keyed by the authoritative row id even when the public projection omits id. The Host
+    /// returns guards only for sources confirmed by validation and rows with an identity pair.
     /// </summary>
     private static (JsonElement[] Items, Dictionary<string, JsonElement> RowGuards) SliceSnapshotSource(JsonElement source, int offset, int end, bool identity)
     {

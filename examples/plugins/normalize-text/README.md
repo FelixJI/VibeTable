@@ -6,7 +6,7 @@
 （`normalizeText` 只收敛空白），全部数据读写经统一 surface API：
 
 - `context.read` 获取活动表与选中记录；
-- `data.describe` 读取授权元数据，按选中 ID 分批（`query.ids`，每批≤200）直达选中记录，
+- `data.describe` 读取业务表元数据，按选中 ID 分批（`query.ids`，每批≤200）直达选中记录，
   不分页扫描全表；`scanned` 只计实际返回的选中行；
 - 同一记录多个文本字段的变更合并为**一个** update（Go 按顺序 apply：同一行两个携带同一原始
   digest 的 update 会触发 digest_conflict 回滚整批），字段变更数独立统计；更新携带同页
@@ -15,7 +15,7 @@
 - 拒绝、取消零写入；`plugin_commit_unknown` 结果未知，不自动重放。
 
 没有旧 `workerEntry`、form/input/output schema 或表单输入：规范化策略固定为
-“trim + 收敛连续空白”，作用于选中记录全部授权可写文本字段。
+“trim + 收敛连续空白”，作用于选中记录全部可写文本字段。
 
 `npm ci`、`npm run typecheck`、`npm test` 使用锁定依赖；`npm test` 先经真实 CLI
 build 生成 `ui/normalize.js`，再用合成 surface 宿主（真实 Go 语料口径）验证按 ids 分批、

@@ -171,14 +171,14 @@ func executeSurfaceDataVersions(ctx context.Context, app core.App, workspace str
 	var result map[string]any
 	err = app.RunInTransaction(func(tx core.App) error {
 		// Authorization is resolved exactly once and held by this transaction.
-		installed, err := surfaceInstallation(ctx, tx, workspace, input)
+		_, err := surfaceInstallation(ctx, tx, workspace, input)
 		if err != nil {
 			return err
 		}
 		versions := make(map[string]pluginDatasetVersion, len(request.Sources))
 		stale := []string{}
 		for _, item := range request.Sources {
-			version, err := pluginSourceDataVersion(ctx, tx, installed, input.ActiveCollection, item)
+			version, err := pluginSourceDataVersion(ctx, tx, item)
 			if err != nil {
 				return err
 			}
@@ -199,32 +199,13 @@ func executeSurfaceDataVersions(ctx context.Context, app core.App, workspace str
 	return result, nil
 }
 
-// pluginSourceDataVersion checks the source's current grant before any existence
-// lookup, so an unauthorized collection is indistinguishable from a missing one,
-// and binds the version to the explicit field projection the plugin reuses: a
-// narrowed grant (for example only `id` left) fails the batch instead of letting
-// previously authorized columns be reused.
-func pluginSourceDataVersion(ctx context.Context, tx core.App, installed pluginSurfaceInstallation, active string, item pluginVersionsSource) (pluginDatasetVersion, error) {
-	grant := installed.grant(item.Collection, active)
-	if grant == nil {
-		return pluginDatasetVersion{}, pluginDataError("plugin_read_denied")
-	}
-	return pluginSourceDataVersionUnder(ctx, tx, grant, item)
-}
-
-// pluginSourceDataVersionUnder is the #589 vector computed under a grant the
-// caller has already resolved and admitted, so the authorization of the
-// projection and of every same-row formula dependency is exactly the one the
-// rows are read under: data.versions passes the merged read/query grant, and
-// snapshot.open passes the explicit grant alone instead of letting this
-// function re-resolve a merged one that may carry a wildcard.
-func pluginSourceDataVersionUnder(ctx context.Context, tx core.App, grant *pluginReadGrant, item pluginVersionsSource) (pluginDatasetVersion, error) {
+func pluginSourceDataVersion(ctx context.Context, tx core.App, item pluginVersionsSource) (pluginDatasetVersion, error) {
 	var version pluginDatasetVersion
 	table, err := schemaexecution.Describe(ctx, tx, item.Collection)
 	if err != nil || table.Snapshot.TableID != item.Collection {
 		return version, pluginDataError("plugin_query_failed")
 	}
-	allowed := pluginAllowed(*grant, table.Snapshot)
+	allowed := pluginFieldNames(table.Snapshot)
 	authorize := pluginComputedAuthorizer(table, allowed, "plugin_query_computed_unsupported", nil)
 	for _, id := range item.Fields {
 		if _, ok := allowed[id]; !ok {

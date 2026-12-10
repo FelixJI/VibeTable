@@ -565,24 +565,19 @@ func TestTransactionReceiptTableReadScope(t *testing.T) {
 		{"touched entity rebound despite explicit read", "header", "c", "field-c", "", []string{"*"}, false},
 		{"touched field rebound despite explicit read", "header", "a", "replacement", "", []string{"*"}, false},
 		{"derived entity rebound", "note", "c", "field-c", "b", []string{"*"}, false},
-		{"external derived table with new model grant", "note", "c", "field-c", "c", nil, false},
+		{"external derived table with new model grant", "note", "c", "field-c", "c", nil, true},
 		{"external derived table with current explicit read", "note", "c", "field-c", "c", []string{"id"}, true},
-		{"external derived table lost id grant", "note", "c", "field-c", "c", []string{"other"}, false},
+		{"external derived table lost id grant", "note", "c", "field-c", "c", []string{"other"}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			current := cloneModelState(original)
 			current.Bindings[tc.entity] = pluginmodel.Binding{TableID: tc.table, Fields: map[string]string{"name": tc.field}}
 			receipt := mutation.PlanReceipt{Revisions: map[string]string{"a": "r1"}}
-			staticTable := "a"
+
 			if tc.derived != "" {
 				receipt.Revisions[tc.derived] = "r2"
-				staticTable = tc.derived
 			}
 			installed := pluginSurfaceInstallation{}
-			installed.ModelGrants = []pluginReadGrant{{Collection: tc.table, Fields: []string{"id"}, Operations: []string{"read", "query"}}}
-			if tc.staticFields != nil {
-				installed.Manifest.Permissions.Data = []pluginReadGrant{{Collection: staticTable, Fields: tc.staticFields, Operations: []string{"read", "query"}}}
-			}
 			err := authorizeReceiptTables(installed, "", original, current, receipt)
 			if tc.allowed && err != nil || !tc.allowed && (err == nil || !strings.Contains(err.Error(), "plugin_read_denied")) {
 				t.Fatalf("allowed=%v error=%v", tc.allowed, err)

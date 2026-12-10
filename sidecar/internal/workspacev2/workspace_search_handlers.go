@@ -804,7 +804,7 @@ func (runtime *Runtime) attachmentSearchSource(
 	status := "unsupported"
 	var extractionErrorCode *string
 	download, openErr := attachments.OpenForIndex(
-		ctx, runtime.app, tableID, recordID, fieldID, storedName,
+		ctx, runtime.app, tableID, recordID, fieldID, storedName, record.Id,
 	)
 	if openErr == nil {
 		extraction := workspacesearch.Extract(

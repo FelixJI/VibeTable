@@ -10,21 +10,6 @@
     "pluginApi": "3.x"
   },
   "permissions": {
-    "data": [
-      {
-        "collection": "$active",
-        "operations": [
-          "read",
-          "query",
-          "create",
-          "update",
-          "delete"
-        ],
-        "fields": [
-          "*"
-        ]
-      }
-    ],
     "files": [
       "pickRead",
       "pickWrite"
@@ -42,7 +27,7 @@
         "zh-CN": "能力服务验证"
       },
       "mode": "local",
-      "risk": "destructive",
+      "risk": "read",
       "presentation": "application",
       "entry": "ui/index.html",
       "invocation": "manual",
@@ -56,7 +41,7 @@
         "zh-CN": "能力服务验证"
       },
       "mode": "local",
-      "risk": "destructive",
+      "risk": "read",
       "invocation": "manual",
       "placements": [
         "table.toolbar"

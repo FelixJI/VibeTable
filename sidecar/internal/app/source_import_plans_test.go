@@ -82,7 +82,7 @@ func sourceImportAttachmentPersistence(t *testing.T, provider string) {
 	t.Helper()
 	ctx := context.Background()
 	fixture := newSourceImportAuthorityFixture(t)
-	manager, err := attachments.New()
+	manager, err := attachments.New(attachments.WithWorkspaceID("11111111-1111-4111-8111-111111111111"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -190,7 +190,7 @@ func sourceImportAttachmentPersistence(t *testing.T, provider string) {
 	sourceExecutionAssertRows(t, fixture, titleSource, receipt)
 	// A fresh manager has no staged buffers or network source. Open uses only
 	// the persisted local attachment metadata and PocketBase file capability.
-	reopened, err := attachments.New()
+	reopened, err := attachments.New(attachments.WithWorkspaceID("11111111-1111-4111-8111-111111111111"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -198,7 +198,7 @@ func sourceImportAttachmentPersistence(t *testing.T, provider string) {
 	if err != nil || len(refs) != 1 {
 		t.Fatalf("offline refs: %#v %v", refs, err)
 	}
-	download, err := reopened.Open(ctx, fixture.app, refs[0].DownloadCapability)
+	download, err := reopened.Open(ctx, fixture.app, refs[0].AttachmentID, "")
 	if err != nil {
 		t.Fatal(err)
 	}

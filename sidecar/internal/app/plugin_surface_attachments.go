@@ -78,18 +78,46 @@ func executeSurfaceAttachment(ctx context.Context, app core.App, workspace strin
 		return nil, pluginDataError("plugin_api_unsupported")
 	}
 	var request struct {
-		Collection  string `json:"collection"`
-		RecordID    string `json:"recordId"`
-		FieldID     string `json:"fieldId"`
-		StoredName  string `json:"storedName,omitempty"`
-		Name        string `json:"name,omitempty"`
-		Base64      string `json:"base64,omitempty"`
-		Handle      string `json:"handle,omitempty"`
-		FileGrantID string `json:"fileGrantId,omitempty"`
-		RunID       string `json:"runId,omitempty"`
-		Offset      int64  `json:"offset,omitempty"`
+		Collection   string `json:"collection"`
+		RecordID     string `json:"recordId"`
+		FieldID      string `json:"fieldId"`
+		AttachmentID string `json:"attachmentId,omitempty"`
+		Name         string `json:"name,omitempty"`
+		Base64       string `json:"base64,omitempty"`
+		Handle       string `json:"handle,omitempty"`
+		FileGrantID  string `json:"fileGrantId,omitempty"`
+		RunID        string `json:"runId,omitempty"`
+		Offset       int64  `json:"offset,omitempty"`
 	}
-	if decodePluginParams(input.Request, &request) != nil || request.Collection == "" || request.RecordID == "" || request.FieldID == "" || request.Offset < 0 {
+	if decodePluginParams(input.Request, &request) != nil || request.Offset < 0 {
+		return nil, pluginDataError("plugin_capability_invalid")
+	}
+	if input.Method == "attachment.read" {
+		ref, err := attachments.ParseReference(request.AttachmentID, workspace)
+		if err != nil {
+			return nil, pluginDataError("plugin_file_denied")
+		}
+		if request.Collection != "" || request.RecordID != "" || request.FieldID != "" {
+			return nil, pluginDataError("plugin_capability_invalid")
+		}
+		var block *surfaceFileBlock
+		err = app.RunInTransaction(func(tx core.App) error {
+			if _, err := surfaceInstallation(ctx, tx, workspace, input); err != nil {
+				return err
+			}
+			var openErr error
+			block, openErr = openSurfaceFileBlock(ctx, tx, ports.attachments, ref.Encode(), request.Offset, 1<<20, 256<<10)
+			return openErr
+		})
+		if block != nil {
+			defer block.reader.Close()
+		}
+		if err != nil {
+			return nil, err
+		}
+		return block.read(ctx)
+	}
+	if request.Collection == "" || request.RecordID == "" || request.FieldID == "" {
 		return nil, pluginDataError("plugin_capability_invalid")
 	}
 	var result any
@@ -98,28 +126,23 @@ func executeSurfaceAttachment(ctx context.Context, app core.App, workspace strin
 		if err != nil {
 			return err
 		}
-		operation := "read"
-		if input.Method == "attachment.stage" {
-			operation = "update"
-		}
-		grant := surfaceIOGrant(installed, input, request.Collection, operation)
-		if grant == nil || operation == "read" && installed.grant(request.Collection, input.ActiveCollection) == nil {
-			return pluginDataError("plugin_read_denied")
-		}
 		table, err := schemaexecution.Describe(ctx, tx, request.Collection)
 		if err != nil {
 			return pluginDataError("plugin_read_denied")
 		}
 		field, ok := table.Field(request.FieldID)
-		allowed := pluginAllowed(*grant, table.Snapshot)
-		if !ok || field.File == nil || installed.ModelOutputFields[[2]string{request.Collection, field.Identity.FieldID}] != nil || allowed[field.Identity.FieldID] == "" || allowed["id"] == "" {
+		if !ok || field.File == nil {
 			return pluginDataError("plugin_read_denied")
 		}
 		if input.Method == "attachment.stage" {
 			if err := refuseProtectedSurfaceField(ctx, tx, input, request.Collection, field.Identity.FieldID); err != nil {
 				return err
 			}
-			if installed.ActionRisk == "read" || request.Handle == "" || request.FileGrantID == "" || request.RunID == "" {
+			policy, err := installed.archivePolicy(ctx, tx, input, request.Collection, field.Identity.FieldID)
+			if err != nil {
+				return err
+			}
+			if policy != nil || request.Handle == "" || request.FileGrantID == "" || request.RunID == "" {
 				return pluginDataError("plugin_write_denied")
 			}
 			data, err := base64.StdEncoding.DecodeString(request.Base64)
@@ -157,43 +180,56 @@ func executeSurfaceAttachment(ctx context.Context, app core.App, workspace strin
 		if input.Method == "attachment.list" {
 			items := []any{}
 			for _, ref := range refs {
-				items = append(items, map[string]any{"storedName": ref.StoredName, "displayName": ref.OriginalName, "mediaType": ref.MIMEType, "sizeBytes": ref.Size})
+				items = append(items, map[string]any{"attachmentId": ref.AttachmentID, "displayName": ref.OriginalName, "mediaType": ref.MIMEType, "sizeBytes": ref.Size})
 			}
 			result = map[string]any{"items": items}
 			return nil
 		}
-		if input.Method != "attachment.read" {
-			return pluginDataError("plugin_api_unsupported")
-		}
-		var selected *attachments.Ref
-		for i := range refs {
-			if refs[i].StoredName == request.StoredName {
-				selected = &refs[i]
-				break
-			}
-		}
-		if selected == nil {
-			return pluginDataError("plugin_read_denied")
-		}
-		if selected.Size > 1<<20 {
-			return pluginDataError("plugin_file_limit")
-		}
-		download, err := ports.attachments.Open(ctx, tx, selected.DownloadCapability)
-		if err != nil {
-			return err
-		}
-		defer download.Reader.Close()
-		if _, err = download.Reader.Seek(request.Offset, io.SeekStart); err != nil {
-			return err
-		}
-		data, err := io.ReadAll(io.LimitReader(download.Reader, 256*1024))
-		if err != nil {
-			return err
-		}
-		result = map[string]any{"base64": base64.StdEncoding.EncodeToString(data), "eof": request.Offset+int64(len(data)) >= download.Size}
-		return nil
+		return pluginDataError("plugin_api_unsupported")
 	})
 	return result, err
+}
+
+type surfaceFileBlock struct {
+	reader io.ReadCloser
+	data   []byte
+	pinned int
+	eof    bool
+}
+
+// PocketBase reopens its blob reader lazily on the first read after a seek.
+// Pin that range while the caller's transaction still protects the version.
+func openSurfaceFileBlock(ctx context.Context, tx core.App, manager *attachments.Manager, id string, offset, limit, blockSize int64) (*surfaceFileBlock, error) {
+	download, err := manager.Open(ctx, tx, id, "")
+	if err != nil {
+		return nil, err
+	}
+	if download.Size <= 0 || download.Size > limit || offset < 0 || offset > download.Size {
+		_ = download.Reader.Close()
+		return nil, pluginDataError("plugin_file_limit")
+	}
+	length := min(blockSize, download.Size-offset)
+	block := &surfaceFileBlock{reader: download.Reader, data: make([]byte, length), eof: offset+length == download.Size}
+	if offset > 0 && length > 0 {
+		if _, err = download.Reader.Seek(offset, io.SeekStart); err == nil {
+			block.pinned, err = io.ReadFull(download.Reader, block.data[:1])
+		}
+		if err != nil {
+			_ = download.Reader.Close()
+			return nil, err
+		}
+	}
+	return block, nil
+}
+
+func (block *surfaceFileBlock) read(ctx context.Context) (any, error) {
+	if _, err := io.ReadFull(block.reader, block.data[block.pinned:]); err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return map[string]any{"base64": base64.StdEncoding.EncodeToString(block.data), "eof": block.eof}, nil
 }
 
 // Keep the canonical attachment kernel's row guard and field authorization in the business transaction.

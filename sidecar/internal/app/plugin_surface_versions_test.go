@@ -33,9 +33,7 @@ import (
 	"github.com/vibetable/vibetable/sidecar/internal/schemaexecution"
 )
 
-// #589 data.versions fixture: every table owns two text fields and one business
-// row. The plugin is granted id + name + secret on every table unless a test
-// installs narrower grants.
+// Every versions test table owns two text fields and one business row.
 type versionsFixture struct {
 	pb        *pocketbase.PocketBase
 	workspace string
@@ -54,7 +52,6 @@ func newVersionsFixture(t *testing.T, count int) *versionsFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	grants := []any{}
 	f := &versionsFixture{pb: pb, workspace: "11111111-1111-4111-8111-111111111111"}
 	for i := 0; i < count; i++ {
 		table, err := lifecycle.Create(ctx, v2.TableCreateIntent{DisplayName: fmt.Sprintf("Versions %d", i), OperationID: fmt.Sprintf("versions-%d", i), Actor: v2.Actor{ID: "local-user", Kind: "user"}})
@@ -80,9 +77,8 @@ func newVersionsFixture(t *testing.T, count int) *versionsFixture {
 			t.Fatal(err)
 		}
 		f.tables = append(f.tables, versionsTable{id: table.TableID, physical: schema.PhysicalName, nameID: name.Identity.FieldID, secretID: secret.Identity.FieldID, secretPhysical: secret.Identity.PhysicalName})
-		grants = append(grants, map[string]any{"collection": table.TableID, "operations": []string{"read", "query"}, "fields": []string{"id", name.Identity.FieldID, secret.Identity.FieldID}})
 	}
-	f.install(t, grants)
+	f.install(t, nil)
 	f.source, err = queryschema.New(pb.DataDir())
 	if err != nil {
 		t.Fatal(err)
@@ -323,15 +319,13 @@ func TestPluginSurfaceDataVersionsOneTransactionReadsOnlyMetadataInsideIt(t *tes
 	if !reflect.DeepEqual(versionsOf(t, changed, f.tables[0].id), prior[f.tables[0].id]) || versionsOf(t, changed, f.tables[1].id).Data != 1 {
 		t.Fatalf("versions after write: %+v", changed["versions"])
 	}
-	// A narrowed grant (only id left) fails the whole batch; previously
-	// authorized sensitive columns are never reported reusable, and the
-	// failure still opens no extra transaction and returns nothing.
+	// Narrow legacy metadata leaves the vector readable in a single transaction.
 	f.regrant(t, []pluginReadGrant{
 		{Collection: f.tables[0].id, Operations: []string{"read", "query"}, Fields: []string{"id"}},
 		{Collection: f.tables[1].id, Operations: []string{"read", "query"}, Fields: []string{"id", f.tables[1].secretID}},
 	})
-	if result, code = f.call(t, hook, request); code != "plugin_read_denied" || result != nil {
-		t.Fatalf("narrowed grant admitted: %+v %q", result, code)
+	if result, code = f.call(t, hook, request); code != "" || len(result["versions"].(map[string]pluginDatasetVersion)) != 2 {
+		t.Fatalf("ordinary version vector blocked: %+v %q", result, code)
 	}
 	if atomic.LoadInt32(&hook.count) != 4 {
 		t.Fatalf("failed batch transactions: %d", hook.count)
@@ -353,7 +347,7 @@ func TestPluginSurfaceDataVersionsOneTransactionReadsOnlyMetadataInsideIt(t *tes
 	}
 	f.input = original
 	// No partial results: a failure never returns the versions of other sources.
-	mixed := versionsRequest([]pluginVersionsSource{{Collection: f.tables[1].id, Fields: []string{"id", f.tables[1].secretID}}, {Collection: f.tables[0].id, Fields: []string{"id", f.tables[0].secretID}}}, nil)
+	mixed := versionsRequest([]pluginVersionsSource{{Collection: f.tables[1].id, Fields: []string{"id", f.tables[1].secretID}}, {Collection: f.tables[0].id, Fields: []string{"id", "unknown-field"}}}, nil)
 	if result, code = f.call(t, f.pb, mixed); code != "plugin_read_denied" || result != nil {
 		t.Fatalf("partial failure returned results: %+v %q", result, code)
 	}
@@ -493,27 +487,30 @@ func versionsResultFor(t *testing.T, f *versionsFixture, collection string) map[
 	return result
 }
 
-func TestPluginSurfaceDataVersionsChecksGrantBeforeExistence(t *testing.T) {
+func TestPluginSurfaceDataVersionsCheckCanonicalTableAndField(t *testing.T) {
 	f := newVersionsFixture(t, 2)
-	// Only table 0 is granted; table 1 exists but is unauthorized, and a
-	// missing collection is unauthorized too: both fail identically.
+	// An internal or missing table and a noncanonical field produce no version vector.
 	f.regrant(t, []pluginReadGrant{{Collection: f.tables[0].id, Operations: []string{"read", "query"}, Fields: []string{"id", f.tables[0].secretID}}})
 	granted := pluginVersionsSource{Collection: f.tables[0].id, Fields: []string{"id"}}
 	for name, request := range map[string]pluginVersionsRequest{
-		"unauthorized-table": versionsRequest([]pluginVersionsSource{granted, {Collection: f.tables[1].id, Fields: []string{"id"}}}, nil),
-		"missing-table":      versionsRequest([]pluginVersionsSource{granted, {Collection: "00000000-0000-4000-8000-000000000000", Fields: []string{"id"}}}, nil),
-		"ungranted-field":    versionsRequest([]pluginVersionsSource{{Collection: f.tables[0].id, Fields: []string{"id", f.tables[0].nameID}}}, nil),
+		"internal-table": versionsRequest([]pluginVersionsSource{granted, {Collection: "vibetable_tables", Fields: []string{"id"}}}, nil),
+		"missing-table":  versionsRequest([]pluginVersionsSource{granted, {Collection: "00000000-0000-4000-8000-000000000000", Fields: []string{"id"}}}, nil),
+		"physical-field": versionsRequest([]pluginVersionsSource{{Collection: f.tables[0].id, Fields: []string{"id", f.tables[0].secretPhysical}}}, nil),
 		// An unknown field is denied exactly like an ungranted one: no existence probe.
 		"unknown-field": versionsRequest([]pluginVersionsSource{{Collection: f.tables[0].id, Fields: []string{"id", "missing"}}}, nil),
 	} {
-		if result, code := f.call(t, f.pb, request); code != "plugin_read_denied" || result != nil {
+		want := "plugin_read_denied"
+		if name == "internal-table" || name == "missing-table" {
+			want = "plugin_query_failed"
+		}
+		if result, code := f.call(t, f.pb, request); code != want || result != nil {
 			t.Fatalf("%s: %+v %q", name, result, code)
 		}
 	}
-	// A grant without read+query (write-only) authorizes no version read.
+	// Historical write-only metadata does not affect ordinary versions.
 	f.regrant(t, []pluginReadGrant{{Collection: f.tables[0].id, Operations: []string{"create", "update"}, Fields: []string{"id"}}})
-	if result, code := f.call(t, f.pb, versionsRequest([]pluginVersionsSource{granted}, nil)); code != "plugin_read_denied" || result != nil {
-		t.Fatalf("write-only grant: %+v %q", result, code)
+	if result, code := f.call(t, f.pb, versionsRequest([]pluginVersionsSource{granted}, nil)); code != "" || result == nil {
+		t.Fatalf("legacy write-only metadata blocked ordinary access: %+v %q", result, code)
 	}
 	// A granted collection whose table vanished is a query failure, never a
 	// capability claim and never a fallback to another resolution path.
@@ -521,15 +518,15 @@ func TestPluginSurfaceDataVersionsChecksGrantBeforeExistence(t *testing.T) {
 	if result, code := f.call(t, f.pb, versionsRequest([]pluginVersionsSource{{Collection: "11111111-2222-4333-8444-555555555555", Fields: []string{"id"}}}, nil)); code != "plugin_query_failed" || result != nil {
 		t.Fatalf("vanished table: %+v %q", result, code)
 	}
-	// $active follows ordinary single-table semantics.
+	// Historical active-table metadata does not restrict other registered tables.
 	f.regrant(t, []pluginReadGrant{{Collection: "$active", Operations: []string{"read", "query"}, Fields: []string{"*"}}})
 	if _, code := f.call(t, f.pb, versionsRequest([]pluginVersionsSource{{Collection: f.tables[0].id, Fields: []string{"id", f.tables[0].nameID, f.tables[0].secretID}}}, nil)); code != "" {
 		t.Fatalf("wildcard active grant: %q", code)
 	}
-	if _, code := f.call(t, f.pb, versionsRequest([]pluginVersionsSource{{Collection: f.tables[1].id, Fields: []string{"id"}}}, nil)); code != "plugin_read_denied" {
-		t.Fatalf("$active resolved to a non-active table: %q", code)
+	if _, code := f.call(t, f.pb, versionsRequest([]pluginVersionsSource{{Collection: f.tables[1].id, Fields: []string{"id"}}}, nil)); code != "" {
+		t.Fatalf("legacy active collection restricted other table: %q", code)
 	}
-	// Grants by physical column name cover the same canonical field.
+	// Requests continue to use canonical IDs regardless of manifest aliases.
 	f.regrant(t, []pluginReadGrant{{Collection: f.tables[1].id, Operations: []string{"read", "query"}, Fields: []string{"id", f.tables[1].secretPhysical}}})
 	if result, code := f.call(t, f.pb, versionsRequest([]pluginVersionsSource{{Collection: f.tables[1].id, Fields: []string{"id", f.tables[1].secretID}}}, nil)); code != "" || versionsOf(t, result, f.tables[1].id).Schema == "" {
 		t.Fatalf("physical-name grant: %+v %q", result, code)
@@ -643,7 +640,7 @@ func createVersionsFormula(t *testing.T, pb *pocketbase.PocketBase, tableID, ope
 	return *receipt.Definition
 }
 
-func TestPluginSurfaceDataVersionsAuthorizesSameRowFormulaClosure(t *testing.T) {
+func TestPluginSurfaceDataVersionsRetainsSameRowFormulaClosure(t *testing.T) {
 	f := newVersionsFixture(t, 2)
 	local, other := f.tables[0], f.tables[1]
 	input := createVersionsFormula(t, f.pb, local.id, "version-local-input", "Local input", local.secretPhysical)
@@ -677,8 +674,8 @@ func TestPluginSurfaceDataVersionsAuthorizesSameRowFormulaClosure(t *testing.T) 
 		t.Fatalf("physical computed key admitted as prior: %q", code)
 	}
 	grant(output.Identity.FieldID, input.Identity.FieldID)
-	if _, code := f.call(t, f.pb, versionsRequest(project(output.Identity.FieldID), nil)); code != "plugin_read_denied" {
-		t.Fatalf("missing transitive same-row grant: %q", code)
+	if _, code := f.call(t, f.pb, versionsRequest(project(output.Identity.FieldID), nil)); code != "" {
+		t.Fatalf("ordinary same-row dependency was restricted: %q", code)
 	}
 	grant(foreign.Identity.FieldID)
 	if _, code := f.call(t, f.pb, versionsRequest(project(foreign.Identity.FieldID), nil)); code != "plugin_query_computed_unsupported" {
@@ -811,10 +808,8 @@ func TestPluginSurfaceDataVersionsComputedEntriesShareOneClockPeriod(t *testing.
 	}
 }
 
-func TestPluginSurfaceDataVersionsReuseProgressCacheAndModelGrantsInsideTransaction(t *testing.T) {
-	// The fixture commits one model mapping: mapped.FieldID is only readable
-	// through the completed binding that surfaceInstallation resolves inside the
-	// versions transaction; the unbound replacement column stays denied.
+func TestPluginSurfaceDataVersionsSkipModelProgressInsideTransaction(t *testing.T) {
+	// Both mapped and ordinary extension fields are readable without model replay.
 	f := newDataReadFixture(t, true)
 	input := f.input
 	input.Method = "data.versions"
@@ -830,23 +825,22 @@ func TestPluginSurfaceDataVersionsReuseProgressCacheAndModelGrantsInsideTransact
 		}
 		return nil, product.Code
 	}
-	// The surface dispatch shares the #588 progress cache: the second batch
-	// resolves the same binding from the cache instead of re-reading history.
+	// Repeated ordinary version reads leave model progress counters untouched.
 	before := pluginmodel.ProgressCacheStatsFor(f.pb)
 	first, code := call("id", f.mapped.FieldID)
 	if code != "" {
 		t.Fatal(code)
 	}
-	if _, code = call("id", f.replacement.FieldID); code != "plugin_read_denied" {
-		t.Fatalf("unbound column admitted: %q", code)
+	if _, code = call("id", f.replacement.FieldID); code != "" {
+		t.Fatalf("unmapped ordinary column was blocked: %q", code)
 	}
 	second, code := call("id", f.mapped.FieldID)
 	if code != "" || fmt.Sprint(second["versions"]) != fmt.Sprint(first["versions"]) {
 		t.Fatalf("second read: %+v %q", second, code)
 	}
 	after := pluginmodel.ProgressCacheStatsFor(f.pb)
-	if after.Reads <= before.Reads || after.Hits <= before.Hits {
-		t.Fatalf("progress cache was not used by data.versions: before %+v after %+v", before, after)
+	if after != before {
+		t.Fatalf("data.versions replayed semantic model history: before %+v after %+v", before, after)
 	}
 	if version := versionsOf(t, first, f.mapped.TableID); version.Schema == "" || version.Data != 0 || version.Computed == nil {
 		t.Fatalf("mapped table version: %+v", version)
@@ -863,8 +857,8 @@ func TestPluginSurfaceDataVersionsReuseProgressCacheAndModelGrantsInsideTransact
 	if err := f.pb.Save(collection); err != nil {
 		t.Fatal(err)
 	}
-	if result, code := call("id", f.mapped.FieldID); result != nil || code != "plugin_model_binding_stale" {
-		t.Fatalf("changed binding returned %+v, %s", result, code)
+	if result, code := call("id", "invalid-field"); result != nil || code != "plugin_read_denied" {
+		t.Fatalf("invalid field returned %+v, %s", result, code)
 	}
 }
 
@@ -894,7 +888,7 @@ func TestPluginSurfaceDataVersionsHTTPWirePath(t *testing.T) {
 		t.Fatalf("wire success: %d %s", ok.Code, ok.Body)
 	}
 	denied := send("data.versions", versionsRequest([]pluginVersionsSource{{Collection: "11111111-2222-4333-8444-555555555555", Fields: []string{"id"}}}, nil))
-	if denied.Code != http.StatusConflict || !strings.Contains(denied.Body.String(), "plugin_read_denied") || strings.Contains(denied.Body.String(), "schemaRevision") {
+	if denied.Code != http.StatusConflict || !strings.Contains(denied.Body.String(), "plugin_query_failed") || strings.Contains(denied.Body.String(), "schemaRevision") {
 		t.Fatalf("wire denial leaked versions: %d %s", denied.Code, denied.Body)
 	}
 	unsupported := send("data.versions.v2", versionsRequest(f.sources("id"), nil))

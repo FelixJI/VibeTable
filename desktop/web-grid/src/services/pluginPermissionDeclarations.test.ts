@@ -2,11 +2,13 @@ import { describe, expect, it } from "vitest";
 import { permissionDeclarations, permissionOverview } from "./pluginPermissionDeclarations";
 
 describe("model permission declarations", () => {
-  it("keeps each table's actions and fields together in the readable overview", () => {
+  it("shows installation trust and ignores legacy table restrictions", () => {
     expect(permissionOverview({ data: [
       { collection: "$active", operations: ["read"], fields: ["*"] },
       { collection: "orders", operations: ["update"], fields: ["amount"] },
-    ], network: { domains: [], methods: [] } })).toEqual(["当前表 · 读取 · 全部字段", "orders · 修改 · amount"]);
+    ], network: { domains: [], methods: [] } })).toEqual(permissionOverview());
+    expect(permissionOverview()[0]).toContain("读写当前工作区的普通业务数据");
+    expect(permissionDeclarations({ data: [{ collection: "orders" }] })).toEqual([]);
   });
 
   it("shows logical fields, precision and operations while detecting expanded grants", () => {

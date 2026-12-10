@@ -188,7 +188,6 @@ type FileSpec struct {
 	MaxBytesPerFile  int64    `json:"maxBytesPerFile"`
 	AllowedMimeTypes []string `json:"allowedMimeTypes"`
 	Thumbs           []string `json:"thumbs"`
-	Protected        bool     `json:"protected"`
 }
 
 type JSONSpec struct {

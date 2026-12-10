@@ -142,7 +142,6 @@ func compileValueField(
 			MaxSelect: definition.File.MaxFiles, MaxSize: definition.File.MaxBytesPerFile,
 			MimeTypes: append([]string(nil), definition.File.AllowedMIMETypes...),
 			Thumbs:    append([]string(nil), definition.File.Thumbs...),
-			Protected: definition.File.Protected,
 		}, nil
 	case LogicalGeoPoint:
 		return &core.GeoPointField{

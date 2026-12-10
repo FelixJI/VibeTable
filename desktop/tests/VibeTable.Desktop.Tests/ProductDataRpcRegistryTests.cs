@@ -49,7 +49,7 @@ public sealed class ProductDataRpcRegistryTests
             "data.previewImport", "data.applyImport", "data.export", "data.importHistory",
             "task.create", "task.cancel", "task.status",
             "formula.validate", "formula.draft.validate", "formula.preview",
-            "file.list", "file.token", "events.reconcile",
+            "file.list", "events.reconcile",
             "settings.readWorkCalendar", "settings.commitWorkCalendar",
             "preset.list", "preset.save", "preset.delete",
             "version.list", "version.create", "version.save", "version.compare",

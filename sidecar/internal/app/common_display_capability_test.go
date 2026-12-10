@@ -2,6 +2,7 @@ package app
 
 import (
 	"reflect"
+	"slices"
 	"testing"
 
 	v2 "github.com/vibetable/vibetable/sidecar/internal/schema/v2"
@@ -34,6 +35,9 @@ func withCommonDisplayPresets(t *testing.T, snapshot v2.SchemaSnapshot) v2.Schem
 		}
 		if old.LogicalType == v2.LogicalText || old.LogicalType == v2.LogicalNumber {
 			historical.DisplayPresets = withoutCommonDisplayPresets(current.DisplayPresets)
+		}
+		if old.LogicalType == v2.LogicalFile {
+			old.AdvancedSettings = slices.DeleteFunc(slices.Clone(old.AdvancedSettings), func(setting string) bool { return setting == "protected" })
 		}
 		if !reflect.DeepEqual(historical, old) {
 			t.Fatalf("historical capability changed: %s", old.LogicalType)

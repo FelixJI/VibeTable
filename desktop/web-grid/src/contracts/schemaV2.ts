@@ -415,7 +415,7 @@ export function parseFieldRecycleBinResultV2(value: unknown): FieldRecycleBinRes
 }
 
 function validateOptionalFieldSpecs(
-  field: Readonly<Record<string, unknown>>,
+  field: Record<string, unknown>,
   allowUnallocatedSelectOptionIds = false,
 ): void {
   if (field.select !== undefined) {
@@ -453,14 +453,15 @@ function validateOptionalFieldSpecs(
     }
   }
   if (field.file !== undefined) {
-    const file = exactObject(field.file, "$.file", [
-      "maxFiles", "maxBytesPerFile", "allowedMimeTypes", "thumbs", "protected",
-    ]);
+    const keys = ["maxFiles", "maxBytesPerFile", "allowedMimeTypes", "thumbs"];
+    const rawFile = exactObject(field.file, "$.file", [...keys, "protected"], keys);
+    const { protected: historical, ...file } = rawFile;
+    if (historical !== undefined) expectBoolean(historical, "$.file.protected");
+    field.file = file;
     expectSafeInteger(file.maxFiles, "$.file.maxFiles");
     expectSafeInteger(file.maxBytesPerFile, "$.file.maxBytesPerFile");
     expectStringArray(file.allowedMimeTypes, "$.file.allowedMimeTypes");
     expectStringArray(file.thumbs, "$.file.thumbs");
-    expectBoolean(file.protected, "$.file.protected");
   }
   if (field.json !== undefined) {
     const json = exactObject(field.json, "$.json", [

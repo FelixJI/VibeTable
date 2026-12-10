@@ -1,6 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { installApplication, openApplication, nativePluginInput, selectPlugin } from "./plugin_applications.mjs";
+import { installApplication, openApplication, nativePluginInput } from "./plugin_applications.mjs";
 const ID = "com.vibetable.e2e.capability-services";
 const OTHER = "com.vibetable.e2e.capability-other";
 export function requireReceipt(receipt, label) {
@@ -42,8 +42,6 @@ export async function runCapabilityServices(page, recorder, runtime, helpers) {
   try {
     await helpers.waitForShell(page, recorder, { requireDatabaseOpened: true });
     await page.getByTestId("nav-tables").click();
-    const forbidden = await helpers.createSimpleTable(page, "Forbidden Capability Table", "Text");
-    await helpers.applyProductMutation(page, forbidden.tableId, [{ kind: "insert", recordId: null, values: { [forbidden.field.physicalName]: "VIBETABLE_483_FORBIDDEN_TABLE" } }], "capability-forbidden-seed");
     const table = await helpers.createSimpleTable(page, "Capability Services", "Text");
     await helpers.createV2Field(page, table.tableId, "Attachments", "file");
     const relation = await helpers.createV2Field(page, table.tableId, "Self relation", "relation", draft => ({ ...draft, relation: { ...draft.relation, targetTableId: table.tableId, displayFieldId: table.field.fieldId } }));
@@ -53,6 +51,10 @@ export async function runCapabilityServices(page, recorder, runtime, helpers) {
     await fs.writeFile(path.join(runtime.controlsDir, "52-import.csv"), "Text\nimport-one\nimport-two\n");
     await installApplication(page, runtime, "capability-services", ID);
     await installApplication(page, runtime, "capability-other", OTHER);
+    await page.getByTestId("nav-tables").click();
+    const other = await helpers.createSimpleTable(page, "Later Capability Table", "Text");
+    await helpers.applyProductMutation(page, other.tableId, [{ kind: "insert", recordId: null, values: { [other.field.physicalName]: "VIBETABLE_652_LATER_TABLE" } }], "capability-later-table");
+    await helpers.selectTable(page, "Capability Services");
     let frame = await openApplication(page, ID);
     let serial = 0;
     const begin = async (action, value = "") => { const key = `${action}-${++serial}`; await frame.evaluate(({ key, action, value }) => { void window.qa.run(key, action, value); }, { key, action, value }); return key; };
@@ -69,14 +71,22 @@ export async function runCapabilityServices(page, recorder, runtime, helpers) {
       recorder.check(`${label} returns truthful mutation status`, receipt.status === (decision === "approved" ? "succeeded" : "rejected"), { receipt });
       return receipt;
     };
+    const submit = async (label) => {
+      const receipt = await run("submit");
+      recorder.check(`${label} commits without a general permission prompt`, receipt.status === "succeeded"
+        && await page.locator(".host-confirmation").isHidden(), { receipt });
+      return receipt;
+    };
     const nativeCall = async (action, kind, decision = "select") => { const key = await begin(action); evidence.nativePickers.push(await picker(runtime, kind, decision)); await save(); return finish(key); };
     recorder.check("context and notification are closed presentation services", (await run("ui")).notification.shown === true);
     await page.screenshot({ path: path.join(runtime.evidenceDir, "52-ui-context.png"), fullPage: true });
     const listenerLifecycle = await run("listeners");
     recorder.check("twelve real SDK clients dispose to exact listener baseline", listenerLifecycle.baseline === 1 && listenerLifecycle.counts.length === 12 && listenerLifecycle.counts.every(count => count === 1), { listenerLifecycle });
-    const deniedCollection = await run("denyCollection", forbidden.tableId);
+    const laterTable = await run("otherTable", other.tableId);
     const deniedField = await run("denyField");
-    recorder.check("actual Go reads reject ungranted table and unknown field", deniedCollection === "plugin_read_denied" && deniedField === "plugin_read_denied", { deniedCollection, deniedField });
+    recorder.check("the read-risk plugin without data grants reads a table created after installation",
+      laterTable.fieldId === other.field.fieldId && laterTable.value === "VIBETABLE_652_LATER_TABLE", { laterTable });
+    recorder.check("Go still rejects a field absent from the schema", deniedField === "plugin_read_denied", { deniedField });
     const initial = await authority();
     const cancelled = await nativeCall("pickRead", "read", "cancel");
     recorder.check("actual native picker cancellation returns null", cancelled === null);
@@ -88,23 +98,35 @@ export async function runCapabilityServices(page, recorder, runtime, helpers) {
     recorder.check("native output writes exact bytes to the selected synthetic file", evidence.files.actualWrittenText === "VIBETABLE_483_LITERAL_FILE\n");
     const invalid = await run("invalidBatch");
     recorder.check("mixed invalid batch has zero authoritative effect", invalid !== "accepted" && JSON.stringify(initial) === JSON.stringify(await authority()), { invalid });
-    await run("prepare", "update"); await confirm("rejected", "update-rejected");
-    recorder.check("native rejection commits zero records", JSON.stringify(initial) === JSON.stringify(await authority()));
-    await run("prepare", "update"); await confirm("approved", "update-approved");
+    await run("prepare", "update");
+    recorder.check("preview leaves authority unchanged", JSON.stringify(initial) === JSON.stringify(await authority()));
+    await submit("SDK update");
     recorder.check("SDK update reaches Go authority", (await authority()).some(row => row[table.field.physicalName] === "plugin-updated"));
-    await run("prepare", "relation"); await confirm("approved", "relation-approved");
+    await run("prepare", "relation"); await submit("SDK relation update");
     const related = await run("snapshot");
     recorder.check("legal relation writes reach canonical plugin query", related.rows.items[0][relation.fieldId] === String(related.rows.items[1].id), { related });
+    const attachmentBytes = Buffer.alloc(1024 * 1024);
+    for (let index = 0; index < attachmentBytes.length; index++) {
+      attachmentBytes[index] = 32 + ((index + Math.floor(index / 262144)) % 95);
+    }
+    await fs.writeFile(path.join(runtime.controlsDir, "52-input.csv"), attachmentBytes);
     const attached = await nativeCall("attach", "read");
     recorder.check("attachment stages through the actual native selected file", attached.affectedCount === 1);
-    await confirm("approved", "attachment-approved");
-    const attachments = await run("attachments");
-    recorder.check("authorized attachment returns actual selected contents", attachments.list.length === 1 && attachments.contents[0] === "VIBETABLE_INPUT_483\n", { attachments });
+    await submit("attachment stage");
+    const recordId = String(related.rows.items[0].id);
+    const attachments = await run("attachments", recordId);
+    const attachmentId = attachments[0]?.attachmentId;
+    const attachedBytes = await run("attachmentBytes", attachmentId);
+    recorder.check("real SDK reads the full 1 MiB selected attachment with exact bytes",
+      attachments.length === 1 && attachments[0].sizeBytes === attachmentBytes.length
+      && attachedBytes.length === attachmentBytes.length && attachedBytes.matches, { attachments, attachedBytes });
+    await page.screenshot({ path: path.join(runtime.evidenceDir, "52-attachment-saved.png"), fullPage: true });
     const imported = await nativeCall("previewImport", "import");
     recorder.check("import task reports a real bounded successful preview", imported.status.state === "succeeded" && imported.result.summary.validRows === 2 && imported.result.summary.errorRows === 0 && imported.result.planId, { imported });
-    await confirm("approved", "import-approved");
+    await submit("import");
+    await page.screenshot({ path: path.join(runtime.evidenceDir, "52-import-applied.png"), fullPage: true });
     const importedRows = await authority();
-    recorder.check("approved import writes both actual source rows", ["import-one", "import-two"].every(value => importedRows.some(row => row[table.field.physicalName] === value)));
+    recorder.check("SDK import writes both actual source rows", ["import-one", "import-two"].every(value => importedRows.some(row => row[table.field.physicalName] === value)));
     const priorPickers = evidence.nativePickers.length;
     const exported = await nativeCall("export", "export");
     recorder.check("an interrupted result recovers the original native export with one start and picker",
@@ -114,18 +136,13 @@ export async function runCapabilityServices(page, recorder, runtime, helpers) {
     evidence.export = { csv, receipt: exported };
     // The exported header is the authorized plugin field ID the fixture requested via data.export.
     requireSingleColumnExport(csv, table.field.fieldId, importedRows.map(row => String(row[table.field.physicalName] ?? "")));
-    recorder.check("export task success matches selected output contents", exported.status.state === "succeeded" && csv.includes(table.field.fieldId) && csv.includes("import-one") && csv.includes("import-two") && !csv.includes("VIBETABLE_483_FORBIDDEN_TABLE") && !csv.includes("Self relation") && !csv.includes("Attachments"), { exported, csv });
-    await run("prepare", "create"); await confirm("approved", "create-approved");
+    recorder.check("export task success matches selected output contents", exported.status.state === "succeeded" && csv.includes(table.field.fieldId) && csv.includes("import-one") && csv.includes("import-two") && !csv.includes("VIBETABLE_652_LATER_TABLE") && !csv.includes("Self relation") && !csv.includes("Attachments"), { exported, csv });
+    await run("prepare", "create"); await submit("SDK create");
     recorder.check("SDK create has an authoritative row", (await authority()).some(row => row[table.field.physicalName] === "plugin-created"));
     const beforeDelete = await authority();
-    await run("prepare", "delete"); await confirm("rejected", "delete-rejected");
+    await run("prepare", "delete:plugin-created"); await confirm("rejected", "delete-rejected");
     recorder.check("native destructive rejection preserves exact authority rows", JSON.stringify(await authority()) === JSON.stringify(beforeDelete));
-    await run("prepare", "delete"); await confirm("approved", "delete-approved");
-    recorder.check("native destructive confirmation deletes exactly one real row", (await authority()).length === beforeDelete.length - 1);
-    const snapshot = await run("snapshot");
-    requireScopedInvalidations(snapshot.events, table.tableId);
-    recorder.check("subscription exposes no row or field contents and tasks reach success", snapshot.tasks.some(task => task.state === "succeeded"));
-    await run("prepare", "create"); const pending = await begin("submit");
+    await run("prepare", "delete:plugin-created"); const pending = await begin("submit");
     await page.locator(".host-confirmation").waitFor({ timeout: 30000 });
     const beforeCancel = await authority();
     const cancel = await run("cancelTask");
@@ -133,6 +150,12 @@ export async function runCapabilityServices(page, recorder, runtime, helpers) {
     const cancelledTask = await finish(pending, true);
     recorder.check("cancelled task never claims successful commit", cancelledTask.ok === false && cancelledTask.code === "plugin_cancel_requested", { cancelledTask });
     recorder.check("pre-approval task cancellation has zero Go mutation", JSON.stringify(await authority()) === JSON.stringify(beforeCancel));
+    await run("prepare", "delete:plugin-created"); await confirm("approved", "delete-approved");
+    recorder.check("native destructive confirmation deletes exactly one real row", (await authority()).length === beforeDelete.length - 1
+      && !(await authority()).some(row => row[table.field.physicalName] === "plugin-created"));
+    const snapshot = await run("snapshot");
+    requireScopedInvalidations(snapshot.events, table.tableId);
+    recorder.check("subscription exposes no row or field contents and tasks reach success", snapshot.tasks.some(task => task.state === "succeeded"));
     const held = await nativeCall("pickRead", "read");
     const token = await frame.evaluate(() => window.name);
     const unsubscribed = await run("unsubscribe");
@@ -148,9 +171,13 @@ export async function runCapabilityServices(page, recorder, runtime, helpers) {
     frame = await openApplication(page, OTHER);
     const foreign = await run("foreignRead", held.grantId);
     const stale = await run("staleContext", token);
-    const foreignAttachment = await run("foreignAttachment", attachments.list[0].attachmentId);
-    recorder.check("retired cross-surface file grants and source tokens are rejected", foreign !== "accepted" && foreignAttachment !== "accepted" && stale === "plugin_source_denied", { foreign, foreignAttachment, stale });
-    evidence.scope = { foreign, foreignAttachment, stale, firstToken: token, newToken: await frame.evaluate(() => window.name) };
+    const reread = await run("attachmentBytes", attachmentId);
+    const relisted = await run("attachments", recordId);
+    const retiredId = await run("deniedAttachment", crypto.randomUUID());
+    recorder.check("stable attachment reference survives reopening in a second enabled plugin",
+      relisted[0]?.attachmentId === attachmentId && reread.length === attachmentBytes.length && reread.matches, { relisted, reread });
+    recorder.check("native file grant and source token remain private, and old attachment IDs fail",
+      foreign === "plugin_file_denied" && stale === "plugin_source_denied" && retiredId === "plugin_file_denied", { foreign, stale, retiredId });
     await helpers.applyProductMutation(page, table.tableId, [{ kind: "insert", recordId: null, values: { [table.field.physicalName]: "after-new-surface" } }], "after-new-surface");
     await frame.waitForFunction(() => window.qa.events.length > 0, undefined, { timeout: 10000 });
     const fresh = await run("snapshot");
@@ -158,6 +185,13 @@ export async function runCapabilityServices(page, recorder, runtime, helpers) {
     recorder.check("a fresh surface receives scoped monotone notices after retirement", fresh.events.length > 0, { fresh });
     const freshListeners = await run("listeners");
     recorder.check("fresh surface repeat-dispose preserves exact listener baseline", freshListeners.counts.length === 12 && freshListeners.counts.every(count => count === 1), { freshListeners });
+    await run("removeAttachment", JSON.stringify({ recordId, attachmentId }));
+    await submit("SDK attachment removal from second surface");
+    const oldAttachment = await run("deniedAttachment", attachmentId);
+    const remaining = await run("attachments", recordId);
+    recorder.check("removed attachment reference can no longer read the target member",
+      oldAttachment !== "accepted" && remaining.length === 0, { oldAttachment, remaining });
+    evidence.scope = { foreign, reread, relisted, stale, retiredId, oldAttachment, firstToken: token, newToken: await frame.evaluate(() => window.name) };
     await page.screenshot({ path: path.join(runtime.evidenceDir, "52-capability-services.png"), fullPage: true });
     await page.getByTestId("plugin-app-return").click();
     await save();

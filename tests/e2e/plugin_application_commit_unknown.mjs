@@ -26,14 +26,13 @@ export async function runApplicationCommitUnknown(page, recorder, runtime, helpe
   await frame.locator("#save").click();
   const started = await helpers.waitForCapturedBridgeMessage(page, 30000);
   const taskId = started.payload.snapshot.taskId;
-  await page.locator(".host-confirmation").waitFor({ timeout: 30000 });
-  const approved = await nativePluginInput(runtime, "click", "plugin-confirm-approve", "approved");
-  recorder.check("unknown commit was approved by real native input for exactly one Host task", approved.status === "completed" && Boolean(taskId), { approved, started });
+  recorder.check("ordinary create starts exactly one Host task without a permission prompt",
+    Boolean(taskId) && await page.locator(".host-confirmation").isHidden(), { started });
   const ready = JSON.parse(await waitFile(path.join(runtime.controlsDir, "mutation-barrier.ready.json"), text => JSON.parse(text).point === "after_record"));
   recorder.check("actual Go write reached the existing transaction barrier", ready.point === "after_record" && Number.isInteger(ready.pid ?? ready.processId), { ready });
   const oldToken = await frame.evaluate(() => window.name);
   const recovering = await nativePluginInput(runtime, "recover", "plugin-recover", "cancelled");
-  recorder.check("native window menu begins recovery while the approved write is pending", recovering.status === "completed", { recovering });
+  recorder.check("native window menu begins recovery while the ordinary write is pending", recovering.status === "completed", { recovering });
   // Tokens must die before the blocked authority write resumes. A single
   // recovery creates one new page, so release after sealing and wait once.
   await waitFile(path.join(path.dirname(runtime.dataRoot), "vibetable-trace.log"), text => text.includes("Renderer recovery sealed plugin sessions;"));

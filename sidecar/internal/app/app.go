@@ -97,7 +97,11 @@ func New(options Options) (*pocketbase.PocketBase, error) {
 	if err := formula.ValidateRuntime(); err != nil {
 		return nil, err
 	}
-	attachmentManager, err := attachments.New()
+	var attachmentWorkspace string
+	if options.WorkspaceV2 != nil {
+		attachmentWorkspace = options.WorkspaceV2.WorkspaceID
+	}
+	attachmentManager, err := attachments.New(attachments.WithWorkspaceID(attachmentWorkspace))
 	if err != nil {
 		return nil, err
 	}
@@ -499,7 +503,7 @@ func New(options Options) (*pocketbase.PocketBase, error) {
 				schemaListRegistration(schemaCatalog),
 				querySelectionOpenRegistration(queryPort),
 				productrpc.AttachmentListRegistration(pb, attachmentManager),
-				productrpc.AttachmentTokenRegistration(pb, attachmentManager),
+
 				historyReadRegistration(workspaceRuntime),
 				historyPreviewRestoreRegistration(workspaceRuntime),
 				historyApplyRestoreRegistration(workspaceRuntime),

@@ -83,12 +83,12 @@ export async function runPluginTransactions(page, recorder, runtime, helpers, ex
   recorder.check(`preview includes all ${ruleIds.length} fixture rules and three decimal mappings`, preview.declaration?.rules?.length === ruleIds.length
     && ruleIds.every(id => actualRules.has(id)) && preview.declaration.decimals?.length === 3, { declaration: preview.declaration });
   recorder.check("persistent preview writes no business rows", preview.status === "prepared" && Object.values(await rows()).every(value => value.length === 0), { preview });
-  const cancelled = await confirm("submit", false, "cancel");
-  recorder.check("native rejection leaves all three tables empty", cancelled === null && Object.values(await rows()).every(value => value.length === 0), { cancelled });
-  const applied = await confirm("submit", true, "commit");
+  const applied = await action("submit");
+  recorder.check("ordinary transaction settles without a permission prompt", await page.locator(".host-confirmation").isHidden());
+  await page.screenshot({ path: path.join(runtime.evidenceDir, "56-commit.png"), fullPage: true });
   assertAppliedTransaction(applied, preview);
   const committed = await rows();
-  recorder.check("one native confirmation atomically creates all three rows", Object.entries(committed).every(([entity, value]) => value.length === (["heads", "lines", "allocations"].includes(entity) ? 1 : 0)), { applied, committed });
+  recorder.check("one commit atomically creates all three rows", Object.entries(committed).every(([entity, value]) => value.length === (["heads", "lines", "allocations"].includes(entity) ? 1 : 0)), { applied, committed });
   const replay = await action("submit");
   assertAppliedTransaction(replay, preview);
   recorder.check("same business request returns the original receipt without another write", replay.receipt.changeSetId === applied.receipt.changeSetId && JSON.stringify(await rows()) === JSON.stringify(committed), { replay });
@@ -100,7 +100,8 @@ export async function runPluginTransactions(page, recorder, runtime, helpers, ex
   recorder.check("reopened plugin recovers the original committed request", recovered.receipt.changeSetId === applied.receipt.changeSetId, { recovered });
   const excess = await action("excess");
   recorder.check("second request has its own durable identity", excess.status === "prepared" && excess.requestId !== preview.requestId, { excess });
-  const rejected = await confirm("submit", true, "balance-rejected", "failed");
+  const rejected = await action("submit", "failed");
+  await page.screenshot({ path: path.join(runtime.evidenceDir, "56-balance-rejected.png"), fullPage: true });
   recorder.check("additional allocation cannot exceed authoritative balance", /balance_violation/.test(rejected.code + rejected.message) && JSON.stringify(await rows()) === JSON.stringify(committed), { rejected });
   await frame.locator("#request").fill("synthetic-never-admitted");
   const unknown = await action("recover");

@@ -719,7 +719,6 @@ export interface AttachmentPolicy {
   readonly maxBytesPerFile: number;
   readonly allowedMimeTypes: readonly string[];
   readonly thumbnailVariants: readonly string[];
-  readonly protected: boolean;
 }
 
 export interface ManagedAttachmentRef {
@@ -732,10 +731,9 @@ export interface ManagedAttachmentRef {
   readonly mimeType: string;
   readonly size: number;
   readonly sha256: string;
-  readonly downloadCapability: string;
+  readonly attachmentId: string;
   readonly thumbnails: ReadonlyArray<{
     readonly variant: string;
-    readonly downloadCapability: string;
   }>;
 }
 
@@ -752,14 +750,17 @@ export interface AttachmentCellActionPayload {
 }
 
 export interface AttachmentRemovePayload extends AttachmentCellActionPayload {
+  readonly attachmentId: string;
   readonly storedName: string;
 }
 
 export interface AttachmentReplacePayload extends AttachmentCellActionPayload {
+  readonly attachmentId: string;
   readonly storedName: string;
 }
 
 export interface AttachmentDownloadPayload {
+  readonly attachmentId: string;
   readonly tableId: string;
   readonly recordId: string;
   readonly fieldId: string;
@@ -1526,7 +1527,6 @@ export type WebMessageType =
   | "formula.draft.validate"
   | "formula.preview"
   | "file.list"
-  | "file.token"
   | "file.uploadRequested"
   | "file.replaceRequested"
   | "file.removeRequested"
@@ -1686,7 +1686,6 @@ export type HostMessageType =
   | "formula.draft.validate"
   | "formula.preview"
   | "file.list"
-  | "file.token"
   | "file.uploadRequested"
   | "file.replaceRequested"
   | "file.removeRequested"
@@ -2023,7 +2022,6 @@ export interface HostPayloadMap {
   "formula.draft.validate": FormulaDraftValidationResult;
   "formula.preview": { readonly values: Readonly<Record<string, unknown>> };
   "file.list": AttachmentListResult;
-  "file.token": Readonly<Record<string, unknown>>;
   "file.uploadRequested": MutationReceipt;
   "file.replaceRequested": MutationReceipt;
   "file.removeRequested": MutationReceipt;
@@ -2148,13 +2146,6 @@ export interface WebPayloadMap {
     readonly tableId: string;
     readonly recordId: string;
     readonly fieldId: string;
-  };
-  "file.token": {
-    readonly tableId: string;
-    readonly recordId: string;
-    readonly fieldId: string;
-    readonly storedName: string;
-    readonly variant?: string | null;
   };
   "file.uploadRequested": AttachmentCellActionPayload;
   "file.replaceRequested": AttachmentReplacePayload;

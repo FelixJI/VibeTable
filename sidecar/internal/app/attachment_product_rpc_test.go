@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"image"
 	"image/color"
 	"image/png"
@@ -16,7 +15,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/pocketbase/dbx"
 	"github.com/pocketbase/pocketbase/core"
 	"github.com/pocketbase/pocketbase/tools/router"
 	"github.com/vibetable/vibetable/sidecar/internal/attachments"
@@ -31,7 +29,7 @@ import (
 
 const fileListWire = `{"scope":"workspace","workspaceId":"11111111-1111-4111-8111-111111111111","sessionEpoch":7,"operationId":"cccccccc-cccc-4ccc-8ccc-cccccccccccc","sequence":1}`
 
-func TestFileListProductHTTPMatchesAttachmentRESTAndConsumesCapabilities(t *testing.T) {
+func TestFileListProductHTTPMatchesAttachmentRESTAndUsesStableReferences(t *testing.T) {
 	fixture := newFileListFixture(t)
 	params := fixture.params()
 	assertFileListEmpty(t, fixture.mux, params)
@@ -52,12 +50,11 @@ func TestFileListProductHTTPMatchesAttachmentRESTAndConsumesCapabilities(t *test
 	for name, ref := range map[string]attachments.Ref{
 		"REST": rest.Attachments[0], "Product": productResult.Attachments[0],
 	} {
-		if ref.DownloadCapability == "" || len(ref.Thumbnails) != 1 ||
-			ref.Thumbnails[0].DownloadCapability == "" {
+		if ref.AttachmentID == "" || len(ref.Thumbnails) != 1 || ref.AttachmentID != rest.Attachments[0].AttachmentID {
 			t.Fatalf("%s omitted attachment capabilities: %#v", name, ref)
 		}
-		assertAttachmentDownload(t, fixture.mux, ref.DownloadCapability, fixture.content, true)
-		assertAttachmentDownload(t, fixture.mux, ref.Thumbnails[0].DownloadCapability, nil, false)
+		assertAttachmentDownload(t, fixture.mux, ref.AttachmentID, fixture.content, true)
+		assertAttachmentDownload(t, fixture.mux, ref.AttachmentID, nil, false)
 	}
 }
 
@@ -100,7 +97,7 @@ func newFileListFixtureWithLimit(t *testing.T, maxFileBytes int64) fileListFixtu
 		Display: recommended.Display, JSON: recommended.JSON,
 		File: &v2.FileSpec{
 			MaxFiles: 1, MaxBytesPerFile: maxFileBytes, AllowedMIMETypes: []string{"image/png"},
-			Thumbs: []string{"8x8"}, Protected: true,
+			Thumbs: []string{"8x8"},
 		},
 	}
 	catalog := fieldchange.NewCatalog(pb)
@@ -231,11 +228,15 @@ func assertStableAttachmentRef(t *testing.T, rest, product attachments.Ref) {
 	}
 }
 
-func assertAttachmentDownload(t *testing.T, mux http.Handler, capability string, want []byte, original bool) {
+func assertAttachmentDownload(t *testing.T, mux http.Handler, id string, want []byte, original bool) {
 	t.Helper()
+	params := url.Values{"attachmentId": {id}}
+	if !original {
+		params.Set("variant", "8x8")
+	}
 	response := httptest.NewRecorder()
 	mux.ServeHTTP(response, httptest.NewRequest(
-		http.MethodGet, "/api/vibetable/v1/attachments/download?"+url.Values{"capability": {capability}}.Encode(), nil,
+		http.MethodGet, "/api/vibetable/v1/attachments/download?"+params.Encode(), nil,
 	))
 	body, err := io.ReadAll(response.Result().Body)
 	if err != nil || response.Code != http.StatusOK || response.Header().Get("Content-Type") != "image/png" || len(body) == 0 {
@@ -318,7 +319,7 @@ func TestFileListProductHTTPPreservesAttachmentErrorAndCancellation(t *testing.T
 
 func mustAttachmentManager(t *testing.T) *attachments.Manager {
 	t.Helper()
-	manager, err := attachments.New()
+	manager, err := attachments.New(attachments.WithWorkspaceID("11111111-1111-4111-8111-111111111111"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -378,7 +379,6 @@ func fileListProductMux(t *testing.T, app core.App, manager *attachments.Manager
 			relationPreviewDeltaRegistration(unrelatedRelationPreviewMustNotRun{t: t}),
 			fieldSettingsDescribeRegistration(unrelatedFieldSettingsDescribeMustNotRun{t: t}),
 			productrpc.AttachmentListRegistration(app, manager),
-			productrpc.AttachmentTokenRegistration(app, manager),
 			unrelatedDashboardRegistration(t, "insights.dashboardQueryLimits"),
 			unrelatedDashboardRegistration(t, "insights.deleteDashboardWorkspace"),
 			unrelatedDashboardRegistration(t, "insights.executeDashboardQuery"),
@@ -428,140 +428,4 @@ func fileListProductRequest(t *testing.T, mux http.Handler, ctx context.Context,
 		t.Fatalf("Product envelope changed: %d %s", response.Code, response.Body)
 	}
 	return envelope
-}
-
-func TestFileTokenProductHTTPUsesRealAttachmentOwnerAndDownload(t *testing.T) {
-	fixture := newFileListFixture(t)
-	fixture.upload(t)
-	refs := fileListREST(t, fixture.mux, fixture.params())
-	ref := refs.Attachments[0]
-	for _, variant := range []string{"", "8x8"} {
-		params := map[string]any{"tableId": fixture.tableID, "recordId": fixture.recordID, "fieldId": fixture.fieldID, "storedName": ref.StoredName}
-		if variant != "" {
-			params["variant"] = variant
-		}
-		raw, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": "token", "method": "file.token", "wire": json.RawMessage(fileListWire), "params": params})
-		request := httptest.NewRequest(http.MethodPost, productRPCPath, bytes.NewReader(raw))
-		request.Header.Set("Content-Type", "application/json")
-		response := httptest.NewRecorder()
-		fixture.mux.ServeHTTP(response, request)
-		var result struct {
-			Result struct {
-				ContractVersion string `json:"contractVersion"`
-				Capability      string `json:"downloadCapability"`
-			} `json:"result"`
-			Error json.RawMessage `json:"error"`
-		}
-		if response.Code != 200 || json.Unmarshal(response.Body.Bytes(), &result) != nil || len(result.Error) != 0 || result.Result.Capability == "" || result.Result.ContractVersion != "2.0" {
-			t.Fatalf("file.token %q = %d %s", variant, response.Code, response.Body.String())
-		}
-		assertAttachmentDownload(t, fixture.mux, result.Result.Capability, fixture.content, variant == "")
-	}
-}
-
-func TestFileTokenProductHTTPRejectsInvalidParamsBeforeAuthority(t *testing.T) {
-	fixture := newFileListFixture(t)
-	for _, params := range []string{
-		`{}`, `{"tableId":"orders","extra":true}`,
-		`{"tableId":7,"recordId":"row-1","fieldId":"invoice","storedName":"s"}`,
-		`{"tableId":"x","recordId":1,"fieldId":"f","storedName":"s"}`,
-		`{"tableId":"x","recordId":"r","fieldId":"f","storedName":"s","variant":1}`,
-		`{"tableId":"x","recordId":"r","fieldId":"f","storedName":"s","collection":"x"}`,
-		`{"tableId":"x","recordId":"r","fieldId":"f","storedName":"s","variant":""}`,
-	} {
-		raw := `{"jsonrpc":"2.0","id":"invalid-token","method":"file.token","wire":` + fileListWire + `,"params":` + params + `}`
-		request := httptest.NewRequest(http.MethodPost, productRPCPath, strings.NewReader(raw))
-		request.Header.Set("Content-Type", "application/json")
-		response := httptest.NewRecorder()
-		fixture.mux.ServeHTTP(response, request)
-		var result struct {
-			Error struct {
-				Code int `json:"code"`
-			} `json:"error"`
-		}
-		if json.Unmarshal(response.Body.Bytes(), &result) != nil || result.Error.Code != -32602 {
-			t.Fatalf("invalid params = %d %s", response.Code, response.Body.String())
-		}
-	}
-}
-
-func TestFileTokenProductHTTPPreservesAttachmentOwnerError(t *testing.T) {
-	fixture := newFileListFixture(t)
-	_, ownerErr := fixture.manager.Token(context.Background(), fixture.pb,
-		fixture.tableID, fixture.recordID, fixture.fieldID, "missing.png", "")
-	var want *mutation.ProductError
-	if !errors.As(ownerErr, &want) || want.Code != "attachment.not_found" {
-		t.Fatalf("missing attachment owner error = %v", ownerErr)
-	}
-	params := map[string]string{"tableId": fixture.tableID, "recordId": fixture.recordID,
-		"fieldId": fixture.fieldID, "storedName": "missing.png"}
-	raw, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": "missing-token",
-		"method": "file.token", "wire": json.RawMessage(fileListWire), "params": params})
-	if err != nil {
-		t.Fatal(err)
-	}
-	request := httptest.NewRequest(http.MethodPost, productRPCPath, bytes.NewReader(raw))
-	request.Header.Set("Content-Type", "application/json")
-	response := httptest.NewRecorder()
-	fixture.mux.ServeHTTP(response, request)
-	var result productrpc.ResponseEnvelope
-	if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil {
-		t.Fatal(err)
-	}
-	if response.Code != http.StatusOK || result.Error == nil ||
-		result.Error.Code != productrpc.CodeProductData || len(result.Result) != 0 {
-		t.Fatalf("missing attachment token = %d %s", response.Code, response.Body.String())
-	}
-	// Compare the complete public error after the same JSON wire normalization.
-	wantJSON, err := json.Marshal(map[string]any{"kind": "product_data_error", "code": want.Code, "path": want.Path,
-		"message": want.Message, "details": want.Details, "retryable": want.Retryable})
-	if err != nil {
-		t.Fatal(err)
-	}
-	var wantData map[string]any
-	if err := json.Unmarshal(wantJSON, &wantData); err != nil {
-		t.Fatal(err)
-	}
-	if !reflect.DeepEqual(result.Error.Data, wantData) {
-		t.Fatalf("owner error changed: got=%v want=%v", result.Error.Data, wantData)
-	}
-}
-
-type cancelAfterAttachmentMetadataApp struct {
-	core.App
-	cancel       context.CancelFunc
-	metadataRead bool
-}
-
-func (app *cancelAfterAttachmentMetadataApp) FindFirstRecordByFilter(
-	collectionModelOrIdentifier any, filter string, params ...dbx.Params,
-) (*core.Record, error) {
-	record, err := app.App.FindFirstRecordByFilter(collectionModelOrIdentifier, filter, params...)
-	if collectionModelOrIdentifier == "vibetable_attachment_meta" && err == nil {
-		app.metadataRead = true
-		app.cancel()
-	}
-	return record, err
-}
-
-func TestFileTokenHandlerDiscardsCapabilityWhenCanceledDuringOwnerRead(t *testing.T) {
-	fixture := newFileListFixture(t)
-	fixture.upload(t)
-	refs := fileListREST(t, fixture.mux, fixture.params())
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	app := &cancelAfterAttachmentMetadataApp{App: fixture.pb, cancel: cancel}
-	registration := productrpc.AttachmentTokenRegistration(app, fixture.manager)
-	params, err := json.Marshal(map[string]string{"tableId": fixture.tableID,
-		"recordId": fixture.recordID, "fieldId": fixture.fieldID, "storedName": refs.Attachments[0].StoredName})
-	if err != nil {
-		t.Fatal(err)
-	}
-	result, err := registration.Handler(ctx, params)
-	if !app.metadataRead {
-		t.Fatal("token request did not reach the real attachment metadata read")
-	}
-	if result != nil || !errors.Is(err, context.Canceled) {
-		t.Fatalf("late cancellation exposed capability: result=%v error=%v", result, err)
-	}
 }

@@ -79,6 +79,18 @@ def test_schema_v2_generated_dtos_are_current_and_cover_every_wire_shape() -> No
     }
 
 
+@pytest.mark.parametrize("legacy", [True, False])
+def test_generated_file_spec_normalizes_only_the_legacy_boolean(legacy: bool) -> None:
+    from backend.contracts.generated_schema_v2 import FileSpec
+
+    spec = {"maxFiles": 1, "maxBytesPerFile": 8, "allowedMimeTypes": [], "thumbs": []}
+    assert FileSpec.model_validate({**spec, "protected": legacy}).model_dump(by_alias=True) == spec
+    with pytest.raises(ValidationError):
+        FileSpec.model_validate({**spec, "protected": "yes"})
+    with pytest.raises(ValidationError):
+        FileSpec.model_validate({**spec, "other": legacy})
+
+
 def test_generated_python_field_definition_is_closed_and_round_trips_fixture() -> None:
     from backend.contracts.generated_schema_v2 import FieldDefinition
 

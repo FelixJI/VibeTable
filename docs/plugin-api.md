@@ -43,24 +43,24 @@ Host 提供的 surface token；不能自己生成或跨页面共享。`context.r
 | SDK 方法 | 返回值 / 用途 | 权限及注意事项 |
 | --- | --- | --- |
 | `context.read()` | `CommandContext` | Host 绑定的工作区、活动表、选择上下文；`surfacePhase` 为当前 surface 的宿主授权阶段（后台预热为 `background`，缺省 `foreground`） |
-| `data.describe({accepts, collection?})` | `DataCatalog \| DataDescription` | 未给表时返回授权目录；给表时返回授权字段 |
-| `data.query(request, signal?)` | `DataQueryPage & {rowGuards}` | `read` + `query`；字段、筛选、排序均需授权 |
+| `data.describe({accepts, collection?})` | `DataCatalog \| DataDescription` | 省略表时返回当前工作区业务表目录，指定表时返回字段元数据 |
+| `data.query(request, signal?)` | `DataQueryPage & {rowGuards}` | 字段、筛选和排序按当前表的 Schema 验证 |
 | `data.pages(request, signal?)` | 异步分页迭代器 | **本次新增 SDK 帮助方法**，不新增 Host 协议；自动管理继续页游标 |
 | `data.releaseCursor(cursor)` | `Promise<void>` | 放弃手动分页时释放句柄 |
 | `data.subscribe({collection}, listener, signal?)` | `{subscriptionId}` | 失效通知，不是数据；先订阅再查询 |
 | `data.unsubscribe(subscriptionId)` | `Promise<void>` | 释放本页面订阅 |
-| `data.versions(request, signal?)` | `DataVersions` | 一次事务批量读取 1–64 个授权来源的精确版本；`read` + `query`，显式字段投影；不读行 |
+| `data.versions(request, signal?)` | `DataVersions` | 一次事务批量读取 1–64 个业务表的精确版本，使用显式字段投影；不读行 |
 | `data.openSnapshot(request, signal?)` | `DataSnapshot` | 一次事务物化 1–64 个来源的只读快照（行、rowGuard、#589 版本向量），关闭事务后才发句柄；`page`/`pages`（单来源网络页）/`readBatch`（跨来源批）/`close` |
 | `mutation.preview(plan)` | `{planId, affectedCount}` | 单表 create/update/delete 计划；不会写入 |
-| `mutation.submit(planId, signal?)` | `{status, taskId}` | 请求原生确认；`status` 为 `succeeded` 或 `rejected` |
+| `mutation.submit(planId, signal?)` | `{status, taskId}` | 按冻结计划提交。删除记录或归档产物时请求原生确认。`status` 为 `succeeded` 或 `rejected` |
 | `transaction.configure({declaration}, signal?)` | 配置回执或 null | 已安装声明与已确认模型；精确原生确认后登记持久保护规则 |
 | `transaction.preview({plan, requestId?, refresh?}, signal?)` | `TransactionStatus` | 保存规范计划并签发业务 ID；显式 refresh 保留原 ID，更新影响边界并重新确认 |
-| `transaction.submit({requestId}, signal?)` | `TransactionApplied \| TransactionUnknown \| null` | 精确原生确认后单次原子提交；没有自动重试 |
+| `transaction.submit({requestId}, signal?)` | `TransactionApplied \| TransactionUnknown \| null` | 单次原子提交，破坏性影响须原生确认；没有自动重试 |
 | `transaction.status({requestId}, signal?)` | `TransactionStatus` | 当前授权下读取 prepared/applied/unknown；不触发提交 |
 | `storage.get/set/delete(key, ...)` | JSON 值 / 完成回执 | `privateStorage`；工作区及插件私有设置，不能代替业务表 |
 | `file.pickRead(options?)` | `ReadGrant \| null` | `pickRead`，调用 `read()` 得到字节；取消为 null |
 | `file.pickWrite(options)` | `WriteGrant \| null` | `pickWrite`，调用 `write(bytes)`；不返回文件路径 |
-| `attachments.list(target)` / `read(id)` | 附件引用 / 字节 | 当前记录、字段授权；opaque 引用不包含本机路径 |
+| `attachments.list(target)` / `read(id)` | 附件引用 / 字节 | 稳定引用绑定工作区、记录、字段、当前存储成员及版本。替换后重新列举 |
 | `attachments.previewChange(request)` | 写入预览或 null | 文件原生选择及行保护；后续调用 `mutation.submit` |
 | `data.previewImport(request)` | `SurfaceIoTask<SurfaceImportPreview> \| null` | 原生选择 CSV/XLSX；预览有错误时没有 planId |
 | `data.export(request)` | IO 任务或 null | 字段显式列举；格式 csv/xlsx；原生选择保存位置 |
@@ -91,8 +91,7 @@ Host 提供的 surface token；不能自己生成或跨页面共享。`context.r
 安装及所选表结构。此目录不提供给插件 frame；结构变化后须重新配置。实际提交的完成回执经
 请求、安装、模型和完成范围校验后保留成功，切换工作区不会把旧任务通知给新工作区。
 
-显式 `permissions.data` 与已完成模型配置的授权，按实际表和所请求操作合并字段；`$active`
-解析后与同表授权共同生效。只读字段不会因另一条授权包含写操作而获得写权限。
+安装并启用插件，即信任它通过正式 API 访问当前工作区登记的普通业务表，包括其它插件创建的表以及后来增加的表和字段。旧包的 `permissions.data` 仅供兼容读取。模型绑定提供业务语义，字段写保护、行守卫和事务规则继续约束写入。
 
 先协商 `accepts: ["vibetable.plugin-data.v2"]`，用元数据的 `collection` 和 `fieldId` 查询。
 显示名不保证唯一，不能直接作为查询标识符。示例 ERP 会检查显示名唯一后映射为稳定 ID。
@@ -122,11 +121,11 @@ for await (const page of api.data.pages(query, abortController.signal)) {
 `query()` 单页最多 200 条。`totalRows` 是表总行数，`filteredRows` 是筛选后行数，`items.length`
 只是当前页条数。`ids` 最多 200 个；继续页使用 opaque 单次游标，不允许把游标存成持久分页位置。
 排序、筛选能力以字段的 `sortable` / `filterOperators` 为准。computed 值包含 `{state,value,fresh}`；
-关联值是原始 ID，不自动展开未授权表。
+关联值是原始 ID，不自动展开其它表。
 
 ## 保存订单：单表原子写入
 
-以下 `orders`、`productFieldId` 等必须来自真实授权元数据，金额按非负安全整数“分”保存。
+以下 `orders`、`productFieldId` 等必须来自业务表元数据，金额按非负安全整数“分”保存。
 
 ```ts
 const quantity = 2;
@@ -201,7 +200,7 @@ Host 将确认的版本传给 commit，Go 在同一业务事务内核对该版�
 变化报 `transaction.plan_stale`，整笔拒绝。SDK 不自动刷新；影响预览不替代提交时的完整余额等规则检查。
 旧 ID 缺失或恢复围栏失效返回 `unknown`，不会重新签发。`transaction.status({requestId}, signal?)`
 在当前授权下返回 `prepared`、原 `applied`（包含稳定 `newIds` 和逐表逐行回执）或 `unknown`。
-同一安装的模型与规则仅追加定义，并保留原先涉及的物理绑定和读取权限时，可按原 ID 查询已应用回执。升级前的待提交计划须重新预览并确认。
+同一安装的模型与规则仅追加定义，并保留原先涉及的物理绑定时，可按原 ID 查询已应用回执。升级前的待提交计划须重新预览并确认。
 关闭再开、丢失 acknowledgement 或收到 `plugin_commit_unknown` 后只查询原 ID；SDK 从不自动
 重试 submit，不以 `unknown` 换 key 补交。用户拒绝确认返回 null；迟到取消和后续通知失败不撤回
 已确认成功。每次 Host task 独立于持久业务 requestId，任务列表不会把并发操作合并成一个任务。
@@ -211,10 +210,7 @@ Host 将确认的版本传给 commit，Go 在同一业务事务内核对该版�
 API 3.x 增量能力 `vibetable.plugin-dataset.v1` 提供同一短事务中的 1–3 表只读投影。
 需要该能力的 manifest 可声明 `compatibility.dataset: "vibetable.plugin-dataset.v1"`；SDK
 `dataset.open` 协商精确 contract，不兼容的 Host 明确报 `plugin_api_unsupported`。Host 产品版本
-不用于推断该能力是否存在。数据集不增加权限：复用 `data` 或已确认模型的 `read/query` 授权，
-字段使用显式 canonical ID，不把用户后来添加的字段自动并入结果。
-数据集要求显式字段授权或受控模型角色；仅有 `*`/`$configured` 通配符的单表授权不能开集，
-旧单表查询继续沿用原语义。
+不用于推断该能力是否存在。通过登记的业务表和显式 canonical 字段 ID 打开数据集，结果仅包含请求的投影。
 
 ```ts
 const dataset = await api.dataset.open({
@@ -237,8 +233,7 @@ try {
 ```
 
 源查询复用既有 filters/sorts/ids，不接受 cursor/pageSize、SQL、join 或新查询 DSL；分组和
-求和字段必须显式出现在投影中。关系仅返回原始 ID，目标表及其 ID 也必须获准；本地公式递归
-核对依赖字段授权。跨表公式、lookup、关系路径计算及 computed 筛选明确报
+求和字段必须出现在投影中。关系返回原始 ID，本地公式递归核对有效依赖。跨表公式、lookup、关系路径计算及 computed 筛选报
 `plugin_dataset_computed_unsupported` 或既有 computed unsupported 错误，不回退原始 label。
 
 金额与受保护事务共用整数系数：`decimalText` 保存定标十进制文本，`integerUnits` 保存安全
@@ -256,7 +251,7 @@ CSV 仅对这些字段解封 computed envelope；普通 JSON 即使含 `fresh`�
 完整 Go JSON（范围、版本、明细和分组汇总）还必须≤512 KiB，超限拒绝开集，不返回截断的完整结果。
 Host 按桥接 JSON 的实际编码为每页预留回包空间。多字节内容可能使每页少于请求行数，调用方沿 `nextOffset` 继续读取。单行、摘要或校验请求超过帧预算时，开集返回 `plugin_dataset_limit`。
 Host 每页面最多 2 个（后台预热帧每帧 1 个，4 帧合计不超过全局）、全局最多 8 个快照，5 分钟到期；每页最多 200 行。每次 page/summary/export
-均由 Go 核验安装、权限闭包及全部来源版本；并发 CRUD、schema、clock 或 computed 变化报
+均由 Go 核验安装、业务表和字段及全部来源版本；并发 CRUD、schema、clock 或 computed 变化报
 `plugin_dataset_stale`。请明确标记旧展示失效，并由用户显式重开数据集，不拼接新旧页。
 
 CSV 直接消费同一不可变数据集，继续使用 `files:["pickWrite"]` 的原生选择及原子文件替换，保存前
@@ -275,7 +270,7 @@ S57 只在受控真实桌面 runner 执行，本地合同测试不替代真实�
 ## 批量版本核对：data.versions
 
 API 3.x 增量能力 `vibetable.plugin-data-versions.v1` 在**同一个权威事务**内完成当前安装校验
-（action/entry 绑定、安装修订、模型绑定诊断）、全部来源授权以及每来源的 canonical 表/数据版本，
+（action/entry 绑定和安装修订）、来源登记以及每来源的 canonical 表/数据版本，
 最多 64 个来源（现有 40 表场景单批完成）。它只读元数据：不读业务行、不翻 dataset 页、不碰游标；
 版本未变时不产生额外读取，因此适合插件在复用已加载数据前一次核对“是否仍然一致”。
 旧 Host 明确报 `plugin_api_unsupported`；权限、损坏或身份失败保留各自错误码，不回退到其它解析路径。
@@ -285,7 +280,7 @@ const request = {
   contract: "vibetable.plugin-data-versions.v1" as const,
   sources: entities.map(entity => ({
     collection: entity.collection,
-    // 显式传入该实体实际复用的字段投影；授权收窄后整批失败，而不是让旧列“看似未变”。
+    // 显式传入该实体实际复用的字段投影；字段被移除时整批失败。
     fields: ["id", ...entity.fieldIds],
   })),
 };
@@ -303,11 +298,7 @@ if (after.stale!.length) throw new Error("读取期间来源已变化，请重�
 - `versions` 省略时只读取；传入时回复额外带 `stale`（与传入版本不同的来源列表）。失败不返回部分结果。
 - 每来源 1–64 个字段、ID ≤128 字节。重复 JSON 成员、重复 collection 或字段、关系路径（含 `.`）、
   键名大小写不符、未知键、超限或不完整的 prior 版本在**任何读取之前**整批报 `plugin_capability_invalid`。
-- 任一来源、投影字段或同表公式依赖缺少当前 `read`+`query` 授权（含未知字段、仅写授权）整批报 `plugin_read_denied`。
-  授权在存在性检查之前核对，因此未授权的表与不存在的表失败方式相同，不能用于探测表是否存在。
-  Lookup 或无法确认依赖授权的公式（例如跨表公式）整批报 `plugin_query_computed_unsupported`。
-  已授权但表或版本元数据不可用时报 `plugin_query_failed`，安装修订过期报 `plugin_cursor_stale`。
-  当前模型绑定与宿主字段不再匹配时，整批报 `plugin_model_binding_stale`。
+- 来源必须是当前工作区的业务表。未知投影字段报 `plugin_read_denied`。Lookup 和跨表公式报 `plugin_query_computed_unsupported`。缺少表或版本元数据报 `plugin_query_failed`，旧安装修订报 `plugin_cursor_stale`。
   投影公式尚未就绪或缺少有效的定义版本时，整批报 `plugin_query_failed`；读取方可在计算完成后重新核对。
 - 整批固定一次公式求值时刻并共享依赖图缓存。`clockPeriod` 只反映投影中公式及其同表依赖引用的时钟。
   单个来源没有时钟引用时为 `""`。
@@ -316,7 +307,7 @@ if (after.stale!.length) throw new Error("读取期间来源已变化，请重�
 
 API 3.x 增量能力 `vibetable.plugin-snapshot.v1`（私有 wire `snapshot.open` / `snapshot.page` /
 `snapshot.readBatch` / `snapshot.release`，Host→Go `snapshot.validate`）。它解决“40 个来源要一个读取点”的问题：Go 在**一个**
-只读事务内固定求值时刻，按插件授权逐来源读取精确投影（含 ids/filters/sorts）、行身份与 rowGuard，
+只读事务内固定求值时刻，逐来源按 Schema 读取精确投影（含 ids/filters/sorts）、行身份与 rowGuard，
 产出与 `data.versions` 逐字相同的版本向量；**事务关闭之后** Host 才发出句柄。之后每一页/每一批都来自这份
 有界内存快照，不会混入更新行，也不会因为单纯数据写入而失效。
 
@@ -368,24 +359,7 @@ try {
   fail-closed：chunk 必须从请求位置起逐来源铺满（无跳过）、中途截断的 chunk 必须是最后一个且非空、总行数
   ≤200、`next` 必须等于由 chunk 推导出的位置、`versions` 全量 `sameDataVersion` 核对，否则 `plugin_transport_failed`。
   已交付的批次整体归调用者持有。
-- 校验语义：每页/每批前 Host 调 `snapshot.validate`，Go 重新核对当前安装/会话、每来源**现行**授权与投影，
-  并比对每来源 `schemaRevision`；**不比对** `dataRevision` 与 `clockPeriod`（它们依赖求值时刻，比对会产生
-  伪失效）。因此：单纯数据写入不会使句柄失效，也不会让合法分页拿到新行；结构变更报 `plugin_snapshot_stale`；
-  授权收窄报 `plugin_read_denied`；安装修订过期报 `plugin_cursor_stale`；会话/页面离开报 `plugin_session_stale`。
-  **模型绑定身份**：Go→Host 的 open 回执带一个 Host-only 的 `binding`（完成模型记录的审计序号，正整数；无完成记录为
-  `null`），在 open 事务内固定，Host 不会把它中继给插件（插件的 open 回执没有该键）。每次 validate 请求原样回传
-  `binding`，Go 在同一授权事务内重新解析完成记录并比对序号：记录不同（即使安装修订、结构修订未变、投影仍可读）、
-  一方为 `null`、回传缺失或形状不是正整数/null，都是 `plugin_snapshot_stale` / `plugin_capability_invalid`，
-  因此句柄不会跨越它被打开时的模型绑定变更而存活，绑定改回原模型也不会让旧句柄复活。
-  validate 回复必须是显式 `valid: true`，否则 Host 视为 `plugin_snapshot_stale` 并丢弃句柄；回复同时携带 `identity`
-  （按来源的“现行可读 `id`”布尔表），Host 据此决定本页/本批是否交付 `rowGuards`——与 `data.query` 一致：只要 `id`
-  当前可读就按行 id 键入，不管投影是否含 `id`；Go 物化的语料里每个来源保存与 `items` 对齐的 `[id, digest]` 数组
-  （open 时未获 `id` 授权的行为 null，且不为这些行加载守卫记录），所以任意 offset 都能同步切片行与守卫，而 `items` 永远不会多出未投影的 `id`。
-  Host 在 validate 往返之后再次核对句柄仍在且未过绝对过期才切片；在背书之后、切片交付之前发生的取消同样回收**已存在**的句柄。
-  任一失败整页失败、不返回部分结果，并释放该句柄。普通来源（无模型绑定、无计算投影、所用字段全部按
-  canonical ID 授权且含 `id`）走一条批量 SQL 的快路径（40 来源 0 次 Describe）；其它来源回退完整 Describe+授权路径。
-  所用字段与 `data.query` 归一化完全相同：投影、排序、筛选叶子字段需授权（筛选组只是结构，不是读取），
-  显式 `ids` 还要求 `id` 授权，且每次校验都重新核对。
+- 每页和每批交付前，Host 重新核对会话、安装、句柄及有效期。Go 核对各来源的 schemaRevision，普通投影批量读取结构版本，计算投影同时核对依赖。结构变化返回 `plugin_snapshot_stale`，会话退休返回 `plugin_session_stale`。快照固定原始行、投影和对齐的 [id, digest] 守卫，后续行写入不会改变当前分页。当前 Host-only binding 为 null。旧模型序号使句柄失效，需要重新打开。
 - 限制（在任何读取之前拒绝）：1–64 个来源、每来源 1–64 字段、ID ≤128 字节、ids ≤200、
   总行 ≤4096、语料编码 ≤512 KiB（items+rowGuards+versions）、每批 ≤200 行且整批（chunk 容器与固定成员 + items+rowGuards + 分隔符）≤256 KiB、每 surface 2 个句柄（后台预热帧 1 个）、全局 8 个、
   打开后 300 秒绝对过期。字节预算以 **bridge 实际编码**计量（默认 JSON 编码器把 CJK 与 HTML 敏感字符转义为
@@ -399,16 +373,7 @@ try {
   行/字节/句柄预算报 `plugin_snapshot_limit`；ids 超限报 `plugin_query_limit`；形状错误（未知键、重复来源、
   `$` 别名、关系路径、显式 null、来源 query 内出现 `cursor`/`pageSize`（SDK 本地以同一错误码先行拒绝，不上 wire）、
   open 带 versions / open 带 binding / validate 缺 versions / validate 缺 binding）报 `plugin_capability_invalid`。
-  授权与计算规则与 `data.versions` 相同（未就绪计算 `plugin_query_failed`），但快照只以**明确字段**的 read/query 授权为依据：
-  按来源的具体表解析（表自身条目，加上该表为当前活动表时的 `$active` 条目，与普通读取的合并规则一致；请求里的
-  `collection` 始终是具体表），含 `*`/`$configured` 的条目整体忽略（其中独有的字段也不补权）——它既不会与同表明确
-  授权合并后整批 `plugin_read_denied`（活动表同时是模型表、清单给的是 `$active: *` 时，按模型的显式授权打开），
-  单独存在时也不构成授权。open、validate、版本向量、同行公式依赖授权与行守卫都基于这同一份授权；普通
-  `describe`/`query`/`data.versions` 仍按合并授权。
-  活动表切换：WPF Host 把 `activeCollection` 绑在会话身份上，绑定变化先对插件报 `plugin_session_stale`；只有 Go 实际
-  收到不同 `activeCollection` 时才按新活动表重新解析——用到因此失去显式授权字段的投影（含经慢路径重算的同行公式
-  依赖）在 open 与 validate 都报 `plugin_read_denied`，仅失去 `id` 的投影 validate 仍为 `valid: true`、`identity: false`
-  （守卫不再下发）。
+  工作区和活动表上下文由 Host 绑定。当前安装可以读取所有登记业务表的显式投影，快照按与 data.versions 相同的规则检查计算依赖。
 - 旧 Host 报 `plugin_api_unsupported`；SDK 不做任何本地模拟，离线宿主需显式 `snapshotAdapter`。
 - 与 `data.versions` 的关系：`snapshot.versions` 深等于同一时刻、同一投影的 `data.versions` 回复；快照
   关闭后需要复用已加载数据时，仍按 `data.versions` 回传核对。
@@ -433,7 +398,7 @@ if (task) {
 
 | 情况 | 处理 |
 | --- | --- |
-| `plugin_read_denied` / `plugin_write_denied` | 检查 manifest、当前安装授权、动作风险；不能回退内部接口 |
+| `plugin_read_denied` / `plugin_write_denied` | 检查当前安装、业务资源类别、字段和写入约束；不能回退内部接口 |
 | `plugin_cursor_stale` / `query.cursor_stale` / `plugin_plan_stale` | 丢弃旧查询或计划，刷新后由用户重新操作 |
 | `mutation.digest_conflict` | 记录被修改，刷新并保留用户意图，不强制覆盖 |
 | `plugin_cancel_requested` | 显示取消；不得据此假设已完成的写入回滚 |

@@ -48,7 +48,7 @@ type pluginDatasetRequest struct {
 }
 
 // A projected computed value or watermark can disclose its entire dependency
-// closure. Only a same-row formula with grants for every operand is provable here.
+// closure. Only same-row formulas with resolvable business field operands are supported here.
 func pluginComputedAuthorizer(table schemaexecution.Table, allowed map[string]string, unsupported string, onRelation func(v2.FieldDefinition) error) func(string) error {
 	checked := map[string]bool{}
 	var authorize func(string) error
@@ -99,10 +99,6 @@ func executePluginDataset(ctx context.Context, tx core.App, source *queryschema.
 			return nil, pluginDataError("plugin_capability_invalid")
 		}
 		seen[r.Collection] = true
-		grant := installed.explicitReadGrant(r.Collection, active)
-		if grant == nil {
-			return nil, pluginDataError("plugin_read_denied")
-		}
 		// Dataset bindings are explicit canonical fields: extensions never join implicitly.
 		for _, id := range append(append([]string{}, item.GroupBy...), datasetSumFields(item.Sums)...) {
 			if !pluginHas(r.Fields, id) {
@@ -114,7 +110,7 @@ func executePluginDataset(ctx context.Context, tx core.App, source *queryschema.
 				return nil, pluginDataError("plugin_dataset_decimal_invalid")
 			}
 		}
-		scoped := &pluginQuerySource{source: source, grant: *grant, request: r, readonly: true}
+		scoped := &pluginQuerySource{source: source, request: r, readonly: true}
 		d, schema, err := scoped.DescribeSelectionTable(ctx, tx, r.Collection)
 		if err != nil {
 			return nil, err
@@ -136,12 +132,8 @@ func executePluginDataset(ctx context.Context, tx core.App, source *queryschema.
 		}
 		authorize := pluginComputedAuthorizer(table, scoped.names, "plugin_dataset_computed_unsupported", func(field v2.FieldDefinition) error {
 			target := field.Relation.TargetTableID
-			targetGrant := installed.explicitReadGrant(target, active)
-			if targetGrant == nil {
-				return pluginDataError("plugin_read_denied")
-			}
 			t, err := schemaexecution.Describe(ctx, tx, target)
-			if err != nil || pluginAllowed(*targetGrant, t.Snapshot)["id"] == "" {
+			if err != nil {
 				return pluginDataError("plugin_read_denied")
 			}
 			if _, exists := versions[target]; !exists {

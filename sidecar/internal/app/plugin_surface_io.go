@@ -32,27 +32,6 @@ func surfaceIOOwner(input pluginSurfaceAPIRequest) string {
 	return strings.Join([]string{input.InstallationID, input.PluginID, input.PackageHash, input.ActionID, input.Entry, input.ProjectKey, input.SurfaceToken, strconv.FormatInt(input.InstallationRevision, 10), strconv.FormatUint(input.SessionEpoch, 10)}, "\x00")
 }
 
-func surfaceIOGrant(installed pluginSurfaceInstallation, input pluginSurfaceAPIRequest, table, operation string) *pluginReadGrant {
-	return installed.grantFor(table, input.ActiveCollection, operation)
-}
-
-func surfaceImportGrant(installed pluginSurfaceInstallation, input pluginSurfaceAPIRequest, table, mode string) *pluginReadGrant {
-	create := surfaceIOGrant(installed, input, table, "create")
-	if mode != "upsert" {
-		return create
-	}
-	update := surfaceIOGrant(installed, input, table, "update")
-	if create == nil {
-		return update
-	}
-	if update == nil {
-		return create
-	}
-	merged := *create
-	merged.Fields = append(append([]string{}, create.Fields...), update.Fields...)
-	return &merged
-}
-
 func (ports *pluginSurfaceIO) cleanupImport(input pluginSurfaceAPIRequest) (any, error) {
 	if ports == nil || ports.plans == nil {
 		return nil, pluginDataError("plugin_api_unsupported")
@@ -118,7 +97,7 @@ func executeSurfaceIO(ctx context.Context, app core.App, source *queryschema.Sou
 	var pendingMint *importPlanMintRequest
 	var pendingPlan json.RawMessage
 	err := app.RunInTransaction(func(tx core.App) error {
-		installed, err := surfaceInstallation(ctx, tx, workspace, input)
+		_, err := surfaceInstallation(ctx, tx, workspace, input)
 		if err != nil {
 			return err
 		}
@@ -130,29 +109,18 @@ func executeSurfaceIO(ctx context.Context, app core.App, source *queryschema.Sou
 			if decodePluginParams(input.Request, &request) != nil {
 				return pluginDataError("plugin_capability_invalid")
 			}
-			grant := installed.grant(request.Collection, input.ActiveCollection)
-			if input.Method == "data.ioRelations" {
-				grant = surfaceImportGrant(installed, input, request.Collection, "upsert")
-			}
-			if grant == nil {
-				return pluginDataError("plugin_read_denied")
-			}
 			table, err := schemaexecution.Describe(ctx, tx, request.Collection)
 			if err != nil {
 				return err
 			}
-			allowed := pluginAllowed(*grant, table.Snapshot)
 			items := []any{}
 			for _, field := range table.Snapshot.Fields {
 				id := field.Identity.FieldID
-				if allowed[id] == "" {
-					continue
-				}
 				if input.Method == "data.ioTargetSchema" {
 					items = append(items, map[string]any{"identity": map[string]any{"fieldId": id, "physicalName": id}, "constraints": field.Constraints})
 					continue
 				}
-				if field.Relation != nil && installed.grant(field.Relation.TargetTableID, input.ActiveCollection) != nil {
+				if field.Relation != nil {
 					items = append(items, map[string]any{"relationId": request.Collection + "." + id, "sourceTableId": request.Collection, "physicalName": id, "cardinality": field.Relation.Cardinality, "targetTableId": field.Relation.TargetTableID})
 				}
 			}
@@ -172,34 +140,11 @@ func executeSurfaceIO(ctx context.Context, app core.App, source *queryschema.Sou
 			if decodePluginParams(input.Request, &request) != nil || !pluginHas([]string{"read", "create", "update"}, request.Operation) {
 				return pluginDataError("plugin_capability_invalid")
 			}
-			grant := surfaceIOGrant(installed, input, request.Collection, request.Operation)
-			if request.Operation == "create" {
-				grant = surfaceImportGrant(installed, input, request.Collection, request.Mode)
-			}
-			if grant == nil || request.Operation == "read" && installed.grant(request.Collection, input.ActiveCollection) == nil {
-				return pluginDataError("plugin_read_denied")
-			}
 			table, err := schemaexecution.Describe(ctx, tx, request.Collection)
 			if err != nil {
 				return pluginDataError("plugin_read_denied")
 			}
-			allowed := pluginAllowed(*grant, table.Snapshot)
-			// Upsert imports see the union of the create and update grants for
-			// visibility, but each writable column list must follow its own
-			// operation grant; the union in both lists would advertise fields the
-			// authoritative per-operation plan authorization rejects.
-			createAllowed := allowed
-			updateAllowed := allowed
-			if request.Operation == "create" && request.Mode == "upsert" {
-				createAllowed = map[string]string{}
-				if create := surfaceIOGrant(installed, input, request.Collection, "create"); create != nil {
-					createAllowed = pluginAllowed(*create, table.Snapshot)
-				}
-				updateAllowed = map[string]string{}
-				if update := surfaceIOGrant(installed, input, request.Collection, "update"); update != nil {
-					updateAllowed = pluginAllowed(*update, table.Snapshot)
-				}
-			}
+			allowed := pluginFieldNames(table.Snapshot)
 			fields := []string{"id"}
 			schemas := map[string]any{}
 			createWritable := []string{}
@@ -207,12 +152,9 @@ func executeSurfaceIO(ctx context.Context, app core.App, source *queryschema.Sou
 			relations := []any{}
 			for _, field := range table.Snapshot.Fields {
 				id := field.Identity.FieldID
-				if allowed[id] == "" {
-					continue
-				}
 				fields = append(fields, id)
 				schemas[id] = map[string]any{"dataType": field.LogicalType, "displayName": field.DisplayName}
-				if field.Relation != nil && installed.grant(field.Relation.TargetTableID, input.ActiveCollection) != nil {
+				if field.Relation != nil {
 					kind := "m2o"
 					if field.Relation.Cardinality != "one" {
 						kind = "m2m"
@@ -222,12 +164,8 @@ func executeSurfaceIO(ctx context.Context, app core.App, source *queryschema.Sou
 				if describeFieldReadonly(table.Snapshot, field) {
 					continue
 				}
-				if createAllowed[id] != "" {
-					createWritable = append(createWritable, id)
-				}
-				if updateAllowed[id] != "" {
-					updateWritable = append(updateWritable, id)
-				}
+				createWritable = append(createWritable, id)
+				updateWritable = append(updateWritable, id)
 			}
 			if request.Operation == "read" {
 				if len(request.Fields) == 0 || len(request.Fields) > 256 {
@@ -259,54 +197,28 @@ func executeSurfaceIO(ctx context.Context, app core.App, source *queryschema.Sou
 				request.Mode == "upsert" && (request.UpsertKey == nil || *request.UpsertKey == "") {
 				return pluginDataError("plugin_capability_invalid")
 			}
-			grant := surfaceImportGrant(installed, input, request.Collection, request.Mode)
-			if grant == nil || installed.ActionRisk == "read" {
-				return pluginDataError("plugin_write_denied")
-			}
 			table, err := schemaexecution.Describe(ctx, tx, request.Collection)
 			if err != nil {
 				return err
 			}
-			allowed := pluginAllowed(*grant, table.Snapshot)
+			allowed := pluginFieldNames(table.Snapshot)
 			// In upsert mode the row mode must follow the actual match, exactly like
 			// import.mint: only a row that matches an existing record updates with
 			// partial values; every new row is an insert, so a missing required field
 			// becomes a checkable preview diagnostic instead of a request failure.
-			// Each row is then authorized against its actual operation grant: a
-			// matched row needs the update grant and a new row needs the create
-			// grant, so a missing operation grant or a field outside that grant
-			// becomes a checkable row diagnostic; import.mint keeps its own
-			// authoritative per-operation rejection and is not loosened here.
-			var createGrant, updateGrant *pluginReadGrant
-			createAllowed := allowed
-			updateAllowed := allowed
-			if request.Mode == "upsert" {
-				createAllowed, updateAllowed = map[string]string{}, map[string]string{}
-				if createGrant = surfaceIOGrant(installed, input, request.Collection, "create"); createGrant != nil {
-					createAllowed = pluginAllowed(*createGrant, table.Snapshot)
-				}
-				if updateGrant = surfaceIOGrant(installed, input, request.Collection, "update"); updateGrant != nil {
-					updateAllowed = pluginAllowed(*updateGrant, table.Snapshot)
-				}
-			}
 			var keyField v2.FieldDefinition
 			if request.Mode == "upsert" {
-				if installed.grant(request.Collection, input.ActiveCollection) == nil {
-					return pluginDataError("plugin_write_denied")
-				}
 				field, ok := table.Field(*request.UpsertKey)
-				readAllowed := pluginAllowed(*installed.grant(request.Collection, input.ActiveCollection), table.Snapshot)
-				if !ok || !field.Constraints.Unique.Enabled || readAllowed[field.Identity.FieldID] == "" || readAllowed["id"] == "" {
+				if !ok || !field.Constraints.Unique.Enabled {
 					return pluginDataError("plugin_write_denied")
 				}
 				keyField = field
 			}
 			preview := importvalue.Request{Contract: importvalue.Contract, TableID: request.Collection, SchemaRevision: request.SchemaRevision, Rows: []importvalue.Row{}}
-			modes := make([]fieldvalue.WriteMode, 0, len(request.Rows))
 			for _, row := range request.Rows {
 				for key := range row {
 					field, ok := table.Field(key)
-					if !ok || allowed[field.Identity.FieldID] == "" || field.Relation != nil && installed.grant(field.Relation.TargetTableID, input.ActiveCollection) == nil {
+					if !ok || allowed[field.Identity.FieldID] == "" {
 						return pluginDataError("plugin_write_denied")
 					}
 				}
@@ -328,46 +240,11 @@ func executeSurfaceIO(ctx context.Context, app core.App, source *queryschema.Sou
 						mode = fieldvalue.Insert
 					}
 				}
-				modes = append(modes, mode)
 				preview.Rows = append(preview.Rows, importvalue.Row{Values: row, Mode: mode})
 			}
 			normalized, err := importvalue.New(fieldchange.NewCatalog(tx)).Preview(ctx, preview)
 			if err != nil {
 				return err
-			}
-			if request.Mode == "upsert" {
-				for index := range normalized.Rows {
-					operation := "update"
-					rowAllowed, rowGrant := updateAllowed, updateGrant
-					if modes[index] == fieldvalue.Insert {
-						operation, rowAllowed, rowGrant = "create", createAllowed, createGrant
-					}
-					if rowGrant == nil {
-						normalized.Rows[index].Diagnostics = append(normalized.Rows[index].Diagnostics, importvalue.Diagnostic{
-							Field: *request.UpsertKey, Code: "import.operation.denied",
-							Message: "row requires the " + operation + " grant, which is not authorized",
-						})
-						continue
-					}
-					for key := range request.Rows[index] {
-						field, _ := table.Field(key)
-						if rowAllowed[field.Identity.FieldID] == "" {
-							normalized.Rows[index].Diagnostics = append(normalized.Rows[index].Diagnostics, importvalue.Diagnostic{
-								Field: field.Identity.FieldID, Code: "field.grant.denied",
-								Message: "field is not authorized by the " + operation + " grant",
-							})
-						}
-					}
-				}
-			}
-			for _, row := range normalized.Rows {
-				for _, diagnostic := range row.Diagnostics {
-					if allowed[diagnostic.Field] == "" {
-						if field, ok := table.Field(diagnostic.Field); !ok || allowed[field.Identity.FieldID] == "" {
-							return pluginDataError("plugin_write_denied")
-						}
-					}
-				}
 			}
 			result = normalized
 			return nil
@@ -400,11 +277,7 @@ func executeSurfaceIO(ctx context.Context, app core.App, source *queryschema.Sou
 				}
 			}
 			if invalid {
-				grant := surfaceImportGrant(installed, input, request.Collection, request.Mode)
-				if grant == nil || installed.ActionRisk == "read" {
-					return pluginDataError("plugin_write_denied")
-				}
-				allowed := pluginAllowed(*grant, table.Snapshot)
+				allowed := pluginFieldNames(table.Snapshot)
 				for _, raw := range request.Rows {
 					var row struct {
 						Values map[string]any `json:"values"`
@@ -440,12 +313,11 @@ func executeSurfaceIO(ctx context.Context, app core.App, source *queryschema.Sou
 				}
 				operation := map[string]any{"kind": "create", "values": row.Values}
 				if request.Mode == "upsert" {
-					if request.UpsertKey == nil || installed.grant(request.Collection, input.ActiveCollection) == nil {
+					if request.UpsertKey == nil {
 						return pluginDataError("plugin_write_denied")
 					}
 					field, ok := table.Field(*request.UpsertKey)
-					readAllowed := pluginAllowed(*installed.grant(request.Collection, input.ActiveCollection), table.Snapshot)
-					if !ok || !field.Constraints.Unique.Enabled || readAllowed[field.Identity.FieldID] == "" || readAllowed["id"] == "" {
+					if !ok || !field.Constraints.Unique.Enabled {
 						return pluginDataError("plugin_write_denied")
 					}
 					value, present := row.Values[*request.UpsertKey]

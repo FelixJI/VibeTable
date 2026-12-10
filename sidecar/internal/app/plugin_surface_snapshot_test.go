@@ -20,9 +20,7 @@ import (
 	"github.com/vibetable/vibetable/sidecar/internal/schemaexecution"
 )
 
-// #590 snapshot fixture reuses the data.versions fixture: every table owns two
-// text fields (name, secret) and one business row, and the plugin is granted
-// id + both fields on every table unless a test installs narrower grants.
+// Snapshot tests reuse the same registered business tables as data.versions.
 
 func snapshotQuery(table versionsTable, fields ...string) pluginQueryRequest {
 	return pluginQueryRequest{Contract: "vibetable.plugin-query.v2", Collection: table.id, Fields: fields}
@@ -51,8 +49,7 @@ func snapshotEchoBinding(request pluginSnapshotRequest, open map[string]any, bin
 	return json.RawMessage(`{"contract":"` + pluginSnapshotContract + `","sources":` + string(sources) + `,"versions":` + string(versions) + `,"binding":` + binding + `}`)
 }
 
-// snapshotBinding reads the Host-only binding member of an open result: the
-// audit sequence of the completed model record the handle was opened under.
+// snapshotBinding checks the binding member retained for Host wire compatibility.
 func snapshotBinding(t *testing.T, open map[string]any) (int64, bool) {
 	t.Helper()
 	switch binding := open["binding"].(type) {
@@ -351,7 +348,7 @@ func (f *versionsFixture) rows(t *testing.T, table versionsTable) []*core.Record
 	return records
 }
 
-func TestPluginSurfaceSnapshotValidateIgnoresWritesButNotSchemaOrGrants(t *testing.T) {
+func TestPluginSurfaceSnapshotValidateIgnoresWritesButRejectsStaleSchemaAndIdentity(t *testing.T) {
 	f := newVersionsFixture(t, 2)
 	f.grantAll(t)
 	request := snapshotRequest(f.snapshotQueries("id", "name")...)
@@ -374,13 +371,15 @@ func TestPluginSurfaceSnapshotValidateIgnoresWritesButNotSchemaOrGrants(t *testi
 	if code != "" || snapshotSource(t, again, f.tables[0].id)["filteredRows"] != int64(2) {
 		t.Fatalf("fresh open missed the write: %+v %q", again, code)
 	}
-	// A narrowed grant fails the page before any row is served.
-	f.regrant(t, []pluginReadGrant{{Collection: f.tables[0].id, Operations: []string{"read", "query"}, Fields: []string{"id"}}})
-	if result, code := f.snapshot(t, f.pb, "snapshot.validate", echo); result != nil || code != "plugin_read_denied" {
-		t.Fatalf("narrowed grant returned %+v, %q", result, code)
+	// A changed package declaration still retires the previous installation revision.
+	f.regrant(t, []pluginReadGrant{{Collection: f.tables[0].id, Operations: []string{"read"}, Fields: []string{"id"}}})
+	f.input.InstallationRevision--
+	if result, code := f.snapshot(t, f.pb, "snapshot.validate", echo); result != nil || code != "plugin_cursor_stale" {
+		t.Fatalf("old installation validated the corpus: %+v, %q", result, code)
 	}
-	if result, code := f.snapshot(t, f.pb, "snapshot.open", request); result != nil || code != "plugin_read_denied" {
-		t.Fatalf("narrowed open returned %+v, %q", result, code)
+	f.input.InstallationRevision++
+	if result, code := f.snapshot(t, f.pb, "snapshot.open", request); code != "" || len(result["sources"].([]any)) != 2 {
+		t.Fatalf("current installation could not reopen its ordinary projections: %+v, %q", result, code)
 	}
 	// The fixture's input now carries the new installation revision; a stale
 	// Host still on the previous revision is told so instead of being served.
@@ -402,17 +401,15 @@ func TestPluginSurfaceSnapshotValidateIgnoresWritesButNotSchemaOrGrants(t *testi
 	if result, code := f.snapshot(t, f.pb, "snapshot.validate", echo); result != nil || code != "plugin_snapshot_stale" {
 		t.Fatalf("schema change returned %+v, %q", result, code)
 	}
-	// Wildcard grants never open snapshots.
+	// A legacy wildcard cannot make an unknown field readable.
 	f.regrant(t, []pluginReadGrant{{Collection: f.tables[0].id, Operations: []string{"read", "query"}, Fields: []string{"*"}}})
-	if result, code := f.snapshot(t, f.pb, "snapshot.open", snapshotRequest(snapshotQuery(f.tables[0], "id", f.tables[0].nameID))); result != nil || code != "plugin_read_denied" {
-		t.Fatalf("wildcard grant returned %+v, %q", result, code)
+	if result, code := f.snapshot(t, f.pb, "snapshot.open", snapshotRequest(snapshotQuery(f.tables[0], "id", "unknown-field"))); result != nil || code != "plugin_read_denied" {
+		t.Fatalf("unknown field returned %+v, %q", result, code)
 	}
 }
 
-// Groups are structure, not reads: exactly like data.query only the leaves of a
-// filter tree need a grant, a group node's own field is ignored, and a leaf's
-// grant is checked at open and again by the fast path before every page.
-func TestPluginSurfaceSnapshotGroupedFiltersFollowQueryGrants(t *testing.T) {
+// Snapshot filters share data.query filter semantics, including nested groups.
+func TestPluginSurfaceSnapshotGroupedFiltersFollowQuery(t *testing.T) {
 	f := newVersionsFixture(t, 1)
 	f.grantAll(t)
 	table := f.tables[0]
@@ -450,19 +447,19 @@ func TestPluginSurfaceSnapshotGroupedFiltersFollowQueryGrants(t *testing.T) {
 			t.Fatalf("grouped filter took the describe path: %s", statement.statement)
 		}
 	}
-	// Narrowing a leaf's grant anywhere in the tree fails the page.
+	// Narrow historical metadata does not remove a predicate from the business schema.
 	f.regrant(t, []pluginReadGrant{{Collection: table.id, Operations: []string{"read", "query"}, Fields: []string{"id", table.nameID}}})
-	if result, code := f.snapshot(t, f.pb, "snapshot.validate", snapshotEchoRequest(snapshotRequest(grouped), open)); result != nil || code != "plugin_read_denied" {
-		t.Fatalf("narrowed leaf grant returned %+v, %q", result, code)
+	if result, code := f.snapshot(t, f.pb, "snapshot.validate", snapshotEchoRequest(snapshotRequest(grouped), open)); code != "" || result["valid"] != true {
+		t.Fatalf("ordinary predicate failed under current installation: %+v, %q", result, code)
 	}
-	// A hidden leaf denies the open at any depth.
+	// An unknown field rejects the open at any depth.
 	deep := snapshotQuery(table, "id", table.nameID)
 	deep.Filters = []query.FilterExpression{{Filters: []query.FilterExpression{{GroupLogic: query.LogicOr, Filters: []query.FilterExpression{
 		{Field: table.nameID, Operator: query.OperatorEqual, Value: "row-1"},
-		{Field: table.secretID, Operator: query.OperatorEqual, Value: "secret-1"},
+		{Field: "unknown-field", Operator: query.OperatorEqual, Value: "secret-1"},
 	}}}}}
 	if result, code := f.snapshot(t, f.pb, "snapshot.open", snapshotRequest(deep)); result != nil || code != "plugin_read_denied" {
-		t.Fatalf("hidden nested leaf returned %+v, %q", result, code)
+		t.Fatalf("unknown nested leaf returned %+v, %q", result, code)
 	}
 	// A group node cannot double as a predicate: the shared query compiler
 	// rejects it, so a group's own field is never a read to authorize.
@@ -473,48 +470,49 @@ func TestPluginSurfaceSnapshotGroupedFiltersFollowQueryGrants(t *testing.T) {
 	}
 }
 
-// ids is an id filter: it needs the id grant at open (like data.query) and,
-// because snapshotUsedFields now lists it, again before every page even when
-// id is not projected and the source takes the fast path.
-func TestPluginSurfaceSnapshotIdsNeedTheIdGrantOnEveryPage(t *testing.T) {
+func TestPluginSurfaceSnapshotIDsFilterWithoutExpandingProjection(t *testing.T) {
 	f := newVersionsFixture(t, 1)
 	table := f.tables[0]
 	for i := 1; i <= 3; i++ {
 		f.addRow(t, table, fmt.Sprintf("row-%d", i), fmt.Sprintf("secret-%d", i))
 	}
-	ids := []string{}
-	for _, row := range f.rows(t, table) {
-		ids = append(ids, row.Id)
-	}
+	rows := f.rows(t, table)
+	ids := []string{rows[0].Id, rows[2].Id}
 	byID := snapshotQuery(table, table.nameID)
 	byID.IDs = &ids
-	// Without the id grant the open is denied: the ids filter reads id.
-	f.regrant(t, []pluginReadGrant{{Collection: table.id, Operations: []string{"read", "query"}, Fields: []string{table.nameID}}})
-	if result, code := f.snapshot(t, f.pb, "snapshot.open", snapshotRequest(byID)); result != nil || code != "plugin_read_denied" {
-		t.Fatalf("ids without id grant returned %+v, %q", result, code)
+	f.regrant(t, []pluginReadGrant{{Collection: table.id, Operations: []string{"read"}, Fields: []string{table.nameID}}})
+	opened, code := f.snapshot(t, f.pb, "snapshot.open", snapshotRequest(byID))
+	if code != "" {
+		t.Fatalf("ID filter under narrow legacy metadata: %q", code)
 	}
-	f.grantAll(t)
-	open, code := f.snapshot(t, f.pb, "snapshot.open", snapshotRequest(byID))
-	if code != "" || snapshotSource(t, open, table.id)["filteredRows"] != int64(4) {
-		t.Fatalf("ids open: %+v %q", open, code)
+	source := snapshotSource(t, opened, table.id)
+	items := source["items"].([]map[string]any)
+	guards := snapshotGuards(source)
+	if len(items) != len(ids) || len(guards) != len(ids) {
+		t.Fatalf("ID filter returned the wrong rows: %+v", source)
 	}
-	// Revoking only id leaves the projection (name) readable but fails the
-	// page: the ids filter may not be evaluated without a current id grant.
-	f.regrant(t, []pluginReadGrant{{Collection: table.id, Operations: []string{"read", "query"}, Fields: []string{table.nameID}}})
-	if result, code := f.snapshot(t, f.pb, "snapshot.validate", snapshotEchoRequest(snapshotRequest(byID), open)); result != nil || code != "plugin_read_denied" {
-		t.Fatalf("revoked id grant returned %+v, %q", result, code)
+	for _, id := range ids {
+		if guards[id] == nil {
+			t.Fatalf("ID filter lost guard for %s", id)
+		}
 	}
-	// Granting id back validates the same handle again.
-	f.grantAll(t)
-	if result, code := f.snapshot(t, f.pb, "snapshot.validate", snapshotEchoRequest(snapshotRequest(byID), open)); code != "" || result["valid"] != true {
-		t.Fatalf("restored id grant: %+v %q", result, code)
+	for _, item := range items {
+		if len(item) != 1 || item[table.nameID] == nil {
+			t.Fatalf("ID filter changed the projected fields: %+v", item)
+		}
+	}
+	echo := snapshotEchoRequest(snapshotRequest(byID), opened)
+	if result, code := f.snapshot(t, f.pb, "snapshot.validate", echo); code != "" || result["valid"] != true {
+		t.Fatalf("current install did not validate the ID filter: %+v %q", result, code)
+	}
+	f.regrant(t, nil)
+	f.input.InstallationRevision--
+	if result, code := f.snapshot(t, f.pb, "snapshot.validate", echo); code != "plugin_cursor_stale" || result != nil {
+		t.Fatalf("retired installation reused an ID-filtered snapshot: %+v %q", result, code)
 	}
 }
 
-// validate reports, per source, whether the plugin may currently address rows
-// by id. A projection that does not use id keeps serving pages after id is
-// revoked, but without row guards; the fast path (canonical grants) and the
-// slow path (physical-name grants) agree.
+// Validate reports business row identity for each source independently of projection.
 func TestPluginSurfaceSnapshotValidateReportsRowIdentityPerSource(t *testing.T) {
 	f := newVersionsFixture(t, 2)
 	f.grantAll(t)
@@ -537,34 +535,15 @@ func TestPluginSurfaceSnapshotValidateReportsRowIdentityPerSource(t *testing.T) 
 	if result, code := f.snapshot(t, f.pb, "snapshot.validate", echo); code != "" || !reflect.DeepEqual(result["identity"], map[string]bool{f.tables[0].id: true, f.tables[1].id: true}) {
 		t.Fatalf("identity with full grants: %+v %q", result, code)
 	}
-	// Revoking id on table 0 keeps its pages valid (name only) but leaves no
-	// row identity to serve; table 1, which projects id, is unaffected.
-	f.regrant(t, []pluginReadGrant{{Collection: f.tables[0].id, Operations: []string{"read", "query"}, Fields: []string{f.tables[0].nameID}},
-		{Collection: f.tables[1].id, Operations: []string{"read", "query"}, Fields: []string{"id"}}})
-	result, code := f.snapshot(t, f.pb, "snapshot.validate", echo)
-	if code != "" || result["valid"] != true || !reflect.DeepEqual(result["identity"], map[string]bool{f.tables[0].id: false, f.tables[1].id: true}) {
-		t.Fatalf("identity with revoked id: %+v %q", result, code)
+	f.regrant(t, []pluginReadGrant{{Collection: f.tables[0].id, Operations: []string{"read"}, Fields: []string{f.tables[0].nameID}}})
+	current := f.input
+	f.input.ProjectKey = pluginstore.New(f.pb, "22222222-2222-4222-8222-222222222222").ProjectKey()
+	if result, code := f.snapshot(t, f.pb, "snapshot.validate", echo); result != nil || code != "plugin_read_denied" {
+		t.Fatalf("foreign workspace validated row identities: %+v %q", result, code)
 	}
-	// A corpus opened under the narrowed grant carries no identity at all.
-	open, code = f.snapshot(t, f.pb, "snapshot.open", bare)
-	if code != "" {
-		t.Fatal(code)
-	}
-	if pairs := snapshotSource(t, open, f.tables[0].id)["rowGuards"].([]any); pairs[0] != nil || pairs[1] != nil {
-		t.Fatalf("guards without id grant: %+v", pairs)
-	}
-	echo = snapshotEchoRequest(bare, open)
-	// A physical-name grant takes the slow path and reports the same answer.
-	nameColumn := f.physical(t, f.tables[0], f.tables[0].nameID)
-	f.regrant(t, []pluginReadGrant{{Collection: f.tables[0].id, Operations: []string{"read", "query"}, Fields: []string{"id", nameColumn}},
-		{Collection: f.tables[1].id, Operations: []string{"read", "query"}, Fields: []string{"id"}}})
+	f.input = current
 	if result, code := f.snapshot(t, f.pb, "snapshot.validate", echo); code != "" || !reflect.DeepEqual(result["identity"], map[string]bool{f.tables[0].id: true, f.tables[1].id: true}) {
-		t.Fatalf("slow-path identity: %+v %q", result, code)
-	}
-	f.regrant(t, []pluginReadGrant{{Collection: f.tables[0].id, Operations: []string{"read", "query"}, Fields: []string{nameColumn}},
-		{Collection: f.tables[1].id, Operations: []string{"read", "query"}, Fields: []string{"id"}}})
-	if result, code := f.snapshot(t, f.pb, "snapshot.validate", echo); code != "" || !reflect.DeepEqual(result["identity"], map[string]bool{f.tables[0].id: false, f.tables[1].id: true}) {
-		t.Fatalf("slow-path identity with revoked id: %+v %q", result, code)
+		t.Fatalf("legacy field list changed ordinary row identities: %+v %q", result, code)
 	}
 }
 
@@ -697,8 +676,7 @@ func TestPluginSurfaceSnapshotFortySourcesValidateWithOneBatchedRead(t *testing.
 	if batched != 1 || described != 0 {
 		t.Fatalf("validate replayed per-source describes: batched=%d described=%d", batched, described)
 	}
-	// Physical-name grants take the per-source describe path and still
-	// authorize correctly.
+	// Historical physical-name metadata does not cause per-source describes.
 	nameColumn := f.physical(t, f.tables[0], f.tables[0].nameID)
 	f.regrant(t, []pluginReadGrant{{Collection: f.tables[0].id, Operations: []string{"read", "query"}, Fields: []string{"id", nameColumn}}})
 	single := snapshotRequest(snapshotQuery(f.tables[0], "id", f.tables[0].nameID))
@@ -716,13 +694,13 @@ func TestPluginSurfaceSnapshotFortySourcesValidateWithOneBatchedRead(t *testing.
 			described++
 		}
 	}
-	if described == 0 {
-		t.Fatal("physical-name grant never described the source")
+	if described != 0 {
+		t.Fatal("legacy physical-name metadata caused source describes")
 	}
-	// Removing a field the snapshot projects is denied on the slow path too.
+	// Changing historical metadata leaves the ordinary schema available.
 	f.regrant(t, []pluginReadGrant{{Collection: f.tables[0].id, Operations: []string{"read", "query"}, Fields: []string{"id", f.tables[0].secretPhysical}}})
-	if result, code := f.snapshot(t, hook, "snapshot.validate", snapshotEchoRequest(single, open)); result != nil || code != "plugin_read_denied" {
-		t.Fatalf("physical-name narrowed grant returned %+v, %q", result, code)
+	if result, code := f.snapshot(t, hook, "snapshot.validate", snapshotEchoRequest(single, open)); code != "" || result["valid"] != true {
+		t.Fatalf("legacy physical names blocked current schema: %+v, %q", result, code)
 	}
 	// A schema change behind a physical-name grant is stale too.
 	f.regrant(t, []pluginReadGrant{{Collection: f.tables[0].id, Operations: []string{"read", "query"}, Fields: []string{"id", nameColumn}}})
@@ -791,10 +769,10 @@ func TestPluginSurfaceSnapshotComputedClosureFollowsVersionsSemantics(t *testing
 	if code != "" || !reflect.DeepEqual(open["versions"], versions["versions"]) || len(versionsOf(t, open, table.id).Computed) != 1 {
 		t.Fatalf("computed versions differ: %+v vs %+v (%s)", open["versions"], versions["versions"], code)
 	}
-	// A transitive same-row operand without a grant denies the whole snapshot.
+	// A transitive same-row operand retains ordinary schema semantics.
 	f.regrant(t, []pluginReadGrant{{Collection: table.id, Operations: []string{"read", "query"}, Fields: []string{"id", table.nameID, input.Identity.FieldID, output.Identity.FieldID}}})
-	if result, code := f.snapshot(t, f.pb, "snapshot.open", snapshotRequest(project)); result != nil || code != "plugin_read_denied" {
-		t.Fatalf("missing transitive grant returned %+v, %q", result, code)
+	if result, code := f.snapshot(t, f.pb, "snapshot.open", snapshotRequest(project)); code != "" || result == nil {
+		t.Fatalf("legacy metadata omitted a valid transitive dependency: %+v, %q", result, code)
 	}
 	// An unready computed runtime is plugin_query_failed, exactly like #589.
 	f.regrant(t, []pluginReadGrant{{Collection: table.id, Operations: []string{"read", "query"}, Fields: []string{"id", table.nameID, table.secretID, input.Identity.FieldID, output.Identity.FieldID}}})
@@ -811,90 +789,43 @@ func TestPluginSurfaceSnapshotComputedClosureFollowsVersionsSemantics(t *testing
 	}
 }
 
-// 句柄的绑定身份只有一个值：open 在授权事务内固定最新 completed 记录的审计序号（pluginstore 追加
-// 审计行时按项目分配 MAX(seq)+1，审计行从不改写，序号从不复用），validate 在同一授权事务内重新
-// 解析后比对。合法重映射即使发生在同一安装修订、同一结构修订、投影仍可读时也使旧句柄失效；
-// A→B→A 得到的是新记录，原句柄不会复活；没有 completed 模型时为 null，且 none 只等于 none。
-func TestPluginSurfaceSnapshotBindingFollowsCompletedRecordSequence(t *testing.T) {
-	// 有数据的表不允许重映射字段（plugin_model_history_present），所以合法重映射发生在这张
-	// 尚无业务行的已绑定表上：句柄打开时投影可读，重映射后它仍可读，但授权记录已换。
+func TestPluginSurfaceSnapshotDoesNotReplaySemanticModelBinding(t *testing.T) {
+	// Real remapping is supported for an empty table. It does not change the schema
+	// or the identity of this installation, and the snapshot projects the row key.
 	f := newDataReadFixture(t, false)
-	idGrants := []pluginReadGrant{
-		{Collection: "$active", Operations: []string{"read", "query"}, Fields: []string{"id"}},
-		{Collection: f.mapped.TableID, Operations: []string{"read", "query"}, Fields: []string{"id"}},
-	}
 	request := snapshotRequest(pluginQueryRequest{Contract: "vibetable.plugin-query.v2", Collection: f.mapped.TableID, Fields: []string{"id"}})
-	validate := func(name, want string, open map[string]any) {
-		t.Helper()
-		result, code := f.snapshotCall(t, f.pb, "snapshot.validate", snapshotEchoRequest(request, open))
-		if want == "" {
-			if code != "" || result["valid"] != true {
-				t.Fatalf("%s: %+v %q", name, result, code)
-			}
-			return
-		}
-		if result != nil || code != want {
-			t.Fatalf("%s returned %+v, %q", name, result, code)
-		}
-	}
 	first := f.latestCompleted(t)
-	open, code := f.snapshotCall(t, f.pb, "snapshot.open", request)
-	if seq, bound := snapshotBinding(t, open); code != "" || !bound || seq != first.Seq {
-		t.Fatalf("open binding: %+v %q", open, code)
+	opened, code := f.snapshotCall(t, f.pb, "snapshot.open", request)
+	if code != "" {
+		t.Fatalf("snapshot open: %q", code)
 	}
-	validate("fresh handle", "", open)
-	// 合法重映射到另一个既有字段：安装修订与结构修订都不变，id 投影仍可读。
+	if _, bound := snapshotBinding(t, opened); bound {
+		t.Fatalf("ordinary open still resolves model history: %+v", opened)
+	}
 	f.remap(t, f.replacement.FieldID)
 	second := f.latestCompleted(t)
 	if second.Seq <= first.Seq || second.State.InstallationRevision != first.State.InstallationRevision {
-		t.Fatalf("remap must append a record under the same installation revision: %+v -> %+v", first.State, second.State)
+		t.Fatalf("remapping did not append under the same installation: %+v -> %+v", first.State, second.State)
 	}
-	validate("remapped binding", "plugin_snapshot_stale", open)
-	reopened, code := f.snapshotCall(t, f.pb, "snapshot.open", request)
-	if seq, _ := snapshotBinding(t, reopened); code != "" || seq != second.Seq || !reflect.DeepEqual(open["versions"], reopened["versions"]) {
-		t.Fatalf("reopened: %+v %q", reopened, code)
+	echo := snapshotEchoRequest(request, opened)
+	if result, code := f.snapshotCall(t, f.pb, "snapshot.validate", echo); code != "" || result["valid"] != true {
+		t.Fatalf("ordinary snapshot after model-only remapping: %+v %q", result, code)
 	}
-	validate("reopened handle", "", reopened)
-	// 映射回原字段（A→B→A）：绑定内容与最初相同，但它是新的 completed 记录；两个旧句柄都不复活。
-	f.remap(t, f.mapped.FieldID)
-	third := f.latestCompleted(t)
-	if third.Seq <= second.Seq || !reflect.DeepEqual(third.State.Bindings, first.State.Bindings) {
-		t.Fatalf("A→B→A must append a record with the original bindings: %+v", third.State)
-	}
-	validate("first handle after A→B→A", "plugin_snapshot_stale", open)
-	validate("second handle after A→B→A", "plugin_snapshot_stale", reopened)
-	// 回传值被篡改：声称 none、旧序号或尚未出现的序号都不能通过。
-	current, code := f.snapshotCall(t, f.pb, "snapshot.open", request)
-	if code != "" {
-		t.Fatal(code)
-	}
-	for name, binding := range map[string]string{"none": "null", "older": fmt.Sprint(first.Seq), "future": fmt.Sprint(third.Seq + 1)} {
-		if result, code := f.snapshotCall(t, f.pb, "snapshot.validate", snapshotEchoBinding(request, current, binding)); result != nil || code != "plugin_snapshot_stale" {
-			t.Fatalf("%s binding returned %+v, %q", name, result, code)
+	// A handle opened by an older Host under a concrete model sequence fails closed.
+	for _, seq := range []int64{first.Seq, second.Seq, second.Seq + 1} {
+		stale := snapshotEchoBinding(request, opened, fmt.Sprint(seq))
+		if result, code := f.snapshotCall(t, f.pb, "snapshot.validate", stale); result != nil || code != "plugin_snapshot_stale" {
+			t.Fatalf("legacy model-bound snapshot %d returned %+v %q", seq, result, code)
 		}
 	}
-	// 安装修订变化后还没有适用的 completed 记录：句柄为 none，validate 通过；绑定完成后 none 句柄失效。
-	f.input = changeDataGrants(t, pluginstore.New(f.pb, f.workspace), f.input, idGrants)
-	none, code := f.snapshotCall(t, f.pb, "snapshot.open", request)
-	if _, bound := snapshotBinding(t, none); code != "" || bound {
-		t.Fatalf("unbound open: %+v %q", none, code)
+	f.input.InstallationRevision--
+	if result, code := f.snapshotCall(t, f.pb, "snapshot.validate", echo); result != nil || code != "plugin_cursor_stale" {
+		t.Fatalf("stale installation revision validated an ordinary snapshot: %+v %q", result, code)
 	}
-	validate("unbound handle", "", none)
-	f.remap(t, f.mapped.FieldID)
-	validate("unbound handle after binding completed", "plugin_snapshot_stale", none)
-	bound, code := f.snapshotCall(t, f.pb, "snapshot.open", request)
-	if seq, isBound := snapshotBinding(t, bound); code != "" || !isBound || seq != f.latestCompleted(t).Seq {
-		t.Fatalf("bound open: %+v %q", bound, code)
-	}
-	validate("bound handle", "", bound)
-	// 记录不再适用于当前安装修订（none）：绑定句柄同样失效。
-	f.input = changeDataGrants(t, pluginstore.New(f.pb, f.workspace), f.input, idGrants)
-	validate("bound handle without an applicable record", "plugin_snapshot_stale", bound)
 }
 
-// 没有 id 授权时快照连行摘要都不读：未绑定表的字段授权不含 id，业务记录不再为了必将被丢弃的
-// 守卫整行加载，回执里也没有 id；同一投影一旦授予 id 就附加行摘要（整行按批加载）。
-func TestPluginSurfaceSnapshotWithoutIdGrantSkipsDigests(t *testing.T) {
+// Validate the guard batch while keeping id outside the explicit row projection.
+func TestPluginSurfaceSnapshotBatchesDigestsWithoutChangingProjection(t *testing.T) {
 	f := newVersionsFixture(t, 1)
 	table := f.tables[0]
 	recorder := &versionsSQLRecorder{}
@@ -922,17 +853,17 @@ func TestPluginSurfaceSnapshotWithoutIdGrantSkipsDigests(t *testing.T) {
 	}
 	source := snapshotSource(t, open, table.id)
 	items := source["items"].([]map[string]any)
-	if runs := digestRuns(recorder.snapshot()[before:]); runs != 0 || len(items) != 1 || len(items[0]) != 1 || fmt.Sprint(items[0][table.nameID]) != "甲" {
+	if runs := digestRuns(recorder.snapshot()[before:]); runs != 1 || len(items) != 1 || len(items[0]) != 1 || fmt.Sprint(items[0][table.nameID]) != "甲" {
 		t.Fatalf("id-less open read full records or projected id: %+v digest runs=%d", source, runs)
 	}
-	if guards := source["rowGuards"].([]any); len(guards) != 1 || guards[0] != nil {
-		t.Fatalf("id-less guards: %+v", guards)
+	if guards := source["rowGuards"].([]any); len(guards) != 1 || guards[0] == nil {
+		t.Fatalf("guards for unprojected ID: %+v", guards)
 	}
-	// 守卫不可用不影响 validate：没有 id 的投影本身不依赖 id 授权。
-	if result, code := f.snapshot(t, hook, "snapshot.validate", snapshotEchoRequest(request, open)); code != "" || result["valid"] != true || result["identity"].(map[string]bool)[table.id] != false {
-		t.Fatalf("id-less validate: %+v %q", result, code)
+	// Validation keeps the same legitimate row identity without adding id to projected values.
+	if result, code := f.snapshot(t, hook, "snapshot.validate", snapshotEchoRequest(request, open)); code != "" || result["valid"] != true || result["identity"].(map[string]bool)[table.id] != true {
+		t.Fatalf("unprojected ID validate: %+v %q", result, code)
 	}
-	// 对照：同一投影授予 id 后附加行摘要，整行按批加载一次。
+	// Historic metadata that lists id produces the same single guard query.
 	f.regrant(t, []pluginReadGrant{{Collection: table.id, Operations: []string{"read", "query"}, Fields: []string{"id", table.nameID}}})
 	before = len(recorder.snapshot())
 	open, code = f.snapshot(t, hook, "snapshot.open", request)
@@ -1101,407 +1032,88 @@ func TestPluginSurfaceIdOnlyTableServesTheSameRowGuardOnQueryAndSnapshot(t *test
 // 授权）；模型显式授权消失后的新读干净地拒绝、旧句柄因绑定记录变化报 stale；只剩通配字段时仍拒绝，
 // 而普通 data.query 在纯通配下保持既有；只剩 $active 的逐字段显式授权时沿用 grantFor 既有路径（当前
 // 活动表可读、不绑定模型），用户撤离活动表后续读与新 open 都干净地拒绝。
-func TestPluginSurfaceSnapshotActiveModelTableIgnoresOverlappingWildcardGrant(t *testing.T) {
+func TestPluginSurfaceSnapshotKeepsMappedAndExtensionFieldsInOrdinaryProjection(t *testing.T) {
 	f := newDataReadFixture(t, true)
-	ctx := context.Background()
-	table, mapped, replacement := f.mapped.TableID, f.mapped.FieldID, f.replacement.FieldID
-	extension := createSchemaProductField(t, f.pb, table, v2.LogicalText, "扩展字段", "snapshot-overlap-extension")
-	// 给种子行写入扩展字段的值，让正向读取有可观察的列值。
-	schema, err := schemaexecution.Describe(ctx, f.pb, table)
-	if err != nil {
-		t.Fatal(err)
-	}
-	rows, err := f.pb.FindRecordsByFilter(schema.PhysicalName, "id != ''", "id", 0, 0)
-	if err != nil || len(rows) != 1 {
-		t.Fatalf("seeded rows: %d %v", len(rows), err)
-	}
-	rows[0].Set(extension.Definition.Identity.PhysicalName, "扩展值")
-	rows[0].Set(extension.Definition.Value.Presence.PhysicalName, true)
-	if err = f.pb.Save(rows[0]); err != nil {
-		t.Fatal(err)
-	}
-	// 同行公式只引用 replacement 列。
-	dependent := createVersionsFormula(t, f.pb, table, "snapshot-overlap-dependent", "依赖公式", f.replacement.Definition.Identity.PhysicalName)
-	// 另一张表用于模拟用户撤离活动表。
-	lifecycle, err := schemacore.NewTableLifecycle(f.pb)
-	if err != nil {
-		t.Fatal(err)
-	}
-	other, err := lifecycle.Create(ctx, v2.TableCreateIntent{DisplayName: "另一张表", OperationID: "snapshot-overlap-other", Actor: v2.Actor{ID: "local-user", Kind: "user"}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	operations := []string{"read", "query"}
-	// install 替换清单授权（$active:* 通配始终并存）并推进安装修订；bind 时经产品的 model.preview/commit
-	// 重新完成同一映射，使模型的显式授权（id + 映射字段）重新生效，不 bind 则新修订下没有完成的模型记录。
-	install := func(bind bool, fields ...string) {
-		t.Helper()
-		f.input = changeDataGrants(t, pluginstore.New(f.pb, f.workspace), f.input, []pluginReadGrant{
-			{Collection: "$active", Operations: operations, Fields: []string{"*"}},
-			{Collection: table, Operations: operations, Fields: fields},
-		})
-		if bind {
-			f.remap(t, mapped)
-		}
-	}
-	project := func(fields ...string) pluginSnapshotRequest {
-		return snapshotRequest(pluginQueryRequest{Contract: "vibetable.plugin-query.v2", Collection: table, Fields: fields})
-	}
-	legacy := func(fields ...string) map[string]any {
-		t.Helper()
-		result, err := f.call(t, "query", pluginQueryRequest{Contract: "vibetable.plugin-query.v2", Collection: table, Fields: fields})
-		if err != nil {
-			t.Fatalf("data.query %v: %v", fields, err)
-		}
-		return result
-	}
-	open := func(fields ...string) (map[string]any, string) {
-		t.Helper()
-		return f.snapshotCall(t, f.pb, "snapshot.open", project(fields...))
-	}
-	denied := func(step string, result map[string]any, code string) {
-		t.Helper()
-		if result != nil || code != "plugin_read_denied" {
-			t.Fatalf("%s returned %+v, %q", step, result, code)
-		}
-	}
-	// sameProjection 要求快照来源与同一投影的普通 data.query（仍按合并授权）逐行逐守卫一致。
-	sameProjection := func(step string, open map[string]any, fields ...string) map[string]any {
-		t.Helper()
-		source := snapshotSource(t, open, table)
-		queried := legacy(fields...)
-		if !reflect.DeepEqual(fmt.Sprint(source["items"]), fmt.Sprint(queried["items"])) || !reflect.DeepEqual(snapshotGuards(source), queried["rowGuards"]) {
-			t.Fatalf("%s: snapshot diverged from data.query under the same projection: %+v vs %+v", step, source, queried)
-		}
-		return source
-	}
-	validate := func(request pluginSnapshotRequest, open map[string]any) (map[string]any, string) {
-		t.Helper()
-		return f.snapshotCall(t, f.pb, "snapshot.validate", snapshotEchoRequest(request, open))
-	}
-
-	// 重叠授权：按明确授权打开，模型字段与扩展字段都可读，守卫按 id 键入，绑定最新完成记录。
-	install(true, "id", extension.FieldID)
-	request := project("id", mapped, extension.FieldID)
-	handle, code := f.snapshotCall(t, f.pb, "snapshot.open", request)
+	table := f.mapped.TableID
+	selections := pluginQueryRequest{Contract: "vibetable.plugin-query.v2", Collection: table, Fields: []string{f.mapped.FieldID, f.replacement.FieldID}}
+	f.input.ActiveCollection = ""
+	opened, code := f.snapshotCall(t, f.pb, "snapshot.open", snapshotRequest(selections))
 	if code != "" {
-		t.Fatalf("overlapping wildcard and explicit grants: %q", code)
+		t.Fatalf("ordinary mapped-table projection: %q", code)
 	}
-	items := sameProjection("overlapping grants", handle, "id", mapped, extension.FieldID)["items"].([]map[string]any)
-	if len(items) != 1 || items[0][mapped] != dataReadSeedValue || items[0][extension.FieldID] != "扩展值" {
-		t.Fatalf("model/extension values: %+v", items)
+	rows := snapshotSource(t, opened, table)["items"].([]map[string]any)
+	if len(rows) != 1 || !reflect.DeepEqual(rows[0], map[string]any{f.mapped.FieldID: dataReadSeedValue, f.replacement.FieldID: dataReadOtherSeedValue}) {
+		t.Fatalf("explicit projection of mapped and unmapped fields: %+v", rows)
 	}
-	latest := f.latestCompleted(t).Seq
-	if seq, bound := snapshotBinding(t, handle); !bound || seq != latest {
-		t.Fatalf("binding %d (%v) is not the latest completed record %d", seq, bound, latest)
+	if pairs := snapshotSource(t, opened, table)["rowGuards"].([]any); len(pairs) != 1 || pairs[0] == nil {
+		t.Fatalf("missing row guard for ordinary model table: %+v", pairs)
 	}
-	// 版本向量与同一投影的 data.versions（仍按合并授权）逐字相同；validate 原样回传有效且 identity 为真。
-	versions, code := f.snapshotCall(t, f.pb, "data.versions", versionsRequest([]pluginVersionsSource{{Collection: table, Fields: []string{"id", mapped, extension.FieldID}}}, nil))
-	if code != "" || !reflect.DeepEqual(handle["versions"], versions["versions"]) {
-		t.Fatalf("snapshot versions %+v differ from data.versions %+v (%q)", handle["versions"], versions["versions"], code)
+	versions, code := f.snapshotCall(t, f.pb, "data.versions", versionsRequest([]pluginVersionsSource{{Collection: table, Fields: selections.Fields}}, nil))
+	if code != "" || !reflect.DeepEqual(opened["versions"], versions["versions"]) {
+		t.Fatalf("snapshot versions %+v differ from data.versions %+v (%q)", opened["versions"], versions["versions"], code)
 	}
-	if result, code := validate(request, handle); code != "" || result["valid"] != true || result["identity"].(map[string]bool)[table] != true {
-		t.Fatalf("validate: %+v %q", result, code)
+	previous := f.input
+	f.input = changeDataGrants(t, pluginstore.New(f.pb, f.workspace), f.input, nil)
+	request := snapshotEchoRequest(snapshotRequest(selections), opened)
+	current := f.input
+	f.input = previous
+	if result, code := f.snapshotCall(t, f.pb, "snapshot.validate", request); result != nil || code != "plugin_cursor_stale" {
+		t.Fatalf("previous installation revision resolved the corpus: %+v %q", result, code)
 	}
-	// 未授权的同行计算依赖：公式本身已明确授予，但它依赖的 replacement 列没有；通配不能替代依赖授权。
-	install(true, "id", extension.FieldID, dependent.Identity.FieldID)
-	result, code := open("id", dependent.Identity.FieldID)
-	denied("ungranted formula dependency", result, code)
-	// 依赖列也明确授予后，同一投影读出计算值，版本向量带该公式的计算条目。
-	install(true, "id", extension.FieldID, dependent.Identity.FieldID, replacement)
-	computed, code := open("id", dependent.Identity.FieldID)
-	if code != "" {
-		t.Fatalf("granted formula dependency: %q", code)
-	}
-	source := sameProjection("granted dependency", computed, "id", dependent.Identity.FieldID)
-	if !reflect.DeepEqual(source["computedFields"], []string{dependent.Identity.FieldID}) || len(computed["versions"].(map[string]pluginDatasetVersion)[table].Computed) != 1 {
-		t.Fatalf("computed projection: %+v / %+v", source["computedFields"], computed["versions"])
-	}
-	// 模型显式授权消失：安装修订推进后没有完成的模型记录。映射字段的新读干净地拒绝（通配不补位），
-	// 旧句柄 validate 报 stale 且不返回部分结果；扩展字段仍按明确授权可读，但不再绑定模型记录。
-	request, handle = project("id", mapped, extension.FieldID), nil
-	if handle, code = open("id", mapped, extension.FieldID); code != "" {
-		t.Fatalf("before the model grant disappears: %q", code)
-	}
-	install(false, "id", extension.FieldID, dependent.Identity.FieldID, replacement)
-	result, code = open("id", mapped, extension.FieldID)
-	denied("model field after its explicit grant disappeared", result, code)
-	if result, code := validate(request, handle); result != nil || code != "plugin_snapshot_stale" {
-		t.Fatalf("stale handle: %+v %q", result, code)
-	}
-	still, code := open("id", extension.FieldID)
-	if code != "" {
-		t.Fatalf("extension field after the model grant disappeared: %q", code)
-	}
-	if pairs := sameProjection("extension only", still, "id", extension.FieldID)["rowGuards"].([]any); len(pairs) != 1 || pairs[0] == nil {
-		t.Fatalf("row guards without a model binding: %+v", pairs)
-	}
-	if _, bound := snapshotBinding(t, still); bound {
-		t.Fatal("extension-only snapshot bound to a model record")
-	}
-	// 只剩通配字段：表上没有明确字段授权，任何投影都拒绝。
-	f.input = changeDataGrants(t, pluginstore.New(f.pb, f.workspace), f.input, []pluginReadGrant{{Collection: "$active", Operations: operations, Fields: []string{"*"}}})
-	result, code = open("id", extension.FieldID)
-	denied("field wildcard alone", result, code)
-	result, code = open("id")
-	denied("field wildcard alone, id", result, code)
-	// 只剩 $active 的逐字段显式授权：原 grantFor 就能单独满足当前活动表，这条已支持的路径保留——不绑定
-	// 模型记录即可读 id + 扩展字段，模型字段仍需模型授权，通配不参与。
-	f.input = changeDataGrants(t, pluginstore.New(f.pb, f.workspace), f.input, []pluginReadGrant{{Collection: "$active", Operations: operations, Fields: []string{"id", extension.FieldID}}})
-	result, code = open("id", mapped, extension.FieldID)
-	denied("$active explicit fields do not cover the model field", result, code)
-	handle, code = open("id", extension.FieldID)
-	if code != "" {
-		t.Fatalf("$active explicit fields on the active table: %q", code)
-	}
-	if pairs := sameProjection("$active explicit fields", handle, "id", extension.FieldID)["rowGuards"].([]any); len(pairs) != 1 || pairs[0] == nil {
-		t.Fatalf("row guards under $active explicit fields: %+v", pairs)
-	}
-	if _, bound := snapshotBinding(t, handle); bound {
-		t.Fatal("$active snapshot bound to a model record")
-	}
-	// Go 收到不同的 activeCollection（WPF Host 会先对插件报 plugin_session_stale）：$active 不再解析到这张表，
-	// 用到 $active 所授 id 的句柄续读与新 open 都干净地拒绝。
-	f.input.ActiveCollection = other.TableID
-	if result, code = validate(project("id", extension.FieldID), handle); result != nil || code != "plugin_read_denied" {
-		t.Fatalf("validate after leaving the active table: %+v %q", result, code)
-	}
-	result, code = open("id", extension.FieldID)
-	denied("open after leaving the active table", result, code)
-	f.input.ActiveCollection = table
-	// 普通 data.query 在纯通配下照常可读：合并授权保持既有。
-	f.input = changeDataGrants(t, pluginstore.New(f.pb, f.workspace), f.input, []pluginReadGrant{{Collection: "$active", Operations: operations, Fields: []string{"*"}}})
-	if items := legacy("id", mapped, extension.FieldID)["items"].([]any); len(items) != 1 {
-		t.Fatalf("data.query under a pure wildcard: %+v", items)
+	f.input = current
+	opened, code = f.snapshotCall(t, f.pb, "snapshot.open", snapshotRequest(selections))
+	if code != "" || !reflect.DeepEqual(snapshotSource(t, opened, table)["items"], rows) {
+		t.Fatalf("current revision could not open ordinary fields: %+v %q", opened, code)
 	}
 }
 
-// 普通表上的通配规则（活动表即来源表，没有模型）：$active:* 与明确授权并存时按明确授权打开且与
-// data.query 一致；通配不补明确授权没有的列，混合通配条目里独有的字段也不补权；$active 的逐字段显式授权
-// 与同表授权共同生效（原 grantFor 路径保留），Go 收到不同 activeCollection 后按新活动表重解析：用到 id 的
-// 投影续读拒绝、只失去 id 的投影 validate 仍为 valid/identity false（含经慢路径重算的计算投影），依赖只经
-// $active 授予的计算投影续读拒绝；明确表上的字段通配、缺少 query 的授权、纯通配都拒绝，而普通
-// describe/query/versions 在纯通配下保持既有；明确授权收窄或消失后，已打开句柄的 validate 与新 open 都
-// 干净地拒绝。
-func TestPluginSurfaceSnapshotWildcardGrantsNeverAuthorizeOrdinarySources(t *testing.T) {
+// Ordinary snapshot resources are resolved by their canonical business table IDs.
+func TestPluginSurfaceSnapshotOrdinarySourcesFollowCurrentInstallationAndSchema(t *testing.T) {
 	f := newVersionsFixture(t, 2)
 	table := f.tables[0]
-	operations := []string{"read", "query"}
-	wildcard := pluginReadGrant{Collection: "$active", Operations: operations, Fields: []string{"*"}}
-	explicit := func(fields ...string) pluginReadGrant {
-		return pluginReadGrant{Collection: table.id, Operations: operations, Fields: fields}
-	}
-	open := func(fields ...string) (map[string]any, string) {
-		t.Helper()
-		return f.snapshot(t, f.pb, "snapshot.open", snapshotRequest(snapshotQuery(table, fields...)))
-	}
-	denied := func(step string, result map[string]any, code string) {
-		t.Helper()
-		if result != nil || code != "plugin_read_denied" {
-			t.Fatalf("%s returned %+v, %q", step, result, code)
-		}
-	}
-	// snapshot 辅助只是把方法名与请求交给 surface API，这里也用来调用普通的 data.* 方法。
-	call := func(method string, request any) (map[string]any, string) {
-		t.Helper()
-		return f.snapshot(t, f.pb, method, request)
-	}
-	projection := snapshotQuery(table, "id", table.nameID)
-
-	// 重叠：按明确授权打开，逐行逐守卫等于普通 data.query（后者仍按合并授权），validate 为真。
-	f.regrant(t, []pluginReadGrant{wildcard, explicit("id", table.nameID)})
-	handle, code := open("id", table.nameID)
+	f.input.ActiveCollection = f.tables[1].id
+	f.regrant(t, []pluginReadGrant{
+		{Collection: "$active", Operations: []string{"read"}, Fields: []string{"*"}},
+		{Collection: f.tables[1].id, Operations: []string{"read"}, Fields: []string{"id"}},
+	})
+	projection := snapshotQuery(table, table.nameID)
+	opened, code := f.snapshot(t, f.pb, "snapshot.open", snapshotRequest(projection))
 	if code != "" {
-		t.Fatalf("overlapping wildcard and explicit grants: %q", code)
+		t.Fatalf("ordinary off-context projection failed: %q", code)
 	}
-	items, guards := f.legacyQuery(t, f.pb, projection, 2)
-	if source := snapshotSource(t, handle, table.id); !reflect.DeepEqual(fmt.Sprint(source["items"]), fmt.Sprint(items)) || !reflect.DeepEqual(snapshotGuards(source), guards) {
+	source := snapshotSource(t, opened, table.id)
+	rows, guards := f.legacyQuery(t, f.pb, projection, 2)
+	if !reflect.DeepEqual(fmt.Sprint(source["items"]), fmt.Sprint(rows)) || !reflect.DeepEqual(snapshotGuards(source), guards) || len(guards) != 1 {
 		t.Fatalf("snapshot diverged from data.query: %+v", source)
 	}
-	if result, code := call("snapshot.validate", snapshotEchoRequest(snapshotRequest(projection), handle)); code != "" || result["valid"] != true || result["identity"].(map[string]bool)[table.id] != true {
-		t.Fatalf("validate: %+v %q", result, code)
+	if items := source["items"].([]map[string]any); len(items) != 1 || len(items[0]) != 1 || items[0][table.nameID] == nil {
+		t.Fatalf("snapshot added unprojected fields: %v", items)
 	}
-	// 通配不补明确授权没有的列。
-	result, code := open("id", table.nameID, table.secretID)
-	denied("ungranted column next to a wildcard", result, code)
-	// $active 的逐字段显式授权与同表授权共同生效（原 grantFor 路径保留）：id 来自 $active、name 来自表条目，
-	// 并集打开且逐行逐守卫等于普通 data.query，守卫按 id 键入，validate 的 identity 为真。
-	f.regrant(t, []pluginReadGrant{{Collection: "$active", Operations: operations, Fields: []string{"id"}}, explicit(table.nameID)})
-	union, code := open("id", table.nameID)
-	if code != "" {
-		t.Fatalf("$active explicit fields next to a table grant: %q", code)
+	echo := snapshotEchoRequest(snapshotRequest(projection), opened)
+	result, code := f.snapshot(t, f.pb, "snapshot.validate", echo)
+	if code != "" || result["valid"] != true || result["identity"].(map[string]bool)[table.id] != true {
+		t.Fatalf("valid snapshot could not be reused: %+v %q", result, code)
 	}
-	items, guards = f.legacyQuery(t, f.pb, projection, 2)
-	if source := snapshotSource(t, union, table.id); !reflect.DeepEqual(fmt.Sprint(source["items"]), fmt.Sprint(items)) || !reflect.DeepEqual(snapshotGuards(source), guards) || len(guards) != 1 {
-		t.Fatalf("$active union diverged from data.query: %+v", source)
-	}
-	if result, code := call("snapshot.validate", snapshotEchoRequest(snapshotRequest(projection), union)); code != "" || result["valid"] != true || result["identity"].(map[string]bool)[table.id] != true {
-		t.Fatalf("validate: %+v %q", result, code)
-	}
-	// 只投影 name 的句柄在活动表下同样按 id 键入守卫（identity 为真）。
-	plain, code := open(table.nameID)
-	if code != "" {
-		t.Fatalf("name-only projection on the active table: %q", code)
-	}
-	if result, code := call("snapshot.validate", snapshotEchoRequest(snapshotRequest(snapshotQuery(table, table.nameID)), plain)); code != "" || result["valid"] != true || result["identity"].(map[string]bool)[table.id] != true {
-		t.Fatalf("validate on the active table: %+v %q", result, code)
-	}
-	// Go 收到不同的 activeCollection（WPF Host 把 activeCollection 绑在会话身份上，绑定变化先对插件报
-	// plugin_session_stale，不会走到这里）：$active 不再解析到这张表。用到 id 的投影续读与需要 id 的新 open
-	// 都拒绝；表自己的 name 授权仍可读，只失去 id 的句柄 validate 仍为 valid 且 identity 为 false（守卫不再下发）。
-	f.input.ActiveCollection = f.tables[1].id
-	if result, code := call("snapshot.validate", snapshotEchoRequest(snapshotRequest(projection), union)); result != nil || code != "plugin_read_denied" {
-		t.Fatalf("validate after leaving the active table: %+v %q", result, code)
-	}
-	result, code = open("id", table.nameID)
-	denied("open after leaving the active table", result, code)
-	if result, code := call("snapshot.validate", snapshotEchoRequest(snapshotRequest(snapshotQuery(table, table.nameID)), plain)); code != "" || result["valid"] != true || result["identity"].(map[string]bool)[table.id] != false {
-		t.Fatalf("validate after losing only id: %+v %q", result, code)
-	}
-	bare, code := open(table.nameID)
-	if code != "" {
-		t.Fatalf("table grant after leaving the active table: %q", code)
-	}
-	if pairs := snapshotSource(t, bare, table.id)["rowGuards"].([]any); len(pairs) != 1 || pairs[0] != nil {
-		t.Fatalf("row guards without the id grant: %+v", pairs)
-	}
-	if result, code := call("snapshot.validate", snapshotEchoRequest(snapshotRequest(snapshotQuery(table, table.nameID)), bare)); code != "" || result["valid"] != true || result["identity"].(map[string]bool)[table.id] != false {
-		t.Fatalf("validate: %+v %q", result, code)
-	}
-	f.input.ActiveCollection = table.id
-	// 明确表上的字段通配被忽略，只剩它时拒绝；授权缺少 query 同样不是依据。
-	f.regrant(t, []pluginReadGrant{explicit("*")})
-	result, code = open("id")
-	denied("field wildcard on the explicit table", result, code)
-	f.regrant(t, []pluginReadGrant{wildcard, {Collection: table.id, Operations: []string{"read"}, Fields: []string{"id", table.nameID}}})
-	result, code = open("id", table.nameID)
-	denied("grant without query", result, code)
-	// 混合通配条目里独有的字段不能补权：条目因含 * 整体被跳过，其中的字段不构成授权（表条目与 $active 条目
-	// 同理），也不拖累旁边仍明确的条目。
-	f.regrant(t, []pluginReadGrant{wildcard, {Collection: table.id, Operations: operations, Fields: []string{"*", table.nameID}}, explicit("id")})
-	result, code = open("id", table.nameID)
-	denied("field unique to a mixed wildcard entry", result, code)
-	f.regrant(t, []pluginReadGrant{{Collection: "$active", Operations: operations, Fields: []string{"*", "id"}}, explicit(table.nameID)})
-	result, code = open("id", table.nameID)
-	denied("id unique to a mixed $active wildcard entry", result, code)
-	if kept, code := open(table.nameID); code != "" || len(snapshotGuards(snapshotSource(t, kept, table.id))) != 0 {
-		t.Fatalf("explicit entry next to a mixed wildcard entry: %+v %q", kept, code)
-	}
-	// 纯通配：快照拒绝，普通 describe/query/versions 保持既有（合并授权照常生效）。
-	f.regrant(t, []pluginReadGrant{wildcard})
-	result, code = open("id")
-	denied("pure wildcard", result, code)
-	result, code = open(table.nameID)
-	denied("pure wildcard name", result, code)
-	if items, _ := f.legacyQuery(t, f.pb, projection, 2); len(items) != 1 {
-		t.Fatalf("data.query under a pure wildcard: %+v", items)
-	}
-	if result, code := call("data.versions", versionsRequest([]pluginVersionsSource{{Collection: table.id, Fields: []string{"id", table.nameID, table.secretID}}}, nil)); code != "" || len(result["versions"].(map[string]pluginDatasetVersion)) != 1 {
-		t.Fatalf("data.versions under a pure wildcard: %+v %q", result, code)
-	}
-	if result, code := call("data.describe", pluginDescribeRequest{Accepts: []string{pluginDataContract}, Collection: table.id}); code != "" || len(result["fields"].([]any)) != 3 {
-		t.Fatalf("data.describe under a pure wildcard: %+v %q", result, code)
-	}
-	// 明确授权收窄或消失后的后续读取：已打开句柄的 validate 与新 open 都干净地拒绝。
-	f.regrant(t, []pluginReadGrant{wildcard, explicit("id", table.nameID)})
-	if handle, code = open("id", table.nameID); code != "" {
-		t.Fatalf("before the explicit grant narrows: %q", code)
-	}
-	echo := snapshotEchoRequest(snapshotRequest(projection), handle)
-	f.regrant(t, []pluginReadGrant{wildcard, explicit("id")})
-	if result, code = call("snapshot.validate", echo); result != nil || code != "plugin_read_denied" {
-		t.Fatalf("narrowed grant, old handle: %+v %q", result, code)
-	}
-	result, code = open("id", table.nameID)
-	denied("narrowed grant, fresh open", result, code)
-	if narrowed, code := open("id"); code != "" || len(snapshotGuards(snapshotSource(t, narrowed, table.id))) != 1 {
-		t.Fatalf("id under the narrowed grant: %+v %q", narrowed, code)
-	}
-	f.regrant(t, []pluginReadGrant{wildcard})
-	if result, code = call("snapshot.validate", echo); result != nil || code != "plugin_read_denied" {
-		t.Fatalf("removed grant, old handle: %+v %q", result, code)
-	}
-	result, code = open("id")
-	denied("removed grant, fresh open", result, code)
-	// 计算依赖经慢路径重算：含公式的投影不走快速路径，validate 以切换后的显式授权重做同行依赖闭包。
-	dependent := createVersionsFormula(t, f.pb, table.id, "snapshot-wildcard-dependent", "依赖公式", table.secretPhysical).Identity.FieldID
-	computedProjection := snapshotQuery(table, dependent)
-	// 依赖列 secret 只经 $active 授予：切换后依赖不再有授权，续读与新 open 都拒绝。
-	f.regrant(t, []pluginReadGrant{{Collection: "$active", Operations: operations, Fields: []string{"id", table.secretID}}, explicit(dependent)})
-	computed, code := open(dependent)
-	if code != "" || len(snapshotSource(t, computed, table.id)["computedFields"].([]string)) != 1 {
-		t.Fatalf("computed projection via $active: %+v %q", computed, code)
-	}
-	computedEcho := snapshotEchoRequest(snapshotRequest(computedProjection), computed)
-	if result, code := call("snapshot.validate", computedEcho); code != "" || result["identity"].(map[string]bool)[table.id] != true {
-		t.Fatalf("validate computed projection on the active table: %+v %q", result, code)
-	}
-	f.input.ActiveCollection = f.tables[1].id
-	if result, code := call("snapshot.validate", computedEcho); result != nil || code != "plugin_read_denied" {
-		t.Fatalf("computed dependency via $active after leaving the active table: %+v %q", result, code)
-	}
-	result, code = open(dependent)
-	denied("computed open via $active after leaving the active table", result, code)
-	// 依赖列在表条目上：切换后只失去 id，计算投影 validate 仍为 valid、identity 为 false。
-	f.input.ActiveCollection = table.id
-	f.regrant(t, []pluginReadGrant{{Collection: "$active", Operations: operations, Fields: []string{"id"}}, explicit(dependent, table.secretID)})
-	if computed, code = open(dependent); code != "" {
-		t.Fatalf("computed projection with the dependency on the table: %q", code)
-	}
-	computedEcho = snapshotEchoRequest(snapshotRequest(computedProjection), computed)
-	f.input.ActiveCollection = f.tables[1].id
-	if result, code := call("snapshot.validate", computedEcho); code != "" || result["valid"] != true || result["identity"].(map[string]bool)[table.id] != false {
-		t.Fatalf("computed projection after losing only id: %+v %q", result, code)
-	}
-	f.input.ActiveCollection = table.id
-}
 
-// explicitReadGrant 是快照和数据集的明确字段授权依据：并集解析到该表（表自身条目，以及该表为活动表时的 $active 条目，
-// 与 grantFor 一致）、明确字段且同时含 read 与 query 的授权条目；含 * 或 $configured 的条目、缺少 query 的
-// 条目整体忽略，其中独有的字段也不补权；普通读取的合并授权不受影响。
-func TestPluginSnapshotGrantSkipsOnlyWildcardFieldEntries(t *testing.T) {
-	operations := []string{"read", "query"}
-	var installed pluginSurfaceInstallation
-	installed.Manifest.Permissions.Data = []pluginReadGrant{
-		{Collection: "$active", Operations: operations, Fields: []string{"*", "active_wildcard_only"}},
-		{Collection: "$active", Operations: operations, Fields: []string{"active_read"}},
-		{Collection: "items", Operations: operations, Fields: []string{"*", "table_wildcard_only"}},
-		{Collection: "items", Operations: []string{"read"}, Fields: []string{"id"}},
-		{Collection: "items", Operations: operations, Fields: []string{"id", "private_read"}},
-		{Collection: "items", Operations: operations, Fields: []string{"$configured"}},
-	}
-	installed.ModelGrants = []pluginReadGrant{{Collection: "items", Operations: operations, Fields: []string{"id", "name"}}}
-	// items 是活动表：$active 的显式字段、表自身的显式字段与模型授权并集；通配条目与缺少 query 的条目不参与，
-	// 混合通配条目里独有的字段也不补权。
-	grant := installed.explicitReadGrant("items", "items")
-	if grant == nil || grant.Collection != "items" || len(grant.Fields) != 4 || !pluginHas(grant.Fields, "active_read") || !pluginHas(grant.Fields, "id") || !pluginHas(grant.Fields, "private_read") || !pluginHas(grant.Fields, "name") || pluginHas(grant.Fields, "*") || pluginHas(grant.Fields, "active_wildcard_only") || pluginHas(grant.Fields, "table_wildcard_only") || !pluginHas(grant.Operations, "read") || !pluginHas(grant.Operations, "query") {
-		t.Fatalf("explicit union on the active table: %+v", grant)
-	}
-	// items 不再是活动表（或没有活动表）：$active 条目不再解析到它，只剩表自身与模型的显式字段。
-	for _, active := range []string{"other", ""} {
-		if grant := installed.explicitReadGrant("items", active); grant == nil || len(grant.Fields) != 3 || pluginHas(grant.Fields, "active_read") || !pluginHas(grant.Fields, "name") {
-			t.Fatalf("explicit union with active %q: %+v", active, grant)
+	// The historical wildcard cannot authorize internal resources or arbitrary fields.
+	for _, invalid := range []struct {
+		query pluginQueryRequest
+		code  string
+	}{
+		{snapshotQuery(table, "unknown-field"), "plugin_read_denied"},
+		{snapshotQuery(versionsTable{id: table.physical}, "id"), "plugin_query_failed"},
+		{snapshotQuery(versionsTable{id: "vibetable_tables"}, "id"), "plugin_query_failed"},
+	} {
+		if result, code = f.snapshot(t, f.pb, "snapshot.open", snapshotRequest(invalid.query)); result != nil || code != invalid.code {
+			t.Fatalf("bad projection %+v returned %+v %q", invalid.query, result, code)
 		}
 	}
-	if installed.explicitReadGrant("other", "items") != nil {
-		t.Fatal("a grant for another table resolved")
+
+	// Retiring the actual installation invalidates subsequent uses of the handle.
+	if _, err := pluginstore.New(f.pb, f.workspace).SetEnabled(t.Context(), f.input.ProjectKey, f.input.PluginID, false); err != nil {
+		t.Fatal(err)
 	}
-	// 普通读取的合并授权保持既有：仍含 $active 的 * 、混合通配条目里独有的字段与全部显式字段。
-	merged := installed.grant("items", "items")
-	if merged == nil || !pluginHas(merged.Fields, "*") || !pluginHas(merged.Fields, "active_wildcard_only") || !pluginHas(merged.Fields, "table_wildcard_only") || !pluginHas(merged.Fields, "active_read") || !pluginHas(merged.Fields, "name") || !pluginHas(merged.Fields, "private_read") {
-		t.Fatalf("merged read grant: %+v", merged)
-	}
-	// 只剩字段通配（$active 与表自身的混合通配条目）：普通读取仍有授权（含其中独有的字段），快照没有。
-	installed.Manifest.Permissions.Data = append(append([]pluginReadGrant{}, installed.Manifest.Permissions.Data[:1]...), installed.Manifest.Permissions.Data[2:4]...)
-	installed.ModelGrants = nil
-	if merged := installed.grant("items", "items"); merged == nil || !pluginHas(merged.Fields, "*") {
-		t.Fatalf("wildcard-only read grant: %+v", merged)
-	}
-	if grant := installed.explicitReadGrant("items", "items"); grant != nil {
-		t.Fatalf("wildcard-only snapshot grant: %+v", grant)
-	}
-	installed.Manifest.Permissions.Data = nil
-	if installed.grant("items", "items") != nil || installed.explicitReadGrant("items", "items") != nil {
-		t.Fatal("a grant without any entry resolved")
+	if result, code = f.snapshot(t, f.pb, "snapshot.validate", echo); result != nil || code != "plugin_read_denied" {
+		t.Fatalf("disabled installation validated the corpus: %+v %q", result, code)
 	}
 }

@@ -1676,10 +1676,6 @@ function isTextual(type: LogicalTypeV2): boolean {
                       @update:value="patchFile({ thumbs: $event })"
                     /></label>
                   </div>
-                  <div class="switch-row">
-                    <div><strong>受保护附件</strong><small>读取需要受控 token</small></div>
-                    <NSwitch :value="store.draft.file.protected" @update:value="patchFile({ protected: $event })" />
-                  </div>
                 </section>
 
                 <section v-if="store.draft.logicalType === 'json' && store.draft.json" class="settings-section">

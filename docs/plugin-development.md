@@ -80,13 +80,10 @@ const metadata = await api.data.describe({ accepts: ["vibetable.plugin-data.v2"]
 `data.subscribe/unsubscribe`、`data.versions`、`storage.get/set/delete`、`mutation.preview/submit`、`output.print` 和请求取消。SDK 没有通用 RPC、SQL、进程或路径代理。
 `data.versions` 是复用已加载数据前的整批版本核对。请求显式携带每表字段投影，可回传同一投影的上一轮
 `data.versions` 响应中的 `versions`。
-Go 在同一事务内校验安装、全部授权与精确版本，只读元数据不读行；旧 Host 报 `plugin_api_unsupported`，
-未授权/不存在来源同样报 `plugin_read_denied`，不提供存在性探测，失败不返回部分结果。
+Go 在同一事务核对当前安装、来源登记、投影及版本。该方法只读元数据，失败时整批返回错误。旧 Host 报 `plugin_api_unsupported`。
 查询复用 v2 原始值、computed freshness 和 canonical 字段；必须跟随 `nextCursor` 直到为空，
 中途失败不能报告完整结果。新增 `rowGuards` 是既有 Go opaque expectedDigest，不暴露隐藏字段。
-只有获准读取 `id` 时才返回 rowGuards，按 ID 更新或删除也要求该授权。`context.read` 保留绑定的用户上下文；
-选择 ID 受同一授权控制，查询快照只返回获准字段的 canonical 条件及 schema/data revision，
-隐藏条件或未授权关联目标使整份快照返回 null，不公开内部 cursor/snapshot/database 标识。
+`context.read` 返回 Host 绑定的用户、工作区、活动表与选中记录上下文。查询快照使用已登记字段的 canonical 条件和 schema/data revision。按 ID 更新或删除时使用查询返回的行守卫。
 
 `application` 动作可声明 `compatibility.surfaceLifecycle: "vibetable.plugin-surface-lifecycle.v1"`（仅 `pluginApi: "3.x"`，
 其它取值为 `version_incompatible`）加入后台预热：工作区就绪后 Host 在隐藏隔离帧中预热该页面，不换页、不抢焦点，
@@ -119,26 +116,20 @@ lookup/附件/字段/历史/记录抽屉及其它 portal 均排除。panel、hea
 
 写入计划使用 `vibetable.surface-mutation-plan.v1`，包含 `collection`、`schemaRevision` 和
 `create/update/delete` operations；更新、删除必须带 `primaryKey` 和查询返回的 opaque `expectedDigest`，
-删除不接受 `values`（包括 null），且必须显式声明 `permissions.data.operations` 的 `delete`。
+删除不接受 `values`（包括 null），含删除的计划在原生窗口确认实际记录后提交。
 每次计划仅覆盖一表的 1–1000 个操作，整批原子提交；任一非法操作、row guard 冲突或 restrict 引用
-均零业务写入，不支持跨表原子事务。关系字段编辑沿用 canonical 校验并要求目标表的读取 grant。
+均零业务写入，不支持跨表原子事务。关系字段编辑沿用 canonical 校验并验证关联目标存在。
 `mutation.preview` 返回不可转移的
-`planId`，`mutation.submit(planId, signal?)` 只请求宿主确认，不能传入 `approved`。
-Host 展示真实操作样本和数量、绑定精确计划并单次消费；surface 的 actionId 和风险固定为实际
-customView 对应的声明动作。同 entry 的不同动作持有独立 surface token 和调用上下文；
-Go 独立核对当前 manifest 的 action/entry 绑定。read 页面不能请求写计划，
-write/destructive 声明风险进入任务和持久审计；任何含 delete 的计划都升级为 destructive 原生确认，
-write 动作也不能降低删除确认风险，renderer 不能批准。`requires.selection` 的 one-or-more/exactly-one
+`planId`。Host 绑定并单次消费精确计划，校验安装 revision 和真实 action/entry。普通创建和修改直接提交；含删除的计划显示真实影响并由原生窗口确认。插件提供的 approved 无效。声明的 risk 随动作进入审计。`requires.selection` 的 one-or-more/exactly-one
 在 Host describe 时校验，不满足时不改变已绑定上下文。Interface 的动作按钮不进入 3.x 页面动作选择器，
 已有绑定执行时明确提示需要独立插件页面。提交前及 MutationKernel 事务内重核安装
-revision/status、权限、包修订。拒绝/提交前取消零写入，冲突返回权威错误；丢失或不完整回执为
+revision/status、受控写入规则和包修订。拒绝/提交前取消零写入，冲突返回权威错误；丢失或不完整回执为
 `plugin_commit_unknown`，不得自动重放，迟到取消或工作区退役保留已读取并完整校验的 applied/replayed 回执成功；旧任务通知不投递到新会话。
 
 `data.subscribe({ collection }, listener, signal?)` 订阅一个 canonical 表，返回 `{subscriptionId}`；
 `data.unsubscribe(subscriptionId)` 立即移除本地回调并退订，AbortSignal 或 client.dispose 也会释放。
 每个 surface 最多 8 个，整个 Host API 最多 64 个；超限为 `plugin_subscription_limit`。表 ID 最长
-128 UTF-8 字节。必须有该表当前的 read/query grant；Go 在同一只读事务核对 installationId、revision、
-status、包修订及表存在，订阅时与每次通知前都重新授权，不能转移 handle。
+128 UTF-8 字节。Go 核对 installationId、revision、启用状态、包修订及业务表登记。每个通知重新验证，句柄绑定当前 surface。
 
 通知沿唯一 ProductRealtimeSession SSE 接线，仅发送获准表的失效信号；SDK 回调为
 `{type:"invalidated", collection, sequence}`，不包含记录 ID、字段、原始事件或隐藏表信息。
@@ -217,16 +208,15 @@ finishHeadlessRun(window.name, "succeeded", "已完成");
 经同一 CLI 将 `src/app.ts`、`src/audit.ts` 用仓库固定 commit 的 SDK 源码打包为自包含脚本，不引用未发布
 npm 包，也不需要 Worker 文件或入口占位。
 
-- 概览页只展示授权表/字段/关系与宿主权威 `totalRows`（一次 `pageSize:1` 探针），不把分页累计或截断结果当作全量。
+- 概览页只展示业务表/字段/关系与宿主权威 `totalRows`（一次 `pageSize:1` 探针），不把分页累计或截断结果当作全量。
 - 列表页每次前进消费现有游标，仅查询一页；回退释放当前游标并重查至目标页，途中消费每个句柄，只保留一个继续页句柄。概览与无界面计数探针在 `finally` 释放继续页句柄。`data.query(request, signal?)` 可传 AbortSignal 取消在途查询（复用既有 `request.cancel`，取消错误为 `plugin_cancel_requested`，不自动重放）。原值与显示分离：显示用 SDK `describeCellValue`/`formatCellValue`/`isMissingCell` 纯辅助，`0`、`false`、空串与 `null`/缺失区分；`{state,value,fresh}` 只有在调用方声明该字段为 computed 时才解包，未 fresh 显示为计算中，不把格式化文本回写数据。
 - 详情/表单页用 `mutation.preview` + `mutation.submit` 完成创建、更新、受控删除（delete 触发宿主破坏性确认）与预览后批量规范化（带 rowGuards 行保护；拒绝/取消零写入；`plugin_commit_unknown` 结果未知，不自动重放，需核对权威数据）。导出用 `data.export` 任务（csv/xlsx，字段显式列举）。
 - 离线测试（`npm test`）用同一锁定 esbuild 打包真实 SDK 源码与 `src/records.ts`，宿主通道按公开合同伪造：550 条多页、空表、末页、变更、取消、授权不足、确认拒绝、冲突、未知提交不重放，以及两插件/两 surface token 隔离，全部用合成数据。
-- 同包产品验收接入 `53-record-manager`：独立场景准备阶段用真实 CLI+packer 产出 `record-manager.vtplugin`，驱动安装、三页导航、创建/编辑/批量规范化原生确认、导出落盘、重开与禁用，截图与证据进入既有归档（本机未跑真实 WPF，由 CI 验证）。
+- 同包产品验收接入 `53-record-manager`：独立场景准备阶段用真实 CLI+packer 产出 `record-manager.vtplugin`，驱动安装、三页导航、创建、编辑和批量规范化提交、导出落盘、重开与禁用，截图与证据进入既有归档（本机未跑真实 WPF，由 CI 验证）。
 
 表单显式使用 null 复选框；空文本 `""`、数字 `0` 和布尔 `false` 保持原值。更新仅提交发生变化的字段，
-JSON/多选用 JSON 原值编辑，关系用 canonical 目标记录 ID（跨表关系还需目标表 read grant；当前示例只授 `$active`，
-因此跨表未授权目标由 Host 拒绝）。附件、富文本 editor、计算和未知类型在此示例中明确只读；附件更改使用专属 API，
-不会把显示文本回写。字段由概览的授权字段选择器控制，不截断为前六项。缺记录/row guard 的详情不能提交，
+JSON/多选用 JSON 原值编辑，关系用 canonical 目标记录 ID。附件、富文本 editor、计算和未知类型在此示例中只读，附件更改使用专属 API，
+不会把显示文本回写。字段由概览的字段选择器控制，不截断为前六项。缺记录/row guard 的详情不能提交，
 提交期间可取消；冲突、取消、拒绝后须重新查询行保护。unknown 只提示核对权威记录，不自动重放。
 CSV 导出声明 `files: ["pickWrite"]`，原生保存选址与实际落盘仍归 Host。
 
@@ -240,7 +230,7 @@ DOM/离线测试不能替代 WPF 验收。
 旧 Worker 包升级（强制迁移）：把业务计算保留为纯函数，数据读写改用 `createSurfaceClient`，写入使用 `mutation.preview/submit`；
 入口改为 `application/headless`（或 surface `customView` + `script`）并移除 `workerEntry` 与旧输入/输出 schema。
 安装/升级始终经过 Host 包计划确认，
-新增 `delete`/`pickWrite`、改字段或授权表范围时由 Host 展示新的权限声明；插件不能自行批准。旧 Host 明确拒绝
+原生文件能力和模型结构变更在安装计划中展示。旧包的普通数据清单不产生重新逐表批准。旧 Host 明确拒绝
 v2/3.x 包；#486 起旧 Worker 执行链已删除，旧 v1/v2 包 inspect 返回迁移诊断、CLI `build`/`pack` 拒绝，
 不存在兼容开关或改名必经框架。参考迁移：`examples/plugins/normalize-text`（旧 write Worker → headless）、
 `examples/plugins/data-overview`（旧 read Worker + view → surface 视图）。本轮不改独立 WeRead 插件仓库；
@@ -340,12 +330,12 @@ Worker 执行语料随旧链一并退役。正式同包测试在产品 E2E 场�
 
 Manifest 只声明实现实际消费的 capability：
 
-- `permissions.data`：按 collection、operation 和 field 限定数据访问；
+- 已安装并启用的插件可通过正式 API 访问当前工作区所有普通业务表，包括其它插件创建的表与安装后增加的字段。没有其它声明时可省略 `permissions` 或提供空对象。旧 `permissions.data` 仅作包元数据兼容；
 - `permissions.files`：只有调用原生文件选择能力时才声明；
 - `permissions.privateStorage`：只有使用插件私有设置时才声明；
 - `permissions.network`：插件页面不能直接使用浏览器网络全局；不要用空 domain 或无消费者的
   method 预留未来权限；
-- `actions[].risk`：必须与可观察行为一致，不能把 write/destructive 动作伪装成 read。
+- `actions[].risk` 用于动作展示及审计。实际删除等操作需要宿主原生确认。
 
 插件的公共类型应使用 SDK 的 `JsonObject`/`JsonValue`，不要用宽泛 `unknown` 或 `Any`
 绕过 capability 契约。测试至少覆盖核心纯函数、空数据、字段映射和 manifest/静态资源存在性；
@@ -389,8 +379,7 @@ Manifest 只声明实现实际消费的 capability：
   宿主不会自动重放。已确认成功的任务不会被晚到取消覆盖。
 - headless 模块完成/失败都通过 `finishHeadlessRun(window.name, status, summary)` 报告，
   summary 是给人看的纯文本；宿主任务终态与审计是权威。
-- 离线 `createOfflineHost` 显式输入合成 permissions、descriptions、`queryAdapter` 与
-  rowGuards；默认不授权。它只实现 v2 describe/query/cursor 合同（与 Go conformance
+- 离线 `createOfflineHost` 使用合成 descriptions、queryAdapter 和 rowGuards。description 登记的表可供该安装查询。它实现 v2 describe/query/cursor 合同（与 Go conformance
   语料 `plugin-capabilities-v2.json` 对齐），不再模拟旧 Worker 执行器。`createOfflineSurfaceHost`
   在其上叠加 surface 信封：mutation 预览/提交必须显式提供合成 authority port，没有默认
   成功，也不连接真实业务库。取消、进度、权限、未知提交等新链保障由 surface 测试与产品
@@ -530,7 +519,7 @@ Repository permissions → Contents: Read-only，仅勾选该仓库）和 `owner
 数据层；独立声明 `compatibility.pluginApi: "2.x"` 的 Worker 包已退役，不能新建或安装。
 data grant 的 operations 同时声明 `read`、`query`。
 
-先调用 `data.describe({ accepts: ["vibetable.plugin-data.v2"] })` 查看授权表，再传 `collection` 查看授权字段。查询使用返回的稳定 `fieldId`。元数据包含 logicalType、resultType、resultElementType、readonly、nullable、display、options、constraints、filterOperators、sortable；不返回公式源码、lookup 路径或 relation 目标字段。
+先调用 `data.describe({ accepts: ["vibetable.plugin-data.v2"] })` 查看业务表，再传 `collection` 查看业务字段。查询使用返回的稳定 `fieldId`。元数据包含 logicalType、resultType、resultElementType、readonly、nullable、display、options、constraints、filterOperators、sortable；不返回公式源码、lookup 路径或 relation 目标字段。
 
 ```ts
 const api = createSurfaceClient(window.name);
@@ -553,9 +542,9 @@ try {
 }
 ```
 
-每个投影、筛选、排序字段都需授权；`ids` 需授权 `id`，最多 200 个。单页 1–200 条，默认 100；未知参数、raw SQL、关系路径、keyword/RPC 均不接受。筛选直接使用 Go QueryPort 的 operators：text 的 eq/ne/in/contains/starts_with/ends_with；number/date 的 eq/ne/in/gt/lt/gte/lte/between；bool/relation 的 eq/ne/in；select 的 eq/ne/in、multiSelect 的 contains；JSON 的 contains。普通字段均支持 is_null/is_not_null。实际字段能力以元数据为准。首版 text/number/bool/date 可稳定排序；select/relation/JSON/computed 不支持排序。
+投影、筛选和排序字段必须存在于当前 Schema。`ids` 使用记录 ID，最多 200 个。单页 1–200 条，默认 100；未知参数、raw SQL、关系路径、keyword/RPC 均不接受。筛选直接使用 Go QueryPort 的 operators：text 的 eq/ne/in/contains/starts_with/ends_with；number/date 的 eq/ne/in/gt/lt/gte/lte/between；bool/relation 的 eq/ne/in；select 的 eq/ne/in、multiSelect 的 contains；JSON 的 contains。普通字段均支持 is_null/is_not_null。实际字段能力以元数据为准。首版 text/number/bool/date 可稳定排序；select/relation/JSON/computed 不支持排序。
 
-Formula/lookup 首版可投影、不可筛选和排序，结果为 `{state,value,fresh}`。非 fresh 时 value 为 null，page.complete 为 false；不会返回旧计算值和内部 diagnostic。关联字段返回原始关联 ID（多关联返回 ID 数组），不展开未授权目标表的标签。
+Formula/lookup 首版可投影、不可筛选和排序，结果为 `{state,value,fresh}`。非 fresh 时 value 为 null，page.complete 为 false；不会返回旧计算值和内部 diagnostic。关联字段返回原始关联 ID（多关联返回 ID 数组），不展开关联目标的标签。
 
 游标是 surface 内随机、单次句柄；继续页必须保留相同 query。另一次查询、查询变化、workspace/session、安装修订或 schema/data/computed dependency 变化会失败，调用方应开始新查询并释放未消费句柄。沿用请求取消与 1 MiB 消息预算；长驻页面没有旧 Worker 的终身 64 次预算。
 
@@ -564,7 +553,7 @@ Go 在同一读取事务中读取 pluginstore 的 installation/status/grants/rev
 离线测试显式配置合成 Go 元数据 fixture 和 `queryAdapter`。adapter 接收闭合请求、返回 synthetic 权威分页结果；offlineHost 不实现另一套筛选引擎。缺少 adapter 明确失败。`data-overview` 示例展示元数据、筛选、稳定排序、全量分页与完整性。
 
 
-v2 错误包括 `plugin_api_unsupported`（未协商/旧插件）、`plugin_read_denied`（授权不足/安装禁用）、`plugin_capability_invalid`（未知键/请求形态）、`plugin_query_limit`（页或ID上限）、`query.operator.unsupported`、`query.cursor.unsupported_sort`、`plugin_query_computed_unsupported`、`plugin_cursor_invalid`（句柄不存在/已消费/请求改变）、`plugin_cursor_stale`（安装或computed依赖修订改变）和 Go 的 `query.cursor_stale`（schema/data/clock变化）。取消、超时和消息上限继续使用 `plugin_cancel_requested` / `plugin_timeout` 等既有码，不得把失败结果解释为成功全量。
+v2 错误包括 `plugin_api_unsupported`（未协商/旧插件）、`plugin_read_denied`（字段或安装不可用）、`plugin_capability_invalid`（未知键/请求形态）、`plugin_query_limit`（页或ID上限）、`query.operator.unsupported`、`query.cursor.unsupported_sort`、`plugin_query_computed_unsupported`、`plugin_cursor_invalid`（句柄不存在/已消费/请求改变）、`plugin_cursor_stale`（安装或computed依赖修订改变）和 Go 的 `query.cursor_stale`（schema/data/clock变化）。取消、超时和消息上限继续使用 `plugin_cancel_requested` / `plugin_timeout` 等既有码，不得把失败结果解释为成功全量。
 
 Go 真实生产者 conformance fixture 在 `tests/contract/fixtures/plugin-capabilities-v2.json`，Go 权威测试与 SDK 数据合同测试使用它。以合成库重建：在根目录设置 `VIBETABLE_PLUGIN_DATA_CAPTURE=../../../tests/contract/fixtures/plugin-capabilities-v2.json` 后，从 sidecar 执行 `go test ./internal/app -run '^TestPluginDataRealAuthorityPaginationAndGrants$' -count=1`；只归一化表/字段/记录/游标标识及schema修订，保留Go原值和元数据。新链 Go 合同从 sidecar 执行 `go test ./internal/app -run '^TestPluginSurfaceReal550ReadWriteAndLiveAuthority$' -count=1`，Host 层由 `PluginSurfaceApiTests` 覆盖；完整 WPF/WebView2 安装和执行由 `11-plugin-mutation`、`47-plugin-surface-api` 产品场景验证。旧 Node/BFF 合同桥及其 `VIBETABLE_PLUGIN_HOST_CONTRACT` 开关已退役。
 
@@ -604,15 +593,9 @@ const target = await api.file.pickWrite({ suggestedName: "result.txt", mediaType
 if (target) await target.write(new TextEncoder().encode("result"));
 ```
 
-附件通过 `attachments.list({ collection, recordId, fieldId })` 返回本 surface 的 opaque
-`attachmentId`、文件名、类型和大小，最多缓存 64 个引用；重复列表复用引用。
-`attachments.read(attachmentId)` 按块重查 Go 当前安装与字段授权，最多读取 1 MiB。
-引用不包含 storedName、内部 stage handle、download capability 或路径，也不支持 iframe 下载。
-关联/替换/移除先调用 `attachments.previewChange({ collection, recordId, fieldId, expectedDigest,
-addFile, removeAttachmentIds })`，其中 addFile 触发原生选择；取消返回 null。
-返回的 planId 交给 `mutation.submit`，由原生确认批准精确计划。Go 将 stage 绑定原安装、
-surface、记录、字段及 Host 文件 run，并在 canonical `setAttachments` 事务中重查授权、
-row guard、MIME/大小/数量策略。拒绝、过期和退役会丢弃未用 stage。
+附件通过 `attachments.list({ collection, recordId, fieldId })` 返回稳定的 `attachmentId`、文件名、类型和大小。同一工作区内新的有效 surface 可复用该引用。旧临时 ID 需重新列举。
+`attachments.read(attachmentId)` 按最多 256 KiB 的分块读取，单个附件最多 1 MiB。每块用当前工作区、安装、业务记录成员及存储版本打开文件。替换或删除使旧引用失效。引用不是本机路径，宿主会话凭据由 Host 持有。
+通过 `attachments.previewChange({ collection, recordId, fieldId, expectedDigest, addFile, removeAttachmentIds })` 预览更改，addFile 打开原生文件选择器，取消返回 null。`mutation.submit` 消费已绑定的计划；Go 在写事务中检查移除项的当前版本、行守卫、字段写保护、MIME、大小和数量。上传 stage 绑定安装、surface、目标成员和原生文件 run，取消、过期和退役会丢弃未使用的 stage。
 
 导入/导出使用已有 `HostDataIoTaskRegistry`，SDK 只获得本 surface 的任务句柄。
 `task.status()` 读取进度/终态，`task.result(signal, onProgress)` 等待结果并报告进度；
@@ -641,16 +624,16 @@ const output = await api.data.export({ collection, fields: [fieldId],
 if (output) await output.result(signal, showProgress);
 ```
 
-导入复用 Python `ImportService.preview` 和 Go import plan owner；Go 在事务中授权表、字段、
-操作及 canonical 关系目标。upsert 仅接受获准唯一键，并在确认前固定 create/update、目标 ID、
+导入复用 Python `ImportService.preview` 和 Go import plan owner；Go 在事务中检查业务表、字段、
+操作及 canonical 关系目标。upsert 仅接受有效唯一键，并在预览时固定 create/update、目标 ID、
 规范化 values 与既有 row guard，提交时不重新匹配。最多单表 1000 行、768 KiB 导入计划；
 跨表写入不受支持。预览返回完整 summary 与最多 20 行/128 KiB 样本；有错误时 planId 为 null。
-预览不会按普通文件 EOF 规则消耗导入源。提交继续使用 `HostPluginTaskRegistry` 的原生精确确认。
-显式关系映射复用已有 resolver，但目标表及匹配字段必须获得当前授权。
+预览不会按普通文件 EOF 规则消耗导入源。提交消费已冻结的导入计划及原生选择的文件。
+显式关系映射复用已有 resolver，验证登记的目标业务表及匹配字段。
 
 导出复用 `ExportService` 的 CSV/XLSX formatter，字段必须显式列举；隐藏 id 不自动加入，
 关系默认只输出原始 ID，不提供关系 display label 或附件 ZIP 导出。
-每一页以及原生最终保存前都复核当前安装/修订与表字段 grant，schema/data/clock 快照变化失败。
+每一页以及原生最终保存前都复核当前安装/修订与表结构和字段投影，schema/data/clock 快照变化失败。
 插件数据 IO 新增独立的 32 MiB 来源/输出预算，区别于普通文件的 1 MiB；XLSX 来源另限
 128 MiB 展开内容及 4096 个 ZIP entry。格式化 spool 和最终 broker 均实施字节上限。
 每 surface 最多 8 个 IO 任务、8 个导入计划，Go 全局最多 128 个插件导入计划与 128 个 stage。

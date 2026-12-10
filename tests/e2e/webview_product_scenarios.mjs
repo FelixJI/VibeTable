@@ -11,7 +11,7 @@ import { runApplicationCommitUnknown } from "./plugin_application_commit_unknown
 import { runCommonFieldDisplayJourney } from "./common_field_display_journey.mjs";
 import { runAutoNumberJourney, prepareAutoNumberSnapshot, verifyAutoNumberSnapshot } from "./auto_number_journey.mjs";
 import { seedHostCommands, resumeHostCommands, verifyHostCommandsReopen } from "./host_commands_ui.mjs";
-import { exerciseSdkExamples } from "./plugin_sdk_examples.mjs";
+import { exerciseSdkExamples, waitForDurableActionTerminal } from "./plugin_sdk_examples.mjs";
 import { runPluginApplications, runHeadlessBudget, commitInspectedApplicationUpgrade } from "./plugin_applications.mjs";
 import { runApplicationSecurity, selectExpectedPluginSecurityConsoleEntries } from "./plugin_application_security.mjs";
 import { runPluginSurfaceApi } from "./plugin_surface_api.mjs";
@@ -949,6 +949,20 @@ async function scenario02(page, recorder, _network, runtime) {
   );
 
   await selectTable(page, "E2E Field Settings V2");
+  await page.getByTestId("toolbar-field-manager").click();
+  await page.getByRole("button", { name: "设置字段 Files", exact: true }).click();
+  await page.locator(".field-settings-drawer").getByText("高级", { exact: true }).click();
+  const attachmentSettings = page.locator(".field-settings-drawer .settings-section")
+    .filter({ has: page.getByText("附件限制", { exact: true }) });
+  await attachmentSettings.waitFor({ timeout: 30_000 });
+  const attachmentDefinition = created.find(field => field.definition?.logicalType === "file")?.definition?.file;
+  recorder.check("attachment settings retain size and thumbnail limits and omit the retired protected option",
+    await attachmentSettings.getByText("单文件最大字节", { exact: true }).isVisible()
+      && await attachmentSettings.getByText("缩略图规格", { exact: true }).isVisible()
+      && await page.getByText(/受保护附件|读取需要受控 token/u).count() === 0
+      && attachmentDefinition && !Object.hasOwn(attachmentDefinition, "protected"),
+    { attachmentDefinition });
+  await closeFieldSettingsDrawer(page);
   const titleField = created.find((field) => field.definition?.logicalType === "text");
   const undoSeed = await applyProductMutation(page, tableId, [{
     kind: "insert",
@@ -5463,6 +5477,11 @@ async function scenario07(page, recorder, _network, runtime) {
     (attachments) => attachments.length === 1,
   );
   const uploadedFile = uploaded.payload.attachments[0];
+  recorder.check("native attachment metadata exposes a logical file locator without per-file tickets",
+    uploadedFile.tableId === tableId && uploadedFile.recordId === recordId
+      && uploadedFile.fieldId === attachmentColumn.fieldId && typeof uploadedFile.storedName === "string"
+      && !Object.hasOwn(uploadedFile, "downloadCapability") && !Object.hasOwn(uploadedFile, "protected"),
+    { uploadedFile });
   recorder.check("uploaded attachment metadata matches the native file bytes",
     uploadedFile.originalName === path.basename(original)
       && uploadedFile.sha256 === expectedOriginalHash
@@ -7145,43 +7164,48 @@ async function scenario11(page, recorder, _network, runtime) {
   const rows = async () => (await rawBridgeRequest(page, "query.page", {
     tableId: pluginTable.tableId, query: { filters: [], sorts: [], offset: 0, limit: 100 },
   })).payload.totalRows;
-  let successfulTask;
-  for (const decision of ["approved", "rejected", "cancelled"]) {
+  await beginBridgeMessageCapture(page, ["plugin.task.changed"]);
+  await frame.locator("#allowed").click();
+  const started = (await waitForCapturedBridgeMessage(page, 30_000)).payload.snapshot;
+  const successfulTask = await waitForPluginTerminal(page, started.taskId);
+  await frame.locator("#result").filter({ hasText: '"status":"succeeded"' }).waitFor({ timeout: 30_000 });
+  recorder.check("ordinary create uses a Host task and commits exactly one row without a permission prompt",
+    successfulTask.state === "succeeded" && successfulTask.collection === pluginTable.tableId
+      && await rows() === 1 && await page.locator(".host-confirmation").isHidden(), { successfulTask });
+  await waitForDurableActionTerminal(page, rawBridgeRequest, {
+    projectKey, pluginId, runId: successfulTask.runId, taskId: started.taskId,
+    decision: "approved", until: Date.now() + 30000, recorder,
+  });
+  for (const decision of ["rejected", "cancelled"]) {
     await beginBridgeMessageCapture(page, ["plugin.interaction.requested"]);
-    await frame.locator("#allowed").click();
+    await frame.locator("#delete").click();
     const pending = (await waitForCapturedBridgeMessage(page, 30_000)).payload.snapshot;
     const confirmation = page.locator(".host-confirmation");
     await confirmation.waitFor({ timeout: 30_000 });
     const taskId = await page.locator(".host-runtime").filter({ has: confirmation }).getAttribute("data-task-id");
     const before = (await rawBridgeRequest(page, "plugin.task.get", { taskId })).payload;
-    recorder.check(`surface ${decision} requires Host-owned final confirmation`,
+    recorder.check(`destructive ${decision} requires a Host-owned confirmation for the actual row`,
       before.collection === pluginTable.tableId && before.runId === pending.runId
-        && pending.pendingConfirmation.preview.affectedCount === 1
-        && /VibeTable (最终确认 · 写入|final confirmation · Write)/u.test(await confirmation.innerText()), { pending });
-    if (decision === "approved") await page.getByTestId("plugin-surface-confirm-approve").click();
-    else if (decision === "rejected") await confirmation.getByRole("button", { name: "拒绝", exact: true }).click();
+        && pending.pendingConfirmation.preview.affectedCount === 1, { pending });
+    if (decision === "rejected") await confirmation.getByRole("button", { name: "拒绝", exact: true }).click();
     else await frame.locator("#cancel").click();
     const task = await waitForPluginTerminal(page, taskId);
-    await frame.locator("#result").filter({ hasText: '"kind":"allowed"' }).waitFor({ timeout: 30_000 });
-    await page.waitForFunction(() => !document.querySelector('.host-confirmation'));
-    recorder.check(`surface ${decision} settles truthfully without extra records`,
-      task.state === (decision === "approved" ? "succeeded" : "cancelled") && await rows() === 1, { task });
-    const events = (await rawBridgeRequest(page, "plugin.audit.list", { projectKey, pluginId })).payload;
-    recorder.check(`surface ${decision} durable audit binds to the exact Host run`,
-      events.some(event => event.eventType === "action" && event.runId === task.runId
-        && event.details?.taskId === taskId && event.outcome === (decision === "approved" ? "succeeded" : decision)), { events });
+    await frame.locator("#result").filter({ hasText: '"kind":"delete"' }).waitFor({ timeout: 30_000 });
+    recorder.check(`destructive ${decision} preserves the original row`,
+      task.state === "cancelled" && await rows() === 1, { task });
+    await waitForDurableActionTerminal(page, rawBridgeRequest, {
+      projectKey, pluginId, runId: task.runId, taskId, decision, until: Date.now() + 30000, recorder,
+    });
     const summary = await collectPluginAuditSummaryPages(page, projectKey, pluginId);
-    recorder.check(`surface ${decision} bounded audit summary pages carry the same run binding without details`,
-      summary.events.some(event => event.eventType === "action" && event.runId === task.runId
-        && event.outcome === (decision === "approved" ? "succeeded" : decision))
+    recorder.check(`destructive ${decision} appears in the bounded audit summary`,
+      summary.events.some(event => event.eventType === "action" && event.runId === task.runId && event.outcome === decision)
         && summary.events.every(event => !("details" in event)), { summary });
-    if (decision === "approved") successfulTask = task;
   }
   await frame.locator("#denied").click();
   await frame.locator("#result").filter({ hasText: '"status":"failed"' }).waitFor({ timeout: 30_000 });
   const denied = JSON.parse(await frame.locator("#result").innerText());
-  recorder.check("undeclared field preview is rejected before a mutation can be submitted",
-    /field|permission|forbidden|denied/iu.test(`${denied.code} ${denied.message}`) && await rows() === 1, { denied });
+  recorder.check("unknown field preview is rejected before a mutation can be submitted",
+    denied.status === "failed" && await rows() === 1, { denied });
   await page.getByRole("button", { name: "关闭插件页面", exact: true }).click();
   // #572: grow the history past one fixed page through the formal lifecycle
   // write path the toggle UI uses, then page the real audit section with the
@@ -7240,7 +7264,7 @@ async function scenario11(page, recorder, _network, runtime) {
   // The package BFF no longer owns this execution. Its exit must not invent an unknown commit.
   frame = await openMutationBoundary(page);
   await beginBridgeMessageCapture(page, ["plugin.interaction.requested"]);
-  await frame.locator("#allowed").click();
+  await frame.locator("#delete").click();
   const pending = (await waitForCapturedBridgeMessage(page, 30_000)).payload.snapshot;
   const pendingConfirmation = page.locator(".host-confirmation");
   await pendingConfirmation.waitFor({ timeout: 30_000 });
@@ -8245,8 +8269,9 @@ async function migrateHistoricalPlugin(page, recorder, runtime, state, legacy) {
         && plan.manifest.$schema === "vibetable.plugin-manifest.v2" && plan.manifest.compatibility.pluginApi === "3.x"
         && plan.manifest.version === "2.0.0" && plan.targetInstallationId === legacy.installationId
         && plan.targetRevision === legacy.revision && !plan.blockingReasons?.length, { plan });
-    recorder.check("historical native migration exposes its added permissions before approval",
-      (await page.getByTestId("plugin-upgrade-permission-delta").innerText()).includes("query"));
+    recorder.check("historical native migration shows installation trust without ordinary data approval",
+      (await page.getByTestId("plugin-install-plan").innerText()).includes("读写当前工作区的普通业务数据")
+        && !(await page.getByTestId("plugin-upgrade-permission-delta").allTextContents()).some(text => text.includes("data:")));
     const before = findCatalogEntry((await rawBridgeRequest(page, "plugin.catalog.list", { projectKey: state.projectKey })).payload, legacy.pluginId);
     recorder.check("inspection alone keeps the historical installation and package unchanged",
       before?.installationId === legacy.installationId && before.revision === legacy.revision
@@ -12317,7 +12342,7 @@ const scenarios = {
   "51-plugin-application-commit-unknown": (page, recorder, _network, runtime) => runApplicationCommitUnknown(page, recorder, runtime, {
     waitForShell, createSimpleTable, rawBridgeRequest, beginBridgeMessageCapture, waitForCapturedBridgeMessage, selectTable,
   }),
-  "52-plugin-capability-services": (page, recorder, _network, runtime) => runCapabilityServices(page, recorder, runtime, { waitForShell, createSimpleTable, createV2Field, applyProductMutation, rawBridgeRequest }),
+  "52-plugin-capability-services": (page, recorder, _network, runtime) => runCapabilityServices(page, recorder, runtime, { waitForShell, createSimpleTable, createV2Field, applyProductMutation, rawBridgeRequest, selectTable }),
   "53-record-manager": (page, recorder, _network, runtime) => runRecordManagerProduct(page, recorder, runtime, { waitForShell, createSimpleTable, applyProductMutation, rawBridgeRequest }),
   "54-plugin-models": (page, recorder, _network, runtime) => runPluginModels(page, recorder, runtime, { waitForShell, rawBridgeRequest, beginBridgeMessageCapture, waitForCapturedBridgeMessage, activateRestartedWorkspace, applyProductMutation, createV2Field }),
 

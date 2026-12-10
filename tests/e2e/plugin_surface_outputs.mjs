@@ -69,7 +69,7 @@ export async function runPluginSurfaceOutputs(page, recorder, runtime, helpers) 
   await frame.locator("#archive").click();
   await page.locator(".host-confirmation").waitFor({ timeout: 30000 });
   const approval = await nativePluginInput(runtime, "click", "plugin-confirm-approve", "approved");
-  recorder.check("archive requires exact current owned native Host confirmation", approval.status === "completed", { approval });
+  recorder.check("artifact archive retains its native business confirmation", approval.status === "completed", { approval });
   await fs.copyFile(path.join(runtime.evidenceDir, "48-native-approved.png"), path.join(runtime.evidenceDir, "55-archive-confirmation.png"));
   const deadline = Date.now() + 30000;
   while (await frame.locator("#status").innerText() === "running" && Date.now() < deadline) await page.waitForTimeout(50);

@@ -5438,16 +5438,14 @@ def test_realtime_scenario_recovers_a_packaged_backend_with_a_fresh_safe_session
 def test_plugin_confirmation_assertion_is_not_constant_true() -> None:
     source = runner.NODE_RUNNER.read_text(encoding="utf-8")
 
-    constant_true_assertion = (
-        'recorder.check("authorized mutation plan required explicit confirmation", true'
-    )
-    assert constant_true_assertion not in source
     assert (
-        "/VibeTable (最终确认 · 写入|final confirmation · Write)/u.test(await confirmation.innerText())"
+        'successfulTask.state === "succeeded" && successfulTask.collection === pluginTable.tableId'
         in source
     )
+    assert 'await rows() === 1 && await page.locator(".host-confirmation").isHidden()' in source
+    assert "before.runId === pending.runId" in source
     assert "pending.pendingConfirmation.preview.affectedCount === 1" in source
-    assert 'getByTestId("plugin-surface-confirm-approve").click()' in source
+    assert 'task.state === "cancelled" && await rows() === 1' in source
     assert 'getByTestId("plugin-toggle")' in source
     assert 'getByTestId("plugin-upgrade")' in source
     assert 'path.join(runtime.controlsDir, "invalid-plugin-upgrade")' in source

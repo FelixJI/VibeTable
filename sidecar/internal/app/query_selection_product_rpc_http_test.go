@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -85,7 +86,7 @@ func selectionProductHTTPMux(t *testing.T, pb *pocketbase.PocketBase, port inter
 			queryCursorOpenRegistration(unrelatedQueryCursorMustNotRun{t: t}),
 			queryCursorFetchRegistration(unrelatedQueryCursorMustNotRun{t: t}),
 			schemaGetTableRegistration(pb), schemaListRegistration(catalog),
-			productrpc.AttachmentListRegistration(pb, mustAttachmentManager(t)), productrpc.AttachmentTokenRegistration(pb, mustAttachmentManager(t)),
+			productrpc.AttachmentListRegistration(pb, mustAttachmentManager(t)),
 			unrelatedDashboardRegistration(t, "insights.dashboardQueryLimits"),
 			unrelatedDashboardRegistration(t, "insights.deleteDashboardWorkspace"),
 			unrelatedDashboardRegistration(t, "insights.executeDashboardQuery"),
@@ -326,7 +327,18 @@ func TestQuerySelectionProductHTTPReplaysTypedPythonOracle(t *testing.T) {
 			}
 			delete(actual, "wire")
 			assertAndStripAutoNumberCapability(t, actual["result"].(map[string]any)["schemaSnapshot"].(map[string]any))
-			if want := mustSelectionJSON(t, string(sample.Response)); !reflect.DeepEqual(actual, want) {
+			want := mustSelectionJSON(t, string(sample.Response))
+			schema := want["result"].(map[string]any)["schemaSnapshot"].(map[string]any)
+			for _, raw := range schema["capabilities"].([]any) {
+				capability := raw.(map[string]any)
+				if capability["logicalType"] != string(v2.LogicalFile) {
+					continue
+				}
+				capability["advancedSettings"] = slices.DeleteFunc(capability["advancedSettings"].([]any), func(setting any) bool { return setting == "protected" })
+				file := capability["recommended"].(map[string]any)["file"].(map[string]any)
+				delete(file, "protected")
+			}
+			if !reflect.DeepEqual(actual, want) {
 				t.Fatalf("frozen canonical response mismatch\ngot=%v\nwant=%v", actual, want)
 			}
 			if probe.calls != 1 {

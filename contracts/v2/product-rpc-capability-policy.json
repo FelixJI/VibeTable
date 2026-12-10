@@ -21,7 +21,6 @@
     {"method":"file.applyHostChange","scope":"workspace","audience":"hostOnly","capabilityId":"file.host"},
     {"method":"file.list","scope":"workspace","audience":"rendererPublic","capabilityId":"file.attachment"},
     {"method":"file.saveHostFile","scope":"workspace","audience":"hostOnly","capabilityId":"file.host"},
-    {"method":"file.token","scope":"workspace","audience":"rendererPublic","capabilityId":"file.attachment"},
     {"method":"formula.draft.validate","scope":"workspace","audience":"rendererPublic","capabilityId":"schema.formula"},
     {"method":"formula.preview","scope":"workspace","audience":"rendererPublic","capabilityId":"schema.formula"},
     {"method":"formula.validate","scope":"workspace","audience":"rendererPublic","capabilityId":"schema.formula"},

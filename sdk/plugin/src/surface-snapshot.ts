@@ -252,7 +252,7 @@ export function createSurfaceSnapshot(call: Call, release: (method: string, para
         if (!owned.has(snapshotId)) throw stale();
         try { return await call<T>(method, params, token); }
         catch (error) {
-          // The Host released this handle (schema/grant/session/expiry): never serve from it again.
+          // The Host released this handle (schema/installation/session/expiry): never serve from it again.
           if (isStale(error)) owned.delete(snapshotId);
           throw error;
         }

@@ -641,7 +641,7 @@ func TestPluginSurfaceReal550ReadWriteAndLiveAuthority(t *testing.T) {
 	input.Dependencies = nil
 	t.Run("Host invocation context is authorized rather than discarded", func(t *testing.T) {
 		id := allRows[0].(map[string]any)["id"].(string)
-		for _, field := range []string{amount.Identity.PhysicalName, secret.Identity.PhysicalName, "id"} {
+		for _, field := range []string{amount.Identity.PhysicalName, secret.Identity.PhysicalName, "id", "unknown-field"} {
 			input.InvocationContext, _ = json.Marshal(map[string]any{"selectedKeys": []string{id}, "user": map[string]any{"id": "local-user", "displayName": "Synthetic"}, "querySnapshot": map[string]any{"table": table.TableID, "schemaRevision": first["schemaRevision"], "dataRevision": first["dataRevision"], "normalizedQuery": map[string]any{"filters": []any{map[string]any{"field": field, "operator": "eq", "value": 0}}, "limit": 100}}})
 			result, err := call("context.read", map[string]any{})
 			if err != nil {
@@ -651,7 +651,7 @@ func TestPluginSurfaceReal550ReadWriteAndLiveAuthority(t *testing.T) {
 			if len(value["selectedKeys"].([]any)) != 1 || value["user"].(map[string]any)["id"] != "local-user" {
 				t.Fatalf("trusted invocation lost %#v", value)
 			}
-			if (value["querySnapshot"] == nil) != (field == secret.Identity.PhysicalName) {
+			if (value["querySnapshot"] == nil) != (field == "unknown-field") {
 				t.Fatalf("query context authorization incorrect %#v", value)
 			}
 		}
@@ -680,7 +680,7 @@ func TestPluginSurfaceReal550ReadWriteAndLiveAuthority(t *testing.T) {
 			}
 		}
 	})
-	t.Run("business-only grant never reveals ID guards or updates by ID", func(t *testing.T) {
+	t.Run("ordinary row guards and previews ignore narrow legacy metadata", func(t *testing.T) {
 		var limited map[string]any
 		_ = json.Unmarshal(raw, &limited)
 		limited["pluginId"] = "com.example.noid"
@@ -704,24 +704,29 @@ func TestPluginSurfaceReal550ReadWriteAndLiveAuthority(t *testing.T) {
 			t.Fatal(err)
 		}
 		page := output.(map[string]any)
-		if len(page["rowGuards"].(map[string]any)) != 0 {
-			t.Error("internal cursor IDs/digests escaped business-only grant")
+		if len(page["rowGuards"].(map[string]any)) != 200 {
+			t.Error("unprojected ids lost their row guards")
+		}
+		for _, raw := range page["items"].([]any) {
+			if row := raw.(map[string]any); len(row) != 1 {
+				t.Fatalf("guard transport enlarged the explicit projection: %v", row)
+			}
 		}
 		input.Cursor = *page["nextCursor"].(*string)
 		input.Dependencies = page["dependencies"].(map[string]pluginComputedRevision)
 		next, err := call("data.query", map[string]any{"contract": "vibetable.plugin-query.v2", "collection": table.TableID, "fields": []string{amount.Identity.FieldID}, "pageSize": 200})
-		if err != nil || len(next.(map[string]any)["items"].([]any)) != 200 || len(next.(map[string]any)["rowGuards"].(map[string]any)) != 0 {
+		if err != nil || len(next.(map[string]any)["items"].([]any)) != 200 || len(next.(map[string]any)["rowGuards"].(map[string]any)) != 200 {
 			t.Fatal("internal keyset cursor lost business-only pagination", err)
 		}
 		input.Cursor = ""
 		input.Dependencies = nil
-		input.InvocationContext = json.RawMessage(`{"selectedKeys":["ungranted-id"],"user":{"id":"local-user"},"querySnapshot":null}`)
+		id := allRows[0].(map[string]any)["id"].(string)
+		input.InvocationContext, _ = json.Marshal(map[string]any{"selectedKeys": []string{id}, "querySnapshot": map[string]any{"table": "another-table"}})
 		contextResult, err := call("context.read", map[string]any{})
-		if err != nil || len(contextResult.(map[string]any)["selectedKeys"].([]any)) != 0 {
-			t.Fatal("selection ID escaped grant", err)
+		if err != nil || len(contextResult.(map[string]any)["selectedKeys"].([]any)) != 1 || contextResult.(map[string]any)["querySnapshot"] != nil {
+			t.Fatal("context lost an ordinary selection or forwarded a mismatched table", err)
 		}
 		input.InvocationContext = nil
-		id := allRows[0].(map[string]any)["id"].(string)
 		guard := first["rowGuards"].(map[string]any)[id]
 		fixture, err := os.ReadFile("../../../tests/contract/fixtures/plugin-surface-outcomes-v1.json")
 		if err != nil {
@@ -729,8 +734,8 @@ func TestPluginSurfaceReal550ReadWriteAndLiveAuthority(t *testing.T) {
 		}
 		var corpus struct {
 			IDGrantCases []struct {
-				Operation string `json:"operation"`
-				Code      string `json:"code"`
+				Operation      string `json:"operation"`
+				PreviewAllowed bool   `json:"previewAllowed"`
 			} `json:"idGrantCases"`
 		}
 		if err := json.Unmarshal(fixture, &corpus); err != nil {
@@ -745,9 +750,12 @@ func TestPluginSurfaceReal550ReadWriteAndLiveAuthority(t *testing.T) {
 				operation["values"] = map[string]any{amount.Identity.FieldID: 77}
 			}
 			_, err := call("mutation.preview", map[string]any{"contract": "vibetable.surface-mutation-plan.v1", "collection": table.TableID, "schemaRevision": first["schemaRevision"], "operations": []any{operation}})
-			var product *pluginquery.ProductError
-			if !errors.As(err, &product) || product.Code != item.Code {
-				t.Fatalf("%s without ID grant: %v want %s", item.Operation, err, item.Code)
+			if !item.PreviewAllowed || err != nil {
+				t.Fatalf("%s preview with narrow legacy metadata: %v", item.Operation, err)
+			}
+			operation["expectedDigest"] = "stale-digest"
+			if _, err := call("mutation.preview", map[string]any{"contract": "vibetable.surface-mutation-plan.v1", "collection": table.TableID, "schemaRevision": first["schemaRevision"], "operations": []any{operation}}); err == nil {
+				t.Fatalf("%s preview accepted a stale row digest", item.Operation)
 			}
 		}
 	})
@@ -785,7 +793,7 @@ func TestPluginSurfaceReal550ReadWriteAndLiveAuthority(t *testing.T) {
 			}
 		}
 	})
-	for _, patch := range []map[string]any{{"fields": []string{secret.Identity.FieldID}}, {"sorts": []any{map[string]any{"field": secret.Identity.FieldID}}}, {"filters": []any{map[string]any{"field": secret.Identity.FieldID, "operator": "eq", "value": "never expose"}}}, {"sql": "select *"}, {"pluginId": "fake"}} {
+	for _, patch := range []map[string]any{{"fields": []string{"unknown-field"}}, {"sorts": []any{map[string]any{"field": "unknown-field"}}}, {"filters": []any{map[string]any{"field": "unknown-field", "operator": "eq", "value": "synthetic"}}}, {"sql": "select *"}, {"pluginId": "fake"}} {
 		bad := map[string]any{}
 		for k, v := range query {
 			bad[k] = v
@@ -794,7 +802,7 @@ func TestPluginSurfaceReal550ReadWriteAndLiveAuthority(t *testing.T) {
 			bad[k] = v
 		}
 		if _, err := call("data.query", bad); err == nil {
-			t.Fatalf("accepted hidden/extra query %v", patch)
+			t.Fatalf("accepted unknown field or extra request key %v", patch)
 		}
 	}
 	if _, err = call("mutation.apply", map[string]any{}); err == nil {

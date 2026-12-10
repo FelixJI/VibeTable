@@ -227,13 +227,13 @@ const integrationSource = await fs.readFile(new URL("./plugin_integration.mjs", 
 // plugin_application_commit_unknown.test.mjs; no production statement is skipped.
 const integrationBody = integrationSource.replace(/^import .*;\r?\n/gmu, "").replace(/^export /gmu, "");
 
-for (const foregroundRequest of ["first", "second"]) {
-  test(`complete integration persists both prepared-request approvals when ${foregroundRequest} is foreground`, async () => {
+for (const winningRequest of ["first", "second"]) {
+  test(`complete integration persists both prepared-request outcomes when ${winningRequest} wins`, async () => {
     const previews = {
       first: { ...firstPreview, status: "prepared" },
       second: { ...secondPreview, status: "prepared" },
     };
-    const winner = previews[foregroundRequest];
+    const winner = previews[winningRequest];
     const winningLine = winner.newIds.lines.l;
     const winningAllocation = winner.newIds.allocations.a;
     const rows = {
@@ -250,15 +250,11 @@ for (const foregroundRequest of ["first", "second"]) {
       { entity: "lines", recordId: winningLine, amount: "8.00", relation: "headshared001" },
       { entity: "allocations", recordId: winningAllocation, amount: "8.00", relation: winningLine },
     ]);
-    const pending = { status: "completed", input: null, foreground: null,
-      foregroundHwnd: foregroundRequest === "first" ? firstWindow.hwnd : secondWindow.hwnd,
-      windows: [firstWindow, secondWindow].map(window => ({ ...window, win32OwnerRoot: 42, approveButton: { enabled: true } })),
-    };
     const runtime = { controlsDir: "controls", evidenceDir: "evidence" };
     const written = new Map();
-    const approvals = new Map();
-    const approvalOrder = [];
-    let currentAction, saveCount = 0, changed = false, captured = false;
+    const approvals = [];
+    const captures = [];
+    let currentAction, saveCount = 0, changed = false;
     const seedPreview = { status: "prepared", requestId: "seed", newIds: { heads: { h: "headshared001" } } };
     const reopened = { artifactId: generated.outputId, source: generated.source };
     const saved = { state: "succeeded", committed: true, bytes: generated.bytes };
@@ -269,8 +265,8 @@ for (const foregroundRequest of ["first", "second"]) {
       submit: { ...seedPreview, status: "applied", receipt: { rows: [{ tableId: "tbl_head", recordId: "headshared001" }] } },
       "concurrent-prepare": previews,
       "concurrent-submit": { requests: previews,
-        first: foregroundRequest === "first" ? appliedPreview(previews.first) : { code: "transaction.plan_stale" },
-        second: foregroundRequest === "second" ? appliedPreview(previews.second) : { code: "transaction.plan_stale" },
+        first: winningRequest === "first" ? appliedPreview(previews.first) : { code: "transaction.plan_stale" },
+        second: winningRequest === "second" ? appliedPreview(previews.second) : { code: "transaction.plan_stale" },
       },
       dataset: opened,
       "t01-generate": generated,
@@ -288,32 +284,20 @@ for (const foregroundRequest of ["first", "second"]) {
     } };
     const page = {
       getByTestId() { return { async click() {} }; },
-      locator() { return { async waitFor() {} }; },
-      async waitForFunction() {},
-      async screenshot({ path: target }) { assert.equal(target, path.join(runtime.evidenceDir, "58-integration.png")); captured = true; },
+      locator(selector) {
+        assert.equal(selector, ".host-confirmation");
+        return {
+          async waitFor() { assert.ok(["configure", "t01-archive"].includes(currentAction)); },
+          async isHidden() { return ["submit", "concurrent-submit"].includes(currentAction); },
+        };
+      },
+      async screenshot({ path: target }) { captures.push(target); },
     };
     const fakeFs = {
       async writeFile(target, text) { written.set(target, text); },
       async readFile(target) { assert.ok(written.has(target), target); return written.get(target); },
       async copyFile() {},
       async stat() { throw Object.assign(new Error("cancelled save has no file"), { code: "ENOENT" }); },
-      async rename(source, target) {
-        const request = JSON.parse(written.get(source));
-        assert.equal(target, path.join(runtime.evidenceDir, "plugin-native-request.json"));
-        let response = { ...pending, requestId: request.requestId };
-        if (request.action === "confirm-exact") {
-          const key = request.hwnd === firstWindow.hwnd ? "first" : "second";
-          assert.equal(request.hwnd, key === "first" ? firstWindow.hwnd : secondWindow.hwnd);
-          assert.deepEqual(request.expectEffects, pendingEffects(previews[key]));
-          response = { requestId: request.requestId, status: "completed", action: request.action,
-            hwnd: request.hwnd, win32OwnerRoot: 42, boundEffects: request.expectEffects,
-            observation: { texts: [{ value: `complete observed approval ${key}` }] },
-            input: "SendInput", foreground: { afterHwnd: request.hwnd },
-          };
-          approvals.set(key, response); approvalOrder.push(key);
-        } else assert.equal(request.action, "confirm-pending");
-        written.set(path.join(runtime.evidenceDir, "plugin-native-result.json"), JSON.stringify(response));
-      },
     };
     const helpers = {
       async waitForShell() {},
@@ -330,18 +314,20 @@ for (const foregroundRequest of ["first", "second"]) {
     };
     const run = new Function("fs", "path", "installApplication", "openApplication", "nativePluginInput", "nativeModel", "picker",
       `${integrationBody}\nreturn runPluginIntegration;`)(fakeFs, path, async () => {}, async () => frame,
-      async () => ({ status: "completed" }), async () => {}, async () => ({ status: "completed" }));
+      async () => { approvals.push(currentAction); return { status: "completed" }; },
+      async () => {}, async () => ({ status: "completed" }));
     await run(page, { check(name, passed, details) { assert.ok(passed, `${name}: ${JSON.stringify(details)}`); } }, runtime, helpers);
-    assert.deepEqual(approvalOrder, [foregroundRequest, foregroundRequest === "first" ? "second" : "first"]);
+    assert.deepEqual(approvals, ["configure", "t01-archive"]);
+    const receipts = JSON.parse(written.get(path.join(runtime.evidenceDir, "58-concurrent-receipts.json")));
+    assert.deepEqual(receipts.prepared, previews);
+    assert.equal(receipts.outcomeRaw[winningRequest].status, "applied");
+    assert.equal(receipts.outcomeRaw[winningRequest === "first" ? "second" : "first"].code, "transaction.plan_stale");
     for (const target of [path.join(runtime.controlsDir, "58-t01-proof.json"), path.join(runtime.evidenceDir, "58-integration.json")]) {
       assert.ok(written.has(target), `missing final evidence ${target}`);
       const proof = JSON.parse(written.get(target));
-      assert.deepEqual(proof.approvals, { firstApproval: approvals.get("first"), secondApproval: approvals.get("second") });
-      assert.equal(proof.approvals.firstApproval.hwnd, firstWindow.hwnd);
-      assert.equal(proof.approvals.secondApproval.hwnd, secondWindow.hwnd);
-      assert.equal(proof.outcome.winner, foregroundRequest);
-      assert.deepEqual(proof.pending.windows, pending.windows);
+      assert.equal(proof.outcome.winner, winningRequest);
+      assert.deepEqual(proof.outcome.raw, receipts.outcomeRaw);
     }
-    assert.equal(captured, true);
+    assert.deepEqual(captures.map(target => path.basename(target)), ["58-seed-commit.png", "58-concurrent-settled.png", "58-integration.png"]);
   });
 }

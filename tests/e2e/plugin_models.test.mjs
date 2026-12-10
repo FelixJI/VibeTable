@@ -173,7 +173,7 @@ test("catalog reads reject a changed active epoch even without a captured bootst
 
 // This is a scene-assertion harness, not a plugin test Host or GUI evidence.
 // It verifies that the cold-reopen acceptance cannot pass on stale identity,
-// changed canonical bindings, lost user data, or broadened grants.
+// changed canonical bindings, lost user data, or an incomplete field projection.
 async function coldScene(t, fault = "") {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "vibetable-model-scene-"));
   t.after(async () => {
@@ -196,11 +196,13 @@ async function coldScene(t, fault = "") {
   const frame = {
     url: () => "https://example.plugins.vibetable.local/ui/index.html",
     locator: () => ({ innerText: async () => JSON.stringify(reopened) }),
-    evaluate: async () => ({ result: { fields: [
+    evaluate: async (_callback, { method }) => ({ result: method === "data.query" ? {
+      items: [{ fld_private: seed.userData.privateValue, ...(fault === "overprojection" ? { fld_name: "unexpected" } : {}) }],
+    } : { fields: [
       { fieldId: "id" }, { fieldId: "fld_checked" },
-      ...(fault === "missing replacement grant" ? [] : [{ fieldId: "fld_replacement" }]),
-      ...(fault === "old grant" ? [{ fieldId: "fld_name" }] : []),
-      ...(fault === "grant" ? [{ fieldId: "fld_private" }] : []),
+      ...(fault === "missing replacement field" ? [] : [{ fieldId: "fld_replacement" }]),
+      ...(fault === "missing renamed field" ? [] : [{ fieldId: "fld_name" }]),
+      ...(fault === "missing extension field" ? [] : [{ fieldId: "fld_private" }]),
     ] } }),
   };
   const page = { getByTestId: () => chain, frameLocator: () => ({ locator: () => chain }), frames: () => [frame] };
@@ -227,7 +229,7 @@ async function coldScene(t, fault = "") {
   return { dir, seed, checks, run };
 }
 
-test("model cold-reopen scene requires both persisted bindings and ungranted user data evidence", async t => {
+test("model cold-reopen scene requires both persisted bindings and ordinary user data evidence", async t => {
   const fixture = await coldScene(t);
   const result = await fixture.run();
   assert.equal(result.workspaceId, fixture.seed.workspaceId);
@@ -239,7 +241,7 @@ test("model cold-reopen scene requires both persisted bindings and ungranted use
   assert.equal(evidence.preserved.rows[0].private_value, fixture.seed.userData.privateValue);
 });
 
-for (const fault of ["workspace", "epoch", "binding", "value", "old value", "replacement value", "rename", "grant", "old grant", "missing replacement grant"]) {
+for (const fault of ["workspace", "epoch", "binding", "value", "old value", "replacement value", "rename", "overprojection", "missing extension field", "missing renamed field", "missing replacement field"]) {
   test(`model cold-reopen scene rejects ${fault} regression`, async t => {
     const fixture = await coldScene(t, fault);
     await assert.rejects(fixture.run, assert.AssertionError);

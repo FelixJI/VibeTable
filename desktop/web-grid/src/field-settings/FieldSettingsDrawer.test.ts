@@ -61,7 +61,7 @@ function definition(type: LogicalTypeV2 = "number"): FieldDefinitionV2 {
   } as Record<string, unknown>;
   if (type === "select" || type === "multiSelect") field.select = { options: [{ optionId: "opt_a", label: "选项 A", color: "#0ea5e9", order: 0, state: "active" }] };
   if (type === "relation") field.relation = { targetTableId: "tbl_customers", cardinality: "many", deletePolicy: "cascade", displayFieldId: "fld_name" };
-  if (type === "file") field.file = { maxFiles: 3, maxBytesPerFile: 4096, allowedMimeTypes: ["image/png"], thumbs: ["small"], protected: true };
+  if (type === "file") field.file = { maxFiles: 3, maxBytesPerFile: 4096, allowedMimeTypes: ["image/png"], thumbs: ["small"] };
   if (type === "json") field.json = { rootType: "object", maxSize: 8192, schema: {} };
   if (type === "autoDate") field.autoDate = { role: "createdAt" };
   if (type === "formula") field.formula = { language: "cel-v1", source: "record.price * 2", resultType: "number" };
@@ -171,12 +171,12 @@ describe("FieldSettingsDrawer", () => {
     labels.find(item => item.text().includes("单文件最大字节"))!.getComponent(NInputNumber).vm.$emit("update:value", 2048);
     labels.find(item => item.text().includes("允许的文件类型"))!.getComponent(NSelect).vm.$emit("update:value", ["image/jpeg"]);
     labels.find(item => item.text().includes("缩略图规格"))!.getComponent(NDynamicTags).vm.$emit("update:value", ["160x160"]);
-    section.getComponent(NSwitch).vm.$emit("update:value", false);
+    expect(section.findComponent(NSwitch).exists()).toBe(false);
     await flushPromises();
     expect(store.draft?.file).toEqual({
-      maxFiles: 2, maxBytesPerFile: 2048, allowedMimeTypes: ["image/jpeg"], thumbs: ["160x160"], protected: false,
+      maxFiles: 2, maxBytesPerFile: 2048, allowedMimeTypes: ["image/jpeg"], thumbs: ["160x160"],
     });
-    expect(store.result?.definition?.file?.protected).toBe(true);
+    expect(store.result?.definition?.file?.maxFiles).toBe(3);
   });
 
   it("金额字段的数值边界、精度和显示单位一起进入变更预览", async () => {

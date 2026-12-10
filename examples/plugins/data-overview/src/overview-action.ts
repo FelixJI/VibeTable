@@ -36,7 +36,7 @@ export async function collectOverview(
   const collection = context.collection;
   if (!collection) throw new PluginCapabilityError("plugin_input_invalid", "请选择数据表");
   const metadata = await api.data.describe({ accepts: ["vibetable.plugin-data.v2"], collection });
-  if (!("fields" in metadata)) throw new PluginCapabilityError("plugin_capability_invalid", "授权元数据与预期不符");
+  if (!("fields" in metadata)) throw new PluginCapabilityError("plugin_capability_invalid", "业务表结构与预期不符");
   const requested = input.fieldId === undefined
     ? (defaultField(metadata) === null ? undefined : metadata.fields.find(item => item.fieldId === defaultField(metadata)))
     : metadata.fields.find(item => item.fieldId === input.fieldId);

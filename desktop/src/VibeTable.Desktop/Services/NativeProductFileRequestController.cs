@@ -233,6 +233,13 @@ public sealed class NativeProductFileRequestController
                 "ATTACHMENT_CONTEXT_INVALID");
             return;
         }
+        string? attachmentId = ReadString(request.Payload, "attachmentId");
+        if (removeStoredNames.Count > 0 && (string.IsNullOrWhiteSpace(attachmentId) || attachmentId.Length > 2048))
+        {
+            PostFailure(request, "附件版本标识无效，请重新列举。", "BAD_PAYLOAD");
+            return;
+        }
+        context["removeAttachmentIds"] = removeStoredNames.Count == 0 ? Array.Empty<string>() : new[] { attachmentId };
         context["hostPaths"] = hostPaths;
         context["removeStoredNames"] = removeStoredNames;
         CancellationToken token = _sessionToken();
@@ -386,22 +393,23 @@ public sealed class NativeProductFileRequestController
             || !TryReadAttachmentContext(
                 request.Payload,
                 requireDigest: false,
-                out context))
+                out _))
         {
             PostFailure(request, invalidContextMessage, "ATTACHMENT_CONTEXT_INVALID");
             return false;
         }
         string? storedName = ReadString(request.Payload, "storedName");
         string? originalName = ReadString(request.Payload, "originalName");
-        if (string.IsNullOrWhiteSpace(storedName))
+        string? attachmentId = ReadString(request.Payload, "attachmentId");
+        if (string.IsNullOrWhiteSpace(storedName) || string.IsNullOrWhiteSpace(attachmentId) || attachmentId.Length > 2048)
         {
             PostFailure(request, "缺少托管附件标识。", "BAD_PAYLOAD");
             return false;
         }
+        context["attachmentId"] = attachmentId;
         suggestedName = SafeFileName(originalName)
             ?? SafeFileName(storedName)
             ?? "attachment.bin";
-        context["storedName"] = storedName;
         return true;
     }
 

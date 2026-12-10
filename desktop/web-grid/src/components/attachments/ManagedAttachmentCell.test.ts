@@ -12,7 +12,6 @@ describe("ManagedAttachmentCell", () => {
     maxBytesPerFile: 10 * 1024 * 1024,
     allowedMimeTypes: ["application/pdf", "image/png"],
     thumbnailVariants: ["320x240"],
-    protected: true,
   } as const;
 
   it("shows product metadata and never exposes a filesystem path", () => {

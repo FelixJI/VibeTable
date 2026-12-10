@@ -268,7 +268,8 @@ public sealed record FieldFileV2
     [JsonPropertyName("thumbs")]
     [JsonRequired] public required IReadOnlyList<string> Thumbs { get; init; }
     [JsonPropertyName("protected")]
-    [JsonRequired] public required bool Protected { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool LegacyDownloadOption { get => false; init { } }
 }
 
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]

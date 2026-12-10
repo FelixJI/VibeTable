@@ -26,7 +26,7 @@
 - 结果：52/52 passed、0 failed、0 skipped。
 - 当前 manifest gap：5（`54-plugin-models`、`55-plugin-surface-outputs`、`56-plugin-transactions`、`57-plugin-datasets`、`58-plugin-integration-evidence`）。
 - 当前 manifest surplus：无。
-- 当前 manifest changed：3（`15-workspace-snapshot-package`、`34-relation-lookup-data-io`、`49-plugin-application-security`）。
+- 当前 manifest changed：11（`02-all-field-schema`、`07-attachment-history`、`11-plugin-mutation`、`15-workspace-snapshot-package`、`34-relation-lookup-data-io`、`47-plugin-surface-api`、`48-plugin-applications`、`49-plugin-application-security`、`51-plugin-application-commit-unknown`、`52-plugin-capability-services`、`53-record-manager`）。
 
 S15 在工作区切换与快照包导入基础上增加了带插件状态的冷启动验收。它检查目标模型绑定、私有设置和缺包恢复，并验证源工作区保留的原包。
 
@@ -40,9 +40,9 @@ S55 新增合成插件模板输出、原生选址、归档重开及独立 XLSX �
 
 S57 复用公开建模和受保护三表事务，形成两表各 201 行的一致数据集、逐分汇总及同源原生 CSV；并发改动明确失效，重挂载释放资源。其同候选真实桌面证据须由包含该场景的受控 Windows CI 补齐，不计入下方历史通过数。
 
-S58 新增双 Host 确认窗口并发争用与实际数据集 T01 产物闭环：同一工作区两个各申请 8 的独立请求同时待决、按窗口 effects 集合精确绑定批准，恰好一个 applied；同路径从真实 canonical 行生成 T01 产物并经原生保存/归档/重开/重印由独立解析器对账，分配至 file-io lane。其同候选真实桌面证据须由包含该场景的受控 Windows CI 补齐，不计入下方历史通过数。
+S58 验证同一工作区两个各申请 8 的合成事务在提交前均已准备，普通事务无需通用权限确认。并发回执与各自的预览逐项对账，恰好一个成功提交。同一路径从权威数据集生成 T01 产物，验证原生保存、归档确认、重开和重印，并通过独立解析器对账。该场景分配至 file-io lane。其同候选真实桌面证据须由包含该场景的受控 Windows CI 补齐，不计入下方历史通过数。
 
-S56 新增合成三表原子提交、原生确认与拒绝、持久结果恢复和余额约束，分配至 resilience lane；其真实桌面证据须由包含该场景的受控 Windows CI 补齐，不计入下方历史通过数。
+S56 验证原生规则登记、普通三表事务的原子提交、持久结果恢复和余额约束，分配至 resilience lane。其真实桌面证据须由包含该场景的受控 Windows CI 补齐，不计入下方历史通过数。
 
 同一 main 候选的 data-io 10 场、file-io 13 场与 resilience 29 场精确、不重复覆盖当前 manifest 的全部 52 个场景，三份原始产品报告均通过、零失败、零跳过。三个产品 lane 报告对同一 source 与同一候选 `VibeTable-v0.5.3-win-x64.zip`（271 个文件）的 commit、sourceHash、候选与资产绑定核验一致，产品 stage 与同 lane 其余 stage 返回码均为零，packageAudit 与四组件 freshness 通过。三个产品 stage 实际用时约 1183.5 秒、1162.0 秒与 1236.9 秒，均在 1800 秒预算内。报告内部路径分别为 `lane-evidence/data-io/20261024T075228Z/product-e2e-report.json`、`lane-evidence/file-io/20261024T075040Z/product-e2e-report.json` 和 `lane-evidence/resilience/20261024T075717Z/product-e2e-report.json`。
 

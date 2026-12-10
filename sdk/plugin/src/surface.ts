@@ -20,7 +20,7 @@ export interface SurfaceMutationPlan {
   readonly operations: readonly ({ readonly kind: "create"; readonly values: JsonObject } | {
     readonly kind: "update"; readonly primaryKey: string; readonly expectedDigest: string; readonly values: JsonObject;
   } | {
-    /** Deletion requires the explicit `delete` data operation grant and always triggers Host destructive confirmation. */
+    /** Deletion requires a current row guard and Host confirmation of the destructive plan. */
     readonly kind: "delete"; readonly primaryKey: string; readonly expectedDigest: string;
   })[];
 }
@@ -98,6 +98,7 @@ export interface SurfaceImportPreview {
   readonly summary: { readonly totalRows: number; readonly validRows: number; readonly errorRows: number };
   readonly rows: readonly { readonly sourceRow: number; readonly values: JsonObject; readonly diagnostics: readonly JsonObject[] }[];
 }
+/** Stable reference to one stored version within the current workspace. Relist after replacement or restore. */
 export interface SurfaceAttachment { readonly attachmentId: string; readonly displayName: string; readonly mediaType: string; readonly sizeBytes: number }
 export interface SurfaceAttachmentTarget { readonly collection: string; readonly recordId: string; readonly fieldId: string }
 export interface SurfaceTransport {
@@ -132,17 +133,17 @@ export interface SurfaceCapabilities {
     /** Unknown handles are a no-op; repeated in-flight releases share the same acknowledgement.
      * Normal requests and owned-handle releases each have eight slots. Failed releases retain ownership for explicit retry/dispose. */
     unsubscribe(subscriptionId: string): Promise<void>;
-    /** Exact schema/data versions of up to 64 authorized sources in one authoritative transaction (#589).
+    /** Exact schema/data versions of up to 64 registered business sources in one authoritative transaction (#589).
      * Pass the explicit projection each source is reused for and, optionally, the prior
      * versions exactly as returned: the reply then also lists `stale` sources. No row,
-     * dataset page or cursor is read; any unauthorized source, field or malformed
+     * dataset page or cursor is read; any unknown source, field or malformed
      * prior version fails the whole batch without partial results. */
     versions(request: DataVersionsRequest, signal?: AbortSignal): Promise<DataVersions>;
-    /** One bounded read point over up to 64 authorized sources (#590): every source is materialized
+    /** One bounded read point over up to 64 registered business sources (#590): every source is materialized
      * inside one Go transaction (rows, row guards, the #589 version vector) and the handle is
      * handed out only after that transaction closed. Pages come from that immutable snapshot;
-     * the Host re-checks handle, session, current authorization and schema revisions before every
-     * page. Plain data writes never invalidate the handle or leak newer rows. Any unauthorized
+     * the Host re-checks handle, session, installation and schema revisions before every
+     * page. Plain data writes never invalidate the handle or leak newer rows. Any unregistered
      * source, over-limit batch or malformed request fails the open without partial results. */
     openSnapshot(request: DataSnapshotRequest, signal?: AbortSignal): Promise<DataSnapshot>;
     previewImport(request: { readonly collection: string; readonly schemaRevision: string; readonly mode?: "create_only"; readonly upsertKey?: string;

@@ -89,7 +89,6 @@ func TestRecommendedFileDefaultsMatchProductDecision(t *testing.T) {
 	if recommended.File == nil ||
 		recommended.File.MaxFiles != 1 ||
 		recommended.File.MaxBytesPerFile != 5*1024*1024 ||
-		recommended.File.Protected ||
 		len(recommended.File.AllowedMIMETypes) != 0 ||
 		len(recommended.File.Thumbs) != 0 {
 		t.Fatalf("unexpected file defaults: %#v", recommended.File)

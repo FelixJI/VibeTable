@@ -99,7 +99,6 @@ export function createOfflineSurfaceHost(options: OfflineSurfaceOptions) {
       fail("plugin_capability_invalid");
     }
     if (method === "mutation.preview") {
-      if (!["write", "destructive"].includes(options.risk ?? "read")) fail("plugin_write_denied");
       if (Object.keys(params).some(key => !["contract", "collection", "schemaRevision", "operations"].includes(key))
         || params.contract !== "vibetable.surface-mutation-plan.v1" || typeof params.collection !== "string"
         || typeof params.schemaRevision !== "string" || !Array.isArray(params.operations)
@@ -108,15 +107,11 @@ export function createOfflineSurfaceHost(options: OfflineSurfaceOptions) {
       if (!description || description.schemaRevision !== params.schemaRevision) fail("plugin_cursor_stale");
       for (const operation of params.operations) {
         if (!object(operation) || !["create", "update", "delete"].includes(String(operation.kind))) fail("plugin_capability_invalid");
-        const permission = options.permissions?.data?.find(item => (item.collection === params.collection || item.collection === "$active" && params.collection === options.context?.collection)
-          && item.operations.some(kind => kind === operation.kind));
-        if (!permission || operation.kind !== "create" && !permission.fields.some(field => ["id", "*", "$configured"].includes(field))) fail("plugin_write_denied");
         if (operation.kind !== "create" && (typeof operation.primaryKey !== "string" || !operation.primaryKey || typeof operation.expectedDigest !== "string" || !operation.expectedDigest)) fail("plugin_capability_invalid");
         // Real Go accepts only kind/values for create; guard fields and missing
         // values are rejected as invalid operations.
         if (Object.keys(operation).some(key => !(operation.kind === "create" ? ["kind", "values"] : operation.kind === "delete" ? ["kind", "primaryKey", "expectedDigest"] : ["kind", "primaryKey", "expectedDigest", "values"]).includes(key))) fail("plugin_capability_invalid");
         if (operation.kind !== "delete" && !object(operation.values)) fail("plugin_capability_invalid");
-        if (operation.kind !== "delete" && object(operation.values) && Object.keys(operation.values).some(field => !permission.fields.some(grant => grant === "*" || grant === "$configured" || grant === field))) fail("plugin_write_denied");
         if (operation.kind !== "delete" && object(operation.values)) {
           for (const fieldId of Object.keys(operation.values)) {
             const field = description.fields.find(item => item.fieldId === fieldId);

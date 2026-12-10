@@ -3,8 +3,8 @@ import type { DatasetVersion } from "./surface-dataset.js";
 
 /**
  * `data.versions` (#589): the exact canonical schema/data version vector of up to
- * 64 authorized sources, read by Go in one authoritative transaction together with
- * the current installation and every source's permissions. No business row,
+ * 64 registered business tables, read by Go in one authoritative transaction together with
+ * the current installation and source schemas. No business row,
  * dataset page or cursor is read; an unchanged batch costs no extra reads.
  */
 export const SURFACE_DATA_VERSIONS_CONTRACT = "vibetable.plugin-data-versions.v1";
@@ -15,9 +15,7 @@ export interface DataVersionSource {
   /** Canonical single-table collection ID. */
   readonly collection: string;
   /** Explicit canonical field IDs of the projection the plugin reuses (no relation
-   * paths, no duplicates). The projection is part of the version check: a narrowed
-   * grant fails the whole batch instead of letting previously authorized columns
-   * pass as unchanged. */
+   * paths, no duplicates). Every projected field must exist in its registered schema. */
   readonly fields: readonly string[];
 }
 export interface DataVersionsRequest {

@@ -285,7 +285,7 @@ public sealed class PluginSurfaceFilesTests
     }
 
     [TestMethod]
-    public async Task ImportUsesCapturedDataIoRunAndNativePreciseConfirmationWithoutLeakingTokens()
+    public async Task ImportUsesCapturedDataIoRunWithoutAnExtraWritePromptOrLeakingTokens()
     {
         await using var f = new Fixture();
         var started = await f.Call("data.import.start", "{\"collection\":\"orders\",\"schemaRevision\":\"schema_1\",\"mode\":\"create_only\",\"upsertKey\":null,\"columnMapping\":[]}");
@@ -299,7 +299,7 @@ public sealed class PluginSurfaceFilesTests
         var result = await f.Call("mutation.submit", JsonSerializer.Serialize(new { planId }));
         Assert.AreEqual("succeeded", result.GetProperty("result").GetProperty("status").GetString());
         Assert.AreEqual("consumed", f.ReservationOutcomes.Single());
-        Assert.IsTrue(f.NativeConfirmation); Assert.IsTrue(f.Http.Calls.Any(value => value.GetProperty("method").GetString() == "import.bind"));
+        Assert.IsFalse(f.NativeConfirmation); Assert.IsTrue(f.Http.Calls.Any(value => value.GetProperty("method").GetString() == "import.bind"));
         await f.Call("data.io.cancel", JsonSerializer.Serialize(new { taskId }));
         Assert.AreEqual("succeeded", (await f.Call("data.io.status", JsonSerializer.Serialize(new { taskId }))).GetProperty("result").GetProperty("state").GetString());
     }
@@ -806,7 +806,7 @@ public sealed class PluginSurfaceFilesTests
     }
 
     [TestMethod]
-    public async Task AttachmentsReplaceInternalNamesAndTicketsWithSurfaceHandles()
+    public async Task AttachmentReferenceIsForwardedToTheBoundAuthority()
     {
         await using var f = new Fixture();
         var listed = await f.Call("attachments.list", "{\"collection\":\"orders\",\"recordId\":\"r1\",\"fieldId\":\"files\"}");
@@ -815,7 +815,9 @@ public sealed class PluginSurfaceFilesTests
         var read = await f.Call("attachments.read", JsonSerializer.Serialize(new { attachmentId = id, offset = 0 }));
         Assert.AreEqual("YWJj", read.GetProperty("result").GetProperty("base64").GetString());
         Assert.IsTrue((await f.Call("attachments.read", "{\"attachmentId\":\"foreign-handle\",\"offset\":0}")).TryGetProperty("error", out _));
-        Assert.IsTrue((await f.Call("attachments.previewChange", JsonSerializer.Serialize(new { collection = "orders", recordId = "other", fieldId = "files", expectedDigest = "guard", removeAttachmentIds = new[] { id }, addFile = false }))).TryGetProperty("error", out _));
+        var reads = f.Http.Calls.Where(call => call.GetProperty("method").GetString() == "attachment.read").ToArray();
+        Assert.AreEqual(id, reads[0].GetProperty("request").GetProperty("attachmentId").GetString());
+        Assert.AreEqual("foreign-handle", reads[1].GetProperty("request").GetProperty("attachmentId").GetString());
     }
 
     [TestMethod]
@@ -830,7 +832,7 @@ public sealed class PluginSurfaceFilesTests
     }
 
     [TestMethod]
-    public async Task FileCapacityReleasesAcrossRepeatedMountsAndAttachmentListsReuseOwnedHandles()
+    public async Task FileCapacityReleasesAcrossRepeatedMountsAndAttachmentReferencesStayStable()
     {
         await using var f = new Fixture();
         var ids = new List<string>();
@@ -1426,6 +1428,8 @@ public sealed class PluginSurfaceFilesTests
             if (method == "import.freeze" && FailNextFreeze) { FailNextFreeze = false; return new(HttpStatusCode.Conflict) { Content = new StringContent("{\"code\":\"import_plan_invalid\"}") }; }
             if (method == "mutation.commit" && FailNextCommitBody is { } commitBody)
             { int status = FailNextCommitStatus; FailNextCommitStatus = 0; FailNextCommitBody = null; return new((HttpStatusCode)status) { Content = new StringContent(commitBody) }; }
+            if (method == "attachment.read" && call.GetProperty("request").GetProperty("attachmentId").GetString() != "stable-object-version")
+                return new(HttpStatusCode.Conflict) { Content = new StringContent("""{"code":"plugin_file_denied"}""") };
             if (method == "attachment.read" && AttachmentReadContent is { } content)
             {
                 long offset = call.GetProperty("request").GetProperty("offset").GetInt64();
@@ -1442,7 +1446,7 @@ public sealed class PluginSurfaceFilesTests
                 "mutation.preview" => "{\"affectedCount\":1}",
                 "import.freeze" => "{\"attempt\":1,\"plan\":{\"contract\":\"vibetable.surface-mutation-plan.v1\",\"collection\":\"orders\",\"schemaRevision\":\"schema_1\",\"operations\":[{\"kind\":\"create\",\"values\":{\"name\":\"new\"}}]}}",
                 "mutation.commit" => "{\"contractVersion\":\"2.0\",\"status\":\"applied\",\"affectedRows\":[{\"recordId\":\"r1\",\"operation\":\"insert\"}]}",
-                "attachment.list" => "{\"items\":[{\"storedName\":\"internal-stored-name\",\"displayName\":\"safe.txt\",\"mediaType\":\"text/plain\",\"sizeBytes\":3}]}",
+                "attachment.list" => "{\"items\":[{\"attachmentId\":\"stable-object-version\",\"displayName\":\"safe.txt\",\"mediaType\":\"text/plain\",\"sizeBytes\":3}]}",
                 "attachment.read" => "{\"base64\":\"YWJj\",\"eof\":true}",
                 _ => "{}"
             };

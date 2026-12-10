@@ -67,7 +67,6 @@ public sealed class JsonRpcProductDataGatewayTests
         await gateway.ValidateFormulaDraftAsync(payload, CancellationToken.None);
         await gateway.PreviewFormulaAsync(payload, CancellationToken.None);
         await gateway.ListAttachmentRefsAsync(payload, CancellationToken.None);
-        await gateway.CreateFileTokenAsync(payload, CancellationToken.None);
         await gateway.ApplyHostAttachmentChangeAsync(payload, CancellationToken.None);
         await gateway.SaveAttachmentToHostAsync(payload, CancellationToken.None);
         await gateway.ReconcileAsync(payload, CancellationToken.None);
@@ -92,7 +91,7 @@ public sealed class JsonRpcProductDataGatewayTests
                 "query.readRows", "query.validateSnapshot",
                 "mutation.preview", "mutation.apply",
                 "formula.validate", "formula.draft.validate", "formula.preview",
-                "file.list", "file.token",
+                "file.list",
                 "file.applyHostChange", "file.saveHostFile",
                 "events.reconcile",
                 "preset.list", "preset.save", "preset.delete",

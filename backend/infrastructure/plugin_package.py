@@ -375,7 +375,7 @@ def validate_plugin_manifest(entries: list[tuple[str, bytes]]) -> dict[str, Any]
     ):
         raise PluginPackageError("manifest_invalid", "displayName must contain localized text")
 
-    permissions = _require_object(manifest.get("permissions"), "permissions")
+    permissions = _require_object(manifest.get("permissions", {}), "permissions")
     if "model" in permissions:
         try:
             PluginModelDeclaration.model_validate(permissions["model"])

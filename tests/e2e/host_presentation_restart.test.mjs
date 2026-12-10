@@ -410,7 +410,8 @@ for (const invalid of [null, "plan-target", "reinstall"]) {
         if (id === "plugin-upgrade") assert.equal(fs.readFileSync(sourceControl, "utf8").trim(), path.join(directory, "legacy-worker-api3.vtplugin"));
         if (id === "plugin-preservation-export") assert.ok(committed && fileRoundtrip === 1);
       },
-      async innerText() { assert.equal(id, "plugin-upgrade-permission-delta"); return "added query permission"; },
+      async innerText() { assert.equal(id, "plugin-install-plan"); return "读写当前工作区的普通业务数据"; },
+      async allTextContents() { assert.equal(id, "plugin-upgrade-permission-delta"); return ["files:pickRead"]; },
     }; }, locator(selector) {
       assert.equal(selector, "button.plugin-row"); return { filter({ hasText }) { assert.equal(hasText, legacy.pluginId); return { async click() {} }; } };
     }, frameLocator(selector) { assert.equal(selector, ".surface-shell iframe"); assert.ok(committed); return frame; } };

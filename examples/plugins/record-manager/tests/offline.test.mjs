@@ -130,7 +130,7 @@ test("共享终态语料与真实 Host 同合同；没有默认成功或自动�
       };
       if (item.code) await assert.rejects(operation(), code(item.code), item.scenario);
       else assert.equal((await operation()).status, item.status, item.scenario);
-      assert.equal(submits, ["read-only", "unsupported-protocol"].includes(item.scenario) ? 0 : 1);
+      assert.equal(submits, item.scenario === "unsupported-protocol" ? 0 : 1);
     } finally { api.dispose(); }
   }
   assert.deepEqual(records.describeMutationFailure({ code: "plugin_commit_unknown" }), { status: "unknown", retry: false });
@@ -167,7 +167,7 @@ test("表单只回写已改原值：空文本/null、0/false、JSON数组与关�
 });
 test("批量规范化只更新有 guard 的变化原文，不写显示文本", () => {
   const description = { ...DESCRIPTION, fields: [...DESCRIPTION.fields, { ...DESCRIPTION.fields[0], fieldId: "title", displayName: "Title", readonly: false }] };
-  assert.throws(() => records.buildNormalizationPlan(DESCRIPTION, [], {}, "id"), /授权/);
+  assert.throws(() => records.buildNormalizationPlan(DESCRIPTION, [], {}, "id"), /可写文本字段/);
   const preview = records.buildNormalizationPlan(description, [{ id: "one", title: " a  b " }, { id: "two", title: "" }, { id: "three", title: " c " }, { id: "four", title: null }], { one: "go-owned-guard" }, "title");
   assert.deepEqual(preview.plan.operations, [{ kind: "update", primaryKey: "one", expectedDigest: "go-owned-guard", values: { title: "a b" } }]);
   assert.equal(preview.unchanged, 2); assert.equal(preview.skipped, 1);
@@ -194,13 +194,13 @@ test("无 UI 动作真实消费者：仅通过 SDK 读元数据与权威计数�
 });
 
 
-test("离线 surface 不制造未授权/只读字段、旧schema或缺adapter的成功", async () => {
+test("离线 surface 不制造未知/只读字段、旧schema或缺adapter的成功", async () => {
   const { api } = fixture({ previewMutation: async () => {} });
   try {
     await assert.rejects(api.mutation.preview({ ...plan, schemaRevision: "old-schema" }), code("plugin_cursor_stale"));
     await assert.rejects(api.mutation.preview({ ...plan, operations: [{ kind: "create", values: { id: "forged" } }] }), code("plugin_write_denied"));
     await assert.rejects(api.mutation.preview({ ...plan, operations: [{ kind: "create", values: { hidden: "forged" } }] }), code("plugin_write_denied"));
-    await assert.rejects(api.data.query({ ...request, collection: "forbidden" }), code("plugin_read_denied"));
+    await assert.rejects(api.data.query({ ...request, collection: "unregistered" }), code("plugin_query_failed"));
     for (let i = 0; i < 100; i++) await api.context.read();
   } finally { api.dispose(); }
 });
@@ -254,16 +254,17 @@ test("非法字段续页失败幂等回收底层游标，显式释放与退役�
     assert.equal(host.cursorCount, 0);
   } finally { api.dispose(); }
 });
-test("共享 Go 反例：只授业务字段时不能凭 primaryKey 更新或删除", async () => {
+test("旧清单省略 id 时，合法行守卫仍可预览更新和删除", async () => {
   const corpus = JSON.parse(await readFile(new URL("../../../../tests/contract/fixtures/plugin-surface-outcomes-v1.json", import.meta.url), "utf8"));
   let previews = 0, submits = 0;
   const { api } = fixture({ permissions: { data: [{ collection: "$active", operations: ["read", "query", "update", "delete"], fields: ["fld_amount"] }] }, previewMutation: async () => { previews++; }, submitMutation: async () => { submits++; return { status: "succeeded", taskId: "must-not-submit" }; } });
   try {
     for (const item of corpus.idGrantCases) {
-      const operation = { kind: item.operation, primaryKey: "ungranted-record", expectedDigest: "invented-guard", ...(item.operation === "update" ? { values: { fld_amount: 77 } } : {}) };
-      await assert.rejects(api.mutation.preview({ ...plan, operations: [operation] }), code(item.code));
+      const operation = { kind: item.operation, primaryKey: "row-1", expectedDigest: "sha256:" + "1".repeat(64), ...(item.operation === "update" ? { values: { fld_amount: 77 } } : {}) };
+      const result = await api.mutation.preview({ ...plan, operations: [operation] });
+      assert.equal(typeof result.planId === "string", item.previewAllowed);
     }
-    assert.equal(previews, 0); assert.equal(submits, 0);
+    assert.equal(previews, corpus.idGrantCases.length); assert.equal(submits, 0);
   } finally { api.dispose(); }
 });
 

@@ -131,9 +131,8 @@ func TestPluginModelMappingFencesCopyingMigrationAndSwitchRechecksBinding(t *tes
 			}
 			_, err = modelCall(t, pb, workspace, input, domain, "model.commit", map[string]any{"requestId": preview.RequestID})
 			requireModelError(t, err, "field.migration.write_locked")
-			installed, err := surfaceInstallation(context.Background(), pb, workspace, input)
-			if err != nil || len(installed.ModelGrants) != 0 {
-				t.Fatalf("locked mapping granted: %+v %v", installed.ModelGrants, err)
+			if bound := modelBindings(t, pb, workspace, input); len(bound) != 0 {
+				t.Fatalf("locked mapping persisted: %+v", bound)
 			}
 			releaseOnce.Do(func() { close(release) })
 			select {

@@ -93,6 +93,7 @@ type FieldDraft struct {
 }
 
 func (value *FieldDraft) UnmarshalJSON(raw []byte) error {
+	raw = normalizeLegacyFileSpec(raw)
 	var generated schemav2wire.FieldDraft
 	if err := schemav2wire.StrictDecode(raw, &generated); err != nil {
 		return fmt.Errorf("decode generated Schema V2 FieldDraft: %w", err)
@@ -107,6 +108,7 @@ func (value *FieldDraft) UnmarshalJSON(raw []byte) error {
 }
 
 func (value *FieldDefinition) UnmarshalJSON(raw []byte) error {
+	raw = normalizeLegacyFileSpec(raw)
 	var generated schemav2wire.FieldDefinition
 	if err := schemav2wire.StrictDecode(raw, &generated); err != nil {
 		return fmt.Errorf("decode generated Schema V2 FieldDefinition: %w", err)
@@ -118,6 +120,27 @@ func (value *FieldDefinition) UnmarshalJSON(raw []byte) error {
 	}
 	*value = FieldDefinition(decoded)
 	return nil
+}
+
+// Older workspace definitions include a download toggle. Only its two valid
+// boolean values are retired; strict decoding still rejects every other key.
+func normalizeLegacyFileSpec(raw []byte) []byte {
+	if !bytes.Contains(raw, []byte(`"protected"`)) {
+		return raw
+	}
+	var field map[string]json.RawMessage
+	var file map[string]json.RawMessage
+	if json.Unmarshal(raw, &field) != nil || json.Unmarshal(field["file"], &file) != nil {
+		return raw
+	}
+	switch string(file["protected"]) {
+	case "true", "false":
+		delete(file, "protected")
+		field["file"], _ = json.Marshal(file)
+		normalized, _ := json.Marshal(field)
+		return normalized
+	}
+	return raw
 }
 
 type FieldIdentity struct {
@@ -338,7 +361,6 @@ type FileSpec struct {
 	MaxBytesPerFile  int64    `json:"maxBytesPerFile"`
 	AllowedMIMETypes []string `json:"allowedMimeTypes"`
 	Thumbs           []string `json:"thumbs"`
-	Protected        bool     `json:"protected"`
 }
 
 type JSONSpec struct {

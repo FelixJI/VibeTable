@@ -107,7 +107,7 @@ export async function normalizeSelection(api: SurfaceCapabilities): Promise<stri
     throw new PluginCapabilityError("plugin_input_invalid", "请先在数据表中选择记录");
   }
   const description = await api.data.describe({ accepts: ["vibetable.plugin-data.v2"], collection });
-  if (!("fields" in description)) throw new PluginCapabilityError("plugin_capability_invalid", "授权元数据与预期不符");
+  if (!("fields" in description)) throw new PluginCapabilityError("plugin_capability_invalid", "业务表结构与预期不符");
   const { operations, sampleRows, changedFields, skipped, scanned } = await collectNormalization(
     api, collection, description, new Set(context.selectedKeys.map(String)),
   );

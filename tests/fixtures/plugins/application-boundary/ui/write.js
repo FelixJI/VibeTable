@@ -22,8 +22,8 @@ try {
   const page = await call("data.query", { contract: "vibetable.plugin-query.v2", collection: context.collection, fields: ["id", field], pageSize: 200 });
   const row = page.items[0];
   const plan = await call("mutation.preview", { contract: "vibetable.surface-mutation-plan.v1", collection: description.collection,
-    schemaRevision: description.schemaRevision, operations: [{ kind: "update", primaryKey: String(row.id),
-      expectedDigest: page.rowGuards[String(row.id)], values: { [field]: "must-not-commit-headless" } }] });
+    schemaRevision: description.schemaRevision, operations: [{ kind: "delete", primaryKey: String(row.id),
+      expectedDigest: page.rowGuards[String(row.id)] }] });
   await call("mutation.submit", { planId: plan.planId });
 } catch (error) {
   parent.postMessage({ contract: "vibetable.plugin-surface.v1", surfaceToken: token, event: "close",

@@ -150,7 +150,6 @@ export interface FileSpec {
   readonly maxBytesPerFile: number;
   readonly allowedMimeTypes: ReadonlyArray<string>;
   readonly thumbs: ReadonlyArray<string>;
-  readonly protected: boolean;
 }
 
 export interface JSONSpec {

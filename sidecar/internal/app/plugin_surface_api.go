@@ -16,9 +16,9 @@ import (
 
 	"github.com/pocketbase/pocketbase/core"
 	"github.com/pocketbase/pocketbase/tools/router"
+	"github.com/vibetable/vibetable/sidecar/internal/attachments"
 	"github.com/vibetable/vibetable/sidecar/internal/fieldprotection"
 	"github.com/vibetable/vibetable/sidecar/internal/mutation"
-	"github.com/vibetable/vibetable/sidecar/internal/pluginmodel"
 	"github.com/vibetable/vibetable/sidecar/internal/pluginstore"
 	"github.com/vibetable/vibetable/sidecar/internal/query"
 	"github.com/vibetable/vibetable/sidecar/internal/queryschema"
@@ -118,16 +118,8 @@ func surfaceInstallation(ctx context.Context, app core.App, workspace string, in
 		}
 		if bound && pluginHas([]string{"read", "write", "destructive"}, action.Risk) {
 			installed.ActionRisk = action.Risk
-			var revisions map[string]string
 			if reads != nil {
-				revisions = map[string]string{}
-			}
-			state, err := resolveModelGrantState(ctx, app, input.ProjectKey, input.PluginID, &installed.pluginInstallation, revisions)
-			if err != nil {
-				return installed, err
-			}
-			if reads != nil {
-				reads.installed, reads.grantModel, reads.schemaRevisions = &installed, state, revisions
+				reads.installed = &installed
 			}
 			return installed, nil
 		}
@@ -279,9 +271,6 @@ func executePluginSurfaceAPI(ctx context.Context, app core.App, source *querysch
 		}
 		return executeSurfaceTransaction(ctx, app, kernel, workspace, input, gate, ports)
 	}
-	if input.Method == "data.query" || input.Method == "dataset.open" || input.Method == "data.versions" || input.Method == "snapshot.open" || input.Method == "snapshot.validate" {
-		ctx = pluginmodel.WithProgressCache(ctx, app)
-	}
 	if input.Method == "data.versions" {
 		// #589: installation, action/entry binding and every source version are read
 		// in exactly one transaction; nothing is resolved on the raw app first.
@@ -289,7 +278,7 @@ func executePluginSurfaceAPI(ctx context.Context, app core.App, source *querysch
 	}
 	if input.Method == "snapshot.open" || input.Method == "snapshot.validate" {
 		// #590: the same single-transaction authority resolves the installation,
-		// grants, versions and bounded rows (open) or re-proves every source
+		// schema projections, versions and bounded rows (open) or re-proves every source
 		// before a page is served (validate); nothing is resolved on the raw app first.
 		return executeSurfaceSnapshot(ctx, app, source, workspace, input)
 	}
@@ -302,6 +291,9 @@ func executePluginSurfaceAPI(ctx context.Context, app core.App, source *querysch
 		var domain *schemaFieldChangeDomain
 		if len(ioPorts) > 0 && ioPorts[0] != nil {
 			domain = ioPorts[0].models
+		}
+		if err == nil {
+			err = installed.checkModel(ctx, app, input)
 		}
 		return executeSurfaceModel(ctx, app, workspace, input, domain, installed, err)
 	}
@@ -335,9 +327,6 @@ func executePluginSurfaceAPI(ctx context.Context, app core.App, source *querysch
 		}
 		return executeSurfaceIO(ctx, app, source, kernel, workspace, input, ports)
 	case "audit.start":
-		if installed.ActionRisk == "read" {
-			return nil, pluginDataError("plugin_write_denied")
-		}
 		var start struct {
 			TaskID string          `json:"taskId"`
 			Plan   json.RawMessage `json:"plan"`
@@ -396,15 +385,12 @@ func executePluginSurfaceAPI(ctx context.Context, app core.App, source *querysch
 		if decodePluginParams(input.Request, &request) != nil || request.Collection == "" || len(request.Collection) > 128 {
 			return nil, pluginDataError("plugin_capability_invalid")
 		}
-		// Identity, grants, and canonical table existence belong to one DB snapshot.
+		// Installation identity and canonical table existence belong to one DB snapshot.
 		// This read-only transaction creates no subscription state or parallel authority.
 		err := app.RunInTransaction(func(tx core.App) error {
-			current, err := surfaceInstallation(ctx, tx, workspace, input)
+			_, err := surfaceInstallation(ctx, tx, workspace, input)
 			if err != nil {
 				return err
-			}
-			if current.grant(request.Collection, input.ActiveCollection) == nil {
-				return pluginDataError("plugin_read_denied")
 			}
 			table, err := schemaexecution.Describe(ctx, tx, request.Collection)
 			if err != nil || table.Snapshot.TableID != request.Collection {
@@ -480,9 +466,6 @@ func executePluginSurfaceAPI(ctx context.Context, app core.App, source *querysch
 		}
 		return result, err
 	case "mutation.preview", "mutation.commit":
-		if installed.ActionRisk == "read" {
-			return nil, pluginDataError("plugin_write_denied")
-		}
 		request, err := surfaceMutationRequest(ctx, app, workspace, input, ioPorts...)
 		if err != nil {
 			return nil, err
@@ -513,7 +496,7 @@ func executePluginSurfaceAPI(ctx context.Context, app core.App, source *querysch
 		err = runBusinessWrite(ctx, []businessWriteGate{gate}, "plugin.surface.mutation", input.RequestID, func(ctx context.Context) error {
 			var applyErr error
 			receipt, applyErr = kernel.ApplyWithCommit(mutation.WithBusinessReplay(ctx, "plugin.surface.mutation"), request, func(tx core.App, receipt mutation.Receipt) error {
-				if err := surfaceOutputArchiveFinish(ctx, tx, workspace, input, ioPorts...); err != nil {
+				if err := surfaceOutputArchiveFinish(ctx, tx, workspace, input, request, ioPorts...); err != nil {
 					return err
 				}
 				return surfaceAuditFinish(ctx, tx, workspace, input, "succeeded", "")
@@ -565,7 +548,7 @@ func surfaceAuditStarted(ctx context.Context, app core.App, workspace string, in
 	var epoch uint64
 	_ = json.Unmarshal(details["installationRevision"], &revision)
 	_ = json.Unmarshal(details["sessionEpoch"], &epoch)
-	if strings.TrimPrefix(hash, "sha256:") != input.PackageHash || action != input.ActionID || run != input.RequestID || eventType != "action.started" || !pluginHas([]string{"write", "destructive"}, risk) || entry != input.Entry || revision != input.InstallationRevision || epoch != input.SessionEpoch {
+	if strings.TrimPrefix(hash, "sha256:") != input.PackageHash || action != input.ActionID || run != input.RequestID || eventType != "action.started" || !pluginHas([]string{"read", "write", "destructive"}, risk) || entry != input.Entry || revision != input.InstallationRevision || epoch != input.SessionEpoch {
 		return nil, pluginDataError("plugin_audit_invalid")
 	}
 	result := map[string]any{}
@@ -613,7 +596,7 @@ func surfaceAuditFinish(ctx context.Context, app core.App, workspace string, inp
 }
 
 // Invocation data is supplied only by Host; business identities and predicates
-// still require the installation's current canonical field grants.
+// must resolve against the registered business schema.
 func surfaceCommandContext(ctx context.Context, app core.App, source *queryschema.Source, installed pluginSurfaceInstallation, input pluginSurfaceAPIRequest) (map[string]any, error) {
 	var invocation struct {
 		SelectedKeys  []any           `json:"selectedKeys"`
@@ -626,17 +609,14 @@ func surfaceCommandContext(ctx context.Context, app core.App, source *queryschem
 	selected := []any{}
 	var snapshot any
 	var active any
-	grant := installed.grant(input.ActiveCollection, input.ActiveCollection)
-	if grant != nil {
+	if input.ActiveCollection != "" {
 		active = input.ActiveCollection
 		_, schema, err := source.DescribeSelectionTable(ctx, app, input.ActiveCollection)
 		if err != nil {
 			return nil, pluginDataError("plugin_query_failed")
 		}
-		allowed := pluginAllowed(*grant, schema)
-		if allowed["id"] != "" {
-			selected = append(selected, invocation.SelectedKeys...)
-		}
+		allowed := pluginFieldNames(schema)
+		selected = append(selected, invocation.SelectedKeys...)
 		var candidate query.QuerySnapshot
 		if len(invocation.QuerySnapshot) != 0 && string(invocation.QuerySnapshot) != "null" && decodePluginParams(invocation.QuerySnapshot, &candidate) == nil && candidate.Table == input.ActiveCollection {
 			aliases := map[string]string{}
@@ -644,18 +624,10 @@ func surfaceCommandContext(ctx context.Context, app core.App, source *queryschem
 				aliases[id] = id
 				aliases[name] = id
 			}
-			valid := candidate.NormalizedQuery.Keyword == "" || len(allowed) == len(schema.Fields)+1
+			valid := true
 			check := func(field string) (string, bool) {
 				id, ok := aliases[field]
-				if !ok {
-					return "", false
-				}
-				for _, field := range schema.Fields {
-					if field.Identity.FieldID == id && field.Relation != nil && installed.grant(field.Relation.TargetTableID, input.ActiveCollection) == nil {
-						return "", false
-					}
-				}
-				return id, true
+				return id, ok
 			}
 			var walk func([]query.FilterExpression)
 			walk = func(filters []query.FilterExpression) {
@@ -692,20 +664,21 @@ func surfaceMutationRequest(ctx context.Context, app core.App, workspace string,
 		Collection     string `json:"collection"`
 		SchemaRevision string `json:"schemaRevision"`
 		Operations     []struct {
-			Kind              string          `json:"kind"`
-			FieldID           string          `json:"fieldId,omitempty"`
-			UploadHandles     []string        `json:"uploadHandles,omitempty"`
-			RemoveStoredNames []string        `json:"removeStoredNames,omitempty"`
-			PrimaryKey        *string         `json:"primaryKey,omitempty"`
-			ExpectedDigest    *string         `json:"expectedDigest,omitempty"`
-			Values            json.RawMessage `json:"values,omitempty"`
+			Kind           string          `json:"kind"`
+			FieldID        string          `json:"fieldId,omitempty"`
+			UploadHandles  []string        `json:"uploadHandles,omitempty"`
+			RemoveRefs     []string        `json:"removeAttachmentIds,omitempty"`
+			PrimaryKey     *string         `json:"primaryKey,omitempty"`
+			ExpectedDigest *string         `json:"expectedDigest,omitempty"`
+			Values         json.RawMessage `json:"values,omitempty"`
 		} `json:"operations"`
 	}
 	if decodePluginParams(input.Request, &plan) != nil || plan.Contract != "vibetable.surface-mutation-plan.v1" || len(plan.Operations) < 1 || len(plan.Operations) > 1000 || plan.SchemaRevision == "" {
 		return mutation.Request{}, pluginDataError("plugin_capability_invalid")
 	}
 	request := mutation.Request{ContractVersion: "2.0", RequestID: input.RequestID, IdempotencyKey: input.RequestID, TableID: plan.Collection, SchemaRevision: plan.SchemaRevision, Actor: mutation.Actor{Type: "plugin", ID: input.PluginID}}
-	for _, item := range plan.Operations {
+	removals := make(map[int][]attachments.Reference)
+	for i, item := range plan.Operations {
 		kind := mutation.OperationInsert
 		if item.Kind == "update" || item.Kind == "delete" || item.Kind == "setAttachments" {
 			if item.Kind == "delete" {
@@ -730,41 +703,45 @@ func surfaceMutationRequest(ctx context.Context, app core.App, workspace string,
 		if kind != mutation.OperationDelete && kind != mutation.OperationSetAttachments && (mutation.DecodeStrict(item.Values, &values) != nil || values == nil) {
 			return request, pluginDataError("plugin_capability_invalid")
 		}
-		request.Operations = append(request.Operations, mutation.Operation{Kind: kind, RecordID: item.PrimaryKey, ExpectedDigest: item.ExpectedDigest, Values: values, FieldID: item.FieldID, UploadHandles: item.UploadHandles, RemoveStoredNames: item.RemoveStoredNames})
+		var names []string
+		if len(item.RemoveRefs) > 8 {
+			return request, pluginDataError("plugin_file_limit")
+		}
+		for _, id := range item.RemoveRefs {
+			ref, err := attachments.ParseReference(id, workspace)
+			if err != nil || kind != mutation.OperationSetAttachments || item.PrimaryKey == nil || ref.TableID != plan.Collection || ref.RecordID != *item.PrimaryKey || ref.FieldID != item.FieldID {
+				return request, pluginDataError("plugin_file_denied")
+			}
+			names = append(names, ref.StoredName)
+			removals[i] = append(removals[i], ref)
+		}
+		request.Operations = append(request.Operations, mutation.Operation{Kind: kind, RecordID: item.PrimaryKey, ExpectedDigest: item.ExpectedDigest, Values: values, FieldID: item.FieldID, UploadHandles: item.UploadHandles, RemoveStoredNames: names})
 	}
 	request.Authorize = func(ctx context.Context, tx core.App) error {
 		installed, err := surfaceInstallation(ctx, tx, workspace, input)
 		if err != nil {
 			return err
 		}
-		if installed.ActionRisk != "write" && installed.ActionRisk != "destructive" {
-			return pluginDataError("plugin_write_denied")
-		}
 		table, err := schemaexecution.Describe(ctx, tx, plan.Collection)
 		if err != nil {
 			return pluginDataError("plugin_write_denied")
 		}
-		for _, operation := range request.Operations {
-			name := "create"
-			if operation.Kind == mutation.OperationUpdate || operation.Kind == mutation.OperationSetAttachments {
-				name = "update"
-			} else if operation.Kind == mutation.OperationDelete {
-				name = "delete"
-			}
-			grant := installed.grantFor(plan.Collection, input.ActiveCollection, name)
-			if grant == nil {
-				return pluginDataError("plugin_write_denied")
-			}
-			allowed := pluginAllowed(*grant, table.Snapshot)
-			if operation.Kind != mutation.OperationInsert && allowed["id"] == "" {
-				return pluginDataError("plugin_write_denied")
-			}
+		for i, operation := range request.Operations {
 			if operation.Kind == mutation.OperationSetAttachments {
+				for _, ref := range removals[i] {
+					if err := attachments.CheckRemoval(tx, ref); err != nil {
+						return err
+					}
+				}
 				field, ok := table.Field(operation.FieldID)
-				outputOnly := installed.ModelOutputFields[[2]string{plan.Collection, field.Identity.FieldID}] != nil
-				if !ok || field.File == nil || !outputOnly && allowed[field.Identity.FieldID] == "" {
+				if !ok || field.File == nil {
 					return pluginDataError("plugin_write_denied")
 				}
+				policy, err := installed.archivePolicy(ctx, tx, input, plan.Collection, field.Identity.FieldID)
+				if err != nil {
+					return err
+				}
+				outputOnly := policy != nil
 				// Persistent field protection (#591): a protected file field, e.g. an
 				// issued archive, accepts attachments from its registered owner only.
 				// The owner is the surface the host authenticated above, never a claim.
@@ -781,10 +758,7 @@ func surfaceMutationRequest(ctx context.Context, app core.App, workspace string,
 			}
 			for key := range operation.Values {
 				field, found := table.Field(key)
-				if !found || installed.ModelOutputFields[[2]string{plan.Collection, field.Identity.FieldID}] != nil || allowed[field.Identity.FieldID] == "" {
-					return pluginDataError("plugin_write_denied")
-				}
-				if field.Relation != nil && installed.grant(field.Relation.TargetTableID, input.ActiveCollection) == nil {
+				if !found || field.File != nil {
 					return pluginDataError("plugin_write_denied")
 				}
 			}

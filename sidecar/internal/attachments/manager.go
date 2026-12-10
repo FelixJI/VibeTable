@@ -3,23 +3,19 @@ package attachments
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
-	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"path"
 	"reflect"
 	"regexp"
 	"sort"
 	"strings"
 	"sync"
-	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -37,8 +33,6 @@ const (
 	maxStagedFiles      = 1000
 	maxStagedBytes      = 100 << 20
 	maxTotalStagedBytes = 256 << 20
-	maxCapabilities     = 4096
-	capabilityTTL       = 5 * time.Minute
 )
 
 var (
@@ -57,13 +51,12 @@ type stagedFile struct {
 }
 
 type Manager struct {
-	now   func() time.Time
-	fault func(string) error
+	workspace string
+	fault     func(string) error
 
-	mu           sync.RWMutex
-	staged       map[string]stagedFile
-	capabilities map[string]capabilityClaims
-	bytes        int64
+	mu     sync.RWMutex
+	staged map[string]stagedFile
+	bytes  int64
 }
 
 type managedRecordDelete struct {
@@ -81,8 +74,8 @@ func (record *managedRecordDelete) BaseFilesPath() string { return "" }
 
 type Option func(*Manager)
 
-func WithClock(clock func() time.Time) Option {
-	return func(manager *Manager) { manager.now = clock }
+func WithWorkspaceID(workspace string) Option {
+	return func(manager *Manager) { manager.workspace = workspace }
 }
 
 func WithFaultInjector(injector func(string) error) Option {
@@ -91,10 +84,8 @@ func WithFaultInjector(injector func(string) error) Option {
 
 func New(options ...Option) (*Manager, error) {
 	manager := &Manager{
-		now:          func() time.Time { return time.Now().UTC() },
-		fault:        func(string) error { return nil },
-		staged:       map[string]stagedFile{},
-		capabilities: map[string]capabilityClaims{},
+		fault:  func(string) error { return nil },
+		staged: map[string]stagedFile{},
 	}
 	for _, option := range options {
 		option(manager)
@@ -216,6 +207,21 @@ func (manager *Manager) Prepare(
 		return nil, attachmentError(
 			"mutation.attachment.invalid_policy", "attachment policy is unavailable", false,
 		)
+	}
+	if len(change.RemoveAttachmentIDs) > 0 {
+		if len(change.RemoveAttachmentIDs) != len(change.RemoveStoredNames) {
+			return nil, attachmentError("attachment.reference_invalid", "removal references do not match selected attachments", false)
+		}
+		for i, id := range change.RemoveAttachmentIDs {
+			ref, err := ParseReference(id, manager.workspace)
+			if err != nil || ref.TableID != definition.Snapshot.TableID || ref.RecordID != record.Id ||
+				ref.FieldID != field.Identity.FieldID || ref.StoredName != change.RemoveStoredNames[i] {
+				return nil, attachmentError("attachment.reference_invalid", "removal reference does not match this member", false)
+			}
+			if err := CheckRemoval(app, ref); err != nil {
+				return nil, err
+			}
+		}
 	}
 	if duplicates(change.UploadHandles) || duplicates(change.RemoveStoredNames) {
 		return nil, attachmentError(
@@ -1104,28 +1110,14 @@ func (manager *Manager) Refs(
 				"attachment.metadata_missing", "attachment metadata is missing", false,
 			)
 		}
-		capability, err := manager.capability(
-			definition.Snapshot.TableID, record.Id, field.Identity.FieldID, name, "",
-		)
-		if err != nil {
-			return nil, err
-		}
+		id := Reference{manager.workspace, definition.Snapshot.TableID, record.Id, field.Identity.FieldID, name, item.Id}.Encode()
 		thumbnails := []Thumbnail{}
 		if thumbnailSafeMIME(item.GetString("mime")) {
 			thumbnails = make(
 				[]Thumbnail, 0, len(field.File.Thumbs),
 			)
 			for _, variant := range field.File.Thumbs {
-				token, err := manager.capability(
-					definition.Snapshot.TableID, record.Id,
-					field.Identity.FieldID, name, variant,
-				)
-				if err != nil {
-					return nil, err
-				}
-				thumbnails = append(thumbnails, Thumbnail{
-					Variant: variant, DownloadCapability: token,
-				})
+				thumbnails = append(thumbnails, Thumbnail{Variant: variant})
 			}
 		}
 		result = append(result, Ref{
@@ -1134,7 +1126,7 @@ func (manager *Manager) Refs(
 			FieldID:    field.Identity.FieldID,
 			StoredName: name, OriginalName: item.GetString("original_name"),
 			MIMEType: item.GetString("mime"), Size: int64(item.GetFloat("size")),
-			SHA256: item.GetString("hash"), DownloadCapability: capability,
+			SHA256: item.GetString("hash"), AttachmentID: id,
 			Thumbnails: thumbnails,
 		})
 	}
@@ -1158,120 +1150,50 @@ func (manager *Manager) RefsByID(
 	return manager.Refs(ctx, app, definition, record, fieldID)
 }
 
-func (manager *Manager) Token(
-	ctx context.Context,
-	app core.App,
-	tableID, recordID, fieldID, storedName, variant string,
-) (string, error) {
-	if err := ctx.Err(); err != nil {
-		return "", err
-	}
-	_, _, record, field, err := resolveRecordField(
-		app, tableID, recordID, fieldID,
-	)
-	if err != nil {
-		return "", err
-	}
-	if !contains(fileNames(record.GetRaw(field.Identity.PhysicalName)), storedName) {
-		return "", attachmentError(
-			"attachment.not_found", "managed attachment was not found", false,
-		)
-	}
-	if variant != "" && (!filesystem.ThumbSizeRegex.MatchString(variant) ||
-		!contains(field.File.Thumbs, variant)) {
-		return "", attachmentError(
-			"attachment.thumbnail_not_found", "attachment thumbnail variant was not found", false,
-		)
-	}
-	metadata, err := app.FindFirstRecordByFilter(
-		"vibetable_attachment_meta",
-		"table_id={:table} && record_id={:record} && field_id={:field} && stored_name={:name}",
-		dbx.Params{
-			"table": tableID, "record": recordID,
-			"field": field.Identity.FieldID, "name": storedName,
-		},
-	)
-	if err != nil {
-		return "", attachmentError(
-			"attachment.metadata_missing", "attachment metadata is missing", false,
-		)
-	}
-	if variant != "" && !thumbnailSafeMIME(metadata.GetString("mime")) {
-		return "", attachmentError(
-			"attachment.thumbnail_not_found", "attachment thumbnail variant was not found", false,
-		)
-	}
-	return manager.capability(
-		tableID, recordID, field.Identity.FieldID, storedName, variant,
-	)
-}
-
-type capabilityClaims struct {
-	TableID    string `json:"tableId"`
-	RecordID   string `json:"recordId"`
-	FieldID    string `json:"fieldId"`
-	StoredName string `json:"storedName"`
-	Variant    string `json:"variant"`
-	ExpiresAt  int64  `json:"expiresAt"`
-}
-
-func (manager *Manager) capability(
-	tableID, recordID, fieldID, storedName, variant string,
-) (string, error) {
-	claims := capabilityClaims{
-		TableID: tableID, RecordID: recordID, FieldID: fieldID,
-		StoredName: storedName, Variant: variant,
-		ExpiresAt: manager.now().Add(capabilityTTL).Unix(),
-	}
-	nonce := make([]byte, 32)
-	if _, err := rand.Read(nonce); err != nil {
-		return "", attachmentError(
-			"attachment.capability_failed", "download capability could not be created", true,
-		)
-	}
-	token := "att1." + base64.RawURLEncoding.EncodeToString(nonce)
-	manager.mu.Lock()
-	defer manager.mu.Unlock()
-	now := manager.now().Unix()
-	for existing, stored := range manager.capabilities {
-		if now >= stored.ExpiresAt {
-			delete(manager.capabilities, existing)
-		}
-	}
-	if len(manager.capabilities) >= maxCapabilities {
-		return "", attachmentError(
-			"attachment.capability_failed", "download capability capacity is exhausted", true,
-		)
-	}
-	manager.capabilities[token] = claims
-	return token, nil
-}
-
-func (manager *Manager) Open(
-	ctx context.Context,
-	app core.App,
-	capability string,
-) (*Download, error) {
-	claims, err := manager.verifyCapability(capability)
+func (manager *Manager) Open(ctx context.Context, app core.App, id, variant string) (*Download, error) {
+	claims, err := ParseReference(id, manager.workspace)
 	if err != nil {
 		return nil, err
 	}
-	definition, collection, record, field, err := resolveRecordField(
+	return openInTransaction(ctx, app, claims, variant)
+}
+
+func openInTransaction(ctx context.Context, app core.App, claims Reference, variant string) (*Download, error) {
+	var download *Download
+	err := app.RunInTransaction(func(tx core.App) error {
+		var openErr error
+		download, openErr = openReference(ctx, tx, claims, variant)
+		return openErr
+	})
+	if err != nil && download != nil {
+		_ = download.Reader.Close()
+		download = nil
+	}
+	return download, err
+}
+
+// CheckRemoval verifies the current field member and metadata generation in the writer transaction.
+func CheckRemoval(app core.App, ref Reference) error {
+	_, _, err := resolveReference(app, ref, "")
+	return err
+}
+
+func resolveReference(app core.App, claims Reference, variant string) (*core.Record, *core.Record, error) {
+	_, _, record, field, err := resolveRecordField(
 		app, claims.TableID, claims.RecordID, claims.FieldID,
 	)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	_ = definition
 	if !contains(fileNames(record.GetRaw(field.Identity.PhysicalName)), claims.StoredName) {
-		return nil, attachmentError(
+		return nil, nil, attachmentError(
 			"attachment.not_found", "managed attachment was not found", false,
 		)
 	}
-	if claims.Variant != "" &&
-		(!filesystem.ThumbSizeRegex.MatchString(claims.Variant) ||
-			!contains(field.File.Thumbs, claims.Variant)) {
-		return nil, attachmentError(
+	if variant != "" &&
+		(!filesystem.ThumbSizeRegex.MatchString(variant) ||
+			!contains(field.File.Thumbs, variant)) {
+		return nil, nil, attachmentError(
 			"attachment.thumbnail_not_found", "attachment thumbnail variant was not found", false,
 		)
 	}
@@ -1283,15 +1205,23 @@ func (manager *Manager) Open(
 			"field": claims.FieldID, "name": claims.StoredName,
 		},
 	)
-	if err != nil {
-		return nil, attachmentError(
+	if err != nil || metadata.Id != claims.Version {
+		return nil, nil, attachmentError(
 			"attachment.metadata_missing", "attachment metadata is missing", false,
 		)
 	}
-	if claims.Variant != "" && !thumbnailSafeMIME(metadata.GetString("mime")) {
-		return nil, attachmentError(
+	if variant != "" && !thumbnailSafeMIME(metadata.GetString("mime")) {
+		return nil, nil, attachmentError(
 			"attachment.thumbnail_not_found", "attachment thumbnail variant was not found", false,
 		)
+	}
+	return record, metadata, nil
+}
+
+func openReference(ctx context.Context, app core.App, claims Reference, variant string) (*Download, error) {
+	record, metadata, err := resolveReference(app, claims, variant)
+	if err != nil {
+		return nil, err
 	}
 	fsys, err := app.NewFilesystem()
 	if err != nil {
@@ -1302,54 +1232,26 @@ func (manager *Manager) Open(
 	fsys.SetContext(ctx)
 	basePath := record.BaseFilesPath()
 	originalPath := basePath + "/" + claims.StoredName
-	expectedSize := int64(metadata.GetFloat("size"))
-	expectedHash := metadata.GetString("hash")
-	if claims.Variant == "" {
-		reader, attributes, verifyErr := snapshotVerifiedObject(
-			fsys, originalPath, expectedSize, expectedHash,
-		)
-		if verifyErr != nil {
-			_ = fsys.Close()
-			return nil, verifyErr
-		}
-		_ = collection
-		return &Download{
-			Reader: &filesystemReader{
-				ReadSeekCloser: reader,
-				filesystem:     fsys,
-				removeOnClose:  reader.Name(),
-			},
-			Name:        metadata.GetString("original_name"),
-			ContentType: attributes.contentType,
-			Size:        attributes.size,
-		}, nil
+	if variant == "" {
+		return openStoredOriginal(fsys, originalPath, metadata)
 	}
-	if verifyErr := verifyObject(
-		fsys, originalPath, expectedSize, expectedHash,
-	); verifyErr != nil {
+	version := metadata.GetString("hash")
+	if !hashPattern.MatchString(version) {
 		_ = fsys.Close()
-		return nil, verifyErr
+		return nil, attachmentError("attachment.integrity_failed", "attachment metadata is invalid", false)
 	}
 	servedPath := basePath + "/thumbs_" + claims.StoredName + "/" +
-		claims.Variant + "_" + claims.StoredName
+		version + "_" + variant + "_" + claims.StoredName
 	if exists, _ := fsys.Exists(servedPath); !exists {
 		if err := fsys.CreateThumb(
-			originalPath, servedPath, claims.Variant,
+			originalPath, servedPath, variant,
 		); err != nil {
 			_ = fsys.Close()
 			return nil, attachmentError(
 				"attachment.thumbnail_failed", "attachment thumbnail could not be created", true,
 			)
 		}
-		// CreateThumb reopens the source object. Verify it again before exposing
-		// the newly generated thumbnail so a concurrent source change fails closed.
-		if verifyErr := verifyObject(
-			fsys, originalPath, expectedSize, expectedHash,
-		); verifyErr != nil {
-			_ = fsys.Delete(servedPath)
-			_ = fsys.Close()
-			return nil, verifyErr
-		}
+
 	}
 	attributes, err := fsys.Attributes(servedPath)
 	if err != nil {
@@ -1365,7 +1267,6 @@ func (manager *Manager) Open(
 			"attachment.file_missing", "attachment file is missing", false,
 		)
 	}
-	_ = collection
 	return &Download{
 		Reader:      &filesystemReader{ReadSeekCloser: reader, filesystem: fsys},
 		Name:        metadata.GetString("original_name"),
@@ -1373,108 +1274,52 @@ func (manager *Manager) Open(
 	}, nil
 }
 
-// OpenForIndex returns the current protected original for a durable attachment
-// identity. It is intentionally capability-free because only the workspace
-// search producer calls it in-process; it still verifies the business-record
-// reference, metadata size, and digest before exposing bytes.
+// OpenForIndex opens the original referenced by the current business record.
 func OpenForIndex(
 	ctx context.Context,
 	app core.App,
-	tableID, recordID, fieldID, storedName string,
+	tableID, recordID, fieldID, storedName, version string,
 ) (*Download, error) {
-	_, _, record, field, err := resolveRecordField(app, tableID, recordID, fieldID)
-	if err != nil {
-		return nil, err
+	return openInTransaction(ctx, app, Reference{
+		TableID: tableID, RecordID: recordID, FieldID: fieldID, StoredName: storedName, Version: version,
+	}, "")
+}
+
+// The caller has resolved this object through the current business record.
+// The opened reader stays bound to the original object through delivery.
+func openStoredOriginal(fsys *filesystem.System, key string, metadata *core.Record) (*Download, error) {
+	size := int64(metadata.GetFloat("size"))
+	if size <= 0 || size > maxStagedBytes || !hashPattern.MatchString(metadata.GetString("hash")) {
+		_ = fsys.Close()
+		return nil, attachmentError("attachment.integrity_failed", "attachment metadata is invalid", false)
 	}
-	if !contains(fileNames(record.GetRaw(field.Identity.PhysicalName)), storedName) {
-		return nil, attachmentError(
-			"attachment.not_found", "managed attachment was not found", false,
-		)
-	}
-	metadata, err := app.FindFirstRecordByFilter(
-		"vibetable_attachment_meta",
-		"table_id={:table} && record_id={:record} && field_id={:field} && stored_name={:name}",
-		dbx.Params{
-			"table": tableID, "record": recordID, "field": fieldID, "name": storedName,
-		},
-	)
-	if err != nil {
-		return nil, attachmentError(
-			"attachment.metadata_missing", "attachment metadata is missing", false,
-		)
-	}
-	fsys, err := app.NewFilesystem()
-	if err != nil {
-		return nil, attachmentError(
-			"attachment.storage_failed", "attachment storage is unavailable", true,
-		)
-	}
-	fsys.SetContext(ctx)
-	reader, attributes, err := snapshotVerifiedObject(
-		fsys,
-		record.BaseFilesPath()+"/"+storedName,
-		int64(metadata.GetFloat("size")),
-		metadata.GetString("hash"),
-	)
+	attributes, err := fsys.Attributes(key)
 	if err != nil {
 		_ = fsys.Close()
-		return nil, err
+		return nil, attachmentError("attachment.file_missing", "attachment file is missing", false)
+	}
+	if attributes.Size != size {
+		_ = fsys.Close()
+		return nil, attachmentError("attachment.size_mismatch", "attachment size does not match metadata", false)
+	}
+	reader, err := fsys.GetReader(key)
+	if err != nil {
+		_ = fsys.Close()
+		return nil, attachmentError("attachment.file_missing", "attachment file is missing", false)
 	}
 	return &Download{
-		Reader: &filesystemReader{
-			ReadSeekCloser: reader,
-			filesystem:     fsys,
-			removeOnClose:  reader.Name(),
-		},
-		Name:        metadata.GetString("original_name"),
-		ContentType: attributes.contentType,
-		Size:        attributes.size,
+		Reader: &filesystemReader{ReadSeekCloser: reader, filesystem: fsys},
+		Name:   metadata.GetString("original_name"), ContentType: attributes.ContentType, Size: size,
 	}, nil
 }
 
 type filesystemReader struct {
 	io.ReadSeekCloser
-	filesystem    *filesystem.System
-	removeOnClose string
+	filesystem *filesystem.System
 }
 
 func (reader *filesystemReader) Close() error {
-	closeErr := reader.ReadSeekCloser.Close()
-	var removeErr error
-	if reader.removeOnClose != "" {
-		removeErr = os.Remove(reader.removeOnClose)
-	}
-	return errors.Join(closeErr, removeErr, reader.filesystem.Close())
-}
-
-func (manager *Manager) verifyCapability(value string) (capabilityClaims, error) {
-	parts := strings.Split(value, ".")
-	if len(parts) != 2 || parts[0] != "att1" {
-		return capabilityClaims{}, attachmentError(
-			"attachment.capability_invalid", "download capability is invalid", false,
-		)
-	}
-	nonce, err := base64.RawURLEncoding.DecodeString(parts[1])
-	if err != nil || len(nonce) != 32 {
-		return capabilityClaims{}, attachmentError(
-			"attachment.capability_invalid", "download capability is invalid", false,
-		)
-	}
-	manager.mu.Lock()
-	defer manager.mu.Unlock()
-	claims, ok := manager.capabilities[value]
-	if !ok {
-		return capabilityClaims{}, attachmentError(
-			"attachment.capability_invalid", "download capability is invalid", false,
-		)
-	}
-	if manager.now().Unix() >= claims.ExpiresAt {
-		delete(manager.capabilities, value)
-		return capabilityClaims{}, attachmentError(
-			"attachment.capability_expired", "download capability has expired", false,
-		)
-	}
-	return claims, nil
+	return errors.Join(reader.ReadSeekCloser.Close(), reader.filesystem.Close())
 }
 
 func (manager *Manager) Integrity(
@@ -1769,40 +1614,6 @@ func readVerifiedObject(
 type verifiedObjectAttributes struct {
 	contentType string
 	size        int64
-}
-
-func snapshotVerifiedObject(
-	fsys *filesystem.System,
-	key string,
-	expectedSize int64,
-	expectedHash string,
-) (*os.File, verifiedObjectAttributes, error) {
-	snapshot, err := os.CreateTemp("", "vibetable-attachment-*")
-	if err != nil {
-		return nil, verifiedObjectAttributes{}, attachmentError(
-			"attachment.file_unreadable",
-			"attachment file could not be read",
-			true,
-		)
-	}
-	attributes, verifyErr := copyVerifiedObject(
-		fsys, key, expectedSize, expectedHash, snapshot,
-	)
-	if verifyErr != nil {
-		_ = snapshot.Close()
-		_ = os.Remove(snapshot.Name())
-		return nil, verifiedObjectAttributes{}, verifyErr
-	}
-	if _, seekErr := snapshot.Seek(0, io.SeekStart); seekErr != nil {
-		_ = snapshot.Close()
-		_ = os.Remove(snapshot.Name())
-		return nil, verifiedObjectAttributes{}, attachmentError(
-			"attachment.file_unreadable",
-			"attachment file could not be read",
-			true,
-		)
-	}
-	return snapshot, attributes, nil
 }
 
 func copyVerifiedObject(

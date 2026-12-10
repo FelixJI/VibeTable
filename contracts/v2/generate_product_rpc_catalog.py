@@ -749,11 +749,10 @@ def _result_specs(fixtures: Path) -> dict[str, ResultSpec]:
                         "mimeType": "application/pdf",
                         "size": 128,
                         "sha256": "a" * 64,
-                        "downloadCapability": "capability-1",
+                        "attachmentId": "reference-1",
                         "thumbnails": [
                             {
                                 "variant": "small",
-                                "downloadCapability": "capability-thumb-1",
                             }
                         ],
                     }
@@ -763,10 +762,6 @@ def _result_specs(fixtures: Path) -> dict[str, ResultSpec]:
         "file.saveHostFile": _manual(
             "SaveHostFileResult",
             {"contractVersion": "2.0", "saved": True, "bytes": 128},
-        ),
-        "file.token": _manual(
-            "FileTokenResult",
-            {"contractVersion": "2.0", "downloadCapability": "capability-1"},
         ),
         "formula.preview": _manual(
             "FormulaPreviewResult",

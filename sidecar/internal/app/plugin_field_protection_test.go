@@ -1223,7 +1223,7 @@ func secondSurfacePlugin(t *testing.T, app core.App, workspace, table string, fi
 	return pluginSurfaceAPIRequest{ProjectKey: store.ProjectKey(), PluginID: pluginID, ActionID: "save", Entry: "ui/index.html", PackageHash: hash, SessionEpoch: 7, InstallationRevision: 1, InstallationID: installationRecordID(t, store, pluginID), ActiveCollection: table, SurfaceToken: token, RequestID: "files-request"}
 }
 
-func TestFieldProtectionAllowsAttachmentReadsWithExistingGrant(t *testing.T) {
+func TestFieldProtectionAllowsOrdinaryAttachmentReads(t *testing.T) {
 	ctx := context.Background()
 	f := newFileListFixture(t)
 	f.upload(t)
@@ -1239,7 +1239,9 @@ func TestFieldProtectionAllowsAttachmentReadsWithExistingGrant(t *testing.T) {
 	other := secondSurfacePlugin(t, f.pb, workspace, f.tableID, fields, "com.example.other", "surface-b")
 	ports := &pluginSurfaceIO{attachments: f.manager}
 	call := func(method string, request map[string]any) (any, error) {
-		request["collection"], request["recordId"], request["fieldId"] = f.tableID, f.recordID, f.fieldID
+		if method != "attachment.read" {
+			request["collection"], request["recordId"], request["fieldId"] = f.tableID, f.recordID, f.fieldID
+		}
 		other.Method = method
 		other.Request, _ = json.Marshal(request)
 		return executePluginSurfaceAPI(ctx, f.pb, nil, nil, workspace, other, nil, ports)
@@ -1247,22 +1249,22 @@ func TestFieldProtectionAllowsAttachmentReadsWithExistingGrant(t *testing.T) {
 
 	listed, err := call("attachment.list", map[string]any{})
 	if err != nil {
-		t.Fatalf("listing with an attachment read grant: %v", err)
+		t.Fatalf("listing with ordinary read access: %v", err)
 	}
 	items := listed.(map[string]any)["items"].([]any)
 	if len(items) != 1 {
 		t.Fatalf("listed attachments = %#v, want one", items)
 	}
 	item := items[0].(map[string]any)
-	storedName, _ := item["storedName"].(string)
-	if item["displayName"] != "猫.png" || storedName == "" {
+	reference, _ := item["attachmentId"].(string)
+	if item["displayName"] != "猫.png" || reference == "" {
 		t.Fatalf("listed attachment = %#v", item)
 	}
 
 	content := base64.StdEncoding.EncodeToString(f.content)
-	read, err := call("attachment.read", map[string]any{"storedName": storedName, "offset": 0})
+	read, err := call("attachment.read", map[string]any{"attachmentId": reference, "offset": 0})
 	if err != nil {
-		t.Fatalf("reading with an attachment read grant: %v", err)
+		t.Fatalf("reading with ordinary read access: %v", err)
 	}
 	block := read.(map[string]any)
 	if block["base64"] != content || block["eof"] != true {
@@ -1295,7 +1297,7 @@ func TestFieldProtectionArchivePathKeepsOwnerGuardsAndRefusesEveryoneElse(t *tes
 	// 1. The owner's own archive keeps every original guard: cancel, foreign
 	// surface, rollback at the provenance boundary, idempotent retry, immutable
 	// reopen, and never another installation.
-	checkOutputArchive(t, f, workspace, owner, store, "issued.png", "image/png")
+	checkOutputArchive(t, f, workspace, owner, store, "issued.png", "image/png", false)
 	raw, err := store.GetAudit(ctx, owner.ProjectKey, owner.PluginID, "output-issued-one")
 	if err != nil || raw == nil {
 		t.Fatalf("owner archive lost its provenance: %s %v", raw, err)
@@ -1331,7 +1333,7 @@ func TestFieldProtectionArchivePathKeepsOwnerGuardsAndRefusesEveryoneElse(t *tes
 		t.Fatal(err)
 	}
 	plan := func(extra map[string]any) map[string]any {
-		op := map[string]any{"kind": "setAttachments", "primaryKey": f.recordID, "expectedDigest": page.Rows[0][productrow.DigestField], "fieldId": f.fieldID, "uploadHandles": []string{"other-stage"}, "removeStoredNames": []string{}}
+		op := map[string]any{"kind": "setAttachments", "primaryKey": f.recordID, "expectedDigest": page.Rows[0][productrow.DigestField], "fieldId": f.fieldID, "uploadHandles": []string{"other-stage"}, "removeAttachmentIds": []string{}}
 		for key, value := range extra {
 			op[key] = value
 		}

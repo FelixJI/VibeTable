@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
-	"io"
 	"path"
 	"strings"
 	"sync"
@@ -14,6 +13,7 @@ import (
 
 	"github.com/pocketbase/pocketbase/core"
 	"github.com/vibetable/vibetable/sidecar/internal/attachments"
+	"github.com/vibetable/vibetable/sidecar/internal/mutation"
 	"github.com/vibetable/vibetable/sidecar/internal/pluginstore"
 	"github.com/vibetable/vibetable/sidecar/internal/schemaexecution"
 )
@@ -89,9 +89,6 @@ func executeSurfaceOutput(ctx context.Context, app core.App, workspace string, i
 		if err != nil {
 			return err
 		}
-		if installed.ActionRisk == "read" {
-			return pluginDataError("plugin_write_denied")
-		}
 		ports.outputs.mu.Lock()
 		defer ports.outputs.mu.Unlock()
 		ports.pruneOutputsLocked()
@@ -131,7 +128,10 @@ func executeSurfaceOutput(ctx context.Context, app core.App, workspace string, i
 			if err := refuseProtectedSurfaceField(ctx, tx, input, request.Collection, field); err != nil {
 				return err
 			}
-			policy := installed.ModelOutputFields[[2]string{request.Collection, field}]
+			policy, err := installed.archivePolicy(ctx, tx, input, request.Collection, field)
+			if err != nil {
+				return err
+			}
 			if policy != nil {
 				if int64(request.SizeBytes) > policy.MaxBytesPerFile {
 					return pluginDataError("mutation.attachment.too_large")
@@ -208,12 +208,7 @@ func executeSurfaceOutput(ctx context.Context, app core.App, workspace string, i
 
 func authorizeOutputTarget(ctx context.Context, app core.App, input pluginSurfaceAPIRequest, installed pluginSurfaceInstallation,
 	tableID, recordID, fieldID string, write bool) (string, error) {
-	operation := "read"
-	if write {
-		operation = "update"
-	}
-	grant := surfaceIOGrant(installed, input, tableID, operation)
-	if grant == nil || recordID == "" || !write && installed.grant(tableID, input.ActiveCollection) == nil {
+	if recordID == "" {
 		return "", pluginDataError("plugin_write_denied")
 	}
 	table, err := schemaexecution.Describe(ctx, app, tableID)
@@ -221,15 +216,14 @@ func authorizeOutputTarget(ctx context.Context, app core.App, input pluginSurfac
 		return "", err
 	}
 	field, ok := table.Field(fieldID)
-	allowed := pluginAllowed(*grant, table.Snapshot)
-	if !ok || field.File == nil || (installed.ModelOutputFields[[2]string{tableID, field.Identity.FieldID}] == nil && allowed[field.Identity.FieldID] == "") || allowed["id"] == "" {
+	if !ok || field.File == nil {
 		return "", pluginDataError("plugin_write_denied")
 	}
 	return field.Identity.FieldID, nil
 }
 
 // Called by the existing mutation ApplyWithCommit callback: attachment and provenance roll back together.
-func surfaceOutputArchiveFinish(ctx context.Context, tx core.App, workspace string, input pluginSurfaceAPIRequest, ioPorts ...*pluginSurfaceIO) error {
+func surfaceOutputArchiveFinish(ctx context.Context, tx core.App, workspace string, input pluginSurfaceAPIRequest, request mutation.Request, ioPorts ...*pluginSurfaceIO) error {
 	if len(ioPorts) == 0 || ioPorts[0] == nil {
 		return nil
 	}
@@ -237,10 +231,6 @@ func surfaceOutputArchiveFinish(ctx context.Context, tx core.App, workspace stri
 	// Reauthorize staged handles and write their provenance under the same lock as cancellation.
 	ports.outputs.mu.Lock()
 	defer ports.outputs.mu.Unlock()
-	request, err := surfaceMutationRequest(ctx, tx, workspace, input, ports)
-	if err != nil {
-		return err
-	}
 	for _, operation := range request.Operations {
 		for _, handle := range operation.UploadHandles {
 			stage := ports.outputs.items[handle]
@@ -283,7 +273,7 @@ func surfaceOutputArchiveFinish(ctx context.Context, tx core.App, workspace stri
 				"actionId": input.ActionID, "runId": input.RequestID, "actor": "local-user", "risk": "write", "targetCollection": stage.table,
 				"targetCount": 1, "startedAt": now, "finishedAt": now, "durationMs": 0, "errorCode": nil,
 				"details": map[string]any{"installationId": input.InstallationID, "collection": stage.table, "recordId": stage.record,
-					"fieldId": stage.field, "storedName": issued.StoredName, "displayName": stage.name, "mediaType": issued.MIMEType,
+					"fieldId": stage.field, "storedName": issued.StoredName, "attachmentId": issued.AttachmentID, "displayName": stage.name, "mediaType": issued.MIMEType,
 					"sizeBytes": stage.size, "source": stage.source, "sourceDeclared": true}})
 			if _, err := pluginstore.New(tx, workspace).RecordAuditInTransaction(ctx, event); err != nil {
 				return err
@@ -302,6 +292,7 @@ func readSurfaceOutput(ctx context.Context, app core.App, workspace string, inpu
 		return nil, pluginDataError("plugin_capability_invalid")
 	}
 	var result any
+	var block *surfaceFileBlock
 	err := app.RunInTransaction(func(tx core.App) error {
 		installed, err := surfaceInstallation(ctx, tx, workspace, input)
 		if err != nil {
@@ -319,6 +310,7 @@ func readSurfaceOutput(ctx context.Context, app core.App, workspace string, inpu
 				RecordID       string              `json:"recordId"`
 				FieldID        string              `json:"fieldId"`
 				StoredName     string              `json:"storedName"`
+				AttachmentID   string              `json:"attachmentId"`
 				Source         surfaceOutputSource `json:"source"`
 			} `json:"details"`
 		}
@@ -329,12 +321,17 @@ func readSurfaceOutput(ctx context.Context, app core.App, workspace string, inpu
 		if _, err = authorizeOutputTarget(ctx, tx, input, installed, details.Collection, details.RecordID, details.FieldID, false); err != nil {
 			return err
 		}
+		if input.Method == "output.read" && details.AttachmentID != "" {
+			block, err = openSurfaceFileBlock(ctx, tx, ports.attachments, details.AttachmentID, request.Offset, surfaceOutputMaxBytes, surfaceOutputBlockBytes)
+			return err
+		}
+		// Archived receipts from older installations identify the member by its stored name.
 		refs, err := ports.attachments.RefsByID(ctx, tx, details.Collection, details.RecordID, details.FieldID)
 		if err != nil {
 			return err
 		}
 		for _, ref := range refs {
-			if ref.StoredName != details.StoredName {
+			if ref.StoredName != details.StoredName || (details.AttachmentID != "" && ref.AttachmentID != details.AttachmentID) {
 				continue
 			}
 			if ref.Size <= 0 || ref.Size > surfaceOutputMaxBytes || request.Offset > ref.Size {
@@ -345,22 +342,16 @@ func readSurfaceOutput(ctx context.Context, app core.App, workspace string, inpu
 					"sizeBytes": ref.Size, "source": details.Source, "sourceDeclared": true}
 				return nil
 			}
-			download, err := ports.attachments.Open(ctx, tx, ref.DownloadCapability)
-			if err != nil {
-				return err
-			}
-			defer download.Reader.Close()
-			if _, err = download.Reader.Seek(request.Offset, io.SeekStart); err != nil {
-				return err
-			}
-			data, err := io.ReadAll(io.LimitReader(download.Reader, surfaceOutputBlockBytes))
-			if err != nil {
-				return err
-			}
-			result = map[string]any{"base64": base64.StdEncoding.EncodeToString(data), "eof": request.Offset+int64(len(data)) >= ref.Size}
-			return nil
+			block, err = openSurfaceFileBlock(ctx, tx, ports.attachments, ref.AttachmentID, request.Offset, surfaceOutputMaxBytes, surfaceOutputBlockBytes)
+			return err
 		}
 		return pluginDataError("plugin_file_denied")
 	})
-	return result, err
+	if block != nil {
+		defer block.reader.Close()
+	}
+	if err != nil || input.Method == "output.open" {
+		return result, err
+	}
+	return block.read(ctx)
 }

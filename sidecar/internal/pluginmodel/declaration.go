@@ -48,7 +48,7 @@ func (p *FilePolicy) valid() bool {
 }
 
 func (p FilePolicy) spec() *v2.FileSpec {
-	return &v2.FileSpec{MaxFiles: p.MaxFiles, MaxBytesPerFile: p.MaxBytesPerFile, AllowedMIMETypes: p.AllowedMIMETypes, Protected: true, Thumbs: []string{}}
+	return &v2.FileSpec{MaxFiles: p.MaxFiles, MaxBytesPerFile: p.MaxBytesPerFile, AllowedMIMETypes: p.AllowedMIMETypes, Thumbs: []string{}}
 }
 
 type Relation struct {
@@ -195,7 +195,7 @@ func (f Field) Compatibility(existing v2.FieldDefinition, tables map[string]stri
 	if existing.Lifecycle.State != v2.LifecycleActive || existing.LogicalType != f.Type {
 		return "plugin_model_type_mismatch"
 	}
-	if f.File != nil && (existing.File == nil || !existing.File.Protected || len(existing.File.Thumbs) != 0 || existing.File.MaxFiles != f.File.MaxFiles || existing.File.MaxBytesPerFile != f.File.MaxBytesPerFile || !slices.Equal(existing.File.AllowedMIMETypes, f.File.AllowedMIMETypes)) {
+	if f.File != nil && (existing.File == nil || len(existing.File.Thumbs) != 0 || existing.File.MaxFiles != f.File.MaxFiles || existing.File.MaxBytesPerFile != f.File.MaxBytesPerFile || !slices.Equal(existing.File.AllowedMIMETypes, f.File.AllowedMIMETypes)) {
 		return "plugin_model_file_policy_mismatch"
 	}
 	if f.Type == v2.LogicalNumber && existing.Storage.Options.OnlyInt != (f.Precision == "integer") {

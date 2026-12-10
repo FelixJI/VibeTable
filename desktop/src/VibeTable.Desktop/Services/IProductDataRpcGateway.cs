@@ -66,7 +66,6 @@ public interface IProductDataRpcGateway : IDisposable, IRelationLookupRpcGateway
     Task<JsonElement> ValidateFormulaDraftAsync(JsonElement parameters, CancellationToken token);
     Task<JsonElement> PreviewFormulaAsync(JsonElement parameters, CancellationToken token);
     Task<JsonElement> ListAttachmentRefsAsync(JsonElement parameters, CancellationToken token);
-    Task<JsonElement> CreateFileTokenAsync(JsonElement parameters, CancellationToken token);
     /// <summary>
     /// Trusted-host-only attachment mutation. Host-selected absolute paths
     /// must never be supplied by, or returned to, the renderer.

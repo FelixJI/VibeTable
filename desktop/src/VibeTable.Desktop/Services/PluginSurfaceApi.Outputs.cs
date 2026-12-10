@@ -205,7 +205,6 @@ internal sealed partial class PluginSurfaceApi
         SurfaceOutput output, JsonElement parameters, CancellationToken token)
     {
         ExactFile(parameters, "outputId", "collection", "recordId", "fieldId", "expectedDigest");
-        if (surface.Risk == "read") throw Error("plugin_write_denied");
         if (state.Plans.Count >= 8) throw Error("plugin_plan_limit");
         string collection = OutputText(parameters, "collection", 128), record = OutputText(parameters, "recordId", 128), field = OutputText(parameters, "fieldId", 128);
         string handle = "plugin-output-upload-" + Guid.NewGuid().ToString("N");
@@ -227,12 +226,12 @@ internal sealed partial class PluginSurfaceApi
                 contract = "vibetable.surface-mutation-plan.v1", collection,
                 schemaRevision = description.GetProperty("schemaRevision").GetString(),
                 operations = new[] { new { kind = "setAttachments", primaryKey = record, fieldId = field,
-                    expectedDigest = parameters.GetProperty("expectedDigest").GetString(), uploadHandles = new[] { handle }, removeStoredNames = Array.Empty<string>() } }
+                    expectedDigest = parameters.GetProperty("expectedDigest").GetString(), uploadHandles = new[] { handle }, removeAttachmentIds = Array.Empty<string>() } }
             });
             await CallAsync(surface, "mutation.preview", plan, token);
             string planId = Guid.NewGuid().ToString("N");
             if (!_surfaces.TryUseCurrent(surface, () => !state.Lifetime.IsCancellationRequested && state.Plans.Count < 8
-                && state.Plans.TryAdd(planId, new Plan(plan, 1, DateTimeOffset.UtcNow.AddMinutes(2), Attachments: new(generation, [handle])))))
+                && state.Plans.TryAdd(planId, new Plan(plan, 1, DateTimeOffset.UtcNow.AddMinutes(2), Attachments: new(generation, [handle]), Archive: true))))
                 throw Error("plugin_session_stale");
             handedOff = true;
             return new { planId, affectedCount = 1, artifactId = output.Id, source = output.Source };
