@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 
@@ -46,6 +47,7 @@ func TestPluginSurfaceImportFreezesUpsertAndRechecksInstallationAndFields(t *tes
 	defaults.Constraints.Unique.Enabled = true
 	key := applySchemaProductField(t, f.pb, v2.FieldChangeIntent{Action: v2.ActionCreate, TableID: f.request.TableID, Draft: &v2.FieldDraft{DisplayName: "Unique key", LogicalType: v2.LogicalText, Value: defaults.Value, Constraints: defaults.Constraints, Storage: defaults.Storage, Display: defaults.Display}}, "files-key").Definition
 	secret := createSchemaProductField(t, f.pb, f.request.TableID, v2.LogicalText, "Hidden secret", "files-secret").Definition
+	file := createSchemaProductField(t, f.pb, f.request.TableID, v2.LogicalFile, "Documents", "files-documents").Definition.Identity.FieldID
 	table, err := schemaexecution.Describe(ctx, f.pb, f.request.TableID)
 	if err != nil {
 		t.Fatal(err)
@@ -71,9 +73,19 @@ func TestPluginSurfaceImportFreezesUpsertAndRechecksInstallationAndFields(t *tes
 	if _, err = call("data.ioProfile", map[string]any{"collection": table.Snapshot.TableID, "operation": "read", "fields": []string{"unknown-field"}}); surfaceErrorCode(t, err) != "plugin_read_denied" {
 		t.Fatalf("unknown field profile: %v", err)
 	}
-	profile, err := call("data.ioProfile", map[string]any{"collection": table.Snapshot.TableID, "operation": "read", "fields": []string{name}})
+	profile, err := call("data.ioProfile", map[string]any{"collection": table.Snapshot.TableID, "operation": "read", "fields": []string{name, file}})
 	if err != nil {
 		t.Fatal(err)
+	}
+	columns := profile.(map[string]any)
+	if !slices.Contains(columns["fields"].([]string), file) {
+		t.Fatal("file field missing from export projection")
+	}
+	for _, list := range []string{"create_fields", "update_fields"} {
+		ids := columns[list].([]string)
+		if slices.Contains(ids, file) || !slices.Contains(ids, name) {
+			t.Fatalf("import %s must include the text field and exclude the file field: %v", list, ids)
+		}
 	}
 	raw, _ := json.Marshal(profile)
 	if !strings.Contains(string(raw), secret.Identity.FieldID) {
@@ -86,6 +98,9 @@ func TestPluginSurfaceImportFreezesUpsertAndRechecksInstallationAndFields(t *tes
 		t.Fatalf("unknown import field: %v", err)
 	}
 
+	if _, err = mint(map[string]any{key.Identity.FieldID: "existing", file: "document.txt"}); surfaceErrorCode(t, err) != "plugin_write_denied" {
+		t.Fatalf("import accepted an explicit file field: %v", err)
+	}
 	created, createErr := mint(map[string]any{key.Identity.FieldID: "new-key", name: "created"})
 	if createErr != nil {
 		t.Fatal(createErr)

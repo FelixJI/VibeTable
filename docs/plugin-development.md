@@ -131,12 +131,12 @@ revision/status、受控写入规则和包修订。拒绝/提交前取消零写�
 每个 surface 最多 8 个，整个 Host API 最多 64 个；超限为 `plugin_subscription_limit`。表 ID 最长
 128 UTF-8 字节。Go 核对 installationId、revision、启用状态、包修订及业务表登记。每个通知重新验证，句柄绑定当前 surface。
 
-通知沿唯一 ProductRealtimeSession SSE 接线，仅发送获准表的失效信号；SDK 回调为
+通知沿唯一 ProductRealtimeSession SSE 接线，仅发送该订阅业务表的失效信号；SDK 回调为
 `{type:"invalidated", collection, sequence}`，不包含记录 ID、字段、原始事件或隐藏表信息。
 sequence 是当前订阅的本地通知顺序，不是数据 revision；先完成 subscribe 再做初始 query，
 此后收到信号重新 query，不把信号当数据。
 繁忙时同一订阅只保留一个待发失效，Host 单工作者依次处理有界集合，不阻塞平台 SSE。
-恢复连接会使当前获准表失效以便重查。权限变化/流终止/授权检查失败会结束订阅，回调
+恢复连接会通知当前订阅重新查询。安装或表登记检查失败、实时流终止时，Host 会结束订阅，回调
 `{type:"closed", code}`（如 plugin_read_denied、plugin_cursor_stale、plugin_subscription_failed）；
 frame 投递失败则退役该 surface，不自动重建或重试订阅。重新订阅应由仍有效的当前页面发起。
 当前 SSE 已终止时，新的订阅会以 `plugin_subscription_failed` 拒绝；须关闭并重新打开工作区，
@@ -362,19 +362,19 @@ Manifest 只声明实现实际消费的 capability：
    删除 `workerEntry` 与 `formSchema/inputSchema/outputSchema`；
 2. 业务计算保留为纯函数模块；数据读取改用 `createSurfaceClient` 的
    `context.read`/`data.describe`/`data.query`（200/页、游标单次消费、提前停止 `releaseCursor`）；
-3. 写入用查询页的 `rowGuards` 作为 `expectedDigest`，经 `mutation.preview` → 宿主原生确认 →
-   `mutation.submit` 单次原子提交；拒绝/取消零写入，`plugin_commit_unknown` 不自动重放；
+3. 写入用查询页的 `rowGuards` 作为 `expectedDigest`，经 `mutation.preview` 和
+   `mutation.submit` 单次原子提交。含删除的计划由宿主原生确认，拒绝或提交前取消均为零写入，`plugin_commit_unknown` 不自动重放；
 4. headless 入口用 `finishHeadlessRun(window.name, status, summary)` 报告终态；
 5. 旧输入表单改为页面内控件或 headless 内的确定性规则；同步更新测试为合成 surface 宿主驱动。
 
 仍适用于新链的保障事实：
 
-- rowGuards 是与同一次 Go 查询页对应的 opaque 元数据，按记录 id 索引，与获准的业务字段
+- rowGuards 是与同一次 Go 查询页对应的 opaque 元数据，按记录 id 索引，与查询显式投影的业务字段
   分离。它由 Go 权威行状态产生、MutationKernel 消费；插件把它放入 surface mutation 的
   `expectedDigest`，不用自己计算或解析。若预览后行发生变化，Go 原子拒绝 `mutation.digest_conflict`，
   不会用旧预览覆盖新值；缺 guard 时插件必须 fail closed，不得生成部分计划（见
   `examples/plugins/normalize-text/src/normalize-action.ts`）。
-- 批准前，拒绝或取消都不提交。批准后的 Go 冲突按原码返回；丢失或不完整回执为
+- 需要原生确认的操作由用户决定是否继续。提交时 Go 返回实际冲突码；丢失或不完整回执为
   `plugin_commit_unknown`。提交开始后取消不表示回滚；检查记录与审计再决定后续动作，
   宿主不会自动重放。已确认成功的任务不会被晚到取消覆盖。
 - headless 模块完成/失败都通过 `finishHeadlessRun(window.name, status, summary)` 报告，
@@ -517,7 +517,7 @@ Repository permissions → Contents: Read-only，仅勾选该仓库）和 `owner
 
 `vibetable.plugin-data.v2` describe/query 合同继续作为统一 surface API（pluginApi 3.x）的
 数据层；独立声明 `compatibility.pluginApi: "2.x"` 的 Worker 包已退役，不能新建或安装。
-data grant 的 operations 同时声明 `read`、`query`。
+已安装并启用的插件可发现和查询当前工作区登记的业务表。
 
 先调用 `data.describe({ accepts: ["vibetable.plugin-data.v2"] })` 查看业务表，再传 `collection` 查看业务字段。查询使用返回的稳定 `fieldId`。元数据包含 logicalType、resultType、resultElementType、readonly、nullable、display、options、constraints、filterOperators、sortable；不返回公式源码、lookup 路径或 relation 目标字段。
 
@@ -548,14 +548,14 @@ Formula/lookup 首版可投影、不可筛选和排序，结果为 `{state,value
 
 游标是 surface 内随机、单次句柄；继续页必须保留相同 query。另一次查询、查询变化、workspace/session、安装修订或 schema/data/computed dependency 变化会失败，调用方应开始新查询并释放未消费句柄。沿用请求取消与 1 MiB 消息预算；长驻页面没有旧 Worker 的终身 64 次预算。
 
-Go 在同一读取事务中读取 pluginstore 的 installation/status/grants/revision 并执行查询；插件不能传 scope。闭合 REST `/api/vibetable/v2/plugins/data` 只由 Host 的已鉴权会话使用，没有 renderer RPC 注册。
+Go 在同一读取事务中核对当前安装身份、启用状态和修订，按登记的业务表结构执行查询；插件不能传 scope。闭合 REST `/api/vibetable/v2/plugins/data` 只由 Host 的已鉴权会话使用，没有 renderer RPC 注册。
 
 离线测试显式配置合成 Go 元数据 fixture 和 `queryAdapter`。adapter 接收闭合请求、返回 synthetic 权威分页结果；offlineHost 不实现另一套筛选引擎。缺少 adapter 明确失败。`data-overview` 示例展示元数据、筛选、稳定排序、全量分页与完整性。
 
 
 v2 错误包括 `plugin_api_unsupported`（未协商/旧插件）、`plugin_read_denied`（字段或安装不可用）、`plugin_capability_invalid`（未知键/请求形态）、`plugin_query_limit`（页或ID上限）、`query.operator.unsupported`、`query.cursor.unsupported_sort`、`plugin_query_computed_unsupported`、`plugin_cursor_invalid`（句柄不存在/已消费/请求改变）、`plugin_cursor_stale`（安装或computed依赖修订改变）和 Go 的 `query.cursor_stale`（schema/data/clock变化）。取消、超时和消息上限继续使用 `plugin_cancel_requested` / `plugin_timeout` 等既有码，不得把失败结果解释为成功全量。
 
-Go 真实生产者 conformance fixture 在 `tests/contract/fixtures/plugin-capabilities-v2.json`，Go 权威测试与 SDK 数据合同测试使用它。以合成库重建：在根目录设置 `VIBETABLE_PLUGIN_DATA_CAPTURE=../../../tests/contract/fixtures/plugin-capabilities-v2.json` 后，从 sidecar 执行 `go test ./internal/app -run '^TestPluginDataRealAuthorityPaginationAndGrants$' -count=1`；只归一化表/字段/记录/游标标识及schema修订，保留Go原值和元数据。新链 Go 合同从 sidecar 执行 `go test ./internal/app -run '^TestPluginSurfaceReal550ReadWriteAndLiveAuthority$' -count=1`，Host 层由 `PluginSurfaceApiTests` 覆盖；完整 WPF/WebView2 安装和执行由 `11-plugin-mutation`、`47-plugin-surface-api` 产品场景验证。旧 Node/BFF 合同桥及其 `VIBETABLE_PLUGIN_HOST_CONTRACT` 开关已退役。
+Go 真实生产者 conformance fixture 在 `tests/contract/fixtures/plugin-capabilities-v2.json`，Go 权威测试与 SDK 数据合同测试使用它。以合成库重建：在根目录设置 `VIBETABLE_PLUGIN_DATA_CAPTURE=../../../tests/contract/fixtures/plugin-capabilities-v2.json` 后，从 sidecar 执行 `go test ./internal/app -run '^TestPluginDataOrdinaryReadsPreserveProjectionAndPagination$' -count=1`；只归一化表/字段/记录/游标标识及schema修订，保留Go原值和元数据。新链 Go 合同从 sidecar 执行 `go test ./internal/app -run '^TestPluginSurfaceReal550ReadWriteAndLiveAuthority$' -count=1`，Host 层由 `PluginSurfaceApiTests` 覆盖；完整 WPF/WebView2 安装和执行由 `11-plugin-mutation`、`47-plugin-surface-api` 产品场景验证。旧 Node/BFF 合同桥及其 `VIBETABLE_PLUGIN_HOST_CONTRACT` 开关已退役。
 
 
 ### 应用与无界面动作的运行预算
@@ -653,7 +653,7 @@ Product RPC 或旧 Worker 能力。旧 1.x/2.x Worker 包已退役（见第 5 �
 
 内部 Host-only `attachment.stage` 的完整 JSON/base64 编码请求上限为 2 MiB，解码后的附件仍限 1 MiB；
 普通 frame 与其它 surface HTTP 请求保持 1 MiB。此编码预算不授予插件更大普通消息能力。
-导出仅按 Go 授权 profile 的 `dataType=formula/lookup` 解包计算结果，且要求 ready/fresh；
+导出时，只有 Go 将字段标为 `dataType=formula/lookup` 且计算结果 ready/fresh，才会解包结果。
 普通 JSON 字段即使恰含 state/value/fresh 三键，也完整序列化原值。
 
 ### 无 Worker 页面的 UI 公共服务
@@ -663,7 +663,7 @@ Product RPC 或旧 Worker 能力。旧 1.x/2.x Worker 包已退役（见第 5 �
 UI 消息不会转成旧 Worker action 或通用 Product RPC。`client.ui.capabilities()` 返回当前闭集方法
 及明确不支持列表。
 
-- `context.read()` 先读取 Go 授权的项目、表、选择等数据上下文，再叠加父页此刻的 theme/locale/density。
+- `context.read()` 先读取 Go 核对过的当前工作区、业务表和选中记录，再叠加父页此刻的 theme/locale/density。
   `context.current()` 只读取当前展示快照（mode、locale、density、CSS variables），
   `context.onChanged(listener)` 监听此展示快照并返回取消监听函数。这些展示值不是权限或身份。
 - `tasks.list()` / `tasks.onChanged(listener)` 只提供当前 surface 创建的既有 Host 任务，含真实进度、
@@ -719,13 +719,13 @@ SDK 在页面关闭或传输中断时报告未知提交；关闭后无法从内�
 权威附件路径，只返回现有 mutation preview。插件再显式调用 `client.mutation.submit(planId)`，
 当次 Host 精确确认及行 guard 通过后，附件引用和不可改的 `output.archived` 来源事件在同一
 业务事务内提交。重放同一提交不会添加第二份附件；同一输出ID不能覆盖已签发来源。归档遵守
-目标字段原有文件大小、数量、MIME 与安装数据权限，32 MiB 产物预算不会放宽字段约束。
+目标字段的文件大小、数量和 MIME 限制，以及已启用的字段写保护。产物还受 32 MiB 上限约束。
 
 保留归档返回的 opaque `artifactId`，使用 `client.output.reopen(artifactId)` 在新页面重开，
-再用新 `saveId` 原样重印。它重新核对当前安装、工作区及附件字段读取权限，读取权威原字节，
+再用新 `saveId` 原样重印。Go 在当前工作区核对启用的安装及归档回执的归属，确认该业务记录的附件字段仍包含回执所指的原件后读取，
 不按当前模板或业务记录重新生成，不返回本机路径或内部 storedName。来源事件随既有插件审计
 保存，升级不改写，卸载不删除；重新安装得到新安装ID后不能读取原安装产物。只有来源事件和
-对应的当前附件引用都还在时可重开；附件已移除、工作区已恢复到不含该证据的版本或权限失效时
+对应的附件都还在时可重开。原件已移除或替换、工作区已恢复到缺少该回执的版本、安装已停用时
 明确拒绝。仅保存到本机但未归档的旧实例不保证跨关闭恢复，用户可通过普通原生文件选择读取。
 
 可运行示例为 `examples/plugins/output-conformance`；真实 WebView2 验收场景

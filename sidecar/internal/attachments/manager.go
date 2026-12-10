@@ -23,6 +23,7 @@ import (
 	"github.com/pocketbase/dbx"
 	"github.com/pocketbase/pocketbase/core"
 	"github.com/pocketbase/pocketbase/tools/filesystem"
+	"golang.org/x/sync/singleflight"
 
 	"github.com/vibetable/vibetable/sidecar/internal/mutation"
 	v2 "github.com/vibetable/vibetable/sidecar/internal/schema/v2"
@@ -51,8 +52,9 @@ type stagedFile struct {
 }
 
 type Manager struct {
-	workspace string
-	fault     func(string) error
+	workspace      string
+	fault          func(string) error
+	thumbnailFills singleflight.Group
 
 	mu     sync.RWMutex
 	staged map[string]stagedFile
@@ -1155,14 +1157,17 @@ func (manager *Manager) Open(ctx context.Context, app core.App, id, variant stri
 	if err != nil {
 		return nil, err
 	}
-	return openInTransaction(ctx, app, claims, variant)
+	if variant != "" {
+		return manager.openThumbnail(ctx, app, claims, variant)
+	}
+	return openInTransaction(ctx, app, claims)
 }
 
-func openInTransaction(ctx context.Context, app core.App, claims Reference, variant string) (*Download, error) {
+func openInTransaction(ctx context.Context, app core.App, claims Reference) (*Download, error) {
 	var download *Download
 	err := app.RunInTransaction(func(tx core.App) error {
 		var openErr error
-		download, openErr = openReference(ctx, tx, claims, variant)
+		download, openErr = openOriginal(ctx, tx, claims)
 		return openErr
 	})
 	if err != nil && download != nil {
@@ -1218,60 +1223,96 @@ func resolveReference(app core.App, claims Reference, variant string) (*core.Rec
 	return record, metadata, nil
 }
 
-func openReference(ctx context.Context, app core.App, claims Reference, variant string) (*Download, error) {
-	record, metadata, err := resolveReference(app, claims, variant)
+func openOriginal(ctx context.Context, app core.App, claims Reference) (*Download, error) {
+	record, metadata, err := resolveReference(app, claims, "")
 	if err != nil {
 		return nil, err
 	}
 	fsys, err := app.NewFilesystem()
 	if err != nil {
-		return nil, attachmentError(
-			"attachment.storage_failed", "attachment storage is unavailable", true,
-		)
+		return nil, attachmentError("attachment.storage_failed", "attachment storage is unavailable", true)
 	}
 	fsys.SetContext(ctx)
-	basePath := record.BaseFilesPath()
-	originalPath := basePath + "/" + claims.StoredName
-	if variant == "" {
-		return openStoredOriginal(fsys, originalPath, metadata)
-	}
-	version := metadata.GetString("hash")
-	if !hashPattern.MatchString(version) {
-		_ = fsys.Close()
-		return nil, attachmentError("attachment.integrity_failed", "attachment metadata is invalid", false)
-	}
-	servedPath := basePath + "/thumbs_" + claims.StoredName + "/" +
-		version + "_" + variant + "_" + claims.StoredName
-	if exists, _ := fsys.Exists(servedPath); !exists {
-		if err := fsys.CreateThumb(
-			originalPath, servedPath, variant,
-		); err != nil {
-			_ = fsys.Close()
-			return nil, attachmentError(
-				"attachment.thumbnail_failed", "attachment thumbnail could not be created", true,
-			)
-		}
+	return openStoredOriginal(fsys, record.BaseFilesPath()+"/"+claims.StoredName, metadata)
+}
 
+func (manager *Manager) openThumbnail(ctx context.Context, app core.App, claims Reference, variant string) (*Download, error) {
+	var originalKey, cacheKey string
+	err := app.RunInTransaction(func(tx core.App) error {
+		record, metadata, err := resolveReference(tx, claims, variant)
+		if err != nil {
+			return err
+		}
+		if !hashPattern.MatchString(metadata.GetString("hash")) {
+			return attachmentError("attachment.integrity_failed", "attachment metadata is invalid", false)
+		}
+		originalKey = record.BaseFilesPath() + "/" + claims.StoredName
+		cacheKey = record.BaseFilesPath() + "/thumbs_" + claims.StoredName + "/" + claims.Version + "_" + variant
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
-	attributes, err := fsys.Attributes(servedPath)
+	fsys, err := app.NewFilesystem()
+	if err != nil {
+		return nil, attachmentError("attachment.storage_failed", "attachment storage is unavailable", true)
+	}
+	fsys.SetContext(ctx)
+	// A completed cache entry belongs to this metadata generation. Image decoding,
+	// resizing, and waiting for another fill all run outside the database transaction.
+	_, err, _ = manager.thumbnailFills.Do(cacheKey, func() (any, error) {
+		exists, err := fsys.Exists(cacheKey)
+		if err != nil || exists {
+			return nil, err
+		}
+		if err := manager.fault("before_thumbnail_create"); err != nil {
+			return nil, err
+		}
+		if err := fsys.CreateThumb(originalKey, cacheKey, variant); err != nil {
+			fsys.SetContext(context.WithoutCancel(ctx))
+			_ = fsys.Delete(cacheKey)
+			return nil, err
+		}
+		return nil, manager.fault("after_thumbnail_create")
+	})
 	if err != nil {
 		_ = fsys.Close()
-		return nil, attachmentError(
-			"attachment.file_missing", "attachment file is missing", false,
-		)
+		return nil, attachmentError("attachment.thumbnail_failed", "attachment thumbnail could not be created", true)
 	}
-	reader, err := fsys.GetReader(servedPath)
+
+	var download *Download
+	var obsolete bool
+	err = app.RunInTransaction(func(tx core.App) error {
+		_, metadata, err := resolveReference(tx, claims, variant)
+		if err != nil {
+			obsolete = true
+			return err
+		}
+		attributes, err := fsys.Attributes(cacheKey)
+		if err != nil {
+			return attachmentError("attachment.file_missing", "attachment thumbnail is missing", false)
+		}
+		reader, err := fsys.GetReader(cacheKey)
+		if err != nil {
+			return attachmentError("attachment.file_missing", "attachment thumbnail is missing", false)
+		}
+		download = &Download{Reader: &filesystemReader{ReadSeekCloser: reader, filesystem: fsys}, Name: metadata.GetString("original_name"), ContentType: attributes.ContentType, Size: attributes.Size}
+		return nil
+	})
 	if err != nil {
-		_ = fsys.Close()
-		return nil, attachmentError(
-			"attachment.file_missing", "attachment file is missing", false,
-		)
+		if obsolete {
+			// A late fill can finish after the old member's transactional cleanup.
+			fsys.SetContext(context.WithoutCancel(ctx))
+			_ = fsys.Delete(cacheKey)
+		}
+		if download != nil {
+			_ = download.Reader.Close()
+		} else {
+			_ = fsys.Close()
+		}
+		return nil, err
 	}
-	return &Download{
-		Reader:      &filesystemReader{ReadSeekCloser: reader, filesystem: fsys},
-		Name:        metadata.GetString("original_name"),
-		ContentType: attributes.ContentType, Size: attributes.Size,
-	}, nil
+	return download, nil
 }
 
 // OpenForIndex opens the original referenced by the current business record.
@@ -1282,7 +1323,7 @@ func OpenForIndex(
 ) (*Download, error) {
 	return openInTransaction(ctx, app, Reference{
 		TableID: tableID, RecordID: recordID, FieldID: fieldID, StoredName: storedName, Version: version,
-	}, "")
+	})
 }
 
 // The caller has resolved this object through the current business record.

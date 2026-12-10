@@ -401,10 +401,12 @@ async def test_scoped_upsert_preserves_projected_columns_for_matched_and_new_row
                 return {
                     "collection": "orders",
                     "schema_revision": "schema_1",
-                    "fields": ["id", "key", "title", "note"],
+                    "fields": ["id", "key", "title", "note", "attachments"],
                     "field_schemas": {
-                        field: {"dataType": "text", "displayName": field}
-                        for field in ("key", "title", "note")
+                        "key": {"dataType": "text", "displayName": "key"},
+                        "title": {"dataType": "text", "displayName": "title"},
+                        "note": {"dataType": "text", "displayName": "note"},
+                        "attachments": {"dataType": "file", "displayName": "attachments"},
                     },
                     "create_fields": ["key", "title", "note"],
                     "update_fields": ["key", "title", "note"],
@@ -422,7 +424,9 @@ async def test_scoped_upsert_preserves_projected_columns_for_matched_and_new_row
 
     peer = LocalFilePeer()
     source = tmp_path / "upsert.csv"
-    source.write_text("key,note\nexisting,after\nfresh,new\n", encoding="utf-8")
+    source.write_text(
+        "key,note,attachments\nexisting,after,a.txt\nfresh,new,b.txt\n", encoding="utf-8"
+    )
     grant = peer.grants.issue(purpose="import_source", direction="read", path=str(source))
     peer.runs[grant.grant_id] = "host-run"
     client = UpsertClient()
@@ -449,6 +453,7 @@ async def test_scoped_upsert_preserves_projected_columns_for_matched_and_new_row
     )
     assert preview_call["rows"][0] == {"key": "existing", "note": "after"}
     assert preview_call["rows"][1] == {"key": "fresh", "note": "new"}
+    assert plan.unmatched_columns == ["attachments"]
     assert plan.rows[0].values == {"key": "existing", "note": "after"}
     assert plan.rows[0].diagnostics == []
     assert plan.rows[1].values == {"key": "fresh", "note": "new"}

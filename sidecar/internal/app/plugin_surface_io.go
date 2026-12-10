@@ -161,7 +161,7 @@ func executeSurfaceIO(ctx context.Context, app core.App, source *queryschema.Sou
 					}
 					relations = append(relations, map[string]any{"relation_id": request.Collection + "." + id, "field": id, "kind": kind, "related_collection": field.Relation.TargetTableID, "display_fields": []string{}})
 				}
-				if describeFieldReadonly(table.Snapshot, field) {
+				if field.File != nil || describeFieldReadonly(table.Snapshot, field) {
 					continue
 				}
 				createWritable = append(createWritable, id)

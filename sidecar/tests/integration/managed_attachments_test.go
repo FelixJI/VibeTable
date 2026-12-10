@@ -723,7 +723,7 @@ func TestManagedAttachmentDirectOriginalCachedThumbnailAndExplicitIntegrity(
 		MaxFiles:         1,
 		MaxBytesPerFile:  1 << 20,
 		AllowedMIMETypes: []string{"image/png"},
-		Thumbs:           []string{"1x1"},
+		Thumbs:           []string{"1x1", "2x2"},
 	}
 	images := createV2IntegrationField(
 		t, ctx, app, table.TableID, fileDraft, "protected_images_file",
@@ -743,10 +743,16 @@ func TestManagedAttachmentDirectOriginalCachedThumbnailAndExplicitIntegrity(
 	imagesID := images.FieldID
 	imagesName := images.Definition.Identity.PhysicalName
 	now := time.Date(2026, 7, 24, 9, 0, 0, 0, time.UTC)
+	var fillStep func(string) error
 	manager, err := attachments.New(
-
-		attachments.WithWorkspaceID("11111111-1111-4111-8111-111111111111"))
-
+		attachments.WithWorkspaceID("11111111-1111-4111-8111-111111111111"),
+		attachments.WithFaultInjector(func(stage string) error {
+			if fillStep != nil && (stage == "before_thumbnail_create" || stage == "after_thumbnail_create") {
+				return fillStep(stage)
+			}
+			return nil
+		}),
+	)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -817,7 +823,7 @@ func TestManagedAttachmentDirectOriginalCachedThumbnailAndExplicitIntegrity(
 	refs, err := manager.Refs(
 		ctx, app, execution, record, imagesID,
 	)
-	if err != nil || len(refs) != 1 || len(refs[0].Thumbnails) != 1 {
+	if err != nil || len(refs) != 1 || len(refs[0].Thumbnails) != 2 {
 		t.Fatalf("managed image refs %#v err=%v", refs, err)
 	}
 	original, err := manager.Open(
@@ -837,11 +843,37 @@ func TestManagedAttachmentDirectOriginalCachedThumbnailAndExplicitIntegrity(
 			bytes.Equal(originalContent, imageContent),
 		)
 	}
+	duringFill := func(phase string, operation mutation.Operation) func(string) error {
+		return func(stage string) error {
+			if stage != phase {
+				return nil
+			}
+			done := make(chan error, 1)
+			go func() {
+				_, err := apply(phase, operation)
+				done <- err
+			}()
+			select {
+			case err := <-done:
+				return err
+			case <-time.After(5 * time.Second):
+				return errors.New("thumbnail generation blocked the workspace writer")
+			}
+		}
+	}
+	otherID := "unrelatedrow001"
+	fillStep = duringFill("before_thumbnail_create", mutation.Operation{
+		Kind: mutation.OperationInsert, RecordID: &otherID, Values: map[string]any{titleName: "concurrent write"},
+	})
 	thumbnail, err := manager.Open(
 		ctx, app, refs[0].AttachmentID, refs[0].Thumbnails[0].Variant,
 	)
 	if err != nil {
 		t.Fatal(err)
+	}
+	fillStep = nil
+	if _, err := app.FindRecordById(collection, otherID); err != nil {
+		t.Fatalf("unrelated write did not commit during thumbnail generation: %v", err)
 	}
 	thumbnailContent, readErr := io.ReadAll(thumbnail.Reader)
 	closeErr = thumbnail.Reader.Close()
@@ -899,6 +931,22 @@ func TestManagedAttachmentDirectOriginalCachedThumbnailAndExplicitIntegrity(
 		},
 		"attachment.size_mismatch",
 	)
+	// A late fill must recheck its original member before serving a reader.
+	if err := fsys.Upload(imageContent, managedKey); err != nil {
+		t.Fatal(err)
+	}
+	fillStep = duringFill("after_thumbnail_create", mutation.Operation{
+		Kind: mutation.OperationSetAttachments, RecordID: &recordID, FieldID: imagesID,
+		RemoveStoredNames: storedNames, RemoveAttachmentIDs: []string{refs[0].AttachmentID},
+	})
+	assertAttachmentOpenError(t, func() error {
+		obsolete, err := manager.Open(ctx, app, refs[0].AttachmentID, "2x2")
+		if obsolete != nil {
+			_ = obsolete.Reader.Close()
+		}
+		return err
+	}, "attachment.not_found")
+
 }
 
 func managedAttachmentPNG(t *testing.T) []byte {
