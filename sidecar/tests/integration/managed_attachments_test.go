@@ -1033,6 +1033,60 @@ func TestManagedAttachmentDirectOriginalCachedThumbnailAndExplicitIntegrity(
 		t.Fatalf("mixed batch new image: %v %v", refs, err)
 	}
 	assertRecordCount(t, app, "vibetable_attachment_versions", 1)
+
+	// A plan uses its own transaction path. Rollback preserves the selected
+	// member and open reader, while commit retires it before file cleanup.
+	plannedOld := refs[0]
+	plannedReader, err := manager.Open(ctx, app, plannedOld.AttachmentID, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer plannedReader.Reader.Close()
+	if err := manager.Stage("plan_image", "planned.png", imageContent); err != nil {
+		t.Fatal(err)
+	}
+	defer manager.Drop("plan_image")
+	plan := batch
+	plan.RequestID, plan.IdempotencyKey = "replace-image-plan", "replace-image-plan"
+	plan.Operations = []mutation.Operation{{
+		Kind: mutation.OperationSetAttachments, RecordID: &recordID, FieldID: imagesID,
+		UploadHandles: []string{"plan_image"}, RemoveStoredNames: []string{plannedOld.StoredName},
+		RemoveAttachmentIDs: []string{plannedOld.AttachmentID},
+	}}
+	authorize := func(_ context.Context, _ core.App, table, kind string) error {
+		if table != plan.TableID || kind != string(mutation.OperationSetAttachments) {
+			t.Fatalf("unexpected planned attachment operation %s on %s", kind, table)
+		}
+		return nil
+	}
+	if _, err := kernel.ApplyPlan(ctx, []mutation.Request{plan}, authorize, func(core.App, mutation.PlanReceipt) error {
+		return rollback
+	}); !errors.Is(err, rollback) {
+		t.Fatalf("planned replacement rollback: %v", err)
+	}
+	if _, err := io.ReadFull(plannedReader.Reader, one[:]); err != nil {
+		t.Fatalf("rolled-back plan retired its original: %v", err)
+	}
+	refs, err = manager.RefsByID(ctx, app, plan.TableID, recordID, imagesID)
+	if err != nil || len(refs) != 1 || refs[0].AttachmentID != plannedOld.AttachmentID {
+		t.Fatalf("rolled-back plan changed its original: %v %v", refs, err)
+	}
+	assertRecordCount(t, app, "vibetable_attachment_versions", 1)
+	receipt, err := kernel.ApplyPlan(ctx, []mutation.Request{plan}, authorize, func(core.App, mutation.PlanReceipt) error {
+		return nil
+	})
+	if err != nil || len(receipt.Rows) != 1 || receipt.Rows[0].Operation != mutation.OperationSetAttachments {
+		t.Fatalf("planned replacement receipt: %+v %v", receipt, err)
+	}
+	if _, err := plannedReader.Reader.Read(one[:]); !errors.Is(err, io.ErrClosedPipe) {
+		t.Fatalf("committed plan left its original reader live: %v", err)
+	}
+	refs, err = manager.RefsByID(ctx, app, plan.TableID, recordID, imagesID)
+	if err != nil || len(refs) != 1 || refs[0].AttachmentID == plannedOld.AttachmentID {
+		t.Fatalf("committed plan did not expose its new member: %v %v", refs, err)
+	}
+	assertRecordCount(t, app, "vibetable_attachment_versions", 2)
+
 	// Remove the record after the decoder has opened its output writer:
 	// unlike the earlier hook this is inside PocketBase, with the source still open.
 	entered, unblock := make(chan struct{}), make(chan struct{})
@@ -1109,7 +1163,7 @@ func TestManagedAttachmentDirectOriginalCachedThumbnailAndExplicitIntegrity(
 	if err != nil || len(oldObjects) != 0 {
 		t.Fatalf("record file objects remain: %v %v", oldObjects, err)
 	}
-	assertRecordCount(t, app, "vibetable_attachment_versions", 2)
+	assertRecordCount(t, app, "vibetable_attachment_versions", 3)
 	assertRecordCount(t, app, "vibetable_attachment_meta", 0)
 	report, err = manager.Integrity(ctx, app)
 	if err != nil || !report.Valid {
