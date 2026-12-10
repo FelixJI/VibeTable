@@ -98,7 +98,7 @@ internal static class DocumentDiffReportWriter
             builder.Append("<meta name=\"referrer\" content=\"no-referrer\">\n");
             builder.Append("<title>").Append(Html("文档差异报告：" + header.RelativePath)).Append("</title>\n");
             builder.Append("<style>")
-                .Append(":root{color-scheme:light dark;font-family:\"Segoe UI\",\"Microsoft YaHei\",system-ui,sans-serif}")
+                .Append(":root{color-scheme:light;color:#222;background:#fff;font-family:\"Segoe UI\",\"Microsoft YaHei\",system-ui,sans-serif}")
                 .Append("body{margin:24px;max-width:1100px;line-height:1.5}")
                 .Append("h1{font-size:1.3em}h2{font-size:1.1em;margin-top:1.4em}h3{font-size:1em;margin:.2em 0}h4{margin:.4em 0 .2em;font-size:.9em;color:#666}")
                 .Append("dl{display:grid;grid-template-columns:max-content 1fr;gap:4px 14px}dt{color:#666}dd{margin:0;overflow-wrap:anywhere}")
@@ -108,7 +108,7 @@ internal static class DocumentDiffReportWriter
                 .Append(".columns{display:grid;grid-template-columns:1fr 1fr;gap:12px}")
                 .Append("pre{white-space:pre-wrap;overflow-wrap:anywhere;background:rgba(127,127,127,.12);padding:8px;margin:.2em 0}")
                 .Append(".ins{background:#c8f0c8}.del{background:#f8cccc;text-decoration:line-through}.chg{background:#fff0b3}")
-                .Append(".style,.confidence,.location{color:#555;font-size:.9em}.none{color:#999}")
+                .Append(".style,.confidence,.location{color:#555;font-size:.9em}.none{color:#666}")
                 .Append(".warn{color:#b00020}footer{color:#666;margin-top:2em;border-top:1px solid #ccc;padding-top:8px}")
                 .Append("</style>\n</head>\n<body>\n");
             builder.Append("<h1>文档差异报告</h1>\n<section class=\"meta\"><dl>\n");
