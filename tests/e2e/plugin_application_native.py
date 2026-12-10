@@ -30,10 +30,12 @@ _ALLOWED_BUTTONS = frozenset(
 
 _CONFIRMATION_TITLE = "VibeTable 插件确认"
 _SERVICE_TITLE = "允许插件连接服务"
-_SERVICE_BUTTONS = {
-    "plugin-service-approve": "network-approved",
-    "plugin-service-cancel": "network-declined",
+_SERVICE_APPROVALS = {
+    "network-approved": ("plugin-service-approve", "com.vibetable.e2e.network-gateway"),
+    "network-declined": ("plugin-service-cancel", "com.vibetable.e2e.network-gateway"),
+    "review-network-approved": ("plugin-service-approve", "com.vibetable.document-review"),
 }
+_SERVICE_BUTTONS = frozenset(button for button, _ in _SERVICE_APPROVALS.values())
 _LOOPBACK_ORIGIN = re.compile(r"http://127\.0\.0\.1:([1-9][0-9]{0,4})")
 _EXPECT_EFFECT_OPERATIONS = frozenset({"insert", "update", "delete", "archive", "restore"})
 _EXPECT_EFFECT_PATTERN = re.compile(r"^([A-Za-z0-9_-]{1,64}):([A-Za-z0-9_-]{1,64}):([a-z]{4,7})$")
@@ -66,10 +68,12 @@ def _validate_request(request: dict[str, Any]) -> None:
     if request.get("buttonId") in _SERVICE_BUTTONS:
         origin = request.get("origin")
         match = _LOOPBACK_ORIGIN.fullmatch(origin) if isinstance(origin, str) else None
+        approval = _SERVICE_APPROVALS.get(request.get("stage"))
         if (
             set(request) != base | {"origin"}
             or request["action"] != "click"
-            or request["stage"] != _SERVICE_BUTTONS[request["buttonId"]]
+            or approval is None
+            or request["buttonId"] != approval[0]
             or not match
             or int(match.group(1)) > 65535
             or not isinstance(request.get("requestId"), str)
@@ -806,13 +810,16 @@ def _handle_service_approval(
         for item in observation["texts"]
         if item["id"] == "PluginServicePlugin" and item["pid"] == host_pid
     ]
+    _, plugin_id = _SERVICE_APPROVALS[request["stage"]]
     if (
         observation["automationId"] != "PluginServiceApproval"
         or len(origin_controls) != 1
         or origin_controls[0]["name"] != request["origin"]
-        or plugin_labels != ["插件  com.vibetable.e2e.network-gateway"]
+        or plugin_labels != [f"插件  {plugin_id}"]
     ):
-        raise ValueError("the real service confirmation did not match the requested origin")
+        raise ValueError(
+            "the real service confirmation did not match the expected origin and plugin"
+        )
     x = button["x"] + button["width"] / 2
     y = button["y"] + button["height"] / 2
     if (
@@ -828,6 +835,7 @@ def _handle_service_approval(
         "status": "completed",
         "action": "click",
         "boundOrigin": request["origin"],
+        "boundPlugin": plugin_id,
         "observation": observation,
         "screenshot": str(screenshot),
         "input": "SendInput",

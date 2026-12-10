@@ -44,6 +44,7 @@ NPM_PROJECTS = (
     Path("examples/plugins/surface-data-editor"),
     Path("examples/plugins/record-manager"),
     Path("examples/plugins/simple-erp"),
+    Path("examples/plugins/document-review"),
 )
 # Example plugins the resilience lane's product E2E rebuilds through the plugin
 # CLI (scenarios 11-plugin-mutation and 47-plugin-surface-api). The CLI resolves
@@ -638,7 +639,11 @@ def _prepare_smoke_lane(lane: str) -> None:
         node_env = _node_environment()
         _run("npm", "ci", cwd=REPO_ROOT / "desktop" / "web-grid", env=node_env)
         if lane == "file-io":
-            for project in (Path("sdk/plugin"), Path("examples/plugins/surface-data-editor")):
+            for project in (
+                Path("sdk/plugin"),
+                Path("examples/plugins/surface-data-editor"),
+                Path("examples/plugins/document-review"),
+            ):
                 _run("npm", "ci", cwd=REPO_ROOT / project, env=node_env)
     elif lane != "release":
         raise RuntimeError(f"unknown release smoke lane: {lane}")

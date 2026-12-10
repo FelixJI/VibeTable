@@ -1,0 +1,25 @@
+{
+  "$schema": "vibetable.plugin-manifest.v2",
+  "pluginId": "com.vibetable.document-review",
+  "version": "1.0.0",
+  "displayName": { "zh-CN": "文档变更审阅" },
+  "description": { "zh-CN": "查看正式文档的确定性变更，将有界原文发送到已授权的 Dify 服务并保存审阅报告。" },
+  "compatibility": { "minHostVersion": "0.5.9", "pluginApi": "3.x" },
+  "permissions": {
+    "data": [],
+    "files": ["pickRead", "pickWrite"],
+    "privateStorage": true,
+    "network": { "domains": [], "methods": [] }
+  },
+  "actions": [{
+    "actionId": "open-app",
+    "displayName": { "zh-CN": "打开文档变更审阅" },
+    "mode": "local",
+    "risk": "read",
+    "invocation": "manual",
+    "placements": [],
+    "presentation": "application",
+    "entry": "ui/index.html"
+  }],
+  "ui": { "customViews": [] }
+}

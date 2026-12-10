@@ -1626,6 +1626,8 @@ export const messages: Record<string, string> = {
   "workspaceV2.fileTree.diff.expand": "展开详情",
   "workspaceV2.fileTree.diff.collapse": "收起详情",
   "workspaceV2.fileTree.diff.copyLocation": "复制位置",
+  "workspaceV2.fileTree.diff.copyPair": "复制版本对",
+  "workspaceV2.fileTree.diff.pairCopied": "已复制版本对",
   "workspaceV2.fileTree.diff.locationCopied": "已复制位置",
   "workspaceV2.fileTree.diff.location.raw": "原始位置",
   "workspaceV2.fileTree.diff.confidence": "匹配置信度",

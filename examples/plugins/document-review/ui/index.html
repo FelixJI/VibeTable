@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>文档变更审阅</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <main>
+    <header class="page-header">
+      <h1>文档变更审阅</h1>
+      <button type="button" id="reopen" data-testid="review-reopen" disabled>打开已保存报告</button>
+    </header>
+    <p id="file-status" class="status" role="status" data-testid="review-file-status"></p>
+    <div class="setup">
+      <section class="panel" aria-labelledby="pair-heading">
+        <h2 id="pair-heading">选择版本对</h2>
+        <fieldset id="pair-fields" disabled>
+          <label for="pair-json">从文件修订历史复制版本对，粘贴到此处</label>
+          <textarea id="pair-json" data-testid="review-pair-json" rows="3" spellcheck="false" maxlength="2048"></textarea>
+          <details class="manual">
+            <summary>手动填写版本 ID</summary>
+            <div class="fields">
+              <label>正式文档 ID<input id="document-id" data-testid="review-document-id" spellcheck="false" maxlength="128"></label>
+              <label>历史修订 ID<input id="historical-revision-id" data-testid="review-historical-revision-id" spellcheck="false" maxlength="128"></label>
+              <label>当前有效修订 ID<input id="effective-revision-id" data-testid="review-effective-revision-id" spellcheck="false" maxlength="128"></label>
+            </div>
+          </details>
+          <button type="button" id="open" data-testid="review-open">载入变更</button>
+        </fieldset>
+      </section>
+      <section class="panel" aria-labelledby="analysis-heading">
+        <h2 id="analysis-heading">审阅分析</h2>
+        <p class="muted">启动分析后，已载入的部分变更和原文片段会发送到下方配置的服务。</p>
+        <details data-testid="review-service-config">
+          <summary>Dify 服务配置</summary>
+          <fieldset id="service-fields" class="fields" disabled>
+            <label>服务地址<input id="origin" data-testid="review-origin" type="url" placeholder="https://dify.example.com" required spellcheck="false"></label>
+            <label>API 路径<input id="api-path" data-testid="review-api-path" value="/v1" required spellcheck="false" maxlength="256"></label>
+            <label>响应模式<select id="mode" data-testid="review-mode"><option value="blocking">阻塞</option><option value="streaming">流式</option></select></label>
+            <label>每批等待时限（秒）<input id="timeout" data-testid="review-timeout" type="number" min="1" max="120" step="1" value="120" required></label>
+            <label>API 密钥<input id="api-key" data-testid="review-api-key" type="password" autocomplete="new-password" aria-describedby="key-hint"></label>
+            <p class="muted" id="key-hint">已配置的服务可留空以继续使用现有密钥和终端标识。</p>
+            <button type="button" id="configure" data-testid="review-configure">保存服务配置</button>
+          </fieldset>
+        </details>
+        <p id="service-status" class="status" role="status" data-testid="review-service-status">正在读取服务配置…</p>
+        <div class="actions">
+          <button type="button" class="primary" id="run" data-testid="review-run" disabled>启动审阅分析</button>
+          <button type="button" id="cancel" data-testid="review-cancel" disabled>取消分析</button>
+        </div>
+      </section>
+    </div>
+    <p id="status" class="review-status" role="status" data-testid="review-status" data-phase="idle" data-remote-stop="none">正在连接工作区…</p>
+    <section class="report" id="report" data-testid="review-report" aria-labelledby="report-heading" hidden>
+      <header class="section-header">
+        <h2 id="report-heading">审阅报告</h2>
+        <button type="button" id="save" data-testid="review-save" disabled>保存报告</button>
+      </header>
+      <div id="report-body"></div>
+    </section>
+  </main>
+  <script type="module" src="../dist/app.js"></script>
+</body>
+</html>

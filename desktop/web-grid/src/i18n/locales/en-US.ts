@@ -1626,6 +1626,8 @@ export const messages: Record<string, string> = {
   "workspaceV2.fileTree.diff.expand": "Show details",
   "workspaceV2.fileTree.diff.collapse": "Hide details",
   "workspaceV2.fileTree.diff.copyLocation": "Copy location",
+  "workspaceV2.fileTree.diff.copyPair": "Copy revision pair",
+  "workspaceV2.fileTree.diff.pairCopied": "Revision pair copied",
   "workspaceV2.fileTree.diff.locationCopied": "Location copied",
   "workspaceV2.fileTree.diff.location.raw": "Raw location",
   "workspaceV2.fileTree.diff.confidence": "Match confidence",

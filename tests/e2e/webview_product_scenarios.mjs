@@ -1,6 +1,7 @@
 import { seedLegacyLayoutProduct, resumeLegacyLayoutProduct, rejectLegacyRoutes, runRetiredNativeOutput } from "./legacy_layout_product.mjs";
 import { runRecordManagerProduct } from "./record_manager_product.mjs";
-import { runCapabilityServices } from "./plugin_capability_services.mjs";
+import { picker, runCapabilityServices } from "./plugin_capability_services.mjs";
+import { runDocumentReview } from "./plugin_document_review.mjs";
 import { runPluginModels } from "./plugin_models.mjs";
 import { capacityFixture, runPluginTransactions } from "./plugin_transactions.mjs";
 import { runPluginDatasets } from "./plugin_datasets.mjs";
@@ -12449,7 +12450,15 @@ const scenarios = {
   "51-plugin-application-commit-unknown": (page, recorder, _network, runtime) => runApplicationCommitUnknown(page, recorder, runtime, {
     waitForShell, createSimpleTable, rawBridgeRequest, beginBridgeMessageCapture, waitForCapturedBridgeMessage, selectTable,
   }),
-  "52-plugin-capability-services": (page, recorder, _network, runtime) => runCapabilityServices(page, recorder, runtime, { waitForShell, createSimpleTable, createV2Field, applyProductMutation, rawBridgeRequest, selectTable }),
+  "52-plugin-capability-services": async (page, recorder, _network, runtime) => {
+    await waitForShell(page, recorder, { requireDatabaseOpened: true });
+    await runDocumentReview(page, recorder, runtime, {
+      beginBridgeMessageCapture, closeDocumentDiffThroughUi, installDocumentDiffReadCaptureInPage,
+      rawWorkspaceV2Request, replicaUiMethod, waitForCapturedBridgeMessage,
+    }, picker);
+    return runCapabilityServices(page, recorder, runtime,
+      { createSimpleTable, createV2Field, applyProductMutation, rawBridgeRequest, selectTable });
+  },
   "53-record-manager": (page, recorder, _network, runtime) => runRecordManagerProduct(page, recorder, runtime, { waitForShell, createSimpleTable, applyProductMutation, rawBridgeRequest }),
   "54-plugin-models": (page, recorder, _network, runtime) => runPluginModels(page, recorder, runtime, { waitForShell, rawBridgeRequest, beginBridgeMessageCapture, waitForCapturedBridgeMessage, activateRestartedWorkspace, applyProductMutation, createV2Field }),
 

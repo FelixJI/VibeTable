@@ -185,6 +185,79 @@ def test_network_native_approval_rejects_origins_outside_the_fixture(origin: str
         _validate_request(request | {"origin": origin})
 
 
+def test_review_native_approval_binds_exact_plugin_before_input(
+    monkeypatch, tmp_path: Path
+) -> None:
+    import time
+    from types import SimpleNamespace
+
+    from tests.e2e import plugin_application_native as native
+
+    request = {
+        "requestId": "review",
+        "action": "click",
+        "buttonId": "plugin-service-approve",
+        "stage": "review-network-approved",
+        "origin": "http://127.0.0.1:32123",
+    }
+    native._validate_request(request)
+    with pytest.raises(ValueError, match="loopback fixture"):
+        native._validate_request(request | {"buttonId": "plugin-service-cancel"})
+
+    hwnd, pid = 4, 7
+    window = SimpleNamespace(
+        windows=lambda: [
+            {"hwnd": hwnd, "pid": pid, "visible": True, "title": native._SERVICE_TITLE}
+        ],
+        foreground=lambda *_: None,
+        user32=SimpleNamespace(GetForegroundWindow=lambda: hwnd),
+        _root_at=lambda *_: hwnd,
+    )
+    plugin_label = {
+        "id": "PluginServicePlugin",
+        "name": "插件  com.vibetable.e2e.network-gateway",
+        "pid": pid,
+    }
+    observation = {
+        "automationId": "PluginServiceApproval",
+        "texts": [
+            {"id": "PluginServiceOrigin", "name": request["origin"], "pid": pid},
+            plugin_label,
+        ],
+    }
+    button = {"x": 5, "y": 5, "width": 10, "height": 10}
+    inputs = []
+    monkeypatch.setattr(native, "_owned_confirmation_root", lambda *_: 1)
+    monkeypatch.setattr(native, "_observe_owned_chrome", lambda *_, **_kw: (observation, button))
+    monkeypatch.setattr(native, "_require_complete_confirmation_text", lambda _: None)
+    monkeypatch.setattr(native, "_send_input", lambda *_, **coords: inputs.append(coords))
+
+    def approve():
+        return native._handle_service_approval(
+            window, tmp_path / "observer.exe", pid, request, tmp_path, deadline=time.monotonic() + 1
+        )
+
+    with pytest.raises(ValueError, match="expected origin and plugin"):
+        approve()
+    assert inputs == []
+    plugin_label["name"] = "插件  com.vibetable.document-review"
+    assert approve()["boundPlugin"] == "com.vibetable.document-review"
+    assert inputs == [{"x": 10, "y": 10}]
+
+
+def test_document_review_picker_reopens_the_same_fixed_report(monkeypatch, tmp_path: Path) -> None:
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    monkeypatch.setenv("CI", "true")
+    request = {"requestId": "review", "action": "select", "kind": "review-save"}
+    target = validate_file_request(request, tmp_path)
+    assert target == tmp_path / "document-review.json"
+    opening = request | {"kind": "review-open"}
+    with pytest.raises(ValueError, match="picker source is missing"):
+        validate_file_request(opening, tmp_path)
+    target.write_text("{}", encoding="utf-8")
+    assert validate_file_request(opening, tmp_path) == target
+
+
 def test_picker_rechecks_job_identity_before_any_native_input(monkeypatch, tmp_path: Path) -> None:
     from types import SimpleNamespace
 
