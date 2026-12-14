@@ -18,6 +18,7 @@ internal sealed class WorkspaceDocumentDiffCoordinator
     private readonly string? _workerExecutablePath;
     private readonly bool _canExportComparisonArtifact;
     private readonly bool _retainContext;
+    private readonly SemaphoreSlim _readAssertionGate = new(1, 1);
     private readonly ConcurrentDictionary<Guid, ReadySession> _sessions = [];
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
     internal const int MaxPageBytes = 64 * 1024;
@@ -374,11 +375,20 @@ internal sealed class WorkspaceDocumentDiffCoordinator
         return changes;
     }
 
-    private Task<DocumentDiffSessionResult?> AssertPageCurrentAsync(WorkspaceDocumentBinding binding,
+    private async Task<DocumentDiffSessionResult?> AssertPageCurrentAsync(WorkspaceDocumentBinding binding,
         ReadySession session, WorkspaceRequestEpochLease lease, CancellationToken token)
-        => AssertEffectiveAsync(binding, session.DocumentId, session.Pair.HistoricalRevisionId,
-            session.Pair.HistoricalContentHash, session.Pair.EffectiveRevisionId, session.Pair.EffectiveContentHash,
-            session.EntryHandle, session.Pair.HistoricalRevisionId.ToString("D"), lease, token);
+    {
+        // The gateway orders arrivals, but concurrent reads can reach it in the opposite
+        // order to their sequence allocation. Serialize only the revision checks.
+        await _readAssertionGate.WaitAsync(token).ConfigureAwait(false);
+        try
+        {
+            return await AssertEffectiveAsync(binding, session.DocumentId, session.Pair.HistoricalRevisionId,
+                session.Pair.HistoricalContentHash, session.Pair.EffectiveRevisionId, session.Pair.EffectiveContentHash,
+                session.EntryHandle, session.Pair.HistoricalRevisionId.ToString("D"), lease, token).ConfigureAwait(false);
+        }
+        finally { _readAssertionGate.Release(); }
+    }
 
     private DocumentDiffChangePageResult InvalidatePage(Guid sessionId)
     {

@@ -2584,9 +2584,11 @@ public sealed partial class WorkspaceDocumentOsAdapterTests
                 },
                 CancellationToken.None,
                 () => CompletedLeaseCount++);
+            AfterCapture?.Invoke();
             return true;
         }
 
+        public Action? AfterCapture { get; set; }
         public Action? BeforeUseCurrent { get; set; }
 
         public bool IsCurrent(WorkspaceRequestEpochLease? lease) => Current && lease is not null;
