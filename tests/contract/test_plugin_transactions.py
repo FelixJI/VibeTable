@@ -16,7 +16,6 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
-from backend._version import __version__
 from backend.contracts.plugin import PluginManifest
 from backend.contracts.plugin_model import MAX_ENTITIES
 from backend.contracts.plugin_transactions import (
@@ -240,7 +239,12 @@ def test_conformance_fixture_passes_closed_manifest_and_package_validation() -> 
     assert isinstance(inspected, InspectedPluginPackage)
     assert inspected.manifest["permissions"]["transactions"] == declaration(manifest)
     assert inspected.package_hash.startswith("sha256:")
-    assert __version__ >= manifest["compatibility"]["minHostVersion"]
+
+    # Inspection checks the real host version. Exercise the rejection path through the same policy.
+    manifest["compatibility"]["minHostVersion"] = "99.0.0"
+    with pytest.raises(PluginPackageError) as error:
+        validate_plugin_manifest(package_entries(manifest))
+    assert error.value.code == "version_incompatible"
 
 
 def test_transactions_require_native_manifest_and_declared_model() -> None:
