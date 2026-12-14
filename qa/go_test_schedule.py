@@ -168,7 +168,22 @@ def _show_output(path: Path | None, *, tail: bool = False) -> None:
     if path is not None:
         output = _read_output(path)
         if tail:
-            output = "\n".join(output.split("\n")[-100:]).replace("\x16", "")
+            # Go reports a failed test before continuing with the rest of the inventory.
+            lines = output.replace("\x16", "").splitlines()
+            start = max(0, len(lines) - 100)
+            excerpts: list[str] = []
+            previous = 0
+            for index, line in enumerate(lines):
+                if line.lstrip().startswith(("--- FAIL:", "panic:", "fatal error:")):
+                    first = max(previous, index - 20)
+                    if first > previous:
+                        excerpts.append("...")
+                    excerpts.extend(lines[first : index + 1])
+                    previous = index + 1
+            if start > previous:
+                excerpts.append("...")
+            excerpts.extend(lines[max(previous, start) :])
+            output = "\n".join(excerpts)
         if output:
             print(output, end="" if output.endswith("\n") else "\n", flush=True)
 
