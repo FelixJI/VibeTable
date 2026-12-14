@@ -300,7 +300,7 @@ public sealed class AppSettingsContractConformanceTests
         Assert.AreEqual(false, rootElement.GetProperty("minimizeToTrayOnClose").GetBoolean());
         Assert.AreEqual(false, rootElement.GetProperty("startWithWindows").GetBoolean());
         Assert.AreEqual(
-            AppSettingsUpdateProxyOption.Direct,
+            AppSettingsUpdateProxyOption.Auto,
             rootElement.GetProperty("updateProxy").GetString());
         Assert.AreEqual(
             "",
