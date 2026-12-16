@@ -1272,12 +1272,23 @@ var linkMediaTypes = map[string]string{
 	".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
 }
 
-func canPinRevision(relativePath, contentType string) bool {
+// SourceMediaType gives supported sources a stable format across desktop,
+// watcher, upgrade, and replica ingestion regardless of the Windows registry.
+func SourceMediaType(relativePath string) string {
 	ext := strings.ToLower(path.Ext(relativePath))
-	expected, supported := linkMediaTypes[ext]
+	if known, ok := linkMediaTypes[ext]; ok {
+		return known
+	}
+	if value := mime.TypeByExtension(ext); value != "" {
+		return value
+	}
+	return "application/octet-stream"
+}
+
+func canPinRevision(relativePath, contentType string) bool {
+	expected, supported := linkMediaTypes[strings.ToLower(path.Ext(relativePath))]
 	actual, _, err := mime.ParseMediaType(contentType)
-	return supported && err == nil && (actual == expected ||
-		(actual == "text/plain" && (ext == ".md" || ext == ".json" || ext == ".csv")))
+	return supported && err == nil && actual == expected
 }
 
 // OpenRevision exposes one immutable revision to derived consumers such as

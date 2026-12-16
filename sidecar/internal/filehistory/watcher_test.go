@@ -262,3 +262,37 @@ func TestWatcherFailedInitialScanHasNoSuccessfulCompletionDiagnostic(t *testing.
 		t.Fatalf("failure was reported as complete: %s", output.String())
 	}
 }
+
+func TestWatcherKeepsMarkdownFormatAcrossExternalEdits(t *testing.T) {
+	f := newHistoryFixture(t)
+	ctx := t.Context()
+	root := t.TempDir()
+	ingestor, err := NewIngestor(f.service, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	watcher, err := NewWatcher(root, ingestor, func() writecoordinator.Token { return f.token }, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer watcher.Close()
+	for i, body := range []string{"# Initial", "# Edited"} {
+		if err := os.WriteFile(filepath.Join(root, "report.MD"), []byte(body), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := watcher.Rescan(ctx); err != nil {
+			t.Fatal(err)
+		}
+		docs := f.service.List()
+		if len(docs) != 1 || len(docs[0].Revisions) != i+1 {
+			t.Fatalf("unexpected watcher history: %#v", docs)
+		}
+		rev := docs[0].Revisions[i]
+		if rev.MimeType != "text/markdown" {
+			t.Fatalf("revision %d MIME: %s", i, rev.MimeType)
+		}
+		if err := f.service.ValidateDocumentLink(ctx, testWorkspaceID, docs[0].DocumentID, &rev.RevisionID, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+}

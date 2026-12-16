@@ -34,8 +34,7 @@ export function supportsLinkContent(
   if (!revision) return true;
   if (typeof revision.mimeType !== "string") return false;
   const mime = revision.mimeType.split(";", 1)[0]?.trim().toLowerCase();
-  return mime === expected ||
-    (mime === "text/plain" && [".md", ".json", ".csv"].includes(suffix));
+  return mime === expected;
 }
 
 // The document projection describes the effective revision only. A pin is

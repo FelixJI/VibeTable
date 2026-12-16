@@ -4,10 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"mime"
 	"os"
-	"path/filepath"
-	"strings"
 
 	"github.com/google/uuid"
 	contractsv2 "github.com/vibetable/vibetable/sidecar/internal/contracts/v2"
@@ -197,7 +194,7 @@ func (runtime *Runtime) applyPendingFileChange(
 				TargetPath: pending.RelativePath,
 				Content:    content, ContentProvided: true,
 				RevisionKind: filehistory.RevisionAutosave,
-				MimeType:     sourceFileMimeType(pending.RelativePath),
+				MimeType:     filehistory.SourceMediaType(pending.RelativePath),
 				CreatedBy:    "pending-change:" + params.ChangeID,
 				DeviceID:     token.ClaimID,
 				Comment:      "Confirmed as a new external file",
@@ -318,7 +315,7 @@ func (runtime *Runtime) applyPendingFileChange(
 					TargetPath:       pending.RelativePath,
 					Content:          content,
 					ContentProvided:  true,
-					MimeType:         sourceFileMimeType(pending.RelativePath),
+					MimeType:         filehistory.SourceMediaType(pending.RelativePath),
 					CreatedBy:        "pending-change:" + params.ChangeID,
 					DeviceID:         token.ClaimID,
 					Comment:          "Confirmed as an external copy",
@@ -351,21 +348,6 @@ func (runtime *Runtime) applyPendingFileChange(
 		"state":    "applied",
 		"document": projected,
 	}, nil
-}
-
-func sourceFileMimeType(relative string) string {
-	ext := strings.ToLower(filepath.Ext(relative))
-	switch ext {
-	case ".json":
-		return "application/json"
-	case ".md":
-		return "text/markdown"
-	}
-	value := mime.TypeByExtension(ext)
-	if value == "" {
-		return "application/octet-stream"
-	}
-	return value
 }
 
 func containsString(values []string, expected string) bool {
@@ -422,7 +404,7 @@ func (runtime *Runtime) relinkFileDocument(
 		return nil, err
 	}
 	// Resolve the replacement source, not the old working path.
-	mimeType := sourceFileMimeType(sourcePath)
+	mimeType := filehistory.SourceMediaType(sourcePath)
 	token, _ := runtime.coordinator.Current()
 	mutationContext, err := fileDocumentReceiptContext(
 		ctx,
@@ -699,7 +681,7 @@ func (runtime *Runtime) upgradeFileRevision(
 	}
 	// A replacement may have a different format. Never inherit the parent's
 	// type for an unrecognized upload.
-	mimeType := sourceFileMimeType(sourcePath)
+	mimeType := filehistory.SourceMediaType(sourcePath)
 	token, _ := runtime.coordinator.Current()
 	mutationContext, err := fileRevisionReceiptContext(
 		ctx,

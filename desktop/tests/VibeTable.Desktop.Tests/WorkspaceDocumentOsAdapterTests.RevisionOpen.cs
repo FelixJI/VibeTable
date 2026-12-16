@@ -57,8 +57,8 @@ public sealed partial class WorkspaceDocumentOsAdapterTests
     [DataRow("revision", "proof.txt", "application/pdf", ".pdf", true)]
     [DataRow("revision", "proof.TXT", "Application/PDF; version=1.7", ".pdf")]
     [DataRow("revision", "proof.pdf", "text/plain; charset=utf-8", ".txt")]
-    [DataRow("revision", "proof.md", "text/plain", ".md")]
-    [DataRow("revision", "proof.csv", "text/plain", ".csv")]
+    [DataRow("revision", "proof.md", "text/plain", ".txt")]
+    [DataRow("revision", "proof.csv", "text/plain", ".txt")]
     [DataRow("revision", "proof.txt", "text/markdown", ".md")]
     [DataRow("revision", "proof.txt", "text/csv", ".csv")]
     [DataRow("revision", "proof.txt", "application/json", ".json")]
@@ -73,7 +73,7 @@ public sealed partial class WorkspaceDocumentOsAdapterTests
     [DataRow("revision", "proof.pdf", "application/octet-stream", null)]
     [DataRow("effective", "proof.pdf", "application/octet-stream", null)]
     [DataRow("effective", "proof.txt", "text/plain", ".txt")]
-    [DataRow("effective", "proof.csv", "text/plain", ".csv")]
+    [DataRow("effective", "proof.csv", "text/plain", null)]
     [DataRow("effective", "proof.jpeg", "image/jpeg", ".jpeg")]
     [DataRow("effective", "proof.md", "application/octet-stream", null)]
     [DataRow("effective", "proof.txt", "application/pdf", null)]
@@ -560,6 +560,7 @@ public sealed partial class WorkspaceDocumentOsAdapterTests
                 if (scenario == "stale-effective") return Failure("filehistory.effective_revision_stale");
             }
             string result = DiffPair(materialize).Replace(PinnedId, historical);
+            if (!comparison) targetMime ??= "application/json";
             if (materialize && targetMime is not null)
             {
                 var pair = System.Text.Json.Nodes.JsonNode.Parse(result)!;
@@ -572,7 +573,7 @@ public sealed partial class WorkspaceDocumentOsAdapterTests
             {
                 "wrong-owner" => result.Replace(DocumentId.ToString("D"), Guid.NewGuid().ToString("D")),
                 "wrong-revision" => result.Replace(PinnedId, Guid.NewGuid().ToString("D")),
-                "unsafe-mime" => result.Replace("text/plain", "application/x-msdownload"),
+                "unsafe-mime" => result.Replace("application/json", "application/x-msdownload"),
                 "stale" => result.Replace("\"stable\":true", "\"stable\":false"),
                 "effective-metadata-changed" when !materialize => result.Replace(AfterHash, BeforeHash),
                 "changed-during-assert" when !materialize => result.Replace(BeforeHash, AfterHash),

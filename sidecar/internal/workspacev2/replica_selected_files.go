@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"mime"
 	"os"
 	"path/filepath"
 	"sort"
@@ -320,7 +319,7 @@ func (owner *productionReplicaConflict) ingestSelectedRemote(
 				owner.runtime.history,
 				documentID,
 			),
-			MimeType:  mime.TypeByExtension(filepath.Ext(relative)),
+			MimeType:  filehistory.SourceMediaType(relative),
 			CreatedBy: "replica-selected-root",
 			DeviceID:  token.ClaimID,
 			Comment:   "Imported from selected mirrored location",

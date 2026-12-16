@@ -1194,8 +1194,6 @@ public sealed class WorkspaceDocumentOsAdapter : IWorkspaceDocumentCommands, IDi
         {
             string mime = historicalMimeType.Split(';', 2)[0].Trim().ToLowerInvariant();
             // A mutable filename cannot establish a format for an untyped object.
-            if (mime == "text/plain" && _current is ".md" or ".json" or ".csv")
-                return _current;
             if (_requireEffective)
                 return MimeTypeForExtension(_current) == mime ? _current : throw Unsupported();
 
