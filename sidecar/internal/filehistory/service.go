@@ -249,7 +249,25 @@ func WithMaterializer(materializer *Materializer) Option {
 	}
 }
 
+// WithAuditLedger preserves the source used before an upgrade or replica
+// recovery. The outbox alone is insufficient: replicas restore the ledger
+// prefix and head, not the drained outbox.
+func WithAuditLedger(ledger *auditledger.Ledger) Option {
+	return func(service *Service) { service.auditLedger = ledger }
+}
+
+func (service *Service) headAuditSource(workspaceID string) string {
+	// Older workspaces with only table conflicts advanced the head under
+	// this epoch. Continue it for all publications, including ordinary saves.
+	legacy := "conflict:" + workspaceID
+	if service.auditLedger != nil && service.auditLedger.HasSource(legacy) {
+		return legacy
+	}
+	return "filehistory:" + workspaceID
+}
+
 type Service struct {
+	auditLedger  *auditledger.Ledger
 	repository   objectrepo.Repository
 	coordinator  *writecoordinator.WorkspaceWriteCoordinator
 	now          func() time.Time
@@ -1711,7 +1729,7 @@ func (service *Service) StageSnapshotRestore(
 			intent.Token.WorkspaceID,
 			nextHead.Revision,
 		),
-		"filehistory:"+intent.Token.WorkspaceID,
+		service.headAuditSource(intent.Token.WorkspaceID),
 		nextHead.Revision,
 		fmt.Sprintf(
 			"filehistory:%s:%d:%d:%s:%d",
@@ -2127,7 +2145,7 @@ func (service *Service) commitTopology(ctx context.Context, intent writecoordina
 			authority.WorkspaceID,
 			nextHead.Revision,
 		),
-		"filehistory:"+authority.WorkspaceID,
+		service.headAuditSource(authority.WorkspaceID),
 		nextHead.Revision,
 		fmt.Sprintf(
 			"filehistory:%s:%d:%d:%s:%d",

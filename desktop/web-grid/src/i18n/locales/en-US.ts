@@ -328,7 +328,7 @@ export const messages: Record<string, string> = {
   "materials.conflict": "The group changed or was removed elsewhere. Review the refreshed list before trying again.",
   "materials.location": "Showing the located material only",
   "materials.return": "Return to folder and filters",
-  "materials.conflictPin": "The original material revision is unavailable. Choose local material groups or restore the complete workspace with that revision.",
+  "materials.conflictPin": "The original revision is unavailable. Choose local material groups if all files exist locally. For replica-only files, recover the workspace from a complete replica containing the original revision.",
   "materials.changed": "The file list changed. Selected revisions remain pinned. Cancel editing to refresh and review member status.",
   "materials.unconfirmed": "No matching result received. Refresh to verify the change.",
   "materials.writeFailed": "Could not update material group.",

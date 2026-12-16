@@ -265,6 +265,7 @@ func Open(ctx context.Context, options Options) (_ *Runtime, err error) {
 			result.coordinator,
 			result.headStore,
 			filehistory.WithMaterializer(result.materializer),
+			filehistory.WithAuditLedger(result.ledger),
 		)
 		if err != nil {
 			return nil, err
@@ -1268,6 +1269,7 @@ func (runtime *Runtime) recoverPreparedExternalConflict(
 				runtime.coordinator,
 				runtime.headStore,
 				filehistory.WithMaterializer(runtime.materializer),
+				filehistory.WithAuditLedger(runtime.ledger),
 			)
 		if err != nil {
 			return err

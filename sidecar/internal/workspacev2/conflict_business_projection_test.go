@@ -39,12 +39,13 @@ func TestConflictBusinessAndSharedSettingsPublicApplyPreservesRecovery(t *testin
 		if foreign {
 			name = "foreign-catalog"
 		}
-		t.Run(name, func(t *testing.T) { testConflictBusinessPublicRecovery(t, foreign, false) })
+		t.Run(name, func(t *testing.T) { testConflictBusinessPublicRecovery(t, foreign, false, false) })
 	}
-	t.Run("material-history", func(t *testing.T) { testConflictBusinessPublicRecovery(t, false, true) })
+	t.Run("material-history", func(t *testing.T) { testConflictBusinessPublicRecovery(t, false, true, false) })
+	t.Run("legacy-conflict-epoch", func(t *testing.T) { testConflictBusinessPublicRecovery(t, false, false, true) })
 }
 
-func testConflictBusinessPublicRecovery(t *testing.T, foreign, withFiles bool) {
+func testConflictBusinessPublicRecovery(t *testing.T, foreign, withFiles, legacy bool) {
 	ctx := context.Background()
 	root := createWorkspace(t, testWorkspaceID)
 	dataDir := filepath.Join(root, ".vibetable", "data")
@@ -66,7 +67,21 @@ func testConflictBusinessPublicRecovery(t *testing.T, foreign, withFiles bool) {
 	if foreign {
 		replicaRemote = transport
 	}
-	runtime, err := Open(ctx, Options{ReplicaRemote: replicaRemote, App: app, DataDir: dataDir, WorkspaceID: testWorkspaceID, SessionEpoch: 7, FenceEpoch: 3, ClaimID: testClaimID, Ledger: ledger, RequestShutdown: func() {}, DeferBackgroundWorkers: true})
+	if legacy {
+		// Pre-upgrade: a table conflict published head 1 and its audit was
+		// acknowledged. A recovered replica has no local outbox rows.
+		event, err := auditledger.NewEnvelope("conflict-resolution:"+uuid.NewString(), "conflict:"+testWorkspaceID, 1, "conflict:"+uuid.NewString(), json.RawMessage(`{"type":"conflict.resolved"}`), time.Now().UTC())
+		requireSnapshotRestore(t, err)
+		_, err = ledger.Append(ctx, event)
+		requireSnapshotRestore(t, err)
+		store, err := filehistory.OpenPersistentHeadStore(filepath.Join(root, ".vibetable", "topology", "filehistory-head.db"))
+		requireSnapshotRestore(t, err)
+		_, err = store.CompareAndSwap(ctx, filehistory.CurrentHead{WorkspaceID: testWorkspaceID}, filehistory.CurrentHead{WorkspaceID: testWorkspaceID, Revision: 1, MutationRevision: 1, SessionEpoch: 7, FenceEpoch: 3, ClaimID: testClaimID})
+		requireSnapshotRestore(t, err)
+		requireSnapshotRestore(t, store.Close())
+	}
+	options := Options{ReplicaRemote: replicaRemote, App: app, DataDir: dataDir, WorkspaceID: testWorkspaceID, SessionEpoch: 7, FenceEpoch: 3, ClaimID: testClaimID, Ledger: ledger, RequestShutdown: func() {}, DeferBackgroundWorkers: true}
+	runtime, err := Open(ctx, options)
 	requireSnapshotRestore(t, err)
 	t.Cleanup(func() { _ = runtime.Close(ctx) })
 	lifecycle, err := schemacore.NewTableLifecycle(app)
@@ -519,6 +534,23 @@ func testConflictBusinessPublicRecovery(t *testing.T, foreign, withFiles bool) {
 	}
 	if !foundProtection {
 		t.Fatal("post-resolution protection is not publicly ready and verified")
+	}
+	if legacy {
+		if headRevision != 2 {
+			t.Fatalf("upgraded head %d", headRevision)
+		}
+		requireSnapshotRestore(t, runtime.Close(ctx))
+		runtime, err = Open(ctx, options)
+		requireSnapshotRestore(t, err)
+		token, _ = runtime.coordinator.Current()
+		_, err = runtime.history.Save(ctx, filehistory.SaveRequest{Token: token, DocumentID: uuid.NewString(), Path: "after.txt", Kind: filehistory.RevisionFormal, Content: []byte("after"), MimeType: "text/plain", CreatedBy: "test", DeviceID: testClaimID})
+		requireSnapshotRestore(t, err)
+		requireSnapshotRestore(t, runtime.drainFileHistoryAudit(ctx))
+		if anchor := ledger.Anchor(); anchor.SourceEpoch != "conflict:"+testWorkspaceID || anchor.SourceSequence != 3 {
+			t.Fatalf("upgraded audit = %#v", anchor)
+		}
+		requireSnapshotRestore(t, ledger.Verify())
+		return
 	}
 	t.Run("canonical-empty-head", func(t *testing.T) {
 		// Restoring canonical empty history can advance the durable head without
