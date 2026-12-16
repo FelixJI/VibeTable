@@ -87,6 +87,33 @@ const answer = (sourceId, title = "核对") => response({
 const requestInput = request => JSON.parse(JSON.parse(new TextDecoder().decode(request.body)).inputs.review_input);
 const deferred = () => Promise.withResolvers();
 
+test("同一比较会话按顺序核验两侧，历史侧失效后不再读当前侧", async () => {
+  for (const stale of [false, true]) {
+    const diff = host(1);
+    const started = deferred();
+    const release = deferred();
+    const read = diff.context.bind(diff);
+    const sides = [];
+    diff.context = async request => {
+      sides.push(request.side);
+      if (request.side === "before") {
+        started.resolve();
+        await release.promise;
+        if (stale) throw Object.assign(new Error("expired"), { code: "plugin_session_stale" });
+      }
+      return read(request);
+    };
+    const controller = new ReviewController(diff, {}, () => {});
+    const opening = controller.open(workspace, pair);
+    await started.promise;
+    assert.deepEqual(sides, ["before"]);
+    release.resolve();
+    await opening;
+    assert.deepEqual(sides, stale ? ["before"] : ["before", "after"]);
+    assert.equal(controller.state.phase, stale ? "stale" : "ready");
+  }
+});
+
 test("固定预算和两侧锚点入档，跨批引用不会污染已完成的建议", async () => {
   const diff = host(REVIEW_LIMITS.sources + 1);
   const sent = [];

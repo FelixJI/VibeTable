@@ -93,10 +93,10 @@ export class ReviewController {
         for (const change of changes) {
           if (seen.has(change.changeId)) throw new Error("变更清单重复。");
           seen.add(change.changeId);
-          const [before, after] = await Promise.all([
-            this.readSide(session.sessionId, change, "before", signal),
-            this.readSide(session.sessionId, change, "after", signal),
-          ]);
+          // 同一会话的版本核验使用有序请求，避免两侧并发读取时序号交错。
+          const before = await this.readSide(session.sessionId, change, "before", signal);
+          signal.throwIfAborted();
+          const after = await this.readSide(session.sessionId, change, "after", signal);
           signal.throwIfAborted();
           sources.push({ sourceId: "S" + (sources.length + 1), kind: change.kind,
             confidence: change.confidence, location: change.location, before, after });
