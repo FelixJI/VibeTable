@@ -40,6 +40,36 @@ func seedLegacyLink(t *testing.T, app core.App, id, payload string) {
 	}
 }
 
+func TestExistingRowIDsRejectsInvalidBatchesBeforeLookingUpRecords(t *testing.T) {
+	pb, _ := contentFixture(t)
+	port := query.NewPort(pb, contentFixtureSource{t: t})
+	ctx := t.Context()
+	empty, err := port.ExistingRowIDs(ctx, "articles", nil)
+	if err != nil || len(empty) != 0 {
+		t.Fatalf("empty batch: %v, %v", empty, err)
+	}
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	if _, err := port.ExistingRowIDs(canceled, "articles", []string{"record-1"}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled lookup: %v", err)
+	}
+	assertCode := func(p *query.Port, table string, ids []string, code string) {
+		t.Helper()
+		rows, err := p.ExistingRowIDs(ctx, table, ids)
+		var domain *query.ProductError
+		if rows != nil || !errors.As(err, &domain) || domain.Code != code {
+			t.Fatalf("%s: want %s, got %v, %v", table, code, rows, err)
+		}
+	}
+	assertCode(query.NewPort(pb, nil), "articles", []string{"record-1"}, "query.port.unconfigured")
+	assertCode(port, "articles", make([]string, 201), "query.rows.limit")
+	assertCode(port, "missing", []string{"record-1"}, "query.table.not_found")
+	found, err := port.ExistingRowIDs(ctx, "articles", []string{"record-1", "missing", "record-1"})
+	if err != nil || !reflect.DeepEqual(found, map[string]bool{"record-1": true}) {
+		t.Fatalf("mixed live, missing and duplicate keys: %v, %v", found, err)
+	}
+}
+
 func TestContentLinkTupleConflictsPreserveLegacyDuplicates(t *testing.T) {
 	pb, service := contentFixture(t)
 	ctx := t.Context()
