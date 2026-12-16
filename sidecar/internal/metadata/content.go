@@ -18,13 +18,14 @@ import (
 // ContentService owns profile and record/document link validation, CAS and durable
 // results. Its query source always receives the metadata transaction's app handle.
 type ContentService struct {
-	store    *Service
-	source   query.Source
-	describe func(context.Context, core.App, string) (v2.SchemaSnapshot, error)
+	store             *Service
+	source            query.Source
+	hasActiveDocument func(documentID string) bool
+	describe          func(context.Context, core.App, string) (v2.SchemaSnapshot, error)
 }
 
-func NewContentService(app core.App, source query.Source) *ContentService {
-	return &ContentService{store: New(app), source: source, describe: func(ctx context.Context, tx core.App, tableID string) (v2.SchemaSnapshot, error) {
+func NewContentService(app core.App, source query.Source, hasActiveDocument func(documentID string) bool) *ContentService {
+	return &ContentService{store: New(app), source: source, hasActiveDocument: hasActiveDocument, describe: func(ctx context.Context, tx core.App, tableID string) (v2.SchemaSnapshot, error) {
 		table, err := schemaapi.New(tx).Describe(ctx, tableID)
 		return table.Snapshot, err
 	}}
@@ -117,18 +118,31 @@ func (service *ContentService) ListLinks(ctx context.Context, tableID, recordID 
 
 func (service *ContentService) CommitLink(ctx context.Context, request workbench.RecordDocumentLinkCommitRequest) (workbench.RecordDocumentLinkSnapshot, error) {
 	receipt, err := service.write(ctx, "recordDocumentLink.commit", request.IdempotencyKey, request, func(tx core.App) (Item, metadataChange, error) {
-		rows, err := query.NewPort(tx, service.source).ReadRows(ctx, request.Link.TableId, []string{request.Link.RecordId})
+		current, err := service.current(tx, NamespaceRecordDocumentLinks, request.Link.LinkId)
 		if err != nil {
-			if ctx.Err() != nil {
-				return Item{}, metadataChange{}, ctx.Err()
-			}
-			return Item{}, metadataChange{}, contentError("record_document_link.record_lookup_failed", "Record could not be validated.")
+			return Item{}, metadataChange{}, err
 		}
-		if len(rows) != 1 {
-			return Item{}, metadataChange{}, contentError("record_document_link.record_missing", "Record does not exist.", "recordId")
-		}
-		if request.ExpectedRevision != nil && *request.ExpectedRevision == "" {
+		if (current == nil && request.ExpectedRevision != nil) ||
+			(current != nil && (request.ExpectedRevision == nil || current.Revision != *request.ExpectedRevision)) {
 			return Item{}, metadataChange{}, contentConflict("record_document_link.edit_conflict")
+		}
+		if err := service.validateLinkTarget(ctx, tx, request.Link); err != nil {
+			return Item{}, metadataChange{}, err
+		}
+		// Existing duplicates remain readable and editable in place, but an
+		// update must not move a link into an already occupied tuple.
+		checkDuplicate := current == nil
+		if current != nil {
+			previous, err := linkSnapshot(*current)
+			if err != nil {
+				return Item{}, metadataChange{}, err
+			}
+			checkDuplicate = linkTuple(previous.Link) != linkTuple(request.Link)
+		}
+		if checkDuplicate {
+			if err := requireUniqueLinkTuple(ctx, tx, request.Link); err != nil {
+				return Item{}, metadataChange{}, err
+			}
 		}
 		return service.replace(tx, NamespaceRecordDocumentLinks, request.Link.LinkId, request.Link, optionalRevision(request.ExpectedRevision), "record_document_link.edit_conflict")
 	})
@@ -159,6 +173,12 @@ func (service *ContentService) RepairLink(ctx context.Context, request workbench
 			return Item{}, metadataChange{}, err
 		}
 		snapshot.Link.DocumentId = request.DocumentId
+		if err := service.validateLinkTarget(ctx, tx, snapshot.Link); err != nil {
+			return Item{}, metadataChange{}, err
+		}
+		if err := requireUniqueLinkTuple(ctx, tx, snapshot.Link); err != nil {
+			return Item{}, metadataChange{}, err
+		}
 		return service.replace(tx, NamespaceRecordDocumentLinks, request.LinkId, snapshot.Link, request.ExpectedRevision, "record_document_link.edit_conflict")
 	})
 	if err != nil && err != writecoordinator.ErrBusinessReplay {

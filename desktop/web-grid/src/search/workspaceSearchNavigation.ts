@@ -40,6 +40,7 @@ export function createWorkspaceSearchNavigation(
   readonly requestedRevisionId: Ref<string | null>;
   open(hit: SearchHit): Promise<void>;
   openDocument(documentId: string, sourceRevision?: string | null): void;
+  retire(): void;
 } {
   const pendingDocument = ref<{
     readonly documentId: string;
@@ -52,14 +53,11 @@ export function createWorkspaceSearchNavigation(
     () => [ports.getDocuments(), ports.getDocumentPhase()] as const,
     ([entries, phase]) => {
       const pending = pendingDocument.value;
-      if (!pending || phase !== "ready") return;
-      const index = entries.findIndex((entry) => entry.documentId === pending.documentId);
+      if (!pending || (phase !== "ready" && phase !== "failed")) return;
+      const index = phase === "ready" ? entries.findIndex((entry) => entry.documentId === pending.documentId) : -1;
       if (index < 0) {
-        if (phase === "ready") {
-          ports.warnStale();
-          pendingDocument.value = null;
-          requestedRevisionId.value = null;
-        }
+        ports.warnStale();
+        retire();
         return;
       }
       ports.selectDocument(index);
@@ -138,5 +136,11 @@ export function createWorkspaceSearchNavigation(
     });
   }
 
-  return { requestedRevisionId, open, openDocument };
+  function retire(): void {
+    openEpoch += 1;
+    pendingDocument.value = null;
+    requestedRevisionId.value = null;
+  }
+
+  return { requestedRevisionId, open, openDocument, retire };
 }

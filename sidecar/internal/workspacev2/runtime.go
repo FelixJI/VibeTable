@@ -470,6 +470,13 @@ func (runtime *Runtime) Dispatcher() *protocolv2.Dispatcher {
 	return runtime.dispatcher
 }
 
+// HasActiveDocument resolves a stable file identity against this runtime's
+// workspace. Link writers call it inside the serialized business-write gate.
+func (runtime *Runtime) HasActiveDocument(documentID string) bool {
+	token, _ := runtime.coordinator.Current()
+	return runtime.history.HasActiveDocument(token.WorkspaceID, documentID)
+}
+
 // CoordinateBusinessWrite is the only Workspace v2 entry point for formal
 // PocketBase mutators. The callback receives a context carrying the exact
 // prepared write intent; the authoritative PB transaction persists that

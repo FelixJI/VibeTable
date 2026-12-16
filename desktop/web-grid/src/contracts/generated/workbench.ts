@@ -95,6 +95,23 @@ export interface RecordDocumentLinkListResult {
   readonly items: ReadonlyArray<RecordDocumentLinkSnapshot>;
 }
 
+export interface RecordDocumentReference {
+  readonly link: RecordDocumentLink;
+  readonly revision: string;
+  readonly recordAvailable: boolean;
+}
+
+export interface RecordDocumentLinkByDocumentRequest {
+  readonly documentId: string;
+  readonly offset: number;
+  readonly limit: number;
+}
+
+export interface RecordDocumentLinkByDocumentResult {
+  readonly items: ReadonlyArray<RecordDocumentReference>;
+  readonly total: number;
+}
+
 export interface RecordDocumentLinkCommitRequest {
   readonly link: RecordDocumentLink;
   readonly expectedRevision: string | null;

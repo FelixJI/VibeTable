@@ -5176,6 +5176,70 @@ describe("WorkspaceView", () => {
     } } });
   });
 
+  it.each(["customers", "orders"])("selects the exact grid row from Files with %s already selected", async initialTable => {
+    const { bridge, posted, emit } = makeRecordingBridge();
+    setHostBridgeForTesting(bridge);
+    const workspace = useWorkspaceStore();
+    workspace.setOpened([{ collection: "customers" }, { collection: "orders" }], { customers: "客户", orders: "订单" });
+    workspace.selectTable(initialTable);
+    useUiStore().navigate("files");
+    const wrapper = mountView();
+    await flushPromises();
+    const schema = (collection: string) => ({ collection, primaryKey: "public_id", columns: [], normalizedRelations: [],
+      schemaRevision: "s", permissionRevision: "p", capabilityHash: "c", lookupRevision: "l" });
+    useRelationLookupStore().schema = schema(initialTable);
+    const documents = useDocumentWorkspaceStore();
+    const documentId = "11111111-1111-4111-8111-111111111111";
+    documents.setEntries([{
+      documentId, displayName: "a.txt", entryHandle: "entry-a", relativePath: "docs/a.txt", extension: ".txt",
+      authority: "workspace", availability: "available", mimeType: "text/plain", sizeBytes: 1,
+      effectiveRevisionCreatedAt: "2026-08-12T00:00:00Z", formalVersion: 1, status: "active", capabilities: [],
+    }]);
+    documents.selectAt(0);
+    await flushPromises();
+    await wrapper.get('[data-testid="document-references-toggle"]').trigger("click");
+    const references = posted.find(message => message.type === "recordDocumentLink.listByDocument")!;
+    expect(references.payload).toEqual({ documentId, offset: 0, limit: 20 });
+    emit({ type: references.type, requestId: references.requestId, payload: { total: 1, items: [{
+      link: { contractVersion: "1.0", linkId: "linked-customer", tableId: "customers", recordId: "target-row", documentId, role: "source", order: 0 },
+      revision: "link-rev", recordAvailable: true,
+    }] } });
+    await flushPromises();
+
+    const selectsBeforeClick = posted.filter(message => message.type === "table.selected").length;
+    await wrapper.get('[data-testid="document-reference-locate"]').trigger("click");
+    expect(useUiStore().activeView).toBe("tables");
+    expect(workspace.currentTable).toBe("customers");
+    if (initialTable === "customers") {
+      expect(posted.filter(message => message.type === "table.selected")).toHaveLength(selectsBeforeClick);
+    } else {
+      useRelationLookupStore().schema = schema("customers");
+    }
+    await flushPromises();
+    const request = posted.filter(message => message.type === "table.queryRequested" && message.requestId).at(-1)!;
+    expect(request.payload).toEqual({ table: "customers", query: {
+      filters: [{ field: "public_id", operator: "eq", value: "target-row" }], sorts: [], offset: 0, limit: 1,
+    } });
+
+    const selected = vi.fn();
+    const otherSelected = vi.fn();
+    const rowElement = document.createElement("div");
+    mockTabulatorRef.current.getRows = () => [
+      { getIndex: () => "other-row", getData: () => ({ rowKey: "other-row" }), select: otherSelected },
+      { getIndex: () => "target-row", getData: () => ({ rowKey: "target-row" }),
+        scrollTo: async () => {}, select: selected, getElement: () => rowElement },
+    ];
+    emit({ type: "table.pageLoaded", requestId: request.requestId, payload: { table: "customers",
+      columns: [{ name: "name", title: "名称", editable: false, nullable: false, dataType: "text" }],
+      revision: { databaseSessionId: "session-1", schemaRevision: "s", dataRevision: 1 },
+      rows: [{ rowKey: "target-row", name: "目标记录" }], offset: 0, limit: 1, totalRows: 1, mode: "remote" } });
+    await flushPromises();
+    expect(selected).toHaveBeenCalledOnce();
+    expect(otherSelected).not.toHaveBeenCalled();
+    expect(rowElement.matches('.vt-row-selected[aria-selected="true"]')).toBe(true);
+    expect(wrapper.getComponent(ContentRecordPanel).props("row")).toMatchObject({ rowKey: "target-row" });
+  });
+
   it("opens content from the record identity revalidated by search after the matching grid row arrives", async () => {
     const { bridge, posted } = makeRecordingBridge();
     setHostBridgeForTesting(bridge);

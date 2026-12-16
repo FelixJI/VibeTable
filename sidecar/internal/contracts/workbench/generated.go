@@ -96,6 +96,23 @@ type RecordDocumentLinkListResult struct {
 	Items []RecordDocumentLinkSnapshot `json:"items"`
 }
 
+type RecordDocumentReference struct {
+	Link            RecordDocumentLink `json:"link"`
+	Revision        string             `json:"revision"`
+	RecordAvailable bool               `json:"recordAvailable"`
+}
+
+type RecordDocumentLinkByDocumentRequest struct {
+	DocumentId string `json:"documentId"`
+	Offset     int64  `json:"offset"`
+	Limit      int64  `json:"limit"`
+}
+
+type RecordDocumentLinkByDocumentResult struct {
+	Items []RecordDocumentReference `json:"items"`
+	Total int64                     `json:"total"`
+}
+
 type RecordDocumentLinkCommitRequest struct {
 	Link             RecordDocumentLink `json:"link"`
 	ExpectedRevision *string            `json:"expectedRevision"`

@@ -43,6 +43,7 @@ func presetProductMux(t *testing.T, pb *pocketbase.PocketBase, gates ...business
 			unrelatedContentRegistration(t, "recordDocumentLink.commit"),
 			unrelatedContentRegistration(t, "recordDocumentLink.delete"),
 			unrelatedContentRegistration(t, "recordDocumentLink.list"),
+			unrelatedContentRegistration(t, "recordDocumentLink.listByDocument"),
 			unrelatedContentRegistration(t, "recordDocumentLink.repair"),
 			unrelatedPresetRegistration(t, "interface.commit"),
 			unrelatedPresetRegistration(t, "interface.delete"),

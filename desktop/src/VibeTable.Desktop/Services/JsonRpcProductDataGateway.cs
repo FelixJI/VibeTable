@@ -112,6 +112,7 @@ public sealed class JsonRpcProductDataGateway : IProductDataRpcGateway, IHostCom
     public Task<JsonElement> CommitContentProfileAsync(JsonElement p, CancellationToken t) => Invoke("contentProfile.commit", p, t);
     public Task<JsonElement> DeleteContentProfileAsync(JsonElement p, CancellationToken t) => Invoke("contentProfile.delete", p, t);
     public Task<JsonElement> ListRecordDocumentLinksAsync(JsonElement p, CancellationToken t) => Invoke("recordDocumentLink.list", p, t);
+    public Task<JsonElement> ListRecordDocumentLinksByDocumentAsync(JsonElement p, CancellationToken t) => Invoke("recordDocumentLink.listByDocument", p, t);
     public Task<JsonElement> CommitRecordDocumentLinkAsync(JsonElement p, CancellationToken t) => Invoke("recordDocumentLink.commit", p, t);
     public Task<JsonElement> RepairRecordDocumentLinkAsync(JsonElement p, CancellationToken t) => Invoke("recordDocumentLink.repair", p, t);
     public Task<JsonElement> DeleteRecordDocumentLinkAsync(JsonElement p, CancellationToken t) => Invoke("recordDocumentLink.delete", p, t);

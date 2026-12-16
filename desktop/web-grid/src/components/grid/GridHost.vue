@@ -336,6 +336,8 @@ const { tabulator: activeGrid, dataApplying, clearHeaderFilterForMenu } = useTab
   tabulator: tabulator ?? undefined,
 });
 
+defineExpose({ dataApplying });
+
 interface LocatedCell {
   rowKey: string | number;
   field: string | null;

@@ -49,7 +49,7 @@ export function useTableService(): {
   selectTable: (name: string) => void;
   refresh: (options?: TableRefreshOptions) => void;
   loadNextWindow: () => void;
-  reloadCurrentQuery: () => Promise<TableQueryReloadResult>;
+  reloadCurrentQuery: (override?: { query: TableQuery; isCurrent: () => boolean }) => Promise<TableQueryReloadResult>;
 } {
   const bridge = useHostBridge();
   const tableStore = useTableStore();
@@ -378,14 +378,16 @@ export function useTableService(): {
     bridge.notify("table.cursorRequested", { cursor });
   }
 
-  async function reloadCurrentQuery(): Promise<TableQueryReloadResult> {
+  async function reloadCurrentQuery(override?: { query: TableQuery; isCurrent: () => boolean }): Promise<TableQueryReloadResult> {
     if (!initialized || disposed) return "retired";
     observeCurrentQuery();
     const table = workspaceStore.currentTable;
     if (!table) return "retired";
 
-    const query = viewQueryStore.toQuery();
-    const queryKey = queryFingerprint(query);
+    const viewQuery = viewQueryStore.toQuery();
+    // A one-record navigation read does not replace the user's saved view query.
+    const query = override?.query ?? viewQuery;
+    const queryKey = queryFingerprint(viewQuery);
     const requestGeneration = ++queryReloadGeneration;
     const loadGeneration = tableStore.loadGeneration;
     const confirmWriteRefresh = history.captureWriteRefresh();
@@ -398,7 +400,8 @@ export function useTableService(): {
       && workspaceId === workspaceSessionStore.activeWorkspaceId
       && sessionEpoch === workspaceSessionStore.sessionEpoch
       && table === workspaceStore.currentTable
-      && queryKey === queryFingerprint(viewQueryStore.toQuery());
+      && queryKey === queryFingerprint(viewQueryStore.toQuery())
+      && (override?.isCurrent() ?? true);
 
     try {
       const page = (await bridge.request(
@@ -419,7 +422,7 @@ export function useTableService(): {
       // a newer load, so only report applied after revalidating the store.
       completeLoad();
       if (!stillCurrent() || !tableStore.datasetReady) return "retired";
-      if (page.revision.databaseSessionId) confirmWriteRefresh();
+      if (!override && page.revision.databaseSessionId) confirmWriteRefresh();
       return "applied";
     } catch (error) {
       if (stillCurrent() && writeHistoryIsCurrent() && error instanceof BridgeOperationError

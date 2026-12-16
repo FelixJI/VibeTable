@@ -51,6 +51,7 @@ func selectionProductHTTPMux(t *testing.T, pb *pocketbase.PocketBase, port inter
 			unrelatedContentRegistration(t, "recordDocumentLink.commit"),
 			unrelatedContentRegistration(t, "recordDocumentLink.delete"),
 			unrelatedContentRegistration(t, "recordDocumentLink.list"),
+			unrelatedContentRegistration(t, "recordDocumentLink.listByDocument"),
 			unrelatedContentRegistration(t, "recordDocumentLink.repair"), productrpc.ReconcileRegistration(catalog), queryValidateSnapshotRegistration(unrelatedQueryValidateSnapshotMustNotRun{t: t}),
 			unrelatedPluginCatalogRegistration(t, "plugin.listCatalog"),
 			unrelatedPluginCatalogRegistration(t, "plugin.listAudit"),

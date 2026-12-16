@@ -2,10 +2,13 @@ import type {
   ContentProfile,
   ContentProfileSnapshot,
   RecordDocumentLink,
+  RecordDocumentLinkByDocumentRequest,
+  RecordDocumentLinkByDocumentResult,
   RecordDocumentLinkListResult,
   RecordDocumentLinkSnapshot,
 } from "@/contracts/generated/workbench";
-import type { MutationReceipt } from "@/contracts";
+import type { DocumentListLoadedPayload, MutationReceipt } from "@/contracts";
+import type { FileDocumentQuery } from "@/contracts/workspaceV2Bridge";
 import { useHostBridge } from "@/services/bridgeContext";
 import { mutationRejectionMessage } from "@/services/notificationPolicy";
 
@@ -68,6 +71,15 @@ export function useContentModelService() {
       return checked(bridge.request("recordDocumentLink.list", {
         tableId, recordId,
       }) as Promise<RecordDocumentLinkListResult>);
+    },
+    listLinksByDocument(request: RecordDocumentLinkByDocumentRequest): Promise<RecordDocumentLinkByDocumentResult> {
+      return checked(bridge.request("recordDocumentLink.listByDocument", request));
+    },
+    listDocuments(query: FileDocumentQuery): Promise<DocumentListLoadedPayload> {
+      // A panel query must not replace the workspace file list or its selection.
+      return checked(bridge.request("document.listRequested", {
+        scope: { kind: "global" }, authority: "workspace", query,
+      }) as Promise<DocumentListLoadedPayload>);
     },
     commitLink(
       link: RecordDocumentLink,

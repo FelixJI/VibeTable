@@ -75,6 +75,7 @@ PRODUCT_RPC_METHODS_BY_CURRENT_OWNER = {
         "recordDocumentLink.commit",
         "recordDocumentLink.delete",
         "recordDocumentLink.list",
+        "recordDocumentLink.listByDocument",
         "recordDocumentLink.repair",
         "relation.applyDelta",
         "relation.createTarget",

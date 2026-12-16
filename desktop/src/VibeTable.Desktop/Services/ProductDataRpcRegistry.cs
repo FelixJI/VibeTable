@@ -110,6 +110,14 @@ internal static class ProductDataRpcRegistry
             && HasExactProperties(p, "tableId", "recordId")
             && HasStrings(p, "tableId", "recordId"),
             (g, p, t) => g.ListRecordDocumentLinksAsync(p, t)),
+        new("recordDocumentLink.listByDocument", p => Safe(p)
+            && HasExactProperties(p, "documentId", "offset", "limit")
+            && HasStrings(p, "documentId")
+            && p.GetProperty("offset") is { ValueKind: JsonValueKind.Number } offset
+            && offset.TryGetInt32(out int start) && start >= 0
+            && p.GetProperty("limit") is { ValueKind: JsonValueKind.Number } limit
+            && limit.TryGetInt32(out int count) && count is >= 1 and <= 100,
+            (g, p, t) => g.ListRecordDocumentLinksByDocumentAsync(p, t)),
         new("recordDocumentLink.commit", p => Safe(p)
             && HasExactProperties(p, "link", "expectedRevision", "idempotencyKey")
             && HasObject(p, "link") && HasNullableString(p, "expectedRevision")

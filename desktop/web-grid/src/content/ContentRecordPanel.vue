@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, shallowRef, watch } from "vue";
+import { computed, onBeforeUnmount, ref, shallowRef, watch } from "vue";
 import {
   NAlert,
   NButton,
@@ -8,17 +8,17 @@ import {
   NInput,
   NSelect,
   NSpin,
-  NTag,
 } from "naive-ui";
 import type { ColumnSchema, FieldDefinitionV2, SchemaSnapshotV2 } from "@/contracts";
 import type {
   ContentProfile,
   ContentProfileSnapshot,
-  RecordDocumentLinkSnapshot,
 } from "@/contracts/generated/workbench";
 import type { DocumentEntry } from "@/stores/documentWorkspaceStore";
 import { useHostBridge } from "@/services/bridgeContext";
 import { useContentModelService } from "./contentModelService";
+import RecordLinkEditor from "./RecordLinkEditor.vue";
+import { t } from "@/i18n";
 
 const props = defineProps<{
   show: boolean;
@@ -27,6 +27,7 @@ const props = defineProps<{
   columns: readonly ColumnSchema[];
   documents: readonly DocumentEntry[];
   documentLabels: Readonly<Record<string, string>>;
+  workspaceScope?: string | null;
 }>();
 const emit = defineEmits<{
   close: [];
@@ -38,10 +39,10 @@ const service = useContentModelService();
 const loading = ref(false);
 const saving = ref(false);
 const fieldSelectOpen = ref(false);
+const linkMenuOpen = ref(false);
 const error = ref<string | null>(null);
 const schema = shallowRef<SchemaSnapshotV2 | null>(null);
 const snapshot = ref<ContentProfileSnapshot | null>(null);
-const links = ref<readonly RecordDocumentLinkSnapshot[]>([]);
 const editing = ref(false);
 const titleDraft = ref("");
 const summaryDraft = ref("");
@@ -52,8 +53,9 @@ const titleField = ref<string | null>(null);
 const bodyField = ref<string | null>(null);
 const summaryField = ref<string | null>(null);
 const searchableFields = ref<string[]>([]);
-const selectedDocument = ref<string | null>(null);
-const linkRole = ref<"source" | "reference" | "supporting" | "output">("reference");
+let generation = 0;
+let rowGeneration = 0;
+onBeforeUnmount(() => { generation += 1; });
 
 const fields = computed<readonly FieldDefinitionV2[]>(() => schema.value?.fields ?? []);
 const fieldById = computed(() => {
@@ -83,30 +85,20 @@ const bodyOptions = computed(() => bodyFields.value.map((field) => ({
   label: field.displayName,
   value: field.identity.fieldId,
 })));
-const documentOptions = computed(() => props.documents
-  .filter((document) => document.status === "active")
-  .map((document) => ({ label: `${document.displayName} · ${document.relativePath}`, value: document.documentId })));
+const canLoad = computed(() => props.show && !!props.tableId && props.workspaceScope !== null);
+const linkRecordId = computed(() => rowIdentity(props.row));
+const linkScope = computed(() => JSON.stringify([props.workspaceScope, props.tableId, linkRecordId.value]));
 const profile = computed(() => snapshot.value?.profile ?? null);
 const visibleRow = computed(() => committedRow.value ?? props.row);
-const recordId = computed(() => {
-  const value = visibleRow.value?.rowKey ?? visibleRow.value?.id;
-  return typeof value === "string" || typeof value === "number" ? String(value) : null;
-});
+const recordId = computed(() => rowIdentity(visibleRow.value));
 const activeTitle = computed(() => fieldValue(profile.value?.titleFieldId));
 const activeSummary = computed(() => fieldValue(profile.value?.summaryFieldId ?? null));
 const activeBody = computed(() => fieldValue(profile.value?.bodyFieldId));
-const linkedDocuments = computed(() => links.value.map((item) => {
-  const document = props.documents.find(
-    (candidate) => candidate.documentId === item.link.documentId,
-  ) ?? null;
-  return {
-    ...item,
-    displayName: document?.displayName
-      ?? props.documentLabels[item.link.documentId]
-      ?? item.link.documentId,
-    active: document?.status === "active",
-  };
-}));
+
+function rowIdentity(row: Readonly<Record<string, unknown>> | null): string | null {
+  const value = row?.rowKey ?? row?.id;
+  return typeof value === "string" || typeof value === "number" ? String(value) : null;
+}
 
 function fieldValue(fieldId: string | null | undefined): string {
   if (!fieldId || !visibleRow.value) return "";
@@ -122,7 +114,8 @@ function resetDrafts(): void {
 }
 
 async function load(): Promise<void> {
-  if (!props.show || !props.tableId) return;
+  if (!canLoad.value) return;
+  const request = generation;
   loading.value = true;
   error.value = null;
   try {
@@ -130,6 +123,7 @@ async function load(): Promise<void> {
       bridge.request("schema.getTable", { tableId: props.tableId }),
       service.loadProfile(props.tableId),
     ]);
+    if (request !== generation) return;
     schema.value = definition;
     snapshot.value = loaded;
     if (loaded) {
@@ -143,25 +137,17 @@ async function load(): Promise<void> {
       summaryField.value = null;
       searchableFields.value = [];
     }
-    await loadLinks();
     resetDrafts();
   } catch (cause) {
-    error.value = cause instanceof Error ? cause.message : String(cause);
+    if (request === generation) error.value = cause instanceof Error ? cause.message : String(cause);
   } finally {
-    loading.value = false;
+    if (request === generation) loading.value = false;
   }
-}
-
-async function loadLinks(): Promise<void> {
-  if (!recordId.value) {
-    links.value = [];
-    return;
-  }
-  links.value = (await service.listLinks(props.tableId, recordId.value)).items;
 }
 
 async function saveProfile(): Promise<void> {
-  if (!titleField.value || !bodyField.value || searchableFields.value.length === 0) return;
+  if (!canLoad.value || saving.value || !titleField.value || !bodyField.value || searchableFields.value.length === 0) return;
+  const request = generation;
   saving.value = true;
   error.value = null;
   const next: ContentProfile = {
@@ -173,19 +159,26 @@ async function saveProfile(): Promise<void> {
     searchableFieldIds: searchableFields.value,
   };
   try {
-    snapshot.value = await service.commitProfile(next, snapshot.value?.revision ?? null);
+    const saved = await service.commitProfile(next, snapshot.value?.revision ?? null);
+    if (request !== generation) return;
+    snapshot.value = saved;
     resetDrafts();
   } catch (cause) {
-    error.value = cause instanceof Error ? cause.message : String(cause);
+    if (request === generation) error.value = cause instanceof Error ? cause.message : String(cause);
   } finally {
-    saving.value = false;
+    if (request === generation) saving.value = false;
   }
 }
 
 async function saveRecord(): Promise<void> {
   const current = profile.value;
   const definition = schema.value;
-  if (!current || !definition || !props.row || !recordId.value) return;
+  const row = props.row;
+  const id = linkRecordId.value;
+  if (!canLoad.value || saving.value || !current || !definition || !row || !id) return;
+  const request = generation;
+  const rowRequest = rowGeneration;
+  const stillCurrent = () => request === generation && rowRequest === rowGeneration;
   const values: Record<string, unknown> = {};
   for (const [fieldId, next] of [
     [current.titleFieldId, titleDraft.value],
@@ -195,82 +188,59 @@ async function saveRecord(): Promise<void> {
     if (!fieldId) continue;
     const field = fieldById.value.get(fieldId);
     if (!field) continue;
-    const previous = props.row[field.identity.physicalName];
+    const previous = row[field.identity.physicalName];
     if (String(previous ?? "") !== next) values[field.identity.physicalName] = next;
   }
   if (Object.keys(values).length === 0) {
     editing.value = false;
     return;
   }
-  const digest = props.row.__vibetableDigest;
+  const digest = row.__vibetableDigest;
   saving.value = true;
   error.value = null;
   try {
     const receipt = await service.commitRecord({
       tableId: props.tableId,
       schemaRevision: definition.schemaRevision,
-      recordId: recordId.value,
+      recordId: id,
       values,
       expectedDigest: typeof digest === "string" ? digest : null,
     });
-    const affected = receipt.affectedRows.find((row) => row.recordId === recordId.value);
+    if (!stillCurrent()) return;
+    const affected = receipt.affectedRows.find((row) => row.recordId === id);
     committedValues.value = values;
     committedRow.value = {
-      ...props.row,
+      ...row,
       ...values,
       ...(affected ? { __vibetableDigest: affected.digest } : {}),
     };
     editing.value = false;
     emit("saved");
   } catch (cause) {
-    error.value = cause instanceof Error ? cause.message : String(cause);
+    if (stillCurrent()) error.value = cause instanceof Error ? cause.message : String(cause);
   } finally {
-    saving.value = false;
+    if (request === generation) saving.value = false;
   }
 }
 
-async function createLink(): Promise<void> {
-  if (!recordId.value || !selectedDocument.value) return;
-  saving.value = true;
-  try {
-    await service.commitLink({
-      contractVersion: "1.0",
-      linkId: crypto.randomUUID(),
-      tableId: props.tableId,
-      recordId: recordId.value,
-      documentId: selectedDocument.value,
-      role: linkRole.value,
-      order: links.value.length,
-    });
-    selectedDocument.value = null;
-    await loadLinks();
-  } catch (cause) {
-    error.value = cause instanceof Error ? cause.message : String(cause);
-  } finally {
-    saving.value = false;
-  }
-}
-
-async function repairLink(item: RecordDocumentLinkSnapshot): Promise<void> {
-  if (!selectedDocument.value) return;
-  await service.repairLink(
-    item.link.linkId,
-    selectedDocument.value,
-    item.revision,
-  );
-  selectedDocument.value = null;
-  await loadLinks();
-}
-
-async function deleteLink(item: RecordDocumentLinkSnapshot): Promise<void> {
-  await service.deleteLink(item.link.linkId, item.revision);
-  await loadLinks();
-}
-
-watch(() => [props.show, props.tableId, recordId.value] as const, ([show]) => {
-  if (!show) fieldSelectOpen.value = false;
+watch(() => [canLoad.value, props.workspaceScope, props.tableId], () => {
+  generation += 1;
+  fieldSelectOpen.value = false;
+  linkMenuOpen.value = false;
+  saving.value = false;
+  loading.value = false;
+  editing.value = false;
+  schema.value = null;
+  snapshot.value = null;
+  committedRow.value = null;
+  committedValues.value = null;
+  error.value = null;
   void load();
 }, { immediate: true });
+watch(linkRecordId, () => {
+  rowGeneration += 1;
+  editing.value = false;
+}, { flush: "sync" });
 watch(() => props.row, (row) => {
   if (!row) return;
   if (committedRow.value && committedValues.value) {
@@ -285,26 +255,20 @@ watch(() => props.row, (row) => {
   }
   resetDrafts();
 }, { deep: true });
-watch(() => [props.show, props.tableId] as const, ([show], [previousShow, previousTable]) => {
-  if (!show || (!previousShow && show) || props.tableId !== previousTable) {
-    committedRow.value = null;
-    committedValues.value = null;
-  }
-});
 </script>
 
 <template>
   <NDrawer
     :show="show"
     :width="760"
-    :close-on-esc="!fieldSelectOpen"
+    :close-on-esc="!fieldSelectOpen && !linkMenuOpen"
     placement="right"
     @update:show="value => { if (!value) emit('close'); }"
   >
     <NDrawerContent closable :title="profile ? '内容记录' : '配置内容记录'">
       <NSpin v-if="loading" class="content-loading" />
       <NAlert v-if="error" type="error" class="content-alert">{{ error }}</NAlert>
-      <section v-if="!loading && !profile" class="profile-config" data-testid="content-profile-config">
+      <section v-if="canLoad && !loading && !profile && schema" class="profile-config" data-testid="content-profile-config">
         <h3>把现有字段组织成内容页</h3>
         <p>配置只引用 SchemaCore 字段；正文仍保存在当前 PocketBase 记录中。</p>
         <label>
@@ -368,32 +332,13 @@ watch(() => [props.show, props.tableId] as const, ([show], [previousShow, previo
             <NInput v-if="editing" v-model:value="bodyDraft" type="textarea" :autosize="{ minRows: 14, maxRows: 32 }" />
             <article v-else class="content-body">{{ activeBody }}</article>
 
-            <section class="record-links">
-              <header><strong>关联文档</strong><span>删除关联不会删除记录或文件</span></header>
-              <div class="link-create">
-                <NSelect v-model:value="selectedDocument" data-testid="content-link-document" filterable clearable :options="documentOptions" placeholder="选择工作区文件" />
-                <NSelect v-model:value="linkRole" data-testid="content-link-role" :options="[
-                  { label: '引用', value: 'reference' }, { label: '来源', value: 'source' },
-                  { label: '支持材料', value: 'supporting' }, { label: '输出', value: 'output' },
-                ]" />
-                <NButton data-testid="content-link-create" :disabled="!selectedDocument" @click="createLink">建立关联</NButton>
-              </div>
-              <article v-for="item in linkedDocuments" :key="item.link.linkId" class="link-card" :data-testid="`content-link-${item.link.linkId}`">
-                <div>
-                  <strong>{{ item.displayName }}</strong>
-                  <small>{{ item.link.role }} · #{{ item.link.order }}</small>
-                </div>
-                <NTag :type="item.active ? 'success' : 'error'" size="small">
-                  {{ item.active ? '正常' : '关联已断开' }}
-                </NTag>
-                <NButton size="tiny" data-testid="content-link-open" :disabled="!item.active" @click="emit('openDocument', item.link.documentId)">查看文件版本</NButton>
-                <NButton v-if="!item.active" size="tiny" data-testid="content-link-repair" :disabled="!selectedDocument" @click="repairLink(item)">重新绑定</NButton>
-                <NButton size="tiny" quaternary @click="deleteLink(item)">移除关联</NButton>
-              </article>
-            </section>
           </template>
         </main>
       </section>
+      <NAlert v-if="canLoad && visibleRow && !linkRecordId" type="info">{{ t("recordLinks.recordUnavailable") }}</NAlert>
+      <RecordLinkEditor v-if="canLoad && linkRecordId" :key="linkScope"
+        :table-id="tableId" :record-id="linkRecordId" :document-labels="documentLabels" :file-projection="documents"
+        @open-document="emit('openDocument', $event)" @menu="linkMenuOpen = $event" />
     </NDrawerContent>
   </NDrawer>
 </template>
@@ -414,13 +359,5 @@ watch(() => [props.show, props.tableId] as const, ([show], [previousShow, previo
 .content-main h1 { margin: 0; font-size: 28px; letter-spacing: -.03em; }
 .content-summary { margin: 10px 0 22px; color: var(--vt-fg-muted); font-size: 14px; line-height: 1.55; }
 .content-body { min-height: 260px; white-space: pre-wrap; font-size: 15px; line-height: 1.75; }
-.record-links { display: grid; gap: 8px; margin-top: 30px; padding-top: 18px; border-top: 1px solid var(--vt-border); }
-.record-links header { display: flex; align-items: baseline; justify-content: space-between; }
-.record-links header span { color: var(--vt-fg-muted); font-size: 11px; }
-.link-create { display: grid; grid-template-columns: minmax(0, 1fr) 120px auto; gap: 6px; }
-.link-card { display: grid; grid-template-columns: minmax(0, 1fr) auto auto auto; align-items: center; gap: 7px; padding: 8px 9px; border: 1px solid var(--vt-border); border-radius: 8px; }
-.link-card div { display: grid; min-width: 0; }
-.link-card strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.link-card small { color: var(--vt-fg-muted); }
-@media (max-width: 680px) { .content-layout { grid-template-columns: 1fr; } .field-navigation { position: static; flex-direction: row; overflow: auto; } .link-create { grid-template-columns: 1fr; } .link-card { grid-template-columns: 1fr auto; } }
+@media (max-width: 680px) { .content-layout { grid-template-columns: 1fr; } .field-navigation { position: static; flex-direction: row; overflow: auto; } }
 </style>

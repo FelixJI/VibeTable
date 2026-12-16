@@ -30,12 +30,13 @@ export interface LookupProvenanceState {
 
 interface LookupNavigationTarget {
   readonly source: LookupValueProvenance;
-  readonly open: "locate" | "content" | "attachment";
+  readonly open: "locate" | "content" | "attachment" | "documentReference";
   readonly fieldId: string | null;
 }
 
 export type LookupProvenanceIntent =
   | { readonly type: "scope.retire" }
+  | { readonly type: "reference.retire" }
   | { readonly type: "sources.open"; readonly page: LookupSourcePageIntent }
   | { readonly type: "sources.close" }
   | { readonly type: "sources.loadMore" }
@@ -63,6 +64,11 @@ export interface LookupProvenanceDependencies {
   readonly selectTable: (collection: string) => void;
   readonly navigateTables: () => void;
   readonly queryRecord: (collection: string, primaryKey: string, itemId: string) => void;
+  readonly referenceQuery?: {
+    readonly ready: () => boolean;
+    readonly run: (primaryKey: string, itemId: string, isCurrent: () => boolean) => Promise<"applied" | "failed" | "retired">;
+    readonly reportFailure: (reason: "failed" | "missing") => void;
+  };
   readonly getCurrentTable: () => string | null;
   readonly getSchemaContext: () => {
     readonly collection: string | null;
@@ -71,6 +77,7 @@ export interface LookupProvenanceDependencies {
   readonly getRows: () => readonly Readonly<Record<string, unknown>>[];
   readonly getGrid: () => unknown;
   readonly getColumns: () => readonly ColumnSchema[];
+  readonly markLocated?: (rowKey: string | number) => void;
   readonly openContent: (rowKey: string | number) => void;
   readonly openAttachment: (rowKey: string | number, column: ColumnSchema) => void;
   readonly reportLocated: (source: LookupValueProvenance) => void;
@@ -93,7 +100,11 @@ export function createLookupProvenanceController(
     hasMore: false,
   });
   let sourceEpoch = 0;
-  let navigation: (LookupNavigationTarget & { queryRequested: boolean }) | null = null;
+  let navigation: (LookupNavigationTarget & {
+    rowsAtQuery: readonly Readonly<Record<string, unknown>>[] | null;
+    awaitingReferenceQuery: boolean;
+    locating: boolean;
+  }) | null = null;
 
   function closeSources(): void {
     sourceEpoch += 1;
@@ -142,69 +153,101 @@ export function createLookupProvenanceController(
   }
 
   function locate(target: LookupNavigationTarget): void {
-    navigation = { ...target, queryRequested: false };
-    dependencies.selectTable(target.source.collection);
+    navigation = { ...target, rowsAtQuery: null, awaitingReferenceQuery: false, locating: false };
+    if (dependencies.getCurrentTable() !== target.source.collection) {
+      dependencies.selectTable(target.source.collection);
+    }
     dependencies.navigateTables();
+    // Returning from Files to the current table may not change either watcher source.
+    requestNavigationQuery();
+    void locateRenderedRow();
   }
 
-  watch(
-    [dependencies.getCurrentTable, dependencies.getSchemaContext],
-    ([collection, schema]) => {
-      if (
-        !navigation
-        || navigation.queryRequested
-        || collection !== navigation.source.collection
-        || schema.collection !== navigation.source.collection
-        || !schema.primaryKey
-      ) return;
-      navigation.queryRequested = true;
-      dependencies.queryRecord(
-        navigation.source.collection,
-        schema.primaryKey,
-        navigation.source.itemId,
-      );
-    },
-  );
-
-  watch(
-    [dependencies.getRows, dependencies.getGrid],
-    async ([rows, rawGrid]) => {
-      const target = navigation;
-      if (!target?.queryRequested || !rawGrid) return;
-      const matchingRow = rows.find(row => String(row.rowKey) === target.source.itemId);
-      if (!matchingRow) return;
-      const rowKey = matchingRow.rowKey;
-      if (typeof rowKey !== "string" && typeof rowKey !== "number") return;
-      await nextTick();
-      if (navigation !== target) return;
-      try {
-        const row = (rawGrid as NavigationGrid)
-          .getRows()
-          .find(candidate => String(candidate.getIndex()) === String(rowKey));
-        if (!row) throw new Error("lookup source row is no longer rendered");
-        await row.scrollTo("center", true);
-        if (navigation !== target) return;
-        row.select();
-        row.getElement().classList.add("vt-row-selected");
-        if (target.open === "content") {
-          dependencies.openContent(rowKey);
-        } else if (target.open === "attachment") {
-          const column = dependencies.getColumns().find(item => item.fieldId === target.fieldId);
-          if (column) dependencies.openAttachment(rowKey, column);
-        }
-        dependencies.reportLocated(target.source);
-      } catch {
-        if (navigation === target) dependencies.reportFiltered(target.source);
-      } finally {
-        if (navigation === target) navigation = null;
+  function requestNavigationQuery(): void {
+    const target = navigation;
+    const collection = dependencies.getCurrentTable();
+    const schema = dependencies.getSchemaContext();
+    if (!target || collection !== target.source.collection) return;
+    if (target.rowsAtQuery || schema.collection !== collection || !schema.primaryKey) return;
+    const referenceQuery = target.open === "documentReference" ? dependencies.referenceQuery : undefined;
+    if (!referenceQuery) {
+      target.rowsAtQuery = dependencies.getRows();
+      dependencies.queryRecord(target.source.collection, schema.primaryKey, target.source.itemId);
+      return;
+    }
+    if (!referenceQuery.ready()) return;
+    target.rowsAtQuery = dependencies.getRows();
+    target.awaitingReferenceQuery = true;
+    const isCurrent = () => navigation === target && dependencies.getCurrentTable() === collection;
+    void referenceQuery.run(schema.primaryKey, target.source.itemId, isCurrent).then(result => {
+      if (!isCurrent()) return;
+      target.awaitingReferenceQuery = false;
+      if (result === "applied" && dependencies.getRows().some(row => String(row.rowKey) === target.source.itemId)) {
+        void locateRenderedRow();
+      } else {
+        navigation = null;
+        if (result !== "retired") referenceQuery.reportFailure(result === "applied" ? "missing" : "failed");
       }
-    },
-  );
+    });
+  }
+
+  watch(dependencies.getCurrentTable, collection => {
+    if (navigation?.rowsAtQuery && collection !== navigation.source.collection) navigation = null;
+  }, { flush: "sync" });
+
+  watch([dependencies.getCurrentTable, dependencies.getSchemaContext, dependencies.referenceQuery?.ready ?? (() => true)], () => {
+    requestNavigationQuery();
+    void locateRenderedRow();
+  });
+
+  async function locateRenderedRow(): Promise<void> {
+    const target = navigation;
+    if (!target?.rowsAtQuery || target.awaitingReferenceQuery || target.locating) return;
+    const isCurrent = () => navigation === target && dependencies.getCurrentTable() === target.source.collection;
+    if (!isCurrent()) return;
+    const rows = dependencies.getRows();
+    if (rows === target.rowsAtQuery) return;
+    const rowKey = rows.find(row => String(row.rowKey) === target.source.itemId)?.rowKey;
+    if (typeof rowKey !== "string" && typeof rowKey !== "number") return;
+    // Let the row projection reach Tabulator before asking it to locate a row.
+    await nextTick();
+    if (!isCurrent() || target.locating) return;
+    const grid = dependencies.getGrid() as NavigationGrid | null;
+    if (!grid) return;
+    target.locating = true;
+    try {
+      const row = grid.getRows().find(candidate => String(candidate.getIndex()) === String(rowKey));
+      if (!row) throw new Error("lookup source row is no longer rendered");
+      await row.scrollTo("center", true);
+      if (!isCurrent()) return;
+      row.select();
+      const element = row.getElement();
+      element.classList.add("vt-row-selected");
+      element.setAttribute("aria-selected", "true");
+      dependencies.markLocated?.(rowKey);
+      if (target.open === "content") {
+        dependencies.openContent(rowKey);
+      } else if (target.open === "attachment") {
+        const column = dependencies.getColumns().find(item => item.fieldId === target.fieldId);
+        if (column) dependencies.openAttachment(rowKey, column);
+      }
+      dependencies.reportLocated(target.source);
+    } catch {
+      if (isCurrent()) dependencies.reportFiltered(target.source);
+    } finally {
+      if (navigation === target) navigation = null;
+    }
+  }
+
+  watch([dependencies.getRows, dependencies.getGrid], () => { void locateRenderedRow(); });
 
   async function dispatch(intent: LookupProvenanceIntent): Promise<void> {
     switch (intent.type) {
       case "scope.retire":
         retireScope();
+        return;
+      case "reference.retire":
+        if (navigation?.open === "documentReference") navigation = null;
         return;
       case "sources.open":
         sourceEpoch += 1;

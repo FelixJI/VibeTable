@@ -1214,6 +1214,14 @@ func (service *Service) Inspect(documentID string) (Document, error) {
 	return cloneDocument(document), nil
 }
 
+// HasActiveDocument checks identity only, without loading or copying revisions.
+func (service *Service) HasActiveDocument(workspaceID, documentID string) bool {
+	service.mu.RLock()
+	defer service.mu.RUnlock()
+	document, ok := service.documents[documentID]
+	return ok && document.WorkspaceID == workspaceID && document.Status == DocumentActive
+}
+
 // OpenRevision exposes one immutable revision to derived consumers such as
 // WorkspaceSearch. It keeps repository object identities private and permits
 // historical reads for soft-deleted documents without changing the effective

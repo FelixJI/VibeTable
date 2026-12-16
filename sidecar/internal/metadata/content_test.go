@@ -27,10 +27,10 @@ func (s contentFixtureSource) DescribeQueryTable(ctx context.Context, app core.A
 	if app == s.root {
 		s.t.Fatal("record validation escaped the metadata transaction")
 	}
-	if table != "articles" {
-		return query.TableDescriptor{}, errors.New("missing table")
+	if table != "articles" && table != "notes" {
+		return query.TableDescriptor{}, &query.ProductError{Code: "query.table.not_found"}
 	}
-	return query.TableDescriptor{DatabaseID: "content-test", TableID: table, PhysicalName: "content_articles", PrimaryKey: "business_key", SchemaRevision: "schema-1", DataRevision: 1, Fields: map[string]query.FieldDescriptor{"business_key": {PhysicalName: "business_key", Type: query.FieldTypeText}}}, nil
+	return query.TableDescriptor{DatabaseID: "content-test", TableID: table, PhysicalName: "content_" + table, PrimaryKey: "business_key", SchemaRevision: "schema-1", DataRevision: 1, Fields: map[string]query.FieldDescriptor{"business_key": {PhysicalName: "business_key", Type: query.FieldTypeText}}}, nil
 }
 func (s contentFixtureSource) DescribeSelectionTable(ctx context.Context, app core.App, table string) (query.TableDescriptor, v2.SchemaSnapshot, error) {
 	d, err := s.DescribeQueryTable(ctx, app, table)
@@ -52,20 +52,24 @@ func contentFixture(t *testing.T) (*pocketbase.PocketBase, *ContentService) {
 	if err := pb.RunAllMigrations(); err != nil {
 		t.Fatal(err)
 	}
-	collection := core.NewBaseCollection("content_articles")
-	collection.Fields.Add(&core.TextField{Name: "business_key"})
-	if err := pb.Save(collection); err != nil {
-		t.Fatal(err)
+	for _, table := range []string{"articles", "notes"} {
+		collection := core.NewBaseCollection("content_" + table)
+		collection.Fields.Add(&core.TextField{Name: "business_key"})
+		if err := pb.Save(collection); err != nil {
+			t.Fatal(err)
+		}
+		for _, id := range []string{"record-1", "record-2"} {
+			record := core.NewRecord(collection)
+			record.Set("business_key", id)
+			if err := pb.Save(record); err != nil {
+				t.Fatal(err)
+			}
+			if record.Id == id {
+				t.Fatal("fixture must distinguish physical and business identity")
+			}
+		}
 	}
-	record := core.NewRecord(collection)
-	record.Set("business_key", "record-1")
-	if err := pb.Save(record); err != nil {
-		t.Fatal(err)
-	}
-	if record.Id == "record-1" {
-		t.Fatal("fixture must distinguish physical and business identity")
-	}
-	service := NewContentService(pb, contentFixtureSource{t, pb})
+	service := NewContentService(pb, contentFixtureSource{t, pb}, func(string) bool { return true })
 	service.describe = func(ctx context.Context, tx core.App, table string) (v2.SchemaSnapshot, error) {
 		if tx == pb {
 			t.Fatal("profile validation escaped metadata transaction")
@@ -197,6 +201,40 @@ func countContentRows(t *testing.T, pb core.App, collection string) int {
 	return len(rows)
 }
 
+func TestContentLinksShareDocumentAcrossTablesRecordsAndRoles(t *testing.T) {
+	_, service := contentFixture(t)
+	ctx := context.Background()
+	base := contentLinkRequest().Link
+	links := []workbench.RecordDocumentLink{
+		base,
+		{ContractVersion: "1.0", LinkId: "link-2", TableId: "articles", RecordId: "record-1", DocumentId: base.DocumentId, Role: "source", Order: 0},
+		{ContractVersion: "1.0", LinkId: "link-3", TableId: "articles", RecordId: "record-2", DocumentId: base.DocumentId, Role: "reference", Order: 1},
+		{ContractVersion: "1.0", LinkId: "link-4", TableId: "notes", RecordId: "record-1", DocumentId: base.DocumentId, Role: "reference", Order: 1},
+	}
+	snapshots := make([]workbench.RecordDocumentLinkSnapshot, len(links))
+	for i, link := range links {
+		result, err := service.CommitLink(ctx, workbench.RecordDocumentLinkCommitRequest{Link: link, IdempotencyKey: link.LinkId})
+		if err != nil || result.Link != link {
+			t.Fatalf("commit %+v: %+v %v", link, result, err)
+		}
+		snapshots[i] = result
+	}
+	check := func(table, record string, want ...workbench.RecordDocumentLinkSnapshot) {
+		t.Helper()
+		result, err := service.ListLinks(ctx, table, record)
+		if err != nil || !reflect.DeepEqual(result.Items, want) {
+			t.Fatalf("list %s/%s = %+v, %v; want %+v", table, record, result.Items, err, want)
+		}
+	}
+	check("articles", "record-1", snapshots[1], snapshots[0])
+	if _, err := service.DeleteLink(ctx, workbench.RecordDocumentLinkDeleteRequest{LinkId: base.LinkId, ExpectedRevision: snapshots[0].Revision, IdempotencyKey: "unlink-one"}); err != nil {
+		t.Fatal(err)
+	}
+	check("articles", "record-1", snapshots[1])
+	check("articles", "record-2", snapshots[2])
+	check("notes", "record-1", snapshots[3])
+}
+
 func TestContentCommandsReplayBeforeCurrentStateValidation(t *testing.T) {
 	pb, service := contentFixture(t)
 	ctx := context.Background()
@@ -235,7 +273,7 @@ func TestContentCommandsReplayBeforeCurrentStateValidation(t *testing.T) {
 	if err := pb.Bootstrap(); err != nil {
 		t.Fatal(err)
 	}
-	restarted := NewContentService(pb, nil)
+	restarted := NewContentService(pb, nil, nil)
 	old, err := restarted.CommitLink(ctx, link)
 	if err != nil || !reflect.DeepEqual(old, first) {
 		t.Fatalf("commit replay after repair: %#v %v", old, err)

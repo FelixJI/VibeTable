@@ -698,6 +698,14 @@
       "effect": "read"
     },
     {
+      "method": "recordDocumentLink.listByDocument",
+      "scope": "workspace",
+      "audience": "rendererPublic",
+      "capabilityId": "content.model",
+      "owner": "goSidecar",
+      "effect": "read"
+    },
+    {
       "method": "recordDocumentLink.repair",
       "scope": "workspace",
       "audience": "rendererPublic",

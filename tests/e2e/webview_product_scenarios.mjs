@@ -10382,7 +10382,7 @@ async function scenario18(page, recorder, _network, runtime) {
   const brokenLink = contentPanel.locator(".link-card").filter({
     hasText: "content-reference-a.md",
   });
-  await brokenLink.getByText("关联已断开", { exact: true }).waitFor({ timeout: 30_000 });
+  await brokenLink.getByText("关联已断开：文件不可用", { exact: true }).waitFor({ timeout: 30_000 });
   await selectVisibleNOption(page, "content-link-document", "content-reference-b.json");
   await brokenLink.getByTestId("content-link-repair").click();
   const repairedLink = contentPanel.locator(".link-card").filter({
@@ -10397,6 +10397,40 @@ async function scenario18(page, recorder, _network, runtime) {
     persistedLinks.payload?.items?.length === 1
       && persistedLinks.payload.items[0]?.link?.documentId === jsonDocument?.documentId,
   { persistedLinks, jsonDocument });
+  const reference = persistedLinks.payload.items[0];
+  await selectVisibleNOption(page, "content-link-document", "content-reference-b.json");
+  await selectVisibleNOption(page, "content-link-role", "来源");
+  await page.getByTestId("content-link-create").click();
+  const sourceCard = contentPanel.locator('.link-card[data-role="source"]');
+  await sourceCard.getByText("正常", { exact: true }).waitFor({ timeout: 30_000 });
+  await sourceCard.getByTestId("content-link-open").click();
+  await contentPanel.waitFor({ state: "hidden", timeout: 30_000 });
+  await page.getByTestId("document-references-toggle").click();
+  const references = page.getByTestId("document-reference");
+  const original = page.locator(`[data-testid="document-reference"][data-link-id="${reference.link.linkId}"]`);
+  await original.waitFor({ state: "visible", timeout: 30_000 });
+  recorder.check("the file inspector lists distinct roles for the same record after repair",
+    await references.count() === 2
+      && await original.getAttribute("data-table-id") === tableId
+      && await original.getAttribute("data-record-id") === seededRecordId
+      && await original.getAttribute("data-role") === "reference"
+      && await page.locator('[data-testid="document-reference"][data-role="source"]').count() === 1,
+    { reference, seededRecordId });
+  await original.getByTestId("document-reference-locate").click();
+  const located = page.locator(".tabulator-row.vt-row-selected").filter({ hasText: "E2E content record edited" });
+  await located.waitFor({ state: "visible", timeout: 30_000 });
+  await located.locator(`.tabulator-cell[tabulator-field="${titleField.physicalName}"]`).click();
+  await page.getByTestId("toolbar-content-record").click();
+  await sourceCard.getByTestId("content-link-delete").click();
+  await sourceCard.waitFor({ state: "detached", timeout: 30_000 });
+  const remaining = await rawBridgeRequest(page, "recordDocumentLink.listByDocument", {
+    documentId: jsonDocument.documentId, offset: 0, limit: 1,
+  });
+  recorder.check("unlinking one role preserves the repaired reference and its revision",
+    remaining.payload?.total === 1 && remaining.payload.items[0]?.recordAvailable === true
+      && remaining.payload.items[0].link.linkId === reference.link.linkId
+      && remaining.payload.items[0].revision === reference.revision,
+    { remaining: remaining.payload, reference });
   await page.locator(".n-drawer-header__close").last().click();
 
   await page.getByTestId("nav-search").click();

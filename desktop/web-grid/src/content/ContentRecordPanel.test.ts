@@ -3,7 +3,8 @@ import { NDrawer, NInput, NSelect, NTag } from "naive-ui";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { createHostBridge, type HostBridge, type WebViewLike } from "@/bridge/hostBridge";
-import type { FieldDefinitionV2, LogicalTypeV2, SchemaSnapshotV2 } from "@/contracts";
+import type { DocumentListLoadedPayload, FieldDefinitionV2, LogicalTypeV2, SchemaSnapshotV2 } from "@/contracts";
+import type { FileDocumentQuery } from "@/contracts/workspaceV2Bridge";
 import type {
   ContentProfile,
   ContentProfileSnapshot,
@@ -120,8 +121,19 @@ function link(
   };
 }
 
+function documentPage(documents: readonly DocumentEntry[], nextCursor: string | null = null): DocumentListLoadedPayload {
+  return {
+    collection: null, itemId: null, nextCursor, topologyRevision: 1,
+    entries: documents.map(document => ({
+      ...document, effectiveRevisionId: document.effectiveRevisionId ?? null,
+      previewKind: "system", currentRevision: null, linkType: "workspace",
+    })),
+  };
+}
+
 function host(options: {
   profile?: ContentProfileSnapshot | null;
+  documents?: () => readonly DocumentEntry[];
   links?: readonly RecordDocumentLinkSnapshot[];
   failProfile?: string;
   failLink?: string;
@@ -147,11 +159,31 @@ function host(options: {
       currentProfile = { profile: payload.profile as ContentProfile, revision: "profile-2" };
       return currentProfile;
     }
-    if (type === "recordDocumentLink.list") return { items: links };
+    if (type === "document.listRequested") {
+      const query = payload.query as FileDocumentQuery;
+      const documents = options.documents?.() ?? [activeDocument, brokenDocument];
+      const matches = (document: DocumentEntry) => {
+        const filters = query.filters.map(filter => {
+          if (filter.field === "documentId") return document.documentId === filter.value;
+          if (filter.field === "status") return document.status === filter.value;
+          if (filter.field === "displayName" || filter.field === "relativePath") {
+            return document[filter.field].includes(String(filter.value));
+          }
+          return false;
+        });
+        return query.logic === "or" ? filters.some(Boolean) : filters.every(Boolean);
+      };
+      return documentPage(documents.filter(matches));
+    }
+    if (type === "recordDocumentLink.list") return { items: links.filter(({ link }) =>
+      link.tableId === payload.tableId && link.recordId === payload.recordId) };
     if (type === "recordDocumentLink.commit") {
       if (options.failLink) throw new Error(options.failLink);
-      links = [...links, { link: payload.link, revision: "link-2" } as RecordDocumentLinkSnapshot];
-      return links.at(-1);
+      const link = payload.link as RecordDocumentLinkSnapshot["link"];
+      const next = { link, revision: "link-2" };
+      links = payload.expectedRevision === null
+        ? [...links, next] : links.map(item => item.link.linkId === link.linkId ? next : item);
+      return next;
     }
     if (type === "recordDocumentLink.repair") {
       links = links.map((item) => item.link.linkId === payload.linkId
@@ -191,8 +223,9 @@ function host(options: {
   return request;
 }
 
-function mountPanel(props: Record<string, unknown> = {}) {
+function mountPanel(props: Record<string, unknown> = {}, attachTo?: HTMLElement) {
   return mount(ContentRecordPanel, {
+    attachTo,
     props: {
       show: true,
       tableId: "articles",
@@ -272,7 +305,7 @@ describe("ContentRecordPanel", () => {
             ? { error: { code: "content_profile.not_found", message: "missing" } }
             : envelope.type === "recordDocumentLink.list"
               ? { items: [] }
-              : null;
+              : envelope.type === "document.listRequested" ? documentPage([]) : null;
         queueMicrotask(() => {
           for (const listener of listeners) {
             listener({ data: { type: envelope.type, requestId: envelope.requestId, payload } });
@@ -371,6 +404,7 @@ describe("ContentRecordPanel", () => {
       },
     });
     expect(wrapper.get('[data-testid="content-record-panel"]').text()).toContain("新正文");
+    await flushPromises();
 
     let selects = wrapper.findAllComponents(NSelect);
     selects[0]!.vm.$emit("update:value", activeDocument.documentId);
@@ -429,10 +463,12 @@ describe("ContentRecordPanel", () => {
     wrapper.unmount();
   });
 
-  it("uses the parent document-label projection after the panel is unmounted and reopened", async () => {
-    host({
+  it("keeps the document UUID across move, rename, unmount and reopen without depending on the file page", async () => {
+    let currentDocuments = [activeDocument];
+    const request = host({
       profile: { profile, revision: "profile-1" },
       links: [link("link-active", activeDocument.documentId, "link-1")],
+      documents: () => currentDocuments,
     });
     const firstPanel = mountPanel({ documents: [activeDocument] });
     await flushPromises();
@@ -444,15 +480,182 @@ describe("ContentRecordPanel", () => {
     expect(firstPanel.emitted("openDocument")).toEqual([[activeDocument.documentId]]);
     firstPanel.unmount();
 
+    const renamed = { ...activeDocument, displayName: "已改名.pdf", relativePath: "其他目录/已改名.pdf" };
+    const sameName = { ...activeDocument, documentId: brokenDocument.documentId };
+    currentDocuments = [sameName, renamed];
     const reopenedPanel = mountPanel({ documents: [] });
     await flushPromises();
+    const card = reopenedPanel.get('[data-testid="content-link-link-active"]');
+    expect(card.text()).toContain(renamed.relativePath);
+    expect(card.findComponent(NTag).text()).toBe("正常");
 
-    const brokenCard = reopenedPanel.get('[data-testid="content-link-link-active"]');
-    expect(brokenCard.text()).toContain(activeDocument.displayName);
-    expect(brokenCard.findComponent(NTag).text()).toBe("关联已断开");
-    expect(brokenCard.get('[data-testid="content-link-open"]').attributes("disabled")).toBeDefined();
+    currentDocuments = [sameName];
+    await reopenedPanel.get('[data-testid="content-links-refresh"]').trigger("click");
+    await flushPromises();
+    expect(card.text()).toContain(activeDocument.displayName);
+    expect(card.findComponent(NTag).text()).toContain("关联已断开");
+    expect(card.get('[data-testid="content-link-open"]').attributes("disabled")).toBeDefined();
+    expect(request.mock.calls.some(([method]) => ["recordDocumentLink.commit", "recordDocumentLink.repair"].includes(method))).toBe(false);
     expect(reopenedPanel.emitted("openDocument")).toBeUndefined();
     reopenedPanel.unmount();
+  });
+
+  it("searches and pages existing files by relative path before selecting the exact UUID", async () => {
+    const other = { ...activeDocument, documentId: brokenDocument.documentId, relativePath: "其他/需求.pdf" };
+    const request = host();
+    const fallback = request.getMockImplementation()!;
+    request.mockImplementation(async (method, payload) => {
+      if (method === "document.listRequested") {
+        const query = payload.query as FileDocumentQuery;
+        if (query.cursor === "candidate-page-2") return documentPage([other]);
+        if (query.filters.some(filter => filter.field === "relativePath" && filter.value === "其他/")) {
+          return documentPage([], "candidate-page-2");
+        }
+      }
+      return fallback(method, payload);
+    });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const wrapper = mountPanel({ documents: [] }, document.body);
+    try {
+      await flushPromises();
+      const picker = wrapper.get('[data-testid="content-link-document"]');
+      await picker.get(".n-base-selection").trigger("click");
+      await picker.get("input").setValue("其他/");
+      await vi.advanceTimersByTimeAsync(180);
+      await flushPromises();
+      expect(request).toHaveBeenCalledWith("document.listRequested", expect.objectContaining({
+        scope: { kind: "global" }, query: expect.objectContaining({ logic: "or", filters: [
+          { field: "displayName", operator: "contains", value: "其他/" },
+          { field: "relativePath", operator: "contains", value: "其他/" },
+        ] }),
+      }));
+      await wrapper.get('[data-testid="content-link-more-documents"]').trigger("click");
+      await flushPromises();
+      const select = wrapper.findAllComponents(NSelect).find(node => node.attributes("data-testid") === "content-link-document")!;
+      const option = { value: other.documentId, label: `${other.displayName} · ${other.relativePath}` };
+      expect(select.props("options")).toEqual([option]);
+      expect(select.props("nodeProps")?.(option)).toEqual({ "data-testid": "content-link-document-option", "data-document-id": other.documentId });
+      select.vm.$emit("update:value", option.value);
+      await wrapper.vm.$nextTick();
+      await wrapper.get('[data-testid="content-link-create"]').trigger("click");
+      await flushPromises();
+      expect(request).toHaveBeenCalledWith("recordDocumentLink.commit", expect.objectContaining({
+        link: expect.objectContaining({ documentId: other.documentId, role: "reference" }), expectedRevision: null,
+      }));
+    } finally {
+      wrapper.unmount();
+      vi.useRealTimers();
+    }
+  });
+
+  it("preserves legacy duplicates and allows distinct roles, updating and removing one link by CAS", async () => {
+    const reference = link("ref-1", activeDocument.documentId, "ref-rev");
+    const request = host({ links: [reference, { ...reference, link: { ...reference.link, linkId: "ref-2" }, revision: "legacy-rev" },
+      link("broken", brokenDocument.documentId, "broken-rev")] });
+    const wrapper = mountPanel();
+    const getSelect = (testId: string) => wrapper.findAllComponents(NSelect)
+      .find(select => select.attributes("data-testid") === testId)!;
+    const create = () => wrapper.get('[data-testid="content-link-create"]').trigger("click");
+    const card = (id: string) => wrapper.get(`[data-testid="content-link-${id}"]`);
+    await flushPromises();
+    const picker = getSelect("content-link-document");
+    expect(picker.props("options")).toEqual([{ value: activeDocument.documentId, label: "需求.pdf · docs/需求.pdf" }]);
+    picker.vm.$emit("update:value", activeDocument.documentId);
+    await wrapper.vm.$nextTick();
+
+    await create();
+    await card("broken").get('[data-testid="content-link-repair"]').trigger("click");
+    expect(wrapper.get('[data-testid="content-link-error"]').text()).toContain("相同角色");
+    expect(request.mock.calls.some(([method]) => ["recordDocumentLink.commit", "recordDocumentLink.repair"].includes(method))).toBe(false);
+    expect(card("ref-1").attributes("data-role")).toBe("reference");
+    expect(card("ref-2").attributes("data-role")).toBe("reference");
+
+    getSelect("content-link-role").vm.$emit("update:value", "source");
+    await create();
+    await flushPromises();
+    const created = card("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa");
+    expect(created.attributes("data-role")).toBe("source");
+    expect(created.attributes("data-document-id")).toBe(activeDocument.documentId);
+
+    created.getComponent(NSelect).vm.$emit("update:value", "reference");
+    await flushPromises();
+    expect(wrapper.get('[data-testid="content-link-error"]').text()).toContain("相同角色");
+    expect(request.mock.calls.filter(([method]) => method === "recordDocumentLink.commit")).toHaveLength(1);
+
+    created.getComponent(NSelect).vm.$emit("update:value", "output");
+    await flushPromises();
+    expect(request).toHaveBeenCalledWith("recordDocumentLink.commit", {
+      link: { ...reference.link, linkId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", order: 1, role: "output" },
+      expectedRevision: "link-2", idempotencyKey: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+    });
+    expect(card("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa").attributes("data-role")).toBe("output");
+
+    await card("ref-2").get('[data-testid="content-link-delete"]').trigger("click");
+    await flushPromises();
+    expect(request).toHaveBeenCalledWith("recordDocumentLink.delete", {
+      linkId: "ref-2", expectedRevision: "legacy-rev", idempotencyKey: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+    });
+    expect(wrapper.find('[data-testid="content-link-ref-2"]').exists()).toBe(false);
+    expect(card("ref-1").attributes("data-role")).toBe("reference");
+    wrapper.unmount();
+  });
+
+  it("refreshes a stale role revision without retrying the write", async () => {
+    const initial = link("active", activeDocument.documentId, "stale");
+    let current = initial;
+    const request = host();
+    const fallback = request.getMockImplementation()!;
+    request.mockImplementation(async (method, payload) => {
+      if (method === "recordDocumentLink.list") return { items: [current] };
+      if (method === "recordDocumentLink.commit") {
+        current = { ...initial, revision: "fresh", link: { ...initial.link, role: "supporting" } };
+        return { error: { code: "record_document_link.edit_conflict", message: "stale revision" } };
+      }
+      return fallback(method, payload);
+    });
+    const wrapper = mountPanel();
+    await flushPromises();
+    const card = wrapper.get('[data-testid="content-link-active"]');
+    card.getComponent(NSelect).vm.$emit("update:value", "source");
+    await flushPromises();
+    expect(wrapper.get('[data-testid="content-link-error"]').text()).toContain("正在刷新");
+    expect(card.getComponent(NSelect).props("value")).toBe("supporting");
+    expect(request.mock.calls.filter(([method]) => method === "recordDocumentLink.commit")).toHaveLength(1);
+    await card.get('[data-testid="content-link-delete"]').trigger("click");
+    expect(request).toHaveBeenCalledWith("recordDocumentLink.delete", expect.objectContaining({ linkId: "active", expectedRevision: "fresh" }));
+    await flushPromises();
+    wrapper.unmount();
+  });
+
+  it("retires selections and late writes when another workspace has the same table and record IDs", async () => {
+    let documents = [activeDocument];
+    const request = host({ documents: () => documents });
+    const fallback = request.getMockImplementation()!;
+    let finishWrite!: (value: Awaited<ReturnType<typeof fallback>>) => void;
+    request.mockImplementation(async (method, payload) => method === "recordDocumentLink.commit"
+      ? new Promise(resolve => { finishWrite = resolve; }) : fallback(method, payload));
+    const wrapper = mountPanel({ workspaceScope: "workspace-a:1" });
+    await flushPromises();
+    const pick = () => wrapper.findAllComponents(NSelect).find(node => node.attributes("data-testid") === "content-link-document")!;
+    pick().vm.$emit("update:value", activeDocument.documentId);
+    await wrapper.vm.$nextTick();
+    await wrapper.get('[data-testid="content-link-create"]').trigger("click");
+    await wrapper.setProps({ workspaceScope: null });
+    expect(wrapper.find('[data-testid="content-record-links"]').exists()).toBe(false);
+    documents = [{ ...activeDocument, documentId: brokenDocument.documentId }];
+    await wrapper.setProps({ workspaceScope: "workspace-b:2" });
+    await flushPromises();
+    expect(pick().props("options")).toEqual([{ label: "需求.pdf · docs/需求.pdf", value: brokenDocument.documentId }]);
+    pick().vm.$emit("update:value", activeDocument.documentId);
+    await wrapper.vm.$nextTick();
+    expect(pick().props("value")).toBeNull();
+    const callCount = request.mock.calls.length;
+    finishWrite({ error: { code: "record_document_link.edit_conflict", message: "stale A" } });
+    await flushPromises();
+    expect(wrapper.find('[data-testid="content-link-error"]').exists()).toBe(false);
+    expect(request.mock.calls).toHaveLength(callCount);
+    expect(wrapper.get('[data-testid="content-link-create"]').attributes("disabled")).toBeDefined();
+    wrapper.unmount();
   });
 
   it("handles no selection, close, reload, and stable profile/link failures", async () => {

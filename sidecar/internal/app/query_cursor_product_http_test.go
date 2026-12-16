@@ -99,6 +99,7 @@ func cursorProductHTTPMux(t *testing.T, pb *pocketbase.PocketBase, port interfac
 			unrelatedContentRegistration(t, "recordDocumentLink.commit"),
 			unrelatedContentRegistration(t, "recordDocumentLink.delete"),
 			unrelatedContentRegistration(t, "recordDocumentLink.list"),
+			unrelatedContentRegistration(t, "recordDocumentLink.listByDocument"),
 			unrelatedContentRegistration(t, "recordDocumentLink.repair"), queryPageRegistration(unrelatedQueryPageMustNotRun{t: t}), productrpc.ReconcileRegistration(catalog), queryValidateSnapshotRegistration(unrelatedQueryValidateSnapshotMustNotRun{t: t}),
 			unrelatedPluginCatalogRegistration(t, "plugin.listCatalog"),
 			unrelatedPluginCatalogRegistration(t, "plugin.listAudit"),

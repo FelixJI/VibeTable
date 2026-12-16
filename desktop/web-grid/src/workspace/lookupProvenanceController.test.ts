@@ -204,6 +204,7 @@ describe("lookup provenance controller", () => {
         getElement: () => document.createElement("div"),
       }],
     };
+    await nextTick(); // The targeted query precedes its projected rows.
     rows.value = [{ rowKey: "one" }];
     await vi.waitFor(() => expect(scrollTo).toHaveBeenCalledOnce());
 
@@ -254,6 +255,7 @@ describe("lookup provenance controller", () => {
         getElement: () => document.createElement("div"),
       }],
     };
+    await nextTick();
     rows.value = [{ rowKey: "one" }];
     await vi.waitFor(() => expect(scrollTo).toHaveBeenCalledOnce());
 

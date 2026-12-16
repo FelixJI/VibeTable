@@ -15,6 +15,8 @@ import (
 
 var contentDocumentID = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
 
+const maxDocumentLinkOffset = math.MaxInt32
+
 var contentIntegerText = regexp.MustCompile(`^[+-]?[0-9](?:_?[0-9])*(?:\.0+)?$`)
 
 // DecodeContentParams validates the closed workbench DTO before any authority call.
@@ -26,6 +28,9 @@ func DecodeContentParams(method string, raw json.RawMessage) (any, error) {
 	var values map[string]json.RawMessage
 	if json.Unmarshal(raw, &values) != nil || values == nil {
 		return nil, errors.New("content parameters must be an object")
+	}
+	if method == "recordDocumentLink.listByDocument" {
+		return decodeLinksByDocument(values)
 	}
 	fields := map[string]string{}
 	var result any
@@ -81,6 +86,22 @@ func DecodeContentParams(method string, raw json.RawMessage) (any, error) {
 		return *value, nil
 	}
 	return nil, errors.New("unknown content request")
+}
+
+func decodeLinksByDocument(values map[string]json.RawMessage) (workbench.RecordDocumentLinkByDocumentRequest, error) {
+	var request workbench.RecordDocumentLinkByDocumentRequest
+	if len(values) != 3 ||
+		json.Unmarshal(values["documentId"], &request.DocumentId) != nil ||
+		json.Unmarshal(values["offset"], &request.Offset) != nil || bytes.Equal(bytes.TrimSpace(values["offset"]), []byte("null")) ||
+		json.Unmarshal(values["limit"], &request.Limit) != nil || !validDocumentLinkPage(request) {
+		return request, errors.New("invalid document link page parameters")
+	}
+	return request, nil
+}
+
+func validDocumentLinkPage(request workbench.RecordDocumentLinkByDocumentRequest) bool {
+	return request.DocumentId != "" && request.Offset >= 0 && request.Offset <= maxDocumentLinkOffset &&
+		request.Limit >= 1 && request.Limit <= 100
 }
 
 func validateContentObject(values map[string]json.RawMessage, fields map[string]string) error {

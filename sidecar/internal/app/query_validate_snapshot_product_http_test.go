@@ -46,6 +46,7 @@ func queryValidateSnapshotHTTPMux(t *testing.T, pb *pocketbase.PocketBase, snaps
 			unrelatedContentRegistration(t, "recordDocumentLink.commit"),
 			unrelatedContentRegistration(t, "recordDocumentLink.delete"),
 			unrelatedContentRegistration(t, "recordDocumentLink.list"),
+			unrelatedContentRegistration(t, "recordDocumentLink.listByDocument"),
 			unrelatedContentRegistration(t, "recordDocumentLink.repair"), productrpc.ReconcileRegistration(catalog), snapshotRegistration,
 			unrelatedPluginCatalogRegistration(t, "plugin.listCatalog"),
 			unrelatedPluginCatalogRegistration(t, "plugin.listAudit"),
