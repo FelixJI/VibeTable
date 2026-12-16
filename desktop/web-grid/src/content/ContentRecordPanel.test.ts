@@ -549,7 +549,8 @@ describe("ContentRecordPanel", () => {
   });
 
   it("preserves legacy duplicates and allows distinct roles, updating and removing one link by CAS", async () => {
-    const reference = link("ref-1", activeDocument.documentId, "ref-rev");
+    const initial = link("ref-1", activeDocument.documentId, "ref-rev");
+    const reference = { ...initial, link: { ...initial.link, order: 10_000 } };
     const request = host({ links: [reference, { ...reference, link: { ...reference.link, linkId: "ref-2" }, revision: "legacy-rev" },
       link("broken", brokenDocument.documentId, "broken-rev")] });
     const wrapper = mountPanel();
@@ -576,6 +577,12 @@ describe("ContentRecordPanel", () => {
     const created = card("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa");
     expect(created.attributes("data-role")).toBe("source");
     expect(created.attributes("data-document-id")).toBe(activeDocument.documentId);
+    expect(request.mock.calls.filter(([method]) => method === "recordDocumentLink.commit")).toEqual([
+      ["recordDocumentLink.commit", expect.objectContaining({
+        link: { ...reference.link, linkId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", role: "source" },
+        expectedRevision: null,
+      })],
+    ]);
 
     created.getComponent(NSelect).vm.$emit("update:value", "reference");
     await flushPromises();
@@ -585,7 +592,7 @@ describe("ContentRecordPanel", () => {
     created.getComponent(NSelect).vm.$emit("update:value", "output");
     await flushPromises();
     expect(request).toHaveBeenCalledWith("recordDocumentLink.commit", {
-      link: { ...reference.link, linkId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", order: 1, role: "output" },
+      link: { ...reference.link, linkId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", role: "output" },
       expectedRevision: "link-2", idempotencyKey: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
     });
     expect(card("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa").attributes("data-role")).toBe("output");

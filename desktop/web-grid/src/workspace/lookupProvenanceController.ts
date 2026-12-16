@@ -10,8 +10,6 @@ import type {
 interface NavigationGridRow {
   getIndex(): string | number;
   scrollTo(position: "center", ifVisible: boolean): Promise<void>;
-  select(): void;
-  getElement(): HTMLElement;
 }
 
 interface NavigationGrid {
@@ -207,23 +205,26 @@ export function createLookupProvenanceController(
     if (!isCurrent()) return;
     const rows = dependencies.getRows();
     if (rows === target.rowsAtQuery) return;
-    const rowKey = rows.find(row => String(row.rowKey) === target.source.itemId)?.rowKey;
-    if (typeof rowKey !== "string" && typeof rowKey !== "number") return;
-    // Let the row projection reach Tabulator before asking it to locate a row.
+    // Wait for the view to acknowledge this projection, not just for the store to publish it.
     await nextTick();
     if (!isCurrent() || target.locating) return;
+    const projection = dependencies.getRows();
+    const rowKey = projection.find(row => String(row.rowKey) === target.source.itemId)?.rowKey;
+    if (typeof rowKey !== "string" && typeof rowKey !== "number") return;
     const grid = dependencies.getGrid() as NavigationGrid | null;
     if (!grid) return;
+    const projectionIsCurrent = () => dependencies.getRows() === projection && dependencies.getGrid() === grid;
+    let waitForReplacement = false;
     target.locating = true;
     try {
       const row = grid.getRows().find(candidate => String(candidate.getIndex()) === String(rowKey));
       if (!row) throw new Error("lookup source row is no longer rendered");
       await row.scrollTo("center", true);
       if (!isCurrent()) return;
-      row.select();
-      const element = row.getElement();
-      element.classList.add("vt-row-selected");
-      element.setAttribute("aria-selected", "true");
+      if (!projectionIsCurrent()) {
+        waitForReplacement = true;
+        return;
+      }
       dependencies.markLocated?.(rowKey);
       if (target.open === "content") {
         dependencies.openContent(rowKey);
@@ -233,9 +234,17 @@ export function createLookupProvenanceController(
       }
       dependencies.reportLocated(target.source);
     } catch {
-      if (isCurrent()) dependencies.reportFiltered(target.source);
+      if (isCurrent()) {
+        waitForReplacement = !projectionIsCurrent();
+        if (!waitForReplacement) dependencies.reportFiltered(target.source);
+      }
     } finally {
-      if (navigation === target) navigation = null;
+      if (navigation === target) {
+        if (waitForReplacement) {
+          target.locating = false;
+          void locateRenderedRow();
+        } else navigation = null;
+      }
     }
   }
 

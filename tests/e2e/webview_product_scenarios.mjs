@@ -334,6 +334,11 @@ async function fillNInput(page, testId, value) {
   await page.getByTestId(testId).locator("input, textarea").first().fill(value);
 }
 
+function documentLinkCards(page, documentId) {
+  return page.getByTestId("content-record-links")
+    .locator(`.link-card[data-document-id="${documentId}"]`);
+}
+
 async function selectVisibleNOption(page, testId, label) {
   const select = page.getByTestId(testId);
   // NSelect disables its div through a class, not a native disabled attribute.
@@ -9354,10 +9359,10 @@ async function scenario39Seed(page, recorder, runtime) {
   await page.getByTestId("content-profile-save").click();
   const contentPanel = page.getByTestId("content-record-panel");
   await contentPanel.waitFor({ state: "visible", timeout: 30_000 });
-  for (const name of [COMBINATION_DOCX, COMBINATION_XLSX]) {
+  for (const { name, documentId } of [docx, xlsx]) {
     await selectVisibleNOption(page, "content-link-document", name);
     await page.getByTestId("content-link-create").click();
-    await contentPanel.locator(".link-card").filter({ hasText: name })
+    await documentLinkCards(page, documentId).filter({ hasText: name })
       .getByText("正常", { exact: true }).waitFor({ timeout: 30_000 });
   }
   const links = await rawBridgeRequest(page, "recordDocumentLink.list", {
@@ -9366,7 +9371,7 @@ async function scenario39Seed(page, recorder, runtime) {
   recorder.check("both qualified documents link to the existing 合同甲 record through the content UI",
     links.payload?.items?.length === 2 && [docx.documentId, xlsx.documentId].every(id =>
       links.payload.items.some(item => item.link?.documentId === id)), { links: links.payload });
-  const linkedDocxCard = contentPanel.locator(".link-card").filter({ hasText: COMBINATION_DOCX });
+  const linkedDocxCard = documentLinkCards(page, docx.documentId).filter({ hasText: COMBINATION_DOCX });
   await linkedDocxCard.getByTestId("content-link-open").click();
   await contentPanel.waitFor({ state: "hidden", timeout: 30_000 });
   const linkedTree = page.getByTestId("file-revision-tree");
@@ -10347,10 +10352,10 @@ async function scenario18(page, recorder, _network, runtime) {
   await contentPanel.waitFor({ state: "visible", timeout: 30_000 });
   await selectVisibleNOption(page, "content-link-document", "content-reference-a.md");
   await page.getByTestId("content-link-create").click();
-  const linkedMarkdown = contentPanel.locator(".link-card").filter({
+  const linkedMarkdown = documentLinkCards(page, markdownDocument.documentId).filter({
     hasText: "content-reference-a.md",
   });
-  await linkedMarkdown.waitFor({ state: "visible", timeout: 30_000 });
+  await linkedMarkdown.getByText("正常", { exact: true }).waitFor({ state: "visible", timeout: 30_000 });
   recorder.check("RecordDocumentLink is created through the content UI without copying identity",
     (await linkedMarkdown.innerText()).includes("正常"),
   { markdownDocument });
@@ -10379,13 +10384,13 @@ async function scenario18(page, recorder, _network, runtime) {
   await titleCell.click();
   await page.getByTestId("toolbar-content-record").click();
   await contentPanel.waitFor({ state: "visible", timeout: 30_000 });
-  const brokenLink = contentPanel.locator(".link-card").filter({
+  const brokenLink = documentLinkCards(page, markdownDocument.documentId).filter({
     hasText: "content-reference-a.md",
   });
   await brokenLink.getByText("关联已断开：文件不可用", { exact: true }).waitFor({ timeout: 30_000 });
   await selectVisibleNOption(page, "content-link-document", "content-reference-b.json");
   await brokenLink.getByTestId("content-link-repair").click();
-  const repairedLink = contentPanel.locator(".link-card").filter({
+  const repairedLink = documentLinkCards(page, jsonDocument.documentId).filter({
     hasText: "content-reference-b.json",
   });
   await repairedLink.getByText("正常", { exact: true }).waitFor({ timeout: 30_000 });
@@ -10401,7 +10406,7 @@ async function scenario18(page, recorder, _network, runtime) {
   await selectVisibleNOption(page, "content-link-document", "content-reference-b.json");
   await selectVisibleNOption(page, "content-link-role", "来源");
   await page.getByTestId("content-link-create").click();
-  const sourceCard = contentPanel.locator('.link-card[data-role="source"]');
+  const sourceCard = documentLinkCards(page, jsonDocument.documentId).and(page.locator('[data-role="source"]'));
   await sourceCard.getByText("正常", { exact: true }).waitFor({ timeout: 30_000 });
   await sourceCard.getByTestId("content-link-open").click();
   await contentPanel.waitFor({ state: "hidden", timeout: 30_000 });
@@ -10417,9 +10422,9 @@ async function scenario18(page, recorder, _network, runtime) {
       && await page.locator('[data-testid="document-reference"][data-role="source"]').count() === 1,
     { reference, seededRecordId });
   await original.getByTestId("document-reference-locate").click();
-  const located = page.locator(".tabulator-row.vt-row-selected").filter({ hasText: "E2E content record edited" });
+  const located = page.locator('.tabulator-row.vt-row-selected[aria-selected="true"]')
+    .filter({ hasText: "E2E content record edited" });
   await located.waitFor({ state: "visible", timeout: 30_000 });
-  await located.locator(`.tabulator-cell[tabulator-field="${titleField.physicalName}"]`).click();
   await page.getByTestId("toolbar-content-record").click();
   await sourceCard.getByTestId("content-link-delete").click();
   await sourceCard.waitFor({ state: "detached", timeout: 30_000 });
@@ -10432,6 +10437,11 @@ async function scenario18(page, recorder, _network, runtime) {
       && remaining.payload.items[0].revision === reference.revision,
     { remaining: remaining.payload, reference });
   await page.locator(".n-drawer-header__close").last().click();
+  const exitReference = page.getByTestId("document-reference-exit");
+  await exitReference.click();
+  await exitReference.waitFor({ state: "hidden", timeout: 30_000 });
+  await located.waitFor({ state: "hidden", timeout: 30_000 });
+  await titleCell.waitFor({ state: "visible", timeout: 30_000 });
 
   await page.getByTestId("nav-search").click();
   const workspace = page.getByTestId("workspace-search-view");
@@ -10664,7 +10674,9 @@ async function scenario18(page, recorder, _network, runtime) {
     triggerFreshContent: () => page.getByTestId("toolbar-content-record").click(),
     readFreshContent: async () => {
       await contentPanel.waitFor({ state: "visible", timeout: 30_000 });
-      return contentPanel.innerText();
+      await repairedLink.getByText("正常", { exact: true }).waitFor({ state: "visible", timeout: 30_000 });
+      const linkText = await page.getByTestId("content-record-links").innerText();
+      return [await contentPanel.innerText(), linkText].join("\n");
     },
   });
   const restart = recovery.fault;

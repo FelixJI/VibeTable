@@ -720,6 +720,8 @@ function reportStructuredDialogError(error: unknown): void {
 
 const referenceQueryReady = ref(false);
 const referenceGridTable = ref<string | null>(null);
+let referenceRead: object | null = null;
+let referenceRestore: object | null = null;
 const lookupProvenance = createLookupProvenanceController({
   readPage: request => relationLookupService.readLookupValuePage(request),
   selectTable: collection => tableService.selectTable(collection),
@@ -735,10 +737,11 @@ const lookupProvenance = createLookupProvenanceController({
   }),
   referenceQuery: {
     ready: () => referenceQueryReady.value,
-    run: (primaryKey, itemId, isCurrent) => tableService.reloadCurrentQuery({ isCurrent, query: {
-      filters: [{ field: primaryKey, operator: "eq", value: itemId }], sorts: [], offset: 0, limit: 1,
-    } }),
-    reportFailure: reason => message.warning(t(reason === "missing" ? "recordLinks.recordUnavailable" : "recordLinks.locateFailed")),
+    run: readDocumentReference,
+    reportFailure: reason => {
+      clearReferenceGrid();
+      message.warning(t(reason === "missing" ? "recordLinks.recordUnavailable" : "recordLinks.locateFailed"));
+    },
   },
   getCurrentTable: () => workspace.currentTable,
   getSchemaContext: () => ({
@@ -746,9 +749,12 @@ const lookupProvenance = createLookupProvenanceController({
     primaryKey: relationLookup.schema?.primaryKey ?? null,
   }),
   getRows: () => tableStore.allRows,
-  getGrid: () => gridHost.value?.dataApplying ? null : tabulator.value,
+  getGrid: () => gridHost.value?.renderedGrid ?? null,
   getColumns: () => tableStore.schema ?? [],
-  markLocated: rowKey => { contentRowKey.value = rowKey; },
+  markLocated: rowKey => {
+    gridHost.value?.markLocatedRow(rowKey);
+    contentRowKey.value = rowKey;
+  },
   openContent: () => {
     contentPanelOpen.value = true;
   },
@@ -905,6 +911,9 @@ const presetViewController = createPresetViewController({
   service: presetVersionService,
   grid: createTabulatorDataSourceViewSource(tabulator),
   executeQuery: (table, query) => {
+    // An explicit view query supersedes an exact-record page. Initial preset queries before
+    // the navigation read starts must still establish the target table's ordinary view.
+    if (referenceRead || referenceRestore) clearReferenceGrid(false);
     authoritativeLookups.recordQuery(query);
     hostBridge.notify("table.queryRequested", { table, query });
   },
@@ -1371,7 +1380,7 @@ function onValidationError(
 
 /** Sidebar: select a table from the list. */
 function onSelect(name: string) {
-  clearReferenceGrid();
+  clearReferenceGrid(false);
   // history.clear() now happens inside tableService.selectTable so EVERY table
   // context reset clears the stack (select + refresh + any future caller).
   tableService.selectTable(name);
@@ -1403,6 +1412,25 @@ const workspaceSearchNavigation = createWorkspaceSearchNavigation({
   reportInvalid: () => message.error(t("workspaceSearch.open.invalid")),
 });
 
+async function readDocumentReference(primaryKey: string, itemId: string, isCurrent: () => boolean) {
+  const query = { filters: [{ field: primaryKey, operator: "eq" as const, value: itemId }], sorts: [], offset: 0, limit: 1 };
+  const read = {};
+  referenceRead = read;
+  referenceRestore = null;
+  // Retire older Lookup projections before installing the raw one-record window.
+  authoritativeLookups.setQueryOverride(null);
+  const stillCurrent = () => referenceRead === read && isCurrent();
+  const result = await tableService.reloadCurrentQuery({ query, isCurrent: stillCurrent });
+  if (!stillCurrent()) return "retired" as const;
+  if (result === "applied") {
+    authoritativeLookups.setQueryOverride(query);
+    void authoritativeLookups.refresh();
+  } else if (result === "retired") {
+    clearReferenceGrid();
+  }
+  return result;
+}
+
 function locateDocumentReference(tableId: string, recordId: string): void {
   if (!recordLinkScope.value || ui.activeView !== "files") return;
   referenceGridTable.value = tableId;
@@ -1420,17 +1448,39 @@ function locateLinkedDocument(documentId: string): void {
   workspaceSearchNavigation.openDocument(documentId);
 }
 
-function clearReferenceGrid(): void {
-  if (referenceGridTable.value === null) return;
+function clearReferenceGrid(restore = true): void {
+  const tableId = referenceGridTable.value;
+  const scope = recordLinkScope.value;
+  const hadExactQuery = referenceRead !== null;
+  if (tableId === null && referenceRestore === null) return;
   referenceGridTable.value = null;
+  gridHost.value?.clearLocatedRow();
+  referenceRead = null;
+  referenceRestore = null;
   void lookupProvenance.dispatch({ type: "reference.retire" });
+  if (!restore || !hadExactQuery || !scope || workspace.currentTable !== tableId) {
+    authoritativeLookups.setQueryOverride(undefined);
+    return;
+  }
+  const restoration = {};
+  referenceRestore = restoration;
+  authoritativeLookups.setQueryOverride(null);
+  const isCurrent = () => referenceRestore === restoration && recordLinkScope.value === scope
+    && workspace.currentTable === tableId && referenceGridTable.value === null;
+  void tableService.reloadCurrentQuery({ query: viewQuery.toQuery(), isCurrent }).then(result => {
+    if (!isCurrent()) return;
+    referenceRestore = null;
+    authoritativeLookups.setQueryOverride(undefined);
+    if (result === "applied") void authoritativeLookups.refresh();
+    else if (result === "failed") message.warning(t("recordLinks.restoreViewFailed"));
+  });
 }
 
-watch(() => ui.activeView, view => { if (view !== "tables") clearReferenceGrid(); }, { flush: "sync" });
-watch(() => workspace.currentTable, table => { if (table !== referenceGridTable.value) clearReferenceGrid(); }, { flush: "sync" });
+watch(() => ui.activeView, view => { if (view !== "tables" && referenceGridTable.value !== null) clearReferenceGrid(); }, { flush: "sync" });
+watch(() => workspace.currentTable, table => { if (table !== referenceGridTable.value) clearReferenceGrid(false); }, { flush: "sync" });
 watch(recordLinkScope, () => {
   workspaceSearchNavigation.retire();
-  clearReferenceGrid();
+  clearReferenceGrid(false);
   if (recordLinkScope.value === null) {
     void lookupProvenance.dispatch({ type: "scope.retire" });
     contentPanelOpen.value = false;
@@ -1438,6 +1488,10 @@ watch(recordLinkScope, () => {
 }, { flush: "sync" });
 
 function refreshTable(): void {
+  if (referenceGridTable.value !== null) {
+    clearReferenceGrid();
+    return;
+  }
   if (!history.writeUncertain) editRejection.value = null;
   // The retained recovery path already issues one correlated reload and then
   // negotiates Relation/Lookup. Do not race it with the legacy notify refresh.
@@ -1847,6 +1901,10 @@ onBeforeUnmount(() => pluginPrintScope.dispose());
                 @edit="workspace.currentTable && fieldSettingsService.openEdit(workspace.currentTable, $event)"
                 @create="workspace.currentTable && fieldSettingsService.openCreate(workspace.currentTable, 'text')"
               />
+              <NButton v-if="referenceGridTable === workspace.currentTable && referenceGridTable !== null"
+                size="small" data-testid="document-reference-exit" @click="clearReferenceGrid()">
+                {{ t("recordLinks.restoreView") }}
+              </NButton>
               <GridHost
                 ref="gridHost"
                 v-show="activeViewKind === 'table' && !fieldManagementOpen"

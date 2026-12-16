@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { flushPromises } from "@vue/test-utils";
 import { mount } from "@vue/test-utils";
 import { createPinia, setActivePinia } from "pinia";
-import { ref } from "vue";
+import { computed, ref } from "vue";
 import GridHost from "./GridHost.vue";
 import * as tabulatorRuntime from "@/composables/useTabulator";
 import { TABULATOR_INJECTION_KEY } from "./tabulatorInjection";
@@ -51,7 +51,7 @@ describe("GridHost history selection", () => {
     });
     const runtime=vi.spyOn(tabulatorRuntime,"useTabulator").mockImplementation((_element,options)=>{
       restore=options?.onPresentationRestore;
-      return {tabulator:ref(null),dataApplying:ref(false),clearHeaderFilterForMenu:vi.fn()};
+      return {tabulator:ref(null),dataApplying:ref(false),renderedGrid:computed(()=>null),clearHeaderFilterForMenu:vi.fn()};
     });
     useTableStore().setDatasetReady({table:"empty",columns:[],rows:[],offset:0,limit:100,totalRows:0,mode:"remote"});
     const wrapper=mount(GridHost);
@@ -68,6 +68,39 @@ describe("GridHost history selection", () => {
       expect(overlay.style.top).toBe("105px");
       wrapper.unmount();expect(disconnect).toHaveBeenCalled();
     } finally {wrapper.unmount();runtime.mockRestore();vi.unstubAllGlobals();}
+  });
+
+  it("preserves a located row through real Tabulator replacement and teardown without SelectRow warnings", async () => {
+    const table = useTableStore();
+    useWorkspaceStore().selectTable("orders");
+    const page = {
+      table: "orders", columns: [{ name: "name", title: "Name", dataType: "text" as const, editable: false, nullable: false }],
+      offset: 0, limit: 1, totalRows: 1, mode: "remote" as const,
+      revision: { databaseSessionId: "session-1", schemaRevision: "schema-1", dataRevision: 1 },
+      rows: [{ rowKey: "located", name: "Original" }],
+    };
+    table.setDatasetReady(page);
+    const warnings = vi.spyOn(console, "warn");
+    const wrapper = mount(GridHost, { attachTo: document.body });
+    try {
+      await vi.waitFor(() => expect(wrapper.vm.renderedGrid).not.toBeNull());
+      wrapper.vm.markLocatedRow("located");
+      const marked = () => wrapper.vm.renderedGrid?.getRows?.()[0]?.getElement?.();
+      const original = marked();
+      expect(original?.matches('.tabulator-row.vt-row-selected[aria-selected="true"]')).toBe(true);
+      table.setDatasetReady({ ...page, rows: [{ rowKey: "located", name: "Projected" }] });
+      await vi.waitFor(() => {
+        expect(marked()).toBeDefined();
+        expect(marked()).not.toBe(original);
+        expect(marked()?.matches('.tabulator-row.vt-row-selected[aria-selected="true"]')).toBe(true);
+      });
+      expect(marked()?.classList.contains("tabulator-selected")).toBe(false);
+      wrapper.unmount();
+      expect(warnings.mock.calls.flat().map(String).join("\n")).not.toContain("Deselection Error");
+    } finally {
+      wrapper.unmount();
+      warnings.mockRestore();
+    }
   });
 
   it("mounts Tabulator below the themed grid host instead of on the host itself", () => {
@@ -301,7 +334,7 @@ describe("GridHost history selection", () => {
       return { getData: () => ({ rowKey }), getCells: () => cells };
     });
     const runtime = vi.spyOn(tabulatorRuntime, "useTabulator").mockReturnValue({
-      tabulator: ref(null), dataApplying: ref(false), clearHeaderFilterForMenu: vi.fn(),
+      tabulator: ref(null), dataApplying: ref(false), renderedGrid: computed(() => null), clearHeaderFilterForMenu: vi.fn(),
     });
     const wrapper = mount(GridHost, {
       global: { provide: { [TABULATOR_INJECTION_KEY as symbol]: ref({ getRows: () => rows }) } },

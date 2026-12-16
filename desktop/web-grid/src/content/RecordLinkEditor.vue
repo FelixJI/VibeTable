@@ -202,7 +202,9 @@ function createLink(): void {
     operationError.value = t("recordLinks.duplicate");
     return;
   }
-  const order = links.value.reduce((next, { link }) => Math.max(next, link.order + 1), 0);
+  // The contract caps order at 10,000 and permits ties (resolved by linkId).
+  // At capacity reuse the tail rank without rewriting historical links.
+  const order = Math.min(10_000, links.value.reduce((next, { link }) => Math.max(next, link.order + 1), 0));
   void mutate(() => service.commitLink({
     contractVersion: "1.0", linkId: crypto.randomUUID(),
     tableId: props.tableId, recordId: props.recordId, documentId: document.documentId, role, order,

@@ -268,6 +268,8 @@ export const messages: Record<string, string> = {
   "recordLinks.recordUnavailable": "The record no longer exists or is unavailable.",
   "recordLinks.locateRecord": "Locate record",
   "recordLinks.locateFailed": "Could not locate the record. Refresh the references and try again.",
+  "recordLinks.restoreView": "Return to original view",
+  "recordLinks.restoreViewFailed": "Could not restore the original view. Refresh the table and try again.",
   "recordLinks.previous": "Previous page",
   "recordLinks.next": "Next page",
   "files.inspector": "File preview and version panel",

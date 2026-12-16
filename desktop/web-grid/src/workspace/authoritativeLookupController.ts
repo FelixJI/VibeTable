@@ -24,6 +24,8 @@ type QueryLookups = ReturnType<typeof useRelationLookupService>["queryLookups"];
 
 export interface AuthoritativeLookupController {
   recordQuery(query: TableQuery): void;
+  /** null suspends projections during a page transition; undefined resumes the normal view. */
+  setQueryOverride(query: TableQuery | null | undefined): void;
   /** True only after all required projections apply, or a ready context needs no query. */
   refresh(): Promise<boolean>;
   refreshLabels(): Promise<boolean>;
@@ -57,6 +59,7 @@ export function createAuthoritativeLookupController(
   let requestGeneration = 0;
   let labelGeneration = 0;
   let interactiveQuery: TableQuery | null = null;
+  let queryOverride: TableQuery | null | undefined;
   let disposed = false;
   onScopeDispose(() => {
     disposed = true;
@@ -69,6 +72,7 @@ export function createAuthoritativeLookupController(
     (collection) => {
       dependencies.clearEditRejection();
       interactiveQuery = null;
+      queryOverride = undefined;
       requestGeneration += 1;
       labelGeneration += 1;
       if (!collection) {
@@ -103,7 +107,7 @@ export function createAuthoritativeLookupController(
   );
 
   async function refresh(labelsOnly = false): Promise<boolean> {
-    if (disposed) return false;
+    if (disposed || queryOverride === null) return false;
     const generation = labelsOnly ? ++labelGeneration : ++requestGeneration;
     const contextGeneration = dependencies.contextGeneration();
     const collection = dependencies.currentTable();
@@ -139,7 +143,9 @@ export function createAuthoritativeLookupController(
       column.fieldId ?? column.name,
       column.name,
     ]));
-    const source = interactiveQuery ?? page.querySnapshot?.normalizedQuery ?? {};
+    const source = queryOverride ?? interactiveQuery ?? page.querySnapshot?.normalizedQuery ?? {};
+    const offset = queryOverride?.offset ?? page.offset;
+    const limit = queryOverride?.limit ?? page.limit;
     try {
       const queries: Array<Parameters<QueryLookups>[0]["query"]> = [];
       if (projectLabelsOnly) {
@@ -159,7 +165,7 @@ export function createAuthoritativeLookupController(
         }
       } else {
         const { filters, sorts, groups } = buildAuthoritativeLookupViewQuery(source, fieldRefByName);
-        queries.push({ filters, sorts, groups, offset: page.offset, limit: Math.min(page.limit, 500) });
+        queries.push({ filters, sorts, groups, offset, limit: Math.min(limit, 500) });
       }
       for (const query of queries) {
         if (!stillCurrent() || dependencies.dataRevision() !== dataRevision) return false;
@@ -188,5 +194,11 @@ export function createAuthoritativeLookupController(
     interactiveQuery = query;
   }
 
-  return { recordQuery, refresh, refreshLabels: () => refresh(true) };
+  function setQueryOverride(query: TableQuery | null | undefined): void {
+    requestGeneration += 1;
+    labelGeneration += 1;
+    queryOverride = query;
+  }
+
+  return { recordQuery, setQueryOverride, refresh, refreshLabels: () => refresh(true) };
 }

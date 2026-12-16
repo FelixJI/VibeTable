@@ -20,6 +20,7 @@ import { createHostBridge, type HostBridge } from "@/bridge/hostBridge";
 import { setHostBridgeForTesting } from "@/services/bridgeContext";
 import { derivePresetId } from "@/services/uuidV5";
 import { useUiStore } from "@/stores/uiStore";
+import { useViewQueryStore } from "@/stores/viewQueryStore";
 import { useTableAdminStore } from "@/stores/tableAdminStore";
 import { useWorkspaceStore } from "@/stores/workspaceStore";
 import { useWorkspaceSessionStore } from "@/stores/workspaceSessionStore";
@@ -5188,6 +5189,7 @@ describe("WorkspaceView", () => {
     const schema = (collection: string) => ({ collection, primaryKey: "public_id", columns: [], normalizedRelations: [],
       schemaRevision: "s", permissionRevision: "p", capabilityHash: "c", lookupRevision: "l" });
     useRelationLookupStore().schema = schema(initialTable);
+    const viewQuery = useViewQueryStore();
     const documents = useDocumentWorkspaceStore();
     const documentId = "11111111-1111-4111-8111-111111111111";
     documents.setEntries([{
@@ -5206,6 +5208,17 @@ describe("WorkspaceView", () => {
     }] } });
     await flushPromises();
 
+    const filters = [{ field: "name", operator: "eq" as const, value: "普通记录" }];
+    const sorts = [{ field: "name", direction: "desc" as const }];
+    const savedView = { layout: "table", search: "", columns: [{ name: "name" }], visibleFields: ["name"], filters, sorts };
+    const columns: ColumnSchema[] = [{ name: "name", title: "名称", editable: false, nullable: false, dataType: "text" }];
+    const revision = { databaseSessionId: "session-1", schemaRevision: "s", dataRevision: 1 };
+    if (initialTable === "customers") {
+      useTableStore().setDatasetReady({ table: "customers", columns, revision,
+        rows: [{ rowKey: "ordinary-row", name: "普通记录" }], offset: 0, limit: 500, totalRows: 1, mode: "remote" });
+      await flushPromises();
+      viewQuery.replace("customers", savedView, ["name"]);
+    }
     const selectsBeforeClick = posted.filter(message => message.type === "table.selected").length;
     await wrapper.get('[data-testid="document-reference-locate"]').trigger("click");
     expect(useUiStore().activeView).toBe("tables");
@@ -5229,15 +5242,26 @@ describe("WorkspaceView", () => {
       { getIndex: () => "target-row", getData: () => ({ rowKey: "target-row" }),
         scrollTo: async () => {}, select: selected, getElement: () => rowElement },
     ];
-    emit({ type: "table.pageLoaded", requestId: request.requestId, payload: { table: "customers",
-      columns: [{ name: "name", title: "名称", editable: false, nullable: false, dataType: "text" }],
-      revision: { databaseSessionId: "session-1", schemaRevision: "s", dataRevision: 1 },
+    emit({ type: "table.pageLoaded", requestId: request.requestId, payload: { table: "customers", columns, revision,
       rows: [{ rowKey: "target-row", name: "目标记录" }], offset: 0, limit: 1, totalRows: 1, mode: "remote" } });
     await flushPromises();
-    expect(selected).toHaveBeenCalledOnce();
+    expect(selected).not.toHaveBeenCalled();
     expect(otherSelected).not.toHaveBeenCalled();
     expect(rowElement.matches('.vt-row-selected[aria-selected="true"]')).toBe(true);
     expect(wrapper.getComponent(ContentRecordPanel).props("row")).toMatchObject({ rowKey: "target-row" });
+    if (initialTable === "customers") {
+      expect(viewQuery.filters).toEqual(filters);
+      expect(viewQuery.sorts).toEqual(sorts);
+      await wrapper.get('[data-testid="document-reference-exit"]').trigger("click");
+      const restore = posted.filter(message => message.type === "table.queryRequested" && message.requestId).at(-1)!;
+      expect(restore.requestId).not.toBe(request.requestId);
+      expect(restore.payload).toMatchObject({ table: "customers", query: { filters, sorts } });
+      mockTabulatorRef.current.getRows = () => [];
+      emit({ type: "table.pageLoaded", requestId: restore.requestId, payload: { table: "customers", columns, revision,
+        rows: [{ rowKey: "ordinary-row", name: "普通记录" }], offset: 0, limit: 500, totalRows: 1, mode: "remote" } });
+      await flushPromises();
+      expect(useTableStore().allRows.map(row => row.rowKey)).toEqual(["ordinary-row"]);
+    }
   });
 
   it("opens content from the record identity revalidated by search after the matching grid row arrives", async () => {
@@ -5260,7 +5284,8 @@ describe("WorkspaceView", () => {
     const selected = vi.fn();
     const row = document.createElement("div");
     mockTabulatorRef.current.getRows = () => [{
-      getIndex: () => "current-row", scrollTo: async () => {}, select: selected, getElement: () => row,
+      getIndex: () => "current-row", getData: () => ({ rowKey: "current-row" }),
+      scrollTo: async () => {}, select: selected, getElement: () => row,
     }];
     wrapper.getComponent({ name: "WorkspaceSearchView" }).vm.$emit("open", indexed);
     await flushPromises();
@@ -5276,7 +5301,8 @@ describe("WorkspaceView", () => {
       columns: [{ name: "name", title: "名称", editable: false, nullable: false, dataType: "text" }],
       rows: [{ rowKey: "current-row", name: "订单" }], offset: 0, limit: 1, totalRows: 1, mode: "remote" });
     await flushPromises();
-    expect(selected).toHaveBeenCalledOnce();
+    expect(selected).not.toHaveBeenCalled();
+    expect(row.matches('.vt-row-selected[aria-selected="true"]')).toBe(true);
     expect(wrapper.getComponent(ContentRecordPanel).props()).toMatchObject({ show: true, row: { rowKey: "current-row" } });
   });
 

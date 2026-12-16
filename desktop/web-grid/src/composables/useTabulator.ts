@@ -1,4 +1,4 @@
-import { onBeforeUnmount, ref, watch, type Ref } from "vue";
+import { computed, onBeforeUnmount, ref, shallowRef, watch, type Ref } from "vue";
 import type { TabulatorFull } from "tabulator-tables";
 
 import { useTableStore } from "@/stores/tableStore";
@@ -91,6 +91,7 @@ interface RangeRuntime {
 export interface UseTabulatorOptions {
   readonly onPresentationRestore?: () => Promise<void>;
   readonly onPresentationChanged?: () => void;
+  readonly onRowsRendered?: (grid: TabulatorFull) => void;
   /**
    * Invoked when the user commits an inline cell edit, with the row's
    * `rowKey`, the column name, the pre-edit value (captured in `cellEditing`),
@@ -182,6 +183,9 @@ export function useTabulator(
   // fresh internal ref (historical behavior).
   const tabulator = options?.tabulator ?? ref<TabulatorFull | null>(null);
   const dataApplying = ref(false);
+  const appliedRows = shallowRef<ReadonlyArray<Record<string, unknown>> | null>(null);
+  const renderedGrid = computed(() => appliedRows.value && sameRows(appliedRows.value, store.allRows)
+    ? tabulator.value : null);
   let lastColSignature: string | null = null;
   let lastSchemaGeneration = -1;
   let lastEditSignature = editSchemaSignature(store.editSchema);
@@ -225,6 +229,7 @@ export function useTabulator(
   let lastViewQuerySignature = "";
   let gridReady = false;
   let gridOperationsReady = false;
+  let finishingTableBuild = false;
   let selectionContext = 0;
   let renderedSelectionContext = 0;
   let pendingCellRanges: readonly CellRangeSelection[] | null = null;
@@ -236,6 +241,7 @@ export function useTabulator(
       () => workspaceSession.sessionEpoch],
     () => {
       selectionContext += 1;
+      appliedRows.value = null;
       pendingCellRanges = null;
     },
     { flush: "sync" },
@@ -332,10 +338,16 @@ export function useTabulator(
       tableBuiltHandler = () => {
         gridReady = true;
         gridOperationsReady = true;
+        finishingTableBuild = true;
         void (async () => {
-          await drainQueuedColumns();
-          await restorePresentation();
-          await drainQueuedRows();
+          try {
+            await drainQueuedColumns();
+            await restorePresentation();
+            await drainQueuedRows();
+          } finally {
+            finishingTableBuild = false;
+            publishRenderedRows();
+          }
         })();
       };
       eventGrid.on?.("tableBuilt", tableBuiltHandler);
@@ -389,6 +401,7 @@ export function useTabulator(
       // Record the rows we just seeded so the data watcher can recognize and
       // skip them (createGrid embedded these in its `data` option).
       lastSeededRows = firstPage.rows;
+      publishRenderedRows();
     },
     { immediate: true },
   );
@@ -400,7 +413,12 @@ export function useTabulator(
     () => store.allRows,
     (rows) => {
       if (!tabulator.value) return;
-      if (sameRows(rows, lastSeededRows)) return;
+      if (!applyingRows && renderedSelectionContext === selectionContext && sameRows(rows, lastSeededRows)) {
+        queuedRows = null;
+        publishRenderedRows();
+        return;
+      }
+      appliedRows.value = null;
       queuedRows = rows;
       void drainQueuedRows();
     },
@@ -456,6 +474,7 @@ export function useTabulator(
     }
     gridReady = false;
     gridOperationsReady = false;
+    appliedRows.value = null;
     queuedRows = null;
     queuedColumnRefresh = false;
     const retiringGrid = tabulator.value;
@@ -511,7 +530,17 @@ export function useTabulator(
     lastViewQuerySignature = JSON.stringify(captureRuntimeQuery(grid));
   }
 
-  return { tabulator, dataApplying, clearHeaderFilterForMenu };
+  return { tabulator, dataApplying, renderedGrid, clearHeaderFilterForMenu };
+
+  function publishRenderedRows(): void {
+    // A store page is not yet a Tabulator page while rows are queued behind
+    // tableBuilt, editing or a serialized column/presentation rebuild.
+    if (tabulator.value && gridOperationsReady && !finishingTableBuild && !applyingColumns && !applyingRows
+      && !queuedColumnRefresh && !queuedRows && renderedSelectionContext === selectionContext) {
+      appliedRows.value = lastSeededRows;
+      options?.onRowsRendered?.(tabulator.value);
+    }
+  }
 
   async function drainQueuedRows(): Promise<void> {
     if (
@@ -529,17 +558,19 @@ export function useTabulator(
         while (!editing && queuedRows && tabulator.value === grid) {
           const rows = queuedRows;
           queuedRows = null;
-          lastSeededRows = rows;
-          const anchorAndSelection = captureViewportState(grid);
-          const cellRanges = captureCellRanges(grid);
           const context = selectionContext;
+          const anchorAndSelection = renderedSelectionContext === context ? captureViewportState(grid) : null;
+          const cellRanges = captureCellRanges(grid);
           // setData resets scroll before our restoration; same-table edits must render in place.
           await (renderedSelectionContext === context
             ? grid.replaceData([...rows])
             : grid.setData([...rows]));
+          lastSeededRows = rows;
           renderedSelectionContext = context;
-          await restoreViewportState(grid, anchorAndSelection);
-          restoreCellRanges(grid, cellRanges);
+          if (tabulator.value === grid && selectionContext === context) {
+            if (anchorAndSelection) await restoreViewportState(grid, anchorAndSelection);
+            restoreCellRanges(grid, cellRanges);
+          }
         }
       } finally {
         dataApplying.value = false;
@@ -547,6 +578,7 @@ export function useTabulator(
       }
       if (!editing && queuedColumnRefresh) await drainQueuedColumns();
       if (!editing && queuedRows) await drainQueuedRows();
+      publishRenderedRows();
     })();
     await applyingRows;
   }
@@ -600,6 +632,7 @@ export function useTabulator(
   }
 
   function queueColumnRefresh(): void {
+    appliedRows.value = null;
     queuedColumnRefresh = true;
     void drainQueuedColumns();
   }
@@ -627,6 +660,7 @@ export function useTabulator(
         }
         queuedColumnRefresh = false;
         const carrier = { columns: schema } as TablePage;
+        const context = selectionContext;
         const cellRanges = captureCellRanges(grid);
         retireDomSelectionBeforeColumnRefresh();
         try {
@@ -646,7 +680,9 @@ export function useTabulator(
           lastRelationSignature = relationSignature();
           await restorePresentation();
           refreshLocalizedPlaceholder(grid, gridEl.value);
-          restoreCellRanges(grid, cellRanges);
+          if (tabulator.value === grid && selectionContext === context) {
+            restoreCellRanges(grid, cellRanges);
+          }
         } catch {
           queuedRows = store.allRows;
         }
@@ -659,6 +695,7 @@ export function useTabulator(
     }
     if (!editing && queuedColumnRefresh) await drainQueuedColumns();
     if (!editing && queuedRows) await drainQueuedRows();
+    publishRenderedRows();
   }
 
   function retireDomSelectionBeforeColumnRefresh(): void {

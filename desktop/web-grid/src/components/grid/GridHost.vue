@@ -37,6 +37,7 @@ import {
 import { headerValueKey } from "@/services/headerFilterValues";
 import { useHeaderFilterValuesService } from "@/services/headerFilterValues";
 import { useWorkspaceStore } from "@/stores/workspaceStore";
+import { useWorkspaceSessionStore } from "@/stores/workspaceSessionStore";
 import { cloneFilterExpressions, useViewQueryStore } from "@/stores/viewQueryStore";
 import { useTableStore } from "@/stores/tableStore";
 import { useUiStore } from "@/stores/uiStore";
@@ -93,6 +94,7 @@ const gridEl = ref<HTMLElement | null>(null);
 const store = useTableStore();
 const ui = useUiStore();
 const workspaceStore = useWorkspaceStore();
+const workspaceSession = useWorkspaceSessionStore();
 const viewQuery = useViewQueryStore();
 const relationLookup = useRelationLookupStore();
 const headerFilterValues = useHeaderFilterValuesService();
@@ -304,7 +306,9 @@ onBeforeUnmount(() => {
   wrapperEl.value?.removeEventListener(HEADER_MENU_EVENT, onHeaderMenuEvent);
   closeHeaderMenu();
 });
-const { tabulator: activeGrid, dataApplying, clearHeaderFilterForMenu } = useTabulator(gridEl, {
+let locatedRowKey: string | number | null = null;
+const { tabulator: activeGrid, dataApplying, renderedGrid, clearHeaderFilterForMenu } = useTabulator(gridEl, {
+  onRowsRendered: paintLocatedRow,
   onPresentationRestore: async () => {
     await presentation?.restoreGrid();
     syncEmptyStateTop();
@@ -336,7 +340,34 @@ const { tabulator: activeGrid, dataApplying, clearHeaderFilterForMenu } = useTab
   tabulator: tabulator ?? undefined,
 });
 
-defineExpose({ dataApplying });
+function paintLocatedRow(grid: TabulatorFull): void {
+  if (locatedRowKey === null) return;
+  const element = grid.getRows?.().find(row => row.getData().rowKey === locatedRowKey)?.getElement?.();
+  element?.classList.add("vt-row-selected");
+  element?.setAttribute("aria-selected", "true");
+}
+
+function clearLocatedRow(): void {
+  if (locatedRowKey === null) return;
+  locatedRowKey = null;
+  gridEl.value?.querySelectorAll(".vt-row-selected").forEach(element => {
+    element.classList.remove("vt-row-selected");
+    element.removeAttribute("aria-selected");
+  });
+}
+
+function markLocatedRow(rowKey: string | number): void {
+  const grid = renderedGrid.value;
+  if (!grid) return;
+  // selectableRange disables Tabulator SelectRow. Use the grid's own row
+  // selection indicator, tied to the stable row key rather than a reused DOM node.
+  clearSelectionIndicators();
+  locatedRowKey = rowKey;
+  paintLocatedRow(grid);
+}
+
+watch([() => workspaceStore.currentTable, () => workspaceSession.sessionEpoch], clearLocatedRow, { flush: "sync" });
+defineExpose({ renderedGrid, markLocatedRow, clearLocatedRow });
 
 interface LocatedCell {
   rowKey: string | number;
@@ -403,6 +434,7 @@ function resolveKeyboardCell(target: EventTarget | null): LocatedCell | null {
 }
 
 function markSelection(located: LocatedCell): void {
+  clearLocatedRow();
   clearSelectionIndicators();
   if (located.field === ROW_NUMBER_FIELD) {
     located.rowElement?.classList.add("vt-row-selected");
@@ -524,6 +556,7 @@ function onContextMenu(event: MouseEvent): void {
 }
 
 function onGridKeyDown(event: KeyboardEvent): void {
+  if (event.key.startsWith("Arrow") || ["Home", "End", "Tab"].includes(event.key)) clearLocatedRow();
   const located = resolveKeyboardCell(event.target);
   if (!located) return;
 
@@ -602,6 +635,7 @@ function onGridKeyDown(event: KeyboardEvent): void {
     :aria-label="t('grid.ariaLabel')"
     :aria-busy="store.loading || dataApplying"
     tabindex="0"
+    @pointerdown="clearLocatedRow"
     @click="onGridClick"
     @dblclick="onGridDoubleClick"
     @contextmenu="onContextMenu"

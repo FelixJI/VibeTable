@@ -499,6 +499,40 @@ it("does not report label recovery complete when the query capability is unavail
     expect(h.queryLookups).not.toHaveBeenCalled();
   } finally { h.scope.stop(); }
 });
+it("retires saved-view and exact-record replies at the navigation boundaries", async () => {
+  const h = receiptHarness();
+  try {
+    const saved = { filters: [{ field: "price", operator: "gt" as const, value: 50 }],
+      sorts: [{ field: "price", direction: "desc" as const }], offset: 0, limit: 500 };
+    const exact = { filters: [{ field: "id", operator: "eq" as const, value: "target" }],
+      sorts: [], offset: 0, limit: 1 };
+    h.controller.recordQuery(saved);
+    const staleSaved = h.controller.refresh();
+    expect(h.queryLookups).toHaveBeenLastCalledWith(expect.objectContaining({ query: { ...saved, groups: [] } }));
+
+    h.controller.setQueryOverride(null);
+    await expect(h.controller.refresh()).resolves.toBe(false);
+    expect(h.queryLookups).toHaveBeenCalledTimes(1);
+    h.controller.setQueryOverride(exact);
+    const exactReply = deferred<LookupQueryResult>();
+    h.queryLookups.mockReturnValueOnce(exactReply.promise);
+    const staleExact = h.controller.refresh();
+    expect(h.queryLookups).toHaveBeenLastCalledWith(expect.objectContaining({ query: { ...exact, groups: [] } }));
+    h.pending.resolve(result(h.relations.generation));
+    await expect(staleSaved).resolves.toBe(false);
+
+    h.controller.setQueryOverride(null);
+    h.controller.setQueryOverride(undefined);
+    h.queryLookups.mockResolvedValueOnce({ ...result(h.relations.generation), rows: [{ rowKey: "restored" }] });
+    await expect(h.controller.refresh()).resolves.toBe(true);
+    expect(h.queryLookups).toHaveBeenLastCalledWith(expect.objectContaining({ query: { ...saved, groups: [] } }));
+    exactReply.resolve({ ...result(h.relations.generation), rows: [{ rowKey: "target" }] });
+    await expect(staleExact).resolves.toBe(false);
+    expect(h.table.allRows.map(row => row.rowKey)).toEqual(["restored"]);
+    expect(h.reportError).not.toHaveBeenCalled();
+  } finally { h.scope.stop(); }
+});
+
 function receiptHarness(labelsOnly = false) {
   setActivePinia(createPinia());
   const table = useTableStore();
