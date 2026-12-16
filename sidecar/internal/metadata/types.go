@@ -18,6 +18,7 @@ const (
 	NamespaceInterfaces          Namespace = "interfaces"
 	NamespaceContentProfiles     Namespace = "content_profiles"
 	NamespaceRecordDocumentLinks Namespace = "record_document_links"
+	NamespaceMaterialGroups      Namespace = "material_groups"
 
 	StatusApplied  = "applied"
 	StatusReplayed = "replayed"
@@ -32,6 +33,7 @@ var namespaceOrder = []Namespace{
 	NamespaceInterfaces,
 	NamespaceContentProfiles,
 	NamespaceRecordDocumentLinks,
+	NamespaceMaterialGroups,
 }
 
 func Namespaces() []Namespace {

@@ -106,6 +106,25 @@ public sealed class JsonRpcProductDataGatewayTests
     }
 
     [TestMethod]
+    [DataRow("materialGroup.listByDocument", ProductDataSidecarRoutingTests.MaterialPagePayload)]
+    [DataRow("materialGroup.commit", ProductDataSidecarRoutingTests.MaterialCommitPayload)]
+    [DataRow("materialGroup.delete", ProductDataSidecarRoutingTests.MaterialDeletePayload)]
+    public async Task MaterialGroupEndpointsInvokeOnlyTheirNamedGatewayMethod(string method, string json)
+    {
+        var transport = new AutoRespondTransport();
+        await using var client = new JsonRpcClient(transport);
+        using var gateway = new JsonRpcProductDataGateway(client);
+        Assert.IsTrue(ProductDataRpcRegistry.TryGet(method, out var endpoint));
+        JsonElement payload = JsonSerializer.Deserialize<JsonElement>(json);
+
+        await endpoint.InvokeAsync(gateway, payload, CancellationToken.None);
+
+        Assert.AreEqual(method, transport.Methods.Single());
+        using JsonDocument request = JsonDocument.Parse(transport.Serialized);
+        Assert.IsTrue(JsonElement.DeepEquals(payload, request.RootElement.GetProperty("params")));
+    }
+
+    [TestMethod]
     public async Task FieldSettingsDescribeUsesTheStrictV2ResultContract()
     {
         var transport = new AutoRespondTransport();

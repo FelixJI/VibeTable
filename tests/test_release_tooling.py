@@ -370,7 +370,7 @@ def test_manifest_contains_sidecar_release_identity_and_no_runtime_installer() -
         "pocketBaseVersion": "0.40.6",
         "celVersion": "0.33.4",
         "contractVersion": "2.0",
-        "schemaVersion": "20",
+        "schemaVersion": "21",
         "migrationHash": collect_release_versions(REPO_ROOT).migration_hash,
         "sha256": digest,
     }

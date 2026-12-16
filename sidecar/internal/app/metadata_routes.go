@@ -240,5 +240,9 @@ func metadataHTTPStatus(err *metadata.Error) int {
 }
 
 func genericMetadataWritable(namespace string) bool {
-	return namespace != string(metadata.NamespaceContentProfiles) && namespace != string(metadata.NamespaceRecordDocumentLinks)
+	switch metadata.Namespace(namespace) {
+	case metadata.NamespaceContentProfiles, metadata.NamespaceRecordDocumentLinks, metadata.NamespaceMaterialGroups:
+		return false
+	}
+	return true
 }

@@ -15,7 +15,7 @@ import (
 	"github.com/vibetable/vibetable/sidecar/internal/writecoordinator"
 )
 
-// ContentService owns profile and record/document link validation, CAS and durable
+// ContentService owns profile, document link and material group validation, CAS and durable
 // results. Its query source always receives the metadata transaction's app handle.
 type ContentService struct {
 	store            *Service
@@ -387,14 +387,22 @@ func optionalRevision(value *string) string {
 	return *value
 }
 
-// Only an exact, validated replay may abort the outer workspace write intent.
-func contentBusinessReplay(ctx context.Context, method, key string) error {
-	namespace, operation := "content_profiles", "upsert"
-	if strings.HasPrefix(method, "recordDocumentLink.") {
-		namespace = "record_document_links"
+// ContentWriteKind keeps admission and receipt replay in the same namespace.
+func ContentWriteKind(method string) string {
+	namespace, operation := NamespaceContentProfiles, "upsert"
+	switch {
+	case strings.HasPrefix(method, "recordDocumentLink."):
+		namespace = NamespaceRecordDocumentLinks
+	case strings.HasPrefix(method, "materialGroup."):
+		namespace = NamespaceMaterialGroups
 	}
 	if strings.HasSuffix(method, ".delete") {
 		operation = "delete"
 	}
-	return writecoordinator.ReplayedBusinessWrite(ctx, "metadata."+namespace+"."+operation, key)
+	return "metadata." + string(namespace) + "." + operation
+}
+
+// Only an exact, validated replay may abort the outer workspace write intent.
+func contentBusinessReplay(ctx context.Context, method, key string) error {
+	return writecoordinator.ReplayedBusinessWrite(ctx, ContentWriteKind(method), key)
 }

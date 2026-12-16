@@ -36,6 +36,12 @@ import type {
   ContentProfileDeleteResult,
   ContentProfileLoadRequest,
   ContentProfileSnapshot,
+  MaterialGroupByDocumentRequest,
+  MaterialGroupByDocumentResult,
+  MaterialGroupCommitRequest,
+  MaterialGroupDeleteRequest,
+  MaterialGroupDeleteResult,
+  MaterialGroupSnapshot,
   RecordDocumentLinkCommitRequest,
   RecordDocumentLinkDeleteRequest,
   RecordDocumentLinkDeleteResult,
@@ -1521,6 +1527,9 @@ export type WebMessageType =
   | "recordDocumentLink.commit"
   | "recordDocumentLink.repair"
   | "recordDocumentLink.delete"
+  | "materialGroup.listByDocument"
+  | "materialGroup.commit"
+  | "materialGroup.delete"
   | "query.page"
   | "query.cursorOpen"
   | "query.cursorFetch"
@@ -1681,6 +1690,9 @@ export type HostMessageType =
   | "recordDocumentLink.commit"
   | "recordDocumentLink.repair"
   | "recordDocumentLink.delete"
+  | "materialGroup.listByDocument"
+  | "materialGroup.commit"
+  | "materialGroup.delete"
   | "query.page"
   | "query.cursorOpen"
   | "query.view"
@@ -2019,6 +2031,9 @@ export interface HostPayloadMap {
   "recordDocumentLink.commit": RecordDocumentLinkSnapshot;
   "recordDocumentLink.repair": RecordDocumentLinkSnapshot;
   "recordDocumentLink.delete": RecordDocumentLinkDeleteResult;
+  "materialGroup.listByDocument": MaterialGroupByDocumentResult;
+  "materialGroup.commit": MaterialGroupSnapshot;
+  "materialGroup.delete": MaterialGroupDeleteResult;
   "query.page": Readonly<Record<string, unknown>>;
   "query.view": QueryViewResult;
   "query.cursorOpen": QueryCursorWindow;
@@ -2136,6 +2151,9 @@ export interface WebPayloadMap {
   "recordDocumentLink.commit": RecordDocumentLinkCommitRequest;
   "recordDocumentLink.repair": RecordDocumentLinkRepairRequest;
   "recordDocumentLink.delete": RecordDocumentLinkDeleteRequest;
+  "materialGroup.listByDocument": MaterialGroupByDocumentRequest;
+  "materialGroup.commit": MaterialGroupCommitRequest;
+  "materialGroup.delete": MaterialGroupDeleteRequest;
   "query.page": Readonly<Record<string, unknown>>;
   "query.view": QueryViewRequestPayload;
   "query.cursorOpen": {

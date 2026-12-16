@@ -46,6 +46,8 @@ type WorkspaceFileHistoryAction = WorkspaceV2UiAction<
 const emit = defineEmits<{
   intent: [intent: DocumentWorkspaceIntent];
   locateRecord: [tableId: string, recordId: string];
+  locateMaterial: [documentId: string, revisionId: string];
+  refreshDocuments: [];
   workspaceV2Action: [action: WorkspaceFileHistoryAction];
 }>();
 const store = useDocumentWorkspaceStore();
@@ -81,6 +83,19 @@ function dragDivider(event: PointerEvent): void {
   const bounds = fileBody.value?.getBoundingClientRect();
   if (bounds) resizeInspector(bounds.right - event.clientX);
 }
+// The modal's global queries revoke the list's handles. Keep the old selection
+// visible but inert until the pane publishes fresh grants (also after a failed read).
+const renewingGrants = ref(false);
+function renewGrants(documentId?: string, revisionId?: string): void {
+  menu.value = null;
+  renewingGrants.value = true;
+  if (documentId && revisionId) emit("locateMaterial", documentId, revisionId);
+  else emit("refreshDocuments");
+}
+watch(() => store.phase, phase => {
+  if (phase === "ready") renewingGrants.value = false;
+}, { flush: "sync" });
+
 function retryFailed(): void {
   if (store.lastErrorCode === "DOCUMENT_FOLDER_IMPORT_FAILED") service.importFiles(props.scope, "folder", folder.value);
   else if (store.retryImport || ["DOCUMENT_SOURCE_TOO_LARGE", "DOCUMENT_IMPORT_FAILED", "DOCUMENT_DROP_OBJECTS_MISSING"].includes(store.lastErrorCode ?? "")) {
@@ -340,7 +355,7 @@ async function transfer(action: Transfer, entry?: DocumentEntry): Promise<void> 
   }
 }
 function fileShortcut(event: KeyboardEvent): void {
-  if ((!event.ctrlKey && !event.metaKey) || event.altKey || event.shiftKey ||
+  if (renewingGrants.value || (!event.ctrlKey && !event.metaKey) || event.altKey || event.shiftKey ||
     (event.target instanceof Element && event.target.closest("input, textarea, [contenteditable=true], [role=textbox]"))) return;
   const action = { c: "copy", x: "cut", v: "paste" }[event.key.toLowerCase()] as Transfer | undefined;
   if (!action) return;
@@ -559,7 +574,7 @@ watch(
     <div v-if="store.phase === 'failed' && store.entries.length" class="file-error" role="alert">
       <span>{{ store.lastError }}</span><NButton text size="tiny" @click="retryFailed">{{ t("files.retry") }}</NButton>
     </div>
-    <div class="file-selection-actions">
+    <div class="file-selection-actions" :inert="renewingGrants || undefined">
       <template v-if="session.fileHistoryEnabled">
         <label>{{ t("files.folder.destination") }}</label>
         <NSelect v-model:value="browsingFolder" size="small" class="destination-folder" :aria-label="t('files.folder.destination')" :options="folderOptions" />
@@ -594,7 +609,7 @@ watch(
       </div>
     </NAlert>
 
-    <div ref="fileBody" class="file-body" :style="{ '--inspector-width': inspectorWidth + 'px' }">
+    <div ref="fileBody" class="file-body" :inert="renewingGrants || undefined" :style="{ '--inspector-width': inspectorWidth + 'px' }">
       <div v-if="dropActive" class="external-drop-zone" data-testid="external-drop-zone">
         <span><NIcon :size="24"><FilePlus2 /></NIcon></span>
         <strong>{{ t("files.drop.title") }}</strong>
@@ -646,6 +661,7 @@ watch(
         :active-tab="store.inspectorTab"
         :busy="protection.busyOperation !== null"
         :workspace-scope="props.workspaceScope"
+        :read-only="session.enabled && !session.writable"
         :revision-tree="currentRevisionTree"
         :history-loading="historyTreeLoading"
         :requested-revision-id="props.requestedRevisionId"
@@ -662,6 +678,8 @@ watch(
         :copy-text="copyDiffLocation"
         @tab="store.showInspector"
         @locate-record="(tableId, recordId) => emit('locateRecord', tableId, recordId)"
+        @refresh-documents="renewGrants()"
+        @locate-material="renewGrants"
         @preview="service.preview($event.entryHandle)"
         @history="history"
         @relink="service.relink($event.entryHandle)"

@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"strings"
 
 	"github.com/vibetable/vibetable/sidecar/internal/contracts/productcapabilities"
 	"github.com/vibetable/vibetable/sidecar/internal/contracts/workbench"
@@ -35,6 +34,10 @@ func contentMetadataRegistration(method string, service *metadata.ContentService
 				key = value.IdempotencyKey
 			case workbench.RecordDocumentLinkDeleteRequest:
 				key = value.IdempotencyKey
+			case workbench.MaterialGroupCommitRequest:
+				key = value.IdempotencyKey
+			case workbench.MaterialGroupDeleteRequest:
+				key = value.IdempotencyKey
 			}
 			var result any
 			apply := func(call context.Context) error {
@@ -56,21 +59,19 @@ func contentMetadataRegistration(method string, service *metadata.ContentService
 					result, err = service.RepairLink(call, value)
 				case workbench.RecordDocumentLinkDeleteRequest:
 					result, err = service.DeleteLink(call, value)
+				case workbench.MaterialGroupByDocumentRequest:
+					result, err = service.ListMaterialGroupsByDocument(call, value)
+				case workbench.MaterialGroupCommitRequest:
+					result, err = service.CommitMaterialGroup(call, value)
+				case workbench.MaterialGroupDeleteRequest:
+					result, err = service.DeleteMaterialGroup(call, value)
 				}
 				return err
 			}
 			if key == "" {
 				err = apply(ctx)
 			} else {
-				namespace := "content_profiles"
-				if strings.HasPrefix(method, "recordDocumentLink.") {
-					namespace = "record_document_links"
-				}
-				operation := "upsert"
-				if strings.HasSuffix(method, ".delete") {
-					operation = "delete"
-				}
-				err = runBusinessWrite(ctx, gates, "metadata."+namespace+"."+operation, key, apply)
+				err = runBusinessWrite(ctx, gates, metadata.ContentWriteKind(method), key, apply)
 			}
 			if err != nil {
 				var domain *metadata.ContentError

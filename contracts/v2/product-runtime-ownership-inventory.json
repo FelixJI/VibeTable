@@ -266,6 +266,7 @@
       "kind": "rpc",
       "names": [
         "contentProfile.load",
+        "materialGroup.listByDocument",
         "recordDocumentLink.list",
         "recordDocumentLink.listByDocument"
       ],
@@ -281,6 +282,7 @@
       "effects": {
         "read": [
           "contentProfile.load",
+          "materialGroup.listByDocument",
           "recordDocumentLink.list",
           "recordDocumentLink.listByDocument"
         ],
@@ -313,6 +315,8 @@
       "names": [
         "contentProfile.commit",
         "contentProfile.delete",
+        "materialGroup.commit",
+        "materialGroup.delete",
         "recordDocumentLink.commit",
         "recordDocumentLink.delete",
         "recordDocumentLink.repair"
@@ -331,6 +335,8 @@
         "write": [
           "contentProfile.commit",
           "contentProfile.delete",
+          "materialGroup.commit",
+          "materialGroup.delete",
           "recordDocumentLink.commit",
           "recordDocumentLink.delete",
           "recordDocumentLink.repair"

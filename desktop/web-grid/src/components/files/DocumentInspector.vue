@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, ref } from "vue";
+import { computed, nextTick, ref, watch } from "vue";
 import { NButton, NIcon } from "naive-ui";
 import { AlertTriangle, Eye, FileQuestion, History } from "@lucide/vue";
 import type { DocumentEntry, InspectorTab } from "@/stores/documentWorkspaceStore";
@@ -11,12 +11,14 @@ import { t } from "@/i18n";
 import type { DocumentDiffCompletedPayload, DocumentDiffChange, DocumentDiffReportFormat } from "@/contracts";
 import type { DocumentDiffExportOutcome, DocumentDiffPhase } from "@/stores/documentWorkspaceStore";
 import DocumentReferences from "@/content/DocumentReferences.vue";
+import MaterialGroups from "@/content/MaterialGroups.vue";
 
 const props = defineProps<{
   entry: DocumentEntry | null;
   activeTab: InspectorTab;
   busy: boolean;
   workspaceScope?: string | null;
+  readOnly?: boolean;
   requestedRevisionId?: string | null;
   revisionTree?: FileRevisionTreeProjection | null;
   historyLoading?: boolean;
@@ -44,10 +46,16 @@ const availableTabs = computed<InspectorTab[]>(() =>
 const previewTabElement = ref<HTMLButtonElement | null>(null);
 const historyTabElement = ref<HTMLButtonElement | null>(null);
 const referencesExpanded = ref(false);
+const materialsExpanded = ref(false);
+watch([() => props.workspaceScope, () => props.entry?.documentId], () => {
+  materialsExpanded.value = false;
+}, { flush: "sync" });
 
 const emit = defineEmits<{
   tab: [tab: InspectorTab];
   locateRecord: [tableId: string, recordId: string];
+  locateMaterial: [documentId: string, revisionId: string];
+  refreshDocuments: [];
   preview: [entry: DocumentEntry];
   history: [entry: DocumentEntry];
   relink: [entry: DocumentEntry];
@@ -133,10 +141,17 @@ async function moveTab(event: KeyboardEvent, currentTab: InspectorTab): Promise<
       <header class="inspector-heading">
         <strong :title="entry.displayName">{{ entry.displayName }}</strong>
         <small>{{ entry.versionLabel ?? t("files.authority.workspace") }}</small>
-        <NButton v-if="workspaceScope" size="tiny" class="references-toggle"
-          data-testid="document-references-toggle" :aria-expanded="referencesExpanded"
-          @click="referencesExpanded = !referencesExpanded">{{ t("recordLinks.references") }}</NButton>
+        <div v-if="workspaceScope" class="inspector-links">
+          <NButton size="tiny" data-testid="document-references-toggle" :aria-expanded="referencesExpanded"
+            @click="referencesExpanded = !referencesExpanded">{{ t("recordLinks.references") }}</NButton>
+          <NButton size="tiny" data-testid="material-groups-toggle" aria-haspopup="dialog" :aria-expanded="materialsExpanded"
+            @click="materialsExpanded = true">{{ t("materials.title") }}</NButton>
+        </div>
       </header>
+      <MaterialGroups v-if="materialsExpanded && workspaceScope" :key="`${workspaceScope}:${entry.documentId}`"
+        :entry="entry" :read-only="readOnly"
+        @close="refresh => { materialsExpanded = false; if (refresh) emit('refreshDocuments'); }"
+        @locate="(doc, revision) => { materialsExpanded = false; emit('locateMaterial', doc, revision); }" />
       <DocumentReferences v-if="referencesExpanded && workspaceScope"
         :key="workspaceScope" :entry="entry" :revision-tree="revisionTree" :workspace-scope="workspaceScope"
         @locate-record="(tableId, recordId) => emit('locateRecord', tableId, recordId)" />
@@ -235,7 +250,7 @@ async function moveTab(event: KeyboardEvent, currentTab: InspectorTab): Promise<
 .inspector-heading { display: flex; flex-direction: column; padding: 13px 16px; border-bottom: 1px solid var(--vt-border); }
 .inspector-heading strong { overflow: hidden; font-weight: 550; text-overflow: ellipsis; white-space: nowrap; }
 .inspector-heading small { color: var(--vt-fg-muted); }
-.references-toggle { align-self: flex-start; margin-top: 8px; }
+.inspector-links { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
 .missing-card { display: grid; grid-template-columns: 22px 1fr auto; align-items: start; gap: 8px; margin: 14px; padding: 12px; color: #9a6700; border: 1px solid color-mix(in srgb, var(--vt-color-warning) 34%, var(--vt-border)); border-radius: var(--vt-radius-lg); background: color-mix(in srgb, var(--vt-color-warning) 8%, var(--vt-bg)); }
 .missing-card p { margin: 2px 0 0; color: var(--vt-fg-muted); font-size: var(--vt-font-caption); }
 .stale-revision { margin: 8px 14px; color: var(--vt-fg-secondary); }

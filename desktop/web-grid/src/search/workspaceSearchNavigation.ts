@@ -38,12 +38,13 @@ export function createWorkspaceSearchNavigation(
 ): {
   readonly requestedRevisionId: Ref<string | null>;
   open(hit: SearchHit): Promise<void>;
-  openDocument(documentId: string, sourceRevision?: string | null): void;
+  openDocument(documentId: string, sourceRevision?: string | null, showPinnedHistory?: boolean): void;
   retire(): void;
 } {
   const pendingDocument = ref<{
     readonly documentId: string;
     readonly sourceRevision: string | null;
+    readonly showPinnedHistory: boolean;
   } | null>(null);
   const requestedRevisionId = ref<string | null>(null);
   let openEpoch = 0;
@@ -54,14 +55,14 @@ export function createWorkspaceSearchNavigation(
       const pending = pendingDocument.value;
       if (!pending || (phase !== "ready" && phase !== "failed")) return;
       const index = phase === "ready" ? entries.findIndex((entry) => entry.documentId === pending.documentId) : -1;
-      if (index < 0) {
+      const entry = entries[index];
+      if (!entry || (pending.showPinnedHistory && (entry.status !== "active" || !entry.capabilities.includes("history")))) {
         ports.warnStale();
         retire();
         return;
       }
       ports.selectDocument(index);
-      const entry = entries[index];
-      if (entry && (pending.sourceRevision === null || pending.sourceRevision !== entry.effectiveRevisionId)) {
+      if (pending.showPinnedHistory || pending.sourceRevision === null || pending.sourceRevision !== entry.effectiveRevisionId) {
         requestedRevisionId.value = pending.sourceRevision;
         ports.showDocumentHistory();
         ports.readDocumentHistory(pending.documentId);
@@ -111,14 +112,14 @@ export function createWorkspaceSearchNavigation(
     });
   }
 
-  function openDocument(documentId: string, sourceRevision: string | null = null): void {
+  function openDocument(documentId: string, sourceRevision: string | null = null, showPinnedHistory = false): void {
     const epoch = ++openEpoch;
     pendingDocument.value = null;
     requestedRevisionId.value = null;
     ports.navigate("files");
     void nextTick(() => {
       if (epoch !== openEpoch) return;
-      pendingDocument.value = { documentId, sourceRevision };
+      pendingDocument.value = { documentId, sourceRevision, showPinnedHistory };
       ports.dispatchDocument({
         type: "document.listRequested",
         scope: { kind: "global" },

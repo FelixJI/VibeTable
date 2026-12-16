@@ -4,6 +4,7 @@ using System.Linq;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using VibeTable.Contracts;
+using VibeTable.Contracts.Generated;
 using VibeTable.Desktop.Services;
 
 namespace VibeTable.Desktop.Tests;
@@ -45,6 +46,7 @@ public sealed class ProductDataRpcRegistryTests
             "contentProfile.load", "contentProfile.commit", "contentProfile.delete",
             "recordDocumentLink.list", "recordDocumentLink.listByDocument", "recordDocumentLink.commit",
             "recordDocumentLink.repair", "recordDocumentLink.delete",
+            "materialGroup.listByDocument", "materialGroup.commit", "materialGroup.delete",
             "mutation.preview", "mutation.apply",
             "data.previewImport", "data.applyImport", "data.export", "data.importHistory",
             "task.create", "task.cancel", "task.status",
@@ -69,9 +71,12 @@ public sealed class ProductDataRpcRegistryTests
     }
 
     [TestMethod]
-    public void DocumentReferencesOnlyAcceptBoundedPagesInTheCurrentWorkspace()
+    [DataRow("recordDocumentLink.listByDocument")]
+    [DataRow("materialGroup.listByDocument")]
+    public void DocumentReferencesOnlyAcceptBoundedPagesInTheCurrentWorkspace(string method)
     {
-        Assert.IsTrue(ProductDataRpcRegistry.TryGet("recordDocumentLink.listByDocument", out var page));
+        Assert.IsTrue(ProductDataRpcRegistry.TryGet(method, out var page));
+        Assert.IsNull(page.ProtectionPolicy);
         Assert.IsFalse(page.MutatesWorkspace);
         const string documentId = "22222222-2222-4222-8222-222222222222";
         Assert.IsTrue(page.IsValidPayload(JsonSerializer.SerializeToElement(
@@ -84,6 +89,85 @@ public sealed class ProductDataRpcRegistryTests
             new { documentId, offset = 0, limit = 101 })));
         Assert.IsFalse(page.IsValidPayload(JsonSerializer.SerializeToElement(
             new { documentId, offset = 0, limit = "1" })));
+    }
+
+    [TestMethod]
+    public void MaterialGroupPinsDistinctRevisionsAndRequiresConfirmationOnlyForSeparateSignedEvidence()
+    {
+        Assert.IsTrue(ProductDataRpcRegistry.TryGet("materialGroup.commit", out var commit));
+        var request = JsonSerializer.Deserialize<MaterialGroupCommitRequest>(
+            ProductDataSidecarRoutingTests.MaterialCommitPayload)!;
+        MaterialMember draft = request.Group.Members[0];
+        MaterialMember signed = request.Group.Members[1];
+        bool Accepts(bool confirmed, params MaterialMember[] members) =>
+            commit.IsValidPayload(JsonSerializer.SerializeToElement(request with
+            {
+                ExpectedRevision = "rev-1",
+                Group = request.Group with { PairConfirmed = confirmed, Members = members },
+            }));
+
+        Assert.IsTrue(Accepts(true, draft, signed));
+        Assert.IsFalse(Accepts(false, draft, signed));
+        Assert.IsFalse(Accepts(true, draft, signed with { RevisionId = draft.RevisionId }));
+        Assert.IsFalse(Accepts(false, draft, signed with { Representative = true }));
+        Assert.IsTrue(Accepts(false, signed));
+        Assert.IsTrue(Accepts(false, signed with { Representative = true }));
+        Assert.IsFalse(Accepts(true, signed with { Representative = true }));
+        Assert.IsTrue(Accepts(false, draft, signed with { Purpose = "publication" }));
+        Assert.IsFalse(Accepts(false, draft with { Purpose = "unknown" }));
+        Assert.IsFalse(Accepts(false, draft with { RevisionId = "latest" }));
+        Assert.IsFalse(Accepts(false));
+        var members = Enumerable.Range(1, 33).Select(i => signed with
+        {
+            RevisionId = $"44444444-4444-4444-8444-{i:D12}", Purpose = "supporting",
+        }).ToArray();
+        Assert.IsTrue(Accepts(false, members[..32]));
+        Assert.IsFalse(Accepts(false, members));
+    }
+
+    [TestMethod]
+    public void MaterialGroupRequestsRejectMalformedIdentitiesAndUntrustedFields()
+    {
+        Assert.IsTrue(ProductDataRpcRegistry.TryGet("materialGroup.listByDocument", out var page));
+        Assert.IsFalse(page.IsValidPayload(JsonSerializer.SerializeToElement(
+            new { documentId = "bad", offset = 0, limit = 1 })));
+        Assert.IsTrue(ProductDataRpcRegistry.TryGet("materialGroup.commit", out var commit));
+        JsonObject payload = JsonNode.Parse(ProductDataSidecarRoutingTests.MaterialCommitPayload)!.AsObject();
+        bool Accepted() => commit.IsValidPayload(JsonSerializer.SerializeToElement(payload));
+        JsonNode group = payload["group"]!;
+        group["title"] = new string('文', 120);
+        Assert.IsTrue(Accepted());
+        group["title"] = new string('文', 121);
+        Assert.IsFalse(Accepted());
+        group["title"] = " ";
+        Assert.IsFalse(Accepted());
+        group["title"] = "合同";
+        JsonObject member = group["members"]![0]!.AsObject();
+        member["workspaceId"] = "other";
+        Assert.IsFalse(Accepted());
+        member.Remove("workspaceId");
+        member["documentId"] = null;
+        Assert.IsFalse(Accepted());
+        group["members"]![0] = null;
+        Assert.IsFalse(Accepted());
+        payload["group"] = null;
+        Assert.IsFalse(Accepted());
+        payload = JsonNode.Parse(ProductDataSidecarRoutingTests.MaterialCommitPayload)!.AsObject();
+        payload.Remove("expectedRevision");
+        Assert.IsFalse(Accepted());
+
+        Assert.IsTrue(ProductDataRpcRegistry.TryGet("materialGroup.delete", out var delete));
+        using var duplicate = JsonDocument.Parse("""
+            {"groupId":"22222222-2222-4222-8222-222222222222","expectedRevision":"rev-1",
+             "expectedRevision":"rev-2","idempotencyKey":"delete-group"}
+            """);
+        Assert.IsFalse(delete.IsValidPayload(duplicate.RootElement));
+        JsonObject removal = JsonNode.Parse(ProductDataSidecarRoutingTests.MaterialDeletePayload)!.AsObject();
+        removal["deleteFiles"] = true;
+        Assert.IsFalse(delete.IsValidPayload(JsonSerializer.SerializeToElement(removal)));
+        removal.Remove("deleteFiles");
+        removal["expectedRevision"] = null;
+        Assert.IsFalse(delete.IsValidPayload(JsonSerializer.SerializeToElement(removal)));
     }
 
     [TestMethod]
@@ -278,6 +362,10 @@ public sealed class ProductDataRpcRegistryTests
             ("recordDocumentLink.delete", JsonDocument.Parse(
                 """{"linkId":"link-1","expectedRevision":"rev-1","idempotencyKey":"op-5"}""")
                 .RootElement.Clone(), true, null),
+            ("materialGroup.commit", JsonSerializer.Deserialize<JsonElement>(
+                ProductDataSidecarRoutingTests.MaterialCommitPayload), true, null),
+            ("materialGroup.delete", JsonSerializer.Deserialize<JsonElement>(
+                ProductDataSidecarRoutingTests.MaterialDeletePayload), true, null),
             ("data.applyImport", JsonDocument.Parse(
                 """{"grantId":"grant-1","collection":"orders","token":"import-1"}""")
                 .RootElement.Clone(), true, null),

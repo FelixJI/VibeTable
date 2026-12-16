@@ -38,6 +38,7 @@ var (
 		NamespaceInterfaces:          "vibetable_interfaces",
 		NamespaceContentProfiles:     "vibetable_content_profiles",
 		NamespaceRecordDocumentLinks: "vibetable_record_document_links",
+		NamespaceMaterialGroups:      "vibetable_material_groups",
 	}
 )
 
@@ -128,6 +129,9 @@ func (service *Service) Upsert(
 	ctx context.Context,
 	request UpsertRequest,
 ) (MutationReceipt, error) {
+	if request.Namespace == NamespaceMaterialGroups {
+		return MutationReceipt{}, invalidRequest("namespace", "material groups require the content service")
+	}
 	canonical, err := validateUpsertRequest(request)
 	if err != nil {
 		return MutationReceipt{}, err
@@ -185,6 +189,9 @@ func (service *Service) Delete(
 	ctx context.Context,
 	request DeleteRequest,
 ) (DeleteReceipt, error) {
+	if request.Namespace == NamespaceMaterialGroups {
+		return DeleteReceipt{}, invalidRequest("namespace", "material groups require the content service")
+	}
 	if err := validateNamespace(request.Namespace); err != nil {
 		return DeleteReceipt{}, err
 	}

@@ -10241,6 +10241,96 @@ async function checkLinkedVersions(page, recorder, runtime, document, pinned, fo
   await observe(following, original, false);
 }
 
+async function materialDocuments(page) {
+  const names = ["search-visible.docx", "publication.pdf", "signed-scan.pdf"];
+  const reply = await rawWorkspaceV2Request(page, "fileHistory.queryDocuments", {
+    logic: "or",
+    filters: names.map(value => ({ field: "displayName", operator: "eq", value })),
+    sort: [{ field: "relativePath", direction: "asc" }],
+    limit: 50,
+    cursor: null,
+  });
+  const docs = reply.result?.documents ?? [];
+  if (docs.length !== names.length) throw new Error("Expected exactly three original material files");
+  return names.map(name => {
+    const doc = docs.find(item => item.relativePath === name && item.status === "active");
+    if (!doc?.effectiveRevisionId) throw new Error(`Missing material ${name}`);
+    return { documentId: doc.documentId, revisionId: doc.effectiveRevisionId };
+  });
+}
+
+async function createMaterialGroup(page, recorder, runtime) {
+  await page.getByTestId("nav-files").click();
+  const row = name => page.locator('[data-testid^="document-row-"]').filter({ hasText: name });
+  for (const name of ["publication.pdf", "signed-scan.pdf"]) {
+    await fs.writeFile(path.join(runtime.controlsDir, "document-source.txt"),
+      `${path.join(runtime.controlsDir, name)}\n`, "utf8");
+    await page.getByTestId("document-import").click();
+    await row(name).waitFor({ state: "visible", timeout: 30_000 });
+  }
+  const docs = await materialDocuments(page);
+  await row("search-visible.docx").click();
+  await page.getByTestId("material-groups-toggle").click();
+  await page.getByTestId("material-empty").waitFor();
+  await page.getByTestId("material-group-new").click();
+  await page.getByTestId("material-group-title").locator("input").fill("Protocol 2026");
+  async function choose(field, attr, value) {
+    await page.getByTestId(`material-${field}`)
+      .locator(".n-base-selection:not(.n-base-selection--disabled)").click();
+    await page.locator(`[data-testid="material-${field}-option"][data-${attr}="${value}"]:visible`).click();
+  }
+  const members = [];
+  for (const [index, purpose] of ["draft", "publication", "signed"].entries()) {
+    const doc = docs[index];
+    if (index) await choose("document", "document-id", doc.documentId);
+    await choose("revision", "revision-id", doc.revisionId);
+    await choose("purpose", "purpose", purpose);
+    await page.getByTestId("material-add").click();
+    await page.locator(`[data-testid="material-member"][data-revision-id="${doc.revisionId}"]`).waitFor();
+    members.push({ ...doc, purpose, representative: purpose === "publication" });
+  }
+  await page.locator('[data-testid="material-member"][data-purpose="publication"]')
+    .getByTestId("material-representative").click();
+  const save = page.getByTestId("material-group-save");
+  await page.getByTestId("material-pair-confirm").waitFor();
+  recorder.check("a separate signed copy and representative require explicit confirmation", await save.isDisabled());
+  await page.getByTestId("material-pair-confirm").click();
+  await save.click();
+  await page.getByTestId("material-confirmed").waitFor();
+  await page.getByTestId("material-close").click();
+  await page.getByTestId("material-groups").waitFor({ state: "hidden" });
+  return { docs, members };
+}
+
+async function verifyRecoveredMaterials(page, recorder, runtime, expected) {
+  await page.locator(".n-drawer-header__close").last().click();
+  await page.getByTestId("nav-files").click();
+  const list = documentId => rawBridgeRequest(page, "materialGroup.listByDocument", { documentId, offset: 0, limit: 10 });
+  const saved = await list(expected.docs[2].documentId);
+  const group = saved.payload?.items?.[0]?.group;
+  recorder.check("confirmed signed scan and searchable publication survive the sidecar restart",
+    saved.payload?.total === 1 && group?.pairConfirmed && isDeepStrictEqual(group.members, expected.members),
+    { group, expected });
+  await page.locator('[data-testid^="document-row-"]').filter({ hasText: "search-visible.docx" }).click();
+  for (const member of expected.members.slice(1)) {
+    await page.getByTestId("material-groups-toggle").click();
+    await page.getByTestId("material-confirmed").waitFor();
+    const card = page.locator(`[data-testid="material-member"][data-document-id="${member.documentId}"][data-revision-id="${member.revisionId}"]`);
+    if (member.representative) await page.screenshot({ path: path.join(runtime.evidenceDir, "18-materials.png") });
+    await card.getByTestId("material-locate").click();
+    await page.getByTestId("file-revision-tree")
+      .locator(`.tree-row.requested[data-revision-id="${member.revisionId}"]`).waitFor();
+  }
+  await page.getByTestId("material-groups-toggle").click();
+  await page.getByTestId("material-group-delete").click();
+  await page.getByTestId("material-delete-confirm").click();
+  await page.getByTestId("material-empty").waitFor();
+  await page.getByTestId("material-close").click();
+  const removed = await list(expected.docs[0].documentId);
+  recorder.check("ungrouping leaves the same three documents and revisions without reimport",
+    removed.payload?.total === 0 && isDeepStrictEqual(await materialDocuments(page), expected.docs));
+}
+
 async function scenario18(page, recorder, _network, runtime) {
   await waitForShell(page, recorder);
   await page.getByTestId("nav-tables").click();
@@ -10698,6 +10788,9 @@ async function scenario18(page, recorder, _network, runtime) {
       && await activeSearchInput.evaluate((element) => element === document.activeElement),
   { staleMessage: staleMessageText });
 
+  const materials = await createMaterialGroup(page, recorder, runtime);
+  await page.getByTestId("nav-search").click();
+  await workspace.waitFor({ state: "visible", timeout: 30_000 });
   const freshTableName = page.getByTestId("sidebar-table-name")
     .filter({ hasText: "E2E Search Records" });
   // S7-aligned pre-kill guard: the destructive fault phase may only start from
@@ -10754,6 +10847,7 @@ async function scenario18(page, recorder, _network, runtime) {
     path: path.join(runtime.evidenceDir, "18-workspace-search.png"),
     fullPage: true,
   });
+  await verifyRecoveredMaterials(page, recorder, runtime, materials);
 }
 
 async function waitForGalleryProjection(page, expectedCount) {

@@ -197,10 +197,14 @@ func TestGenericContentWritesAreRetiredWhileMetadataReadsRemain(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, namespace := range []string{"content_profiles", "record_document_links"} {
+	for _, namespace := range []string{"content_profiles", "record_document_links", "material_groups"} {
 		for _, operation := range []string{"upsert", "delete"} {
+			path := "/api/vibetable/v1/metadata/" + namespace + "/" + operation
+			if workspaceV2RequestAllowed(http.MethodPost, path) {
+				t.Fatalf("content mutation %s allowed by workspace boundary", path)
+			}
 			response := httptest.NewRecorder()
-			mux.ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/api/vibetable/v1/metadata/"+namespace+"/"+operation, strings.NewReader(`{}`)))
+			mux.ServeHTTP(response, httptest.NewRequest(http.MethodPost, path, strings.NewReader(`{}`)))
 			if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), "metadata.namespace.invalid") {
 				t.Fatalf("generic %s/%s=%d %s", namespace, operation, response.Code, response.Body)
 			}

@@ -75,7 +75,7 @@ func newContentRuntimeFixture(t *testing.T) contentRuntimeFixture {
 	}
 	importDocument := func(sequence int, path string) contractsv2.FileDocument {
 		t.Helper()
-		result := fileCall(sequence, "fileHistory.import", map[string]any{"pathGrant": "host-path-grant://cccccccc-cccc-4ccc-8ccc-cccccccccccc", "relativePath": path, "mimeType": "text/plain"}, fileSource)
+		result := fileCall(sequence, "fileHistory.import", map[string]any{"pathGrant": "host-path-grant://cccccccc-cccc-4ccc-8ccc-cccccccccccc", "relativePath": path, "mimeType": filehistory.SourceMediaType(path)}, fileSource)
 		// The dispatcher can return either live DTOs or durable JSON receipts.
 		raw, err := json.Marshal(result)
 		if err != nil {
@@ -98,7 +98,7 @@ func newContentRuntimeFixture(t *testing.T) contentRuntimeFixture {
 	// Supply both real gates so selecting the background shortcut reproduces production's bug.
 	registrations := []productrpc.Registration{}
 	for _, descriptor := range productcapabilities.CurrentOwnerRPCDescriptors(productcapabilities.GoSidecar) {
-		if strings.HasPrefix(descriptor.Method, "contentProfile.") || strings.HasPrefix(descriptor.Method, "recordDocumentLink.") {
+		if strings.HasPrefix(descriptor.Method, "contentProfile.") || strings.HasPrefix(descriptor.Method, "recordDocumentLink.") || strings.HasPrefix(descriptor.Method, "materialGroup.") {
 			registrations = append(registrations, contentMetadataRegistration(descriptor.Method, service, f.runtime.CoordinateBusinessWrite, f.runtime.CoordinateIdempotentBusinessWrite))
 		} else {
 			registrations = append(registrations, productrpc.Registration{Method: descriptor.Method, Scope: descriptor.Scope,
@@ -137,7 +137,7 @@ func TestContentProductRuntimeGateRestoresResultsAndRejectsChangedReplay(t *test
 	title := f.definition.Snapshot.Fields[0].Identity.FieldID
 	state := func() workspaceMutationReplayState {
 		observed := f.state(t)
-		for _, name := range []string{"vibetable_content_profiles", "vibetable_record_document_links"} {
+		for _, name := range []string{"vibetable_content_profiles", "vibetable_record_document_links", "vibetable_material_groups"} {
 			records, err := f.pb.FindRecordsByFilter(name, "", "+id", 0, 0)
 			if err != nil {
 				t.Fatal(err)
@@ -185,6 +185,10 @@ func TestContentProductRuntimeGateRestoresResultsAndRejectsChangedReplay(t *test
 	profileRevision := check("contentProfile.commit", map[string]any{"profile": profile, "expectedRevision": nil, "idempotencyKey": "runtime-profile"})
 	link := map[string]any{"contractVersion": "1.0", "linkId": "runtime-link", "tableId": f.request.TableID, "recordId": record.Id, "documentId": original.DocumentID, "role": "reference", "order": 1}
 	revision := check("recordDocumentLink.commit", map[string]any{"link": link, "expectedRevision": nil, "idempotencyKey": "runtime-link"})
+	const groupID = "dddddddd-dddd-4ddd-8ddd-dddddddddddd"
+	group := map[string]any{"contractVersion": "1.0", "groupId": groupID, "title": "Runtime", "pairConfirmed": false,
+		"members": []map[string]any{{"documentId": original.DocumentID, "revisionId": original.EffectiveRevisionID, "purpose": "draft", "representative": false}}}
+	groupRevision := check("materialGroup.commit", map[string]any{"group": group, "expectedRevision": nil, "idempotencyKey": "runtime-group"})
 	lookup := map[string]any{"documentId": original.DocumentID, "offset": 0, "limit": 100}
 	// Move the tracked file without changing the UUID; the link and revision
 	// must remain the same, with no additional business receipts from lookup.
@@ -220,6 +224,7 @@ func TestContentProductRuntimeGateRestoresResultsAndRejectsChangedReplay(t *test
 	if orphan.Error != nil || !strings.Contains(string(orphan.Result), `"recordAvailable":false`) || !strings.Contains(string(orphan.Result), revision) {
 		t.Fatalf("missing record lost link: %s %+v", orphan.Result, orphan.Error)
 	}
+	check("materialGroup.delete", map[string]any{"groupId": groupID, "expectedRevision": groupRevision, "idempotencyKey": "runtime-delete-group"})
 	check("recordDocumentLink.delete", map[string]any{"linkId": "runtime-link", "expectedRevision": revision, "idempotencyKey": "runtime-delete-link"})
 	check("contentProfile.delete", map[string]any{"tableId": f.request.TableID, "expectedRevision": profileRevision, "idempotencyKey": "runtime-delete-profile"})
 	before := state()

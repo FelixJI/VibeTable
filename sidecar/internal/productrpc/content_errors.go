@@ -22,6 +22,10 @@ func contentModelErrorData(method string, err error) (map[string]any, bool) {
 		return nil, false
 	}
 	switch method {
+	case "materialGroup.listByDocument", "materialGroup.commit", "materialGroup.delete":
+		if !strings.HasPrefix(domain.Code, "content_model.") {
+			return nil, false
+		}
 	case "contentProfile.load", "contentProfile.commit", "contentProfile.delete", "recordDocumentLink.list", "recordDocumentLink.listByDocument", "recordDocumentLink.commit", "recordDocumentLink.repair", "recordDocumentLink.delete":
 	default:
 		return nil, false
