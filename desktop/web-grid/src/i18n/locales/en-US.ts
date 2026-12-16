@@ -323,6 +323,8 @@ export const messages: Record<string, string> = {
   "materials.saved": "Version materials saved.",
   "materials.deleted": "Group deleted. Files and record links have not changed.",
   "materials.conflict": "The group changed or was removed elsewhere. Review the refreshed list before trying again.",
+  "materials.location": "Showing the located material only",
+  "materials.return": "Return to folder and filters",
   "materials.changed": "The file list changed. Selected revisions remain pinned. Cancel editing to refresh and review member status.",
   "materials.unconfirmed": "No matching result received. Refresh to verify the change.",
   "materials.writeFailed": "Could not update material group.",

@@ -193,6 +193,15 @@ const requestedPath = computed(() => {
   return path;
 });
 
+// Reveal only the requested ancestors on a new navigation or delayed tree
+// arrival. A later manual collapse remains effective until the next request.
+watch([() => props.requestedRevisionId, () => requestedPath.value.size > 0], ([requested, available]) => {
+  if (!requested || !available || !collapsed.value.size) return;
+  const next = new Set(collapsed.value);
+  for (const id of requestedPath.value) if (id !== requested) next.delete(id);
+  if (next.size !== collapsed.value.size) collapsed.value = next;
+}, { immediate: true });
+
 const collapsibleAutosaves = computed(() => (props.tree?.revisions ?? []).filter(revision =>
   revision.kind === "autosave" && !isProvisional(revision) &&
   revision.revisionId !== props.tree?.effectiveRevisionId && !requestedPath.value.has(revision.revisionId) &&

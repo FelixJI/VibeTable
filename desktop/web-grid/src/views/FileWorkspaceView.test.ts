@@ -98,6 +98,34 @@ describe("FileWorkspaceView", () => {
     wrapper.unmount();
   });
 
+  it("returns from a cross-folder material lookup to the original import destination and filters", async () => {
+    const session = useWorkspaceSessionStore();
+    session.configureCapabilities(["workspace.session.v2", "fileHistory.tree.v2"]);
+    session.activeWorkspaceId = "11111111-1111-4111-8111-111111111111";
+    setWorkspaceV2UiPort({ request: vi.fn().mockResolvedValue({ folders: ["A", "B"] }) });
+    const store = useDocumentWorkspaceStore();
+    store.setQuery("draft");
+    const wrapper = mount(FileWorkspaceView, { props: { workspaceScope: "a:1" } });
+    await flushPromises();
+    wrapper.findAllComponents(NSelect).find(item => item.classes().includes("destination-folder"))!.vm.$emit("update:value", "A");
+    await flushPromises();
+    const original = wrapper.emitted("intent")!.at(-1)![0];
+    expect(original).toMatchObject({ query: { folder: "A", filters: [{ value: "draft" }] } });
+    wrapper.getComponent(DocumentInspector).vm.$emit("locateMaterial", "target", "revision");
+    store.setEntries([entry({ entryHandle: "result", documentId: "target", displayName: "signed.pdf", relativePath: "B/signed.pdf" })]);
+    store.selectAt(0);
+    await flushPromises();
+    expect(wrapper.get('[data-testid="material-location"]').text()).toContain("B/signed.pdf");
+    expect(wrapper.find('[data-testid="document-import"]').exists()).toBe(false);
+    await wrapper.get('[data-testid="material-return"]').trigger("click");
+    expect(wrapper.emitted("intent")!.at(-1)![0]).toEqual(original);
+    store.setEntries([]);
+    await flushPromises();
+    await wrapper.get('[data-testid="document-import"]').trigger("click");
+    expect(wrapper.emitted("intent")!.at(-1)![0]).toMatchObject({ type: "document.importRequested", folder: "A" });
+    wrapper.unmount();
+  });
+
   it("allows provisional material edits but blocks read-only and switching sessions", async () => {
     const session = useWorkspaceSessionStore();
     session.configureCapabilities(["workspace.session.v2"]);

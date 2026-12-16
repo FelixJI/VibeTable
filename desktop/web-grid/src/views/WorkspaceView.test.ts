@@ -1825,6 +1825,17 @@ describe("WorkspaceView", () => {
     expect(documents.primaryHandle).toBe("located");
     expect(documents.inspectorTab).toBe("history");
     expect(wrapper.getComponent(FileWorkspaceView).props("requestedRevisionId")).toBe(selected.effectiveRevisionId);
+    await wrapper.get('[data-testid="material-return"]').trigger("click");
+    await flushPromises();
+    expect(lastList().payload).toEqual(initial.payload);
+    await deliver(file(first, "back"));
+    await wrapper.get('[data-testid="document-import"]').trigger("click");
+    const previousList = lastList();
+    emit({ type: "document.workspaceChanged", payload: { reason: "import", affectedCount: 1 } });
+    await flushPromises();
+    expect(lastList().requestId).not.toBe(previousList.requestId);
+    expect(lastList().payload).toEqual(initial.payload);
+    await deliver(file(first, "after-import"), file(target, "imported"));
   });
 
   it("projects a successful unlink out of the active Content document set", async () => {

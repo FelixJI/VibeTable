@@ -47,6 +47,7 @@ const emit = defineEmits<{
   intent: [intent: DocumentWorkspaceIntent];
   locateRecord: [tableId: string, recordId: string];
   locateMaterial: [documentId: string, revisionId: string];
+  exitMaterial: [];
   refreshDocuments: [];
   workspaceV2Action: [action: WorkspaceFileHistoryAction];
 }>();
@@ -86,17 +87,30 @@ function dragDivider(event: PointerEvent): void {
 // The modal's global queries revoke the list's handles. Keep the old selection
 // visible but inert until the pane publishes fresh grants (also after a failed read).
 const renewingGrants = ref(false);
+// Exact UUID lookup temporarily replaces the browser query. Keep the original
+// controls intact, but never apply their hidden destination to a located file.
+const locatingMaterial = ref(false);
+function exitMaterial(): void {
+  locatingMaterial.value = false;
+  emit("exitMaterial");
+  renewingGrants.value = true;
+  requestList();
+}
 function renewGrants(documentId?: string, revisionId?: string): void {
   menu.value = null;
   renewingGrants.value = true;
-  if (documentId && revisionId) emit("locateMaterial", documentId, revisionId);
-  else emit("refreshDocuments");
+  if (documentId && revisionId) {
+    if (queryTimer) clearTimeout(queryTimer);
+    locatingMaterial.value = true;
+    emit("locateMaterial", documentId, revisionId);
+  } else emit("refreshDocuments");
 }
 watch(() => store.phase, phase => {
   if (phase === "ready") renewingGrants.value = false;
 }, { flush: "sync" });
 
 function retryFailed(): void {
+  if (locatingMaterial.value) return exitMaterial();
   if (store.lastErrorCode === "DOCUMENT_FOLDER_IMPORT_FAILED") service.importFiles(props.scope, "folder", folder.value);
   else if (store.retryImport || ["DOCUMENT_SOURCE_TOO_LARGE", "DOCUMENT_IMPORT_FAILED", "DOCUMENT_DROP_OBJECTS_MISSING"].includes(store.lastErrorCode ?? "")) {
     service.importFiles(props.scope, undefined, folder.value);
@@ -172,6 +186,7 @@ function formatPendingSize(bytes: number): string {
 }
 
 function requestList(): void {
+  if (locatingMaterial.value) return;
   store.setAuthorityFilter("workspace");
   store.beginLoad();
   service.list(props.scope, "workspace", currentQuery());
@@ -272,6 +287,7 @@ const cutEntries = ref<{ documentId: string; expectedRevisionId: string; expecte
 const folderOptions = computed(() => [{ label: t("files.folder.all"), value: "/" }, { label: t("files.folder.root"), value: "" },
   ...folders.value.map(value => ({ label: value, value }))]);
 watch(() => [session.activeWorkspaceId, session.sessionEpoch], () => {
+  locatingMaterial.value = false;
   browsingFolder.value = "/";
   folders.value = [];
   folderName.value = null;
@@ -307,7 +323,7 @@ type Transfer = "copy" | "cut" | "export" | "paste";
 const transferBusy = ref(false);
 const transferMessage = ref("");
 async function transfer(action: Transfer, entry?: DocumentEntry): Promise<void> {
-  if (transferBusy.value) return;
+  if (transferBusy.value || (locatingMaterial.value && action === "paste")) return;
   const handles = action === "paste" ? [] : entry && !store.selectedHandles.includes(entry.entryHandle)
     ? [entry.entryHandle] : [...store.selectedHandles];
   if (action !== "paste" && !handles.length) return;
@@ -476,6 +492,7 @@ function isExternalFileDrag(event: DragEvent): boolean {
 function onDragEnter(event: DragEvent): void {
   if (!isExternalFileDrag(event)) return;
   event.preventDefault();
+  if (locatingMaterial.value) return;
   dropDepth.value += 1;
   dropActive.value = true;
 }
@@ -483,7 +500,7 @@ function onDragEnter(event: DragEvent): void {
 function onDragOver(event: DragEvent): void {
   if (!isExternalFileDrag(event)) return;
   event.preventDefault();
-  if (event.dataTransfer) event.dataTransfer.dropEffect = "copy";
+  if (event.dataTransfer) event.dataTransfer.dropEffect = locatingMaterial.value ? "none" : "copy";
 }
 
 function onDragLeave(event: DragEvent): void {
@@ -497,6 +514,7 @@ function onExternalDrop(event: DragEvent): void {
   event.preventDefault();
   dropDepth.value = 0;
   dropActive.value = false;
+  if (locatingMaterial.value) return;
   // Enumerate only to obtain the DOM File objects required by WebView2's
   // additionalObjects channel. Never read File.path, name, bytes, or base64.
   const files = Array.from(event.dataTransfer?.files ?? []);
@@ -546,7 +564,14 @@ watch(
     @dragleave="onDragLeave"
     @drop="onExternalDrop"
   >
-    <header class="file-toolbar">
+    <header v-if="locatingMaterial" class="file-toolbar" data-testid="material-location">
+      <NButton size="small" data-testid="material-return" @click="exitMaterial">{{ t("materials.return") }}</NButton>
+      <strong>{{ t("materials.location") }}</strong>
+      <span v-if="!renewingGrants && store.primaryEntry" class="material-path" :title="store.primaryEntry.relativePath">
+        {{ store.primaryEntry.relativePath }}
+      </span>
+    </header>
+    <header v-else class="file-toolbar">
       <div class="file-query-builder" data-testid="file-query-builder">
         <NInput :value="store.query" clearable size="small" class="file-search" :input-props="{ 'aria-label': t('files.search') }" :placeholder="t('files.search')" @update:value="store.setQuery">
           <template #prefix><NIcon :size="15"><Search /></NIcon></template>
@@ -574,7 +599,7 @@ watch(
     <div v-if="store.phase === 'failed' && store.entries.length" class="file-error" role="alert">
       <span>{{ store.lastError }}</span><NButton text size="tiny" @click="retryFailed">{{ t("files.retry") }}</NButton>
     </div>
-    <div class="file-selection-actions" :inert="renewingGrants || undefined">
+    <div v-if="!locatingMaterial" class="file-selection-actions" :inert="renewingGrants || undefined">
       <template v-if="session.fileHistoryEnabled">
         <label>{{ t("files.folder.destination") }}</label>
         <NSelect v-model:value="browsingFolder" size="small" class="destination-folder" :aria-label="t('files.folder.destination')" :options="folderOptions" />
@@ -626,7 +651,7 @@ watch(
           <span><NIcon :size="22"><Files /></NIcon></span>
           <strong>{{ store.query ? t("files.search.empty") : t("files.empty") }}</strong>
           <p>{{ store.query ? t("files.search.emptyHint") : t("files.emptyHint") }}</p>
-          <NButton v-if="!store.query" size="small" type="primary" @click="service.importFiles(scope, undefined, folder)">{{ t("files.import") }}</NButton>
+          <NButton v-if="!locatingMaterial && !store.query" size="small" type="primary" @click="service.importFiles(scope, undefined, folder)">{{ t("files.import") }}</NButton>
         </div>
         <DocumentList
           v-else
@@ -638,7 +663,7 @@ watch(
           @select-all="store.selectAllVisible"
           @open="service.open($event.entryHandle)"
           @preview="service.preview($event.entryHandle)"
-          @context="(entry, point) => menu = { entry, ...point }"
+          @context="(entry, point) => { if (!locatingMaterial) menu = { entry, ...point }; }"
           @drag-out="service.dragOut($event.entryHandle)"
         />
         <div v-if="store.nextCursor" class="file-pagination">
@@ -845,6 +870,7 @@ watch(
 </template>
 
 <style scoped>
+.material-path { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .file-workspace { display: flex; flex-direction: column; height: 100%; min-width: 0; background: var(--vt-bg); }
 .file-toolbar { display: flex; flex-wrap: wrap; padding-block: 6px; flex: 0 0 auto; min-height: 46px; align-items: center; gap: 8px; padding: 0 10px; border-bottom: 1px solid var(--vt-border); background: var(--vt-bg); }
 .file-search { width: 100%; min-width: 0; }

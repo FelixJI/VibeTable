@@ -2064,6 +2064,7 @@ onBeforeUnmount(() => pluginPrintScope.dispose());
           :workspace-scope="recordLinkScope"
           @locate-record="locateDocumentReference"
           @locate-material="locateMaterial"
+          @exit-material="workspaceSearchNavigation.retire()"
           @refresh-documents="documentWorkspaceService.refreshChangedDocuments"
           @intent="documentWorkspaceService.dispatch"
           @workspace-v2-action="workspaceSessionUi.execute"
