@@ -515,6 +515,12 @@ func TestConflictPinRecheckedUnderCoordinatorBeforeExternalCommit(t *testing.T) 
 	if err := service.ValidateConflictPin(ctx, pin, nil); err != nil {
 		t.Fatal(err)
 	}
+	if err := service.ValidateConflictPin(ctx, pin, map[string]bool{testDocumentOne: true}); !errors.Is(err, ErrDocumentDeleted) {
+		t.Fatalf("selection removed signed document but its pin was accepted: %v", err)
+	}
+	if err := service.ValidateDocumentLink(ctx, "ffffffff-ffff-4fff-8fff-ffffffffffff", pin.DocumentID, &pin.RevisionID, true); !errors.Is(err, ErrDocumentNotFound) {
+		t.Fatalf("pin resolved outside workspace: %v", err)
+	}
 	applier, err := NewConflictApplier(service, store)
 	if err != nil {
 		t.Fatal(err)
@@ -552,5 +558,38 @@ func TestConflictPinRecheckedUnderCoordinatorBeforeExternalCommit(t *testing.T) 
 	}
 	if err = service.ValidateDocumentLink(ctx, testWorkspaceID, testDocumentOne, &pin.RevisionID, true); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestConflictPrepareRetryWithReorderedMaterialPins(t *testing.T) {
+	ctx := context.Background()
+	service, _, store, _ := newPersistentConflictFixture(t)
+	defer store.Close()
+	applier, err := NewConflictApplier(service, store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	op := "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+	first := ConflictPin{DocumentID: testDocumentOne, RevisionID: "11111111-1111-4111-8111-111111111111"}
+	second := ConflictPin{DocumentID: testDocumentOne, RevisionID: "22222222-2222-4222-8222-222222222222"}
+	signed := ConflictPin{DocumentID: testDocumentTwo, RevisionID: "33333333-3333-4333-8333-333333333333"}
+	prepare := func(pins ...ConflictPin) (ConflictStage, error) {
+		return applier.Prepare(ctx, ConflictStage{
+			PlanID: "cccccccc-cccc-4ccc-8ccc-cccccccccccc", OperationID: op,
+			External: json.RawMessage(`{"formatVersion":1}`), RequiredPins: pins,
+			OperationReceipt:    conflictOperationReceipt(op, []string{"local", "replica"}),
+			RecoverySnapshotIDs: []string{"local", "replica"},
+		})
+	}
+	original, err := prepare(signed, second, first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	retry, err := prepare(first, second, signed)
+	if err != nil || retry.StageID != original.StageID {
+		t.Fatalf("reordered retry: %v, %v", retry, err)
+	}
+	if _, err := prepare(first, signed); err == nil {
+		t.Fatal("retry dropped a required revision")
 	}
 }
