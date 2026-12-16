@@ -111,8 +111,21 @@ describe("FileWorkspaceView", () => {
     await flushPromises();
     const original = wrapper.emitted("intent")!.at(-1)![0];
     expect(original).toMatchObject({ query: { folder: "A", filters: [{ value: "draft" }] } });
+    store.setEntries([entry({ entryHandle: "source", documentId: "source", displayName: "signed.pdf", relativePath: "A/signed.pdf" })]);
+    store.selectAt(0);
+    await flushPromises();
     wrapper.getComponent(DocumentInspector).vm.$emit("locateMaterial", "target", "revision");
-    store.setEntries([entry({ entryHandle: "result", documentId: "target", displayName: "signed.pdf", relativePath: "B/signed.pdf" })]);
+    await flushPromises();
+    expect(wrapper.getComponent(DocumentInspector).props("entry")).toBeNull();
+    expect(wrapper.find(".history-panel").exists()).toBe(false);
+    store.setFailed("timeout");
+    await flushPromises();
+    expect(wrapper.find(".inspector-heading").exists()).toBe(false);
+    expect(wrapper.get('[role="alert"]').text()).toContain("timeout");
+    await wrapper.get('[data-testid="material-retry"]').trigger("click");
+    expect(wrapper.emitted("locateMaterial")).toEqual([["target", "revision"], ["target", "revision"]]);
+    store.setEntries([entry({ entryHandle: "result", documentId: "target", capabilities: ["history"],
+      displayName: "signed.pdf", relativePath: "B/signed.pdf" })]);
     store.selectAt(0);
     await flushPromises();
     expect(wrapper.get('[data-testid="material-location"]').text()).toContain("B/signed.pdf");

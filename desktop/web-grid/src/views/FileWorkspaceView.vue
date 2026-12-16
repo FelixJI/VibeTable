@@ -89,9 +89,19 @@ function dragDivider(event: PointerEvent): void {
 const renewingGrants = ref(false);
 // Exact UUID lookup temporarily replaces the browser query. Keep the original
 // controls intact, but never apply their hidden destination to a located file.
-const locatingMaterial = ref(false);
+const materialTarget = ref<{ documentId: string; revisionId: string } | null>(null);
+const locatingMaterial = computed(() => materialTarget.value !== null);
+const locatedEntry = computed(() => {
+  const target = materialTarget.value;
+  const entry = store.primaryEntry;
+  if (!target) return entry;
+  if (renewingGrants.value || store.phase !== "ready" || entry?.documentId !== target.documentId ||
+      entry.status !== "active" || !entry.capabilities.includes("history")) return null;
+  return entry;
+});
+const locatingPending = computed(() => store.phase !== "failed" && (renewingGrants.value || store.phase === "loading"));
 function exitMaterial(): void {
-  locatingMaterial.value = false;
+  materialTarget.value = null;
   emit("exitMaterial");
   renewingGrants.value = true;
   requestList();
@@ -101,7 +111,8 @@ function renewGrants(documentId?: string, revisionId?: string): void {
   renewingGrants.value = true;
   if (documentId && revisionId) {
     if (queryTimer) clearTimeout(queryTimer);
-    locatingMaterial.value = true;
+    materialTarget.value = { documentId, revisionId };
+    store.beginLoad();
     emit("locateMaterial", documentId, revisionId);
   } else emit("refreshDocuments");
 }
@@ -110,7 +121,7 @@ watch(() => store.phase, phase => {
 }, { flush: "sync" });
 
 function retryFailed(): void {
-  if (locatingMaterial.value) return exitMaterial();
+  if (materialTarget.value) return renewGrants(materialTarget.value.documentId, materialTarget.value.revisionId);
   if (store.lastErrorCode === "DOCUMENT_FOLDER_IMPORT_FAILED") service.importFiles(props.scope, "folder", folder.value);
   else if (store.retryImport || ["DOCUMENT_SOURCE_TOO_LARGE", "DOCUMENT_IMPORT_FAILED", "DOCUMENT_DROP_OBJECTS_MISSING"].includes(store.lastErrorCode ?? "")) {
     service.importFiles(props.scope, undefined, folder.value);
@@ -287,7 +298,7 @@ const cutEntries = ref<{ documentId: string; expectedRevisionId: string; expecte
 const folderOptions = computed(() => [{ label: t("files.folder.all"), value: "/" }, { label: t("files.folder.root"), value: "" },
   ...folders.value.map(value => ({ label: value, value }))]);
 watch(() => [session.activeWorkspaceId, session.sessionEpoch], () => {
-  locatingMaterial.value = false;
+  materialTarget.value = null;
   browsingFolder.value = "/";
   folders.value = [];
   folderName.value = null;
@@ -567,8 +578,8 @@ watch(
     <header v-if="locatingMaterial" class="file-toolbar" data-testid="material-location">
       <NButton size="small" data-testid="material-return" @click="exitMaterial">{{ t("materials.return") }}</NButton>
       <strong>{{ t("materials.location") }}</strong>
-      <span v-if="!renewingGrants && store.primaryEntry" class="material-path" :title="store.primaryEntry.relativePath">
-        {{ store.primaryEntry.relativePath }}
+      <span v-if="locatedEntry" class="material-path" :title="locatedEntry.relativePath">
+        {{ locatedEntry.relativePath }}
       </span>
     </header>
     <header v-else class="file-toolbar">
@@ -596,7 +607,14 @@ watch(
       </div>
     </header>
 
-    <div v-if="store.phase === 'failed' && store.entries.length" class="file-error" role="alert">
+    <div v-if="locatingMaterial && !locatedEntry" class="file-empty">
+      <span v-if="locatingPending" role="status">{{ t("history.loading") }}</span>
+      <template v-else>
+        <span role="alert">{{ store.lastError || t("recordLinks.documentUnavailable") }}</span>
+        <NButton size="small" data-testid="material-retry" @click="retryFailed">{{ t("files.retry") }}</NButton>
+      </template>
+    </div>
+    <div v-else-if="store.phase === 'failed' && store.entries.length" class="file-error" role="alert">
       <span>{{ store.lastError }}</span><NButton text size="tiny" @click="retryFailed">{{ t("files.retry") }}</NButton>
     </div>
     <div v-if="!locatingMaterial" class="file-selection-actions" :inert="renewingGrants || undefined">
@@ -634,7 +652,7 @@ watch(
       </div>
     </NAlert>
 
-    <div ref="fileBody" class="file-body" :inert="renewingGrants || undefined" :style="{ '--inspector-width': inspectorWidth + 'px' }">
+    <div v-show="!locatingMaterial || locatedEntry" ref="fileBody" class="file-body" :inert="renewingGrants || undefined" :style="{ '--inspector-width': inspectorWidth + 'px' }">
       <div v-if="dropActive" class="external-drop-zone" data-testid="external-drop-zone">
         <span><NIcon :size="24"><FilePlus2 /></NIcon></span>
         <strong>{{ t("files.drop.title") }}</strong>
@@ -686,15 +704,15 @@ watch(
         @pointerdown="($event.currentTarget as HTMLElement).setPointerCapture($event.pointerId)" @pointermove="dragDivider"
         @keydown.left.prevent="resizeInspector(inspectorWidth + 20)" @keydown.right.prevent="resizeInspector(inspectorWidth - 20)" />
       <DocumentInspector
-        :entry="store.primaryEntry"
+        :entry="locatedEntry"
         :active-tab="store.inspectorTab"
         :history-only="locatingMaterial"
         :busy="protection.busyOperation !== null"
         :workspace-scope="props.workspaceScope"
         :read-only="session.enabled && (session.isTransitioning || !(session.writable || session.provisional))"
-        :revision-tree="currentRevisionTree"
+        :revision-tree="locatedEntry ? currentRevisionTree : null"
         :history-loading="historyTreeLoading"
-        :requested-revision-id="props.requestedRevisionId"
+        :requested-revision-id="materialTarget?.revisionId ?? props.requestedRevisionId"
         :diff-phase="store.diffPhase"
         :diff-result="store.diffResult"
         :diff-changes="store.diffChanges"
