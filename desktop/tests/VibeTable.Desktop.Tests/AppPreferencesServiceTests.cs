@@ -192,6 +192,14 @@ public sealed class AppPreferencesServiceTests
             out AppSettingsPreferencesPatch? patch));
         Assert.AreEqual(new AppSettingsPreferencesPatch(true, false), patch);
         Assert.IsTrue(ParsePatch(
+            "{\"updateProxy\":\"auto\"}",
+            out patch));
+        Assert.AreEqual(AppSettingsUpdateProxyOption.Auto, patch!.UpdateProxy);
+        Assert.IsTrue(ParsePatch(
+            "{\"updateProxy\":\"ghFastTop\"}",
+            out patch));
+        Assert.AreEqual(AppSettingsUpdateProxyOption.GhFastTop, patch!.UpdateProxy);
+        Assert.IsTrue(ParsePatch(
             "{\"updateProxy\":\"custom\",\"customUpdateProxyUrl\":\"https://proxy.example/\"}",
             out patch));
         Assert.AreEqual(AppSettingsUpdateProxyOption.Custom, patch!.UpdateProxy);

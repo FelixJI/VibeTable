@@ -13,6 +13,16 @@
       "valid": true
     },
     {
+      "id": "valid-proxy-auto",
+      "raw": "{\"updateProxy\":\"auto\"}",
+      "valid": true
+    },
+    {
+      "id": "valid-proxy-ghfast-top",
+      "raw": "{\"updateProxy\":\"ghFastTop\"}",
+      "valid": true
+    },
+    {
       "id": "valid-adopt-alone",
       "raw": "{\"adoptLegacyTheme\":\"system\"}",
       "valid": true
@@ -137,6 +147,11 @@
     {
       "id": "valid-theme-null",
       "raw": "{\"minimizeToTrayOnClose\":false,\"startWithWindows\":false,\"portableMode\":false,\"updateProxy\":\"direct\",\"customUpdateProxyUrl\":\"\",\"theme\":null,\"effectiveTheme\":\"light\",\"highContrast\":false}",
+      "valid": true
+    },
+    {
+      "id": "valid-proxy-auto-result",
+      "raw": "{\"minimizeToTrayOnClose\":false,\"startWithWindows\":false,\"portableMode\":false,\"updateProxy\":\"auto\",\"customUpdateProxyUrl\":\"\",\"theme\":null,\"effectiveTheme\":\"light\",\"highContrast\":false}",
       "valid": true
     },
     {

@@ -9,14 +9,16 @@ export const THEME_PREFERENCES: readonly ThemePreference[] = [
 ];
 
 export const UPDATE_PROXY_IDS: readonly UpdateProxyId[] = [
+  "auto",
   "direct",
-  "ghproxyNet",
   "ghProxyCom",
+  "ghFastTop",
+  "ghproxyNet",
   "custom",
 ];
 
 export type ThemePreference = "light" | "dark" | "system";
-export type UpdateProxyId = "direct" | "ghproxyNet" | "ghProxyCom" | "custom";
+export type UpdateProxyId = "auto" | "direct" | "ghProxyCom" | "ghFastTop" | "ghproxyNet" | "custom";
 export type EffectiveBaseTheme = "light" | "dark";
 
 export interface AppPreferences {
@@ -89,7 +91,7 @@ export function isThemePreference(value: unknown): value is ThemePreference {
   return value === "light" || value === "dark" || value === "system";
 }
 export function isUpdateProxyId(value: unknown): value is UpdateProxyId {
-  return value === "direct" || value === "ghproxyNet" || value === "ghProxyCom" || value === "custom";
+  return value === "auto" || value === "direct" || value === "ghProxyCom" || value === "ghFastTop" || value === "ghproxyNet" || value === "custom";
 }
 export function isEffectiveBaseTheme(value: unknown): value is EffectiveBaseTheme {
   return value === "light" || value === "dark";

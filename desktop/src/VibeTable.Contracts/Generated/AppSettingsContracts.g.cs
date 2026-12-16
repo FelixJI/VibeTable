@@ -34,14 +34,16 @@ public static class AppSettingsThemeOption
 /// <summary>Wire values of the updateProxy enum family.</summary>
 public static class AppSettingsUpdateProxyOption
 {
+    public const string Auto = "auto";
     public const string Direct = "direct";
-    public const string GhproxyNet = "ghproxyNet";
     public const string GhProxyCom = "ghProxyCom";
+    public const string GhFastTop = "ghFastTop";
+    public const string GhproxyNet = "ghproxyNet";
     public const string Custom = "custom";
 
-    public static readonly string[] Values = [Direct, GhproxyNet, GhProxyCom, Custom];
+    public static readonly string[] Values = [Auto, Direct, GhProxyCom, GhFastTop, GhproxyNet, Custom];
 
-    public static bool IsKnown(string? value) => value is Direct or GhproxyNet or GhProxyCom or Custom;
+    public static bool IsKnown(string? value) => value is Auto or Direct or GhProxyCom or GhFastTop or GhproxyNet or Custom;
 }
 
 /// <summary>Host -> web preferences projection shared by get/update replies.</summary>

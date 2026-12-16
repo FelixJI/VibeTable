@@ -257,9 +257,11 @@ public sealed class GitHubPluginPackageSourceTests
     }
 
     [TestMethod]
+    [DataRow(AppSettingsUpdateProxyOption.Auto, RepoDownload)]
     [DataRow(AppSettingsUpdateProxyOption.Direct, RepoDownload)]
-    [DataRow(AppSettingsUpdateProxyOption.GhproxyNet, "https://ghproxy.net/" + RepoDownload)]
     [DataRow(AppSettingsUpdateProxyOption.GhProxyCom, "https://gh-proxy.com/" + RepoDownload)]
+    [DataRow(AppSettingsUpdateProxyOption.GhFastTop, "https://ghfast.top/" + RepoDownload)]
+    [DataRow(AppSettingsUpdateProxyOption.GhproxyNet, "https://ghproxy.net/" + RepoDownload)]
     [DataRow(AppSettingsUpdateProxyOption.Custom, "https://mirror.example/" + RepoDownload)]
     public async Task WithoutAPastedMirrorTheGitHubAssetFollowsTheConfiguredProxy(
         string proxy,

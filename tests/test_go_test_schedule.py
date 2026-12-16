@@ -177,7 +177,7 @@ def test_rejects_diagnostic_environment_without_starting_app(
 
 
 def _results(tests: tuple[str, ...]) -> str:
-    events = []
+    events: list[dict[str, str]] = []
     for test in tests:
         events.extend(
             (
@@ -295,3 +295,27 @@ def test_narrow_retry_repeats_only_the_failed_non_app_command(
         if output == CLEANUP
         else [(command, "remaining")]
     )
+
+
+def test_worker_log_keeps_early_failure_and_final_status(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    log = tmp_path / "app-worker-2.log"
+    log.write_text(
+        "\x16=== RUN   TestEarly\n"
+        "    app_test.go:12: mismatch\n"
+        "\x16    --- FAIL: TestEarly/part (0.01s)\n"
+        "\x16--- FAIL: TestEarly (0.01s)\n"
+        + "\x16--- PASS: TestUnrelated (0.01s)\n" * 150
+        + "\x16FAIL\n",
+        encoding="utf-8",
+    )
+
+    schedule._show_output(log, tail=True)
+
+    output = capsys.readouterr().out
+    assert "app_test.go:12: mismatch" in output
+    assert output.count("--- FAIL: TestEarly/part") == 1
+    assert output.endswith("FAIL\n")
+    assert "\x16" not in output
+    assert output.count("TestUnrelated") < 150

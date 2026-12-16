@@ -9,7 +9,7 @@ namespace VibeTable.Desktop.Services;
 internal sealed record AppPreferences(
     bool MinimizeToTrayOnClose,
     bool StartWithWindows,
-    string UpdateProxy = AppSettingsUpdateProxyOption.Direct,
+    string UpdateProxy = AppSettingsUpdateProxyOption.Auto,
     string? CustomUpdateProxyUrl = null,
     string? Theme = null,
     bool PortableMode = false)
@@ -25,7 +25,7 @@ internal sealed record PersistedAppPreferences(
 {
     public static PersistedAppPreferences Default { get; } = new(
         false,
-        AppSettingsUpdateProxyOption.Direct,
+        AppSettingsUpdateProxyOption.Auto,
         null);
 }
 
@@ -64,7 +64,7 @@ internal sealed class JsonAppPreferencesStore : IAppPreferencesStore
             }
             string proxy = AppSettingsUpdateProxyOption.IsKnown(stored.UpdateProxy ?? "")
                 ? stored.UpdateProxy!
-                : AppSettingsUpdateProxyOption.Direct;
+                : AppSettingsUpdateProxyOption.Auto;
             // An unknown or corrupt theme falls back to "not configured"
             // (null) instead of blocking startup; every other preference
             // keeps its stored value under the same safe-load rule.
@@ -173,7 +173,7 @@ internal sealed class AppPreferencesService
     {
         bool minimizeToTrayOnClose = false;
         bool startWithWindows = false;
-        string updateProxy = AppSettingsUpdateProxyOption.Direct;
+        string updateProxy = AppSettingsUpdateProxyOption.Auto;
         string? customUpdateProxyUrl = null;
         string? theme = null;
         try
