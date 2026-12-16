@@ -230,6 +230,43 @@ describe("version materials in the document inspector", () => {
     wrapper.unmount();
   });
 
+  it("keeps a draft bound to its original file off-page until the workspace epoch changes", async () => {
+    const { request } = host();
+    const { wrapper } = inspector();
+    await click("groups-toggle");
+    await click("group-edit");
+    await get("group-title").get("input").setValue("Second page");
+    await wrapper.setProps({ entry: null });
+    await wrapper.setProps({ entry: pdf });
+    expect(get("groups").text()).toContain(entry.relativePath);
+    expect((get("group-title").get("input").element as HTMLInputElement).value).toBe("Second page");
+    await click("group-save");
+    expect(request).toHaveBeenCalledWith("materialGroup.commit", expect.objectContaining({
+      expectedRevision: "cas-1", group: expect.objectContaining({ title: "Second page", groupId: snapshot.group.groupId }),
+    }));
+    expect(request).toHaveBeenLastCalledWith("document.listRequested", expect.anything());
+    expect(request.mock.calls.filter(([name]) => name === "materialGroup.listByDocument").at(-1)?.[1].documentId).toBe(entry.documentId);
+    await click("group-edit");
+    await wrapper.setProps({ entry: null, workspaceScope: "b:2" });
+    await flushPromises();
+    expect(body().find(selector("groups")).exists()).toBe(false);
+    wrapper.unmount();
+  });
+
+  it("rechecks the pinned MIME and version if opening discovers a newer effective revision", async () => {
+    const { request, readTree } = host();
+    const { wrapper } = inspector();
+    await click("groups-toggle");
+    const latest = { ...pdf, effectiveRevisionId: uuid(22), formalVersion: 2, versionLabel: "V2" };
+    request.mockResolvedValueOnce({ entries: [{ ...latest, currentRevision: "V2", entryHandle: "new" }], nextCursor: null });
+    readTree.mockResolvedValueOnce({ ...history(latest), revisions: [...history(pdf).revisions, ...history(latest).revisions] });
+    await click("open", 2);
+    expect(row(2).get(selector("review")).text()).toContain("V2");
+    expect(row(2).get(selector("version")).text()).toContain("V1");
+    expect(row(2).get(selector("open")).attributes("disabled")).toBeUndefined();
+    wrapper.unmount();
+  });
+
   it("preserves edits when a member disappears between selection and save", async () => {
     const { request } = host();
     const { wrapper } = inspector();

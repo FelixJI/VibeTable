@@ -12,7 +12,13 @@ import {
   describeMember, materialPurposes, memberKey, needsConfirmation, pairIdentity, sameMember, type MaterialFile,
 } from "./materialMembers";
 
-const props = defineProps<{ entry: DocumentEntry; readOnly?: boolean }>();
+const props = defineProps<{
+  anchor: Pick<DocumentEntry, "documentId" | "relativePath">;
+  selection: DocumentEntry | null;
+  readOnly?: boolean;
+}>();
+const anchorPath = computed(() => props.selection?.documentId === props.anchor.documentId
+  ? props.selection.relativePath : props.anchor.relativePath);
 const emit = defineEmits<{
   close: [refreshDocuments: boolean];
   locate: [documentId: string, revisionId: string];
@@ -45,8 +51,8 @@ const cards = computed(() => {
     rows: group.members.map(member => describeMember(member, files.value.get(member.documentId), !!lookupFailure.value)),
   }));
 });
-const anchorId = computed(() => !original.value && !draft.value?.members.some(item => item.documentId === props.entry.documentId)
-  ? props.entry.documentId : undefined);
+const anchorId = computed(() => !original.value && !draft.value?.members.some(item => item.documentId === props.anchor.documentId)
+  ? props.anchor.documentId : undefined);
 const confirmPair = computed(() => !!draft.value && needsConfirmation(draft.value.members));
 const pair = computed(() => cards.value[0]?.rows.filter(({ member }) => member.representative || member.purpose === "signed"));
 const canSave = computed(() => {
@@ -90,6 +96,20 @@ function remember(document: DocumentBridgeEntry, revisions?: readonly FileRevisi
   });
 }
 
+async function resolveHistory(document: DocumentBridgeEntry, members: readonly MaterialMember[], current: () => boolean): Promise<void> {
+  if (!hasRevisionGrant(document) || !document.capabilities.includes("history") || !members.some(member =>
+    member.documentId === document.documentId && member.revisionId !== document.effectiveRevisionId)) {
+    remember(document);
+    return;
+  }
+  try {
+    const revisions = await service.listRevisions(document);
+    if (current()) remember(document, revisions);
+  } catch (error) {
+    if (current()) remember(document, undefined, message(error));
+  }
+}
+
 async function readPage(start: number): Promise<void> {
   const request = ++generation;
   const current = () => !disposed && request === generation;
@@ -101,7 +121,7 @@ async function readPage(start: number): Promise<void> {
   total.value = 0;
   offset.value = start;
   try {
-    const page = await service.listMaterialGroups({ documentId: props.entry.documentId, offset: start, limit: pageSize });
+    const page = await service.listMaterialGroups({ documentId: props.anchor.documentId, offset: start, limit: pageSize });
     if (!current()) return;
     if (start > 0 && start >= page.total) {
       await readPage(Math.max(0, Math.floor((page.total - 1) / pageSize) * pageSize));
@@ -118,15 +138,7 @@ async function readPage(start: number): Promise<void> {
     // document with older pins, never by comparing version numbers or paths.
     for (const document of documents.values()) {
       if (!current()) return;
-      if (hasRevisionGrant(document) && document.capabilities.includes("history") && members.some(member =>
-        member.documentId === document.documentId && member.revisionId !== document.effectiveRevisionId)) {
-        try {
-          const revisions = await service.listRevisions(document);
-          if (current()) remember(document, revisions);
-        } catch (error) {
-          if (current()) remember(document, undefined, message(error));
-        }
-      } else remember(document);
+      await resolveHistory(document, members, current);
     }
   } catch (error) {
     if (!current()) return;
@@ -245,7 +257,12 @@ async function open(member: MaterialMember): Promise<void> {
     const fresh = await service.openLink(member, current);
     if (!fresh || !current()) return;
     const prior = files.value.get(member.documentId);
-    files.value = new Map(files.value).set(member.documentId, { ...prior, document: fresh });
+    if (prior?.document.effectiveRevisionId !== fresh.effectiveRevisionId) {
+      await resolveHistory(fresh, items.value.flatMap(item => item.group.members), current);
+      if (!current()) return;
+    } else {
+      files.value = new Map(files.value).set(member.documentId, { ...prior, document: fresh });
+    }
     success.value = t("materials.opened");
   } catch (error) {
     if (current()) operationError.value = `${t("recordLinks.openPinnedFailed")} ${message(error)}`;
@@ -255,7 +272,7 @@ async function open(member: MaterialMember): Promise<void> {
 }
 
 // A shared list refresh is invalidation, not evidence that an off-page member is missing.
-watch(() => props.entry, () => {
+watch(() => props.selection, () => {
   if (disposed) return;
   if (draft.value || saving.value) {
     projectionChanged.value = true;
@@ -274,7 +291,7 @@ void readPage(0);
     @update:show="visible => { if (!visible) close(); }">
     <section ref="panel" class="materials" data-testid="material-groups" :aria-busy="blocked">
       <header>
-        <strong>{{ entry.relativePath }}</strong>
+        <strong>{{ anchorPath }}</strong>
         <div v-if="!draft" class="actions">
           <NButton size="small" data-testid="material-refresh" :disabled="blocked" @click="refresh(offset)">{{ t("files.refresh") }}</NButton>
           <NButton size="small" type="primary" data-testid="material-group-new" :disabled="blocked || readOnly || !!failure"

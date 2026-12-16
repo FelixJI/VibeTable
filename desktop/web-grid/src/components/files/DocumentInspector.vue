@@ -46,9 +46,11 @@ const availableTabs = computed<InspectorTab[]>(() =>
 const previewTabElement = ref<HTMLButtonElement | null>(null);
 const historyTabElement = ref<HTMLButtonElement | null>(null);
 const referencesExpanded = ref(false);
-const materialsExpanded = ref(false);
-watch([() => props.workspaceScope, () => props.entry?.documentId], () => {
-  materialsExpanded.value = false;
+// A list refresh can retire the whole page while the modal owns a draft.
+// Retain only the anchor identity and display path, never the retired grant.
+const materialAnchor = ref<Pick<DocumentEntry, "documentId" | "relativePath"> | null>(null);
+watch(() => props.workspaceScope, () => {
+  materialAnchor.value = null;
 }, { flush: "sync" });
 
 const emit = defineEmits<{
@@ -131,6 +133,10 @@ async function moveTab(event: KeyboardEvent, currentTab: InspectorTab): Promise<
       </button>
     </div>
 
+    <MaterialGroups v-if="materialAnchor && workspaceScope" :key="workspaceScope"
+      :anchor="materialAnchor" :selection="entry" :read-only="readOnly"
+      @close="refresh => { materialAnchor = null; if (refresh) emit('refreshDocuments'); }"
+      @locate="(doc, revision) => { materialAnchor = null; emit('locateMaterial', doc, revision); }" />
     <div v-if="!entry" class="inspector-empty">
       <span><NIcon :size="23"><FileQuestion /></NIcon></span>
       <strong>{{ t("files.inspector.empty") }}</strong>
@@ -144,14 +150,10 @@ async function moveTab(event: KeyboardEvent, currentTab: InspectorTab): Promise<
         <div v-if="workspaceScope" class="inspector-links">
           <NButton size="tiny" data-testid="document-references-toggle" :aria-expanded="referencesExpanded"
             @click="referencesExpanded = !referencesExpanded">{{ t("recordLinks.references") }}</NButton>
-          <NButton size="tiny" data-testid="material-groups-toggle" aria-haspopup="dialog" :aria-expanded="materialsExpanded"
-            @click="materialsExpanded = true">{{ t("materials.title") }}</NButton>
+          <NButton size="tiny" data-testid="material-groups-toggle" aria-haspopup="dialog" :aria-expanded="!!materialAnchor"
+            @click="materialAnchor = { documentId: entry.documentId, relativePath: entry.relativePath }">{{ t("materials.title") }}</NButton>
         </div>
       </header>
-      <MaterialGroups v-if="materialsExpanded && workspaceScope" :key="`${workspaceScope}:${entry.documentId}`"
-        :entry="entry" :read-only="readOnly"
-        @close="refresh => { materialsExpanded = false; if (refresh) emit('refreshDocuments'); }"
-        @locate="(doc, revision) => { materialsExpanded = false; emit('locateMaterial', doc, revision); }" />
       <DocumentReferences v-if="referencesExpanded && workspaceScope"
         :key="workspaceScope" :entry="entry" :revision-tree="revisionTree" :workspace-scope="workspaceScope"
         @locate-record="(tableId, recordId) => emit('locateRecord', tableId, recordId)" />
