@@ -5,7 +5,7 @@ describe("record link revision MIME compatibility", () => {
   it.each([
     [".PDF", " Application/PDF ; version=1.7", true],
     [".pdf", "text/plain", false],
-    [".pdf", "application/octet-stream", true],
+    [".pdf", "application/octet-stream", false],
     [".csv", "text/csv", true],
     [".md", "text/markdown", true],
     [".json", "application/json", true],

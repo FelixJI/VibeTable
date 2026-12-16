@@ -1276,7 +1276,7 @@ func canPinRevision(relativePath, contentType string) bool {
 	ext := strings.ToLower(path.Ext(relativePath))
 	expected, supported := linkMediaTypes[ext]
 	actual, _, err := mime.ParseMediaType(contentType)
-	return supported && err == nil && (actual == expected || actual == "application/octet-stream" ||
+	return supported && err == nil && (actual == expected ||
 		(actual == "text/plain" && (ext == ".md" || ext == ".json" || ext == ".csv")))
 }
 

@@ -614,13 +614,16 @@ public sealed partial class WorkspaceDocumentOsAdapterTests
     }
 
     [TestMethod]
-    [DataRow(true)]
-    [DataRow(false)]
-    public async Task ImportUsesOneShotSidecarGrantAndNeverCopiesInDesktop(bool usePicker)
+    [DataRow(true, "report.txt", "text/plain")]
+    [DataRow(false, "report.txt", "text/plain")]
+    [DataRow(true, "report.JSON", "application/json")]
+    [DataRow(false, "report.md", "text/markdown")]
+    [DataRow(true, "report.unknown", "application/octet-stream")]
+    public async Task ImportUsesOneShotSidecarGrantAndNeverCopiesInDesktop(bool usePicker, string name, string expectedMime)
     {
         using var directory = new TemporaryDirectory();
         string workspaceRoot = Path.Combine(directory.Path, "workspace");
-        string source = Path.Combine(directory.Path, "report.txt");
+        string source = Path.Combine(directory.Path, name);
         Directory.CreateDirectory(Path.Combine(workspaceRoot, "files"));
         await File.WriteAllTextAsync(source, "authoritative input");
         var handler = new RecordingHandler(request =>
@@ -633,10 +636,10 @@ public sealed partial class WorkspaceDocumentOsAdapterTests
                 root.GetProperty("method").GetString());
             JsonElement parameters = root.GetProperty("params");
             Assert.AreEqual(
-                "report.txt",
+                name,
                 parameters.GetProperty("relativePath").GetString());
             Assert.AreEqual(
-                "text/plain",
+                expectedMime,
                 parameters.GetProperty("mimeType").GetString());
             string grantId = parameters.GetProperty("pathGrant").GetString()!;
             Assert.IsTrue(grantId.StartsWith(
@@ -651,8 +654,8 @@ public sealed partial class WorkspaceDocumentOsAdapterTests
                 Path.GetFullPath(source),
                 grant.RootElement.GetProperty("path").GetString());
             Assert.IsFalse(File.Exists(
-                Path.Combine(workspaceRoot, "files", "report.txt")));
-            return RpcSuccess(root, FileDocument("report.txt", 2));
+                Path.Combine(workspaceRoot, "files", name)));
+            return RpcSuccess(root, FileDocument(name, 2));
         });
         using WorkspaceV2HttpGateway gateway = Gateway(handler);
         using WorkspaceDocumentOsAdapter adapter = Adapter(
@@ -666,9 +669,9 @@ public sealed partial class WorkspaceDocumentOsAdapterTests
         Assert.IsNotNull(result);
 
         Assert.AreEqual(WorkspaceId, result.WorkspaceId);
-        Assert.AreEqual("report.txt", result.RelativePath);
+        Assert.AreEqual(name, result.RelativePath);
         Assert.IsFalse(File.Exists(
-            Path.Combine(workspaceRoot, "files", "report.txt")));
+            Path.Combine(workspaceRoot, "files", name)));
     }
 
     [TestMethod]

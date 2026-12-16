@@ -107,3 +107,21 @@ func TestPinRequiresSelectedRevisionTypeToMatchDocument(t *testing.T) {
 		t.Fatal("new selection must still check the current path")
 	}
 }
+
+func TestRenamedGenericObjectCannotBePinnedAsPDF(t *testing.T) {
+	f := newHistoryFixture(t)
+	ctx := t.Context()
+	first, err := f.service.Save(ctx, SaveRequest{Token: f.token, DocumentID: testDocumentOne, Path: "unknown.bin", Kind: RevisionFormal, Content: []byte("unknown"), MimeType: "application/octet-stream", CreatedBy: "test-user", DeviceID: testDeviceID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.service.Rename(ctx, f.token, testDocumentOne, "proof.pdf", &first.Revision.RevisionID); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.service.ValidateDocumentLink(ctx, testWorkspaceID, testDocumentOne, &first.Revision.RevisionID, false); err == nil {
+		t.Fatal("filename alone must not authorize a pin")
+	}
+	if err := f.service.ValidateDocumentLink(ctx, testWorkspaceID, testDocumentOne, nil, false); err != nil {
+		t.Fatal("lost legacy locator", err)
+	}
+}

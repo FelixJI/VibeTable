@@ -1193,23 +1193,16 @@ public sealed class WorkspaceDocumentOsAdapter : IWorkspaceDocumentCommands, IDi
         internal string ExtensionFor(string historicalMimeType)
         {
             string mime = historicalMimeType.Split(';', 2)[0].Trim().ToLowerInvariant();
-            // Generic imports cannot select a new suffix. Keep only the validated current one.
-            if (mime == "application/octet-stream" ||
-                (mime == "text/plain" && _current is ".md" or ".json" or ".csv"))
+            // A mutable filename cannot establish a format for an untyped object.
+            if (mime == "text/plain" && _current is ".md" or ".json" or ".csv")
                 return _current;
             if (_requireEffective)
-                return RevisionMime(_current) == mime ? _current : throw Unsupported();
+                return MimeTypeForExtension(_current) == mime ? _current : throw Unsupported();
 
             // A pin survives a rename or a change of format in a later revision.
-            return Array.Find(Extensions, extension => RevisionMime(extension) == mime) ?? throw Unsupported();
+            return Array.Find(Extensions, extension => MimeTypeForExtension(extension) == mime) ?? throw Unsupported();
         }
 
-        private static string? RevisionMime(string extension) => extension switch
-        {
-            ".md" => "text/markdown",
-            ".json" => "application/json",
-            _ => MimeTypeForExtension(extension),
-        };
 
         private static DocumentFileOperationException Unsupported()
             => new("不支持此文件类型。", "DOCUMENT_REVISION_TYPE_UNSUPPORTED");
@@ -1221,6 +1214,8 @@ public sealed class WorkspaceDocumentOsAdapter : IWorkspaceDocumentCommands, IDi
     private static string? MimeTypeForExtension(string extension)
         => extension switch
         {
+            ".md" => "text/markdown",
+            ".json" => "application/json",
             ".pdf" => "application/pdf",
             ".docx" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
             ".xlsx" => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",

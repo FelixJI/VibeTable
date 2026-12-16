@@ -10232,6 +10232,8 @@ async function checkLinkedVersions(page, recorder, runtime, document, pinned, fo
   recorder.check("restore creates a new effective revision without retargeting the pin",
     typeof third === "string" && third !== first && third !== second
       && tree.result?.effectiveRevisionId === third
+      && [first, second, third].every(id => tree.result.revisions.some(revision =>
+        revision.revisionId === id && revision.mimeType === "application/json"))
       && await pinned.getAttribute("data-revision-id") === first
       && await following.getAttribute("data-mode") === "follow",
     { first, second, third });
