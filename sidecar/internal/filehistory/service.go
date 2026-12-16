@@ -1306,6 +1306,16 @@ func (service *Service) OpenDiffPair(
 	historicalRevisionID string,
 	expectedEffectiveRevisionID string,
 ) (DiffPair, error) {
+	return service.openPair(ctx, documentID, historicalRevisionID, expectedEffectiveRevisionID, true)
+}
+
+// OpenLinkedRevision retains the effective metadata for the post-read CAS,
+// but only opens the requested immutable object, even when it is effective.
+func (service *Service) OpenLinkedRevision(ctx context.Context, documentID, historicalRevisionID, expectedEffectiveRevisionID string) (DiffPair, error) {
+	return service.openPair(ctx, documentID, historicalRevisionID, expectedEffectiveRevisionID, false)
+}
+
+func (service *Service) openPair(ctx context.Context, documentID, historicalRevisionID, expectedEffectiveRevisionID string, includeEffectiveContent bool) (DiffPair, error) {
 	if !validUUID(documentID) ||
 		!validUUID(historicalRevisionID) ||
 		!validUUID(expectedEffectiveRevisionID) {
@@ -1352,10 +1362,13 @@ func (service *Service) OpenDiffPair(
 	if err != nil {
 		return DiffPair{}, err
 	}
-	effectiveContent, err := service.repository.Open(ctx, effective.ObjectID)
-	if err != nil {
-		_ = historicalContent.Close()
-		return DiffPair{}, err
+	var effectiveContent io.ReadCloser
+	if includeEffectiveContent {
+		effectiveContent, err = service.repository.Open(ctx, effective.ObjectID)
+		if err != nil {
+			_ = historicalContent.Close()
+			return DiffPair{}, err
+		}
 	}
 	return DiffPair{
 		DocumentID:         documentID,

@@ -55,6 +55,21 @@ func TestDocumentLinkValidatesSelectedObjectAndWorkspace(t *testing.T) {
 	check(ctx, testWorkspaceID, nil, ErrStateCorrupt)
 	check(ctx, testWorkspaceID, pin, nil)
 	repo.content = ""
+	repo.failure = objectrepo.ErrNotFound
+	if _, err := history.OpenDiffPair(ctx, testDocumentOne, *pin, draft.Revision.RevisionID); !errors.Is(err, objectrepo.ErrNotFound) {
+		t.Fatalf("comparison must require the effective object: %v", err)
+	}
+	pair, err := history.OpenLinkedRevision(ctx, testDocumentOne, *pin, draft.Revision.RevisionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pair.HistoricalContent == nil || pair.EffectiveContent != nil || pair.EffectiveRevision.RevisionID != draft.Revision.RevisionID {
+		t.Fatalf("linked read must retain metadata only for the unrelated current object: %+v", pair)
+	}
+	if err := pair.Close(); err != nil {
+		t.Fatal(err)
+	}
+	repo.failure = nil
 	if _, err := history.Delete(ctx, f.token, testDocumentOne, &draft.Revision.RevisionID); err != nil {
 		t.Fatal(err)
 	}

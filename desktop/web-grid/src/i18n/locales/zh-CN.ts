@@ -264,6 +264,8 @@ export const messages: Record<string, string> = {
   "recordLinks.unreadable": "打开失败",
   "recordLinks.openUnconfirmed": "未收到匹配的打开结果。",
   "recordLinks.openContent": "打开内容",
+  "recordLinks.unsupported": "不支持此文件类型",
+  "recordLinks.unsupportedHint": "不支持此文件类型，无法打开版本内容或绑定修订。请选择 PDF、DOCX、XLSX、PPTX、TXT、CSV、PNG、JPG、JPEG、MD 或 JSON 文件。",
   "recordLinks.openFailed": "无法打开当前有效内容。",
   "recordLinks.openPinnedFailed": "无法打开固定修订，未改为打开当前版本。",
   "recordLinks.repairPinnedHint": "请为新文件重新选择固定修订。",

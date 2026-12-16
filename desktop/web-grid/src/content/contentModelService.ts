@@ -14,6 +14,9 @@ import { requestWorkspaceV2UiAction } from "@/services/workspaceV2UiPort";
 import { t } from "@/i18n";
 import { useHostBridge } from "@/services/bridgeContext";
 import { mutationRejectionMessage } from "@/services/notificationPolicy";
+import { supportsLinkContent } from "./linkVersions";
+
+const workspaceUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
 export class ContentModelClientError extends Error {
   constructor(readonly code: string, message: string, readonly path?: string) {
@@ -24,6 +27,14 @@ export class ContentModelClientError extends Error {
 
 export function useContentModelService() {
   const bridge = useHostBridge();
+
+  function listDocuments(query: FileDocumentQuery): Promise<DocumentListLoadedPayload> {
+    // A panel query must not replace the workspace file list or its selection.
+    return checked(bridge.request("document.listRequested", {
+      scope: { kind: "global" }, authority: "workspace", query,
+    }) as Promise<DocumentListLoadedPayload>);
+  }
+
   return {
     async loadProfile(tableId: string): Promise<ContentProfileSnapshot | null> {
       const result = await bridge.request("contentProfile.load", { tableId }) as ContentProfileSnapshot;
@@ -78,12 +89,7 @@ export function useContentModelService() {
     listLinksByDocument(request: RecordDocumentLinkByDocumentRequest): Promise<RecordDocumentLinkByDocumentResult> {
       return checked(bridge.request("recordDocumentLink.listByDocument", request));
     },
-    listDocuments(query: FileDocumentQuery): Promise<DocumentListLoadedPayload> {
-      // A panel query must not replace the workspace file list or its selection.
-      return checked(bridge.request("document.listRequested", {
-        scope: { kind: "global" }, authority: "workspace", query,
-      }) as Promise<DocumentListLoadedPayload>);
-    },
+    listDocuments,
     async listRevisions(document: DocumentBridgeEntry): Promise<readonly FileRevisionV2[]> {
       const { documentId, effectiveRevisionId } = document;
       // Use the session-bound port (capabilities, wire and parsed tree), not a raw bridge request.
@@ -95,20 +101,35 @@ export function useContentModelService() {
       }
       return tree.revisions;
     },
-    async openLink(link: RecordDocumentLink, document: DocumentBridgeEntry): Promise<void> {
-      const { documentId, revisionId } = link;
-      const { entryHandle } = document;
-      if (documentId !== document.documentId || !entryHandle || !document.capabilities.includes("open") ||
+    async openLink(link: RecordDocumentLink, isCurrent: () => boolean): Promise<DocumentBridgeEntry | null> {
+      const { documentId } = link;
+      if (!workspaceUuid.test(documentId)) throw new Error(t("recordLinks.documentUnavailable"));
+      // A new global query revokes earlier handles, including those in other batches.
+      // Reauthorize just this UUID and dispatch synchronously after the scope check.
+      const page = await listDocuments({
+        logic: "and", filters: [{ field: "documentId", operator: "eq", value: documentId }],
+        sort: [{ field: "documentId", direction: "asc" }], limit: 1, cursor: null,
+      });
+      if (!isCurrent()) return null;
+      const document = page?.entries?.[0];
+      if (!document || !Array.isArray(page.entries) || page.entries.length !== 1 || page.nextCursor !== null ||
+          document.documentId !== documentId || typeof document.entryHandle !== "string" || !document.entryHandle.trim() ||
+          !Array.isArray(document.capabilities) || !document.capabilities.includes("open") ||
           document.status !== "active" || !["available", "remote"].includes(document.availability)) {
         throw new Error(t("recordLinks.documentUnavailable"));
       }
-      const result = await checked(bridge.request("document.openRequested", revisionId == null
-        ? { entryHandle }
-        : { entryHandle, mode: "revision", documentId, revisionId }));
+      if (!supportsLinkContent(document)) throw new Error(t("recordLinks.unsupported"));
+      const revisionId = link.revisionId ?? document.effectiveRevisionId;
+      if (typeof revisionId !== "string" || !workspaceUuid.test(revisionId)) throw new Error(t("recordLinks.revisionUnavailable"));
+      const { entryHandle } = document;
+      const result = await checked(bridge.request("document.openRequested", {
+        entryHandle, mode: link.revisionId == null ? "effective" : "revision", documentId, revisionId,
+      }));
       if (!result || typeof result !== "object" || !("action" in result) || result.action !== "open" ||
           !("entryHandle" in result) || result.entryHandle !== entryHandle) {
         throw new Error(t("recordLinks.openUnconfirmed"));
       }
+      return document;
     },
     commitLink(
       link: RecordDocumentLink,

@@ -38,6 +38,28 @@ describe("contentModelService", () => {
     });
   });
 
+  it.each([
+    { documentId: "22222222-2222-4222-8222-222222222222" },
+    { status: "deleted" }, { availability: "missing" }, { entryHandle: "" }, { capabilities: [] },
+    { effectiveRevisionId: null }, { effectiveRevisionId: "invalid" },
+    { extension: ".zip", relativePath: "docs/note.zip" }, { relativePath: "docs/note.txt.exe" },
+  ])("never opens a stale or untrusted grant or retries via the local file: %j", async overrides => {
+    const documentId = "11111111-1111-4111-8111-111111111111";
+    const request = vi.fn().mockResolvedValue({ nextCursor: null, entries: [{
+      documentId, effectiveRevisionId: "33333333-3333-4333-8333-333333333333", entryHandle: "granted",
+      status: "active", availability: "available", capabilities: ["open"], extension: ".txt", relativePath: "docs/note.txt",
+      ...overrides,
+    }] });
+    setHostBridgeForTesting({ request } as unknown as HostBridge);
+    await expect(useContentModelService().openLink({
+      contractVersion: "1.0", documentId, tableId: "articles", recordId: "r1", linkId: "link", role: "reference", order: 1,
+    }, () => true)).rejects.toThrow();
+    expect(request).toHaveBeenCalledOnce();
+    expect(request).toHaveBeenCalledWith("document.listRequested", expect.objectContaining({
+      query: expect.objectContaining({ filters: [{ field: "documentId", operator: "eq", value: documentId }] }),
+    }));
+  });
+
   it("commits all content field changes as one digest-guarded row update", async () => {
     const receipt = {
       contractVersion: "2.0",

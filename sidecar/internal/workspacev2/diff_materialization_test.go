@@ -20,6 +20,11 @@ import (
 )
 
 func TestMaterializeDiffPairWritesOnlyFixedFilesAndPostCASDetectsStale(t *testing.T) {
+	t.Run("comparison", func(t *testing.T) { verifyDiffMaterialization(t, false) })
+	t.Run("linkedRevision", func(t *testing.T) { verifyDiffMaterialization(t, true) })
+}
+
+func verifyDiffMaterialization(t *testing.T, historicalOnly bool) {
 	root := createWorkspace(t, testWorkspaceID)
 	dataDir := filepath.Join(root, ".vibetable", "data")
 	app := pocketbase.NewWithConfig(pocketbase.Config{
@@ -91,6 +96,7 @@ func TestMaterializeDiffPairWritesOnlyFixedFilesAndPostCASDetectsStale(t *testin
 		"operationId":"bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
 	}`)
 	params, err := json.Marshal(materializeDiffPairParams{
+		HistoricalOnly:              historicalOnly,
 		DocumentID:                  documentID,
 		HistoricalRevisionID:        first.Revision.RevisionID,
 		ExpectedEffectiveRevisionID: second.Revision.RevisionID,
@@ -147,17 +153,18 @@ func TestMaterializeDiffPairWritesOnlyFixedFilesAndPostCASDetectsStale(t *testin
 		projection.EffectiveContentHash != second.Revision.ContentHash {
 		t.Fatalf("result = %#v", projection)
 	}
-	for name, expected := range map[string]string{
-		DiffHistoricalFileName: "before",
-		DiffEffectiveFileName:  "after",
-	} {
+	files := map[string]string{DiffHistoricalFileName: "before"}
+	if !historicalOnly {
+		files[DiffEffectiveFileName] = "after"
+	}
+	for name, expected := range files {
 		content, readErr := os.ReadFile(filepath.Join(destination, name))
 		if readErr != nil || string(content) != expected {
 			t.Fatalf("%s = %q, %v", name, content, readErr)
 		}
 	}
 	entries, err := os.ReadDir(destination)
-	if err != nil || len(entries) != 2 {
+	if err != nil || len(entries) != len(files) {
 		t.Fatalf("entries = %#v, %v", entries, err)
 	}
 	assertParams := json.RawMessage(`{"documentId":"` + documentID +

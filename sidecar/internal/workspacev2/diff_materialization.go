@@ -19,6 +19,7 @@ const (
 )
 
 type materializeDiffPairParams struct {
+	HistoricalOnly              bool   `json:"historicalOnly,omitempty"`
 	DocumentID                  string `json:"documentId"`
 	HistoricalRevisionID        string `json:"historicalRevisionId"`
 	ExpectedEffectiveRevisionID string `json:"expectedEffectiveRevisionId"`
@@ -65,7 +66,11 @@ func (runtime *Runtime) materializeDiffPair(
 		return nil, err
 	}
 
-	pair, err := runtime.history.OpenDiffPair(
+	open := runtime.history.OpenDiffPair
+	if params.HistoricalOnly {
+		open = runtime.history.OpenLinkedRevision
+	}
+	pair, err := open(
 		ctx,
 		params.DocumentID,
 		params.HistoricalRevisionID,
@@ -91,15 +96,17 @@ func (runtime *Runtime) materializeDiffPair(
 	); err != nil {
 		return nil, err
 	}
-	if err := materializeDiffFile(
-		ctx,
-		destination,
-		diffEffectivePartial,
-		DiffEffectiveFileName,
-		pair.EffectiveContent,
-		pair.EffectiveRevision.Size,
-	); err != nil {
-		return nil, err
+	if !params.HistoricalOnly {
+		if err := materializeDiffFile(
+			ctx,
+			destination,
+			diffEffectivePartial,
+			DiffEffectiveFileName,
+			pair.EffectiveContent,
+			pair.EffectiveRevision.Size,
+		); err != nil {
+			return nil, err
+		}
 	}
 	if err := runtime.history.AssertDiffPair(
 		params.DocumentID,

@@ -386,13 +386,14 @@ public sealed class DocumentBrowseRequestController
             documents.OpenWith(handle);
             return Task.CompletedTask;
         }
-        if (mode != "revision" || !HasExactProperties(payload, "entryHandle", "mode", "documentId", "revisionId") ||
+        if (mode is not ("revision" or "effective") ||
+            !HasExactProperties(payload, "entryHandle", "mode", "documentId", "revisionId") ||
             !TryReadId("documentId", out Guid documentId) || !TryReadId("revisionId", out Guid revisionId))
             throw new DocumentRequestPayloadException("文档打开参数无效。", "BAD_PAYLOAD");
         if (request.Scope is null)
             throw new DocumentRequestPayloadException("缺少工作区会话。", "BAD_WORKSPACE_SCOPE");
-        return documents.OpenRevisionAsync(handle, documentId, revisionId,
-            () => ReferenceEquals(documents, CurrentWorkspace()));
+        return documents.OpenRevisionAsync(handle, documentId, revisionId, requireEffective: mode == "effective",
+            isCurrentWorkspace: () => ReferenceEquals(documents, CurrentWorkspace()));
 
         bool TryReadId(string name, out Guid id)
         {
@@ -676,9 +677,9 @@ public sealed class DocumentBrowseRequestController
             "REVISION_CAPABILITY_DENIED" =>
                 (candidateCode, "当前版本不允许执行此操作。"),
             "DOCUMENT_REVISION_UNAVAILABLE" =>
-                (candidateCode, "固定版本已删除、不可读取或文档已变更，未打开文件。请刷新后重试。"),
+                (candidateCode, "引用的文件版本已删除、不可读取或文档已变更，未打开文件。请刷新后重试。"),
             "DOCUMENT_REVISION_TYPE_UNSUPPORTED" =>
-                (candidateCode, "不支持打开此类型的固定版本。"),
+                (candidateCode, "不支持打开此类型的引用文件。"),
             "DOCUMENT_LINK_UNAVAILABLE" =>
                 (candidateCode, "当前文档没有可解除的记录关联。"),
             "DOCUMENT_WORKSPACE_UNAVAILABLE" =>

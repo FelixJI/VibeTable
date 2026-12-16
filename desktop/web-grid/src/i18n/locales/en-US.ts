@@ -264,6 +264,8 @@ export const messages: Record<string, string> = {
   "recordLinks.unreadable": "Open failed",
   "recordLinks.openUnconfirmed": "No matching response was received.",
   "recordLinks.openContent": "Open content",
+  "recordLinks.unsupported": "Unsupported file type",
+  "recordLinks.unsupportedHint": "This file type does not support opening or linking revisions. Choose a PDF, DOCX, XLSX, PPTX, TXT, CSV, PNG, JPG, JPEG, MD or JSON file.",
   "recordLinks.openFailed": "Could not open the current effective version.",
   "recordLinks.openPinnedFailed": "Could not open the pinned revision. The current version was not opened instead.",
   "recordLinks.repairPinnedHint": "Select a revision to pin for the replacement file.",

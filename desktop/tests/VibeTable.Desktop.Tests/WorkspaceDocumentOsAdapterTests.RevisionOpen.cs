@@ -1,6 +1,7 @@
 using System.Text;
 using System.Text.Json;
 using VibeTable.Desktop.Services;
+using VibeTable.Workspace.Diff;
 
 namespace VibeTable.Desktop.Tests;
 
@@ -9,9 +10,10 @@ public sealed partial class WorkspaceDocumentOsAdapterTests
     private const string PinnedId = "44444444-4444-4444-8444-444444444444";
 
     [TestMethod]
-    [DataRow(false)]
-    [DataRow(true)]
-    public async Task RevisionOpenUsesOnlyTheVerifiedHistoricalBytesEvenWhenCurrentlyEffective(bool sameRevision)
+    [DataRow("revision", false)]
+    [DataRow("revision", true)]
+    [DataRow("effective", true)]
+    public async Task RevisionOpenUsesOnlyTheRequestedObjectWithoutAnEffectiveFile(string mode, bool sameRevision)
     {
         using var directory = new TemporaryDirectory();
         string leaf = WriteLeaf(directory.Path);
@@ -26,8 +28,8 @@ public sealed partial class WorkspaceDocumentOsAdapterTests
         string handle = (await adapter.ListGlobalAsync(CancellationToken.None)).Entries.Single().EntryHandle;
         string revisionId = sameRevision ? RevisionId.ToString("D") : PinnedId;
 
-        await controller.DispatchAsync(Request("document.openRequested", "pinned",
-            RevisionPayload(handle, revisionId), WorkspaceScope()));
+        await controller.DispatchAsync(Request("document.openRequested", mode,
+            RevisionPayload(handle, revisionId, mode), WorkspaceScope()));
 
         var reply = sink.Replies.Single();
         Assert.AreEqual("document.actionCompleted", reply.Type, JsonSerializer.Serialize(reply.Payload));
@@ -59,7 +61,9 @@ public sealed partial class WorkspaceDocumentOsAdapterTests
     [DataRow("corrupt-history")]
     [DataRow("corrupt-effective")]
     [DataRow("changed-during-assert")]
+    [DataRow("effective-metadata-changed")]
     [DataRow("stale")]
+    [DataRow("stale-effective")]
     [DataRow("retired")]
     [DataRow("revoked")]
     [DataRow("unsafe-extension")]
@@ -79,9 +83,10 @@ public sealed partial class WorkspaceDocumentOsAdapterTests
         string handle = (await adapter.ListGlobalAsync(CancellationToken.None)).Entries.Single().EntryHandle;
         if (scenario == "retired") epochs.BeforeUseCurrent = () => epochs.Current = false;
         if (scenario == "revoked") epochs.BeforeUseCurrent = controller.RotateCapabilityEpoch;
-        string revisionId = scenario == "same-different-hashes" ? RevisionId.ToString("D") : PinnedId;
-        await controller.DispatchAsync(Request("document.openRequested", "pinned",
-            RevisionPayload(handle, revisionId), WorkspaceScope()));
+        bool follow = scenario is "stale-effective" or "corrupt-effective";
+        string revisionId = follow || scenario == "same-different-hashes" ? RevisionId.ToString("D") : PinnedId;
+        await controller.DispatchAsync(Request("document.openRequested", "reference",
+            RevisionPayload(handle, revisionId, follow ? "effective" : "revision"), WorkspaceScope()));
 
         var reply = sink.Replies.Single();
         Assert.AreEqual("operation.failed", reply.Type);
@@ -93,8 +98,30 @@ public sealed partial class WorkspaceDocumentOsAdapterTests
         Assert.AreEqual("local uncommitted changes", File.ReadAllText(leaf));
         Assert.IsEmpty(Directory.GetFileSystemEntries(Path.Combine(directory.Path, "sessions")));
         Assert.AreEqual(epochs.LeaseCount, epochs.CompletedLeaseCount);
-        if (scenario is "retired" or "revoked" or "stale")
+        if (scenario is "retired" or "revoked" or "stale" or "stale-effective" or "effective-metadata-changed")
             Assert.AreEqual(WorkspaceDocumentOsAdapter.AssertEffectiveRevisionMethod, calls.Last());
+    }
+
+    [TestMethod]
+    [DataRow("missing-effective", DocumentDiffSessionFailure.Io)]
+    [DataRow("corrupt-effective", DocumentDiffSessionFailure.Stale)]
+    public async Task RevisionOpenDoesNotRelaxTwoSidedComparison(string scenario, DocumentDiffSessionFailure failure)
+    {
+        using var directory = new TemporaryDirectory();
+        WriteLeaf(directory.Path);
+        var actions = new RecordingDocumentActions();
+        var calls = new List<string>();
+        using var gateway = Gateway(RevisionHandler(calls, scenario, comparison: true));
+        using var adapter = RevisionAdapter(directory.Path, gateway, new FakeEpochLeaseSource(), actions);
+        string handle = (await adapter.ListGlobalAsync(CancellationToken.None)).Entries.Single().EntryHandle;
+        var result = await adapter.CompareAsync(handle, PinnedId, RevisionId.ToString("D"), CancellationToken.None);
+
+        Assert.AreEqual(failure, result.Failure);
+        Assert.IsNull(result.Session);
+        CollectionAssert.AreEqual(new[] { WorkspaceDocumentOsAdapter.QueryDocumentsMethod,
+            WorkspaceDocumentOsAdapter.MaterializeDiffPairMethod }, calls);
+        Assert.IsEmpty(actions.Executed);
+        Assert.IsEmpty(Directory.GetFileSystemEntries(Path.Combine(directory.Path, "sessions")));
     }
 
     [TestMethod]
@@ -116,6 +143,8 @@ public sealed partial class WorkspaceDocumentOsAdapterTests
             JsonSerializer.Serialize(new { entryHandle = handle, revisionId = PinnedId }),
             JsonSerializer.Serialize(new { entryHandle = handle, mode = (string?)null }),
             JsonSerializer.Serialize(new { entryHandle = handle, mode = "revision", documentId = DocumentId }),
+            JsonSerializer.Serialize(new { entryHandle = handle, mode = "effective", documentId = DocumentId }),
+            JsonSerializer.Serialize(new { entryHandle = handle, mode = "effective", revisionId = RevisionId }),
             JsonSerializer.Serialize(new { entryHandle = handle, mode = "revision", documentId = DocumentId, revisionId = (string?)null }),
             valid.Replace("revision\"", "chooseApplication\""), valid.Replace("revision\"", "unknown\""),
             valid.Replace(PinnedId, Guid.Empty.ToString("D")), valid.Replace(PinnedId, " " + PinnedId),
@@ -137,6 +166,10 @@ public sealed partial class WorkspaceDocumentOsAdapterTests
         await controller.DispatchAsync(Request("document.openRequested", "mismatch",
             valid.Replace(DocumentId.ToString("D"), Guid.NewGuid().ToString("D")), WorkspaceScope()));
         Assert.AreEqual("DOCUMENT_REVISION_UNAVAILABLE", LastCode());
+        // A valid pin is not a valid follow request when it differs from this handle's effective ID.
+        await controller.DispatchAsync(Request("document.openRequested", "stale-effective",
+            RevisionPayload(handle, PinnedId, "effective"), WorkspaceScope()));
+        Assert.AreEqual("DOCUMENT_REVISION_UNAVAILABLE", LastCode());
         controller.RotateCapabilityEpoch();
         await controller.DispatchAsync(Request("document.openRequested", "expired", valid, WorkspaceScope()));
         Assert.AreEqual("DOCUMENT_HANDLE_INVALID", LastCode());
@@ -147,13 +180,17 @@ public sealed partial class WorkspaceDocumentOsAdapterTests
     }
 
     [TestMethod]
-    public async Task RevisionOpenTestModeObservesRealShellInputsWithoutLaunchingApplicationsOrReturningBytes()
+    [DataRow("revision")]
+    [DataRow("effective")]
+    public async Task RevisionOpenTestModeSeparatesReferenceBytesFromUncommittedEdits(string referenceMode)
     {
         using var directory = new TemporaryDirectory();
         WriteLeaf(directory.Path);
         var shell = new RecordingDocumentActions();
         var actions = new TestModeLocalDocumentActions(directory.Path, () => null, shell);
-        using var gateway = Gateway(RevisionHandler([], "different"));
+        bool follow = referenceMode == "effective";
+        string revisionId = follow ? RevisionId.ToString("D") : PinnedId;
+        using var gateway = Gateway(RevisionHandler([], follow ? "same" : "different"));
         using var adapter = RevisionAdapter(directory.Path, gateway, new FakeEpochLeaseSource(), actions);
         var sink = new FakeWebReplySink();
         var controller = new DocumentBrowseRequestController(sink);
@@ -161,14 +198,14 @@ public sealed partial class WorkspaceDocumentOsAdapterTests
         string handle = (await adapter.ListGlobalAsync(CancellationToken.None)).Entries.Single().EntryHandle;
         string arm = Path.Combine(directory.Path, "document-open-arm.txt");
         string result = Path.Combine(directory.Path, "document-open-result.json");
-        foreach (string mode in new[] { "revision", "default", "chooseApplication" })
+        foreach (string mode in new[] { referenceMode, "default", "chooseApplication" })
         {
-            bool pinned = mode == "revision";
+            bool reference = mode == referenceMode;
             Guid operationId = Guid.NewGuid();
             File.WriteAllText(arm, operationId.ToString("D"));
             string payload = mode switch
             {
-                "revision" => RevisionPayload(handle, PinnedId),
+                "revision" or "effective" => RevisionPayload(handle, revisionId, mode),
                 "chooseApplication" => JsonSerializer.Serialize(new { entryHandle = handle, mode }),
                 _ => JsonSerializer.Serialize(new { entryHandle = handle }),
             };
@@ -182,11 +219,13 @@ public sealed partial class WorkspaceDocumentOsAdapterTests
             Assert.AreEqual(operationId, observation.GetProperty("operationId").GetGuid());
             Assert.AreEqual(Environment.ProcessId, observation.GetProperty("hostProcessId").GetInt32());
             Assert.AreEqual(mode == "chooseApplication" ? mode : "open", observation.GetProperty("action").GetString());
-            Assert.AreEqual(pinned, observation.GetProperty("readOnly").GetBoolean());
-            CollectionAssert.AreEqual(Encoding.UTF8.GetBytes(pinned ? "before" : "local uncommitted changes"),
+            Assert.AreEqual(reference, observation.GetProperty("readOnly").GetBoolean());
+            string expected = reference ? (follow ? "after" : "before") : "local uncommitted changes";
+            CollectionAssert.AreEqual(Encoding.UTF8.GetBytes(expected),
                 observation.GetProperty("bytesBase64").GetBytesFromBase64());
         }
-        await controller.DispatchAsync(Request("document.openRequested", "unarmed", RevisionPayload(handle, PinnedId), WorkspaceScope()));
+        await controller.DispatchAsync(Request("document.openRequested", "unarmed",
+            RevisionPayload(handle, revisionId, referenceMode), WorkspaceScope()));
         Assert.AreEqual("operation.failed", sink.Replies.Last().Type);
         Assert.IsEmpty(shell.Executed);
     }
@@ -210,7 +249,6 @@ public sealed partial class WorkspaceDocumentOsAdapterTests
         using var broker = new DocumentDiffArtifactBroker(directory.Path);
         using var operation = broker.CreateOperation(Guid.NewGuid(), WorkspaceId, 7);
         File.WriteAllText(operation.HistoricalInputPath, "before");
-        File.WriteAllText(operation.EffectiveInputPath, "after");
         string copy = operation.PrepareArtifact(DocumentDiffArtifactKind.RevisionCopy, "revision.txt");
         await using (var inputs = await operation.OpenVerifiedInputsAsync(BeforeHash, AfterHash, CancellationToken.None))
         {
@@ -226,8 +264,8 @@ public sealed partial class WorkspaceDocumentOsAdapterTests
         Assert.IsFalse(File.Exists(copy));
     }
 
-    private static string RevisionPayload(string entryHandle, string revisionId)
-        => JsonSerializer.Serialize(new { entryHandle, mode = "revision", documentId = DocumentId, revisionId });
+    private static string RevisionPayload(string entryHandle, string revisionId, string mode = "revision")
+        => JsonSerializer.Serialize(new { entryHandle, mode, documentId = DocumentId, revisionId });
 
     private static string WriteLeaf(string root, string scenario = "different")
     {
@@ -245,7 +283,7 @@ public sealed partial class WorkspaceDocumentOsAdapterTests
             new ScriptedDiffEngine(() => throw new AssertFailedException("Opening must not compare.")),
             Path.Combine(root, "sessions"), actions: actions);
 
-    private static RecordingHandler RevisionHandler(List<string> calls, string scenario)
+    private static RecordingHandler RevisionHandler(List<string> calls, string scenario, bool comparison = false)
         => new(request =>
         {
             using var body = JsonDocument.Parse(request.Content!.ReadAsStringAsync().GetAwaiter().GetResult());
@@ -255,7 +293,8 @@ public sealed partial class WorkspaceDocumentOsAdapterTests
             if (method == WorkspaceDocumentOsAdapter.QueryDocumentsMethod)
                 return RpcSuccess(root, DocumentQueryResult(FileDocumentSummary(
                     scenario == "unsafe-extension" ? "sample.url" : "sample.json", 3)));
-            bool same = scenario is "same" or "same-different-hashes";
+            bool same = !comparison && scenario is
+                ("same" or "same-different-hashes" or "stale-effective" or "corrupt-effective");
             string historical = same ? RevisionId.ToString("D") : PinnedId;
             JsonElement parameters = root.GetProperty("params");
             Assert.AreEqual(DocumentId, parameters.GetProperty("documentId").GetGuid());
@@ -264,37 +303,46 @@ public sealed partial class WorkspaceDocumentOsAdapterTests
             bool materialize = method == WorkspaceDocumentOsAdapter.MaterializeDiffPairMethod;
             if (materialize)
             {
+                if (comparison) Assert.IsFalse(parameters.TryGetProperty("historicalOnly", out _));
+                else Assert.IsTrue(parameters.GetProperty("historicalOnly").GetBoolean());
                 using var grant = JsonDocument.Parse(DecodeGrant(request));
                 Assert.AreEqual(parameters.GetProperty("pathGrant").GetString(), grant.RootElement.GetProperty("grantId").GetString());
                 Assert.AreEqual("document-diff-materialize", grant.RootElement.GetProperty("purpose").GetString());
                 string destination = grant.RootElement.GetProperty("path").GetString()!;
                 Assert.AreEqual("input", Path.GetFileName(destination));
-                if (scenario == "deleted") return Json(JsonSerializer.Serialize(new
-                {
-                    jsonrpc = "2.0", id = root.GetProperty("id"), wire = root.GetProperty("wire"),
-                    error = new { code = "filehistory.document_deleted", message = "private-path", retryable = false },
-                }));
-                if (scenario != "missing-history")
-                    File.WriteAllText(Path.Combine(destination, "historical.content"),
-                        scenario == "corrupt-history" ? "tamper" : scenario == "same" ? "after" : "before");
-                File.WriteAllText(Path.Combine(destination, "effective.content"), scenario == "corrupt-effective" ? "error" : "after");
+                if (scenario == "deleted") return Failure("filehistory.document_deleted");
+                // The unrelated effective object is absent. A reference may read only the requested side.
+                string content = same && scenario != "same-different-hashes" ? "after" : "before";
+                if (scenario == "corrupt-history" || (same && scenario == "corrupt-effective")) content = "tamper";
+                if (scenario != "missing-history") File.WriteAllText(Path.Combine(destination, "historical.content"), content);
+                if (comparison && scenario != "missing-effective")
+                    File.WriteAllText(Path.Combine(destination, "effective.content"), scenario == "corrupt-effective" ? "error" : "after");
             }
             else
             {
                 Assert.AreEqual(WorkspaceDocumentOsAdapter.AssertEffectiveRevisionMethod, method);
+                Assert.IsFalse(parameters.TryGetProperty("historicalOnly", out _));
                 Assert.AreEqual(same ? AfterHash : BeforeHash, parameters.GetProperty("expectedHistoricalContentHash").GetString());
                 Assert.AreEqual(AfterHash, parameters.GetProperty("expectedEffectiveContentHash").GetString());
+                if (scenario == "stale-effective") return Failure("filehistory.effective_revision_stale");
             }
             string result = DiffPair(materialize).Replace(PinnedId, historical);
+            if (same && scenario != "same-different-hashes") result = result.Replace(BeforeHash, AfterHash);
             return RpcSuccess(root, scenario switch
             {
-                "same" => result.Replace(BeforeHash, AfterHash),
                 "wrong-owner" => result.Replace(DocumentId.ToString("D"), Guid.NewGuid().ToString("D")),
                 "wrong-revision" => result.Replace(PinnedId, Guid.NewGuid().ToString("D")),
                 "unsafe-mime" => result.Replace("text/plain", "application/x-msdownload"),
                 "stale" => result.Replace("\"stable\":true", "\"stable\":false"),
+                "effective-metadata-changed" when !materialize => result.Replace(AfterHash, BeforeHash),
                 "changed-during-assert" when !materialize => result.Replace(BeforeHash, AfterHash),
                 _ => result,
             });
+
+            HttpResponseMessage Failure(string code) => Json(JsonSerializer.Serialize(new
+            {
+                jsonrpc = "2.0", id = root.GetProperty("id"), wire = root.GetProperty("wire"),
+                error = new { code, message = "private-path", retryable = false },
+            }));
         });
 }

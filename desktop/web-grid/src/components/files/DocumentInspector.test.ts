@@ -117,6 +117,9 @@ describe("DocumentInspector record references", () => {
     expect(rows[1]!.text()).toContain("跟随当前 · r2");
     expect(rows[2]!.text()).toContain(`固定此修订 · ${revisionId} · 已有更新 · 当前有效 r2`);
     expect(rows[2]!.get(selector("document-reference-version")).attributes("data-has-update")).toBe("true");
+    await wrapper.setProps({ entry: { ...entry, extension: ".zip", relativePath: "docs/a.zip" } });
+    expect(rows[2]!.get(selector("document-reference-unsupported")).text()).toContain("不支持此文件类型");
+    expect(rows[2]!.get(selector("document-reference-locate")).attributes("disabled")).toBeUndefined();
     expect(request).toHaveBeenCalledTimes(1);
     wrapper.unmount();
   });

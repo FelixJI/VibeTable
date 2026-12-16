@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.IO;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using VibeTable.Contracts;
 using VibeTable.Workspace.Diff;
 
@@ -58,13 +59,13 @@ internal sealed class WorkspaceDocumentDiffCoordinator
             {
                 using var artifacts = _artifacts.CreateOperation(operationId, binding.WorkspaceId, binding.SessionEpoch);
                 MaterializedDiffPair pair = await MaterializeAsync(binding, documentId, historicalId, effectiveId,
-                    artifacts.InputDirectory, lease, token).ConfigureAwait(false);
+                    artifacts.InputDirectory, lease, historicalOnly: true, token).ConfigureAwait(false);
                 string mime = pair.HistoricalMimeType.Split(';', 2)[0].Trim().ToLowerInvariant();
                 if (mime != expectedMime && mime != "application/octet-stream" &&
                     !(mime == "text/plain" && extension is ".md" or ".json" or ".csv"))
                     throw new DocumentFileOperationException("不支持此文件类型。", "DOCUMENT_REVISION_TYPE_UNSUPPORTED");
 
-                // Even when the pin is effective, never open the mutable workspace leaf.
+                // Both fixed and following references open the requested immutable object, never local edits.
                 artifacts.PrepareArtifact(DocumentDiffArtifactKind.RevisionCopy, $"revision.{historicalId:N}{extension}");
                 await using var inputs = await artifacts.OpenVerifiedInputsAsync(
                     pair.HistoricalContentHash, pair.EffectiveContentHash, token).ConfigureAwait(false);
@@ -94,7 +95,7 @@ internal sealed class WorkspaceDocumentDiffCoordinator
         }
 
         static DocumentFileOperationException Unavailable()
-            => new("无法打开固定版本。", "DOCUMENT_REVISION_UNAVAILABLE");
+            => new("无法打开引用的文件版本。", "DOCUMENT_REVISION_UNAVAILABLE");
     }
 
     public Task<DocumentDiffSessionResult> CompareAsync(
@@ -163,6 +164,7 @@ internal sealed class WorkspaceDocumentDiffCoordinator
                     expectedId,
                     artifacts.InputDirectory,
                     lease,
+                    historicalOnly: false,
                     linkedCancellation.Token).ConfigureAwait(false);
                 await using DocumentDiffVerifiedInputLease inputs =
                     await artifacts.OpenVerifiedInputsAsync(
@@ -700,6 +702,13 @@ internal sealed class WorkspaceDocumentDiffCoordinator
         public ConcurrentDictionary<int, string> CursorNames { get; } = [];
     }
 
+    private sealed record MaterializeRequest(
+        Guid DocumentId,
+        Guid HistoricalRevisionId,
+        Guid ExpectedEffectiveRevisionId,
+        string PathGrant,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool HistoricalOnly);
+
     private async Task<MaterializedDiffPair> MaterializeAsync(
         WorkspaceDocumentBinding binding,
         Guid documentId,
@@ -707,16 +716,12 @@ internal sealed class WorkspaceDocumentDiffCoordinator
         Guid expectedEffectiveRevisionId,
         string destination,
         WorkspaceRequestEpochLease lease,
+        bool historicalOnly,
         CancellationToken cancellationToken)
     {
         string grantId = $"host-path-grant://{Guid.NewGuid():D}";
-        JsonElement parameters = JsonSerializer.SerializeToElement(new
-        {
-            documentId = documentId.ToString("D"),
-            historicalRevisionId = historicalRevisionId.ToString("D"),
-            expectedEffectiveRevisionId = expectedEffectiveRevisionId.ToString("D"),
-            pathGrant = grantId,
-        });
+        JsonElement parameters = JsonSerializer.SerializeToElement(new MaterializeRequest(
+            documentId, historicalRevisionId, expectedEffectiveRevisionId, grantId, historicalOnly), JsonOptions);
         WorkspaceV2ForwardResult response = await binding.Gateway.ForwardAsync(
             $"desktop-diff-{lease.Scope.OperationId:N}",
             WorkspaceDocumentOsAdapter.MaterializeDiffPairMethod,
@@ -754,8 +759,8 @@ internal sealed class WorkspaceDocumentDiffCoordinator
             pair.EffectiveRevisionId != expectedEffectiveRevisionId ||
             (historicalRevisionId == expectedEffectiveRevisionId &&
                 (pair.HistoricalContentHash != pair.EffectiveContentHash || pair.HistoricalMimeType != pair.EffectiveMimeType)) ||
-            !File.Exists(Path.Combine(destination, "historical.content")) ||
-            !File.Exists(Path.Combine(destination, "effective.content")))
+            !File.Exists(Path.Combine(destination, HistoricalFileName)) ||
+            (!historicalOnly && !File.Exists(Path.Combine(destination, EffectiveFileName))))
             throw new JsonException("Materialized diff identity is invalid.");
         return pair;
     }

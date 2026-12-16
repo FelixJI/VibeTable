@@ -167,15 +167,17 @@ public sealed class WorkspaceDocumentOsAdapter : IWorkspaceDocumentCommands, IDi
     public void Open(string handle)
         => _actions.Open(ResolveExisting(handle, "open"));
 
-    internal Task OpenRevisionAsync(string handle, Guid documentId, Guid revisionId, Func<bool> isCurrentWorkspace)
+    internal Task OpenRevisionAsync(string handle, Guid documentId, Guid revisionId,
+        bool requireEffective, Func<bool> isCurrentWorkspace)
     {
         WorkspaceDocumentBinding binding = RequireBinding();
         DocumentCapabilityDescriptor descriptor = Resolve(handle, "open", binding);
         if (descriptor.DocumentId != documentId || revisionId == Guid.Empty ||
             descriptor.EffectiveRevisionId is not Guid effective || effective == Guid.Empty ||
+            (requireEffective && revisionId != effective) ||
             _diffCoordinator is null || !binding.RpcMethods.Contains(MaterializeDiffPairMethod) ||
             !binding.RpcMethods.Contains(AssertEffectiveRevisionMethod))
-            throw new DocumentFileOperationException("无法读取固定版本。", "DOCUMENT_REVISION_UNAVAILABLE");
+            throw new DocumentFileOperationException("无法读取引用的文件版本。", "DOCUMENT_REVISION_UNAVAILABLE");
         _ = Resolve(handle, "diff", binding);
         string extension = Path.GetExtension(descriptor.RelativePath).ToLowerInvariant();
         string mime = extension switch

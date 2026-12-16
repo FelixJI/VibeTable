@@ -10197,7 +10197,7 @@ async function checkLinkedVersions(page, recorder, runtime, document, pinned, fo
     const observed = await waitForJsonFile(control("document-open-result.json"),
       (result) => result?.operationId === operationId);
     recorder.check(fixed ? "pinned evidence opens the immutable original bytes" : "following evidence opens the effective bytes",
-      observed.action === "open" && (!fixed || observed.readOnly === true)
+      observed.action === "open" && observed.readOnly === true
         && Buffer.from(observed.bytesBase64, "base64").equals(bytes),
       { fixed, readOnly: observed.readOnly, expectedLength: bytes.length });
   };
@@ -10211,6 +10211,14 @@ async function checkLinkedVersions(page, recorder, runtime, document, pinned, fo
     typeof second === "string" && second !== first, { first, second });
   await page.getByTestId("content-links-refresh").click();
   await pinned.locator('[data-testid="content-link-version"][data-has-update="true"]').waitFor();
+  // A first page of search results revokes all previously issued entry handles.
+  const search = await rawBridgeRequest(page, "document.listRequested", {
+    scope: { kind: "global" }, authority: "workspace",
+    query: { logic: "and", filters: [{ field: "documentId", operator: "eq", value: documentId }],
+      sort: [{ field: "documentId", direction: "asc" }], limit: 1, cursor: null },
+  }, 20_000, ["document.listLoaded"]);
+  recorder.check("candidate search renews the available document handles",
+    search.payload?.entries?.[0]?.documentId === documentId, { documentId });
   await observe(pinned, original, true);
   await observe(following, replacement, false);
   const restored = await rawWorkspaceV2Request(page, "fileHistory.restore", {

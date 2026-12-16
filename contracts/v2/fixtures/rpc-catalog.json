@@ -6664,6 +6664,9 @@
           },
           "pathGrant": {
             "type": "string"
+          },
+          "historicalOnly": {
+            "type": "boolean"
           }
         }
       },

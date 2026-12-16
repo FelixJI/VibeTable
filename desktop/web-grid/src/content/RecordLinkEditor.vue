@@ -1,14 +1,14 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, shallowRef, watch } from "vue";
 import { NAlert, NButton, NSelect, NTag } from "naive-ui";
-import type { DocumentBridgeEntry as Document } from "@/contracts";
+import type { DocumentBridgeEntry as Document, FileRevisionV2 } from "@/contracts";
 import type { FileRevisionTreeProjection } from "@/contracts/workspaceV2Bridge";
 import type { RecordDocumentLink, RecordDocumentLinkSnapshot } from "@/contracts/generated/workbench";
 import { t } from "@/i18n";
 import { defaultDocumentQuery } from "@/services/documentWorkspaceService";
 import type { DocumentEntry } from "@/stores/documentWorkspaceStore";
 import { ContentModelClientError, useContentModelService } from "./contentModelService";
-import { effectiveLabel, linkVersions } from "./linkVersions";
+import { effectiveLabel, linkVersions, supportsLinkContent } from "./linkVersions";
 import { useLinkTarget } from "./useLinkTarget";
 
 const props = defineProps<{
@@ -25,16 +25,12 @@ const emit = defineEmits<{
 const service = useContentModelService();
 const {
   selectedDocument, mode, modeOptions, selectedRevision, revisionOptions, historyLoading, historyError, target,
-} = useLinkTarget(loadHistory);
+} = useLinkTarget(service.listRevisions, rememberHistory);
 const localTrees = shallowRef(new Map<string, FileRevisionTreeProjection>());
 
-async function loadHistory(document: Document) {
-  const revisions = await service.listRevisions(document);
-  if (!disposed && document.effectiveRevisionId) {
-    const { documentId, effectiveRevisionId } = document;
-    localTrees.value = new Map(localTrees.value).set(documentId, { documentId, effectiveRevisionId, revisions });
-  }
-  return revisions;
+function rememberHistory(document: Document, revisions: readonly FileRevisionV2[]): void {
+  const { documentId, effectiveRevisionId } = document;
+  localTrees.value = new Map(localTrees.value).set(documentId, { documentId, effectiveRevisionId, revisions });
 }
 type Role = RecordDocumentLink["role"];
 const roles: readonly Role[] = ["reference", "source", "supporting", "output"];
@@ -49,7 +45,9 @@ const operationError = ref<string | null>(null);
 const saving = ref(false);
 const opening = ref<string | null>(null);
 const openError = ref<{ linkId: string; message: string } | null>(null);
-const versions = computed(() => linkVersions(links.value, id => documentsById.value.get(id), id => localTrees.value.get(id) ?? props.revisionTrees?.[id]));
+const versions = computed(() => linkVersions(
+  links.value, id => documentsById.value.get(id), id => props.revisionTrees?.[id], localTrees.value,
+));
 const selectedRole = ref<Role>("reference");
 const search = ref("");
 const candidates = shallowRef<readonly Document[]>([]);
@@ -78,7 +76,7 @@ function available(document: Document | undefined): boolean {
 }
 
 function selectDocument(id: string | null): void {
-  if (disposed || saving.value || selectedDocument.value?.documentId === id) return;
+  if (disposed || saving.value || opening.value !== null || selectedDocument.value?.documentId === id) return;
   selectedDocument.value = candidates.value.find(item => item.documentId === id && available(item)) ?? null;
 }
 
@@ -113,7 +111,8 @@ async function loadCandidates(cursor: string | null): Promise<void> {
     for (const item of page.entries) {
       entries.set(item.documentId, item);
       if (selectedDocument.value?.documentId === item.documentId &&
-          (!available(item) || item.effectiveRevisionId !== selectedDocument.value.effectiveRevisionId)) {
+          (!available(item) || item.effectiveRevisionId !== selectedDocument.value.effectiveRevisionId ||
+            item.relativePath !== selectedDocument.value.relativePath || item.extension !== selectedDocument.value.extension)) {
         selectedDocument.value = null;
       }
     }
@@ -251,10 +250,15 @@ function changeRole(item: RecordDocumentLinkSnapshot, role: Role): void {
   if (!duplicate(next, next.linkId)) void mutate(() => service.commitLink(next, item.revision));
 }
 
+function canChangeVersion(link: RecordDocumentLink): boolean {
+  const document = documentsById.value.get(link.documentId);
+  return target.value?.documentId === link.documentId && target.value.revisionId !== (link.revisionId ?? null) &&
+    available(document) && supportsLinkContent(document);
+}
+
 function changeVersion(item: RecordDocumentLinkSnapshot): void {
   const selection = target.value;
-  if (blocked.value || fileStatusError.value || !selection || selection.documentId !== item.link.documentId ||
-      !available(documentsById.value.get(item.link.documentId)) || selection.revisionId === (item.link.revisionId ?? null)) return;
+  if (blocked.value || fileStatusError.value || !selection || !canChangeVersion(item.link)) return;
   const next = { ...item.link, revisionId: selection.revisionId };
   if (!duplicate(next, next.linkId)) void mutate(() => service.commitLink(next, item.revision), true);
 }
@@ -281,13 +285,15 @@ function locate(link: RecordDocumentLink): void {
 
 async function showVersion(link: RecordDocumentLink): Promise<void> {
   const document = documentsById.value.get(link.documentId);
-  if (disposed || blocked.value || !document || !available(document)) return;
+  if (disposed || blocked.value || historyLoading.value || !document || !available(document)) return;
   const request = linkRequest;
   opening.value = link.linkId;
   operationError.value = null;
   try {
-    const revisions = await loadHistory(document);
-    if (!disposed && request === linkRequest && !revisions.some(item => item.revisionId === link.revisionId)) {
+    const revisions = await service.listRevisions(document);
+    if (disposed || request !== linkRequest) return;
+    rememberHistory(document, revisions);
+    if (!revisions.some(item => item.revisionId === link.revisionId)) {
       operationError.value = t("recordLinks.revisionUnavailable");
     }
   } catch (error) {
@@ -297,16 +303,26 @@ async function showVersion(link: RecordDocumentLink): Promise<void> {
   }
 }
 
+function canOpenContent(link: RecordDocumentLink): boolean {
+  const cached = documentsById.value.get(link.documentId);
+  return !blocked.value && !candidateLoading.value && !fileStatusError.value && available(cached) && supportsLinkContent(cached);
+}
+
 async function openContent(link: RecordDocumentLink): Promise<void> {
-  const document = documentsById.value.get(link.documentId);
-  if (disposed || blocked.value || fileStatusError.value || !document || !available(document)) return;
+  if (!canOpenContent(link)) return;
   const request = linkRequest;
+  // ContentRecordPanel keys this editor by workspace/epoch, table and record.
+  // Never launch a second host operation once that scope or the link read retires.
+  const isCurrent = () => !disposed && request === linkRequest && props.tableId === link.tableId &&
+    props.recordId === link.recordId && links.value.some(item => item.link === link);
+  if (!isCurrent()) return;
   opening.value = link.linkId;
   openError.value = null;
   try {
-    await service.openLink(link, document);
+    const fresh = await service.openLink(link, isCurrent);
+    if (fresh && isCurrent()) documentsById.value = new Map(documentsById.value).set(link.documentId, fresh);
   } catch (error) {
-    if (disposed || request !== linkRequest) return;
+    if (!isCurrent()) return;
     const hint = t(link.revisionId == null ? "recordLinks.openFailed" : "recordLinks.openPinnedFailed");
     openError.value = { linkId: link.linkId, message: `${hint} ${errorText(error)}` };
   } finally {
@@ -353,11 +369,11 @@ void refreshLinks();
     <NAlert v-if="linksError" type="error">{{ t("recordLinks.readFailed") }} {{ linksError }}</NAlert>
     <NAlert v-if="fileStatusError" type="error">{{ t("recordLinks.readFilesFailed") }} {{ fileStatusError }}</NAlert>
     <NAlert v-if="candidateError" type="error">{{ t("recordLinks.readFilesFailed") }} {{ candidateError }}
-      <NButton size="tiny" @click="loadCandidates(candidateCursor)">{{ t("files.retry") }}</NButton>
+      <NButton size="tiny" :disabled="opening !== null" @click="loadCandidates(candidateCursor)">{{ t("files.retry") }}</NButton>
     </NAlert>
     <div class="link-create">
       <NSelect :value="selectedDocument?.documentId ?? null" data-testid="content-link-document"
-        filterable remote clearable :options="documentOptions" :loading="candidateLoading" :disabled="saving"
+        filterable remote clearable :options="documentOptions" :loading="candidateLoading" :disabled="saving || opening !== null"
         :node-props="option => ({ 'data-testid': 'content-link-document-option', 'data-document-id': option.value })"
         :aria-label="t('recordLinks.pick')" :placeholder="t('recordLinks.pick')"
         @search="search = $event" @update:value="selectDocument" @update:show="updateMenu('document-picker', $event)" />
@@ -366,7 +382,7 @@ void refreshLinks();
         :disabled="saving" :aria-label="t('recordLinks.role')" @update:show="updateMenu('role-picker', $event)" />
       <NSelect v-model:value="mode" data-testid="content-link-mode" :options="modeOptions"
         :node-props="option => ({ 'data-testid': 'content-link-mode-option', 'data-mode': option.value })"
-        :disabled="saving" :aria-label="t('recordLinks.mode')" @update:show="updateMenu('mode-picker', $event)" />
+        :disabled="saving || opening !== null" :aria-label="t('recordLinks.mode')" @update:show="updateMenu('mode-picker', $event)" />
       <NButton data-testid="content-link-create" :disabled="blocked || !target" @click="createLink">
         {{ t("recordLinks.create") }}
       </NButton>
@@ -374,7 +390,10 @@ void refreshLinks();
     <small v-if="selectedDocument" data-testid="content-link-effective">
       {{ t("workspaceV2.fileTree.effective") }} · {{ effectiveLabel(selectedDocument) }}
     </small>
-    <template v-if="mode === 'revision' && selectedDocument">
+    <NAlert v-if="selectedDocument && !supportsLinkContent(selectedDocument)" type="warning" data-testid="content-link-unsupported">
+      {{ t("recordLinks.unsupportedHint") }}
+    </NAlert>
+    <template v-else-if="mode === 'revision' && selectedDocument">
       <NSelect :key="selectedDocument.documentId" v-model:value="selectedRevision" filterable data-testid="content-link-revision"
         :loading="historyLoading" :disabled="saving || historyLoading || !!historyError" :options="revisionOptions"
         :node-props="option => ({ 'data-testid': 'content-link-revision-option', 'data-revision-id': option.value })"
@@ -384,10 +403,10 @@ void refreshLinks();
         {{ t("recordLinks.historyFailed") }} {{ historyError }}
       </NAlert>
     </template>
-    <NTag v-if="search.trim()" size="small" closable data-testid="content-link-search"
+    <NTag v-if="search.trim()" size="small" :closable="opening === null" data-testid="content-link-search"
       @close="search = ''">{{ t("files.search") }} · {{ search.trim() }}</NTag>
     <NButton v-if="candidateCursor" size="tiny" data-testid="content-link-more-documents"
-      :disabled="candidateLoading || saving" @click="loadCandidates(candidateCursor)">{{ t("files.loadMore") }}</NButton>
+      :disabled="candidateLoading || saving || opening !== null" @click="loadCandidates(candidateCursor)">{{ t("files.loadMore") }}</NButton>
     <small v-if="linksLoading" role="status">{{ t("recordLinks.loading") }}</small>
     <article v-for="item in links" :key="item.link.linkId" class="link-card"
       :data-testid="`content-link-${item.link.linkId}`"
@@ -400,11 +419,15 @@ void refreshLinks();
         <small data-testid="content-link-version" :title="item.link.revisionId ?? undefined"
           :data-has-update="versions.get(item.link.linkId)?.updated">{{ versions.get(item.link.linkId)?.label }}</small>
         <NButton v-if="versions.get(item.link.linkId)?.needsHistory && available(documentsById.get(item.link.documentId))"
-          text size="tiny" data-testid="content-link-show-version" :disabled="blocked"
+          text size="tiny" data-testid="content-link-show-version" :disabled="blocked || historyLoading"
           @click="showVersion(item.link)">{{ t("recordLinks.showVersion") }}</NButton>
       </div>
       <NTag v-if="openError?.linkId === item.link.linkId" type="error" size="small" data-testid="content-link-status">
         {{ t("recordLinks.unreadable") }}
+      </NTag>
+      <NTag v-else-if="available(documentsById.get(item.link.documentId)) && !supportsLinkContent(documentsById.get(item.link.documentId))"
+        type="warning" size="small" data-testid="content-link-status" :title="t('recordLinks.unsupportedHint')">
+        {{ t("recordLinks.unsupported") }}
       </NTag>
       <NTag v-else-if="!linksLoading && !linksError && !fileStatusError" data-testid="content-link-status"
         :type="available(documentsById.get(item.link.documentId)) ? 'success' : 'error'" size="small">
@@ -418,9 +441,9 @@ void refreshLinks();
         <NButton size="tiny" data-testid="content-link-open" :disabled="blocked || !!fileStatusError || !available(documentsById.get(item.link.documentId))"
           @click="locate(item.link)">{{ t("recordLinks.locateFile") }}</NButton>
         <NButton size="tiny" data-testid="content-link-open-content" :loading="opening === item.link.linkId"
-          :disabled="blocked || !!fileStatusError || !available(documentsById.get(item.link.documentId))"
+          :disabled="!canOpenContent(item.link)"
           @click="openContent(item.link)">{{ t("recordLinks.openContent") }}</NButton>
-        <NButton v-if="target?.documentId === item.link.documentId && target.revisionId !== (item.link.revisionId ?? null) && available(documentsById.get(item.link.documentId))"
+        <NButton v-if="target && canChangeVersion(item.link)"
           size="tiny" data-testid="content-link-change-version" :disabled="blocked || !!fileStatusError"
           @click="changeVersion(item)">{{ t(target.revisionId == null ? "recordLinks.switchFollow" : "recordLinks.switchPin") }}</NButton>
         <template v-if="!linksLoading && !linksError && !fileStatusError && !available(documentsById.get(item.link.documentId))">

@@ -337,12 +337,13 @@ internal sealed class DocumentDiffArtifactBroker : IDisposable
             revisionCopy = state.Artifacts.TryGetValue(DocumentDiffArtifactKind.RevisionCopy, out string? relative)
                 ? ResolveKnownFile(state, relative) : null;
             string historicalPath = ResolveKnownFile(state, "input/historical.content");
-            string effectivePath = ResolveKnownFile(state, "input/effective.content");
             EnsureSafeDirectory(Path.GetDirectoryName(historicalPath)!, create: false);
             historical = OpenGuard(historicalPath);
             try
             {
-                effective = OpenGuard(effectivePath);
+                // A reference materializes only the requested side. Both hashes still participate in CAS.
+                if (revisionCopy is null)
+                    effective = OpenGuard(ResolveKnownFile(state, "input/effective.content"));
             }
             catch
             {
@@ -374,10 +375,10 @@ internal sealed class DocumentDiffArtifactBroker : IDisposable
             }
             string actualHistorical = await ContentHashAsync(
                 historical, cancellationToken).ConfigureAwait(false);
-            string actualEffective = await ContentHashAsync(
-                effective, cancellationToken).ConfigureAwait(false);
+            string? actualEffective = effective is null ? null
+                : await ContentHashAsync(effective, cancellationToken).ConfigureAwait(false);
             if (!string.Equals(actualHistorical, historicalContentHash, StringComparison.Ordinal) ||
-                !string.Equals(actualEffective, effectiveContentHash, StringComparison.Ordinal))
+                (revisionCopy is null && !string.Equals(actualEffective, effectiveContentHash, StringComparison.Ordinal)))
                 throw new DocumentDiffArtifactStaleException();
             lock (_gate)
             {
@@ -392,7 +393,7 @@ internal sealed class DocumentDiffArtifactBroker : IDisposable
         catch
         {
             historical.Dispose();
-            effective.Dispose();
+            effective?.Dispose();
             ReleaseInputLease(state, generation);
             throw;
         }
@@ -1080,7 +1081,7 @@ internal sealed class DocumentDiffVerifiedInputLease : IAsyncDisposable
     private readonly DocumentDiffArtifactBroker.OperationState _state;
     private readonly long _generation;
     private readonly FileStream _historical;
-    private readonly FileStream _effective;
+    private readonly FileStream? _effective;
     private int _disposed;
 
     internal DocumentDiffVerifiedInputLease(
@@ -1088,7 +1089,7 @@ internal sealed class DocumentDiffVerifiedInputLease : IAsyncDisposable
         DocumentDiffArtifactBroker.OperationState state,
         long generation,
         FileStream historical,
-        FileStream effective)
+        FileStream? effective)
     {
         _broker = broker;
         _state = state;
@@ -1115,7 +1116,8 @@ internal sealed class DocumentDiffVerifiedInputLease : IAsyncDisposable
         {
             try
             {
-                await _effective.DisposeAsync().ConfigureAwait(false);
+                if (_effective is not null)
+                    await _effective.DisposeAsync().ConfigureAwait(false);
             }
             finally
             {

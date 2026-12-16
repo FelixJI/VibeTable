@@ -2295,7 +2295,7 @@ export interface WebPayloadMap {
   "document.transferRequested": { readonly action: "copy" | "export" | "paste" | "cut" | "checkCut"; readonly handles: readonly string[]; readonly folder?: string };
   "document.openRequested": DocumentHandlePayload & (
     | { readonly mode?: "chooseApplication"; readonly documentId?: never; readonly revisionId?: never }
-    | { readonly mode: "revision"; readonly documentId: string; readonly revisionId: string }
+    | { readonly mode: "revision" | "effective"; readonly documentId: string; readonly revisionId: string }
   );
   "document.previewRequested": DocumentHandlePayload & { readonly mode?: "inline" | "text" };
   "document.diffRequested": DocumentDiffRequestedPayload;
