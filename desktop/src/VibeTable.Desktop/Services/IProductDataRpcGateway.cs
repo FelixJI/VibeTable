@@ -48,6 +48,7 @@ public interface IProductDataRpcGateway : IDisposable, IRelationLookupRpcGateway
     Task<JsonElement> CommitContentProfileAsync(JsonElement parameters, CancellationToken token);
     Task<JsonElement> DeleteContentProfileAsync(JsonElement parameters, CancellationToken token);
     Task<JsonElement> ListRecordDocumentLinksAsync(JsonElement parameters, CancellationToken token);
+    Task<JsonElement> ListRecordDocumentLinksByDocumentAsync(JsonElement parameters, CancellationToken token);
     Task<JsonElement> CommitRecordDocumentLinkAsync(JsonElement parameters, CancellationToken token);
     Task<JsonElement> RepairRecordDocumentLinkAsync(JsonElement parameters, CancellationToken token);
     Task<JsonElement> DeleteRecordDocumentLinkAsync(JsonElement parameters, CancellationToken token);

@@ -587,6 +587,7 @@ func TestSidecarWorkspaceV2HTTPFailsClosedAndPersistsAcrossRestart(t *testing.T)
 		"recordDocumentLink.commit",
 		"recordDocumentLink.delete",
 		"recordDocumentLink.list",
+		"recordDocumentLink.listByDocument",
 		"recordDocumentLink.repair",
 		"relation.applyDelta",
 		"relation.createTarget",

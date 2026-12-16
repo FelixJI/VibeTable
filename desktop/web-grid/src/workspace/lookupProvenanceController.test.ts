@@ -75,6 +75,36 @@ describe("lookup provenance controller", () => {
     expect(controller.state.show).toBe(false);
   });
 
+  it("ends a failed document navigation and only reads the record on a new request", async () => {
+    const schema = ref<{ collection: string | null; primaryKey: string | null; failedCollection?: string }>({
+      collection: null, primaryKey: null,
+    });
+    const reportFailure = vi.fn();
+    const run = vi.fn(async () => "retired" as const);
+    const controller = createLookupProvenanceController({
+      readPage: vi.fn(), selectTable: vi.fn(), navigateTables: vi.fn(), queryRecord: vi.fn(),
+      getCurrentTable: () => "customers", getSchemaContext: () => schema.value,
+      referenceQuery: { active: () => true, ready: () => true, run, reportFailure },
+      getRows: () => [], getGrid: () => null, getColumns: () => [],
+      openContent: vi.fn(), openAttachment: vi.fn(), reportLocated: vi.fn(),
+      reportFiltered: vi.fn(), errorMessage: String,
+    });
+    const locate = () => controller.dispatch({
+      type: "source.locate", target: { source: source("one"), open: "documentReference", fieldId: null },
+    });
+    await locate();
+    schema.value = { collection: null, primaryKey: null, failedCollection: "customers" };
+    await nextTick();
+    expect(reportFailure).toHaveBeenCalledWith("failed");
+    schema.value = { collection: "customers", primaryKey: "id" };
+    await nextTick();
+    expect(run).not.toHaveBeenCalled();
+    await locate();
+    expect(run).toHaveBeenCalledWith("id", "one", expect.any(Function));
+    await controller.dispatch({ type: "source.navigate", source: source("two") });
+    expect(run).toHaveBeenLastCalledWith("id", "two", expect.any(Function));
+  });
+
   it("owns cross-table query, grid location, and content opening as one transition", async () => {
     const currentTable = ref<string | null>(null);
     const schema = ref({ collection: null as string | null, primaryKey: null as string | null });
@@ -204,6 +234,7 @@ describe("lookup provenance controller", () => {
         getElement: () => document.createElement("div"),
       }],
     };
+    await nextTick(); // The targeted query precedes its projected rows.
     rows.value = [{ rowKey: "one" }];
     await vi.waitFor(() => expect(scrollTo).toHaveBeenCalledOnce());
 
@@ -254,6 +285,7 @@ describe("lookup provenance controller", () => {
         getElement: () => document.createElement("div"),
       }],
     };
+    await nextTick();
     rows.value = [{ rowKey: "one" }];
     await vi.waitFor(() => expect(scrollTo).toHaveBeenCalledOnce());
 

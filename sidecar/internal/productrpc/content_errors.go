@@ -22,12 +22,12 @@ func contentModelErrorData(method string, err error) (map[string]any, bool) {
 		return nil, false
 	}
 	switch method {
-	case "contentProfile.load", "contentProfile.commit", "contentProfile.delete", "recordDocumentLink.list", "recordDocumentLink.commit", "recordDocumentLink.repair", "recordDocumentLink.delete":
+	case "contentProfile.load", "contentProfile.commit", "contentProfile.delete", "recordDocumentLink.list", "recordDocumentLink.listByDocument", "recordDocumentLink.commit", "recordDocumentLink.repair", "recordDocumentLink.delete":
 	default:
 		return nil, false
 	}
 	switch domain.Code {
-	case "content_model.edit_conflict", "content_model.idempotency_conflict", "content_model.not_found", "content_model.persistence_failed", "content_model.storage_invalid", "content_profile.body_type_invalid", "content_profile.edit_conflict", "content_profile.field_missing", "content_profile.not_found", "content_profile.search_field_duplicate", "content_profile.search_field_invalid", "content_profile.summary_type_invalid", "content_profile.table_missing", "content_profile.title_type_invalid", "record_document_link.edit_conflict", "record_document_link.not_found", "record_document_link.record_lookup_failed", "record_document_link.record_missing":
+	case "content_model.edit_conflict", "content_model.idempotency_conflict", "content_model.not_found", "content_model.persistence_failed", "content_model.storage_invalid", "content_profile.body_type_invalid", "content_profile.edit_conflict", "content_profile.field_missing", "content_profile.not_found", "content_profile.search_field_duplicate", "content_profile.search_field_invalid", "content_profile.summary_type_invalid", "content_profile.table_missing", "content_profile.title_type_invalid", "record_document_link.document_lookup_failed", "record_document_link.document_missing", "record_document_link.duplicate", "record_document_link.edit_conflict", "record_document_link.invalid_page", "record_document_link.not_found", "record_document_link.read_failed", "record_document_link.record_lookup_failed", "record_document_link.record_missing":
 	default:
 		return nil, false
 	}

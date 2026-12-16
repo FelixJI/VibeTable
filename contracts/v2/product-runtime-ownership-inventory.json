@@ -266,7 +266,8 @@
       "kind": "rpc",
       "names": [
         "contentProfile.load",
-        "recordDocumentLink.list"
+        "recordDocumentLink.list",
+        "recordDocumentLink.listByDocument"
       ],
       "currentPath": [
         "wpfHost",
@@ -280,7 +281,8 @@
       "effects": {
         "read": [
           "contentProfile.load",
-          "recordDocumentLink.list"
+          "recordDocumentLink.list",
+          "recordDocumentLink.listByDocument"
         ],
         "write": [],
         "notification": [],

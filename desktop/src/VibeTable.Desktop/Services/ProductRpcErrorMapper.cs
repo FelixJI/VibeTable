@@ -27,7 +27,7 @@ internal static class ProductRpcErrorMapper
     {
         response = default;
         if (method is not ("contentProfile.load" or "contentProfile.commit" or "contentProfile.delete"
-            or "recordDocumentLink.list" or "recordDocumentLink.commit"
+            or "recordDocumentLink.list" or "recordDocumentLink.listByDocument" or "recordDocumentLink.commit"
             or "recordDocumentLink.repair" or "recordDocumentLink.delete"))
             return false;
         bool hasPath = data.ValueKind == JsonValueKind.Object && data.TryGetProperty("path", out _);
@@ -53,8 +53,13 @@ internal static class ProductRpcErrorMapper
             or "content_profile.summary_type_invalid"
             or "content_profile.table_missing"
             or "content_profile.title_type_invalid"
+            or "record_document_link.document_lookup_failed"
+            or "record_document_link.document_missing"
+            or "record_document_link.duplicate"
             or "record_document_link.edit_conflict"
+            or "record_document_link.invalid_page"
             or "record_document_link.not_found"
+            or "record_document_link.read_failed"
             or "record_document_link.record_lookup_failed"
             or "record_document_link.record_missing"))
             return false;

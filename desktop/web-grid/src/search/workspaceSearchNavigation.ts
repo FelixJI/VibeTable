@@ -23,8 +23,7 @@ export interface WorkspaceSearchNavigationPorts {
   showDocumentHistory(): void;
   readDocumentHistory(documentId: string): void;
   setLookupNavigation(target: WorkspaceSearchLookupNavigation): void;
-  selectTable(tableId: string): void;
-  navigate(view: "files" | "tables"): void;
+  navigate(view: "files"): void;
   warnStale(): void;
   reportInvalid(): void;
 }
@@ -40,6 +39,7 @@ export function createWorkspaceSearchNavigation(
   readonly requestedRevisionId: Ref<string | null>;
   open(hit: SearchHit): Promise<void>;
   openDocument(documentId: string, sourceRevision?: string | null): void;
+  retire(): void;
 } {
   const pendingDocument = ref<{
     readonly documentId: string;
@@ -52,14 +52,11 @@ export function createWorkspaceSearchNavigation(
     () => [ports.getDocuments(), ports.getDocumentPhase()] as const,
     ([entries, phase]) => {
       const pending = pendingDocument.value;
-      if (!pending || phase !== "ready") return;
-      const index = entries.findIndex((entry) => entry.documentId === pending.documentId);
+      if (!pending || (phase !== "ready" && phase !== "failed")) return;
+      const index = phase === "ready" ? entries.findIndex((entry) => entry.documentId === pending.documentId) : -1;
       if (index < 0) {
-        if (phase === "ready") {
-          ports.warnStale();
-          pendingDocument.value = null;
-          requestedRevisionId.value = null;
-        }
+        ports.warnStale();
+        retire();
         return;
       }
       ports.selectDocument(index);
@@ -97,6 +94,7 @@ export function createWorkspaceSearchNavigation(
       ports.reportInvalid();
       return;
     }
+    // The lookup controller owns table selection, navigation and the record read together.
     ports.setLookupNavigation({
       source: {
         collection: target.tableId,
@@ -111,8 +109,6 @@ export function createWorkspaceSearchNavigation(
       open: target.kind === "attachment" ? "attachment" : "content",
       fieldId: target.fieldId,
     });
-    ports.selectTable(target.tableId);
-    ports.navigate("tables");
   }
 
   function openDocument(documentId: string, sourceRevision: string | null = null): void {
@@ -138,5 +134,11 @@ export function createWorkspaceSearchNavigation(
     });
   }
 
-  return { requestedRevisionId, open, openDocument };
+  function retire(): void {
+    openEpoch += 1;
+    pendingDocument.value = null;
+    requestedRevisionId.value = null;
+  }
+
+  return { requestedRevisionId, open, openDocument, retire };
 }

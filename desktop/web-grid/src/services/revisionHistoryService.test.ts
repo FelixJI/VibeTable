@@ -257,6 +257,7 @@ describe("revisionHistoryService", () => {
     setWorkspaceV2UiPort({ request } as unknown as WorkspaceV2UiPort);
     const store = useRevisionHistoryStore();
     const service = useRevisionHistoryService();
+    store.updateQuery({ recordId: "previous-row" });
     service.open({ scope: "cell", itemId: "42", field: "status" });
     await vi.waitFor(() => expect(store.phase).toBe("empty"));
     expect(request).toHaveBeenCalledWith({

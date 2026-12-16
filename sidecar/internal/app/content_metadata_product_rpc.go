@@ -48,6 +48,8 @@ func contentMetadataRegistration(method string, service *metadata.ContentService
 					result, err = service.DeleteProfile(call, value)
 				case workbench.RecordDocumentLinkListRequest:
 					result, err = service.ListLinks(call, value.TableId, value.RecordId)
+				case workbench.RecordDocumentLinkByDocumentRequest:
+					result, err = service.ListLinksByDocument(call, value)
 				case workbench.RecordDocumentLinkCommitRequest:
 					result, err = service.CommitLink(call, value)
 				case workbench.RecordDocumentLinkRepairRequest:

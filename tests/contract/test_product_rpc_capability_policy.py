@@ -42,7 +42,7 @@ def test_policy_joins_catalog_and_inventory_with_migrated_current_owners() -> No
     manifest = build_manifest()
 
     assert manifest["contractVersion"] == "2.0"
-    assert len(manifest["rpcMethods"]) == 122
+    assert len(manifest["rpcMethods"]) == 123
     assert len(manifest["eventTopics"]) == 6
     preservation = next(
         item for item in manifest["rpcMethods"] if item["method"] == "pluginPreservation.snapshot"
@@ -168,6 +168,7 @@ def test_policy_joins_catalog_and_inventory_with_migrated_current_owners() -> No
         "recordDocumentLink.commit",
         "recordDocumentLink.delete",
         "recordDocumentLink.list",
+        "recordDocumentLink.listByDocument",
         "recordDocumentLink.repair",
         "relation.applyDelta",
         "relation.createTarget",
@@ -370,6 +371,7 @@ def test_generated_types_and_current_owner_adapters_are_exact() -> None:
         "recordDocumentLink.commit",
         "recordDocumentLink.delete",
         "recordDocumentLink.list",
+        "recordDocumentLink.listByDocument",
         "recordDocumentLink.repair",
         "relation.applyDelta",
         "relation.createTarget",

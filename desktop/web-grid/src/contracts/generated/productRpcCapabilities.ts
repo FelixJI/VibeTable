@@ -56,6 +56,7 @@ export const PRODUCT_RPC_PUBLIC_METHODS = [
   "recordDocumentLink.commit",
   "recordDocumentLink.delete",
   "recordDocumentLink.list",
+  "recordDocumentLink.listByDocument",
   "recordDocumentLink.repair",
   "relation.applyDelta",
   "relation.createTarget",

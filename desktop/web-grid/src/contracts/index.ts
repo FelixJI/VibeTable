@@ -40,7 +40,9 @@ import type {
   RecordDocumentLinkDeleteRequest,
   RecordDocumentLinkDeleteResult,
   RecordDocumentLinkListRequest,
+  RecordDocumentLinkByDocumentRequest,
   RecordDocumentLinkListResult,
+  RecordDocumentLinkByDocumentResult,
   RecordDocumentLinkRepairRequest,
   RecordDocumentLinkSnapshot,
 } from "./generated/workbench";
@@ -1515,6 +1517,7 @@ export type WebMessageType =
   | "contentProfile.commit"
   | "contentProfile.delete"
   | "recordDocumentLink.list"
+  | "recordDocumentLink.listByDocument"
   | "recordDocumentLink.commit"
   | "recordDocumentLink.repair"
   | "recordDocumentLink.delete"
@@ -1674,6 +1677,7 @@ export type HostMessageType =
   | "contentProfile.commit"
   | "contentProfile.delete"
   | "recordDocumentLink.list"
+  | "recordDocumentLink.listByDocument"
   | "recordDocumentLink.commit"
   | "recordDocumentLink.repair"
   | "recordDocumentLink.delete"
@@ -2011,6 +2015,7 @@ export interface HostPayloadMap {
   "contentProfile.commit": ContentProfileSnapshot;
   "contentProfile.delete": ContentProfileDeleteResult;
   "recordDocumentLink.list": RecordDocumentLinkListResult;
+  "recordDocumentLink.listByDocument": RecordDocumentLinkByDocumentResult;
   "recordDocumentLink.commit": RecordDocumentLinkSnapshot;
   "recordDocumentLink.repair": RecordDocumentLinkSnapshot;
   "recordDocumentLink.delete": RecordDocumentLinkDeleteResult;
@@ -2127,6 +2132,7 @@ export interface WebPayloadMap {
   "contentProfile.commit": ContentProfileCommitRequest;
   "contentProfile.delete": ContentProfileDeleteRequest;
   "recordDocumentLink.list": RecordDocumentLinkListRequest;
+  "recordDocumentLink.listByDocument": RecordDocumentLinkByDocumentRequest;
   "recordDocumentLink.commit": RecordDocumentLinkCommitRequest;
   "recordDocumentLink.repair": RecordDocumentLinkRepairRequest;
   "recordDocumentLink.delete": RecordDocumentLinkDeleteRequest;

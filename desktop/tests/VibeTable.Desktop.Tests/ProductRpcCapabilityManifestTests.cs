@@ -108,6 +108,7 @@ public sealed class ProductRpcCapabilityManifestTests
                 "recordDocumentLink.commit:workspace",
                 "recordDocumentLink.delete:workspace",
                 "recordDocumentLink.list:workspace",
+                "recordDocumentLink.listByDocument:workspace",
                 "recordDocumentLink.repair:workspace",
                 "relation.applyDelta:workspace",
                 "relation.createTarget:workspace",

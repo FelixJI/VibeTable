@@ -529,6 +529,7 @@ def test_rpc_catalog_covers_every_registered_product_method_and_event() -> None:
             "contentProfile.commit",
             "contentProfile.delete",
             "recordDocumentLink.list",
+            "recordDocumentLink.listByDocument",
             "recordDocumentLink.commit",
             "recordDocumentLink.repair",
             "recordDocumentLink.delete",

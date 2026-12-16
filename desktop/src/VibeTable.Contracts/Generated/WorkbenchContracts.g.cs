@@ -131,6 +131,29 @@ public sealed record RecordDocumentLinkListResult
 }
 
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+public sealed record RecordDocumentReference
+{
+    [JsonRequired, JsonPropertyName("link")] public required RecordDocumentLink Link { get; init; }
+    [JsonRequired, JsonPropertyName("revision")] public required string Revision { get; init; }
+    [JsonRequired, JsonPropertyName("recordAvailable")] public required bool RecordAvailable { get; init; }
+}
+
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+public sealed record RecordDocumentLinkByDocumentRequest
+{
+    [JsonRequired, JsonPropertyName("documentId")] public required string DocumentId { get; init; }
+    [JsonRequired, JsonPropertyName("offset")] public required long Offset { get; init; }
+    [JsonRequired, JsonPropertyName("limit")] public required long Limit { get; init; }
+}
+
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+public sealed record RecordDocumentLinkByDocumentResult
+{
+    [JsonRequired, JsonPropertyName("items")] public required IReadOnlyList<RecordDocumentReference> Items { get; init; }
+    [JsonRequired, JsonPropertyName("total")] public required long Total { get; init; }
+}
+
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record RecordDocumentLinkCommitRequest
 {
     [JsonRequired, JsonPropertyName("link")] public required RecordDocumentLink Link { get; init; }

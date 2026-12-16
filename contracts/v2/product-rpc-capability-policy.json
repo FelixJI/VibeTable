@@ -88,6 +88,7 @@
     {"method":"recordDocumentLink.commit","scope":"workspace","audience":"rendererPublic","capabilityId":"content.model"},
     {"method":"recordDocumentLink.delete","scope":"workspace","audience":"rendererPublic","capabilityId":"content.model"},
     {"method":"recordDocumentLink.list","scope":"workspace","audience":"rendererPublic","capabilityId":"content.model"},
+    {"method":"recordDocumentLink.listByDocument","scope":"workspace","audience":"rendererPublic","capabilityId":"content.model"},
     {"method":"recordDocumentLink.repair","scope":"workspace","audience":"rendererPublic","capabilityId":"content.model"},
     {"method":"relation.applyDelta","scope":"workspace","audience":"rendererPublic","capabilityId":"relation.lookup"},
     {"method":"relation.createTarget","scope":"workspace","audience":"rendererPublic","capabilityId":"relation.lookup"},

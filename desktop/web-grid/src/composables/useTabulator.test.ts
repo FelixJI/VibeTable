@@ -182,8 +182,11 @@ function relationSchema(
 function mountHost(gridEl: Ref<HTMLElement | null>, options?: UseTabulatorOptions) {
   const Host = defineComponent({
     setup() {
-      useTabulator(gridEl, options);
-      return () => h("div", { class: "wrapper" });
+      const { renderedGrid } = useTabulator(gridEl, options);
+      return { renderedGrid };
+    },
+    render() {
+      return h("div", { class: "wrapper" });
     },
   });
   return mount(Host);
@@ -365,6 +368,33 @@ describe("useTabulator", () => {
     filtered();
     expect(query.filters).toEqual([...view.filters, { field: "id", operator: "eq", value: 42, logic: "AND" }]);
     expect(query.sorts).toEqual(view.sorts);
+    wrapper.unmount();
+  });
+
+  it("acknowledges the target rows only after tableBuilt and a deferred column rebuild", async () => {
+    const table = useTableStore();
+    useWorkspaceStore().selectTable("users");
+    table.appendPage(makePage([{ rowKey: "original" }], [makeColumn("id")]));
+    mockStartsInitialized = false;
+    const wrapper = mountHost(ref(document.createElement("div")));
+    await flushPromises();
+    expect(wrapper.vm.renderedGrid).toBeNull();
+
+    let release!: () => void;
+    lastMock!.setColumns.mockReturnValueOnce(new Promise<void>(resolve => { release = resolve; }));
+    const target = [{ rowKey: "target", name: "Target" }];
+    table.setDatasetReady(makeDatasetReady(target, [makeColumn("id"), makeColumn("name")]));
+    await flushPromises();
+    expect(wrapper.vm.renderedGrid).toBeNull();
+    lastMock!.on.mock.calls.find(([event]) => event === "tableBuilt")![1]();
+    await flushPromises();
+    expect(lastMock!.setColumns).toHaveBeenCalledOnce();
+    expect(lastMock!.replaceData).not.toHaveBeenCalled();
+    expect(wrapper.vm.renderedGrid).toBeNull();
+    release();
+    await flushPromises();
+    expect(lastMock!.replaceData).toHaveBeenCalledWith(target);
+    expect(wrapper.vm.renderedGrid).not.toBeNull();
     wrapper.unmount();
   });
 

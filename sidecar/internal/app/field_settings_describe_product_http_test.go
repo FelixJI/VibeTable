@@ -41,6 +41,7 @@ func fieldSettingsDescribeHTTPMux(t *testing.T, pb *pocketbase.PocketBase, regis
 			unrelatedContentRegistration(t, "recordDocumentLink.commit"),
 			unrelatedContentRegistration(t, "recordDocumentLink.delete"),
 			unrelatedContentRegistration(t, "recordDocumentLink.list"),
+			unrelatedContentRegistration(t, "recordDocumentLink.listByDocument"),
 			unrelatedContentRegistration(t, "recordDocumentLink.repair"),
 			registration, relationSearchTargetsRegistration(unrelatedRelationSearchMustNotRun{t: t}),
 			unrelatedRelationInspectRegistration(t), productrpc.ReconcileRegistration(catalog), lookupDraftPreviewRegistration(pb), lookupListRegistration(relation.New(pb, nil, nil)),

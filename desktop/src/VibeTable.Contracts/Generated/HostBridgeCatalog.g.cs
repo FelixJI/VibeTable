@@ -83,6 +83,7 @@ public static class HostBridgeCatalog
         "recordDocumentLink.commit",
         "recordDocumentLink.delete",
         "recordDocumentLink.list",
+        "recordDocumentLink.listByDocument",
         "recordDocumentLink.repair",
         "settings.readDevice",
         "settings.saveDevice",

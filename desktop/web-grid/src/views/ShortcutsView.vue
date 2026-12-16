@@ -12,6 +12,7 @@ import {
 import { useUiStore } from "@/stores/uiStore";
 import { getLocale, t } from "@/i18n";
 
+defineProps<{ locatingRecord?: boolean }>();
 const ui = useUiStore();
 
 /**
@@ -49,7 +50,7 @@ function categoryLabel(c: ShortcutCategory): string {
     style="max-width: 680px;"
     data-testid="shortcuts-dialog"
   >
-    <HostCommandsPanel v-if="ui.shortcutsOpen" />
+    <HostCommandsPanel v-if="ui.shortcutsOpen" :locating-record="locatingRecord" />
     <NDivider />
     <div v-for="[cat, items] of grouped" :key="cat" class="shortcut-group">
       <NH3>{{ categoryLabel(cat) }}</NH3>

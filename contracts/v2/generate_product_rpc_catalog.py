@@ -45,6 +45,7 @@ from backend.contracts.generated_workbench import (
     RecordDocumentLinkRepairRequest,
     RecordDocumentLinkCommitRequest,
     RecordDocumentLinkListRequest,
+    RecordDocumentLinkByDocumentRequest,
     ContentProfileDeleteRequest,
     ContentProfileCommitRequest,
     ContentProfileLoadRequest,
@@ -52,6 +53,7 @@ from backend.contracts.generated_workbench import (
     ContentProfileSnapshot,
     RecordDocumentLinkDeleteResult,
     RecordDocumentLinkListResult,
+    RecordDocumentLinkByDocumentResult,
     RecordDocumentLinkSnapshot,
 )
 from backend.contracts.history import (
@@ -506,6 +508,7 @@ def _registered_models() -> dict[str, type[BaseModel]]:
             "contentProfile.commit": ContentProfileCommitRequest,
             "contentProfile.delete": ContentProfileDeleteRequest,
             "recordDocumentLink.list": RecordDocumentLinkListRequest,
+            "recordDocumentLink.listByDocument": RecordDocumentLinkByDocumentRequest,
             "recordDocumentLink.commit": RecordDocumentLinkCommitRequest,
             "recordDocumentLink.repair": RecordDocumentLinkRepairRequest,
             "recordDocumentLink.delete": RecordDocumentLinkDeleteRequest,
@@ -957,6 +960,7 @@ def _result_specs(fixtures: Path) -> dict[str, ResultSpec]:
         "recordDocumentLink.commit": _typed(RecordDocumentLinkSnapshot),
         "recordDocumentLink.delete": _typed(RecordDocumentLinkDeleteResult),
         "recordDocumentLink.list": _typed(RecordDocumentLinkListResult),
+        "recordDocumentLink.listByDocument": _typed(RecordDocumentLinkByDocumentResult),
         "recordDocumentLink.repair": _typed(RecordDocumentLinkSnapshot),
         "relation.applyDelta": _typed(RelationDeltaResult),
         "relation.createTarget": _typed(RelationCreateTargetResult),

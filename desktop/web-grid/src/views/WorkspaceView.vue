@@ -154,7 +154,7 @@ const message = useMessage();
 const hostBridge = useHostBridge();
 const documentWorkspaceService = useDocumentWorkspaceService();
 const presetVersionService = usePresetVersionService();
-const tableService = useTableService();
+const tableService = useTableService(refreshReferencePage);
 const pasteService = usePasteService();
 const dataIoService = useDataIoService();
 const mutationService = useMutationService();
@@ -200,6 +200,9 @@ const documentWorkspace = useDocumentWorkspaceStore();
 const workspaceSearch = useWorkspaceSearchStore();
 const contentPanelOpen = ref(false);
 const workspaceSession = useWorkspaceSessionStore();
+const recordLinkScope = computed(() => !workspaceSession.enabled ? "legacy"
+  : workspaceSession.hasOpenWorkspace && !workspaceSession.isTransitioning
+    ? `${workspaceSession.activeWorkspaceId}:${workspaceSession.sessionEpoch}` : null);
 const fieldManagementOpen = ref(false);
 const insertDialogOpen = ref(false);
 const insertDialogBusy = ref(false);
@@ -220,6 +223,10 @@ function openRecordDetails(row: Record<string, unknown>): void {
   detailRowKey.value = row.rowKey;
 }
 const contentRowKey = ref<string | number | null>(null);
+watch(() => workspace.currentTable, () => {
+  contentRowKey.value = null;
+  contentPanelOpen.value = false;
+}, { flush: "sync" });
 const contentRow = computed(() => tableStore.allRows.find(
   (row) => row.rowKey === contentRowKey.value,
 ) ?? null);
@@ -555,6 +562,7 @@ function openDatabase(): void {
 
 const relationLookup = useRelationLookupStore();
 const tabulator = ref<TabulatorFull | null>(null);
+const gridHost = ref<InstanceType<typeof GridHost> | null>(null);
 provide(TABULATOR_INJECTION_KEY, tabulator);
 const structuredDialogFocus = createStructuredDialogFocus({
   getGrid: () => tabulator.value as unknown as StructuredGridLike | null,
@@ -710,6 +718,10 @@ function reportStructuredDialogError(error: unknown): void {
   message.error(error instanceof Error ? error.message : String(error));
 }
 
+const referenceQueryReady = ref(false);
+const referenceGridTable = ref<string | null>(null);
+let referenceRead: { itemId: string } | null = null;
+let referenceRestore: { itemId: string } | null = null;
 const lookupProvenance = createLookupProvenanceController({
   readPage: request => relationLookupService.readLookupValuePage(request),
   selectTable: collection => tableService.selectTable(collection),
@@ -723,16 +735,30 @@ const lookupProvenance = createLookupProvenanceController({
       limit: 1,
     },
   }),
+  referenceQuery: {
+    active: table => referenceGridTable.value === table,
+    ready: () => referenceQueryReady.value,
+    run: readDocumentReference,
+    reportFailure: reason => {
+      clearReferenceGrid();
+      message.warning(t(reason === "missing" ? "recordLinks.recordUnavailable" : "recordLinks.locateFailed"));
+    },
+  },
   getCurrentTable: () => workspace.currentTable,
   getSchemaContext: () => ({
     collection: relationLookup.schema?.collection ?? null,
     primaryKey: relationLookup.schema?.primaryKey ?? null,
+    failedCollection: !relationLookup.loading && relationLookup.error !== null
+      ? relationLookup.collection : null,
   }),
   getRows: () => tableStore.allRows,
-  getGrid: () => tabulator.value,
+  getGrid: () => gridHost.value?.renderedGrid ?? null,
   getColumns: () => tableStore.schema ?? [],
-  openContent: (rowKey) => {
-    contentRowKey.value = rowKey;
+  markLocated: rowKey => {
+    gridHost.value?.markLocatedRow(rowKey);
+    onHistorySelection({ scope: "row", rowKey });
+  },
+  openContent: () => {
     contentPanelOpen.value = true;
   },
   openAttachment: (rowKey, column) => {
@@ -861,7 +887,7 @@ watch(
     if (sequence <= previous) return;
     message.success(t("history.restoreSuccess"));
     // A server restore is a new revision, never a local Ctrl+Z history entry.
-    tableService.refresh();
+    refreshTable();
     revisionHistoryService.refresh();
   },
 );
@@ -888,6 +914,9 @@ const presetViewController = createPresetViewController({
   service: presetVersionService,
   grid: createTabulatorDataSourceViewSource(tabulator),
   executeQuery: (table, query) => {
+    // An explicit view query supersedes an exact-record page. Initial preset queries before
+    // the navigation read starts must still establish the target table's ordinary view.
+    if (referenceRead || referenceRestore) clearReferenceGrid(false);
     authoritativeLookups.recordQuery(query);
     hostBridge.notify("table.queryRequested", { table, query });
   },
@@ -909,7 +938,12 @@ provide(GRID_PRESENTATION_KEY, {
   changed: () => { void presetViewController.dispatch({ type: "presentation.changed" }); },
 });
 const activePresetView = presetViewController.activeView;
-const activeViewKind = presetViewController.activeKind;
+const activeViewKind = computed(() => referenceGridTable.value !== null && referenceGridTable.value === workspace.currentTable
+  ? "table" : presetViewController.activeKind.value);
+// Wait for the target table's preset to schedule its initial query, so it cannot supersede the exact record query.
+watch(() => !workspaceSession.hasOpenWorkspace || (tableStore.datasetReady && (
+  !presetViewController.presentationLoading.value || !!presetViews.error || !!presetViewController.presentationError.value
+)), ready => { referenceQueryReady.value = ready; }, { immediate: true, flush: "sync" });
 const projectedPresetRows = presetViewController.projectedRows;
 const dateFieldOptions = presetViewController.dateFields;
 const titleFieldOptions = presetViewController.titleFields;
@@ -1349,6 +1383,7 @@ function onValidationError(
 
 /** Sidebar: select a table from the list. */
 function onSelect(name: string) {
+  clearReferenceGrid(false);
   // history.clear() now happens inside tableService.selectTable so EVERY table
   // context reset clears the stack (select + refresh + any future caller).
   tableService.selectTable(name);
@@ -1372,15 +1407,137 @@ const workspaceSearchNavigation = createWorkspaceSearchNavigation({
     });
   },
   setLookupNavigation: (target) => {
+    clearReferenceGrid(false);
     void lookupProvenance.dispatch({ type: "source.locate", target });
   },
-  selectTable: (tableId) => tableService.selectTable(tableId),
   navigate: (view) => ui.navigate(view),
   warnStale: () => message.warning(t("workspaceSearch.open.stale")),
   reportInvalid: () => message.error(t("workspaceSearch.open.invalid")),
 });
 
+async function readDocumentReference(primaryKey: string, itemId: string, isCurrent: () => boolean) {
+  const query = { filters: [{ field: primaryKey, operator: "eq" as const, value: itemId }], sorts: [], offset: 0, limit: 1 };
+  const read = { itemId };
+  referenceRead = read;
+  referenceRestore = null;
+  // Retire older Lookup projections before installing the raw one-record window.
+  authoritativeLookups.setQueryOverride(null);
+  const stillCurrent = () => referenceRead === read && isCurrent();
+  const result = await tableService.reloadCurrentQuery({ query, isCurrent: stillCurrent });
+  if (!stillCurrent()) return "retired" as const;
+  if (result === "applied") {
+    authoritativeLookups.setQueryOverride(query);
+    void authoritativeLookups.refresh();
+  } else if (result === "retired") {
+    clearReferenceGrid();
+  }
+  return result;
+}
+
+function locateDocumentReference(tableId: string, recordId: string): void {
+  if (!recordLinkScope.value || ui.activeView !== "files") return;
+  // A late restoration of the previous table must not cancel the new preset's navigation.
+  clearReferenceGrid(false);
+  requestReferenceRow(tableId, recordId);
+}
+
+function refreshReferencePage(dataOnly: boolean): boolean {
+  const table = referenceGridTable.value;
+  if (table === null || table !== workspace.currentTable) return false;
+  if (!dataOnly) {
+    clearReferenceGrid(false);
+    return false;
+  }
+  if (referenceRestore) {
+    // Restart the pending normal query against the new data revision.
+    referenceRead = referenceRestore;
+    referenceRestore = null;
+    clearReferenceGrid();
+  } else if (ui.activeView === "tables") {
+    // Before the first read the pending navigation already waits for the fresh schema.
+    if (referenceRead) requestReferenceRow(table, referenceRead.itemId);
+  } else {
+    clearReferenceGrid();
+  }
+  return true;
+}
+
+function requestReferenceRow(tableId: string, recordId: string): void {
+  // An explicit new navigation may retry a failed context for the already selected table.
+  if (workspace.currentTable === tableId && relationLookup.collection === tableId
+    && relationLookup.error !== null && !relationLookup.loading) {
+    void relationLookupService.loadContext(tableId);
+  }
+  referenceGridTable.value = tableId;
+  fieldManagementOpen.value = false;
+  void lookupProvenance.dispatch({ type: "source.locate", target: {
+    source: { collection: tableId, collectionLabel: tableId, itemId: recordId, recordLabel: recordId,
+      fieldId: "", fieldLabel: "", value: null },
+    open: "documentReference", fieldId: null,
+  } });
+}
+
+function locateLinkedDocument(documentId: string): void {
+  if (!recordLinkScope.value || !contentPanelOpen.value) return;
+  contentPanelOpen.value = false;
+  workspaceSearchNavigation.openDocument(documentId);
+}
+
+function clearReferenceGrid(restore = true): void {
+  if (restore && referenceRestore !== null) return;
+  const tableId = referenceGridTable.value;
+  const scope = recordLinkScope.value;
+  const priorRead = referenceRead;
+  if (tableId === null && referenceRestore === null) return;
+  gridHost.value?.clearLocatedRow();
+  referenceRead = null;
+  referenceRestore = null;
+  void lookupProvenance.dispatch({ type: "reference.retire" });
+  if (!restore || !priorRead || !scope || workspace.currentTable !== tableId) {
+    referenceGridTable.value = null;
+    authoritativeLookups.setQueryOverride(undefined);
+    return;
+  }
+  const restoration = { itemId: priorRead.itemId };
+  referenceRestore = restoration;
+  authoritativeLookups.setQueryOverride(null);
+  const isCurrent = () => referenceRestore === restoration && recordLinkScope.value === scope
+    && workspace.currentTable === tableId && referenceGridTable.value === tableId;
+  void tableService.reloadCurrentQuery({ query: viewQuery.toQuery(), isCurrent }).then(result => {
+    if (!isCurrent()) return;
+    referenceRestore = null;
+    if (result !== "applied") {
+      // Keep export guarded until a normal page has actually replaced the located row.
+      referenceRead = restoration;
+      if (result === "failed") message.warning(t("recordLinks.restoreViewFailed"));
+      return;
+    }
+    referenceGridTable.value = null;
+    authoritativeLookups.setQueryOverride(undefined);
+    void authoritativeLookups.refresh();
+  });
+}
+
+watch(() => ui.activeView, view => { if (view !== "tables" && referenceGridTable.value !== null) clearReferenceGrid(); }, { flush: "sync" });
+watch(() => workspace.currentTable, table => { if (table !== referenceGridTable.value) clearReferenceGrid(false); }, { flush: "sync" });
+watch(recordLinkScope, () => {
+  workspaceSearchNavigation.retire();
+  clearReferenceGrid(false);
+  if (recordLinkScope.value === null) {
+    void lookupProvenance.dispatch({ type: "scope.retire" });
+    contentPanelOpen.value = false;
+  }
+}, { flush: "sync" });
+
+function refreshContentRow(): void {
+  if (!refreshReferencePage(true)) refreshTable();
+}
+
 function refreshTable(): void {
+  if (referenceGridTable.value !== null) {
+    clearReferenceGrid();
+    return;
+  }
   if (!history.writeUncertain) editRejection.value = null;
   // The retained recovery path already issues one correlated reload and then
   // negotiates Relation/Lookup. Do not race it with the legacy notify refresh.
@@ -1487,6 +1644,7 @@ const unregisterWorkspaceEpochReset = registerWorkspaceEpochReset(
     history.clear();
     documentWorkspace.clear();
     workspaceSearch.reset();
+    workspaceSearchNavigation.retire();
     relationLookup.reset();
     presetViews.clearPresets();
     realtime.reset();
@@ -1536,7 +1694,7 @@ useKeyboard({
   onDelete: () => void tableInteractions.dispatch({ type: "keyboard.delete" }),
   onSelectAll: () => void tableInteractions.dispatch({ type: "keyboard.selectAll" }),
   onEditCell: () => void tableInteractions.dispatch({ type: "keyboard.editCell" }),
-  onRefresh: () => tableService.refresh(),
+  onRefresh: refreshTable,
   onNewTable: () => {
     admin.openCreate();
     ui.openCreate();
@@ -1649,16 +1807,16 @@ onBeforeUnmount(() => pluginPrintScope.dispose());
                 :workspace-key="workspaceSession.activeWorkspaceId ?? ''"
                 :error="presetViews.error"
                 :import-disabled="dataIoBusy || !canImportTableData"
-                :export-disabled="dataIoBusy || !canExportTableData"
-                @export-data="exportTableData"
+                :export-disabled="dataIoBusy || !canExportTableData || referenceGridTable !== null"
+                @export-data="referenceGridTable === null && exportTableData($event)"
                 :date-fields="dateFieldOptions"
                 :title-fields="titleFieldOptions"
                 :group-fields="groupFieldOptions"
                 :cover-fields="coverFieldOptions"
                 @fields="openFieldManager"
-                @reset="fieldManagementOpen = false; presetViewController.dispatch({ type: 'view.reset' })"
-                @create="fieldManagementOpen = false; presetViewController.dispatch({ type: 'view.create', request: $event })"
-                @switch="fieldManagementOpen = false; presetViewController.dispatch({ type: 'view.switch', view: $event })"
+                @reset="clearReferenceGrid(); fieldManagementOpen = false; presetViewController.dispatch({ type: 'view.reset' })"
+                @create="clearReferenceGrid(); fieldManagementOpen = false; presetViewController.dispatch({ type: 'view.create', request: $event })"
+                @switch="clearReferenceGrid(); fieldManagementOpen = false; presetViewController.dispatch({ type: 'view.switch', view: $event })"
                 @save="presetViewController.dispatch({ type: 'view.save', view: $event })"
                 @duplicate="(view, name) => presetViewController.dispatch({ type: 'view.duplicate', view, name })"
                 @rename="(view, name) => presetViewController.dispatch({ type: 'view.rename', view, name })"
@@ -1789,7 +1947,13 @@ onBeforeUnmount(() => pluginPrintScope.dispose());
                 @edit="workspace.currentTable && fieldSettingsService.openEdit(workspace.currentTable, $event)"
                 @create="workspace.currentTable && fieldSettingsService.openCreate(workspace.currentTable, 'text')"
               />
+              <NButton v-if="referenceGridTable === workspace.currentTable && referenceGridTable !== null"
+                size="small" data-testid="document-reference-exit" @click="clearReferenceGrid()">
+                {{ t("recordLinks.restoreView") }}
+              </NButton>
+              <small v-if="referenceGridTable !== null">{{ t("recordLinks.exportHint") }}</small>
               <GridHost
+                ref="gridHost"
                 v-show="activeViewKind === 'table' && !fieldManagementOpen"
                 :on-cell-edited="onCellEdited"
                 :insert-row-disabled="insertRowDisabled"
@@ -1892,6 +2056,8 @@ onBeforeUnmount(() => pluginPrintScope.dispose());
         <FileWorkspaceView
           v-if="!platformViewsHidden && ui.activeView === 'files'"
           :requested-revision-id="workspaceSearchNavigation.requestedRevisionId.value"
+          :workspace-scope="recordLinkScope"
+          @locate-record="locateDocumentReference"
           @intent="documentWorkspaceService.dispatch"
           @workspace-v2-action="workspaceSessionUi.execute"
         />
@@ -1982,9 +2148,10 @@ onBeforeUnmount(() => pluginPrintScope.dispose());
       :columns="tableStore.schema ?? []"
       :documents="documentWorkspace.entries"
       :document-labels="documentWorkspace.documentLabels"
+      :workspace-scope="recordLinkScope"
       @close="contentPanelOpen = false"
-      @saved="refreshTable"
-      @open-document="contentPanelOpen = false; workspaceSearchNavigation.openDocument($event)"
+      @saved="refreshContentRow"
+      @open-document="locateLinkedDocument"
     />
     <RelationEditorPanel
       v-if="relationEditor.show"
@@ -2206,7 +2373,7 @@ onBeforeUnmount(() => pluginPrintScope.dispose());
       @confirm="tableInteractions.dispatch({ type: 'table.delete' })"
       @cancel="tableInteractions.dispatch({ type: 'table.cancelDelete' })"
     />
-    <ShortcutsView />
+    <ShortcutsView :locating-record="referenceGridTable !== null" />
     <RevisionHistoryDrawer
       :field-options="historyFieldOptions"
       :named-revisions="namedRevisions.state"

@@ -43,7 +43,7 @@ public sealed class ProductDataRpcRegistryTests
             "field.change.status", "field.change.cancel", "field.recycleBin.list",
             "relation.inspectPair", "lookup.list", "schema.describe", "schema.getTable", "query.page", "query.cursorOpen", "query.cursorFetch", "query.validateSnapshot", "query.view",
             "contentProfile.load", "contentProfile.commit", "contentProfile.delete",
-            "recordDocumentLink.list", "recordDocumentLink.commit",
+            "recordDocumentLink.list", "recordDocumentLink.listByDocument", "recordDocumentLink.commit",
             "recordDocumentLink.repair", "recordDocumentLink.delete",
             "mutation.preview", "mutation.apply",
             "data.previewImport", "data.applyImport", "data.export", "data.importHistory",
@@ -66,6 +66,24 @@ public sealed class ProductDataRpcRegistryTests
             Assert.IsTrue(ProductDataRpcRegistry.TryGet(type, out var endpoint), type);
             Assert.AreEqual(type, endpoint.Type);
         }
+    }
+
+    [TestMethod]
+    public void DocumentReferencesOnlyAcceptBoundedPagesInTheCurrentWorkspace()
+    {
+        Assert.IsTrue(ProductDataRpcRegistry.TryGet("recordDocumentLink.listByDocument", out var page));
+        Assert.IsFalse(page.MutatesWorkspace);
+        const string documentId = "22222222-2222-4222-8222-222222222222";
+        Assert.IsTrue(page.IsValidPayload(JsonSerializer.SerializeToElement(
+            new { documentId, offset = 0, limit = 100 })));
+        Assert.IsFalse(page.IsValidPayload(JsonSerializer.SerializeToElement(
+            new { documentId, offset = 0, limit = 1, workspaceId = "other" })));
+        Assert.IsFalse(page.IsValidPayload(JsonSerializer.SerializeToElement(
+            new { documentId, offset = -1, limit = 1 })));
+        Assert.IsFalse(page.IsValidPayload(JsonSerializer.SerializeToElement(
+            new { documentId, offset = 0, limit = 101 })));
+        Assert.IsFalse(page.IsValidPayload(JsonSerializer.SerializeToElement(
+            new { documentId, offset = 0, limit = "1" })));
     }
 
     [TestMethod]

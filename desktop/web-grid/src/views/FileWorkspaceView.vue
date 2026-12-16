@@ -29,6 +29,7 @@ import { HOST_FILE_UPGRADE_GRANT } from "@/services/workspaceV2HostAdapter";
 const props = withDefaults(defineProps<{
   scope?: DocumentWorkspaceScope;
   requestedRevisionId?: string | null;
+  workspaceScope?: string | null;
 }>(), {
   scope: () => ({ kind: "global" as const }),
   requestedRevisionId: null,
@@ -44,6 +45,7 @@ type WorkspaceFileHistoryAction = WorkspaceV2UiAction<
 >;
 const emit = defineEmits<{
   intent: [intent: DocumentWorkspaceIntent];
+  locateRecord: [tableId: string, recordId: string];
   workspaceV2Action: [action: WorkspaceFileHistoryAction];
 }>();
 const store = useDocumentWorkspaceStore();
@@ -643,6 +645,7 @@ watch(
         :entry="store.primaryEntry"
         :active-tab="store.inspectorTab"
         :busy="protection.busyOperation !== null"
+        :workspace-scope="props.workspaceScope"
         :revision-tree="currentRevisionTree"
         :history-loading="historyTreeLoading"
         :requested-revision-id="props.requestedRevisionId"
@@ -658,6 +661,7 @@ watch(
         :diff-document-path="store.primaryEntry?.relativePath ?? null"
         :copy-text="copyDiffLocation"
         @tab="store.showInspector"
+        @locate-record="(tableId, recordId) => emit('locateRecord', tableId, recordId)"
         @preview="service.preview($event.entryHandle)"
         @history="history"
         @relink="service.relink($event.entryHandle)"
