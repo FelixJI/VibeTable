@@ -385,7 +385,6 @@ export function useTableService(refreshProjection?: (dataOnly: boolean) => boole
     const table = workspaceStore.currentTable;
     if (!table) return "retired";
 
-    if (!override) refreshProjection?.(false);
     const viewQuery = viewQueryStore.toQuery();
     // A one-record navigation read does not replace the user's saved view query.
     const query = override?.query ?? viewQuery;
@@ -424,6 +423,8 @@ export function useTableService(refreshProjection?: (dataOnly: boolean) => boole
       // a newer load, so only report applied after revalidating the store.
       completeLoad();
       if (!stillCurrent() || !tableStore.datasetReady) return "retired";
+      // A failed or superseded recovery leaves the located page visible and export guarded.
+      if (!override) refreshProjection?.(false);
       if (!override && page.revision.databaseSessionId) confirmWriteRefresh();
       return "applied";
     } catch (error) {

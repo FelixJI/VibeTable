@@ -68,7 +68,6 @@ function harness(resolved: SearchHit | null) {
     showDocumentHistory: vi.fn(),
     readDocumentHistory: vi.fn(),
     setLookupNavigation: vi.fn(),
-    selectTable: vi.fn(),
     navigate: vi.fn(),
     warnStale: vi.fn(),
     reportInvalid: vi.fn(),
@@ -183,7 +182,7 @@ describe("workspace search navigation", () => {
     expect(h.ports.selectDocument).not.toHaveBeenCalled();
     resolveSearch(hit("record"));
     await nextSearch;
-    expect(h.ports.navigate).toHaveBeenLastCalledWith("tables");
+    expect(h.ports.setLookupNavigation).toHaveBeenCalledOnce();
   });
   it("retires an older scheduled document query after a newer linked click", async () => {
     const h = harness(null);
@@ -206,7 +205,7 @@ describe("workspace search navigation", () => {
     h.documents.value = [document()];
     h.phase.value = "ready";
     await nextTick();
-    expect(h.ports.navigate).toHaveBeenLastCalledWith("tables");
+    expect(h.ports.setLookupNavigation).toHaveBeenCalledOnce();
     expect(h.ports.selectDocument).not.toHaveBeenCalled();
     expect(h.ports.readDocumentHistory).not.toHaveBeenCalled();
   });
@@ -241,8 +240,7 @@ describe("workspace search navigation", () => {
       fieldId: "files",
       source: expect.objectContaining({ collection: "orders", itemId: "record-2" }),
     }));
-    expect(h.ports.selectTable).toHaveBeenCalledWith("orders");
-    expect(h.ports.navigate).toHaveBeenCalledWith("tables");
+    expect(h.ports.setLookupNavigation).toHaveBeenCalledOnce();
   });
 
   it("queries a file by stable document identity and opens an historical revision", async () => {

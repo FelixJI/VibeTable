@@ -1407,9 +1407,9 @@ const workspaceSearchNavigation = createWorkspaceSearchNavigation({
     });
   },
   setLookupNavigation: (target) => {
+    clearReferenceGrid(false);
     void lookupProvenance.dispatch({ type: "source.locate", target });
   },
-  selectTable: (tableId) => tableService.selectTable(tableId),
   navigate: (view) => ui.navigate(view),
   warnStale: () => message.warning(t("workspaceSearch.open.stale")),
   reportInvalid: () => message.error(t("workspaceSearch.open.invalid")),

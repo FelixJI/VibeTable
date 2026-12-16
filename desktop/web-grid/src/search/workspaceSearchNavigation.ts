@@ -23,8 +23,7 @@ export interface WorkspaceSearchNavigationPorts {
   showDocumentHistory(): void;
   readDocumentHistory(documentId: string): void;
   setLookupNavigation(target: WorkspaceSearchLookupNavigation): void;
-  selectTable(tableId: string): void;
-  navigate(view: "files" | "tables"): void;
+  navigate(view: "files"): void;
   warnStale(): void;
   reportInvalid(): void;
 }
@@ -95,6 +94,7 @@ export function createWorkspaceSearchNavigation(
       ports.reportInvalid();
       return;
     }
+    // The lookup controller owns table selection, navigation and the record read together.
     ports.setLookupNavigation({
       source: {
         collection: target.tableId,
@@ -109,8 +109,6 @@ export function createWorkspaceSearchNavigation(
       open: target.kind === "attachment" ? "attachment" : "content",
       fieldId: target.fieldId,
     });
-    ports.selectTable(target.tableId);
-    ports.navigate("tables");
   }
 
   function openDocument(documentId: string, sourceRevision: string | null = null): void {
