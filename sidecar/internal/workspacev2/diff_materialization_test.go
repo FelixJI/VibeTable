@@ -96,7 +96,7 @@ func verifyDiffMaterialization(t *testing.T, historicalOnly bool) {
 		"operationId":"bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
 	}`)
 	params, err := json.Marshal(materializeDiffPairParams{
-		HistoricalOnly:              historicalOnly,
+		HistoricalOnly:              &historicalOnly,
 		DocumentID:                  documentID,
 		HistoricalRevisionID:        first.Revision.RevisionID,
 		ExpectedEffectiveRevisionID: second.Revision.RevisionID,

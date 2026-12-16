@@ -2,7 +2,6 @@ using System.Collections.Concurrent;
 using System.IO;
 using System.Text;
 using System.Text.Json;
-using System.Text.Json.Serialization;
 using VibeTable.Contracts;
 using VibeTable.Workspace.Diff;
 
@@ -707,7 +706,7 @@ internal sealed class WorkspaceDocumentDiffCoordinator
         Guid HistoricalRevisionId,
         Guid ExpectedEffectiveRevisionId,
         string PathGrant,
-        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool HistoricalOnly);
+        bool HistoricalOnly);
 
     private async Task<MaterializedDiffPair> MaterializeAsync(
         WorkspaceDocumentBinding binding,

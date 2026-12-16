@@ -303,8 +303,7 @@ public sealed partial class WorkspaceDocumentOsAdapterTests
             bool materialize = method == WorkspaceDocumentOsAdapter.MaterializeDiffPairMethod;
             if (materialize)
             {
-                if (comparison) Assert.IsFalse(parameters.TryGetProperty("historicalOnly", out _));
-                else Assert.IsTrue(parameters.GetProperty("historicalOnly").GetBoolean());
+                Assert.AreEqual(!comparison, parameters.GetProperty("historicalOnly").GetBoolean());
                 using var grant = JsonDocument.Parse(DecodeGrant(request));
                 Assert.AreEqual(parameters.GetProperty("pathGrant").GetString(), grant.RootElement.GetProperty("grantId").GetString());
                 Assert.AreEqual("document-diff-materialize", grant.RootElement.GetProperty("purpose").GetString());

@@ -8979,6 +8979,7 @@ async function qualifyDocumentDiff(page, recorder, runtime) {
   let rawMaterializeFailure = "";
   try {
     await rawWorkspaceV2Request(page, "fileHistory.materializeDiffPair", {
+      historicalOnly: false,
       documentId: document.documentId,
       historicalRevisionId,
       expectedEffectiveRevisionId: effectiveRevisionId,

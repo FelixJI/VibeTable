@@ -172,7 +172,7 @@ def test_diff_materialization_rpcs_are_closed_host_contracts() -> None:
         "pathGrant",
         "historicalOnly",
     }
-    assert "historicalOnly" not in materialize["paramsSchema"]["required"]
+    assert "historicalOnly" in materialize["paramsSchema"]["required"]
     assert materialize["paramsSchema"]["properties"]["historicalOnly"] == {"type": "boolean"}
     assert set(materialize["resultSchema"]["properties"]) == {
         "documentId",

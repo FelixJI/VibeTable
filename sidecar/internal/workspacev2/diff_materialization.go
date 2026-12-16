@@ -19,7 +19,7 @@ const (
 )
 
 type materializeDiffPairParams struct {
-	HistoricalOnly              bool   `json:"historicalOnly,omitempty"`
+	HistoricalOnly              *bool  `json:"historicalOnly"`
 	DocumentID                  string `json:"documentId"`
 	HistoricalRevisionID        string `json:"historicalRevisionId"`
 	ExpectedEffectiveRevisionID string `json:"expectedEffectiveRevisionId"`
@@ -49,7 +49,7 @@ func (runtime *Runtime) materializeDiffPair(
 		!validUUID(params.DocumentID) ||
 		!validUUID(params.HistoricalRevisionID) ||
 		!validUUID(params.ExpectedEffectiveRevisionID) ||
-		params.PathGrant == "" {
+		params.HistoricalOnly == nil || params.PathGrant == "" {
 		return nil, errors.New("file_history.request_invalid")
 	}
 	destination, err := consumePathGrant(
@@ -67,7 +67,7 @@ func (runtime *Runtime) materializeDiffPair(
 	}
 
 	open := runtime.history.OpenDiffPair
-	if params.HistoricalOnly {
+	if *params.HistoricalOnly {
 		open = runtime.history.OpenLinkedRevision
 	}
 	pair, err := open(
@@ -96,7 +96,7 @@ func (runtime *Runtime) materializeDiffPair(
 	); err != nil {
 		return nil, err
 	}
-	if !params.HistoricalOnly {
+	if !*params.HistoricalOnly {
 		if err := materializeDiffFile(
 			ctx,
 			destination,
