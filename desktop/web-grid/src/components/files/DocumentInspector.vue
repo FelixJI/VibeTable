@@ -138,7 +138,7 @@ async function moveTab(event: KeyboardEvent, currentTab: InspectorTab): Promise<
           @click="referencesExpanded = !referencesExpanded">{{ t("recordLinks.references") }}</NButton>
       </header>
       <DocumentReferences v-if="referencesExpanded && workspaceScope"
-        :key="workspaceScope" :document-id="entry.documentId" :workspace-scope="workspaceScope"
+        :key="workspaceScope" :entry="entry" :revision-tree="revisionTree" :workspace-scope="workspaceScope"
         @locate-record="(tableId, recordId) => emit('locateRecord', tableId, recordId)" />
 
       <div

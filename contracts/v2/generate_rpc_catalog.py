@@ -1485,6 +1485,7 @@ RPC_REGISTRY: tuple[Rpc, ...] = (
             "historicalRevisionId": "66666666-6666-4666-8666-666666666666",
             "expectedEffectiveRevisionId": "33333333-3333-4333-8333-333333333333",
             "pathGrant": "host-path-grant://aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+            "historicalOnly": False,
         },
         {
             "documentId": "22222222-2222-4222-8222-222222222222",

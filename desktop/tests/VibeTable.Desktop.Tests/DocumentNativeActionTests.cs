@@ -127,8 +127,11 @@ public sealed class DocumentNativeActionTests
         internal async Task<FakeWebReplySink.Reply> DispatchAsync(string action, string handle, string? mode = null)
         {
             string id = Guid.NewGuid().ToString();
-            await Controller.DispatchAsync(new RoutedWebRequest($"document.{action}Requested",
-                id, JsonSerializer.SerializeToElement(new { entryHandle = handle, mode }), "{}"));
+            // The bridge omits mode for the default action; an explicit null is not a valid open mode.
+            JsonElement payload = mode is null
+                ? JsonSerializer.SerializeToElement(new { entryHandle = handle })
+                : JsonSerializer.SerializeToElement(new { entryHandle = handle, mode });
+            await Controller.DispatchAsync(new RoutedWebRequest($"document.{action}Requested", id, payload, "{}"));
             return _sink.Replies.Single(reply => reply.RequestId == id);
         }
 

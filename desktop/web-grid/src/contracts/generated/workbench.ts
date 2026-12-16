@@ -77,6 +77,7 @@ export interface RecordDocumentLink {
   readonly tableId: string;
   readonly recordId: string;
   readonly documentId: string;
+  readonly revisionId?: string | null;
   readonly role: "source" | "reference" | "supporting" | "output";
   readonly order: number;
 }
@@ -121,6 +122,7 @@ export interface RecordDocumentLinkCommitRequest {
 export interface RecordDocumentLinkRepairRequest {
   readonly linkId: string;
   readonly documentId: string;
+  readonly revisionId?: string | null;
   readonly expectedRevision: string;
   readonly idempotencyKey: string;
 }

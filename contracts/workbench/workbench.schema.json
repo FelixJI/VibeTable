@@ -163,6 +163,7 @@
           "tableId": {"type": "string", "minLength": 1},
           "recordId": {"type": "string", "minLength": 1},
           "documentId": {"type": "string", "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"},
+          "revisionId": {"type": ["string", "null"], "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$", "default": null},
           "role": {"enum": ["source", "reference", "supporting", "output"]},
           "order": {"type": "integer", "minimum": 0, "maximum": 10000}
         }
@@ -237,6 +238,7 @@
         "properties": {
           "linkId": {"type": "string", "minLength": 1},
           "documentId": {"type": "string", "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"},
+          "revisionId": {"type": ["string", "null"], "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$", "default": null},
           "expectedRevision": {"type": "string", "minLength": 1},
           "idempotencyKey": {"type": "string", "minLength": 1}
         }

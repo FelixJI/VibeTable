@@ -4,9 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"mime"
 	"os"
-	"path/filepath"
 
 	"github.com/google/uuid"
 	contractsv2 "github.com/vibetable/vibetable/sidecar/internal/contracts/v2"
@@ -196,7 +194,7 @@ func (runtime *Runtime) applyPendingFileChange(
 				TargetPath: pending.RelativePath,
 				Content:    content, ContentProvided: true,
 				RevisionKind: filehistory.RevisionAutosave,
-				MimeType:     pendingMimeType(pending.RelativePath),
+				MimeType:     filehistory.SourceMediaType(pending.RelativePath),
 				CreatedBy:    "pending-change:" + params.ChangeID,
 				DeviceID:     token.ClaimID,
 				Comment:      "Confirmed as a new external file",
@@ -317,7 +315,7 @@ func (runtime *Runtime) applyPendingFileChange(
 					TargetPath:       pending.RelativePath,
 					Content:          content,
 					ContentProvided:  true,
-					MimeType:         pendingMimeType(pending.RelativePath),
+					MimeType:         filehistory.SourceMediaType(pending.RelativePath),
 					CreatedBy:        "pending-change:" + params.ChangeID,
 					DeviceID:         token.ClaimID,
 					Comment:          "Confirmed as an external copy",
@@ -350,14 +348,6 @@ func (runtime *Runtime) applyPendingFileChange(
 		"state":    "applied",
 		"document": projected,
 	}, nil
-}
-
-func pendingMimeType(relative string) string {
-	value := mime.TypeByExtension(filepath.Ext(relative))
-	if value == "" {
-		return "application/octet-stream"
-	}
-	return value
 }
 
 func containsString(values []string, expected string) bool {
@@ -413,21 +403,8 @@ func (runtime *Runtime) relinkFileDocument(
 	if err != nil {
 		return nil, err
 	}
-	mimeType := mime.TypeByExtension(
-		filepath.Ext(document.RelativePath),
-	)
-	if mimeType == "" {
-		for index := range document.Revisions {
-			if document.Revisions[index].RevisionID ==
-				document.EffectiveRevisionID {
-				mimeType = document.Revisions[index].MimeType
-				break
-			}
-		}
-	}
-	if mimeType == "" {
-		mimeType = "application/octet-stream"
-	}
+	// Resolve the replacement source, not the old working path.
+	mimeType := filehistory.SourceMediaType(sourcePath)
 	token, _ := runtime.coordinator.Current()
 	mutationContext, err := fileDocumentReceiptContext(
 		ctx,
@@ -702,10 +679,9 @@ func (runtime *Runtime) upgradeFileRevision(
 	if err != nil {
 		return nil, err
 	}
-	mimeType := mime.TypeByExtension(filepath.Ext(sourcePath))
-	if mimeType == "" {
-		mimeType = sourceRevision.MimeType
-	}
+	// A replacement may have a different format. Never inherit the parent's
+	// type for an unrecognized upload.
+	mimeType := filehistory.SourceMediaType(sourcePath)
 	token, _ := runtime.coordinator.Current()
 	mutationContext, err := fileRevisionReceiptContext(
 		ctx,

@@ -73,13 +73,14 @@ type ContentProfileDeleteResult struct {
 }
 
 type RecordDocumentLink struct {
-	ContractVersion string `json:"contractVersion"`
-	LinkId          string `json:"linkId"`
-	TableId         string `json:"tableId"`
-	RecordId        string `json:"recordId"`
-	DocumentId      string `json:"documentId"`
-	Role            string `json:"role"`
-	Order           int64  `json:"order"`
+	ContractVersion string  `json:"contractVersion"`
+	LinkId          string  `json:"linkId"`
+	TableId         string  `json:"tableId"`
+	RecordId        string  `json:"recordId"`
+	DocumentId      string  `json:"documentId"`
+	RevisionId      *string `json:"revisionId,omitempty"`
+	Role            string  `json:"role"`
+	Order           int64   `json:"order"`
 }
 
 type RecordDocumentLinkSnapshot struct {
@@ -120,10 +121,11 @@ type RecordDocumentLinkCommitRequest struct {
 }
 
 type RecordDocumentLinkRepairRequest struct {
-	LinkId           string `json:"linkId"`
-	DocumentId       string `json:"documentId"`
-	ExpectedRevision string `json:"expectedRevision"`
-	IdempotencyKey   string `json:"idempotencyKey"`
+	LinkId           string  `json:"linkId"`
+	DocumentId       string  `json:"documentId"`
+	RevisionId       *string `json:"revisionId,omitempty"`
+	ExpectedRevision string  `json:"expectedRevision"`
+	IdempotencyKey   string  `json:"idempotencyKey"`
 }
 
 type RecordDocumentLinkDeleteRequest struct {

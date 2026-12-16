@@ -2293,7 +2293,10 @@ export interface WebPayloadMap {
   "document.externalDropRequested": DocumentImportRequestedPayload;
   "document.dragOutRequested": DocumentOpaqueHandlePayload;
   "document.transferRequested": { readonly action: "copy" | "export" | "paste" | "cut" | "checkCut"; readonly handles: readonly string[]; readonly folder?: string };
-  "document.openRequested": DocumentHandlePayload & { readonly mode?: "chooseApplication" };
+  "document.openRequested": DocumentHandlePayload & (
+    | { readonly mode?: "chooseApplication"; readonly documentId?: never; readonly revisionId?: never }
+    | { readonly mode: "revision" | "effective"; readonly documentId: string; readonly revisionId: string }
+  );
   "document.previewRequested": DocumentHandlePayload & { readonly mode?: "inline" | "text" };
   "document.diffRequested": DocumentDiffRequestedPayload;
   "document.diffCancelRequested": DocumentDiffCancelRequestedPayload;

@@ -19,6 +19,7 @@ import (
 	"github.com/pocketbase/pocketbase/tools/router"
 	"github.com/vibetable/vibetable/sidecar/internal/audit"
 	"github.com/vibetable/vibetable/sidecar/internal/fieldchange"
+	"github.com/vibetable/vibetable/sidecar/internal/filehistory"
 	"github.com/vibetable/vibetable/sidecar/internal/formula"
 	"github.com/vibetable/vibetable/sidecar/internal/metadata"
 	"github.com/vibetable/vibetable/sidecar/internal/productrpc"
@@ -701,8 +702,11 @@ func schemaProductMux(t *testing.T, pb *pocketbase.PocketBase) http.Handler {
 	if err != nil {
 		t.Fatal(err)
 	}
-	contentMetadata := metadata.NewContentService(pb, contentSource, func(id string) bool {
-		return id == "22222222-2222-4222-8222-222222222222" || id == "33333333-3333-4333-8333-333333333333"
+	contentMetadata := metadata.NewContentService(pb, contentSource, func(_ context.Context, id string, _ *string, _ bool) error {
+		if id != "22222222-2222-4222-8222-222222222222" && id != "33333333-3333-4333-8333-333333333333" {
+			return filehistory.ErrDocumentNotFound
+		}
+		return nil
 	})
 	formulaCompiler := formula.NewAppCompiler(pb)
 	dispatcher, err := productrpc.New(productrpc.Identity{

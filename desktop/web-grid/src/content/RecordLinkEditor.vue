@@ -1,25 +1,37 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, shallowRef, watch } from "vue";
 import { NAlert, NButton, NSelect, NTag } from "naive-ui";
-import type { DocumentListLoadedPayload } from "@/contracts";
+import type { DocumentBridgeEntry as Document, FileRevisionV2 } from "@/contracts";
+import type { FileRevisionTreeProjection } from "@/contracts/workspaceV2Bridge";
 import type { RecordDocumentLink, RecordDocumentLinkSnapshot } from "@/contracts/generated/workbench";
 import { t } from "@/i18n";
 import { defaultDocumentQuery } from "@/services/documentWorkspaceService";
 import type { DocumentEntry } from "@/stores/documentWorkspaceStore";
-import { ContentModelClientError, useContentModelService } from "./contentModelService";
+import { ContentModelClientError, FollowMimeMismatchError, useContentModelService } from "./contentModelService";
+import { effectiveLabel, hasFollowMimeMismatch, hasRevisionGrant, linkVersions, supportsLinkContent } from "./linkVersions";
+import { useLinkTarget } from "./useLinkTarget";
 
 const props = defineProps<{
   tableId: string;
   recordId: string;
   documentLabels: Readonly<Record<string, string>>;
   fileProjection: readonly DocumentEntry[];
+  revisionTrees?: Readonly<Record<string, FileRevisionTreeProjection>>;
 }>();
 const emit = defineEmits<{
-  openDocument: [documentId: string];
+  openDocument: [documentId: string, revisionId?: string];
   menu: [open: boolean];
 }>();
 const service = useContentModelService();
-type Document = DocumentListLoadedPayload["entries"][number];
+const {
+  selectedDocument, mode, modeOptions, selectedRevision, revisionOptions, historyLoading, historyError, target,
+} = useLinkTarget(service.listRevisions, rememberHistory);
+const localTrees = shallowRef(new Map<string, FileRevisionTreeProjection>());
+
+function rememberHistory(document: Document, revisions: readonly FileRevisionV2[]): void {
+  const { documentId, effectiveRevisionId } = document;
+  localTrees.value = new Map(localTrees.value).set(documentId, { documentId, effectiveRevisionId, revisions });
+}
 type Role = RecordDocumentLink["role"];
 const roles: readonly Role[] = ["reference", "source", "supporting", "output"];
 const roleOptions = computed(() => roles.map(value => ({ label: t(`recordLinks.role.${value}`), value })));
@@ -31,7 +43,11 @@ const linksError = ref<string | null>(null);
 const fileStatusError = ref<string | null>(null);
 const operationError = ref<string | null>(null);
 const saving = ref(false);
-const selectedDocument = shallowRef<Document | null>(null);
+const opening = ref<string | null>(null);
+const openError = ref<{ linkId: string; message: string } | null>(null);
+const versions = computed(() => linkVersions(
+  links.value, id => documentsById.value.get(id), id => props.revisionTrees?.[id], localTrees.value,
+));
 const selectedRole = ref<Role>("reference");
 const search = ref("");
 const candidates = shallowRef<readonly Document[]>([]);
@@ -45,22 +61,30 @@ const documentOptions = computed(() => {
     ? [option(selection), ...options]
     : options;
 });
-const blocked = computed(() => saving.value || linksLoading.value || linksError.value !== null);
+const blocked = computed(() => saving.value || opening.value !== null || linksLoading.value || linksError.value !== null);
 let disposed = false;
 let candidateRequest = 0;
 let linkRequest = 0;
 let openMenuId: string | null = null;
 
 function option(document: Document) {
-  return { label: `${document.displayName} · ${document.relativePath}`, value: document.documentId };
+  const warning = mode.value === "follow" && hasFollowMimeMismatch(document) ? ` · ${t("recordLinks.followMimeStatus")}` : "";
+  return { label: `${document.displayName} · ${document.relativePath}${warning}`, value: document.documentId };
 }
 
 function available(document: Document | undefined): boolean {
-  return document?.status === "active" && ["available", "remote"].includes(document.availability);
+  // A missing working copy does not break a link to the authority's immutable content.
+  return hasRevisionGrant(document) || (document?.status === "active" && ["available", "remote"].includes(document.availability));
+}
+
+function targetChanged(previous: Document, fresh: Document): boolean {
+  return fresh.effectiveRevisionId !== previous.effectiveRevisionId || fresh.mimeType !== previous.mimeType ||
+    fresh.relativePath !== previous.relativePath || fresh.extension !== previous.extension ||
+    hasRevisionGrant(fresh) !== hasRevisionGrant(previous);
 }
 
 function selectDocument(id: string | null): void {
-  if (selectedDocument.value?.documentId === id) return;
+  if (disposed || saving.value || opening.value !== null || selectedDocument.value?.documentId === id) return;
   selectedDocument.value = candidates.value.find(item => item.documentId === id && available(item)) ?? null;
 }
 
@@ -92,7 +116,13 @@ async function loadCandidates(cursor: string | null): Promise<void> {
     } : query);
     if (disposed || request !== candidateRequest) return;
     const entries = new Map((cursor === null ? [] : candidates.value).map(item => [item.documentId, item]));
-    for (const item of page.entries) entries.set(item.documentId, item);
+    for (const item of page.entries) {
+      entries.set(item.documentId, item);
+      if (selectedDocument.value?.documentId === item.documentId &&
+          (!available(item) || targetChanged(selectedDocument.value, item))) {
+        selectedDocument.value = null;
+      }
+    }
     candidates.value = [...entries.values()];
     candidateCursor.value = page.nextCursor;
   } catch (error) {
@@ -116,7 +146,9 @@ async function refreshLinks(): Promise<void> {
   const request = ++linkRequest;
   const isCurrent = () => !disposed && request === linkRequest;
   linksLoading.value = true;
+  openError.value = null;
   linksError.value = null;
+  documentsById.value = new Map();
   fileStatusError.value = null;
   try {
     const { items } = await service.listLinks(props.tableId, props.recordId);
@@ -154,9 +186,12 @@ async function refreshLinks(): Promise<void> {
   }
 }
 
-function duplicate(documentId: string, role: Role, except?: string): boolean {
-  // tableId/recordId are fixed by the list query. Do not collapse legacy duplicates.
-  return links.value.some(({ link }) => link.linkId !== except && link.documentId === documentId && link.role === role);
+function duplicate(next: Pick<RecordDocumentLink, "documentId" | "revisionId" | "role">, except?: string): boolean {
+  // Omitted and null both follow effective; preserve legacy duplicates in the list.
+  const exists = links.value.some(({ link }) => link.linkId !== except && link.documentId === next.documentId &&
+    link.role === next.role && (link.revisionId ?? null) === (next.revisionId ?? null));
+  if (exists) operationError.value = t("recordLinks.duplicate");
+  return exists;
 }
 
 async function mutate(write: () => Promise<unknown>, clearSelection = false): Promise<void> {
@@ -175,14 +210,20 @@ async function mutate(write: () => Promise<unknown>, clearSelection = false): Pr
       "content_model.edit_conflict", "content_model.not_found",
     ].includes(error.code)) {
       operationError.value = t("recordLinks.conflict");
+      selectedDocument.value = null;
       await refreshLinks();
     } else if (error instanceof ContentModelClientError && error.code === "record_document_link.record_missing") {
       operationError.value = t("recordLinks.recordUnavailable");
-    } else if (error instanceof ContentModelClientError && error.code === "record_document_link.document_missing") {
-      operationError.value = t("recordLinks.documentUnavailable");
-      selectedDocument.value = null;
+    } else if (error instanceof ContentModelClientError && [
+      "record_document_link.document_missing", "record_document_link.document_lookup_failed",
+    ].includes(error.code)) {
+      if (error.code === "record_document_link.document_missing") {
+        operationError.value = t("recordLinks.documentUnavailable");
+      } else {
+        operationError.value = error.path === "revisionId" ? t("recordLinks.revisionUnavailable") : error.message;
+      }
+      resetCandidates();
       await refreshLinks();
-      if (!disposed) void loadCandidates(null);
     } else if (error instanceof ContentModelClientError && error.code === "record_document_link.duplicate") {
       operationError.value = t("recordLinks.duplicate");
       await refreshLinks();
@@ -195,55 +236,138 @@ async function mutate(write: () => Promise<unknown>, clearSelection = false): Pr
 }
 
 function createLink(): void {
-  const document = selectedDocument.value;
+  const selection = target.value;
   const role = selectedRole.value;
-  if (!document || !available(document) || blocked.value) return;
-  if (duplicate(document.documentId, role)) {
-    operationError.value = t("recordLinks.duplicate");
-    return;
-  }
+  if (!selection || blocked.value || duplicate({ ...selection, role })) return;
+  const { documentId, revisionId } = selection;
   // The contract caps order at 10,000 and permits ties (resolved by linkId).
   // At capacity reuse the tail rank without rewriting historical links.
   const order = Math.min(10_000, links.value.reduce((next, { link }) => Math.max(next, link.order + 1), 0));
   void mutate(() => service.commitLink({
     contractVersion: "1.0", linkId: crypto.randomUUID(),
-    tableId: props.tableId, recordId: props.recordId, documentId: document.documentId, role, order,
+    tableId: props.tableId, recordId: props.recordId, documentId, role, order,
+    ...(revisionId == null ? {} : { revisionId }),
   }), true);
 }
 
 function changeRole(item: RecordDocumentLinkSnapshot, role: Role): void {
   if (!roles.includes(role) || role === item.link.role || blocked.value || fileStatusError.value ||
       !available(documentsById.value.get(item.link.documentId))) return;
-  if (duplicate(item.link.documentId, role, item.link.linkId)) {
-    operationError.value = t("recordLinks.duplicate");
-    return;
-  }
-  void mutate(() => service.commitLink({ ...item.link, role }, item.revision));
+  const next = { ...item.link, role };
+  if (!duplicate(next, next.linkId)) void mutate(() => service.commitLink(next, item.revision));
+}
+
+function canChangeVersion(link: RecordDocumentLink): boolean {
+  const document = documentsById.value.get(link.documentId);
+  return target.value?.documentId === link.documentId && target.value.revisionId !== (link.revisionId ?? null) &&
+    available(document) && supportsLinkContent(document) && (target.value.revisionId == null || hasRevisionGrant(document));
+}
+
+function changeVersion(item: RecordDocumentLinkSnapshot): void {
+  const selection = target.value;
+  if (blocked.value || fileStatusError.value || !selection || !canChangeVersion(item.link)) return;
+  const next = { ...item.link, revisionId: selection.revisionId };
+  if (!duplicate(next, next.linkId)) void mutate(() => service.commitLink(next, item.revision), true);
+}
+
+function canRepair(link: RecordDocumentLink): boolean {
+  const selection = target.value;
+  return !!selection && selection.documentId !== link.documentId &&
+    (link.revisionId == null || selection.revisionId != null);
 }
 
 function repair(item: RecordDocumentLinkSnapshot): void {
-  const document = selectedDocument.value;
-  if (!document || !available(document) || document.documentId === item.link.documentId || blocked.value) return;
-  if (duplicate(document.documentId, item.link.role, item.link.linkId)) {
-    operationError.value = t("recordLinks.duplicate");
-    return;
-  }
-  void mutate(() => service.repairLink(item.link.linkId, document.documentId, item.revision), true);
+  const selection = target.value;
+  if (!selection || blocked.value || fileStatusError.value || !canRepair(item.link) ||
+      available(documentsById.value.get(item.link.documentId)) ||
+      duplicate({ ...selection, role: item.link.role }, item.link.linkId)) return;
+  void mutate(() => service.repairLink({ ...selection, linkId: item.link.linkId, expectedRevision: item.revision }), true);
 }
 
-function openDocument(documentId: string): void {
-  if (!blocked.value && !fileStatusError.value && available(documentsById.value.get(documentId))) emit("openDocument", documentId);
+function locate(link: RecordDocumentLink): void {
+  if (disposed || blocked.value || fileStatusError.value || !available(documentsById.value.get(link.documentId))) return;
+  if (link.revisionId == null) emit("openDocument", link.documentId);
+  else emit("openDocument", link.documentId, link.revisionId);
+}
+
+async function showVersion(link: RecordDocumentLink): Promise<void> {
+  const document = documentsById.value.get(link.documentId);
+  if (disposed || blocked.value || historyLoading.value || !document || !available(document)) return;
+  const request = linkRequest;
+  opening.value = link.linkId;
+  operationError.value = null;
+  try {
+    const revisions = await service.listRevisions(document);
+    if (disposed || request !== linkRequest) return;
+    rememberHistory(document, revisions);
+    if (!revisions.some(item => item.revisionId === link.revisionId)) {
+      operationError.value = t("recordLinks.revisionUnavailable");
+    }
+  } catch (error) {
+    if (!disposed && request === linkRequest) operationError.value = errorText(error);
+  } finally {
+    if (!disposed) opening.value = null;
+  }
+}
+
+function canOpenContent(link: RecordDocumentLink): boolean {
+  const cached = documentsById.value.get(link.documentId);
+  return !blocked.value && !candidateLoading.value && !fileStatusError.value && hasRevisionGrant(cached) &&
+    supportsLinkContent(cached) && !hasFollowMimeMismatch(cached, link.revisionId);
+}
+
+function rememberAuthorizedDocument(fresh: Document): void {
+  // A change discovered at click time also affects other roles and the repair picker.
+  documentsById.value = new Map(documentsById.value).set(fresh.documentId, fresh);
+  candidates.value = candidates.value.map(item => item.documentId === fresh.documentId ? fresh : item);
+  const selected = selectedDocument.value;
+  if (selected?.documentId === fresh.documentId && targetChanged(selected, fresh)) {
+    selectedDocument.value = fresh;
+  }
+}
+
+async function openContent(link: RecordDocumentLink): Promise<void> {
+  if (!canOpenContent(link)) return;
+  const request = linkRequest;
+  // ContentRecordPanel keys this editor by workspace/epoch, table and record.
+  // Never launch a second host operation once that scope or the link read retires.
+  const isCurrent = () => !disposed && request === linkRequest && props.tableId === link.tableId &&
+    props.recordId === link.recordId && links.value.some(item => item.link === link);
+  if (!isCurrent()) return;
+  opening.value = link.linkId;
+  openError.value = null;
+  try {
+    const fresh = await service.openLink(link, isCurrent);
+    if (fresh && isCurrent()) rememberAuthorizedDocument(fresh);
+  } catch (error) {
+    if (!isCurrent()) return;
+    if (error instanceof FollowMimeMismatchError) rememberAuthorizedDocument(error.document);
+    const hint = t(link.revisionId == null ? "recordLinks.openFailed" : "recordLinks.openPinnedFailed");
+    openError.value = { linkId: link.linkId, message: `${hint} ${errorText(error)}` };
+  } finally {
+    if (!disposed) opening.value = null;
+  }
+}
+
+function resetCandidates(): void {
+  selectedDocument.value = null;
+  candidates.value = [];
+  candidateCursor.value = null;
+  void loadCandidates(null);
 }
 
 function refresh(): void {
-  if (saving.value || linksLoading.value) return;
-  selectedDocument.value = null;
-  void loadCandidates(null);
+  if (saving.value || linksLoading.value || opening.value !== null) return;
+  operationError.value = null;
+  resetCandidates();
   void refreshLinks();
 }
 
 // Treat shared file-list changes only as invalidation, not as evidence a UUID is missing.
-watch(() => props.fileProjection, () => { if (!saving.value) void refreshLinks(); });
+watch(() => props.fileProjection, () => {
+  resetCandidates();
+  if (!saving.value) void refreshLinks();
+});
 onBeforeUnmount(() => {
   disposed = true;
   emit("menu", false);
@@ -256,7 +380,7 @@ void refreshLinks();
   <section class="record-links" data-testid="content-record-links">
     <header>
       <div><strong>{{ t("recordLinks.title") }}</strong><small>{{ t("recordLinks.hint") }}</small></div>
-      <NButton size="tiny" data-testid="content-links-refresh" :disabled="saving || linksLoading" @click="refresh">
+      <NButton size="tiny" data-testid="content-links-refresh" :disabled="saving || linksLoading || opening !== null" @click="refresh">
         {{ t("recordLinks.refresh") }}
       </NButton>
     </header>
@@ -264,34 +388,83 @@ void refreshLinks();
     <NAlert v-if="linksError" type="error">{{ t("recordLinks.readFailed") }} {{ linksError }}</NAlert>
     <NAlert v-if="fileStatusError" type="error">{{ t("recordLinks.readFilesFailed") }} {{ fileStatusError }}</NAlert>
     <NAlert v-if="candidateError" type="error">{{ t("recordLinks.readFilesFailed") }} {{ candidateError }}
-      <NButton size="tiny" @click="loadCandidates(candidateCursor)">{{ t("files.retry") }}</NButton>
+      <NButton size="tiny" :disabled="opening !== null" @click="loadCandidates(candidateCursor)">{{ t("files.retry") }}</NButton>
     </NAlert>
     <div class="link-create">
       <NSelect :value="selectedDocument?.documentId ?? null" data-testid="content-link-document"
-        filterable remote clearable :options="documentOptions" :loading="candidateLoading" :disabled="saving"
+        filterable remote clearable :options="documentOptions" :loading="candidateLoading" :disabled="saving || opening !== null"
         :node-props="option => ({ 'data-testid': 'content-link-document-option', 'data-document-id': option.value })"
         :aria-label="t('recordLinks.pick')" :placeholder="t('recordLinks.pick')"
         @search="search = $event" @update:value="selectDocument" @update:show="updateMenu('document-picker', $event)" />
       <NSelect v-model:value="selectedRole" data-testid="content-link-role" :options="roleOptions"
         :node-props="option => ({ 'data-testid': 'content-link-role-option', 'data-role': option.value })"
         :disabled="saving" :aria-label="t('recordLinks.role')" @update:show="updateMenu('role-picker', $event)" />
-      <NButton data-testid="content-link-create" :disabled="blocked || !selectedDocument" @click="createLink">
+      <NSelect v-model:value="mode" data-testid="content-link-mode" :options="modeOptions"
+        :node-props="option => ({ 'data-testid': 'content-link-mode-option', 'data-mode': option.value })"
+        :disabled="saving || opening !== null" :aria-label="t('recordLinks.mode')" @update:show="updateMenu('mode-picker', $event)" />
+      <NButton data-testid="content-link-create" :disabled="blocked || !target" @click="createLink">
         {{ t("recordLinks.create") }}
       </NButton>
     </div>
-    <NTag v-if="search.trim()" size="small" closable data-testid="content-link-search"
+    <small v-if="selectedDocument" data-testid="content-link-effective">
+      {{ t("workspaceV2.fileTree.effective") }} · {{ effectiveLabel(selectedDocument) }}
+    </small>
+    <NAlert v-if="selectedDocument && !supportsLinkContent(selectedDocument)" type="warning" data-testid="content-link-unsupported">
+      {{ t("recordLinks.unsupportedHint") }}
+    </NAlert>
+    <NAlert v-else-if="mode === 'follow' && hasFollowMimeMismatch(selectedDocument)" type="warning"
+      data-testid="content-link-follow-mime-mismatch">
+      {{ t("recordLinks.followMimeMismatch") }} {{ t("recordLinks.followMimeHint") }}
+    </NAlert>
+    <template v-else-if="mode === 'revision' && selectedDocument">
+      <NSelect :key="selectedDocument.documentId" v-model:value="selectedRevision" filterable data-testid="content-link-revision"
+        :loading="historyLoading" :disabled="saving || historyLoading || !!historyError" :options="revisionOptions"
+        :node-props="option => ({ 'data-testid': 'content-link-revision-option', 'data-revision-id': option.value })"
+        :aria-label="t('recordLinks.pickRevision')" :placeholder="t('recordLinks.pickRevision')"
+        @update:show="updateMenu('revision-picker', $event)" />
+      <NAlert v-if="historyError" type="error" data-testid="content-link-history-error">
+        {{ t("recordLinks.historyFailed") }} {{ historyError }}
+      </NAlert>
+      <NAlert v-else-if="revisionOptions.some(option => option.disabled)" type="warning" data-testid="content-link-mime-mismatch">
+        {{ t("recordLinks.mimeMismatchHint") }}
+      </NAlert>
+    </template>
+    <NTag v-if="search.trim()" size="small" :closable="opening === null" data-testid="content-link-search"
       @close="search = ''">{{ t("files.search") }} · {{ search.trim() }}</NTag>
     <NButton v-if="candidateCursor" size="tiny" data-testid="content-link-more-documents"
-      :disabled="candidateLoading || saving" @click="loadCandidates(candidateCursor)">{{ t("files.loadMore") }}</NButton>
+      :disabled="candidateLoading || saving || opening !== null" @click="loadCandidates(candidateCursor)">{{ t("files.loadMore") }}</NButton>
     <small v-if="linksLoading" role="status">{{ t("recordLinks.loading") }}</small>
     <article v-for="item in links" :key="item.link.linkId" class="link-card"
       :data-testid="`content-link-${item.link.linkId}`"
-      :data-document-id="item.link.documentId" :data-role="item.link.role">
+      :data-document-id="item.link.documentId" :data-role="item.link.role"
+      :data-effective-revision-id="documentsById.get(item.link.documentId)?.effectiveRevisionId"
+      :data-mode="item.link.revisionId == null ? 'follow' : 'revision'" :data-revision-id="item.link.revisionId">
       <div class="link-name">
         <strong>{{ documentsById.get(item.link.documentId)?.displayName ?? documentLabels[item.link.documentId] ?? item.link.documentId }}</strong>
         <small>{{ documentsById.get(item.link.documentId)?.relativePath }}</small>
+        <small data-testid="content-link-version" :title="item.link.revisionId ?? undefined"
+          :data-has-update="versions.get(item.link.linkId)?.updated">{{ versions.get(item.link.linkId)?.label }}</small>
+        <NButton v-if="versions.get(item.link.linkId)?.needsHistory && available(documentsById.get(item.link.documentId))"
+          text size="tiny" data-testid="content-link-show-version" :disabled="blocked || historyLoading"
+          @click="showVersion(item.link)">{{ t("recordLinks.showVersion") }}</NButton>
       </div>
-      <NTag v-if="!linksLoading && !linksError && !fileStatusError" :type="available(documentsById.get(item.link.documentId)) ? 'success' : 'error'" size="small">
+      <NTag v-if="available(documentsById.get(item.link.documentId)) && hasFollowMimeMismatch(documentsById.get(item.link.documentId), item.link.revisionId)"
+        type="warning" size="small" data-testid="content-link-status" :title="t('recordLinks.followMimeMismatch')">
+        {{ t("recordLinks.followMimeStatus") }}
+      </NTag>
+      <NTag v-else-if="openError?.linkId === item.link.linkId" type="error" size="small" data-testid="content-link-status">
+        {{ t("recordLinks.unreadable") }}
+      </NTag>
+      <NTag v-else-if="available(documentsById.get(item.link.documentId)) && !supportsLinkContent(documentsById.get(item.link.documentId))"
+        type="warning" size="small" data-testid="content-link-status" :title="t('recordLinks.unsupportedHint')">
+        {{ t("recordLinks.unsupported") }}
+      </NTag>
+      <NTag v-else-if="available(documentsById.get(item.link.documentId)) && !hasRevisionGrant(documentsById.get(item.link.documentId))"
+        type="warning" size="small" data-testid="content-link-status">{{ t("recordLinks.noRevisionGrant") }}</NTag>
+      <NTag v-else-if="hasRevisionGrant(documentsById.get(item.link.documentId)) && documentsById.get(item.link.documentId)?.availability === 'missing'"
+        type="warning" size="small" data-testid="content-link-status">{{ t("recordLinks.workingCopyMissing") }}</NTag>
+      <NTag v-else-if="!linksLoading && !linksError && !fileStatusError" data-testid="content-link-status"
+        :type="available(documentsById.get(item.link.documentId)) ? 'success' : 'error'" size="small">
         {{ t(available(documentsById.get(item.link.documentId)) ? "recordLinks.active" : "recordLinks.broken") }}
       </NTag>
       <NSelect :value="item.link.role" size="small" data-testid="content-link-edit-role"
@@ -300,14 +473,23 @@ void refreshLinks();
         @update:value="changeRole(item, $event)" @update:show="updateMenu(`role-${item.link.linkId}`, $event)" />
       <div class="link-actions">
         <NButton size="tiny" data-testid="content-link-open" :disabled="blocked || !!fileStatusError || !available(documentsById.get(item.link.documentId))"
-          @click="openDocument(item.link.documentId)">{{ t("recordLinks.locateFile") }}</NButton>
-        <NButton v-if="!linksLoading && !linksError && !fileStatusError && !available(documentsById.get(item.link.documentId))" size="tiny"
-          :title="t('recordLinks.repairHint')" data-testid="content-link-repair"
-          :disabled="saving || !selectedDocument || selectedDocument.documentId === item.link.documentId"
-          @click="repair(item)">{{ t("recordLinks.repair") }}</NButton>
+          @click="locate(item.link)">{{ t("recordLinks.locateFile") }}</NButton>
+        <NButton size="tiny" data-testid="content-link-open-content" :loading="opening === item.link.linkId"
+          :disabled="!canOpenContent(item.link)"
+          @click="openContent(item.link)">{{ t("recordLinks.openContent") }}</NButton>
+        <NButton v-if="target && canChangeVersion(item.link)"
+          size="tiny" data-testid="content-link-change-version" :disabled="blocked || !!fileStatusError"
+          @click="changeVersion(item)">{{ t(target.revisionId == null ? "recordLinks.switchFollow" : "recordLinks.switchPin") }}</NButton>
+        <template v-if="!linksLoading && !linksError && !fileStatusError && !available(documentsById.get(item.link.documentId))">
+          <small v-if="item.link.revisionId != null">{{ t("recordLinks.repairPinnedHint") }}</small>
+          <NButton size="tiny" :title="t('recordLinks.repairHint')" data-testid="content-link-repair"
+            :disabled="blocked || !canRepair(item.link)" @click="repair(item)">{{ t("recordLinks.repair") }}</NButton>
+        </template>
         <NButton size="tiny" quaternary data-testid="content-link-delete" :disabled="blocked"
           @click="mutate(() => service.deleteLink(item.link.linkId, item.revision))">{{ t("recordLinks.remove") }}</NButton>
       </div>
+      <NAlert v-if="openError?.linkId === item.link.linkId" class="open-error" type="error"
+        data-testid="content-link-open-error">{{ openError.message }}</NAlert>
     </article>
   </section>
 </template>
@@ -318,7 +500,9 @@ void refreshLinks();
 .record-links header { justify-content: space-between; }
 .record-links header small { display: block; }
 .record-links small { color: var(--vt-fg-muted); }
-.link-create { display: grid; grid-template-columns: minmax(0, 1fr) 120px auto; gap: 6px; }
+.link-create { display: grid; grid-template-columns: minmax(0, 1fr) 120px 150px auto; gap: 6px; }
+.link-name small[data-has-update="true"] { color: var(--vt-color-primary-500); }
+.open-error { grid-column: 1 / -1; }
 .link-card { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(100px, auto); align-items: center; gap: 7px; padding: 8px 9px; border: 1px solid var(--vt-border); border-radius: 8px; }
 .link-name { display: grid; min-width: 0; overflow-wrap: anywhere; }
 .link-actions { grid-column: 1 / -1; justify-content: flex-end; }

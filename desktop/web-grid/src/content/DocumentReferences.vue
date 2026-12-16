@@ -1,17 +1,25 @@
 <script setup lang="ts">
-import { onBeforeUnmount, ref, shallowRef, watch } from "vue";
+import { computed, onBeforeUnmount, ref, shallowRef, watch } from "vue";
 import { NButton } from "naive-ui";
 import type { RecordDocumentReference } from "@/contracts/generated/workbench";
 import { t } from "@/i18n";
+import type { FileRevisionTreeProjection } from "@/contracts/workspaceV2Bridge";
+import type { DocumentEntry } from "@/stores/documentWorkspaceStore";
 import { useContentModelService } from "./contentModelService";
+import { hasFollowMimeMismatch, linkVersions, supportsLinkContent } from "./linkVersions";
 
-const props = defineProps<{ documentId: string; workspaceScope: string }>();
+const props = defineProps<{
+  entry: DocumentEntry;
+  workspaceScope: string;
+  revisionTree?: FileRevisionTreeProjection | null;
+}>();
 const emit = defineEmits<{ locateRecord: [tableId: string, recordId: string] }>();
 const service = useContentModelService();
 const pageSize = 20;
 const offset = ref(0);
 const total = ref(0);
 const items = shallowRef<readonly RecordDocumentReference[]>([]);
+const versions = computed(() => linkVersions(items.value, () => props.entry, () => props.revisionTree));
 const loading = ref(false);
 const failure = ref<string | null>(null);
 let generation = 0;
@@ -22,7 +30,7 @@ async function readPage(nextOffset: number): Promise<void> {
   failure.value = null;
   offset.value = nextOffset;
   try {
-    const page = await service.listLinksByDocument({ documentId: props.documentId, offset: nextOffset, limit: pageSize });
+    const page = await service.listLinksByDocument({ documentId: props.entry.documentId, offset: nextOffset, limit: pageSize });
     if (request !== generation) return;
     if (nextOffset > 0 && nextOffset >= page.total) {
       // A concurrent unlink may have removed the last page.
@@ -41,7 +49,7 @@ async function readPage(nextOffset: number): Promise<void> {
   }
 }
 
-watch(() => [props.workspaceScope, props.documentId], () => {
+watch([() => props.workspaceScope, () => props.entry.documentId], () => {
   items.value = [];
   total.value = 0;
   void readPage(0);
@@ -61,10 +69,17 @@ onBeforeUnmount(() => { generation += 1; });
       <ul>
         <li v-for="item in items" :key="item.link.linkId" data-testid="document-reference"
           :data-link-id="item.link.linkId" :data-table-id="item.link.tableId"
-          :data-record-id="item.link.recordId" :data-role="item.link.role">
+          :data-record-id="item.link.recordId" :data-role="item.link.role"
+          :data-mode="item.link.revisionId == null ? 'follow' : 'revision'" :data-revision-id="item.link.revisionId">
           <div>
             <strong>{{ item.link.tableId }} / {{ item.link.recordId }}</strong>
             <small>{{ t(`recordLinks.role.${item.link.role}`) }}</small>
+            <small data-testid="document-reference-version" :title="item.link.revisionId ?? undefined"
+              :data-has-update="versions.get(item.link.linkId)?.updated">{{ versions.get(item.link.linkId)?.label }}</small>
+            <small v-if="!supportsLinkContent(entry)" data-testid="document-reference-unsupported">{{ t("recordLinks.unsupported") }}</small>
+            <small v-else-if="hasFollowMimeMismatch(entry, item.link.revisionId)" data-testid="document-reference-mime-mismatch">
+              {{ t("recordLinks.followMimeMismatch") }}
+            </small>
             <small v-if="!item.recordAvailable" data-testid="document-reference-unavailable">{{ t("recordLinks.recordUnavailable") }}</small>
           </div>
           <NButton size="tiny" data-testid="document-reference-locate" :disabled="!item.recordAvailable"
