@@ -172,3 +172,39 @@ func TestRestoreKeepsAcceptedVersionOfOfflineReference(t *testing.T) {
 		t.Fatalf("accepted changed metadata under the same revision ID: %v", err)
 	}
 }
+
+func TestRestoreRejectsDeviceSequenceCollisionAcrossDocuments(t *testing.T) {
+	f := newHistoryFixture(t)
+	ctx := t.Context()
+	common, err := f.save(ctx, SaveRequest{Token: f.token, DocumentID: testDocumentOne, Path: "a.txt", Kind: RevisionFormal, Content: []byte("common")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	candidate, err := f.save(ctx, SaveRequest{Token: f.token, DocumentID: testDocumentOne, ParentRevisionID: common.Revision.RevisionID, Kind: RevisionFormal, Provisional: true, Content: []byte("published on the first branch")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	accepted, err := f.service.AcceptProvisional(ctx, AcceptProvisionalRequest{Token: f.token, DocumentID: testDocumentOne, CandidateRevisionID: candidate.Revision.RevisionID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := Open(ctx, f.repository, f.coordinator, common.Root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.service = other
+	local, err := f.save(ctx, SaveRequest{Token: f.token, DocumentID: testDocumentTwo, Path: "b.txt", Kind: RevisionFormal, Provisional: true, Content: []byte("independent local file")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if local.Revision.LocalSequence == nil || candidate.Revision.LocalSequence == nil || *local.Revision.LocalSequence != *candidate.Revision.LocalSequence {
+		t.Fatal("expected conflicting device sequences")
+	}
+	_, err = other.StageSnapshotRestore(ctx, writecoordinator.WriteIntent{Token: f.token, MutationRevision: local.MutationRevision + 1}, accepted.Root)
+	if !errors.Is(err, ErrStateCorrupt) {
+		t.Fatalf("conflicting restored history must be rejected before publishing: %v", err)
+	}
+	if _, err := Open(ctx, f.repository, f.coordinator, local.Root); err != nil {
+		t.Fatalf("lost original local history: %v", err)
+	}
+}

@@ -42,7 +42,7 @@ internal sealed class WorkspaceDocumentDiffCoordinator
     }
 
     internal async Task OpenRevisionAsync(WorkspaceDocumentBinding binding, Guid documentId,
-        Guid historicalId, Guid effectiveId, string extension, string expectedMime, Action<string> open)
+        Guid historicalId, Guid effectiveId, WorkspaceDocumentOsAdapter.RevisionCopyFormat format, Action<string> open)
     {
         Guid operationId = Guid.NewGuid();
         if (!_epochLeaseSource.TryCaptureHost(binding.WorkspaceId, binding.SessionEpoch, operationId,
@@ -59,10 +59,7 @@ internal sealed class WorkspaceDocumentDiffCoordinator
                 using var artifacts = _artifacts.CreateOperation(operationId, binding.WorkspaceId, binding.SessionEpoch);
                 MaterializedDiffPair pair = await MaterializeAsync(binding, documentId, historicalId, effectiveId,
                     artifacts.InputDirectory, lease, historicalOnly: true, token).ConfigureAwait(false);
-                string mime = pair.HistoricalMimeType.Split(';', 2)[0].Trim().ToLowerInvariant();
-                if (mime != expectedMime && mime != "application/octet-stream" &&
-                    !(mime == "text/plain" && extension is ".md" or ".json" or ".csv"))
-                    throw new DocumentFileOperationException("不支持此文件类型。", "DOCUMENT_REVISION_TYPE_UNSUPPORTED");
+                string extension = format.ExtensionFor(pair.HistoricalMimeType);
 
                 // Both fixed and following references open the requested immutable object, never local edits.
                 artifacts.PrepareArtifact(DocumentDiffArtifactKind.RevisionCopy, $"revision.{historicalId:N}{extension}");

@@ -6,7 +6,7 @@ import { t } from "@/i18n";
 import type { FileRevisionTreeProjection } from "@/contracts/workspaceV2Bridge";
 import type { DocumentEntry } from "@/stores/documentWorkspaceStore";
 import { useContentModelService } from "./contentModelService";
-import { linkVersions, supportsLinkContent } from "./linkVersions";
+import { hasFollowMimeMismatch, linkVersions, supportsLinkContent } from "./linkVersions";
 
 const props = defineProps<{
   entry: DocumentEntry;
@@ -77,6 +77,9 @@ onBeforeUnmount(() => { generation += 1; });
             <small data-testid="document-reference-version" :title="item.link.revisionId ?? undefined"
               :data-has-update="versions.get(item.link.linkId)?.updated">{{ versions.get(item.link.linkId)?.label }}</small>
             <small v-if="!supportsLinkContent(entry)" data-testid="document-reference-unsupported">{{ t("recordLinks.unsupported") }}</small>
+            <small v-else-if="hasFollowMimeMismatch(entry, item.link.revisionId)" data-testid="document-reference-mime-mismatch">
+              {{ t("recordLinks.followMimeMismatch") }}
+            </small>
             <small v-if="!item.recordAvailable" data-testid="document-reference-unavailable">{{ t("recordLinks.recordUnavailable") }}</small>
           </div>
           <NButton size="tiny" data-testid="document-reference-locate" :disabled="!item.recordAvailable"

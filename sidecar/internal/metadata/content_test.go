@@ -69,7 +69,7 @@ func contentFixture(t *testing.T) (*pocketbase.PocketBase, *ContentService) {
 			}
 		}
 	}
-	service := NewContentService(pb, contentFixtureSource{t, pb}, func(context.Context, string, *string) error { return nil })
+	service := NewContentService(pb, contentFixtureSource{t, pb}, func(context.Context, string, *string, bool) error { return nil })
 	service.describe = func(ctx context.Context, tx core.App, table string) (v2.SchemaSnapshot, error) {
 		if tx == pb {
 			t.Fatal("profile validation escaped metadata transaction")

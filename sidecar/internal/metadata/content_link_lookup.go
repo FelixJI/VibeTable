@@ -129,7 +129,10 @@ func (service *ContentService) validateLinkTarget(ctx context.Context, tx core.A
 	if service.validateDocument == nil {
 		return contentError("record_document_link.document_lookup_failed", "Document could not be validated.", "documentId")
 	}
-	err = service.validateDocument(ctx, link.DocumentId, link.RevisionId)
+	// Only the persisted link checked under CAS can establish an unchanged pin.
+	unchangedPin := previous != nil && previous.DocumentId == link.DocumentId &&
+		previous.RevisionId != nil && link.RevisionId != nil && *previous.RevisionId == *link.RevisionId
+	err = service.validateDocument(ctx, link.DocumentId, link.RevisionId, unchangedPin)
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}

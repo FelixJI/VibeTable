@@ -27,7 +27,7 @@ func TestDocumentLinkValidatesSelectedObjectAndWorkspace(t *testing.T) {
 	}
 	check := func(ctx context.Context, workspace string, selection *string, want error) {
 		t.Helper()
-		err := history.ValidateDocumentLink(ctx, workspace, testDocumentOne, selection)
+		err := history.ValidateDocumentLink(ctx, workspace, testDocumentOne, selection, false)
 		if !errors.Is(err, want) {
 			t.Fatalf("workspace=%s selection=%v: got %v, want %v", workspace, selection, err, want)
 		}
@@ -88,12 +88,22 @@ func TestPinRequiresSelectedRevisionTypeToMatchDocument(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := f.service.ValidateDocumentLink(ctx, testWorkspaceID, testDocumentOne, &next.Revision.RevisionID); err == nil {
+	if err := f.service.ValidateDocumentLink(ctx, testWorkspaceID, testDocumentOne, &next.Revision.RevisionID, false); err == nil {
 		t.Fatal("accepted a text revision as PDF")
 	}
 	for _, target := range []*string{nil, &first.Revision.RevisionID} {
-		if err := f.service.ValidateDocumentLink(ctx, testWorkspaceID, testDocumentOne, target); err != nil {
+		if err := f.service.ValidateDocumentLink(ctx, testWorkspaceID, testDocumentOne, target, false); err != nil {
 			t.Fatal(err)
 		}
+	}
+
+	if _, err := f.service.Rename(ctx, f.token, testDocumentOne, "proof.txt", &next.Revision.RevisionID); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.service.ValidateDocumentLink(ctx, testWorkspaceID, testDocumentOne, &first.Revision.RevisionID, true); err != nil {
+		t.Fatalf("rename blocked a role edit on the same pin: %v", err)
+	}
+	if err := f.service.ValidateDocumentLink(ctx, testWorkspaceID, testDocumentOne, &first.Revision.RevisionID, false); err == nil {
+		t.Fatal("new selection must still check the current path")
 	}
 }

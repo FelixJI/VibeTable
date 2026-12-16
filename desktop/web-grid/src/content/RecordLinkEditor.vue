@@ -7,8 +7,8 @@ import type { RecordDocumentLink, RecordDocumentLinkSnapshot } from "@/contracts
 import { t } from "@/i18n";
 import { defaultDocumentQuery } from "@/services/documentWorkspaceService";
 import type { DocumentEntry } from "@/stores/documentWorkspaceStore";
-import { ContentModelClientError, useContentModelService } from "./contentModelService";
-import { effectiveLabel, hasRevisionGrant, linkVersions, supportsLinkContent } from "./linkVersions";
+import { ContentModelClientError, FollowMimeMismatchError, useContentModelService } from "./contentModelService";
+import { effectiveLabel, hasFollowMimeMismatch, hasRevisionGrant, linkVersions, supportsLinkContent } from "./linkVersions";
 import { useLinkTarget } from "./useLinkTarget";
 
 const props = defineProps<{
@@ -68,12 +68,19 @@ let linkRequest = 0;
 let openMenuId: string | null = null;
 
 function option(document: Document) {
-  return { label: `${document.displayName} · ${document.relativePath}`, value: document.documentId };
+  const warning = mode.value === "follow" && hasFollowMimeMismatch(document) ? ` · ${t("recordLinks.followMimeStatus")}` : "";
+  return { label: `${document.displayName} · ${document.relativePath}${warning}`, value: document.documentId };
 }
 
 function available(document: Document | undefined): boolean {
   // A missing working copy does not break a link to the authority's immutable content.
   return hasRevisionGrant(document) || (document?.status === "active" && ["available", "remote"].includes(document.availability));
+}
+
+function targetChanged(previous: Document, fresh: Document): boolean {
+  return fresh.effectiveRevisionId !== previous.effectiveRevisionId || fresh.mimeType !== previous.mimeType ||
+    fresh.relativePath !== previous.relativePath || fresh.extension !== previous.extension ||
+    hasRevisionGrant(fresh) !== hasRevisionGrant(previous);
 }
 
 function selectDocument(id: string | null): void {
@@ -112,9 +119,7 @@ async function loadCandidates(cursor: string | null): Promise<void> {
     for (const item of page.entries) {
       entries.set(item.documentId, item);
       if (selectedDocument.value?.documentId === item.documentId &&
-          (!available(item) || item.effectiveRevisionId !== selectedDocument.value.effectiveRevisionId ||
-            hasRevisionGrant(item) !== hasRevisionGrant(selectedDocument.value) ||
-            item.relativePath !== selectedDocument.value.relativePath || item.extension !== selectedDocument.value.extension)) {
+          (!available(item) || targetChanged(selectedDocument.value, item))) {
         selectedDocument.value = null;
       }
     }
@@ -307,7 +312,18 @@ async function showVersion(link: RecordDocumentLink): Promise<void> {
 
 function canOpenContent(link: RecordDocumentLink): boolean {
   const cached = documentsById.value.get(link.documentId);
-  return !blocked.value && !candidateLoading.value && !fileStatusError.value && hasRevisionGrant(cached) && supportsLinkContent(cached);
+  return !blocked.value && !candidateLoading.value && !fileStatusError.value && hasRevisionGrant(cached) &&
+    supportsLinkContent(cached) && !hasFollowMimeMismatch(cached, link.revisionId);
+}
+
+function rememberAuthorizedDocument(fresh: Document): void {
+  // A change discovered at click time also affects other roles and the repair picker.
+  documentsById.value = new Map(documentsById.value).set(fresh.documentId, fresh);
+  candidates.value = candidates.value.map(item => item.documentId === fresh.documentId ? fresh : item);
+  const selected = selectedDocument.value;
+  if (selected?.documentId === fresh.documentId && targetChanged(selected, fresh)) {
+    selectedDocument.value = fresh;
+  }
 }
 
 async function openContent(link: RecordDocumentLink): Promise<void> {
@@ -322,9 +338,10 @@ async function openContent(link: RecordDocumentLink): Promise<void> {
   openError.value = null;
   try {
     const fresh = await service.openLink(link, isCurrent);
-    if (fresh && isCurrent()) documentsById.value = new Map(documentsById.value).set(link.documentId, fresh);
+    if (fresh && isCurrent()) rememberAuthorizedDocument(fresh);
   } catch (error) {
     if (!isCurrent()) return;
+    if (error instanceof FollowMimeMismatchError) rememberAuthorizedDocument(error.document);
     const hint = t(link.revisionId == null ? "recordLinks.openFailed" : "recordLinks.openPinnedFailed");
     openError.value = { linkId: link.linkId, message: `${hint} ${errorText(error)}` };
   } finally {
@@ -395,6 +412,10 @@ void refreshLinks();
     <NAlert v-if="selectedDocument && !supportsLinkContent(selectedDocument)" type="warning" data-testid="content-link-unsupported">
       {{ t("recordLinks.unsupportedHint") }}
     </NAlert>
+    <NAlert v-else-if="mode === 'follow' && hasFollowMimeMismatch(selectedDocument)" type="warning"
+      data-testid="content-link-follow-mime-mismatch">
+      {{ t("recordLinks.followMimeMismatch") }} {{ t("recordLinks.followMimeHint") }}
+    </NAlert>
     <template v-else-if="mode === 'revision' && selectedDocument">
       <NSelect :key="selectedDocument.documentId" v-model:value="selectedRevision" filterable data-testid="content-link-revision"
         :loading="historyLoading" :disabled="saving || historyLoading || !!historyError" :options="revisionOptions"
@@ -427,7 +448,11 @@ void refreshLinks();
           text size="tiny" data-testid="content-link-show-version" :disabled="blocked || historyLoading"
           @click="showVersion(item.link)">{{ t("recordLinks.showVersion") }}</NButton>
       </div>
-      <NTag v-if="openError?.linkId === item.link.linkId" type="error" size="small" data-testid="content-link-status">
+      <NTag v-if="available(documentsById.get(item.link.documentId)) && hasFollowMimeMismatch(documentsById.get(item.link.documentId), item.link.revisionId)"
+        type="warning" size="small" data-testid="content-link-status" :title="t('recordLinks.followMimeMismatch')">
+        {{ t("recordLinks.followMimeStatus") }}
+      </NTag>
+      <NTag v-else-if="openError?.linkId === item.link.linkId" type="error" size="small" data-testid="content-link-status">
         {{ t("recordLinks.unreadable") }}
       </NTag>
       <NTag v-else-if="available(documentsById.get(item.link.documentId)) && !supportsLinkContent(documentsById.get(item.link.documentId))"

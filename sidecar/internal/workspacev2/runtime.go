@@ -472,8 +472,8 @@ func (runtime *Runtime) Dispatcher() *protocolv2.Dispatcher {
 
 // ValidateDocumentLink binds link writes to this workspace inside the
 // serialized business-write gate, before the PocketBase transaction commits.
-func (runtime *Runtime) ValidateDocumentLink(ctx context.Context, documentID string, revisionID *string) error {
-	return runtime.history.ValidateDocumentLink(ctx, runtime.manifest.WorkspaceID, documentID, revisionID)
+func (runtime *Runtime) ValidateDocumentLink(ctx context.Context, documentID string, revisionID *string, unchangedPin bool) error {
+	return runtime.history.ValidateDocumentLink(ctx, runtime.manifest.WorkspaceID, documentID, revisionID, unchangedPin)
 }
 
 // CoordinateBusinessWrite is the only Workspace v2 entry point for formal

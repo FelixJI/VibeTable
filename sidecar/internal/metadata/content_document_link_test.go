@@ -57,20 +57,20 @@ func TestContentDocumentLinkValidationFailuresDoNotCommit(t *testing.T) {
 	assertContentCode(t, err, "record_document_link.document_lookup_failed")
 	bad := ""
 	request.Link.RevisionId = &bad
-	service.validateDocument = func(context.Context, string, *string) error {
+	service.validateDocument = func(context.Context, string, *string, bool) error {
 		t.Fatal("malformed revision reached file history")
 		return nil
 	}
 	_, err = service.CommitLink(ctx, request)
 	assertContentCode(t, err, "record_document_link.document_lookup_failed")
 	request.Link.RevisionId = nil
-	service.validateDocument = func(context.Context, string, *string) error { return context.DeadlineExceeded }
+	service.validateDocument = func(context.Context, string, *string, bool) error { return context.DeadlineExceeded }
 	if _, err := service.CommitLink(ctx, request); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("lost deadline: %v", err)
 	}
 	canceled, cancel := context.WithCancel(ctx)
 	defer cancel()
-	service.validateDocument = func(context.Context, string, *string) error { cancel(); return nil }
+	service.validateDocument = func(context.Context, string, *string, bool) error { cancel(); return nil }
 	if _, err := service.CommitLink(canceled, request); !errors.Is(err, context.Canceled) {
 		t.Fatalf("lost cancellation: %v", err)
 	}
@@ -158,4 +158,40 @@ func TestContentDocumentLinkTuplesAndReplayAfterReopen(t *testing.T) {
 	if err != nil || !reflect.DeepEqual(follow, edited) {
 		t.Fatalf("return to follow: %+v, %v", follow, err)
 	}
+}
+
+func TestRoleEditRetainsOnlyStoredDocumentAndPin(t *testing.T) {
+	_, service := contentFixture(t)
+	ctx := t.Context()
+	req := contentLinkRequest()
+	first := "11111111-1111-4111-8111-111111111111"
+	req.Link.RevisionId = &first
+	item, err := service.CommitLink(ctx, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	service.validateDocument = func(_ context.Context, _ string, _ *string, unchangedPin bool) error {
+		if !unchangedPin {
+			return errors.New("new target has incompatible file type")
+		}
+		return nil
+	}
+	req.ExpectedRevision = &item.Revision
+	req.IdempotencyKey = "role"
+	req.Link.Role = "source"
+	updated, err := service.CommitLink(ctx, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.ExpectedRevision = &updated.Revision
+	req.IdempotencyKey = "different-document"
+	req.Link.DocumentId = "44444444-4444-4444-8444-444444444444"
+	_, err = service.CommitLink(ctx, req)
+	assertContentCode(t, err, "record_document_link.document_lookup_failed")
+	req.IdempotencyKey = "different-revision"
+	req.Link.DocumentId = updated.Link.DocumentId
+	second := "55555555-5555-4555-8555-555555555555"
+	req.Link.RevisionId = &second
+	_, err = service.CommitLink(ctx, req)
+	assertContentCode(t, err, "record_document_link.document_lookup_failed")
 }

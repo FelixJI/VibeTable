@@ -99,6 +99,37 @@ describe("DocumentInspector record references", () => {
     }
   });
 
+  it("warns only following references when the effective MIME conflicts with the PDF extension", async () => {
+    const revisionId = "33333333-3333-4333-8333-333333333333";
+    const items = [reference("legacy"), reference("follow", { revisionId: null }), reference("pinned", { revisionId })];
+    const request = vi.fn(async () => ({ items, total: items.length }));
+    setHostBridgeForTesting({ request } as unknown as HostBridge);
+    const pdf: DocumentEntry = {
+      ...entry, extension: "pdf", relativePath: "docs/a.pdf", displayName: "a.pdf", mimeType: "application/pdf",
+      capabilities: ["history", "diff", "open"], effectiveRevisionId: revisionId, versionLabel: "V1",
+    };
+    const wrapper = mountInspector();
+    await wrapper.setProps({ entry: pdf });
+    await wrapper.get(selector("document-references-toggle")).trigger("click");
+    await flushPromises();
+    const warning = selector("document-reference-mime-mismatch");
+    expect(wrapper.find(warning).exists()).toBe(false);
+    await wrapper.setProps({ entry: {
+      ...pdf, effectiveRevisionId: "44444444-4444-4444-8444-444444444444", formalVersion: 2, versionLabel: "V2", mimeType: "text/plain",
+    } });
+    const rows = wrapper.findAll(selector("document-reference"));
+    for (const row of rows.slice(0, 2)) {
+      expect(row.get(warning).text()).toContain("只能定位文件，无法打开版本内容");
+      expect(row.text()).toContain("跟随当前 · V2");
+    }
+    expect(rows[2]!.find(warning).exists()).toBe(false);
+    expect(rows[2]!.attributes("data-revision-id")).toBe(revisionId);
+    await rows[0]!.get(selector("document-reference-locate")).trigger("click");
+    expect(wrapper.emitted("locateRecord")).toEqual([["articles", "r1"]]);
+    expect(request).toHaveBeenCalledTimes(1);
+    wrapper.unmount();
+  });
+
   it("distinguishes same-role references by their pinned or effective version without per-record requests", async () => {
     const revisionId = "33333333-3333-4333-8333-333333333333";
     const items = [reference("legacy"), reference("follow", { revisionId: null }), reference("pinned", { revisionId })];

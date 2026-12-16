@@ -20,11 +20,11 @@ import (
 type ContentService struct {
 	store            *Service
 	source           query.Source
-	validateDocument func(context.Context, string, *string) error
+	validateDocument func(context.Context, string, *string, bool) error
 	describe         func(context.Context, core.App, string) (v2.SchemaSnapshot, error)
 }
 
-func NewContentService(app core.App, source query.Source, validateDocument func(context.Context, string, *string) error) *ContentService {
+func NewContentService(app core.App, source query.Source, validateDocument func(context.Context, string, *string, bool) error) *ContentService {
 	return &ContentService{store: New(app), source: source, validateDocument: validateDocument, describe: func(ctx context.Context, tx core.App, tableID string) (v2.SchemaSnapshot, error) {
 		table, err := schemaapi.New(tx).Describe(ctx, tableID)
 		return table.Snapshot, err

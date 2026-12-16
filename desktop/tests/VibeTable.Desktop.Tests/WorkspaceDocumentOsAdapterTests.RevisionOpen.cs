@@ -53,6 +53,76 @@ public sealed partial class WorkspaceDocumentOsAdapterTests
     }
 
     [TestMethod]
+    [DataRow("revision", "proof.txt", "application/pdf", ".pdf")]
+    [DataRow("revision", "proof.txt", "application/pdf", ".pdf", true)]
+    [DataRow("revision", "proof.TXT", "Application/PDF; version=1.7", ".pdf")]
+    [DataRow("revision", "proof.pdf", "text/plain; charset=utf-8", ".txt")]
+    [DataRow("revision", "proof.md", "text/plain", ".md")]
+    [DataRow("revision", "proof.csv", "text/plain", ".csv")]
+    [DataRow("revision", "proof.txt", "text/markdown", ".md")]
+    [DataRow("revision", "proof.txt", "text/csv", ".csv")]
+    [DataRow("revision", "proof.txt", "application/json", ".json")]
+    [DataRow("revision", "proof.txt", "image/jpeg", ".jpg")]
+    [DataRow("revision", "proof.txt", "image/png", ".png")]
+    [DataRow("revision", "proof.txt", "application/vnd.openxmlformats-officedocument.wordprocessingml.document", ".docx")]
+    [DataRow("revision", "proof.txt", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", ".xlsx")]
+    [DataRow("revision", "proof.txt", "application/vnd.openxmlformats-officedocument.presentationml.presentation", ".pptx")]
+    [DataRow("revision", "proof.jpeg", "application/octet-stream", ".jpeg")]
+    [DataRow("effective", "proof.txt", "text/plain", ".txt")]
+    [DataRow("effective", "proof.csv", "text/plain", ".csv")]
+    [DataRow("effective", "proof.jpeg", "image/jpeg", ".jpeg")]
+    [DataRow("effective", "proof.md", "application/octet-stream", ".md")]
+    [DataRow("effective", "proof.txt", "application/pdf", null)]
+    [DataRow("effective", "proof.pdf", "text/plain", null)]
+    [DataRow("revision", "proof.url", "application/pdf", null)]
+    [DataRow("revision", "proof", "application/pdf", null)]
+    [DataRow("revision", "proof.exe", "application/octet-stream", null)]
+    [DataRow("effective", "proof.exe", "application/octet-stream", null)]
+    [DataRow("revision", "proof.txt", "image/gif", null)]
+    [DataRow("revision", "proof.txt", "application/unknown", null)]
+    [DataRow("effective", "proof.txt", "application/unknown", null)]
+    public async Task RevisionOpenAfterRenameUsesTargetMimeOnlyForPins(
+        string mode, string currentName, string targetMime, string? expectedExtension, bool pinCurrent = false)
+    {
+        using var directory = new TemporaryDirectory();
+        string folder = Directory.CreateDirectory(Path.Combine(directory.Path, "workspace", "files")).FullName;
+        string leaf = Path.Combine(folder, currentName);
+        File.WriteAllText(leaf, "local edits after rename");
+        var actions = new RecordingDocumentActions();
+        var calls = new List<string>();
+        bool sameRevision = mode == "effective" || pinCurrent;
+        using var gateway = Gateway(RevisionHandler(calls, sameRevision ? "same" : "different",
+            currentName: currentName, targetMime: targetMime));
+        using var adapter = RevisionAdapter(directory.Path, gateway, new FakeEpochLeaseSource(), actions);
+        var sink = new FakeWebReplySink();
+        var controller = new DocumentBrowseRequestController(sink);
+        controller.SetWorkspace(adapter);
+        var entry = (await adapter.ListGlobalAsync(CancellationToken.None)).Entries.Single();
+        string revisionId = sameRevision ? RevisionId.ToString("D") : PinnedId;
+        await controller.DispatchAsync(Request("document.openRequested", mode,
+            RevisionPayload(entry.EntryHandle, revisionId, mode), WorkspaceScope()));
+
+        var reply = sink.Replies.Single();
+        Assert.AreEqual("local edits after rename", File.ReadAllText(leaf));
+        if (expectedExtension is null)
+        {
+            Assert.AreEqual("operation.failed", reply.Type);
+            Assert.AreEqual("DOCUMENT_REVISION_TYPE_UNSUPPORTED",
+                JsonSerializer.SerializeToElement(reply.Payload).GetProperty("code").GetString());
+            Assert.IsEmpty(actions.Executed);
+            Assert.IsEmpty(Directory.GetFileSystemEntries(Path.Combine(directory.Path, "sessions")));
+            if (currentName is "proof.url" or "proof.exe" or "proof") Assert.HasCount(1, calls);
+            return;
+        }
+        Assert.AreEqual("document.actionCompleted", reply.Type, JsonSerializer.Serialize(reply.Payload));
+        Assert.AreEqual(WorkspaceDocumentOsAdapter.AssertEffectiveRevisionMethod, calls.Last());
+        string copy = actions.Executed.Single().Path;
+        Assert.AreEqual($"revision.{Guid.Parse(revisionId):N}{expectedExtension}", Path.GetFileName(copy));
+        Assert.AreEqual(sameRevision ? "after" : "before", File.ReadAllText(copy));
+        Assert.IsTrue(new FileInfo(copy).IsReadOnly);
+    }
+
+    [TestMethod]
     [DataRow("revision")]
     [DataRow("effective")]
     public async Task RevisionOpenMissingWorkingFileUsesDiffGrantButNeverGrantsLocalActions(string mode)
@@ -441,7 +511,8 @@ public sealed partial class WorkspaceDocumentOsAdapterTests
             new ScriptedDiffEngine(() => throw new AssertFailedException("Opening must not compare.")),
             Path.Combine(root, "sessions"), actions: actions);
 
-    private static RecordingHandler RevisionHandler(List<string> calls, string scenario, bool comparison = false)
+    private static RecordingHandler RevisionHandler(List<string> calls, string scenario, bool comparison = false,
+        string? currentName = null, string? targetMime = null)
         => new(request =>
         {
             using var body = JsonDocument.Parse(request.Content!.ReadAsStringAsync().GetAwaiter().GetResult());
@@ -450,7 +521,8 @@ public sealed partial class WorkspaceDocumentOsAdapterTests
             calls.Add(method);
             if (method == WorkspaceDocumentOsAdapter.QueryDocumentsMethod)
                 return RpcSuccess(root, DocumentQueryResult(FileDocumentSummary(
-                    scenario == "unsafe-extension" ? "sample.url" : "sample.json", 3)));
+                    currentName ?? (scenario == "unsafe-extension" ? "sample.url" : "sample.json"),
+                    currentName is null ? 3UL : 2UL)));
             bool same = !comparison && scenario is
                 ("same" or "same-different-hashes" or "stale-effective" or "corrupt-effective");
             string historical = same ? RevisionId.ToString("D") : PinnedId;
@@ -484,6 +556,13 @@ public sealed partial class WorkspaceDocumentOsAdapterTests
                 if (scenario == "stale-effective") return Failure("filehistory.effective_revision_stale");
             }
             string result = DiffPair(materialize).Replace(PinnedId, historical);
+            if (materialize && targetMime is not null)
+            {
+                var pair = System.Text.Json.Nodes.JsonNode.Parse(result)!;
+                pair["historicalMimeType"] = targetMime;
+                if (same) pair["effectiveMimeType"] = targetMime;
+                result = pair.ToJsonString();
+            }
             if (same && scenario != "same-different-hashes") result = result.Replace(BeforeHash, AfterHash);
             return RpcSuccess(root, scenario switch
             {

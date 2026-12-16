@@ -32,9 +32,16 @@ export function supportsLinkContent(
   if (!expected || !document.relativePath.toLowerCase().endsWith(suffix)) return false;
   // An upgrade may have a different MIME than an older, still readable pin.
   if (!revision) return true;
+  if (typeof revision.mimeType !== "string") return false;
   const mime = revision.mimeType.split(";", 1)[0]?.trim().toLowerCase();
   return mime === expected || mime === "application/octet-stream" ||
     (mime === "text/plain" && [".md", ".json", ".csv"].includes(suffix));
+}
+
+// The document projection describes the effective revision only. A pin is
+// opened by UUID; only its own revision metadata can describe its format.
+export function hasFollowMimeMismatch(document: LinkDocument | null | undefined, revisionId?: string | null): boolean {
+  return revisionId == null && !!document && supportsLinkContent(document) && !supportsLinkContent(document, document);
 }
 
 export function revisionLabel(revision: FileRevisionV2): string {

@@ -179,15 +179,8 @@ public sealed class WorkspaceDocumentOsAdapter : IWorkspaceDocumentCommands, IDi
             _diffCoordinator is null || !binding.RpcMethods.Contains(MaterializeDiffPairMethod) ||
             !binding.RpcMethods.Contains(AssertEffectiveRevisionMethod))
             throw new DocumentFileOperationException("无法读取引用的文件版本。", "DOCUMENT_REVISION_UNAVAILABLE");
-        string extension = Path.GetExtension(descriptor.RelativePath).ToLowerInvariant();
-        string mime = extension switch
-        {
-            ".md" => "text/markdown",
-            ".json" => "application/json",
-            _ => MimeTypeFor(descriptor.RelativePath) ?? throw new DocumentFileOperationException(
-                "不支持此文件类型。", "DOCUMENT_REVISION_TYPE_UNSUPPORTED"),
-        };
-        return _diffCoordinator.OpenRevisionAsync(binding, documentId, revisionId, effective, extension, mime, path =>
+        var format = new RevisionCopyFormat(descriptor.RelativePath, requireEffective);
+        return _diffCoordinator.OpenRevisionAsync(binding, documentId, revisionId, effective, format, path =>
         {
             if (!isCurrentWorkspace() || _disposed || _bindingProvider() is not { } current ||
                 current.WorkspaceId != binding.WorkspaceId || current.SessionEpoch != binding.SessionEpoch ||
@@ -1182,8 +1175,51 @@ public sealed class WorkspaceDocumentOsAdapter : IWorkspaceDocumentCommands, IDi
     private static bool IsReparsePoint(string path)
         => File.GetAttributes(path).HasFlag(FileAttributes.ReparsePoint);
 
+    internal sealed class RevisionCopyFormat
+    {
+        // Shell allowlist independent of future import types. First matching suffix is canonical.
+        private static readonly string[] Extensions =
+            [".pdf", ".docx", ".xlsx", ".pptx", ".txt", ".csv", ".png", ".jpg", ".jpeg", ".md", ".json"];
+        private readonly string _current;
+        private readonly bool _requireEffective;
+
+        internal RevisionCopyFormat(string relativePath, bool requireEffective)
+        {
+            _current = Path.GetExtension(relativePath).ToLowerInvariant();
+            if (!Extensions.Contains(_current, StringComparer.Ordinal)) throw Unsupported();
+            _requireEffective = requireEffective;
+        }
+
+        internal string ExtensionFor(string historicalMimeType)
+        {
+            string mime = historicalMimeType.Split(';', 2)[0].Trim().ToLowerInvariant();
+            // Generic imports cannot select a new suffix. Keep only the validated current one.
+            if (mime == "application/octet-stream" ||
+                (mime == "text/plain" && _current is ".md" or ".json" or ".csv"))
+                return _current;
+            if (_requireEffective)
+                return RevisionMime(_current) == mime ? _current : throw Unsupported();
+
+            // A pin survives a rename or a change of format in a later revision.
+            return Array.Find(Extensions, extension => RevisionMime(extension) == mime) ?? throw Unsupported();
+        }
+
+        private static string? RevisionMime(string extension) => extension switch
+        {
+            ".md" => "text/markdown",
+            ".json" => "application/json",
+            _ => MimeTypeForExtension(extension),
+        };
+
+        private static DocumentFileOperationException Unsupported()
+            => new("不支持此文件类型。", "DOCUMENT_REVISION_TYPE_UNSUPPORTED");
+    }
+
     private static string? MimeTypeFor(string path)
-        => Path.GetExtension(path).ToLowerInvariant() switch
+        => MimeTypeForExtension(Path.GetExtension(path).ToLowerInvariant());
+
+    private static string? MimeTypeForExtension(string extension)
+        => extension switch
         {
             ".pdf" => "application/pdf",
             ".docx" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",

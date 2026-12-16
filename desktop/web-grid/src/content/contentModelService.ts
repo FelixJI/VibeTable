@@ -14,7 +14,7 @@ import { requestWorkspaceV2UiAction } from "@/services/workspaceV2UiPort";
 import { t } from "@/i18n";
 import { useHostBridge } from "@/services/bridgeContext";
 import { mutationRejectionMessage } from "@/services/notificationPolicy";
-import { hasRevisionGrant, supportsLinkContent } from "./linkVersions";
+import { hasFollowMimeMismatch, hasRevisionGrant, supportsLinkContent } from "./linkVersions";
 
 const workspaceUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
@@ -22,6 +22,12 @@ export class ContentModelClientError extends Error {
   constructor(readonly code: string, message: string, readonly path?: string) {
     super(message);
     this.name = "ContentModelClientError";
+  }
+}
+
+export class FollowMimeMismatchError extends Error {
+  constructor(readonly document: DocumentBridgeEntry) {
+    super(t("recordLinks.followMimeMismatch"));
   }
 }
 
@@ -121,6 +127,7 @@ export function useContentModelService() {
       if (!supportsLinkContent(document)) throw new Error(t("recordLinks.unsupported"));
       const revisionId = link.revisionId ?? document.effectiveRevisionId;
       if (typeof revisionId !== "string" || !workspaceUuid.test(revisionId)) throw new Error(t("recordLinks.revisionUnavailable"));
+      if (hasFollowMimeMismatch(document, link.revisionId)) throw new FollowMimeMismatchError(document);
       const { entryHandle } = document;
       const result = await checked(bridge.request("document.openRequested", {
         entryHandle, mode: link.revisionId == null ? "effective" : "revision", documentId, revisionId,

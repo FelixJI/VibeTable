@@ -109,6 +109,11 @@ const effectiveId = "44444444-4444-4444-8444-444444444444";
 const versioned: DocumentEntry = {
   ...activeDocument, effectiveRevisionId: effectiveId, versionLabel: "r2", formalVersion: null,
 };
+// FileDocumentSummary strips the dot and projects the effective revision's MIME.
+const upgradedPdf: DocumentEntry = {
+  ...versioned, displayName: "proof.pdf", relativePath: "docs/proof.pdf", extension: "pdf",
+  mimeType: "text/plain; charset=utf-8", formalVersion: 2, versionLabel: "V2",
+};
 const tree: FileRevisionTreeProjection = {
   documentId: versioned.documentId, effectiveRevisionId: effectiveId,
   revisions: [pinnedId, effectiveId].map((revisionId, index) => ({
@@ -1021,9 +1026,95 @@ describe("ContentRecordPanel", () => {
     panel.unmount();
   });
 
+  it("keeps mismatched follow targets bindable, repairable, locatable and removable, not openable", async () => {
+    const { documentId } = upgradedPdf;
+    const request = host({ documents: () => [upgradedPdf, brokenDocument], links: [link("broken", brokenDocument.documentId, "old")] });
+    const panel = mountPanel();
+    const { get, selector, choose, select } = linkControls(panel);
+    await flushPromises();
+    expect(select("document").props("options")).toContainEqual({ value: documentId, label: expect.stringContaining("仅可定位") });
+    await choose("document", documentId);
+    expect(get("follow-mime-mismatch").text()).toContain("无法打开版本内容");
+    expect(get("follow-mime-mismatch").text()).toContain("仍可创建或修复跟随关联");
+    await get("repair").trigger("click");
+    await flushPromises();
+    expect(request).toHaveBeenCalledWith("recordDocumentLink.repair", expect.objectContaining({
+      linkId: "broken", expectedRevision: "old", documentId, revisionId: null,
+    }));
+    await choose("document", documentId);
+    await choose("role", "source");
+    await get("create").trigger("click");
+    await flushPromises();
+    expect(request).toHaveBeenCalledWith("recordDocumentLink.commit", expect.objectContaining({
+      link: expect.objectContaining({ documentId, role: "source" }), expectedRevision: null,
+    }));
+    const cards = panel.findAll('.link-card[data-mode="follow"]');
+    expect(cards).toHaveLength(2);
+    for (const card of cards) {
+      expect(card.get(selector("status")).text()).toContain("格式不匹配，仅可定位");
+      expect(card.get(selector("open-content")).attributes("disabled")).toBeDefined();
+      expect(card.find(selector("repair")).exists()).toBe(false);
+    }
+    await get("broken").get(selector("open")).trigger("click");
+    expect(panel.emitted("openDocument")).toEqual([[documentId]]);
+    await get("broken").get(selector("delete")).trigger("click");
+    await flushPromises();
+    expect(request).toHaveBeenCalledWith("recordDocumentLink.delete", expect.objectContaining({ linkId: "broken", expectedRevision: "link-3" }));
+    expect(request.mock.calls.some(([method]) => method === "document.openRequested")).toBe(false);
+    panel.unmount();
+  });
+
+  it("rejects an effective MIME change during reauthorization but still opens the pinned UUID", async () => {
+    const { documentId } = upgradedPdf;
+    const legacy = link("legacy", documentId, "cas");
+    const nullable = { ...legacy, link: { ...legacy.link, linkId: "nullable", role: "source", revisionId: null } } as const;
+    const pinned = { ...legacy, link: { ...legacy.link, linkId: "fixed", revisionId: pinnedId } };
+    let document: DocumentEntry = { ...upgradedPdf, mimeType: "application/pdf", effectiveRevisionId: pinnedId, versionLabel: "V1", formalVersion: 1 };
+    const request = host({ documents: () => [document], links: [legacy, nullable, pinned] });
+    const panel = mountPanel();
+    const { get, selector, choose } = linkControls(panel);
+    await flushPromises();
+    await choose("document", documentId);
+    expect(panel.find(selector("follow-mime-mismatch")).exists()).toBe(false);
+    document = { ...upgradedPdf, entryHandle: "new-grant" };
+    await get("legacy").get(selector("open-content")).trigger("click");
+    await flushPromises();
+    expect(request).toHaveBeenLastCalledWith("document.listRequested", expect.objectContaining({
+      query: expect.objectContaining({ logic: "and", filters: [{ field: "documentId", operator: "eq", value: documentId }] }),
+    }));
+    expect(get("open-error").text()).toContain("只能定位文件，无法打开版本内容");
+    expect(get("follow-mime-mismatch").text()).toContain("无法打开版本内容");
+    for (const id of ["legacy", "nullable"]) {
+      expect(get(id).get(selector("version")).text()).toContain("跟随当前 · V2");
+      expect(get(id).get(selector("status")).text()).toContain("格式不匹配，仅可定位");
+      expect(get(id).get(selector("open-content")).attributes("disabled")).toBeDefined();
+    }
+    expect(get("fixed").get(selector("status")).text()).toBe("正常");
+    expect(get("fixed").attributes("data-revision-id")).toBe(pinnedId);
+    await get("fixed").get(selector("open-content")).trigger("click");
+    await flushPromises();
+    expect(request.mock.calls.filter(([method]) => method === "document.openRequested")).toEqual([
+      ["document.openRequested", { documentId, mode: "revision", revisionId: pinnedId, entryHandle: "new-grant" }],
+    ]);
+    document = { ...document, effectiveRevisionId: "55555555-5555-4555-8555-555555555555", entryHandle: "restored",
+      mimeType: "Application/PDF; version=1.7", formalVersion: 3, versionLabel: "V3" };
+    await panel.get('[data-testid="content-links-refresh"]').trigger("click");
+    await flushPromises();
+    expect(get("nullable").get(selector("status")).text()).toBe("正常");
+    expect(get("fixed").attributes("data-revision-id")).toBe(pinnedId);
+    await get("nullable").get(selector("open-content")).trigger("click");
+    await flushPromises();
+    expect(request).toHaveBeenLastCalledWith("document.openRequested", {
+      documentId, mode: "effective", revisionId: document.effectiveRevisionId, entryHandle: "restored",
+    });
+    panel.unmount();
+  });
+
   it("blocks a text upgrade of a PDF for pin, switch and repair without blocking an older PDF revision", async () => {
-    const document = { ...versioned, displayName: "proof.pdf", relativePath: "proof.pdf", mimeType: "text/plain" };
-    const mixed = { ...tree, revisions: [tree.revisions[0]!, { ...tree.revisions[1]!, mimeType: "text/plain; charset=utf-8" }] };
+    const document = upgradedPdf;
+    const mixed = { ...tree, revisions: [tree.revisions[0]!, {
+      ...tree.revisions[1]!, mimeType: document.mimeType, formalVersion: 2, kind: "formal" as const,
+    }] };
     setWorkspaceV2UiPort({ request: vi.fn(async () => mixed) as WorkspaceV2UiPort["request"] });
     const request = host({ documents: () => [document, brokenDocument], links: [
       link("following", document.documentId, "cas"), link("broken", brokenDocument.documentId, "old"),
@@ -1033,6 +1124,7 @@ describe("ContentRecordPanel", () => {
     await flushPromises();
     await choose("document", document.documentId);
     await choose("mode", "revision");
+    expect(panel.find(selector("follow-mime-mismatch")).exists()).toBe(false);
     expect(get("mime-mismatch").text()).toContain("内容类型与文件扩展名不匹配");
     expect(select("revision").props("options")).toEqual([
       { value: pinnedId, label: expect.stringContaining("V1") },

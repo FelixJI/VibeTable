@@ -1225,7 +1225,7 @@ func (service *Service) HasActiveDocument(workspaceID, documentID string) bool {
 // ValidateDocumentLink checks one active link target. Unlike OpenRevision,
 // links cannot read tombstones. A nil selection follows the effective leaf;
 // a pin never falls back to that leaf, even when its object cannot be read.
-func (service *Service) ValidateDocumentLink(ctx context.Context, workspaceID, documentID string, revisionID *string) error {
+func (service *Service) ValidateDocumentLink(ctx context.Context, workspaceID, documentID string, revisionID *string, unchangedPin bool) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -1246,7 +1246,9 @@ func (service *Service) ValidateDocumentLink(ctx context.Context, workspaceID, d
 	if revision == nil || revision.DocumentID != documentID {
 		return ErrRevisionNotFound
 	}
-	if revisionID != nil && !canPinRevision(document.RelativePath, revision.MimeType) {
+	// A later rename must not invalidate a role edit on an existing pin.
+	// Its original object is still verified below, regardless of current path.
+	if revisionID != nil && !unchangedPin && !canPinRevision(document.RelativePath, revision.MimeType) {
 		return errors.New("file_history.unsupported_revision_type")
 	}
 	reader, err := service.repository.Open(ctx, revision.ObjectID)
@@ -1616,6 +1618,11 @@ func (service *Service) StageSnapshotRestore(
 		next[documentID] = restored
 	}
 	if err := validatePaths(next); err != nil {
+		return StagedSnapshotRestore{}, err
+	}
+	// Separate valid branches may reuse a device sequence on different
+	// documents, including a document that became a tombstone in this merge.
+	if err := validateLocalSequences(next); err != nil {
 		return StagedSnapshotRestore{}, err
 	}
 	documents := sortedDocuments(next)
