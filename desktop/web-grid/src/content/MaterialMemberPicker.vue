@@ -157,6 +157,6 @@ function add(): void {
 <style scoped>
 .material-picker { display: grid; gap: 8px; padding: 12px; border-radius: var(--vt-radius-lg); background: var(--vt-color-primary-50); }
 .material-picker small { overflow-wrap: anywhere; color: var(--vt-fg-secondary); }
-.material-picker [role=alert] { color: var(--vt-color-error); }
+.material-picker [role=alert] { color: var(--vt-color-danger); }
 .picker-actions { display: flex; gap: 8px; }
 </style>
