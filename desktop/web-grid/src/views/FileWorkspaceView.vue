@@ -688,6 +688,7 @@ watch(
       <DocumentInspector
         :entry="store.primaryEntry"
         :active-tab="store.inspectorTab"
+        :history-only="locatingMaterial"
         :busy="protection.busyOperation !== null"
         :workspace-scope="props.workspaceScope"
         :read-only="session.enabled && (session.isTransitioning || !(session.writable || session.provisional))"

@@ -55,6 +55,7 @@ const anchorId = computed(() => !original.value && !draft.value?.members.some(it
   ? props.anchor.documentId : undefined);
 const confirmPair = computed(() => !!draft.value && needsConfirmation(draft.value.members));
 const pair = computed(() => cards.value[0]?.rows.filter(({ member }) => member.representative || member.purpose === "signed"));
+const unavailablePair = computed(() => pair.value?.some(row => row.unavailable) ?? false);
 const canSave = computed(() => {
   const group = draft.value;
   if (!group || props.readOnly || blocked.value || deleting.value || anchorId.value) return false;
@@ -361,8 +362,9 @@ void readPage(0);
                 <strong>{{ t(item.member.representative ? "materials.representative" : "materials.purpose.signed") }}</strong>
                 · {{ item.path }} · {{ item.version }}
               </div>
+              <small v-if="unavailablePair" class="warning">{{ t("materials.unavailable") }}</small>
               <NCheckbox data-testid="material-pair-confirm" :checked="group.pairConfirmed"
-                :disabled="blocked || readOnly || !!deleting" @update:checked="value => draft = { ...group, pairConfirmed: value }">
+                :disabled="blocked || readOnly || !!deleting || unavailablePair" @update:checked="value => draft = { ...group, pairConfirmed: value }">
                 {{ t("materials.confirm") }}
               </NCheckbox>
             </div>

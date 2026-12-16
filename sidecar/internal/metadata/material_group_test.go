@@ -232,7 +232,7 @@ func TestMaterialGroupChecksNewAndPromotedPinsBeforeWriting(t *testing.T) {
 	req.IdempotencyKey, req.ExpectedRevision = "promote", &initial.Revision
 	req.Group.Members[0].Representative, req.Group.PairConfirmed = true, true
 	service.validateDocument = func(_ context.Context, _ string, revision *string, unchanged bool) error {
-		if !unchanged || *revision != initial.Group.Members[0].RevisionId {
+		if !unchanged || (*revision != initial.Group.Members[0].RevisionId && *revision != initial.Group.Members[2].RevisionId) {
 			return errors.New("renamed file: incompatible new pin")
 		}
 		return nil
@@ -245,6 +245,44 @@ func TestMaterialGroupChecksNewAndPromotedPinsBeforeWriting(t *testing.T) {
 	req.Group.Members[0].RevisionId = "88888888-8888-4888-8888-888888888888"
 	_, err = service.CommitMaterialGroup(ctx, req)
 	assertContentCode(t, err, "content_model.not_found")
+}
+
+func TestMaterialConfirmationRechecksBothSidesButAllowsRetention(t *testing.T) {
+	_, service := contentFixture(t)
+	ctx := t.Context()
+	req := materialGroupRequest()
+	req.Group.Members[0].Representative = true
+	req.Group.PairConfirmed = true
+	initial, err := service.CommitMaterialGroup(ctx, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.ExpectedRevision = &initial.Revision
+	unavailable := req.Group.Members[2].RevisionId
+	service.validateDocument = func(_ context.Context, _ string, id *string, _ bool) error {
+		if *id == unavailable {
+			return errors.New("object no longer accessible")
+		}
+		return nil
+	}
+	req.Group.Members[0].Representative = false
+	req.Group.Members[1].Representative = true
+	req.IdempotencyKey = "new-representative"
+	_, err = service.CommitMaterialGroup(ctx, req)
+	assertContentCode(t, err, "content_model.not_found")
+	req.Group.Members[0].Representative = true
+	req.Group.Members[1].Representative = false
+	req.Group.Members[1].Purpose = "signed"
+	unavailable = req.Group.Members[0].RevisionId
+	req.IdempotencyKey = "new-signature"
+	_, err = service.CommitMaterialGroup(ctx, req)
+	assertContentCode(t, err, "content_model.not_found")
+	req.Group.Members[1].Purpose = "publication"
+	req.Group.Title = "Updated title"
+	req.IdempotencyKey = "retain-pair"
+	if _, err = service.CommitMaterialGroup(ctx, req); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestMaterialGroupPageOrdersDistinctGroupsAndRejectsInvalidStoredGroup(t *testing.T) {

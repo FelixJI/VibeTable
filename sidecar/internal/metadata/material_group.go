@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 
 	"github.com/pocketbase/dbx"
 	"github.com/pocketbase/pocketbase/core"
@@ -111,17 +112,36 @@ func (service *ContentService) CommitMaterialGroup(ctx context.Context, request 
 	return snapshot, err
 }
 
+type confirmationRole struct {
+	representative bool
+	signed         bool
+}
+
+func confirmationPins(group workbench.MaterialGroup) map[[2]string]confirmationRole {
+	pins := make(map[[2]string]confirmationRole)
+	for _, member := range group.Members {
+		if member.Representative || member.Purpose == "signed" {
+			pins[materialPin(member)] = confirmationRole{member.Representative, member.Purpose == "signed"}
+		}
+	}
+	return pins
+}
+
 func (service *ContentService) validateMaterialTargets(ctx context.Context, group, previous workbench.MaterialGroup) error {
 	// Only the CAS-checked snapshot establishes a pin, never the caller's flags.
 	bound := make(map[[2]string]workbench.MaterialMember, len(previous.Members))
 	for _, member := range previous.Members {
 		bound[materialPin(member)] = member
 	}
+	// An existing pin can be retained when unavailable, but a new confirmation
+	// must cover readable evidence on both sides in this write transaction.
+	recheck := group.PairConfirmed && !maps.Equal(confirmationPins(previous), confirmationPins(group))
 	for i, member := range group.Members {
 		prior, unchanged := bound[materialPin(member)]
 		promoted := member.Representative && !prior.Representative
 		newlySigned := member.Purpose == "signed" && prior.Purpose != "signed"
-		if unchanged && !promoted && !newlySigned {
+		confirming := recheck && (member.Representative || member.Purpose == "signed")
+		if unchanged && !promoted && !newlySigned && !confirming {
 			continue // Missing pins may be retained or removed, but not promoted.
 		}
 		if service.validateDocument == nil {

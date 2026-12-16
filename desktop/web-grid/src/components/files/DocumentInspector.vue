@@ -16,6 +16,7 @@ import MaterialGroups from "@/content/MaterialGroups.vue";
 const props = defineProps<{
   entry: DocumentEntry | null;
   activeTab: InspectorTab;
+  historyOnly?: boolean;
   busy: boolean;
   workspaceScope?: string | null;
   readOnly?: boolean;
@@ -36,7 +37,7 @@ const props = defineProps<{
 }>();
 
 const effectiveTab = computed<InspectorTab>(() =>
-  props.activeTab === "history" && props.entry?.capabilities.includes("history")
+  props.historyOnly || (props.activeTab === "history" && props.entry?.capabilities.includes("history"))
     ? "history"
     : "preview");
 const availableTabs = computed<InspectorTab[]>(() =>
@@ -80,6 +81,7 @@ function unavailableHint(entry: DocumentEntry): string {
 }
 
 function activateTab(tab: InspectorTab): void {
+  if (props.historyOnly) return;
   if (tab === "history") {
     if (!props.entry?.capabilities.includes("history")) return;
     emit("history", props.entry);
@@ -107,7 +109,7 @@ async function moveTab(event: KeyboardEvent, currentTab: InspectorTab): Promise<
 
 <template>
   <aside class="document-inspector" :aria-label="t('files.inspector')">
-    <div class="inspector-tabs" role="tablist">
+    <div v-if="!historyOnly" class="inspector-tabs" role="tablist">
       <button
         ref="previewTabElement"
         :class="{ active: effectiveTab === 'preview' }"
@@ -197,6 +199,8 @@ async function moveTab(event: KeyboardEvent, currentTab: InspectorTab): Promise<
       </section>
 
       <section v-else-if="effectiveTab === 'history'" class="history-panel">
+        <p v-if="historyOnly && !historyLoading && requestedRevisionId && !revisionTree?.revisions.some(item => item.revisionId === requestedRevisionId)"
+          role="alert" class="stale-revision">{{ t("recordLinks.revisionUnavailable") }}</p>
         <p v-if="revisionTree && revisionTree.effectiveRevisionId !== entry.effectiveRevisionId" role="status" class="stale-revision">{{ t("files.history.syncing") }}</p>
         <!-- First entry into history defers the cached tree behind the fresh
              readTree so a huge tree is mounted once, not twice. -->
@@ -212,7 +216,7 @@ async function moveTab(event: KeyboardEvent, currentTab: InspectorTab): Promise<
         <FileRevisionTree
           v-else
           :tree="revisionTree ?? null"
-          :busy="busy"
+          :busy="busy || !!historyOnly"
           :requested-revision-id="requestedRevisionId"
           :can-compare="entry.capabilities.includes('diff') && entry.effectiveRevisionId === revisionTree?.effectiveRevisionId"
           :diff-phase="diffPhase"

@@ -118,6 +118,9 @@ describe("FileWorkspaceView", () => {
     expect(wrapper.get('[data-testid="material-location"]').text()).toContain("B/signed.pdf");
     expect(wrapper.find('[data-testid="document-import"]').exists()).toBe(false);
     expect(wrapper.find('[data-testid="document-row-result"]').exists()).toBe(false);
+    expect(wrapper.find(".inspector-tabs").exists()).toBe(false);
+    expect(wrapper.find(".preview-stage").exists()).toBe(false);
+    expect(wrapper.find(".history-panel").exists()).toBe(true);
     const transfer = vi.spyOn(useHostBridge(), "request").mockResolvedValue({ count: 1 });
     for (const key of ["c", "x", "v"]) await wrapper.trigger("keydown", { ctrlKey: true, key });
     expect(transfer.mock.calls.some(([method]) => method === "document.transferRequested")).toBe(false);

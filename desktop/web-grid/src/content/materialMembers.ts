@@ -44,7 +44,7 @@ export function describeMember(member: MaterialMember, file: MaterialFile | unde
   const version = revision ? revisionLabel(revision) : current ? effectiveLabel(doc) : member.revisionId;
   const missingRevision = !!file?.revisions && !revision;
   const compatible = supportsPinnedContent(doc, revision ?? (current ? doc : undefined));
-  const canLocate = active && doc.capabilities.includes("history");
+  const canLocate = active && !missingRevision && doc.capabilities.includes("history");
   const canOpen = hasRevisionGrant(doc) && compatible && !missingRevision;
   let status = t("recordLinks.active");
   if (lookupFailed) status = t("recordLinks.readFilesFailed");

@@ -283,6 +283,21 @@ describe("version materials in the document inspector", () => {
     wrapper.unmount();
   });
 
+  it("keeps an existing confirmation but cannot pair missing evidence with another representative", async () => {
+    host([snapshot], [entry, pdf]);
+    const { wrapper, check } = inspector();
+    await click("groups-toggle");
+    await click("group-edit");
+    expect(get("group-save").attributes("disabled")).toBeUndefined();
+    await check("representative", 1);
+    const confirm = wrapper.findAllComponents(NCheckbox).find(item => item.attributes("data-testid") === "material-pair-confirm");
+    expect(confirm?.props("disabled")).toBe(true);
+    expect(get("group-save").attributes("disabled")).toBeDefined();
+    await click("remove", 3);
+    expect(get("group-save").attributes("disabled")).toBeUndefined();
+    wrapper.unmount();
+  });
+
   it("preserves edits when a member disappears between selection and save", async () => {
     const { request } = host();
     const { wrapper } = inspector();
@@ -401,6 +416,7 @@ describe("version materials in the document inspector", () => {
     expect(row(98).text()).toContain("文件已移除");
     expect(row(98).get(selector("locate")).attributes("disabled")).toBeDefined();
     expect(row(1).text()).toContain("修订不存在");
+    expect(row(1).get(selector("locate")).attributes("disabled")).toBeDefined();
     expect(row(1).get(selector("open")).attributes("disabled")).toBeDefined();
     await click("group-edit");
     const choices = wrapper.findAllComponents(NCheckbox).filter(item => item.attributes("data-testid") === "material-representative");
