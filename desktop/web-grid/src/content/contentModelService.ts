@@ -1,6 +1,12 @@
 import type {
   ContentProfile,
   ContentProfileSnapshot,
+  MaterialGroup,
+  MaterialGroupByDocumentRequest,
+  MaterialGroupByDocumentResult,
+  MaterialGroupDeleteResult,
+  MaterialGroupSnapshot,
+  MaterialMember,
   RecordDocumentLink,
   RecordDocumentLinkByDocumentRequest,
   RecordDocumentLinkByDocumentResult,
@@ -95,7 +101,41 @@ export function useContentModelService() {
     listLinksByDocument(request: RecordDocumentLinkByDocumentRequest): Promise<RecordDocumentLinkByDocumentResult> {
       return checked(bridge.request("recordDocumentLink.listByDocument", request));
     },
+    listMaterialGroups(request: MaterialGroupByDocumentRequest): Promise<MaterialGroupByDocumentResult> {
+      return checked(bridge.request("materialGroup.listByDocument", request));
+    },
+    async commitMaterialGroup(group: MaterialGroup, expectedRevision: string | null): Promise<MaterialGroupSnapshot> {
+      const result = await checked(bridge.request("materialGroup.commit", {
+        group, expectedRevision, idempotencyKey: crypto.randomUUID(),
+      }));
+      if (result?.group?.groupId !== group.groupId || !result.revision) throw new Error(t("materials.unconfirmed"));
+      return result;
+    },
+    async deleteMaterialGroup(groupId: string, expectedRevision: string): Promise<MaterialGroupDeleteResult> {
+      const result = await checked(bridge.request("materialGroup.delete", {
+        groupId, expectedRevision, idempotencyKey: crypto.randomUUID(),
+      }));
+      if (result?.groupId !== groupId) throw new Error(t("materials.unconfirmed"));
+      return result;
+    },
     listDocuments,
+    async resolveDocuments(documentIds: readonly string[], isCurrent: () => boolean) {
+      // Resolve only exact UUIDs, independently of the currently visible folder and page.
+      const ids = [...new Set(documentIds)];
+      const resolved = new Map<string, DocumentBridgeEntry>();
+      for (let offset = 0; offset < ids.length && isCurrent(); offset += 10) {
+        const batch = ids.slice(offset, offset + 10);
+        const page = await listDocuments({
+          logic: "or",
+          filters: batch.map(value => ({ field: "documentId", operator: "eq", value })),
+          sort: [{ field: "documentId", direction: "asc" }],
+          limit: batch.length,
+          cursor: null,
+        });
+        for (const item of page.entries) if (batch.includes(item.documentId)) resolved.set(item.documentId, item);
+      }
+      return resolved;
+    },
     async listRevisions(document: DocumentBridgeEntry): Promise<readonly FileRevisionV2[]> {
       const { documentId, effectiveRevisionId } = document;
       // Use the session-bound port (capabilities, wire and parsed tree), not a raw bridge request.
@@ -107,9 +147,11 @@ export function useContentModelService() {
       }
       return tree.revisions;
     },
-    async openLink(link: RecordDocumentLink, isCurrent: () => boolean): Promise<DocumentBridgeEntry | null> {
+    async openLink(link: RecordDocumentLink | MaterialMember, isCurrent: () => boolean): Promise<DocumentBridgeEntry | null> {
       const { documentId } = link;
       if (!workspaceUuid.test(documentId)) throw new Error(t("recordLinks.documentUnavailable"));
+      // Material pins never use the record link's optional follow-current mode.
+      if ("purpose" in link && !workspaceUuid.test(link.revisionId)) throw new Error(t("recordLinks.revisionUnavailable"));
       // A new global query revokes earlier handles, including those in other batches.
       // Reauthorize just this UUID and dispatch synchronously after the scope check.
       const page = await listDocuments({

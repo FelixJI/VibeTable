@@ -290,13 +290,14 @@ func (engine *Engine) Preview(
 	conflictID string,
 	choices []Choice,
 ) (Preview, error) {
-	return engine.preview(ctx, conflictID, choices, nil)
+	return engine.preview(ctx, conflictID, choices, nil, nil)
 }
 
 func (engine *Engine) PreviewWithReceipt(
 	ctx context.Context,
 	conflictID string,
 	choices []Choice,
+	validate func(context.Context, []ResolvedChange) ([]string, error),
 	build func(Preview) (protocolv2.OperationReceipt, error),
 ) (Preview, error) {
 	if build == nil {
@@ -304,13 +305,14 @@ func (engine *Engine) PreviewWithReceipt(
 			"conflict.receipt_builder_required",
 		)
 	}
-	return engine.preview(ctx, conflictID, choices, build)
+	return engine.preview(ctx, conflictID, choices, validate, build)
 }
 
 func (engine *Engine) preview(
 	ctx context.Context,
 	conflictID string,
 	choices []Choice,
+	validate func(context.Context, []ResolvedChange) ([]string, error),
 	build func(Preview) (protocolv2.OperationReceipt, error),
 ) (Preview, error) {
 	set, err := engine.Inspect(ctx, conflictID)
@@ -324,6 +326,16 @@ func (engine *Engine) preview(
 	resolution, diagnostics := validateChoices(
 		resolverPlan, set.Dependencies, choices,
 	)
+	if len(diagnostics) == 0 && validate != nil {
+		changes, err := ResolveChanges(resolverPlan, set.Local, set.Replica, resolution)
+		if err != nil {
+			return Preview{}, err
+		}
+		diagnostics, err = validate(ctx, changes)
+		if err != nil {
+			return Preview{}, err
+		}
+	}
 	if len(diagnostics) > 0 {
 		preview := Preview{
 			PlanID:      uuid.NewString(),
@@ -658,6 +670,11 @@ func (engine *Engine) Recover(
 		if _, err := engine.finishApply(
 			ctx, id, set, stage, appender,
 		); err != nil {
+			// A clean discard has returned this set to pending. A failed
+			// discard is a joined error and must still stop recovery.
+			if err == ErrStalePlan {
+				continue
+			}
 			return err
 		}
 	}
@@ -729,6 +746,7 @@ func (engine *Engine) finishApply(
 				); discardErr != nil {
 					return ApplyReceipt{}, errors.Join(err, discardErr)
 				}
+				return ApplyReceipt{}, ErrStalePlan
 			}
 			return ApplyReceipt{}, err
 		}

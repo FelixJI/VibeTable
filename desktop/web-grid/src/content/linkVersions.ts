@@ -14,6 +14,13 @@ const contentTypes = new Map([
   [".png", "image/png"], [".jpg", "image/jpeg"], [".jpeg", "image/jpeg"],
 ]);
 
+// Historical copies use their own MIME to choose a safe suffix after a rename.
+const revisionTypes = new Set(contentTypes.values());
+export function supportsPinnedContent(document: LinkDocument | undefined, revision?: Pick<FileRevisionV2, "mimeType">): boolean {
+  const mime = revision?.mimeType?.split(";", 1)[0]?.trim().toLowerCase();
+  return supportsLinkContent(document) && !!mime && revisionTypes.has(mime);
+}
+
 type LinkDocument = DocumentBridgeEntry | DocumentEntry;
 
 export function hasRevisionGrant(document: LinkDocument | undefined): boolean {

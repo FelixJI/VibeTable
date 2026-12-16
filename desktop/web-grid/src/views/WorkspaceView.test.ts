@@ -1772,6 +1772,72 @@ describe("WorkspaceView", () => {
     });
   });
 
+  it("rebinds retired file grants after the material dialog and locates the exact pinned member", async () => {
+    const { bridge, posted, emit } = makeRecordingBridge();
+    setHostBridgeForTesting(bridge);
+    useUiStore().navigate("files");
+    const wrapper = mountView();
+    await flushPromises();
+    const documents = useDocumentWorkspaceStore();
+    const first = "11111111-1111-4111-8111-111111111111";
+    const target = "22222222-2222-4222-8222-222222222222";
+    const file = (documentId: string, entryHandle: string) => ({
+      documentId, entryHandle, displayName: "a.txt", relativePath: `${documentId}/a.txt`, extension: "txt",
+      mimeType: "text/plain", sizeBytes: 1, status: "active", availability: "available", currentRevision: "V1",
+      effectiveRevisionId: documentId === first ? "33333333-3333-4333-8333-333333333333" : "44444444-4444-4444-8444-444444444444",
+      effectiveRevisionCreatedAt: "2026-08-12T00:00:00Z", formalVersion: 1, capabilities: ["history", "diff"],
+    });
+    const lastList = () => posted.filter(item => item.type === "document.listRequested").at(-1)!;
+    const deliver = async (...entries: ReturnType<typeof file>[]) => {
+      emit({ type: "document.listLoaded", requestId: lastList().requestId, payload: { entries, nextCursor: null, topologyRevision: 3 } });
+      await flushPromises();
+    };
+    const initial = lastList();
+    await deliver(file(first, "original"));
+    documents.selectAt(0);
+    await flushPromises();
+    const openDialog = async () => {
+      await wrapper.get('[data-testid="material-groups-toggle"]').trigger("click");
+      const read = posted.filter(item => item.type === "materialGroup.listByDocument").at(-1)!;
+      const entries = [file(first, "lookup-a"), file(target, "lookup-b")];
+      emit({ type: read.type, requestId: read.requestId, payload: { total: 1, items: [{ revision: "cas", group: {
+        contractVersion: "1.0", groupId: "55555555-5555-4555-8555-555555555555", title: "Final", pairConfirmed: false,
+        members: entries.map(item => ({ documentId: item.documentId, revisionId: item.effectiveRevisionId, purpose: "draft", representative: false })),
+      } }] } });
+      await flushPromises();
+      await deliver(...entries);
+    };
+    await openDialog();
+    expect(documents.primaryHandle).toBe("original");
+    document.querySelector<HTMLButtonElement>('[data-testid="material-close"]')!.click();
+    await flushPromises();
+    expect(lastList().payload).toEqual(initial.payload);
+    expect(wrapper.get(".file-body").attributes("inert")).toBeDefined();
+    await deliver(file(first, "rebound"));
+    expect(wrapper.get(".file-body").attributes("inert")).toBeUndefined();
+    expect(documents.primaryHandle).toBe("rebound");
+    await openDialog();
+    document.querySelector<HTMLButtonElement>(`[data-document-id="${target}"] [data-testid="material-locate"]`)!.click();
+    await flushPromises();
+    expect(lastList().payload).toMatchObject({ query: { filters: [{ field: "documentId", operator: "eq", value: target }], limit: 1 } });
+    const selected = file(target, "located");
+    await deliver(selected);
+    expect(documents.primaryHandle).toBe("located");
+    expect(documents.inspectorTab).toBe("history");
+    expect(wrapper.getComponent(FileWorkspaceView).props("requestedRevisionId")).toBe(selected.effectiveRevisionId);
+    await wrapper.get('[data-testid="material-return"]').trigger("click");
+    await flushPromises();
+    expect(lastList().payload).toEqual(initial.payload);
+    await deliver(file(first, "back"));
+    await wrapper.get('[data-testid="document-import"]').trigger("click");
+    const previousList = lastList();
+    emit({ type: "document.workspaceChanged", payload: { reason: "import", affectedCount: 1 } });
+    await flushPromises();
+    expect(lastList().requestId).not.toBe(previousList.requestId);
+    expect(lastList().payload).toEqual(initial.payload);
+    await deliver(file(first, "after-import"), file(target, "imported"));
+  });
+
   it("projects a successful unlink out of the active Content document set", async () => {
     const handlers = new Map<string, (payload: never) => void>();
     const documentId = "11111111-1111-4111-8111-111111111111";

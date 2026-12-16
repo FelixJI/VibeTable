@@ -137,6 +137,53 @@ export interface RecordDocumentLinkDeleteResult {
   readonly linkId: string;
 }
 
+export interface MaterialMember {
+  readonly documentId: string;
+  readonly revisionId: string;
+  readonly purpose: "draft" | "publication" | "signed" | "supporting";
+  readonly representative: boolean;
+}
+
+export interface MaterialGroup {
+  readonly contractVersion: "1.0";
+  readonly groupId: string;
+  readonly title: string;
+  readonly members: ReadonlyArray<MaterialMember>;
+  readonly pairConfirmed: boolean;
+}
+
+export interface MaterialGroupSnapshot {
+  readonly group: MaterialGroup;
+  readonly revision: string;
+}
+
+export interface MaterialGroupByDocumentRequest {
+  readonly documentId: string;
+  readonly offset: number;
+  readonly limit: number;
+}
+
+export interface MaterialGroupByDocumentResult {
+  readonly items: ReadonlyArray<MaterialGroupSnapshot>;
+  readonly total: number;
+}
+
+export interface MaterialGroupCommitRequest {
+  readonly group: MaterialGroup;
+  readonly expectedRevision: string | null;
+  readonly idempotencyKey: string;
+}
+
+export interface MaterialGroupDeleteRequest {
+  readonly groupId: string;
+  readonly expectedRevision: string;
+  readonly idempotencyKey: string;
+}
+
+export interface MaterialGroupDeleteResult {
+  readonly groupId: string;
+}
+
 export interface SearchFilter {
   readonly field: "kind" | "tableId" | "fieldId" | "mimeType" | "extension" | "sizeBytes" | "revisionTime" | "status";
   readonly operator: "eq" | "ne" | "contains" | "gt" | "gte" | "lt" | "lte" | "before" | "after";

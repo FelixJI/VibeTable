@@ -1477,6 +1477,11 @@ function requestReferenceRow(tableId: string, recordId: string): void {
   } });
 }
 
+function locateMaterial(documentId: string, revisionId: string): void {
+  if (!recordLinkScope.value || ui.activeView !== "files") return;
+  workspaceSearchNavigation.openDocument(documentId, revisionId, true);
+}
+
 function locateLinkedDocument(documentId: string, revisionId?: string): void {
   if (!recordLinkScope.value || !contentPanelOpen.value) return;
   contentPanelOpen.value = false;
@@ -2058,6 +2063,9 @@ onBeforeUnmount(() => pluginPrintScope.dispose());
           :requested-revision-id="workspaceSearchNavigation.requestedRevisionId.value"
           :workspace-scope="recordLinkScope"
           @locate-record="locateDocumentReference"
+          @locate-material="locateMaterial"
+          @exit-material="workspaceSearchNavigation.retire()"
+          @refresh-documents="documentWorkspaceService.refreshChangedDocuments"
           @intent="documentWorkspaceService.dispatch"
           @workspace-v2-action="workspaceSessionUi.execute"
         />

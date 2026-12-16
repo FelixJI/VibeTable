@@ -98,6 +98,73 @@ describe("FileWorkspaceView", () => {
     wrapper.unmount();
   });
 
+  it("returns from a cross-folder material lookup to the original import destination and filters", async () => {
+    const session = useWorkspaceSessionStore();
+    session.configureCapabilities(["workspace.session.v2", "fileHistory.tree.v2"]);
+    session.activeWorkspaceId = "11111111-1111-4111-8111-111111111111";
+    setWorkspaceV2UiPort({ request: vi.fn().mockResolvedValue({ folders: ["A", "B"] }) });
+    const store = useDocumentWorkspaceStore();
+    store.setQuery("draft");
+    const wrapper = mount(FileWorkspaceView, { props: { workspaceScope: "a:1" } });
+    await flushPromises();
+    wrapper.findAllComponents(NSelect).find(item => item.classes().includes("destination-folder"))!.vm.$emit("update:value", "A");
+    await flushPromises();
+    const original = wrapper.emitted("intent")!.at(-1)![0];
+    expect(original).toMatchObject({ query: { folder: "A", filters: [{ value: "draft" }] } });
+    store.setEntries([entry({ entryHandle: "source", documentId: "source", displayName: "signed.pdf", relativePath: "A/signed.pdf" })]);
+    store.selectAt(0);
+    await flushPromises();
+    wrapper.getComponent(DocumentInspector).vm.$emit("locateMaterial", "target", "revision");
+    await flushPromises();
+    expect(wrapper.getComponent(DocumentInspector).props("entry")).toBeNull();
+    expect(wrapper.find(".history-panel").exists()).toBe(false);
+    store.setFailed("timeout");
+    await flushPromises();
+    expect(wrapper.find(".inspector-heading").exists()).toBe(false);
+    expect(wrapper.get('[role="alert"]').text()).toContain("timeout");
+    await wrapper.get('[data-testid="material-retry"]').trigger("click");
+    expect(wrapper.emitted("locateMaterial")).toEqual([["target", "revision"], ["target", "revision"]]);
+    store.setEntries([entry({ entryHandle: "result", documentId: "target", capabilities: ["history"],
+      displayName: "signed.pdf", relativePath: "B/signed.pdf" })]);
+    store.selectAt(0);
+    await flushPromises();
+    expect(wrapper.get('[data-testid="material-location"]').text()).toContain("B/signed.pdf");
+    expect(wrapper.find('[data-testid="document-import"]').exists()).toBe(false);
+    expect(wrapper.find('[data-testid="document-row-result"]').exists()).toBe(false);
+    expect(wrapper.find(".inspector-tabs").exists()).toBe(false);
+    expect(wrapper.find(".preview-stage").exists()).toBe(false);
+    expect(wrapper.find(".history-panel").exists()).toBe(true);
+    const transfer = vi.spyOn(useHostBridge(), "request").mockResolvedValue({ count: 1 });
+    for (const key of ["c", "x", "v"]) await wrapper.trigger("keydown", { ctrlKey: true, key });
+    expect(transfer.mock.calls.some(([method]) => method === "document.transferRequested")).toBe(false);
+    await wrapper.get('[data-testid="material-return"]').trigger("click");
+    expect(wrapper.emitted("intent")!.at(-1)![0]).toEqual(original);
+    store.setEntries([]);
+    await flushPromises();
+    await wrapper.get('[data-testid="document-import"]').trigger("click");
+    expect(wrapper.emitted("intent")!.at(-1)![0]).toMatchObject({ type: "document.importRequested", folder: "A" });
+    wrapper.unmount();
+  });
+
+  it("allows provisional material edits but blocks read-only and switching sessions", async () => {
+    const session = useWorkspaceSessionStore();
+    session.configureCapabilities(["workspace.session.v2"]);
+    session.sessionState = "openedProvisional";
+    session.provisional = true;
+    const wrapper = mount(FileWorkspaceView, { props: { workspaceScope: "mirror:1" } });
+    const readOnly = () => wrapper.getComponent(DocumentInspector).props("readOnly");
+    await flushPromises();
+    expect(readOnly()).toBe(false);
+    session.sessionState = "switching";
+    await flushPromises();
+    expect(readOnly()).toBe(true);
+    session.sessionState = "openedReadOnly";
+    session.provisional = false;
+    await flushPromises();
+    expect(readOnly()).toBe(true);
+    wrapper.unmount();
+  });
+
   it("keeps the last valid folders after a malformed refresh", async () => {
     const session = useWorkspaceSessionStore();
     session.configureCapabilities(["workspace.session.v2", "fileHistory.tree.v2"]);

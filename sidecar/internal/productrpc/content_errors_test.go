@@ -16,6 +16,10 @@ func TestContentErrorEnvelopeDoesNotBroadenOtherProductErrors(t *testing.T) {
 		method string
 	}{
 		{&ContentModelError{Code: "content_profile.not_found", Message: "Content profile not found."}, CodeContentModel, "content_model_error", "contentProfile.load"},
+		{&ContentModelError{Code: "content_model.edit_conflict", Message: "Group changed."}, CodeContentModel, "content_model_error", "materialGroup.commit"},
+		{&ContentModelError{Code: "content_model.not_found", Message: "Group not found."}, CodeContentModel, "content_model_error", "materialGroup.delete"},
+		{&ContentModelError{Code: "content_model.storage_invalid", Message: "Invalid group."}, CodeContentModel, "content_model_error", "materialGroup.listByDocument"},
+		{&ContentModelError{Code: "record_document_link.duplicate", Message: "not a group"}, CodeInternalError, "", "materialGroup.commit"},
 		{&ContentModelError{Code: "schema.invalid", Message: "not content"}, CodeInternalError, "", "contentProfile.load"},
 		{&ContentModelError{Code: "content_model.future_error", Message: "unknown"}, CodeInternalError, "", "contentProfile.load"},
 		{&ContentModelError{Code: "content_profile.not_found", Message: "wrong method"}, CodeInternalError, "", "query.page"},

@@ -162,23 +162,8 @@ async function refreshLinks(): Promise<void> {
     return;
   }
   try {
-    // Resolve by exact UUID, including documents outside the file page's current query.
-    // Keep queries bounded and avoid duplicate requests for links with different roles.
-    const ids = [...new Set(links.value.map(item => item.link.documentId))];
-    const resolved = new Map<string, Document>();
-    for (let offset = 0; offset < ids.length; offset += 10) {
-      const batch = ids.slice(offset, offset + 10);
-      const page = await service.listDocuments({
-        logic: "or",
-        filters: batch.map(value => ({ field: "documentId", operator: "eq", value })),
-        sort: [{ field: "documentId", direction: "asc" }],
-        limit: batch.length,
-        cursor: null,
-      });
-      if (!isCurrent()) return;
-      for (const item of page.entries) if (batch.includes(item.documentId)) resolved.set(item.documentId, item);
-    }
-    documentsById.value = resolved;
+    const resolved = await service.resolveDocuments(links.value.map(item => item.link.documentId), isCurrent);
+    if (isCurrent()) documentsById.value = resolved;
   } catch (error) {
     if (isCurrent()) fileStatusError.value = errorText(error);
   } finally {

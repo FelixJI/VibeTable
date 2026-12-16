@@ -43,8 +43,8 @@ func TestGeneratedCurrentOwnerCatalogKeepsMigratedOwners(t *testing.T) {
 
 func TestGeneratedRPCDescriptorsKeepCanonicalPolicyAndReturnCopies(t *testing.T) {
 	descriptors := RPCDescriptors()
-	if len(descriptors) != 123 {
-		t.Fatalf("RPCDescriptors length = %d, want 123", len(descriptors))
+	if len(descriptors) != 126 {
+		t.Fatalf("RPCDescriptors length = %d, want 126", len(descriptors))
 	}
 	if descriptors[0].Method != "command.list" ||
 		descriptors[len(descriptors)-1].Method != "version.save" {
@@ -81,9 +81,14 @@ func TestGeneratedRPCDescriptorsKeepCanonicalPolicyAndReturnCopies(t *testing.T)
 	}) {
 		t.Fatalf("schema.getTable descriptor = %#v", schema)
 	}
-	contentMethods := map[string]bool{"contentProfile.commit": true, "contentProfile.delete": true, "contentProfile.load": true, "recordDocumentLink.commit": true, "recordDocumentLink.delete": true, "recordDocumentLink.list": true, "recordDocumentLink.listByDocument": true, "recordDocumentLink.repair": true}
+	contentMethods := map[string]Effect{
+		"contentProfile.commit": WriteEffect, "contentProfile.delete": WriteEffect, "contentProfile.load": ReadEffect,
+		"materialGroup.commit": WriteEffect, "materialGroup.delete": WriteEffect, "materialGroup.listByDocument": ReadEffect,
+		"recordDocumentLink.commit": WriteEffect, "recordDocumentLink.delete": WriteEffect, "recordDocumentLink.list": ReadEffect,
+		"recordDocumentLink.listByDocument": ReadEffect, "recordDocumentLink.repair": WriteEffect,
+	}
 	allGo := CurrentOwnerRPCDescriptors(GoSidecar)
-	if len(allGo) != 81 {
+	if len(allGo) != 84 {
 		t.Fatalf("goSidecar count = %d", len(allGo))
 	}
 	schemaMethods := map[string]Effect{
@@ -136,17 +141,18 @@ func TestGeneratedRPCDescriptorsKeepCanonicalPolicyAndReturnCopies(t *testing.T)
 			delete(schemaMethods, descriptor.Method)
 			continue
 		}
-		if !contentMethods[descriptor.Method] {
+		effect, content := contentMethods[descriptor.Method]
+		if !content {
 			otherGo = append(otherGo, descriptor)
 			continue
 		}
-		effect := WriteEffect
-		if descriptor.Method == "contentProfile.load" || descriptor.Method == "recordDocumentLink.list" || descriptor.Method == "recordDocumentLink.listByDocument" {
-			effect = ReadEffect
-		}
+		delete(contentMethods, descriptor.Method)
 		if descriptor.Owner != GoSidecar || descriptor.Scope != WorkspaceScope || descriptor.Audience != RendererPublic || descriptor.CapabilityID != "content.model" || descriptor.Effect != effect {
 			t.Fatalf("content descriptor = %#v", descriptor)
 		}
+	}
+	if len(contentMethods) != 0 {
+		t.Fatalf("missing content descriptors: %v", contentMethods)
 	}
 	if len(versionMethods) != 0 {
 		t.Fatalf("missing versions: %v", versionMethods)

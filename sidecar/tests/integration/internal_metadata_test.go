@@ -47,6 +47,16 @@ func TestInternalMetadataMigrationAndAllowlistedCRUD(t *testing.T) {
 			ExpectedRevision: "",
 			IdempotencyKey:   "create-" + string(namespace),
 		})
+		if namespace == metadata.NamespaceMaterialGroups {
+			if !metadata.IsError(err, "metadata.request.invalid") {
+				t.Fatalf("generic upsert bypassed material group validation: %v", err)
+			}
+			_, err = service.Delete(ctx, metadata.DeleteRequest{Namespace: namespace, LogicalID: "example", ExpectedRevision: "sha256:" + strings.Repeat("0", 64), IdempotencyKey: "delete-group"})
+			if !metadata.IsError(err, "metadata.request.invalid") {
+				t.Fatalf("generic delete bypassed material group owner: %v", err)
+			}
+			continue
+		}
 		if err != nil {
 			t.Fatalf("upsert %s: %#v", namespace, err)
 		}

@@ -32,6 +32,9 @@ func DecodeContentParams(method string, raw json.RawMessage) (any, error) {
 	if method == "recordDocumentLink.listByDocument" {
 		return decodeLinksByDocument(values)
 	}
+	if strings.HasPrefix(method, "materialGroup.") {
+		return decodeMaterialGroupParams(method, raw, values)
+	}
 	fields := map[string]string{}
 	var result any
 	switch method {

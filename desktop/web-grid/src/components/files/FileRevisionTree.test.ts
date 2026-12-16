@@ -312,6 +312,23 @@ describe("FileRevisionTree", () => {
     }
   });
 
+  it("reveals a requested child under a manually collapsed ancestor in the same mounted tree", async () => {
+    const wrapper = mount(FileRevisionTree, {
+      attachTo: document.body,
+      props: {
+        tree: { documentId: "opaque-document", effectiveRevisionId: revisions[2]!.revisionId, revisions },
+        busy: false,
+      },
+    });
+    const child = revisions[1]!.revisionId;
+    await wrapper.get(`[data-revision-id="${revisions[0]!.revisionId}"] .tree-toggle`).trigger("click");
+    expect(wrapper.find(`[data-revision-id="${child}"]`).exists()).toBe(false);
+    await wrapper.setProps({ requestedRevisionId: child });
+    await wrapper.vm.$nextTick();
+    expect(document.activeElement).toBe(wrapper.get(`[data-revision-id="${child}"]`).element);
+    wrapper.unmount();
+  });
+
   it("reveals and focuses the exact historical revision requested by search", async () => {
     const scrollIntoView = vi.fn();
     Element.prototype.scrollIntoView = scrollIntoView;

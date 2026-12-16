@@ -114,6 +114,7 @@ export function createDocumentWorkspaceService(
 /** Bridge-backed integration used by WorkspaceView. */
 export function useDocumentWorkspaceService(): {
   dispatch: (intent: DocumentWorkspaceIntent) => void;
+  refreshChangedDocuments: () => void;
 } {
   const bridge = useHostBridge();
   const store = useDocumentWorkspaceStore();
@@ -370,6 +371,7 @@ export function useDocumentWorkspaceService(): {
 
   return {
     dispatch: (intent) => { void execute(intent); },
+    refreshChangedDocuments,
   };
 }
 

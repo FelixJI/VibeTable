@@ -108,7 +108,7 @@ def test_repository_versions_are_consistent() -> None:
     assert versions.pocketbase == "0.40.6"
     assert versions.cel == "0.33.4"
     assert versions.contract == "v1"
-    assert versions.schema == "20"
+    assert versions.schema == "21"
     assert len(versions.migration_hash) == 64
 
 
@@ -370,7 +370,7 @@ def test_manifest_contains_sidecar_release_identity_and_no_runtime_installer() -
         "pocketBaseVersion": "0.40.6",
         "celVersion": "0.33.4",
         "contractVersion": "2.0",
-        "schemaVersion": "20",
+        "schemaVersion": "21",
         "migrationHash": collect_release_versions(REPO_ROOT).migration_hash,
         "sha256": digest,
     }

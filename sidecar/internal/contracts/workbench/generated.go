@@ -138,6 +138,53 @@ type RecordDocumentLinkDeleteResult struct {
 	LinkId string `json:"linkId"`
 }
 
+type MaterialMember struct {
+	DocumentId     string `json:"documentId"`
+	RevisionId     string `json:"revisionId"`
+	Purpose        string `json:"purpose"`
+	Representative bool   `json:"representative"`
+}
+
+type MaterialGroup struct {
+	ContractVersion string           `json:"contractVersion"`
+	GroupId         string           `json:"groupId"`
+	Title           string           `json:"title"`
+	Members         []MaterialMember `json:"members"`
+	PairConfirmed   bool             `json:"pairConfirmed"`
+}
+
+type MaterialGroupSnapshot struct {
+	Group    MaterialGroup `json:"group"`
+	Revision string        `json:"revision"`
+}
+
+type MaterialGroupByDocumentRequest struct {
+	DocumentId string `json:"documentId"`
+	Offset     int64  `json:"offset"`
+	Limit      int64  `json:"limit"`
+}
+
+type MaterialGroupByDocumentResult struct {
+	Items []MaterialGroupSnapshot `json:"items"`
+	Total int64                   `json:"total"`
+}
+
+type MaterialGroupCommitRequest struct {
+	Group            MaterialGroup `json:"group"`
+	ExpectedRevision *string       `json:"expectedRevision"`
+	IdempotencyKey   string        `json:"idempotencyKey"`
+}
+
+type MaterialGroupDeleteRequest struct {
+	GroupId          string `json:"groupId"`
+	ExpectedRevision string `json:"expectedRevision"`
+	IdempotencyKey   string `json:"idempotencyKey"`
+}
+
+type MaterialGroupDeleteResult struct {
+	GroupId string `json:"groupId"`
+}
+
 type SearchFilter struct {
 	Field    string `json:"field"`
 	Operator string `json:"operator"`

@@ -6,7 +6,7 @@ const (
 	CELVersion        = "0.33.4"
 	ContractVersion   = "v1"
 	ProtocolV2Version = "2.0"
-	SchemaVersion     = "20"
+	SchemaVersion     = "21"
 	WorkspaceFormat   = "3"
 	RepositoryFormat  = "kopia-v4"
 	SnapshotFormat    = "2"

@@ -25,6 +25,14 @@
     "RecordDocumentLinkRepairRequest",
     "RecordDocumentLinkDeleteRequest",
     "RecordDocumentLinkDeleteResult",
+    "MaterialMember",
+    "MaterialGroup",
+    "MaterialGroupSnapshot",
+    "MaterialGroupByDocumentRequest",
+    "MaterialGroupByDocumentResult",
+    "MaterialGroupCommitRequest",
+    "MaterialGroupDeleteRequest",
+    "MaterialGroupDeleteResult",
     "SearchFilter",
     "SearchSort",
     "SearchOpenTarget",
@@ -258,6 +266,85 @@
         "additionalProperties": false,
         "required": ["linkId"],
         "properties": {"linkId": {"type": "string", "minLength": 1}}
+      },
+      "MaterialMember": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["documentId","revisionId","purpose","representative"],
+        "properties": {
+          "documentId": {"type":"string","pattern":"^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"},
+          "revisionId": {"type":"string","pattern":"^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"},
+          "purpose": {"enum":["draft","publication","signed","supporting"]},
+          "representative": {"type":"boolean"}
+        }
+      },
+      "MaterialGroup": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["contractVersion","groupId","title","members","pairConfirmed"],
+        "properties": {
+          "contractVersion": {"const":"1.0"},
+          "groupId": {"type":"string","pattern":"^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"},
+          "title": {"type":"string","minLength":1,"maxLength":120},
+          "members": {"type":"array","items":{"$ref":"#/$defs/MaterialMember"},"minItems":1,"maxItems":32},
+          "pairConfirmed": {"type":"boolean"}
+        }
+      },
+      "MaterialGroupSnapshot": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["group","revision"],
+        "properties": {
+          "group": {"$ref":"#/$defs/MaterialGroup"},
+          "revision": {"type":"string","minLength":1}
+        }
+      },
+      "MaterialGroupByDocumentRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["documentId","offset","limit"],
+        "properties": {
+          "documentId": {"type":"string","pattern":"^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"},
+          "offset": {"type":"integer","minimum":0,"maximum":2147483647},
+          "limit": {"type":"integer","minimum":1,"maximum":100}
+        }
+      },
+      "MaterialGroupByDocumentResult": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["items","total"],
+        "properties": {
+          "items": {"type":"array","items":{"$ref":"#/$defs/MaterialGroupSnapshot"}},
+          "total": {"type":"integer","minimum":0}
+        }
+      },
+      "MaterialGroupCommitRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["group","expectedRevision","idempotencyKey"],
+        "properties": {
+          "group": {"$ref":"#/$defs/MaterialGroup"},
+          "expectedRevision": {"type":["string","null"]},
+          "idempotencyKey": {"type":"string","minLength":1}
+        }
+      },
+      "MaterialGroupDeleteRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["groupId","expectedRevision","idempotencyKey"],
+        "properties": {
+          "groupId": {"type":"string","pattern":"^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"},
+          "expectedRevision": {"type":"string","minLength":1},
+          "idempotencyKey": {"type":"string","minLength":1}
+        }
+      },
+      "MaterialGroupDeleteResult": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["groupId"],
+        "properties": {
+          "groupId": {"type":"string","pattern":"^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"}
+        }
       },
       "SearchFilter": {
         "type": "object",

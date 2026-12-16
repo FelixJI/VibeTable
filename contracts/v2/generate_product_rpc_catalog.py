@@ -41,6 +41,12 @@ from backend.contracts.work_calendar import (
 )
 from backend.contracts.generated_workbench import (
     FormulaAuthorDocument,
+    MaterialGroupByDocumentRequest,
+    MaterialGroupByDocumentResult,
+    MaterialGroupCommitRequest,
+    MaterialGroupDeleteRequest,
+    MaterialGroupDeleteResult,
+    MaterialGroupSnapshot,
     RecordDocumentLinkDeleteRequest,
     RecordDocumentLinkRepairRequest,
     RecordDocumentLinkCommitRequest,
@@ -192,6 +198,8 @@ def _text(name: str) -> str:
         return "schema_0001"
     if name in {"data_revision", "dataRevision"}:
         return "data_0001"
+    if name == "revision_id":
+        return "44444444-4444-4444-8444-444444444444"
     if "revision" in name.lower():
         return "a" * 64
     if name in {"version", "plugin_version", "pluginVersion", "host_version", "hostVersion"}:
@@ -507,6 +515,9 @@ def _registered_models() -> dict[str, type[BaseModel]]:
             "contentProfile.load": ContentProfileLoadRequest,
             "contentProfile.commit": ContentProfileCommitRequest,
             "contentProfile.delete": ContentProfileDeleteRequest,
+            "materialGroup.listByDocument": MaterialGroupByDocumentRequest,
+            "materialGroup.commit": MaterialGroupCommitRequest,
+            "materialGroup.delete": MaterialGroupDeleteRequest,
             "recordDocumentLink.list": RecordDocumentLinkListRequest,
             "recordDocumentLink.listByDocument": RecordDocumentLinkByDocumentRequest,
             "recordDocumentLink.commit": RecordDocumentLinkCommitRequest,
@@ -957,6 +968,9 @@ def _result_specs(fixtures: Path) -> dict[str, ResultSpec]:
                 "currentDataRevision": 2,
             },
         ),
+        "materialGroup.commit": _typed(MaterialGroupSnapshot),
+        "materialGroup.delete": _typed(MaterialGroupDeleteResult),
+        "materialGroup.listByDocument": _typed(MaterialGroupByDocumentResult),
         "recordDocumentLink.commit": _typed(RecordDocumentLinkSnapshot),
         "recordDocumentLink.delete": _typed(RecordDocumentLinkDeleteResult),
         "recordDocumentLink.list": _typed(RecordDocumentLinkListResult),

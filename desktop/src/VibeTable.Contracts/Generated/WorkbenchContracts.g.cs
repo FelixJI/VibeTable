@@ -187,6 +187,69 @@ public sealed record RecordDocumentLinkDeleteResult
 }
 
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+public sealed record MaterialMember
+{
+    [JsonRequired, JsonPropertyName("documentId")] public required string DocumentId { get; init; }
+    [JsonRequired, JsonPropertyName("revisionId")] public required string RevisionId { get; init; }
+    [JsonRequired, JsonPropertyName("purpose")] public required string Purpose { get; init; }
+    [JsonRequired, JsonPropertyName("representative")] public required bool Representative { get; init; }
+}
+
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+public sealed record MaterialGroup
+{
+    [JsonRequired, JsonPropertyName("contractVersion")] public required string ContractVersion { get; init; }
+    [JsonRequired, JsonPropertyName("groupId")] public required string GroupId { get; init; }
+    [JsonRequired, JsonPropertyName("title")] public required string Title { get; init; }
+    [JsonRequired, JsonPropertyName("members")] public required IReadOnlyList<MaterialMember> Members { get; init; }
+    [JsonRequired, JsonPropertyName("pairConfirmed")] public required bool PairConfirmed { get; init; }
+}
+
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+public sealed record MaterialGroupSnapshot
+{
+    [JsonRequired, JsonPropertyName("group")] public required MaterialGroup Group { get; init; }
+    [JsonRequired, JsonPropertyName("revision")] public required string Revision { get; init; }
+}
+
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+public sealed record MaterialGroupByDocumentRequest
+{
+    [JsonRequired, JsonPropertyName("documentId")] public required string DocumentId { get; init; }
+    [JsonRequired, JsonPropertyName("offset")] public required long Offset { get; init; }
+    [JsonRequired, JsonPropertyName("limit")] public required long Limit { get; init; }
+}
+
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+public sealed record MaterialGroupByDocumentResult
+{
+    [JsonRequired, JsonPropertyName("items")] public required IReadOnlyList<MaterialGroupSnapshot> Items { get; init; }
+    [JsonRequired, JsonPropertyName("total")] public required long Total { get; init; }
+}
+
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+public sealed record MaterialGroupCommitRequest
+{
+    [JsonRequired, JsonPropertyName("group")] public required MaterialGroup Group { get; init; }
+    [JsonRequired, JsonPropertyName("expectedRevision")] public required string? ExpectedRevision { get; init; }
+    [JsonRequired, JsonPropertyName("idempotencyKey")] public required string IdempotencyKey { get; init; }
+}
+
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+public sealed record MaterialGroupDeleteRequest
+{
+    [JsonRequired, JsonPropertyName("groupId")] public required string GroupId { get; init; }
+    [JsonRequired, JsonPropertyName("expectedRevision")] public required string ExpectedRevision { get; init; }
+    [JsonRequired, JsonPropertyName("idempotencyKey")] public required string IdempotencyKey { get; init; }
+}
+
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+public sealed record MaterialGroupDeleteResult
+{
+    [JsonRequired, JsonPropertyName("groupId")] public required string GroupId { get; init; }
+}
+
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record SearchFilter
 {
     [JsonRequired, JsonPropertyName("field")] public required string Field { get; init; }
