@@ -113,6 +113,10 @@ class RecordDocumentLink(V2Model):
         str,
         Field(pattern="^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"),
     ]
+    revision_id: Annotated[
+        str | None,
+        Field(pattern="^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"),
+    ] = Field(default=None, exclude_if=lambda value: value is None)
     role: Literal["source", "reference", "supporting", "output"]
     order: Annotated[int, Field(ge=0, le=10000)]
 
@@ -160,6 +164,10 @@ class RecordDocumentLinkRepairRequest(V2Model):
         str,
         Field(pattern="^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"),
     ]
+    revision_id: Annotated[
+        str | None,
+        Field(pattern="^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"),
+    ] = Field(default=None, exclude_if=lambda value: value is None)
     expected_revision: Annotated[str, Field(min_length=1)]
     idempotency_key: Annotated[str, Field(min_length=1)]
 

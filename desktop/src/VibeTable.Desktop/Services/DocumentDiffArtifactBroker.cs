@@ -1,7 +1,9 @@
 using System.Diagnostics;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text.Json;
+using Microsoft.Win32.SafeHandles;
 
 namespace VibeTable.Desktop.Services;
 
@@ -9,6 +11,7 @@ internal enum DocumentDiffArtifactKind
 {
     ComparisonDocument,
     ChangeIndex,
+    RevisionCopy,
 }
 
 internal enum DocumentDiffOwnerLiveness
@@ -206,6 +209,30 @@ internal sealed class DocumentDiffArtifactBroker : IDisposable
         }
     }
 
+    internal bool TryOpenRevision(Guid sessionId, Action<string> open)
+        => TryUseSession(sessionId, () =>
+        {
+            ArtifactSession session = _sessions[sessionId];
+            if (!session.Artifacts.TryGetValue(DocumentDiffArtifactKind.RevisionCopy, out string? relativePath))
+                return false;
+            string path = ResolveKnownFile(_operations[session.OperationId], relativePath);
+            EnsureSafeDirectory(Path.GetDirectoryName(path)!, create: false);
+            const FileAttributes mask = FileAttributes.ReparsePoint | FileAttributes.Directory | FileAttributes.ReadOnly;
+            if ((File.GetAttributes(path) & mask) != FileAttributes.ReadOnly) return false;
+            open(path);
+            return true;
+        });
+
+    internal void CloseRevisionCopies()
+    {
+        lock (_gate)
+        {
+            foreach ((Guid id, ArtifactSession session) in _sessions.ToArray())
+                if (session.Artifacts.ContainsKey(DocumentDiffArtifactKind.RevisionCopy))
+                    CloseSessionLocked(id, session);
+        }
+    }
+
     public void CleanupExpired()
     {
         lock (_gate)
@@ -274,11 +301,12 @@ internal sealed class DocumentDiffArtifactBroker : IDisposable
         lock (_gate)
         {
             RequireRunning(state);
+            if (state.Artifacts.ContainsKey(DocumentDiffArtifactKind.RevisionCopy) ||
+                (kind == DocumentDiffArtifactKind.RevisionCopy && (state.Artifacts.Count != 0 || state.NextInputGeneration != 0)))
+                throw new InvalidOperationException("A revision copy must be the sole artifact and prepared before verification.");
             if (state.Artifacts.ContainsKey(kind))
                 throw new InvalidOperationException("Artifact kind is already prepared.");
-            string role = kind == DocumentDiffArtifactKind.ComparisonDocument
-                ? "output"
-                : "index";
+            string role = kind == DocumentDiffArtifactKind.ChangeIndex ? "index" : "output";
             string relativePath = $"{role}/{fileName}";
             string path = ResolveRelativePath(state.OperationDirectory, relativePath);
             EnsureSafeDirectory(Path.GetDirectoryName(path)!, create: false);
@@ -299,12 +327,15 @@ internal sealed class DocumentDiffArtifactBroker : IDisposable
         RequireContentHash(effectiveContentHash);
         FileStream? historical = null;
         FileStream? effective = null;
+        string? revisionCopy;
         long generation;
         lock (_gate)
         {
             RequireRunning(state);
             if (state.ActiveInputGeneration is not null)
                 throw new InvalidOperationException("Verified inputs are already leased.");
+            revisionCopy = state.Artifacts.TryGetValue(DocumentDiffArtifactKind.RevisionCopy, out string? relative)
+                ? ResolveKnownFile(state, relative) : null;
             string historicalPath = ResolveKnownFile(state, "input/historical.content");
             string effectivePath = ResolveKnownFile(state, "input/effective.content");
             EnsureSafeDirectory(Path.GetDirectoryName(historicalPath)!, create: false);
@@ -326,6 +357,21 @@ internal sealed class DocumentDiffArtifactBroker : IDisposable
         }
         try
         {
+            if (revisionCopy is not null)
+            {
+                // Verify and guard the exact bytes handed to Shell, not just the staging file.
+                EnsureSafeDirectory(Path.GetDirectoryName(revisionCopy)!, create: false);
+                await using (var copy = new FileStream(revisionCopy, FileMode.CreateNew, FileAccess.Write,
+                    FileShare.None, 64 * 1024, FileOptions.Asynchronous))
+                {
+                    await historical.CopyToAsync(copy, cancellationToken).ConfigureAwait(false);
+                    File.SetAttributes(copy.SafeFileHandle, FileAttributes.ReadOnly);
+                }
+                historical.Dispose();
+                historical = OpenGuard(revisionCopy);
+                if (!File.GetAttributes(historical.SafeFileHandle).HasFlag(FileAttributes.ReadOnly))
+                    throw new DocumentDiffArtifactStaleException();
+            }
             string actualHistorical = await ContentHashAsync(
                 historical, cancellationToken).ConfigureAwait(false);
             string actualEffective = await ContentHashAsync(
@@ -405,6 +451,8 @@ internal sealed class DocumentDiffArtifactBroker : IDisposable
                 if (!File.Exists(path) || IsReparsePoint(path))
                     throw new IOException("Prepared artifact is missing or unsafe.");
             }
+            if (state.Artifacts.TryGetValue(DocumentDiffArtifactKind.RevisionCopy, out string? revisionCopy))
+                state.ContextGuards.Add(OpenGuard(ResolveKnownFile(state, revisionCopy)));
             state.Manifest.State = "ready";
             state.Manifest.ExpiresAt = _timeProvider.GetUtcNow() + _timeToLive;
             state.Manifest.Artifacts = state.Artifacts.ToDictionary(
@@ -460,6 +508,12 @@ internal sealed class DocumentDiffArtifactBroker : IDisposable
             {
                 state.VerifiedInputGeneration = null;
                 state.StableInputGeneration = null;
+            }
+            else if (state.Artifacts.ContainsKey(DocumentDiffArtifactKind.RevisionCopy))
+            {
+                // Only the read-only copy needs to outlive the shell handoff.
+                TryDeleteKnownFile(state, "input/historical.content");
+                TryDeleteKnownFile(state, "input/effective.content");
             }
             if (state.Closing)
                 TryFinalizeCleanup(state);
@@ -590,7 +644,7 @@ internal sealed class DocumentDiffArtifactBroker : IDisposable
                 _ = ResolveRelativePath(operationDirectory, relativePath);
             foreach ((string kind, ArtifactManifestEntry artifact) in manifest.Artifacts)
             {
-                if (kind is not ("comparisonDocument" or "changeIndex") ||
+                if (kind is not ("comparisonDocument" or "changeIndex" or "revisionCopy") ||
                     artifact is null ||
                     !artifact.DerivedArtifact || !artifact.ReadOnlyResult ||
                     artifact.WorkspaceRevision ||
@@ -628,22 +682,7 @@ internal sealed class DocumentDiffArtifactBroker : IDisposable
         {
             if (IsControlFile(relativePath))
                 continue;
-            try
-            {
-                string path = ResolveKnownFile(state, relativePath);
-                if (File.Exists(path))
-                {
-                    EnsureSafeDirectory(Path.GetDirectoryName(path)!, create: false);
-                    if (IsReparsePoint(path))
-                        continue;
-                    File.Delete(path);
-                }
-            }
-            catch (Exception exception) when (
-                exception is IOException or UnauthorizedAccessException or ArgumentException)
-            {
-                // Continue removing other explicitly registered sensitive files.
-            }
+            TryDeleteKnownFile(state, relativePath);
         }
         if (state.Manifest.KnownFiles.Contains(ManifestPartialFileName, StringComparer.Ordinal))
             DeleteNormalFileIfPresent(Path.Combine(
@@ -675,6 +714,51 @@ internal sealed class DocumentDiffArtifactBroker : IDisposable
         }
         return !Directory.Exists(state.OperationDirectory);
     }
+
+    private static void TryDeleteKnownFile(OperationState state, string relativePath)
+    {
+        try
+        {
+            string path = ResolveKnownFile(state, relativePath);
+            if (!File.Exists(path)) return;
+            EnsureSafeDirectory(Path.GetDirectoryName(path)!, create: false);
+            if (IsReparsePoint(path)) return;
+            if (relativePath.StartsWith("output/revision.", StringComparison.Ordinal) &&
+                File.GetAttributes(path).HasFlag(FileAttributes.ReadOnly))
+                DeleteReadOnlyCopy(path);
+            else
+                File.Delete(path);
+        }
+        catch (Exception exception) when (
+            exception is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            // Continue removing other explicitly registered sensitive files.
+        }
+    }
+
+    // Do not clear read-only attributes by path: a busy copy must remain protected,
+    // and clearing attributes on a hard link would also modify the other names.
+    private static void DeleteReadOnlyCopy(string path)
+    {
+        const uint deleteAccess = 0x10000, openExisting = 3, openReparsePoint = 0x200000;
+        const int fileDispositionInfoEx = 21;
+        const uint delete = 1, ignoreReadOnly = 0x10;
+        if (path.Length >= 260 && !path.StartsWith(@"\\", StringComparison.Ordinal))
+            path = @"\\?\" + path;
+        using SafeFileHandle handle = CreateFileW(path, deleteAccess, FileShare.None, IntPtr.Zero,
+            openExisting, openReparsePoint, IntPtr.Zero);
+        uint flags = delete | ignoreReadOnly;
+        if (handle.IsInvalid || !SetFileInformationByHandle(handle, fileDispositionInfoEx, ref flags, sizeof(uint)))
+            throw new IOException("Cannot remove a read-only revision copy.");
+    }
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    private static extern SafeFileHandle CreateFileW(string path, uint access, FileShare share, IntPtr security,
+        uint disposition, uint flags, IntPtr template);
+
+    [DllImport("kernel32.dll")]
+    private static extern bool SetFileInformationByHandle(SafeFileHandle file, int informationClass,
+        ref uint flags, uint size);
 
     private void WriteManifest(OperationState state)
     {
@@ -838,6 +922,7 @@ internal sealed class DocumentDiffArtifactBroker : IDisposable
         {
             DocumentDiffArtifactKind.ComparisonDocument => "comparisonDocument",
             DocumentDiffArtifactKind.ChangeIndex => "changeIndex",
+            DocumentDiffArtifactKind.RevisionCopy => "revisionCopy",
             _ => throw new ArgumentOutOfRangeException(nameof(kind)),
         };
 

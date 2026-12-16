@@ -1477,10 +1477,10 @@ function requestReferenceRow(tableId: string, recordId: string): void {
   } });
 }
 
-function locateLinkedDocument(documentId: string): void {
+function locateLinkedDocument(documentId: string, revisionId?: string): void {
   if (!recordLinkScope.value || !contentPanelOpen.value) return;
   contentPanelOpen.value = false;
-  workspaceSearchNavigation.openDocument(documentId);
+  workspaceSearchNavigation.openDocument(documentId, revisionId);
 }
 
 function clearReferenceGrid(restore = true): void {
@@ -2148,6 +2148,7 @@ onBeforeUnmount(() => pluginPrintScope.dispose());
       :columns="tableStore.schema ?? []"
       :documents="documentWorkspace.entries"
       :document-labels="documentWorkspace.documentLabels"
+      :revision-trees="workspaceProtection.fileTrees"
       :workspace-scope="recordLinkScope"
       @close="contentPanelOpen = false"
       @saved="refreshContentRow"

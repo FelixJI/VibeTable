@@ -24,13 +24,22 @@ import (
 	"github.com/vibetable/vibetable/sidecar/internal/workspacev2"
 )
 
-func TestContentProductRuntimeGateRestoresResultsAndRejectsChangedReplay(t *testing.T) {
+type contentRuntimeFixture struct {
+	workspaceMutationReplayFixture
+	record         *core.Record
+	fileCall       func(int, string, any, string) any
+	importDocument func(int, string) contractsv2.FileDocument
+	call           func(string, map[string]any, string) productrpc.ResponseEnvelope
+}
+
+func newContentRuntimeFixture(t *testing.T) contentRuntimeFixture {
+	t.Helper()
 	f := newWorkspaceMutationReplayFixture(t)
 	source, err := queryschema.New(f.pb.DataDir())
 	if err != nil {
 		t.Fatal(err)
 	}
-	service := metadata.NewContentService(f.pb, source, f.runtime.HasActiveDocument)
+	service := metadata.NewContentService(f.pb, source, f.runtime.ValidateDocumentLink)
 	fileCall := func(sequence int, method string, params any, source string) any {
 		t.Helper()
 		op := fmt.Sprintf("bbbbbbbb-bbbb-4bbb-8bbb-%012d", sequence)
@@ -40,9 +49,13 @@ func TestContentProductRuntimeGateRestoresResultsAndRejectsChangedReplay(t *test
 		}
 		ctx := t.Context()
 		if source != "" {
+			purpose := "file-import"
+			if method == "fileHistory.upgrade" {
+				purpose = "file-upgrade"
+			}
 			grant, err := json.Marshal(map[string]string{
 				"grantId": "host-path-grant://cccccccc-cccc-4ccc-8ccc-cccccccccccc",
-				"method":  method, "operationId": op, "purpose": "file-import", "path": source,
+				"method":  method, "operationId": op, "purpose": purpose, "path": source,
 			})
 			if err != nil {
 				t.Fatal(err)
@@ -74,10 +87,6 @@ func TestContentProductRuntimeGateRestoresResultsAndRejectsChangedReplay(t *test
 		}
 		return document
 	}
-	original := importDocument(1, "original.txt")
-	replacement := importDocument(2, "replacement.txt")
-	body := createSchemaProductField(t, f.pb, f.request.TableID, v2.LogicalEditor, "Body", "content-runtime-body")
-	title := f.definition.Snapshot.Fields[0].Identity.FieldID
 	collection, err := f.pb.FindCollectionByNameOrId(f.definition.PhysicalName)
 	if err != nil {
 		t.Fatal(err)
@@ -116,6 +125,16 @@ func TestContentProductRuntimeGateRestoresResultsAndRejectsChangedReplay(t *test
 		}
 		return schemaProductRequestForMethod(t, mux, context.Background(), method, string(raw), wire)
 	}
+	return contentRuntimeFixture{f, record, fileCall, importDocument, call}
+}
+
+func TestContentProductRuntimeGateRestoresResultsAndRejectsChangedReplay(t *testing.T) {
+	f := newContentRuntimeFixture(t)
+	record, fileCall, importDocument, call := f.record, f.fileCall, f.importDocument, f.call
+	original := importDocument(1, "original.txt")
+	replacement := importDocument(2, "replacement.txt")
+	body := createSchemaProductField(t, f.pb, f.request.TableID, v2.LogicalEditor, "Body", "content-runtime-body")
+	title := f.definition.Snapshot.Fields[0].Identity.FieldID
 	state := func() workspaceMutationReplayState {
 		observed := f.state(t)
 		for _, name := range []string{"vibetable_content_profiles", "vibetable_record_document_links"} {

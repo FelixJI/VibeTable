@@ -470,11 +470,10 @@ func (runtime *Runtime) Dispatcher() *protocolv2.Dispatcher {
 	return runtime.dispatcher
 }
 
-// HasActiveDocument resolves a stable file identity against this runtime's
-// workspace. Link writers call it inside the serialized business-write gate.
-func (runtime *Runtime) HasActiveDocument(documentID string) bool {
-	token, _ := runtime.coordinator.Current()
-	return runtime.history.HasActiveDocument(token.WorkspaceID, documentID)
+// ValidateDocumentLink binds link writes to this workspace inside the
+// serialized business-write gate, before the PocketBase transaction commits.
+func (runtime *Runtime) ValidateDocumentLink(ctx context.Context, documentID string, revisionID *string) error {
+	return runtime.history.ValidateDocumentLink(ctx, runtime.manifest.WorkspaceID, documentID, revisionID)
 }
 
 // CoordinateBusinessWrite is the only Workspace v2 entry point for formal

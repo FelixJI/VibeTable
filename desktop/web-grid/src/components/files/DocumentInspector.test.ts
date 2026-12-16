@@ -99,6 +99,28 @@ describe("DocumentInspector record references", () => {
     }
   });
 
+  it("distinguishes same-role references by their pinned or effective version without per-record requests", async () => {
+    const revisionId = "33333333-3333-4333-8333-333333333333";
+    const items = [reference("legacy"), reference("follow", { revisionId: null }), reference("pinned", { revisionId })];
+    const request = vi.fn(async () => ({ items, total: items.length }));
+    setHostBridgeForTesting({ request } as unknown as HostBridge);
+    const wrapper = mountInspector();
+    await wrapper.setProps({ entry: { ...entry, effectiveRevisionId: revisionId, versionLabel: "V1" } });
+    await wrapper.get(selector("document-references-toggle")).trigger("click");
+    await flushPromises();
+    const rows = wrapper.findAll(selector("document-reference"));
+    expect(rows.map(row => row.attributes("data-mode"))).toEqual(["follow", "follow", "revision"]);
+    expect(rows[2]!.attributes("data-revision-id")).toBe(revisionId);
+    expect(rows[2]!.text()).toContain("固定此修订 · V1 · 当前有效");
+    await wrapper.setProps({ entry: { ...entry, effectiveRevisionId: "44444444-4444-4444-8444-444444444444", versionLabel: "r2", formalVersion: null } });
+    expect(rows[0]!.text()).toContain("跟随当前 · r2");
+    expect(rows[1]!.text()).toContain("跟随当前 · r2");
+    expect(rows[2]!.text()).toContain(`固定此修订 · ${revisionId} · 已有更新 · 当前有效 r2`);
+    expect(rows[2]!.get(selector("document-reference-version")).attributes("data-has-update")).toBe("true");
+    expect(request).toHaveBeenCalledTimes(1);
+    wrapper.unmount();
+  });
+
   it("discards an older response after document and workspace changes, even when a UUID reappears", async () => {
     const pending: Array<(result: RecordDocumentLinkByDocumentResult) => void> = [];
     const request = vi.fn((_method: string, _payload: RecordDocumentLinkByDocumentRequest) =>

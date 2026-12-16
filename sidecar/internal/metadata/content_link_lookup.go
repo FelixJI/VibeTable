@@ -7,6 +7,7 @@ import (
 	"github.com/pocketbase/dbx"
 	"github.com/pocketbase/pocketbase/core"
 	"github.com/vibetable/vibetable/sidecar/internal/contracts/workbench"
+	"github.com/vibetable/vibetable/sidecar/internal/filehistory"
 	"github.com/vibetable/vibetable/sidecar/internal/query"
 )
 
@@ -109,7 +110,7 @@ func (service *ContentService) linkRecordAvailability(ctx context.Context, tx co
 	return nil, contentError("record_document_link.record_lookup_failed", "Record could not be validated.")
 }
 
-func (service *ContentService) validateLinkTarget(ctx context.Context, tx core.App, link workbench.RecordDocumentLink) error {
+func (service *ContentService) validateLinkTarget(ctx context.Context, tx core.App, link workbench.RecordDocumentLink, previous *workbench.RecordDocumentLink) error {
 	found, err := service.linkRecordAvailability(ctx, tx, link.TableId, []string{link.RecordId})
 	if err != nil {
 		return err
@@ -117,17 +118,39 @@ func (service *ContentService) validateLinkTarget(ctx context.Context, tx core.A
 	if !found[link.RecordId] {
 		return contentError("record_document_link.record_missing", "Record does not exist.", "recordId")
 	}
-	if service.hasActiveDocument == nil {
+	// Commit and repair must agree: a new document cannot inherit a pin or
+	// silently turn it into a following link when a legacy client omits it.
+	if previous != nil && previous.RevisionId != nil && previous.DocumentId != link.DocumentId && link.RevisionId == nil {
+		return contentError("record_document_link.document_lookup_failed", "Select a revision of the replacement document.", "revisionId")
+	}
+	if link.RevisionId != nil && !contentDocumentID.MatchString(*link.RevisionId) {
+		return contentError("record_document_link.document_lookup_failed", "Invalid document revision.", "revisionId")
+	}
+	if service.validateDocument == nil {
 		return contentError("record_document_link.document_lookup_failed", "Document could not be validated.", "documentId")
 	}
-	if !service.hasActiveDocument(link.DocumentId) {
+	err = service.validateDocument(ctx, link.DocumentId, link.RevisionId)
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return err
+	}
+	if errors.Is(err, filehistory.ErrDocumentNotFound) || errors.Is(err, filehistory.ErrDocumentDeleted) {
 		return contentError("record_document_link.document_missing", "Document is not available in this workspace.", "documentId")
 	}
-	return ctx.Err()
+	if err != nil {
+		return contentError("record_document_link.document_lookup_failed", "Document revision is missing or unreadable.", "revisionId")
+	}
+	// Legacy duplicates may be edited in place, but not moved onto another link.
+	if previous == nil || linkTuple(*previous) != linkTuple(link) {
+		return requireUniqueLinkTuple(ctx, tx, link)
+	}
+	return nil
 }
 
-func linkTuple(link workbench.RecordDocumentLink) [4]string {
-	return [4]string{link.TableId, link.RecordId, link.DocumentId, link.Role}
+func linkTuple(link workbench.RecordDocumentLink) [5]string {
+	return [5]string{link.TableId, link.RecordId, link.DocumentId, optionalRevision(link.RevisionId), link.Role}
 }
 
 func requireUniqueLinkTuple(ctx context.Context, tx core.App, link workbench.RecordDocumentLink) error {
@@ -135,8 +158,10 @@ func requireUniqueLinkTuple(ctx context.Context, tx core.App, link workbench.Rec
 	err := tx.DB().NewQuery(`SELECT EXISTS(SELECT 1` + documentLinksWhere + `
 		AND COALESCE(json_extract(payload_json, '$.tableId'), json_extract(payload_json, '$.table_id')) = {:tableId}
 		AND COALESCE(json_extract(payload_json, '$.recordId'), json_extract(payload_json, '$.record_id')) = {:recordId}
+		AND COALESCE(json_extract(payload_json, '$.revisionId'), json_extract(payload_json, '$.revision_id'), '') = {:revisionId}
 		AND json_extract(payload_json, '$.role') = {:role} AND logical_id <> {:linkId})`).WithContext(ctx).
-		Bind(dbx.Params{"documentId": link.DocumentId, "tableId": link.TableId, "recordId": link.RecordId, "role": link.Role, "linkId": link.LinkId}).Row(&duplicate)
+		Bind(dbx.Params{"documentId": link.DocumentId, "tableId": link.TableId, "recordId": link.RecordId,
+			"revisionId": optionalRevision(link.RevisionId), "role": link.Role, "linkId": link.LinkId}).Row(&duplicate)
 	if err != nil {
 		return err
 	}

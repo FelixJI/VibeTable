@@ -5,15 +5,18 @@ import type {
   RecordDocumentLinkByDocumentRequest,
   RecordDocumentLinkByDocumentResult,
   RecordDocumentLinkListResult,
+  RecordDocumentLinkRepairRequest,
   RecordDocumentLinkSnapshot,
 } from "@/contracts/generated/workbench";
-import type { DocumentListLoadedPayload, MutationReceipt } from "@/contracts";
+import type { DocumentBridgeEntry, DocumentListLoadedPayload, FileRevisionV2, MutationReceipt } from "@/contracts";
 import type { FileDocumentQuery } from "@/contracts/workspaceV2Bridge";
+import { requestWorkspaceV2UiAction } from "@/services/workspaceV2UiPort";
+import { t } from "@/i18n";
 import { useHostBridge } from "@/services/bridgeContext";
 import { mutationRejectionMessage } from "@/services/notificationPolicy";
 
 export class ContentModelClientError extends Error {
-  constructor(readonly code: string, message: string) {
+  constructor(readonly code: string, message: string, readonly path?: string) {
     super(message);
     this.name = "ContentModelClientError";
   }
@@ -81,6 +84,32 @@ export function useContentModelService() {
         scope: { kind: "global" }, authority: "workspace", query,
       }) as Promise<DocumentListLoadedPayload>);
     },
+    async listRevisions(document: DocumentBridgeEntry): Promise<readonly FileRevisionV2[]> {
+      const { documentId, effectiveRevisionId } = document;
+      // Use the session-bound port (capabilities, wire and parsed tree), not a raw bridge request.
+      const tree = await requestWorkspaceV2UiAction({ method: "fileHistory.readTree", params: { documentId } });
+      if (tree.documentId !== documentId || !effectiveRevisionId || tree.effectiveRevisionId !== effectiveRevisionId ||
+          tree.revisions.some(item => item.documentId !== documentId) ||
+          !tree.revisions.some(item => item.revisionId === effectiveRevisionId)) {
+        throw new Error(t("recordLinks.historyStale"));
+      }
+      return tree.revisions;
+    },
+    async openLink(link: RecordDocumentLink, document: DocumentBridgeEntry): Promise<void> {
+      const { documentId, revisionId } = link;
+      const { entryHandle } = document;
+      if (documentId !== document.documentId || !entryHandle || !document.capabilities.includes("open") ||
+          document.status !== "active" || !["available", "remote"].includes(document.availability)) {
+        throw new Error(t("recordLinks.documentUnavailable"));
+      }
+      const result = await checked(bridge.request("document.openRequested", revisionId == null
+        ? { entryHandle }
+        : { entryHandle, mode: "revision", documentId, revisionId }));
+      if (!result || typeof result !== "object" || !("action" in result) || result.action !== "open" ||
+          !("entryHandle" in result) || result.entryHandle !== entryHandle) {
+        throw new Error(t("recordLinks.openUnconfirmed"));
+      }
+    },
     commitLink(
       link: RecordDocumentLink,
       expectedRevision: string | null = null,
@@ -91,15 +120,9 @@ export function useContentModelService() {
         idempotencyKey: crypto.randomUUID(),
       }) as Promise<RecordDocumentLinkSnapshot>);
     },
-    repairLink(
-      linkId: string,
-      documentId: string,
-      expectedRevision: string,
-    ): Promise<RecordDocumentLinkSnapshot> {
+    repairLink(request: Omit<RecordDocumentLinkRepairRequest, "idempotencyKey">): Promise<RecordDocumentLinkSnapshot> {
       return checked(bridge.request("recordDocumentLink.repair", {
-        linkId,
-        documentId,
-        expectedRevision,
+        ...request,
         idempotencyKey: crypto.randomUUID(),
       }) as Promise<RecordDocumentLinkSnapshot>);
     },
@@ -133,10 +156,10 @@ function productError(value: unknown): ContentModelClientError | null {
   if (!envelope.error || typeof envelope.error !== "object" || Array.isArray(envelope.error)) {
     return null;
   }
-  const error = envelope.error as { code?: unknown; message?: unknown };
+  const error = envelope.error as { code?: unknown; message?: unknown; path?: unknown };
   if (typeof error.code !== "string" || typeof error.message !== "string") return null;
   const message = error.code === "mutation.field_protected"
     ? mutationRejectionMessage({ kind: "not_writable", code: error.code, message: error.message })
     : error.message;
-  return new ContentModelClientError(error.code, message);
+  return new ContentModelClientError(error.code, message, typeof error.path === "string" ? error.path : undefined);
 }

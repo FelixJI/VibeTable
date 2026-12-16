@@ -1222,6 +1222,40 @@ func (service *Service) HasActiveDocument(workspaceID, documentID string) bool {
 	return ok && document.WorkspaceID == workspaceID && document.Status == DocumentActive
 }
 
+// ValidateDocumentLink checks one active link target. Unlike OpenRevision,
+// links cannot read tombstones. A nil selection follows the effective leaf;
+// a pin never falls back to that leaf, even when its object cannot be read.
+func (service *Service) ValidateDocumentLink(ctx context.Context, workspaceID, documentID string, revisionID *string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	service.mu.RLock()
+	defer service.mu.RUnlock()
+	document, ok := service.documents[documentID]
+	if !ok || document.DocumentID != documentID || document.WorkspaceID != workspaceID || workspaceID != service.coordinatorWorkspaceID() {
+		return ErrDocumentNotFound
+	}
+	if document.Status != DocumentActive {
+		return ErrDocumentDeleted
+	}
+	target := document.EffectiveRevisionID
+	if revisionID != nil {
+		target = *revisionID
+	}
+	revision := revisionByID(document, target)
+	if revision == nil || revision.DocumentID != documentID {
+		return ErrRevisionNotFound
+	}
+	reader, err := service.repository.Open(ctx, revision.ObjectID)
+	if err != nil {
+		return err
+	}
+	// Repository streams can fail after Open. Verify the selected immutable
+	// object against its revision without materializing it or opening the leaf.
+	verifyErr := copyAndVerifyContent(io.Discard, reader, revision.Size, revision.ContentHash)
+	return errors.Join(verifyErr, reader.Close(), ctx.Err())
+}
+
 // OpenRevision exposes one immutable revision to derived consumers such as
 // WorkspaceSearch. It keeps repository object identities private and permits
 // historical reads for soft-deleted documents without changing the effective
@@ -1668,21 +1702,31 @@ func mergeSnapshotDocument(
 			current.WorkspaceID != source.WorkspaceID {
 			return Document{}, ErrStateCorrupt
 		}
-		known := make(map[string]Revision, len(current.Revisions))
-		for _, revision := range current.Revisions {
-			known[revision.RevisionID] = revision
+		known := make(map[string]int, len(current.Revisions))
+		for index, revision := range current.Revisions {
+			known[revision.RevisionID] = index
 		}
 		for _, revision := range source.Revisions {
-			if existing, ok := known[revision.RevisionID]; ok {
-				left, _ := json.Marshal(existing)
-				right, _ := json.Marshal(revision)
-				if !bytes.Equal(left, right) {
+			if index, ok := known[revision.RevisionID]; ok {
+				// A published offline revision may have acquired its canonical
+				// numbers since the snapshot. Never roll those numbers back.
+				existing := current.Revisions[index]
+				if publishedRevisionMatchesCurrent(revision, existing) {
+					continue
+				}
+				if !publishedRevisionMatchesCurrent(existing, revision) {
 					return Document{}, ErrStateCorrupt
 				}
+				current.Revisions[index] = *cloneRevision(&revision)
 				continue
 			}
 			current.Revisions = append(current.Revisions, *cloneRevision(&revision))
 		}
+		// The next restore revision must follow both histories, even for an
+		// active document brought forward from a newer replica.
+		current.TopologyRevision = max(current.TopologyRevision, source.TopologyRevision)
+		current.NextRevisionOrdinal = max(current.NextRevisionOrdinal, source.NextRevisionOrdinal)
+		current.NextFormalVersion = max(current.NextFormalVersion, source.NextFormalVersion)
 	}
 	if source.Status == DocumentDeleted {
 		if current.DocumentID != source.DocumentID ||
@@ -1694,15 +1738,6 @@ func mergeSnapshotDocument(
 				return Document{}, err
 			}
 			return current, nil
-		}
-		if current.TopologyRevision < source.TopologyRevision {
-			current.TopologyRevision = source.TopologyRevision
-		}
-		if current.NextRevisionOrdinal < source.NextRevisionOrdinal {
-			current.NextRevisionOrdinal = source.NextRevisionOrdinal
-		}
-		if current.NextFormalVersion < source.NextFormalVersion {
-			current.NextFormalVersion = source.NextFormalVersion
 		}
 		current.RelativePath = source.RelativePath
 		current.Status = DocumentDeleted

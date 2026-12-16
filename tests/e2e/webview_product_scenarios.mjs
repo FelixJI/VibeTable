@@ -10185,6 +10185,51 @@ async function scenario17(page, recorder, _network, runtime) {
   });
 }
 
+async function checkLinkedVersions(page, recorder, runtime, document, pinned, following) {
+  const { documentId, effectiveRevisionId: first } = document;
+  const control = (name) => path.join(runtime.controlsDir, name);
+  const original = await fs.readFile(control("content-reference-b.json"));
+  const replacement = Buffer.from(JSON.stringify({ title: "Second evidence", body: "V2" }));
+  const observe = async (card, bytes, fixed) => {
+    const operationId = crypto.randomUUID();
+    await fs.writeFile(control("document-open-arm.txt"), operationId, "utf8");
+    await card.getByTestId("content-link-open-content").click();
+    const observed = await waitForJsonFile(control("document-open-result.json"),
+      (result) => result?.operationId === operationId);
+    recorder.check(fixed ? "pinned evidence opens the immutable original bytes" : "following evidence opens the effective bytes",
+      observed.action === "open" && (!fixed || observed.readOnly === true)
+        && Buffer.from(observed.bytesBase64, "base64").equals(bytes),
+      { fixed, readOnly: observed.readOnly, expectedLength: bytes.length });
+  };
+  await fs.writeFile(control("file-upgrade-source.txt"), control("reference-v2.json") + "\n", "utf8");
+  await fs.writeFile(control("reference-v2.json"), replacement);
+  const upgraded = await rawWorkspaceV2Request(page, "fileHistory.upgrade", {
+    documentId, revisionId: first, pathGrant: "host-picker://file-upgrade",
+  });
+  const second = upgraded.result?.revisionId;
+  recorder.check("linked JSON advances to a distinct effective revision",
+    typeof second === "string" && second !== first, { first, second });
+  await page.getByTestId("content-links-refresh").click();
+  await pinned.locator('[data-testid="content-link-version"][data-has-update="true"]').waitFor();
+  await observe(pinned, original, true);
+  await observe(following, replacement, false);
+  const restored = await rawWorkspaceV2Request(page, "fileHistory.restore", {
+    documentId, expectedEffectiveRevisionId: second, historicalRevisionId: first,
+  });
+  const third = restored.result?.revisionId;
+  await page.getByTestId("content-links-refresh").click();
+  await following.and(page.locator(`[data-effective-revision-id="${third}"]`)).waitFor({ state: "visible" });
+  const tree = await rawWorkspaceV2Request(page, "fileHistory.readTree", { documentId });
+  recorder.check("restore creates a new effective revision without retargeting the pin",
+    typeof third === "string" && third !== first && third !== second
+      && tree.result?.effectiveRevisionId === third
+      && await pinned.getAttribute("data-revision-id") === first
+      && await following.getAttribute("data-mode") === "follow",
+    { first, second, third });
+  await observe(pinned, original, true);
+  await observe(following, original, false);
+}
+
 async function scenario18(page, recorder, _network, runtime) {
   await waitForShell(page, recorder);
   await page.getByTestId("nav-tables").click();
@@ -10405,9 +10450,14 @@ async function scenario18(page, recorder, _network, runtime) {
   const reference = persistedLinks.payload.items[0];
   await selectVisibleNOption(page, "content-link-document", "content-reference-b.json");
   await selectVisibleNOption(page, "content-link-role", "来源");
+  await selectVisibleNOption(page, "content-link-mode", "固定此修订");
+  await page.getByTestId("content-link-revision").locator(".n-base-selection:not(.n-base-selection--disabled)").click();
+  await page.locator(`[data-testid="content-link-revision-option"][data-revision-id="${jsonDocument.effectiveRevisionId}"]:visible`).click();
   await page.getByTestId("content-link-create").click();
   const sourceCard = documentLinkCards(page, jsonDocument.documentId).and(page.locator('[data-role="source"]'));
   await sourceCard.getByText("正常", { exact: true }).waitFor({ timeout: 30_000 });
+  const followingCard = documentLinkCards(page, jsonDocument.documentId).and(page.locator('[data-role="reference"]'));
+  await checkLinkedVersions(page, recorder, runtime, jsonDocument, sourceCard, followingCard);
   await sourceCard.getByTestId("content-link-open").click();
   await contentPanel.waitFor({ state: "hidden", timeout: 30_000 });
   await page.getByTestId("document-references-toggle").click();

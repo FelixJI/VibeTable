@@ -18,14 +18,14 @@ import (
 // ContentService owns profile and record/document link validation, CAS and durable
 // results. Its query source always receives the metadata transaction's app handle.
 type ContentService struct {
-	store             *Service
-	source            query.Source
-	hasActiveDocument func(documentID string) bool
-	describe          func(context.Context, core.App, string) (v2.SchemaSnapshot, error)
+	store            *Service
+	source           query.Source
+	validateDocument func(context.Context, string, *string) error
+	describe         func(context.Context, core.App, string) (v2.SchemaSnapshot, error)
 }
 
-func NewContentService(app core.App, source query.Source, hasActiveDocument func(documentID string) bool) *ContentService {
-	return &ContentService{store: New(app), source: source, hasActiveDocument: hasActiveDocument, describe: func(ctx context.Context, tx core.App, tableID string) (v2.SchemaSnapshot, error) {
+func NewContentService(app core.App, source query.Source, validateDocument func(context.Context, string, *string) error) *ContentService {
+	return &ContentService{store: New(app), source: source, validateDocument: validateDocument, describe: func(ctx context.Context, tx core.App, tableID string) (v2.SchemaSnapshot, error) {
 		table, err := schemaapi.New(tx).Describe(ctx, tableID)
 		return table.Snapshot, err
 	}}
@@ -126,23 +126,16 @@ func (service *ContentService) CommitLink(ctx context.Context, request workbench
 			(current != nil && (request.ExpectedRevision == nil || current.Revision != *request.ExpectedRevision)) {
 			return Item{}, metadataChange{}, contentConflict("record_document_link.edit_conflict")
 		}
-		if err := service.validateLinkTarget(ctx, tx, request.Link); err != nil {
-			return Item{}, metadataChange{}, err
-		}
-		// Existing duplicates remain readable and editable in place, but an
-		// update must not move a link into an already occupied tuple.
-		checkDuplicate := current == nil
+		var previous *workbench.RecordDocumentLink
 		if current != nil {
-			previous, err := linkSnapshot(*current)
+			snapshot, err := linkSnapshot(*current)
 			if err != nil {
 				return Item{}, metadataChange{}, err
 			}
-			checkDuplicate = linkTuple(previous.Link) != linkTuple(request.Link)
+			previous = &snapshot.Link
 		}
-		if checkDuplicate {
-			if err := requireUniqueLinkTuple(ctx, tx, request.Link); err != nil {
-				return Item{}, metadataChange{}, err
-			}
+		if err := service.validateLinkTarget(ctx, tx, request.Link, previous); err != nil {
+			return Item{}, metadataChange{}, err
 		}
 		return service.replace(tx, NamespaceRecordDocumentLinks, request.Link.LinkId, request.Link, optionalRevision(request.ExpectedRevision), "record_document_link.edit_conflict")
 	})
@@ -172,11 +165,10 @@ func (service *ContentService) RepairLink(ctx context.Context, request workbench
 		if err != nil {
 			return Item{}, metadataChange{}, err
 		}
+		previous := snapshot.Link
 		snapshot.Link.DocumentId = request.DocumentId
-		if err := service.validateLinkTarget(ctx, tx, snapshot.Link); err != nil {
-			return Item{}, metadataChange{}, err
-		}
-		if err := requireUniqueLinkTuple(ctx, tx, snapshot.Link); err != nil {
+		snapshot.Link.RevisionId = request.RevisionId
+		if err := service.validateLinkTarget(ctx, tx, snapshot.Link, &previous); err != nil {
 			return Item{}, metadataChange{}, err
 		}
 		return service.replace(tx, NamespaceRecordDocumentLinks, request.LinkId, snapshot.Link, request.ExpectedRevision, "record_document_link.edit_conflict")

@@ -104,6 +104,17 @@ public sealed class ProductDataRpcRegistryTests
             """{"profile":{},"expectedRevision":null,"idempotencyKey":"op-1","rawSql":"select 1"}""")
             .RootElement));
         Assert.IsTrue(repair.IsValidPayload(repairPayload));
+        JsonElement WithRevision(object? revisionId) => JsonSerializer.SerializeToElement(new
+        {
+            linkId = "link-1",
+            documentId = "22222222-2222-4222-8222-222222222222",
+            revisionId,
+            expectedRevision = "rev-1",
+            idempotencyKey = "op-2",
+        });
+        Assert.IsTrue(repair.IsValidPayload(WithRevision(null)));
+        Assert.IsTrue(repair.IsValidPayload(WithRevision("33333333-3333-4333-8333-333333333333")));
+        Assert.IsFalse(repair.IsValidPayload(WithRevision(42)));
         Assert.IsTrue(profile.MutatesWorkspace);
         Assert.IsNotNull(profile.ProtectionPolicy);
         Assert.IsTrue(repair.MutatesWorkspace);

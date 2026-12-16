@@ -52,6 +52,7 @@ func TestSnapshotRestoreRestoresManagedAttachmentObjects(t *testing.T) {
 	originalRef := setSnapshotAttachment(
 		t, ctx, app, manager, definition, record.Id, fileField.Identity.FieldID,
 		nil, "original", "notes.txt", original)
+	pair := seedReferencePair(t, runtime, definition.Snapshot.TableID, record.Id)
 	token, _ := runtime.coordinator.Current()
 	target, _, err := runtime.snapshots.Capture(ctx, snapshot.CaptureRequest{
 		WorkspaceID: testWorkspaceID, Authority: token.Authority(),
@@ -99,6 +100,7 @@ func TestSnapshotRestoreRestoresManagedAttachmentObjects(t *testing.T) {
 	t.Cleanup(func() { _ = reopened.Close(ctx) })
 	requireSnapshotRestore(t, reopened.CompletePendingSnapshotRestore(ctx))
 	reopened.searchTaskWG.Wait()
+	pair.verify(t, reopened)
 	restoredDefinition, err := schemaexecution.Describe(
 		ctx, reopenedApp, definition.Snapshot.TableID,
 	)

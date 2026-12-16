@@ -126,8 +126,10 @@ internal static class ProductDataRpcRegistry
             MutatesWorkspace: true,
             ProtectionPolicy: ProtectionSnapshotPolicy.AlwaysSideEffectOnly),
         new("recordDocumentLink.repair", p => Safe(p)
-            && HasExactProperties(
-                p, "linkId", "documentId", "expectedRevision", "idempotencyKey")
+            && (p.TryGetProperty("revisionId", out _)
+                ? HasExactProperties(p, "linkId", "documentId", "revisionId", "expectedRevision", "idempotencyKey")
+                    && HasNullableString(p, "revisionId")
+                : HasExactProperties(p, "linkId", "documentId", "expectedRevision", "idempotencyKey"))
             && HasStrings(
                 p, "linkId", "documentId", "expectedRevision", "idempotencyKey"),
             (g, p, t) => g.RepairRecordDocumentLinkAsync(p, t),

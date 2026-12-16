@@ -15,6 +15,7 @@ import type {
   ContentProfileSnapshot,
 } from "@/contracts/generated/workbench";
 import type { DocumentEntry } from "@/stores/documentWorkspaceStore";
+import type { FileRevisionTreeProjection } from "@/contracts/workspaceV2Bridge";
 import { useHostBridge } from "@/services/bridgeContext";
 import { useContentModelService } from "./contentModelService";
 import RecordLinkEditor from "./RecordLinkEditor.vue";
@@ -28,11 +29,12 @@ const props = defineProps<{
   documents: readonly DocumentEntry[];
   documentLabels: Readonly<Record<string, string>>;
   workspaceScope?: string | null;
+  revisionTrees?: Readonly<Record<string, FileRevisionTreeProjection>>;
 }>();
 const emit = defineEmits<{
   close: [];
   saved: [];
-  openDocument: [documentId: string];
+  openDocument: [documentId: string, revisionId?: string];
 }>();
 const bridge = useHostBridge();
 const service = useContentModelService();
@@ -338,7 +340,8 @@ watch(() => props.row, (row) => {
       <NAlert v-if="canLoad && visibleRow && !linkRecordId" type="info">{{ t("recordLinks.recordUnavailable") }}</NAlert>
       <RecordLinkEditor v-if="canLoad && linkRecordId" :key="linkScope"
         :table-id="tableId" :record-id="linkRecordId" :document-labels="documentLabels" :file-projection="documents"
-        @open-document="emit('openDocument', $event)" @menu="linkMenuOpen = $event" />
+        :revision-trees="revisionTrees" @open-document="(...args) => emit('openDocument', ...args)"
+        @menu="linkMenuOpen = $event" />
     </NDrawerContent>
   </NDrawer>
 </template>

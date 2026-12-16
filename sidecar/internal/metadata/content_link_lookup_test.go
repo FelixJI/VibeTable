@@ -137,7 +137,7 @@ func TestContentLinkTupleConflictsPreserveLegacyDuplicates(t *testing.T) {
 	if err := pb.Bootstrap(); err != nil {
 		t.Fatal(err)
 	}
-	service = NewContentService(pb, contentFixtureSource{t, pb}, func(string) bool { return true })
+	service = NewContentService(pb, contentFixtureSource{t, pb}, service.validateDocument)
 	reopened, err := service.ListLinksByDocument(ctx, pageRequest)
 	if err != nil || !reflect.DeepEqual(reopened, page) {
 		t.Fatalf("reopened page = %+v, %v, want %+v", reopened, err, page)

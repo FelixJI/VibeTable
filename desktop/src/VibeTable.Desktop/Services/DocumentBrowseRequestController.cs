@@ -78,15 +78,9 @@ public sealed class DocumentBrowseRequestController
         {
             "document.listRequested" => ListAsync(request),
             "document.transferRequested" => TransferAsync(request),
-            "document.openRequested" => RunActionAsync(request, "open", value => GetString(request.Payload, "mode") == "chooseApplication" ? value.OpenWith : value.Open),
-            "document.revealRequested" => RunActionAsync(
-                request,
-                "reveal",
-                value => value.Reveal),
-            "document.previewRequested" => RunActionAsync(
-                request,
-                "preview",
-                value => value.Preview),
+            "document.openRequested" => RunActionAsync(request, "open"),
+            "document.revealRequested" => RunActionAsync(request, "reveal"),
+            "document.previewRequested" => RunActionAsync(request, "preview"),
             "document.diffRequested" => DiffAsync(request),
             "document.diffCancelRequested" => CancelDiffAsync(request),
             "document.diffPageRequested" => DiffPageAsync(request),
@@ -327,16 +321,10 @@ public sealed class DocumentBrowseRequestController
         }
     }
 
-    private Task RunActionAsync(
-        RoutedWebRequest request,
-        string action,
-        Func<WorkspaceDocumentOsAdapter, Action<string>> selectAction)
-        => Task.Run(() => RunAction(request, action, selectAction));
+    private Task RunActionAsync(RoutedWebRequest request, string action)
+        => Task.Run(() => RunAction(request, action));
 
-    private async Task RunAction(
-        RoutedWebRequest request,
-        string action,
-        Func<WorkspaceDocumentOsAdapter, Action<string>> selectAction)
+    private async Task RunAction(RoutedWebRequest request, string action)
     {
         WorkspaceDocumentOsAdapter? documents = RequireWorkspace(request);
         if (documents is null)
@@ -358,15 +346,59 @@ public sealed class DocumentBrowseRequestController
                 _reply.PostResponse("document.actionCompleted", request.RequestId, new { entryHandle = handle, action, preview });
                 return;
             }
-            selectAction(documents)(handle);
+            switch (action)
+            {
+                case "preview": documents.Preview(handle); break;
+                case "reveal": documents.Reveal(handle); break;
+                case "open":
+                    await OpenAsync(request, documents, handle).ConfigureAwait(false);
+                    break;
+                default: throw new InvalidOperationException();
+            }
             _reply.PostResponse(
                 "document.actionCompleted",
                 request.RequestId,
                 new { entryHandle = handle, action });
         }
+        catch (DocumentRequestPayloadException exception)
+        {
+            Reject(request, exception.Message, exception.Code);
+        }
         catch (Exception exception)
         {
             PostFailure(request, exception, "DOCUMENT_ACTION_FAILED");
+        }
+    }
+
+    private Task OpenAsync(RoutedWebRequest request, WorkspaceDocumentOsAdapter documents, string handle)
+    {
+        JsonElement payload = request.Payload;
+        if (request.Scope is not null && !documents.MatchesScope(request.Scope))
+            throw new DocumentFileOperationException("工作区会话已切换。", "DOCUMENT_SESSION_STALE");
+        if (HasExactProperties(payload, "entryHandle"))
+        {
+            documents.Open(handle);
+            return Task.CompletedTask;
+        }
+        string? mode = GetString(payload, "mode");
+        if (mode == "chooseApplication" && HasExactProperties(payload, "entryHandle", "mode"))
+        {
+            documents.OpenWith(handle);
+            return Task.CompletedTask;
+        }
+        if (mode != "revision" || !HasExactProperties(payload, "entryHandle", "mode", "documentId", "revisionId") ||
+            !TryReadId("documentId", out Guid documentId) || !TryReadId("revisionId", out Guid revisionId))
+            throw new DocumentRequestPayloadException("文档打开参数无效。", "BAD_PAYLOAD");
+        if (request.Scope is null)
+            throw new DocumentRequestPayloadException("缺少工作区会话。", "BAD_WORKSPACE_SCOPE");
+        return documents.OpenRevisionAsync(handle, documentId, revisionId,
+            () => ReferenceEquals(documents, CurrentWorkspace()));
+
+        bool TryReadId(string name, out Guid id)
+        {
+            string? value = GetString(payload, name);
+            return Guid.TryParseExact(value, "D", out id) && id != Guid.Empty &&
+                string.Equals(value, id.ToString("D"), StringComparison.OrdinalIgnoreCase);
         }
     }
 
@@ -643,6 +675,10 @@ public sealed class DocumentBrowseRequestController
                 (candidateCode, "版本授权已过期，请重新打开版本历史。"),
             "REVISION_CAPABILITY_DENIED" =>
                 (candidateCode, "当前版本不允许执行此操作。"),
+            "DOCUMENT_REVISION_UNAVAILABLE" =>
+                (candidateCode, "固定版本已删除、不可读取或文档已变更，未打开文件。请刷新后重试。"),
+            "DOCUMENT_REVISION_TYPE_UNSUPPORTED" =>
+                (candidateCode, "不支持打开此类型的固定版本。"),
             "DOCUMENT_LINK_UNAVAILABLE" =>
                 (candidateCode, "当前文档没有可解除的记录关联。"),
             "DOCUMENT_WORKSPACE_UNAVAILABLE" =>

@@ -1,25 +1,41 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, shallowRef, watch } from "vue";
 import { NAlert, NButton, NSelect, NTag } from "naive-ui";
-import type { DocumentListLoadedPayload } from "@/contracts";
+import type { DocumentBridgeEntry as Document } from "@/contracts";
+import type { FileRevisionTreeProjection } from "@/contracts/workspaceV2Bridge";
 import type { RecordDocumentLink, RecordDocumentLinkSnapshot } from "@/contracts/generated/workbench";
 import { t } from "@/i18n";
 import { defaultDocumentQuery } from "@/services/documentWorkspaceService";
 import type { DocumentEntry } from "@/stores/documentWorkspaceStore";
 import { ContentModelClientError, useContentModelService } from "./contentModelService";
+import { effectiveLabel, linkVersions } from "./linkVersions";
+import { useLinkTarget } from "./useLinkTarget";
 
 const props = defineProps<{
   tableId: string;
   recordId: string;
   documentLabels: Readonly<Record<string, string>>;
   fileProjection: readonly DocumentEntry[];
+  revisionTrees?: Readonly<Record<string, FileRevisionTreeProjection>>;
 }>();
 const emit = defineEmits<{
-  openDocument: [documentId: string];
+  openDocument: [documentId: string, revisionId?: string];
   menu: [open: boolean];
 }>();
 const service = useContentModelService();
-type Document = DocumentListLoadedPayload["entries"][number];
+const {
+  selectedDocument, mode, modeOptions, selectedRevision, revisionOptions, historyLoading, historyError, target,
+} = useLinkTarget(loadHistory);
+const localTrees = shallowRef(new Map<string, FileRevisionTreeProjection>());
+
+async function loadHistory(document: Document) {
+  const revisions = await service.listRevisions(document);
+  if (!disposed && document.effectiveRevisionId) {
+    const { documentId, effectiveRevisionId } = document;
+    localTrees.value = new Map(localTrees.value).set(documentId, { documentId, effectiveRevisionId, revisions });
+  }
+  return revisions;
+}
 type Role = RecordDocumentLink["role"];
 const roles: readonly Role[] = ["reference", "source", "supporting", "output"];
 const roleOptions = computed(() => roles.map(value => ({ label: t(`recordLinks.role.${value}`), value })));
@@ -31,7 +47,9 @@ const linksError = ref<string | null>(null);
 const fileStatusError = ref<string | null>(null);
 const operationError = ref<string | null>(null);
 const saving = ref(false);
-const selectedDocument = shallowRef<Document | null>(null);
+const opening = ref<string | null>(null);
+const openError = ref<{ linkId: string; message: string } | null>(null);
+const versions = computed(() => linkVersions(links.value, id => documentsById.value.get(id), id => localTrees.value.get(id) ?? props.revisionTrees?.[id]));
 const selectedRole = ref<Role>("reference");
 const search = ref("");
 const candidates = shallowRef<readonly Document[]>([]);
@@ -45,7 +63,7 @@ const documentOptions = computed(() => {
     ? [option(selection), ...options]
     : options;
 });
-const blocked = computed(() => saving.value || linksLoading.value || linksError.value !== null);
+const blocked = computed(() => saving.value || opening.value !== null || linksLoading.value || linksError.value !== null);
 let disposed = false;
 let candidateRequest = 0;
 let linkRequest = 0;
@@ -60,7 +78,7 @@ function available(document: Document | undefined): boolean {
 }
 
 function selectDocument(id: string | null): void {
-  if (selectedDocument.value?.documentId === id) return;
+  if (disposed || saving.value || selectedDocument.value?.documentId === id) return;
   selectedDocument.value = candidates.value.find(item => item.documentId === id && available(item)) ?? null;
 }
 
@@ -92,7 +110,13 @@ async function loadCandidates(cursor: string | null): Promise<void> {
     } : query);
     if (disposed || request !== candidateRequest) return;
     const entries = new Map((cursor === null ? [] : candidates.value).map(item => [item.documentId, item]));
-    for (const item of page.entries) entries.set(item.documentId, item);
+    for (const item of page.entries) {
+      entries.set(item.documentId, item);
+      if (selectedDocument.value?.documentId === item.documentId &&
+          (!available(item) || item.effectiveRevisionId !== selectedDocument.value.effectiveRevisionId)) {
+        selectedDocument.value = null;
+      }
+    }
     candidates.value = [...entries.values()];
     candidateCursor.value = page.nextCursor;
   } catch (error) {
@@ -116,7 +140,9 @@ async function refreshLinks(): Promise<void> {
   const request = ++linkRequest;
   const isCurrent = () => !disposed && request === linkRequest;
   linksLoading.value = true;
+  openError.value = null;
   linksError.value = null;
+  documentsById.value = new Map();
   fileStatusError.value = null;
   try {
     const { items } = await service.listLinks(props.tableId, props.recordId);
@@ -154,9 +180,12 @@ async function refreshLinks(): Promise<void> {
   }
 }
 
-function duplicate(documentId: string, role: Role, except?: string): boolean {
-  // tableId/recordId are fixed by the list query. Do not collapse legacy duplicates.
-  return links.value.some(({ link }) => link.linkId !== except && link.documentId === documentId && link.role === role);
+function duplicate(next: Pick<RecordDocumentLink, "documentId" | "revisionId" | "role">, except?: string): boolean {
+  // Omitted and null both follow effective; preserve legacy duplicates in the list.
+  const exists = links.value.some(({ link }) => link.linkId !== except && link.documentId === next.documentId &&
+    link.role === next.role && (link.revisionId ?? null) === (next.revisionId ?? null));
+  if (exists) operationError.value = t("recordLinks.duplicate");
+  return exists;
 }
 
 async function mutate(write: () => Promise<unknown>, clearSelection = false): Promise<void> {
@@ -175,14 +204,20 @@ async function mutate(write: () => Promise<unknown>, clearSelection = false): Pr
       "content_model.edit_conflict", "content_model.not_found",
     ].includes(error.code)) {
       operationError.value = t("recordLinks.conflict");
+      selectedDocument.value = null;
       await refreshLinks();
     } else if (error instanceof ContentModelClientError && error.code === "record_document_link.record_missing") {
       operationError.value = t("recordLinks.recordUnavailable");
-    } else if (error instanceof ContentModelClientError && error.code === "record_document_link.document_missing") {
-      operationError.value = t("recordLinks.documentUnavailable");
-      selectedDocument.value = null;
+    } else if (error instanceof ContentModelClientError && [
+      "record_document_link.document_missing", "record_document_link.document_lookup_failed",
+    ].includes(error.code)) {
+      if (error.code === "record_document_link.document_missing") {
+        operationError.value = t("recordLinks.documentUnavailable");
+      } else {
+        operationError.value = error.path === "revisionId" ? t("recordLinks.revisionUnavailable") : error.message;
+      }
+      resetCandidates();
       await refreshLinks();
-      if (!disposed) void loadCandidates(null);
     } else if (error instanceof ContentModelClientError && error.code === "record_document_link.duplicate") {
       operationError.value = t("recordLinks.duplicate");
       await refreshLinks();
@@ -195,55 +230,109 @@ async function mutate(write: () => Promise<unknown>, clearSelection = false): Pr
 }
 
 function createLink(): void {
-  const document = selectedDocument.value;
+  const selection = target.value;
   const role = selectedRole.value;
-  if (!document || !available(document) || blocked.value) return;
-  if (duplicate(document.documentId, role)) {
-    operationError.value = t("recordLinks.duplicate");
-    return;
-  }
+  if (!selection || blocked.value || duplicate({ ...selection, role })) return;
+  const { documentId, revisionId } = selection;
   // The contract caps order at 10,000 and permits ties (resolved by linkId).
   // At capacity reuse the tail rank without rewriting historical links.
   const order = Math.min(10_000, links.value.reduce((next, { link }) => Math.max(next, link.order + 1), 0));
   void mutate(() => service.commitLink({
     contractVersion: "1.0", linkId: crypto.randomUUID(),
-    tableId: props.tableId, recordId: props.recordId, documentId: document.documentId, role, order,
+    tableId: props.tableId, recordId: props.recordId, documentId, role, order,
+    ...(revisionId == null ? {} : { revisionId }),
   }), true);
 }
 
 function changeRole(item: RecordDocumentLinkSnapshot, role: Role): void {
   if (!roles.includes(role) || role === item.link.role || blocked.value || fileStatusError.value ||
       !available(documentsById.value.get(item.link.documentId))) return;
-  if (duplicate(item.link.documentId, role, item.link.linkId)) {
-    operationError.value = t("recordLinks.duplicate");
-    return;
-  }
-  void mutate(() => service.commitLink({ ...item.link, role }, item.revision));
+  const next = { ...item.link, role };
+  if (!duplicate(next, next.linkId)) void mutate(() => service.commitLink(next, item.revision));
+}
+
+function changeVersion(item: RecordDocumentLinkSnapshot): void {
+  const selection = target.value;
+  if (blocked.value || fileStatusError.value || !selection || selection.documentId !== item.link.documentId ||
+      !available(documentsById.value.get(item.link.documentId)) || selection.revisionId === (item.link.revisionId ?? null)) return;
+  const next = { ...item.link, revisionId: selection.revisionId };
+  if (!duplicate(next, next.linkId)) void mutate(() => service.commitLink(next, item.revision), true);
+}
+
+function canRepair(link: RecordDocumentLink): boolean {
+  const selection = target.value;
+  return !!selection && selection.documentId !== link.documentId &&
+    (link.revisionId == null || selection.revisionId != null);
 }
 
 function repair(item: RecordDocumentLinkSnapshot): void {
-  const document = selectedDocument.value;
-  if (!document || !available(document) || document.documentId === item.link.documentId || blocked.value) return;
-  if (duplicate(document.documentId, item.link.role, item.link.linkId)) {
-    operationError.value = t("recordLinks.duplicate");
-    return;
-  }
-  void mutate(() => service.repairLink(item.link.linkId, document.documentId, item.revision), true);
+  const selection = target.value;
+  if (!selection || blocked.value || fileStatusError.value || !canRepair(item.link) ||
+      available(documentsById.value.get(item.link.documentId)) ||
+      duplicate({ ...selection, role: item.link.role }, item.link.linkId)) return;
+  void mutate(() => service.repairLink({ ...selection, linkId: item.link.linkId, expectedRevision: item.revision }), true);
 }
 
-function openDocument(documentId: string): void {
-  if (!blocked.value && !fileStatusError.value && available(documentsById.value.get(documentId))) emit("openDocument", documentId);
+function locate(link: RecordDocumentLink): void {
+  if (disposed || blocked.value || fileStatusError.value || !available(documentsById.value.get(link.documentId))) return;
+  if (link.revisionId == null) emit("openDocument", link.documentId);
+  else emit("openDocument", link.documentId, link.revisionId);
+}
+
+async function showVersion(link: RecordDocumentLink): Promise<void> {
+  const document = documentsById.value.get(link.documentId);
+  if (disposed || blocked.value || !document || !available(document)) return;
+  const request = linkRequest;
+  opening.value = link.linkId;
+  operationError.value = null;
+  try {
+    const revisions = await loadHistory(document);
+    if (!disposed && request === linkRequest && !revisions.some(item => item.revisionId === link.revisionId)) {
+      operationError.value = t("recordLinks.revisionUnavailable");
+    }
+  } catch (error) {
+    if (!disposed && request === linkRequest) operationError.value = errorText(error);
+  } finally {
+    if (!disposed) opening.value = null;
+  }
+}
+
+async function openContent(link: RecordDocumentLink): Promise<void> {
+  const document = documentsById.value.get(link.documentId);
+  if (disposed || blocked.value || fileStatusError.value || !document || !available(document)) return;
+  const request = linkRequest;
+  opening.value = link.linkId;
+  openError.value = null;
+  try {
+    await service.openLink(link, document);
+  } catch (error) {
+    if (disposed || request !== linkRequest) return;
+    const hint = t(link.revisionId == null ? "recordLinks.openFailed" : "recordLinks.openPinnedFailed");
+    openError.value = { linkId: link.linkId, message: `${hint} ${errorText(error)}` };
+  } finally {
+    if (!disposed) opening.value = null;
+  }
+}
+
+function resetCandidates(): void {
+  selectedDocument.value = null;
+  candidates.value = [];
+  candidateCursor.value = null;
+  void loadCandidates(null);
 }
 
 function refresh(): void {
-  if (saving.value || linksLoading.value) return;
-  selectedDocument.value = null;
-  void loadCandidates(null);
+  if (saving.value || linksLoading.value || opening.value !== null) return;
+  operationError.value = null;
+  resetCandidates();
   void refreshLinks();
 }
 
 // Treat shared file-list changes only as invalidation, not as evidence a UUID is missing.
-watch(() => props.fileProjection, () => { if (!saving.value) void refreshLinks(); });
+watch(() => props.fileProjection, () => {
+  resetCandidates();
+  if (!saving.value) void refreshLinks();
+});
 onBeforeUnmount(() => {
   disposed = true;
   emit("menu", false);
@@ -256,7 +345,7 @@ void refreshLinks();
   <section class="record-links" data-testid="content-record-links">
     <header>
       <div><strong>{{ t("recordLinks.title") }}</strong><small>{{ t("recordLinks.hint") }}</small></div>
-      <NButton size="tiny" data-testid="content-links-refresh" :disabled="saving || linksLoading" @click="refresh">
+      <NButton size="tiny" data-testid="content-links-refresh" :disabled="saving || linksLoading || opening !== null" @click="refresh">
         {{ t("recordLinks.refresh") }}
       </NButton>
     </header>
@@ -275,10 +364,26 @@ void refreshLinks();
       <NSelect v-model:value="selectedRole" data-testid="content-link-role" :options="roleOptions"
         :node-props="option => ({ 'data-testid': 'content-link-role-option', 'data-role': option.value })"
         :disabled="saving" :aria-label="t('recordLinks.role')" @update:show="updateMenu('role-picker', $event)" />
-      <NButton data-testid="content-link-create" :disabled="blocked || !selectedDocument" @click="createLink">
+      <NSelect v-model:value="mode" data-testid="content-link-mode" :options="modeOptions"
+        :node-props="option => ({ 'data-testid': 'content-link-mode-option', 'data-mode': option.value })"
+        :disabled="saving" :aria-label="t('recordLinks.mode')" @update:show="updateMenu('mode-picker', $event)" />
+      <NButton data-testid="content-link-create" :disabled="blocked || !target" @click="createLink">
         {{ t("recordLinks.create") }}
       </NButton>
     </div>
+    <small v-if="selectedDocument" data-testid="content-link-effective">
+      {{ t("workspaceV2.fileTree.effective") }} · {{ effectiveLabel(selectedDocument) }}
+    </small>
+    <template v-if="mode === 'revision' && selectedDocument">
+      <NSelect :key="selectedDocument.documentId" v-model:value="selectedRevision" filterable data-testid="content-link-revision"
+        :loading="historyLoading" :disabled="saving || historyLoading || !!historyError" :options="revisionOptions"
+        :node-props="option => ({ 'data-testid': 'content-link-revision-option', 'data-revision-id': option.value })"
+        :aria-label="t('recordLinks.pickRevision')" :placeholder="t('recordLinks.pickRevision')"
+        @update:show="updateMenu('revision-picker', $event)" />
+      <NAlert v-if="historyError" type="error" data-testid="content-link-history-error">
+        {{ t("recordLinks.historyFailed") }} {{ historyError }}
+      </NAlert>
+    </template>
     <NTag v-if="search.trim()" size="small" closable data-testid="content-link-search"
       @close="search = ''">{{ t("files.search") }} · {{ search.trim() }}</NTag>
     <NButton v-if="candidateCursor" size="tiny" data-testid="content-link-more-documents"
@@ -286,12 +391,23 @@ void refreshLinks();
     <small v-if="linksLoading" role="status">{{ t("recordLinks.loading") }}</small>
     <article v-for="item in links" :key="item.link.linkId" class="link-card"
       :data-testid="`content-link-${item.link.linkId}`"
-      :data-document-id="item.link.documentId" :data-role="item.link.role">
+      :data-document-id="item.link.documentId" :data-role="item.link.role"
+      :data-effective-revision-id="documentsById.get(item.link.documentId)?.effectiveRevisionId"
+      :data-mode="item.link.revisionId == null ? 'follow' : 'revision'" :data-revision-id="item.link.revisionId">
       <div class="link-name">
         <strong>{{ documentsById.get(item.link.documentId)?.displayName ?? documentLabels[item.link.documentId] ?? item.link.documentId }}</strong>
         <small>{{ documentsById.get(item.link.documentId)?.relativePath }}</small>
+        <small data-testid="content-link-version" :title="item.link.revisionId ?? undefined"
+          :data-has-update="versions.get(item.link.linkId)?.updated">{{ versions.get(item.link.linkId)?.label }}</small>
+        <NButton v-if="versions.get(item.link.linkId)?.needsHistory && available(documentsById.get(item.link.documentId))"
+          text size="tiny" data-testid="content-link-show-version" :disabled="blocked"
+          @click="showVersion(item.link)">{{ t("recordLinks.showVersion") }}</NButton>
       </div>
-      <NTag v-if="!linksLoading && !linksError && !fileStatusError" :type="available(documentsById.get(item.link.documentId)) ? 'success' : 'error'" size="small">
+      <NTag v-if="openError?.linkId === item.link.linkId" type="error" size="small" data-testid="content-link-status">
+        {{ t("recordLinks.unreadable") }}
+      </NTag>
+      <NTag v-else-if="!linksLoading && !linksError && !fileStatusError" data-testid="content-link-status"
+        :type="available(documentsById.get(item.link.documentId)) ? 'success' : 'error'" size="small">
         {{ t(available(documentsById.get(item.link.documentId)) ? "recordLinks.active" : "recordLinks.broken") }}
       </NTag>
       <NSelect :value="item.link.role" size="small" data-testid="content-link-edit-role"
@@ -300,14 +416,23 @@ void refreshLinks();
         @update:value="changeRole(item, $event)" @update:show="updateMenu(`role-${item.link.linkId}`, $event)" />
       <div class="link-actions">
         <NButton size="tiny" data-testid="content-link-open" :disabled="blocked || !!fileStatusError || !available(documentsById.get(item.link.documentId))"
-          @click="openDocument(item.link.documentId)">{{ t("recordLinks.locateFile") }}</NButton>
-        <NButton v-if="!linksLoading && !linksError && !fileStatusError && !available(documentsById.get(item.link.documentId))" size="tiny"
-          :title="t('recordLinks.repairHint')" data-testid="content-link-repair"
-          :disabled="saving || !selectedDocument || selectedDocument.documentId === item.link.documentId"
-          @click="repair(item)">{{ t("recordLinks.repair") }}</NButton>
+          @click="locate(item.link)">{{ t("recordLinks.locateFile") }}</NButton>
+        <NButton size="tiny" data-testid="content-link-open-content" :loading="opening === item.link.linkId"
+          :disabled="blocked || !!fileStatusError || !available(documentsById.get(item.link.documentId))"
+          @click="openContent(item.link)">{{ t("recordLinks.openContent") }}</NButton>
+        <NButton v-if="target?.documentId === item.link.documentId && target.revisionId !== (item.link.revisionId ?? null) && available(documentsById.get(item.link.documentId))"
+          size="tiny" data-testid="content-link-change-version" :disabled="blocked || !!fileStatusError"
+          @click="changeVersion(item)">{{ t(target.revisionId == null ? "recordLinks.switchFollow" : "recordLinks.switchPin") }}</NButton>
+        <template v-if="!linksLoading && !linksError && !fileStatusError && !available(documentsById.get(item.link.documentId))">
+          <small v-if="item.link.revisionId != null">{{ t("recordLinks.repairPinnedHint") }}</small>
+          <NButton size="tiny" :title="t('recordLinks.repairHint')" data-testid="content-link-repair"
+            :disabled="blocked || !canRepair(item.link)" @click="repair(item)">{{ t("recordLinks.repair") }}</NButton>
+        </template>
         <NButton size="tiny" quaternary data-testid="content-link-delete" :disabled="blocked"
           @click="mutate(() => service.deleteLink(item.link.linkId, item.revision))">{{ t("recordLinks.remove") }}</NButton>
       </div>
+      <NAlert v-if="openError?.linkId === item.link.linkId" class="open-error" type="error"
+        data-testid="content-link-open-error">{{ openError.message }}</NAlert>
     </article>
   </section>
 </template>
@@ -318,7 +443,9 @@ void refreshLinks();
 .record-links header { justify-content: space-between; }
 .record-links header small { display: block; }
 .record-links small { color: var(--vt-fg-muted); }
-.link-create { display: grid; grid-template-columns: minmax(0, 1fr) 120px auto; gap: 6px; }
+.link-create { display: grid; grid-template-columns: minmax(0, 1fr) 120px 150px auto; gap: 6px; }
+.link-name small[data-has-update="true"] { color: var(--vt-color-primary-500); }
+.open-error { grid-column: 1 / -1; }
 .link-card { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(100px, auto); align-items: center; gap: 7px; padding: 8px 9px; border: 1px solid var(--vt-border); border-radius: 8px; }
 .link-name { display: grid; min-width: 0; overflow-wrap: anywhere; }
 .link-actions { grid-column: 1 / -1; justify-content: flex-end; }

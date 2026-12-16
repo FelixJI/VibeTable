@@ -106,6 +106,7 @@ public sealed record RecordDocumentLink
     [JsonRequired, JsonPropertyName("tableId")] public required string TableId { get; init; }
     [JsonRequired, JsonPropertyName("recordId")] public required string RecordId { get; init; }
     [JsonRequired, JsonPropertyName("documentId")] public required string DocumentId { get; init; }
+    [JsonPropertyName("revisionId"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? RevisionId { get; init; }
     [JsonRequired, JsonPropertyName("role")] public required string Role { get; init; }
     [JsonRequired, JsonPropertyName("order")] public required long Order { get; init; }
 }
@@ -166,6 +167,7 @@ public sealed record RecordDocumentLinkRepairRequest
 {
     [JsonRequired, JsonPropertyName("linkId")] public required string LinkId { get; init; }
     [JsonRequired, JsonPropertyName("documentId")] public required string DocumentId { get; init; }
+    [JsonPropertyName("revisionId"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? RevisionId { get; init; }
     [JsonRequired, JsonPropertyName("expectedRevision")] public required string ExpectedRevision { get; init; }
     [JsonRequired, JsonPropertyName("idempotencyKey")] public required string IdempotencyKey { get; init; }
 }

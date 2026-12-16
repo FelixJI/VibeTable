@@ -3,12 +3,12 @@ package metadata
 import (
 	"bytes"
 	"encoding/json"
+	"encoding/json/jsontext"
 	"errors"
 	"math"
 	"regexp"
 	"strconv"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/vibetable/vibetable/sidecar/internal/contracts/workbench"
 )
@@ -22,7 +22,7 @@ var contentIntegerText = regexp.MustCompile(`^[+-]?[0-9](?:_?[0-9])*(?:\.0+)?$`)
 // DecodeContentParams validates the closed workbench DTO before any authority call.
 // Snake-case aliases and integral order coercion match the original Pydantic DTO.
 func DecodeContentParams(method string, raw json.RawMessage) (any, error) {
-	if !utf8.Valid(raw) || !json.Valid(raw) || len(raw) > 1<<20 {
+	if len(raw) > 1<<20 || !jsontext.Value(raw).IsValid() {
 		return nil, errors.New("invalid content JSON")
 	}
 	var values map[string]json.RawMessage
@@ -51,7 +51,7 @@ func DecodeContentParams(method string, raw json.RawMessage) (any, error) {
 		fields = map[string]string{"link": "link", "expectedRevision": "nullable", "idempotencyKey": "text"}
 		result = &workbench.RecordDocumentLinkCommitRequest{}
 	case "recordDocumentLink.repair":
-		fields = map[string]string{"linkId": "text", "documentId": "document", "expectedRevision": "text", "idempotencyKey": "text"}
+		fields = map[string]string{"linkId": "text", "documentId": "document", "revisionId": "revision", "expectedRevision": "text", "idempotencyKey": "text"}
 		result = &workbench.RecordDocumentLinkRepairRequest{}
 	case "recordDocumentLink.delete":
 		fields = map[string]string{"linkId": "text", "expectedRevision": "text", "idempotencyKey": "text"}
@@ -105,6 +105,11 @@ func validDocumentLinkPage(request workbench.RecordDocumentLinkByDocumentRequest
 }
 
 func validateContentObject(values map[string]json.RawMessage, fields map[string]string) error {
+	// Apply the optional default before enforcing the closed object, without
+	// allowing an unknown field to take the place of the omitted revision.
+	if fields["revisionId"] == "revision" && values["revisionId"] == nil && values["revision_id"] == nil {
+		values["revisionId"] = json.RawMessage("null")
+	}
 	if len(values) != len(fields) {
 		return errors.New("unknown or missing content property")
 	}
@@ -137,7 +142,7 @@ func validateContentObject(values map[string]json.RawMessage, fields map[string]
 			}
 			childFields := map[string]string{"contractVersion": "version", "tableId": "text", "titleFieldId": "text", "bodyFieldId": "text", "summaryFieldId": "nullable", "searchableFieldIds": "texts"}
 			if kind == "link" {
-				childFields = map[string]string{"contractVersion": "version", "tableId": "text", "linkId": "text", "recordId": "text", "documentId": "document", "role": "role", "order": "order"}
+				childFields = map[string]string{"contractVersion": "version", "tableId": "text", "linkId": "text", "recordId": "text", "documentId": "document", "revisionId": "revision", "role": "role", "order": "order"}
 			}
 			if err := validateContentObject(child, childFields); err != nil {
 				return err
@@ -145,7 +150,7 @@ func validateContentObject(values map[string]json.RawMessage, fields map[string]
 			values[name], _ = json.Marshal(child)
 			continue
 		}
-		if kind == "nullable" && string(raw) == "null" {
+		if (kind == "nullable" || kind == "revision") && string(raw) == "null" {
 			continue
 		}
 		if kind == "texts" {
@@ -197,7 +202,7 @@ func validateContentObject(values map[string]json.RawMessage, fields map[string]
 		if kind == "version" && text != "1.0" {
 			return errors.New("unsupported content version")
 		}
-		if kind == "document" && !contentDocumentID.MatchString(text) {
+		if (kind == "document" || kind == "revision") && !contentDocumentID.MatchString(text) {
 			return errors.New("invalid document identity")
 		}
 		if kind == "role" && text != "source" && text != "reference" && text != "supporting" && text != "output" {

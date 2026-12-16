@@ -167,6 +167,33 @@ public sealed class WorkspaceDocumentOsAdapter : IWorkspaceDocumentCommands, IDi
     public void Open(string handle)
         => _actions.Open(ResolveExisting(handle, "open"));
 
+    internal Task OpenRevisionAsync(string handle, Guid documentId, Guid revisionId, Func<bool> isCurrentWorkspace)
+    {
+        WorkspaceDocumentBinding binding = RequireBinding();
+        DocumentCapabilityDescriptor descriptor = Resolve(handle, "open", binding);
+        if (descriptor.DocumentId != documentId || revisionId == Guid.Empty ||
+            descriptor.EffectiveRevisionId is not Guid effective || effective == Guid.Empty ||
+            _diffCoordinator is null || !binding.RpcMethods.Contains(MaterializeDiffPairMethod) ||
+            !binding.RpcMethods.Contains(AssertEffectiveRevisionMethod))
+            throw new DocumentFileOperationException("无法读取固定版本。", "DOCUMENT_REVISION_UNAVAILABLE");
+        _ = Resolve(handle, "diff", binding);
+        string extension = Path.GetExtension(descriptor.RelativePath).ToLowerInvariant();
+        string mime = extension switch
+        {
+            ".md" => "text/markdown",
+            ".json" => "application/json",
+            _ => MimeTypeFor(descriptor.RelativePath) ?? throw new DocumentFileOperationException(
+                "不支持此文件类型。", "DOCUMENT_REVISION_TYPE_UNSUPPORTED"),
+        };
+        return _diffCoordinator.OpenRevisionAsync(binding, documentId, revisionId, effective, extension, mime, path =>
+        {
+            if (!isCurrentWorkspace() || _disposed)
+                throw new DocumentFileOperationException("工作区会话已切换。", "DOCUMENT_SESSION_STALE");
+            _ = Resolve(handle, "open", binding);
+            _actions.Open(path);
+        });
+    }
+
     public void Reveal(string handle)
         => _actions.Reveal(ResolveExisting(handle, "reveal"));
 
@@ -418,7 +445,11 @@ public sealed class WorkspaceDocumentOsAdapter : IWorkspaceDocumentCommands, IDi
             .ReadPageAsync(RequireBinding(), request, cancellationToken);
 
     public void CloseDiffSession(Guid sessionId) => _diffCoordinator?.CloseSession(sessionId);
-    public void CloseDiffSessions() => _diffCoordinator?.CloseAllSessions();
+    public void CloseDiffSessions()
+    {
+        _diffCoordinator?.CloseAllSessions();
+        _diffArtifacts?.CloseRevisionCopies();
+    }
 
     public async Task<DocumentDiffExportResult> ExportDiffReportAsync(
         Guid sessionId,
