@@ -105,10 +105,11 @@ public sealed class ApplicationRequestControllerTests
         protected override Task<HttpResponseMessage> SendAsync(
             HttpRequestMessage request, CancellationToken cancellationToken)
         {
-            HttpContent content = request.RequestUri!.AbsolutePath switch
+            string path = request.RequestUri!.AbsolutePath;
+            HttpContent content = path switch
             {
-                "/archive" => new ByteArrayContent([1, 2, 3]),
-                "/checksum" => new StringContent($"{Digest}  {Asset}\n"),
+                _ when path.EndsWith("/archive", StringComparison.Ordinal) => new ByteArrayContent([1, 2, 3]),
+                _ when path.EndsWith("/checksum", StringComparison.Ordinal) => new StringContent($"{Digest}  {Asset}\n"),
                 "/repos/FelixJI/VibeTable/releases" => new StringContent(JsonSerializer.Serialize(new[]
                 {
                     new
@@ -123,7 +124,7 @@ public sealed class ApplicationRequestControllerTests
                         },
                     },
                 })),
-                _ => throw new InvalidOperationException(request.RequestUri.AbsolutePath),
+                _ => throw new InvalidOperationException(path),
             };
             return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = content });
         }

@@ -245,7 +245,12 @@ public sealed class ReleaseUpdateServiceTests
         {
             candidate = candidate with
             {
-                OfficialFallback = (candidate.DownloadUri, candidate.ChecksumUri),
+                DownloadRoutes =
+                [
+                    new("mirror", new Uri("https://mirror.example/update.zip"),
+                        new Uri("https://mirror.example/update.zip.sha256")),
+                    new("direct", candidate.DownloadUri, candidate.ChecksumUri),
+                ],
                 DownloadUri = new Uri("https://mirror.example/update.zip"),
                 ChecksumUri = new Uri("https://mirror.example/update.zip.sha256"),
             };
@@ -1231,6 +1236,499 @@ public sealed class ReleaseUpdateServiceTests
                 "1.1.0"));
 
         Assert.AreEqual("UPDATE_ARCHIVE_UNSAFE", exception.Code);
+    }
+
+    [TestMethod]
+    public void BuildDownloadRoutesEnforcesAutoOrderingExplicitMirrorsDirectAndCustomIsolation()
+    {
+        var package = new Uri("https://github.com/FelixJI/VibeTable/releases/download/v1.1.0/VibeTable-v1.1.0-win-x64.zip");
+        var checksum = new Uri("https://github.com/FelixJI/VibeTable/releases/download/v1.1.0/VibeTable-v1.1.0-win-x64.zip.sha256");
+
+        IReadOnlyList<ReleaseDownloadRoute> autoRoutes = UpdateDownloadProxy.BuildDownloadRoutes(
+            package, checksum, AppSettingsUpdateProxyOption.Auto, null);
+        CollectionAssert.AreEqual(
+            new[]
+            {
+                AppSettingsUpdateProxyOption.GhProxyCom,
+                AppSettingsUpdateProxyOption.GhFastTop,
+                AppSettingsUpdateProxyOption.Direct,
+            },
+            autoRoutes.Select(route => route.SourceId).ToArray());
+        Assert.StartsWith("https://gh-proxy.com/https://github.com/", autoRoutes[0].DownloadUri.AbsoluteUri);
+        Assert.StartsWith("https://ghfast.top/https://github.com/", autoRoutes[1].DownloadUri.AbsoluteUri);
+        Assert.AreEqual(package, autoRoutes[2].DownloadUri);
+
+        IReadOnlyList<ReleaseDownloadRoute> directRoutes = UpdateDownloadProxy.BuildDownloadRoutes(
+            package, checksum, AppSettingsUpdateProxyOption.Direct, null);
+        CollectionAssert.AreEqual(
+            new[] { AppSettingsUpdateProxyOption.Direct },
+            directRoutes.Select(route => route.SourceId).ToArray());
+
+        IReadOnlyList<ReleaseDownloadRoute> customRoutes = UpdateDownloadProxy.BuildDownloadRoutes(
+            package, checksum, AppSettingsUpdateProxyOption.Custom, "https://mirror.example/prefix");
+        CollectionAssert.AreEqual(
+            new[] { AppSettingsUpdateProxyOption.Custom },
+            customRoutes.Select(route => route.SourceId).ToArray());
+        Assert.StartsWith("https://mirror.example/prefix/https://github.com/", customRoutes[0].DownloadUri.AbsoluteUri);
+
+        foreach (string mirror in new[]
+        {
+            AppSettingsUpdateProxyOption.GhProxyCom,
+            AppSettingsUpdateProxyOption.GhFastTop,
+            AppSettingsUpdateProxyOption.GhproxyNet,
+        })
+        {
+            IReadOnlyList<ReleaseDownloadRoute> routes = UpdateDownloadProxy.BuildDownloadRoutes(
+                package, checksum, mirror, null);
+            CollectionAssert.AreEqual(
+                new[] { mirror, AppSettingsUpdateProxyOption.Direct },
+                routes.Select(route => route.SourceId).ToArray());
+        }
+    }
+
+    [TestMethod]
+    public async Task ClientCheckFallsBackDirectlyToLatestReleaseAndRetriesOnceOnTransientFaults()
+    {
+        byte[] package = Encoding.UTF8.GetBytes("package");
+        string digest = Convert.ToHexString(SHA256.HashData(package)).ToLowerInvariant();
+        string latestJson = $$"""
+            {"tag_name":"v1.2.0","name":"Latest","body":"notes","html_url":"https://github.com/FelixJI/VibeTable/releases/tag/v1.2.0","draft":false,"prerelease":false,"published_at":"2026-10-01T00:00:00Z","assets":[{"name":"VibeTable-v1.2.0-win-x64.zip","state":"uploaded","size":{{package.Length}},"digest":"sha256:{{digest}}","browser_download_url":"https://github.com/FelixJI/VibeTable/releases/download/v1.2.0/VibeTable-v1.2.0-win-x64.zip"},{"name":"VibeTable-v1.2.0-win-x64.zip.sha256","state":"uploaded","size":100,"digest":null,"browser_download_url":"https://github.com/FelixJI/VibeTable/releases/download/v1.2.0/VibeTable-v1.2.0-win-x64.zip.sha256"}]}
+            """;
+        var clock = new ManualTimeProvider();
+        var seen = new List<Uri>();
+        int latestCalls = 0;
+        var firstLatestFailed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var http = new HttpClient(new AsyncDelegateHandler((request, _) =>
+        {
+            seen.Add(request.RequestUri!);
+            if (request.RequestUri == GitHubReleaseUpdateClient.ReleasesUri)
+            {
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.ServiceUnavailable));
+            }
+            Assert.AreEqual(GitHubReleaseUpdateClient.LatestReleaseUri, request.RequestUri);
+            latestCalls++;
+            if (latestCalls == 1)
+            {
+                firstLatestFailed.TrySetResult();
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.BadGateway));
+            }
+            return Task.FromResult(JsonResponse(latestJson));
+        }));
+        var client = new GitHubReleaseUpdateClient(http, clock);
+
+        Task<ReleaseUpdateCandidate?> checkTask = client.CheckAsync(
+            "1.0.0",
+            AppSettingsUpdateProxyOption.Auto,
+            null,
+            CancellationToken.None);
+        await firstLatestFailed.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        // Advance past transient retry delay (spin briefly if timer registration is racing).
+        for (int i = 0; i < 20 && !checkTask.IsCompleted; i++)
+        {
+            clock.Advance(GitHubReleaseUpdateClient.DefaultTransientRetryDelay);
+            await Task.Yield();
+        }
+        ReleaseUpdateCandidate? candidate = await checkTask.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.IsNotNull(candidate);
+        Assert.AreEqual("1.2.0", candidate.Version.ToString());
+        Assert.IsTrue(candidate.NotesTruncated);
+        Assert.IsTrue(seen.All(uri => uri.Host.Equals("api.github.com", StringComparison.OrdinalIgnoreCase)));
+        CollectionAssert.AreEqual(
+            new[]
+            {
+                GitHubReleaseUpdateClient.ReleasesUri,
+                GitHubReleaseUpdateClient.LatestReleaseUri,
+                GitHubReleaseUpdateClient.LatestReleaseUri,
+            },
+            seen);
+        CollectionAssert.AreEqual(
+            new[]
+            {
+                AppSettingsUpdateProxyOption.GhProxyCom,
+                AppSettingsUpdateProxyOption.GhFastTop,
+                AppSettingsUpdateProxyOption.Direct,
+            },
+            candidate.GetEffectiveDownloadRoutes().Select(route => route.SourceId).ToArray());
+    }
+
+    [TestMethod]
+    public async Task ClientCheckFailsFastOnNonTransientStatusAndStopsImmediatelyOnCancel()
+    {
+        var seen = new List<Uri>();
+        using var forbiddenHttp = new HttpClient(new DelegateHandler((request, _) =>
+        {
+            seen.Add(request.RequestUri!);
+            return new HttpResponseMessage(HttpStatusCode.Forbidden);
+        }));
+        var forbiddenClient = new GitHubReleaseUpdateClient(forbiddenHttp);
+
+        ReleaseUpdateException forbidden = await Assert.ThrowsExactlyAsync<ReleaseUpdateException>(
+            () => forbiddenClient.CheckAsync("1.0.0", AppSettingsUpdateProxyOption.Auto, null, CancellationToken.None));
+        Assert.AreEqual("UPDATE_CHECK_HTTP_FAILED", forbidden.Code);
+        Assert.HasCount(1, seen);
+
+        var cancelRequests = new List<Uri>();
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var cancelHttp = new HttpClient(new AsyncDelegateHandler(async (request, token) =>
+        {
+            cancelRequests.Add(request.RequestUri!);
+            started.TrySetResult();
+            await Task.Delay(Timeout.InfiniteTimeSpan, token);
+            return new HttpResponseMessage(HttpStatusCode.OK);
+        }));
+        var cancelClient = new GitHubReleaseUpdateClient(cancelHttp);
+        using var cts = new CancellationTokenSource();
+        Task<ReleaseUpdateCandidate?> task = cancelClient.CheckAsync(
+            "1.0.0", AppSettingsUpdateProxyOption.Auto, null, cts.Token);
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        cts.Cancel();
+
+        await Assert.ThrowsAsync<OperationCanceledException>(() => task.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.HasCount(1, cancelRequests);
+    }
+
+    [TestMethod]
+    public async Task ClientCheckBoundedHeaderTimeoutFallsBackToLatestReleaseDirectly()
+    {
+        byte[] package = Encoding.UTF8.GetBytes("package");
+        string digest = Convert.ToHexString(SHA256.HashData(package)).ToLowerInvariant();
+        string latestJson = $$"""
+            {"tag_name":"v1.1.0","name":"Update","body":"ok","html_url":"https://github.com/FelixJI/VibeTable/releases/tag/v1.1.0","draft":false,"prerelease":false,"published_at":"2026-10-01T00:00:00Z","assets":[{"name":"VibeTable-v1.1.0-win-x64.zip","state":"uploaded","size":{{package.Length}},"digest":"sha256:{{digest}}","browser_download_url":"https://github.com/FelixJI/VibeTable/releases/download/v1.1.0/VibeTable-v1.1.0-win-x64.zip"},{"name":"VibeTable-v1.1.0-win-x64.zip.sha256","state":"uploaded","size":100,"digest":null,"browser_download_url":"https://github.com/FelixJI/VibeTable/releases/download/v1.1.0/VibeTable-v1.1.0-win-x64.zip.sha256"}]}
+            """;
+        var clock = new ManualTimeProvider();
+        var listStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var http = new HttpClient(new AsyncDelegateHandler(async (request, token) =>
+        {
+            if (request.RequestUri == GitHubReleaseUpdateClient.ReleasesUri)
+            {
+                listStarted.TrySetResult();
+                await Task.Delay(Timeout.InfiniteTimeSpan, token);
+            }
+            Assert.AreEqual(GitHubReleaseUpdateClient.LatestReleaseUri, request.RequestUri);
+            return JsonResponse(latestJson);
+        }));
+        var client = new GitHubReleaseUpdateClient(http, clock);
+
+        Task<ReleaseUpdateCandidate?> task = client.CheckAsync(
+            "1.0.0", AppSettingsUpdateProxyOption.Auto, null, CancellationToken.None);
+        await listStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        clock.Advance(GitHubReleaseUpdateClient.DefaultAttemptHeaderTimeout);
+
+        ReleaseUpdateCandidate? candidate = await task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.IsNotNull(candidate);
+        Assert.AreEqual("1.1.0", candidate.Version.ToString());
+    }
+
+    [TestMethod]
+    public async Task StagerAllowsSlowContinuousDownloadPastThirtyMinutesWithoutTotalDeadlineTimeout()
+    {
+        byte[] archive = CreatePackageArchive("1.1.0");
+        string digest = Convert.ToHexString(SHA256.HashData(archive)).ToLowerInvariant();
+        string installRoot = CreateInstalledPackage("1.0.0");
+        var clock = new ManualTimeProvider();
+        // Each chunk waits 20s (< 30s read-idle timeout) across >100 chunks (~40+ simulated minutes).
+        int chunkSize = Math.Max(1, archive.Length / 110);
+        using var http = new HttpClient(new DelegateHandler((request, _) =>
+            new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = request.RequestUri!.AbsoluteUri.EndsWith(".sha256", StringComparison.Ordinal)
+                    ? new StringContent($"{digest}  VibeTable-v1.1.0-win-x64.zip\n", Encoding.UTF8)
+                    : new StreamContent(new SlowTrickleStream(archive, chunkSize, clock, TimeSpan.FromSeconds(20))),
+            }));
+        var stager = new ReleasePackageStager(http, clock);
+        var candidate = new ReleaseUpdateCandidate(
+            new StableReleaseVersion(1, 1, 0),
+            "VibeTable-v1.1.0-win-x64.zip",
+            new Uri("https://github.com/update.zip"),
+            new Uri("https://github.com/update.zip.sha256"),
+            digest,
+            archive.Length,
+            "https://github.com/release",
+            [],
+            false);
+
+        string planPath = await stager.StageAsync(candidate, installRoot, "1.0.0", 123, CancellationToken.None);
+        Assert.AreEqual("1.1.0", UpdateProcessCommand.ReadAndValidatePlan(planPath).TargetVersion);
+    }
+
+    [TestMethod]
+    public async Task StagerAutoModeFallsBackAcrossMirrorsToDirectCleaningPartialsAndPreservingProgress()
+    {
+        byte[] archive = CreatePackageArchive("1.1.0");
+        string digest = Convert.ToHexString(SHA256.HashData(archive)).ToLowerInvariant();
+        string installRoot = CreateInstalledPackage("1.0.0");
+        var directPackage = new Uri("https://github.com/FelixJI/VibeTable/releases/download/v1.1.0/VibeTable-v1.1.0-win-x64.zip");
+        var directChecksum = new Uri("https://github.com/FelixJI/VibeTable/releases/download/v1.1.0/VibeTable-v1.1.0-win-x64.zip.sha256");
+        IReadOnlyList<ReleaseDownloadRoute> routes = UpdateDownloadProxy.BuildDownloadRoutes(
+            directPackage, directChecksum, AppSettingsUpdateProxyOption.Auto, null);
+        var candidate = new ReleaseUpdateCandidate(
+            new StableReleaseVersion(1, 1, 0),
+            "VibeTable-v1.1.0-win-x64.zip",
+            routes[0].DownloadUri,
+            routes[0].ChecksumUri,
+            digest,
+            archive.Length,
+            "https://github.com/release",
+            [],
+            false,
+            routes);
+
+        var requestedHosts = new List<string>();
+        using var http = new HttpClient(new DelegateHandler((request, _) =>
+        {
+            string host = request.RequestUri!.Host;
+            bool isChecksum = request.RequestUri!.AbsoluteUri.EndsWith(".sha256", StringComparison.Ordinal);
+            if (!isChecksum) requestedHosts.Add(host);
+            if (isChecksum)
+            {
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent($"{digest}  {candidate.AssetName}\n", Encoding.UTF8),
+                };
+            }
+            if (host == "gh-proxy.com")
+            {
+                // Mid-transfer disconnect after partial bytes written to package.zip.
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StreamContent(new FailingMidwayStream(archive, archive.Length / 2)),
+                };
+            }
+            if (host == "ghfast.top")
+            {
+                // HTML error page disguised as HTTP 200.
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent("<html>rate limited</html>", Encoding.UTF8, "text/html"),
+                };
+            }
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StreamContent(new ChunkedArchiveStream(archive)),
+            };
+        }));
+
+        var progress = new List<long>();
+        var stager = new ReleasePackageStager(http);
+        string planPath = await stager.StageAsync(
+            candidate,
+            installRoot,
+            "1.0.0",
+            123,
+            CancellationToken.None,
+            (bytes, size) =>
+            {
+                Assert.AreEqual(archive.LongLength, size);
+                progress.Add(bytes);
+            });
+
+        CollectionAssert.AreEqual(new[] { "gh-proxy.com", "ghfast.top", "github.com" }, requestedHosts);
+        Assert.AreEqual(0L, progress[0]);
+        Assert.AreEqual(archive.LongLength, progress[^1]);
+        Assert.AreEqual("1.1.0", UpdateProcessCommand.ReadAndValidatePlan(planPath).TargetVersion);
+        Assert.HasCount(1, Directory.GetDirectories(Root(), ".VibeTable.Next.update-*"));
+    }
+
+    [TestMethod]
+    public async Task StagerHeaderTimeoutOnFirstMirrorSwitchesToNextRoute()
+    {
+        byte[] archive = CreatePackageArchive("1.1.0");
+        string digest = Convert.ToHexString(SHA256.HashData(archive)).ToLowerInvariant();
+        string installRoot = CreateInstalledPackage("1.0.0");
+        var directPackage = new Uri("https://github.com/FelixJI/VibeTable/releases/download/v1.1.0/VibeTable-v1.1.0-win-x64.zip");
+        var directChecksum = new Uri("https://github.com/FelixJI/VibeTable/releases/download/v1.1.0/VibeTable-v1.1.0-win-x64.zip.sha256");
+        IReadOnlyList<ReleaseDownloadRoute> routes = UpdateDownloadProxy.BuildDownloadRoutes(
+            directPackage, directChecksum, AppSettingsUpdateProxyOption.Auto, null);
+        var candidate = new ReleaseUpdateCandidate(
+            new StableReleaseVersion(1, 1, 0),
+            "VibeTable-v1.1.0-win-x64.zip",
+            routes[0].DownloadUri,
+            routes[0].ChecksumUri,
+            digest,
+            archive.Length,
+            "https://github.com/release",
+            [],
+            false,
+            routes);
+
+        var clock = new ManualTimeProvider();
+        var stalled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var seenHosts = new List<string>();
+        using var http = new HttpClient(new AsyncDelegateHandler(async (request, token) =>
+        {
+            string host = request.RequestUri!.Host;
+            seenHosts.Add(host);
+            if (host == "gh-proxy.com")
+            {
+                stalled.TrySetResult();
+                await Task.Delay(Timeout.InfiniteTimeSpan, token);
+            }
+            bool isChecksum = request.RequestUri!.AbsoluteUri.EndsWith(".sha256", StringComparison.Ordinal);
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = isChecksum
+                    ? new StringContent($"{digest}  {candidate.AssetName}\n", Encoding.UTF8)
+                    : new ByteArrayContent(archive),
+            };
+        }));
+
+        var stager = new ReleasePackageStager(http, clock);
+        Task<string> staging = stager.StageAsync(candidate, installRoot, "1.0.0", 123, CancellationToken.None);
+        await stalled.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        clock.Advance(ReleasePackageStager.DefaultChecksumHeadersTimeout);
+
+        string planPath = await staging.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.AreEqual("1.1.0", UpdateProcessCommand.ReadAndValidatePlan(planPath).TargetVersion);
+        CollectionAssert.AreEqual(new[] { "gh-proxy.com", "ghfast.top", "ghfast.top" }, seenHosts);
+    }
+
+    [TestMethod]
+    [DataRow(AppSettingsUpdateProxyOption.Direct, null)]
+    [DataRow(AppSettingsUpdateProxyOption.Custom, "https://custom.mirror.example/")]
+    public async Task StagerRespectsDirectAndCustomIsolationWithoutFallingBack(string proxy, string? customUrl)
+    {
+        byte[] archive = CreatePackageArchive("1.1.0");
+        string digest = Convert.ToHexString(SHA256.HashData(archive)).ToLowerInvariant();
+        string installRoot = CreateInstalledPackage("1.0.0");
+        var directPackage = new Uri("https://github.com/FelixJI/VibeTable/releases/download/v1.1.0/VibeTable-v1.1.0-win-x64.zip");
+        var directChecksum = new Uri("https://github.com/FelixJI/VibeTable/releases/download/v1.1.0/VibeTable-v1.1.0-win-x64.zip.sha256");
+        IReadOnlyList<ReleaseDownloadRoute> routes = UpdateDownloadProxy.BuildDownloadRoutes(
+            directPackage, directChecksum, proxy, customUrl);
+        var candidate = new ReleaseUpdateCandidate(
+            new StableReleaseVersion(1, 1, 0),
+            "VibeTable-v1.1.0-win-x64.zip",
+            routes[0].DownloadUri,
+            routes[0].ChecksumUri,
+            digest,
+            archive.Length,
+            "https://github.com/release",
+            [],
+            false,
+            routes);
+
+        var requested = new List<Uri>();
+        using var http = new HttpClient(new DelegateHandler((request, _) =>
+        {
+            requested.Add(request.RequestUri!);
+            return new HttpResponseMessage(HttpStatusCode.BadGateway);
+        }));
+        var stager = new ReleasePackageStager(http);
+
+        ReleaseUpdateException failure = await Assert.ThrowsExactlyAsync<ReleaseUpdateException>(
+            () => stager.StageAsync(candidate, installRoot, "1.0.0", 123, CancellationToken.None));
+        Assert.AreEqual("UPDATE_CHECKSUM_DOWNLOAD_FAILED", failure.Code);
+        Assert.HasCount(1, requested);
+        Assert.AreEqual(routes[0].ChecksumUri, requested[0]);
+        Assert.IsEmpty(Directory.GetDirectories(Root(), ".VibeTable.Next.update-*"));
+    }
+
+    [TestMethod]
+    public async Task StagerStopsImmediatelyOnCancellationWithoutSwitchingRouteAndCleansPartials()
+    {
+        byte[] archive = CreatePackageArchive("1.1.0");
+        string digest = Convert.ToHexString(SHA256.HashData(archive)).ToLowerInvariant();
+        string installRoot = CreateInstalledPackage("1.0.0");
+        var directPackage = new Uri("https://github.com/FelixJI/VibeTable/releases/download/v1.1.0/VibeTable-v1.1.0-win-x64.zip");
+        var directChecksum = new Uri("https://github.com/FelixJI/VibeTable/releases/download/v1.1.0/VibeTable-v1.1.0-win-x64.zip.sha256");
+        IReadOnlyList<ReleaseDownloadRoute> routes = UpdateDownloadProxy.BuildDownloadRoutes(
+            directPackage, directChecksum, AppSettingsUpdateProxyOption.Auto, null);
+        var candidate = new ReleaseUpdateCandidate(
+            new StableReleaseVersion(1, 1, 0),
+            "VibeTable-v1.1.0-win-x64.zip",
+            routes[0].DownloadUri,
+            routes[0].ChecksumUri,
+            digest,
+            archive.Length,
+            "https://github.com/release",
+            [],
+            false,
+            routes);
+
+        var paused = new PausingAfterFirstChunkStream(archive);
+        var hosts = new List<string>();
+        using var http = new HttpClient(new DelegateHandler((request, _) =>
+        {
+            hosts.Add(request.RequestUri!.Host);
+            bool isChecksum = request.RequestUri!.AbsoluteUri.EndsWith(".sha256", StringComparison.Ordinal);
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = isChecksum
+                    ? new StringContent($"{digest}  {candidate.AssetName}\n", Encoding.UTF8)
+                    : new StreamContent(paused),
+            };
+        }));
+
+        using var cts = new CancellationTokenSource();
+        var stager = new ReleasePackageStager(http);
+        Task<string> staging = stager.StageAsync(candidate, installRoot, "1.0.0", 123, cts.Token);
+        await paused.FirstChunkDelivered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        cts.Cancel();
+
+        await Assert.ThrowsAsync<OperationCanceledException>(() => staging.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.IsTrue(hosts.All(host => host == "gh-proxy.com"), $"Unexpected fallback hosts: {string.Join(", ", hosts)}");
+        Assert.IsEmpty(Directory.GetDirectories(Root(), ".VibeTable.Next.update-*"));
+    }
+
+    private sealed class SlowTrickleStream(
+        byte[] data,
+        int chunkSize,
+        ManualTimeProvider clock,
+        TimeSpan stepDelay) : MemoryStream(data)
+    {
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            clock.Advance(stepDelay);
+            int limit = Math.Min(buffer.Length, chunkSize);
+            return base.ReadAsync(buffer[..limit], cancellationToken);
+        }
+    }
+
+    private sealed class FailingMidwayStream(byte[] data, int failAfterBytes) : MemoryStream(data)
+    {
+        private int _delivered;
+
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            if (_delivered >= failAfterBytes)
+            {
+                throw new IOException("simulated stream reset");
+            }
+            int limit = Math.Min(buffer.Length, failAfterBytes - _delivered);
+            ValueTask<int> result = base.ReadAsync(buffer[..limit], cancellationToken);
+            _delivered += result.Result;
+            return result;
+        }
+    }
+
+    private sealed class PausingAfterFirstChunkStream(byte[] data) : MemoryStream(data)
+    {
+        private bool _firstReturned;
+        public TaskCompletionSource FirstChunkDelivered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            if (!_firstReturned)
+            {
+                _firstReturned = true;
+                int count = await base.ReadAsync(buffer[..Math.Min(buffer.Length, 32)], cancellationToken);
+                FirstChunkDelivered.TrySetResult();
+                return count;
+            }
+            await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+            return 0;
+        }
+    }
+
+    private sealed class AsyncDelegateHandler(
+        Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> handler)
+        : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request,
+            CancellationToken cancellationToken) =>
+            handler(request, cancellationToken);
     }
 
     private sealed class ChunkedArchiveStream(byte[] archive) : MemoryStream(archive)

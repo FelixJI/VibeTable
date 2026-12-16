@@ -86,7 +86,7 @@ const appPreferences = ref<AppPreferences>({
   minimizeToTrayOnClose: false,
   startWithWindows: false,
   portableMode: false,
-  updateProxy: "direct",
+  updateProxy: "auto",
   customUpdateProxyUrl: "",
   theme: null,
   effectiveTheme: "light",
@@ -108,9 +108,11 @@ const changelogEntries = changelog.entries as readonly ChangelogEntry[];
 const changelogVersion = changelog.version;
 const workspaceDiagnostics = computed(() => diagnostics.value?.workspaceDiagnostics);
 const updateProxyOptions = computed(() => [
+  { label: t("settings.update.proxy.auto"), value: "auto" },
   { label: t("settings.update.proxy.direct"), value: "direct" },
-  { label: "ghproxy.net", value: "ghproxyNet" },
   { label: "gh-proxy.com", value: "ghProxyCom" },
+  { label: "ghfast.top", value: "ghFastTop" },
+  { label: "ghproxy.net", value: "ghproxyNet" },
   { label: t("settings.update.proxy.custom"), value: "custom" },
 ]);
 

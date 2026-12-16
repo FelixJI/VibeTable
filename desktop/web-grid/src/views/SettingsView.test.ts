@@ -331,6 +331,20 @@ describe("SettingsView", () => {
     const proxy = wrapper.findAllComponents(NSelect)
       .find((select) => select.attributes("data-testid") === "update-proxy-select");
     expect(proxy).toBeDefined();
+    expect((proxy!.props("options") ?? []).map((option) => option.value)).toEqual([
+      "auto",
+      "direct",
+      "ghProxyCom",
+      "ghFastTop",
+      "ghproxyNet",
+      "custom",
+    ]);
+    proxy!.vm.$emit("update:value", "ghFastTop");
+    await flushPromises();
+    expect(backupRequest).toHaveBeenCalledWith(
+      "appPreferences.update",
+      { updateProxy: "ghFastTop" },
+    );
     proxy!.vm.$emit("update:value", "ghProxyCom");
     await flushPromises();
     expect(backupRequest).toHaveBeenCalledWith(

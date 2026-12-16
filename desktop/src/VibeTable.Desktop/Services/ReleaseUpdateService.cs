@@ -35,6 +35,11 @@ internal sealed record ReleaseUpdateCheckResult(
     bool NotesTruncated,
     IReadOnlyList<ReleaseUpdateNote> Releases);
 
+internal sealed record ReleaseDownloadRoute(
+    string SourceId,
+    Uri DownloadUri,
+    Uri ChecksumUri);
+
 internal sealed record ReleaseUpdateCandidate(
     StableReleaseVersion Version,
     string AssetName,
@@ -45,7 +50,11 @@ internal sealed record ReleaseUpdateCandidate(
     string ReleaseUrl,
     IReadOnlyList<ReleaseUpdateNote> Releases,
     bool NotesTruncated,
-    (Uri Package, Uri Checksum)? OfficialFallback = null);
+    IReadOnlyList<ReleaseDownloadRoute>? DownloadRoutes = null)
+{
+    internal IReadOnlyList<ReleaseDownloadRoute> GetEffectiveDownloadRoutes() =>
+        DownloadRoutes is { Count: > 0 } ? DownloadRoutes : [new("primary", DownloadUri, ChecksumUri)];
+}
 
 internal readonly record struct StableReleaseVersion(int Major, int Minor, int Patch)
     : IComparable<StableReleaseVersion>
@@ -100,24 +109,49 @@ internal static class UpdateDownloadProxy
     private static readonly IReadOnlyDictionary<string, Uri> FixedPrefixes =
         new Dictionary<string, Uri>(StringComparer.Ordinal)
         {
-            [AppSettingsUpdateProxyOption.GhproxyNet] = new("https://ghproxy.net/"),
             [AppSettingsUpdateProxyOption.GhProxyCom] = new("https://gh-proxy.com/"),
+            [AppSettingsUpdateProxyOption.GhFastTop] = new("https://ghfast.top/"),
+            [AppSettingsUpdateProxyOption.GhproxyNet] = new("https://ghproxy.net/"),
         };
+
+    // Default automatic mode routes verified asset mirrors before falling back
+    // to GitHub origin. ghproxy.net is intentionally omitted from automatic mode
+    // and kept only when explicitly selected by the user.
+    internal static readonly string[] AutoMirrorOptions =
+    [
+        AppSettingsUpdateProxyOption.GhProxyCom,
+        AppSettingsUpdateProxyOption.GhFastTop,
+    ];
+
+    public static void ValidateProxySelection(string proxy, string? customProxyUrl)
+    {
+        if (proxy is AppSettingsUpdateProxyOption.Auto or AppSettingsUpdateProxyOption.Direct)
+        {
+            return;
+        }
+        if (proxy == AppSettingsUpdateProxyOption.Custom)
+        {
+            _ = ParseCustomPrefix(customProxyUrl);
+            return;
+        }
+        if (!FixedPrefixes.ContainsKey(proxy))
+        {
+            throw new ReleaseUpdateException(
+                "选择的 GitHub 下载代理无效。",
+                "UPDATE_PROXY_INVALID");
+        }
+    }
 
     public static Uri Rewrite(
         Uri directDownloadUri,
         string proxy,
         string? customProxyUrl)
     {
-        ArgumentNullException.ThrowIfNull(directDownloadUri);
-        if (directDownloadUri.Scheme != Uri.UriSchemeHttps
-            || !directDownloadUri.Host.Equals("github.com", StringComparison.OrdinalIgnoreCase))
+        ValidateOfficialDownloadUri(directDownloadUri);
+        if (proxy is AppSettingsUpdateProxyOption.Direct or AppSettingsUpdateProxyOption.Auto)
         {
-            throw new ReleaseUpdateException(
-                "GitHub 返回了不受信任的更新下载地址。",
-                "UPDATE_DOWNLOAD_URL_UNTRUSTED");
+            return directDownloadUri;
         }
-        if (proxy == AppSettingsUpdateProxyOption.Direct) return directDownloadUri;
 
         Uri prefix;
         if (proxy == AppSettingsUpdateProxyOption.Custom)
@@ -130,8 +164,42 @@ internal static class UpdateDownloadProxy
                 "选择的 GitHub 下载代理无效。",
                 "UPDATE_PROXY_INVALID");
         }
-        return new Uri(prefix.AbsoluteUri + directDownloadUri.AbsoluteUri);
+        return Combine(prefix, directDownloadUri);
     }
+
+    public static IReadOnlyList<ReleaseDownloadRoute> BuildDownloadRoutes(
+        Uri directDownloadUri,
+        Uri directChecksumUri,
+        string proxy,
+        string? customProxyUrl)
+    {
+        ValidateProxySelection(proxy, customProxyUrl);
+        string[] sources = proxy switch
+        {
+            AppSettingsUpdateProxyOption.Auto => [.. AutoMirrorOptions, AppSettingsUpdateProxyOption.Direct],
+            AppSettingsUpdateProxyOption.Direct or AppSettingsUpdateProxyOption.Custom => [proxy],
+            _ => [proxy, AppSettingsUpdateProxyOption.Direct],
+        };
+        return sources.Select(source => new ReleaseDownloadRoute(
+            source,
+            Rewrite(directDownloadUri, source, customProxyUrl),
+            Rewrite(directChecksumUri, source, customProxyUrl))).ToArray();
+    }
+
+    internal static void ValidateOfficialDownloadUri(Uri directDownloadUri)
+    {
+        ArgumentNullException.ThrowIfNull(directDownloadUri);
+        if (directDownloadUri.Scheme != Uri.UriSchemeHttps
+            || !directDownloadUri.Host.Equals("github.com", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new ReleaseUpdateException(
+                "GitHub 返回了不受信任的更新下载地址。",
+                "UPDATE_DOWNLOAD_URL_UNTRUSTED");
+        }
+    }
+
+    private static Uri Combine(Uri prefix, Uri directUri) =>
+        new(prefix.AbsoluteUri + directUri.AbsoluteUri);
 
     internal static Uri ParseCustomPrefix(string? value)
     {
@@ -152,12 +220,65 @@ internal static class UpdateDownloadProxy
     }
 }
 
+// The operation budget spans the request. Only the per-read deadline restarts on progress.
+internal sealed class ReleaseTransfer(
+    HttpClient client,
+    TimeProvider clock,
+    CancellationToken operation,
+    CancellationToken caller,
+    bool checking = false)
+{
+    public ValueTask<HttpResponseMessage> GetHeadersAsync(Uri uri, TimeSpan timeout) =>
+        RunAsync<HttpResponseMessage>(timeout, token =>
+            new(client.GetAsync(uri, HttpCompletionOption.ResponseHeadersRead, token)));
+
+    public ValueTask<Stream> OpenAsync(HttpContent content, TimeSpan timeout) =>
+        RunAsync<Stream>(timeout, token => new(content.ReadAsStreamAsync(token)));
+
+    public ValueTask<int> ReadAsync(Stream stream, Memory<byte> buffer, TimeSpan idleTimeout) =>
+        RunAsync(idleTimeout, token => stream.ReadAsync(buffer, token));
+
+    private async ValueTask<T> RunAsync<T>(TimeSpan timeout, Func<CancellationToken, ValueTask<T>> work)
+    {
+        using var deadline = new CancellationTokenSource(timeout, clock);
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(operation, deadline.Token);
+        try
+        {
+            return await work(linked.Token).ConfigureAwait(false);
+        }
+        catch (Exception error) when (error is OperationCanceledException or HttpRequestException or IOException)
+        {
+            caller.ThrowIfCancellationRequested();
+            if (linked.IsCancellationRequested || error is OperationCanceledException)
+            {
+                throw checking
+                    ? new ReleaseUpdateException("GitHub Release 检查超时，请稍后重试。", "UPDATE_CHECK_TIMEOUT", error)
+                    : new ReleaseUpdateException("更新下载超时，请重试。", "UPDATE_DOWNLOAD_TIMEOUT", error);
+            }
+            if (!checking && error is IOException)
+            {
+                throw new ReleaseUpdateException("更新包传输中断，请重试。", "UPDATE_DOWNLOAD_INTERRUPTED", error);
+            }
+            throw;
+        }
+    }
+}
+
 internal sealed class GitHubReleaseUpdateClient
 {
     internal static readonly Uri ReleasesUri = new(
         "https://api.github.com/repos/FelixJI/VibeTable/releases?per_page=100");
+    internal static readonly Uri LatestReleaseUri = new(
+        "https://api.github.com/repos/FelixJI/VibeTable/releases/latest");
+    internal const int MaxMetadataBytes = 16 * 1024 * 1024;
+    internal static readonly TimeSpan DefaultAttemptHeaderTimeout = TimeSpan.FromSeconds(8);
+    internal static readonly TimeSpan DefaultAttemptReadIdleTimeout = TimeSpan.FromSeconds(8);
+    internal static readonly TimeSpan DefaultAttemptCeiling = TimeSpan.FromSeconds(12);
+    internal static readonly TimeSpan DefaultTotalBudget = TimeSpan.FromSeconds(20);
+    internal static readonly TimeSpan DefaultTransientRetryDelay = TimeSpan.FromMilliseconds(250);
 
     private readonly HttpClient _httpClient;
+    private readonly TimeProvider _timeProvider;
 
     public GitHubReleaseUpdateClient()
         : this(new HttpClient(new HttpClientHandler
@@ -168,20 +289,28 @@ internal sealed class GitHubReleaseUpdateClient
     {
     }
 
-    internal GitHubReleaseUpdateClient(HttpClient httpClient)
+    internal GitHubReleaseUpdateClient(HttpClient httpClient, TimeProvider? timeProvider = null)
     {
         _httpClient = httpClient;
-        _httpClient.Timeout = TimeSpan.FromSeconds(20);
+        _httpClient.Timeout = Timeout.InfiniteTimeSpan;
+        _timeProvider = timeProvider ?? TimeProvider.System;
         if (!_httpClient.DefaultRequestHeaders.UserAgent.Any())
         {
             _httpClient.DefaultRequestHeaders.UserAgent.Add(
                 new ProductInfoHeaderValue("VibeTable", "1"));
         }
-        _httpClient.DefaultRequestHeaders.Accept.Add(
-            new MediaTypeWithQualityHeaderValue("application/vnd.github+json"));
-        _httpClient.DefaultRequestHeaders.TryAddWithoutValidation(
-            "X-GitHub-Api-Version",
-            "2022-11-28");
+        if (!_httpClient.DefaultRequestHeaders.Accept.Any(header =>
+            string.Equals(header.MediaType, "application/vnd.github+json", StringComparison.OrdinalIgnoreCase)))
+        {
+            _httpClient.DefaultRequestHeaders.Accept.Add(
+                new MediaTypeWithQualityHeaderValue("application/vnd.github+json"));
+        }
+        if (!_httpClient.DefaultRequestHeaders.Contains("X-GitHub-Api-Version"))
+        {
+            _httpClient.DefaultRequestHeaders.TryAddWithoutValidation(
+                "X-GitHub-Api-Version",
+                "2022-11-28");
+        }
     }
 
     public async Task<ReleaseUpdateCandidate?> CheckAsync(
@@ -196,26 +325,110 @@ internal sealed class GitHubReleaseUpdateClient
                 "当前程序版本不是可更新的稳定版本。",
                 "UPDATE_CURRENT_VERSION_INVALID");
         }
+        UpdateDownloadProxy.ValidateProxySelection(proxy, customProxyUrl);
 
-        using HttpResponseMessage response = await _httpClient.GetAsync(
-            ReleasesUri,
-            HttpCompletionOption.ResponseHeadersRead,
-            cancellationToken).ConfigureAwait(false);
-        if (!response.IsSuccessStatusCode)
+        // Security boundary: release metadata and the authoritative SHA-256 digest
+        // always come directly from https://api.github.com so no third-party mirror
+        // can control both the digest and the downloaded package.
+        using var totalBudget = new CancellationTokenSource(DefaultTotalBudget, _timeProvider);
+        using var budgetLinked = CancellationTokenSource.CreateLinkedTokenSource(
+            cancellationToken,
+            totalBudget.Token);
+
+        Exception? lastError;
+        bool lastTimedOut;
+        try
         {
-            throw new ReleaseUpdateException(
-                $"GitHub Release 检查失败（HTTP {(int)response.StatusCode}）。",
-                "UPDATE_CHECK_HTTP_FAILED");
+            return await CheckReleasesListDirectAsync(
+                current,
+                proxy,
+                customProxyUrl,
+                budgetLinked.Token,
+                cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception error) when (!cancellationToken.IsCancellationRequested
+            && TryClassifyTransientCheckFailure(error, totalBudget.IsCancellationRequested, out bool timedOut))
+        {
+            lastError = error;
+            lastTimedOut = timedOut;
         }
 
-        await using Stream stream = await response.Content.ReadAsStreamAsync(cancellationToken)
-            .ConfigureAwait(false);
+        // Bounded direct degradation to /releases/latest (smaller payload) with
+        // at most one short finite retry for transient network/5xx faults.
+        for (int latestAttempt = 0; latestAttempt < 2; latestAttempt++)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (totalBudget.IsCancellationRequested)
+            {
+                break;
+            }
+            if (latestAttempt > 0)
+            {
+                bool delayCompleted = await DelayWithinBudgetAsync(
+                    DefaultTransientRetryDelay,
+                    budgetLinked.Token,
+                    cancellationToken).ConfigureAwait(false);
+                if (!delayCompleted)
+                {
+                    lastTimedOut = true;
+                    break;
+                }
+            }
+            try
+            {
+                return await CheckLatestReleaseDirectAsync(
+                    current,
+                    proxy,
+                    customProxyUrl,
+                    budgetLinked.Token,
+                    cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception error) when (!cancellationToken.IsCancellationRequested
+                && TryClassifyTransientCheckFailure(error, totalBudget.IsCancellationRequested, out bool timedOut))
+            {
+                lastError = error;
+                lastTimedOut = timedOut;
+                if (timedOut)
+                {
+                    break;
+                }
+            }
+        }
+
+        cancellationToken.ThrowIfCancellationRequested();
+        if (lastTimedOut || totalBudget.IsCancellationRequested)
+        {
+            throw new ReleaseUpdateException(
+                "GitHub Release 检查超时，请稍后重试。",
+                "UPDATE_CHECK_TIMEOUT",
+                lastError);
+        }
+        if (lastError is ReleaseUpdateException updateError)
+        {
+            throw updateError;
+        }
+        throw new ReleaseUpdateException(
+            "无法连接 GitHub 检查更新，请稍后重试。",
+            "UPDATE_CHECK_FAILED",
+            lastError);
+    }
+
+    private async Task<ReleaseUpdateCandidate?> CheckReleasesListDirectAsync(
+        StableReleaseVersion current,
+        string proxy,
+        string? customProxyUrl,
+        CancellationToken budgetToken,
+        CancellationToken callerToken)
+    {
+        byte[] jsonBytes = await FetchDirectApiPayloadAsync(
+            ReleasesUri,
+            budgetToken,
+            callerToken).ConfigureAwait(false);
+
         GitHubReleaseDto[]? payload;
         try
         {
-            payload = await JsonSerializer.DeserializeAsync<GitHubReleaseDto[]>(
-                stream,
-                cancellationToken: cancellationToken).ConfigureAwait(false);
+            payload = JsonSerializer.Deserialize<GitHubReleaseDto[]>(jsonBytes);
         }
         catch (JsonException exception)
         {
@@ -224,9 +437,15 @@ internal sealed class GitHubReleaseUpdateClient
                 "UPDATE_CHECK_RESPONSE_INVALID",
                 exception);
         }
+        if (payload is null)
+        {
+            throw new ReleaseUpdateException(
+                "GitHub Release 响应格式无效。",
+                "UPDATE_CHECK_RESPONSE_INVALID");
+        }
 
         List<(StableReleaseVersion Version, GitHubReleaseDto Release)> stable = [];
-        foreach (GitHubReleaseDto release in payload ?? [])
+        foreach (GitHubReleaseDto release in payload)
         {
             if (release.Draft || release.Prerelease || release.PublishedAt is null
                 || !StableReleaseVersion.TryParse(release.TagName, out StableReleaseVersion version))
@@ -242,8 +461,185 @@ internal sealed class GitHubReleaseUpdateClient
         if (newer.Length == 0) return null;
         (StableReleaseVersion Version, GitHubReleaseDto Release) latest = newer[0];
 
-        string assetName = $"VibeTable-v{latest.Version}-win-x64.zip";
-        GitHubAssetDto? asset = (latest.Release.Assets ?? []).FirstOrDefault(item =>
+        IReadOnlyList<ReleaseUpdateNote> notes = stable
+            .Where(item => item.Version > current && item.Version <= latest.Version)
+            .Select(item => BuildNote(item.Version, item.Release))
+            .ToArray();
+        bool currentReleaseIsPresent = stable.Any(item => item.Version == current);
+        bool notesTruncated = !currentReleaseIsPresent
+            && stable.Count > 0
+            && current < stable.Min(item => item.Version);
+
+        return BuildCandidate(
+            latest.Version,
+            latest.Release,
+            notes,
+            notesTruncated,
+            proxy,
+            customProxyUrl);
+    }
+
+    private async Task<ReleaseUpdateCandidate?> CheckLatestReleaseDirectAsync(
+        StableReleaseVersion current,
+        string proxy,
+        string? customProxyUrl,
+        CancellationToken budgetToken,
+        CancellationToken callerToken)
+    {
+        byte[] jsonBytes = await FetchDirectApiPayloadAsync(
+            LatestReleaseUri,
+            budgetToken,
+            callerToken).ConfigureAwait(false);
+
+        GitHubReleaseDto? release;
+        try
+        {
+            release = JsonSerializer.Deserialize<GitHubReleaseDto>(jsonBytes);
+        }
+        catch (JsonException exception)
+        {
+            throw new ReleaseUpdateException(
+                "GitHub Release 响应格式无效。",
+                "UPDATE_CHECK_RESPONSE_INVALID",
+                exception);
+        }
+        if (release is null
+            || release.Draft
+            || release.Prerelease
+            || release.PublishedAt is null
+            || !StableReleaseVersion.TryParse(release.TagName, out StableReleaseVersion latestVersion))
+        {
+            throw new ReleaseUpdateException(
+                "GitHub Release 响应格式无效。",
+                "UPDATE_CHECK_RESPONSE_INVALID");
+        }
+
+        if (latestVersion <= current)
+        {
+            return null;
+        }
+
+        IReadOnlyList<ReleaseUpdateNote> notes = [BuildNote(latestVersion, release)];
+        return BuildCandidate(
+            latestVersion,
+            release,
+            notes,
+            notesTruncated: true,
+            proxy,
+            customProxyUrl);
+    }
+
+    private async Task<byte[]> FetchDirectApiPayloadAsync(
+        Uri uri,
+        CancellationToken budgetToken,
+        CancellationToken callerToken)
+    {
+        using var attemptCeiling = new CancellationTokenSource(DefaultAttemptCeiling, _timeProvider);
+        using var attemptToken = CancellationTokenSource.CreateLinkedTokenSource(
+            budgetToken,
+            attemptCeiling.Token);
+
+        var request = new ReleaseTransfer(_httpClient, _timeProvider, attemptToken.Token, callerToken, checking: true);
+        using HttpResponseMessage response = await request.GetHeadersAsync(uri, DefaultAttemptHeaderTimeout)
+            .ConfigureAwait(false);
+        if (!response.IsSuccessStatusCode)
+        {
+            int statusCode = (int)response.StatusCode;
+            throw new ReleaseUpdateException(
+                $"GitHub Release 检查失败（HTTP {statusCode}）。",
+                IsTransientStatusCode(statusCode)
+                    ? "UPDATE_CHECK_HTTP_TRANSIENT"
+                    : "UPDATE_CHECK_HTTP_FAILED");
+        }
+        if (response.Content.Headers.ContentLength is long contentLength
+            && contentLength > MaxMetadataBytes)
+        {
+            throw new ReleaseUpdateException(
+                "GitHub Release 响应格式无效。",
+                "UPDATE_CHECK_RESPONSE_INVALID");
+        }
+
+        await using Stream stream = await request.OpenAsync(response.Content, DefaultAttemptReadIdleTimeout)
+            .ConfigureAwait(false);
+        using var buffer = new MemoryStream();
+        byte[] chunk = new byte[16 * 1024];
+        while (true)
+        {
+            int read = await request.ReadAsync(stream, chunk, DefaultAttemptReadIdleTimeout)
+                .ConfigureAwait(false);
+            if (read == 0)
+            {
+                break;
+            }
+            if (buffer.Length + read > MaxMetadataBytes)
+            {
+                throw new ReleaseUpdateException(
+                    "GitHub Release 响应格式无效。",
+                    "UPDATE_CHECK_RESPONSE_INVALID");
+            }
+            buffer.Write(chunk, 0, read);
+        }
+        return buffer.ToArray();
+    }
+
+    private async Task<bool> DelayWithinBudgetAsync(
+        TimeSpan delay,
+        CancellationToken budgetToken,
+        CancellationToken callerToken)
+    {
+        try
+        {
+            await Task.Delay(delay, _timeProvider, budgetToken).ConfigureAwait(false);
+            return true;
+        }
+        catch (OperationCanceledException) when (!callerToken.IsCancellationRequested)
+        {
+            return false;
+        }
+    }
+
+    private static bool TryClassifyTransientCheckFailure(
+        Exception error,
+        bool totalBudgetExhausted,
+        out bool timedOut)
+    {
+        if (error is ReleaseUpdateException updateError)
+        {
+            if (updateError.Code == "UPDATE_CHECK_TIMEOUT")
+            {
+                timedOut = true;
+                return true;
+            }
+            if (updateError.Code is "UPDATE_CHECK_HTTP_TRANSIENT" or "UPDATE_CHECK_RESPONSE_INVALID")
+            {
+                timedOut = totalBudgetExhausted;
+                return true;
+            }
+            timedOut = false;
+            return false;
+        }
+        if (error is HttpRequestException or IOException)
+        {
+            timedOut = totalBudgetExhausted;
+            return true;
+        }
+        timedOut = false;
+        return false;
+    }
+
+    private static bool IsTransientStatusCode(int statusCode) =>
+        statusCode == 408 || statusCode >= 500;
+
+    private static ReleaseUpdateCandidate BuildCandidate(
+        StableReleaseVersion version,
+        GitHubReleaseDto release,
+        IReadOnlyList<ReleaseUpdateNote> notes,
+        bool notesTruncated,
+        string proxy,
+        string? customProxyUrl)
+    {
+        string assetName = $"VibeTable-v{version}-win-x64.zip";
+        GitHubAssetDto? asset = (release.Assets ?? []).FirstOrDefault(item =>
             item.State == "uploaded" && item.Name == assetName);
         if (asset is null
             || asset.Size <= 0
@@ -251,11 +647,11 @@ internal sealed class GitHubReleaseUpdateClient
             || !Uri.TryCreate(asset.BrowserDownloadUrl, UriKind.Absolute, out Uri? downloadUri))
         {
             throw new ReleaseUpdateException(
-                $"GitHub Release v{latest.Version} 缺少可验证的 Windows x64 更新包。",
+                $"GitHub Release v{version} 缺少可验证的 Windows x64 更新包。",
                 "UPDATE_ASSET_INVALID");
         }
         string checksumAssetName = assetName + ".sha256";
-        GitHubAssetDto? checksumAsset = (latest.Release.Assets ?? []).FirstOrDefault(item =>
+        GitHubAssetDto? checksumAsset = (release.Assets ?? []).FirstOrDefault(item =>
             item.State == "uploaded" && item.Name == checksumAssetName);
         if (checksumAsset is null
             || checksumAsset.Size <= 0
@@ -264,39 +660,40 @@ internal sealed class GitHubReleaseUpdateClient
                 out Uri? checksumUri))
         {
             throw new ReleaseUpdateException(
-                $"GitHub Release v{latest.Version} 缺少可验证的 SHA-256 文件。",
+                $"GitHub Release v{version} 缺少可验证的 SHA-256 文件。",
                 "UPDATE_CHECKSUM_ASSET_INVALID");
         }
 
-        IReadOnlyList<ReleaseUpdateNote> notes = stable
-            .Where(item => item.Version > current && item.Version <= latest.Version)
-            .Select(item => new ReleaseUpdateNote(
-                item.Version.ToString(),
-                string.IsNullOrWhiteSpace(item.Release.Name)
-                    ? $"v{item.Version}"
-                    : item.Release.Name!,
-                TruncateReleaseBody(item.Release.Body),
-                item.Release.PublishedAt,
-                item.Release.HtmlUrl ?? ""))
-            .ToArray();
-        bool currentReleaseIsPresent = stable.Any(item => item.Version == current);
-        bool notesTruncated = !currentReleaseIsPresent
-            && stable.Count > 0
-            && current < stable.Min(item => item.Version);
-
+        IReadOnlyList<ReleaseDownloadRoute> routes = UpdateDownloadProxy.BuildDownloadRoutes(
+            downloadUri,
+            checksumUri,
+            proxy,
+            customProxyUrl);
+        ReleaseDownloadRoute primary = routes[0];
         return new ReleaseUpdateCandidate(
-            latest.Version,
+            version,
             assetName,
-            UpdateDownloadProxy.Rewrite(downloadUri, proxy, customProxyUrl),
-            UpdateDownloadProxy.Rewrite(checksumUri, proxy, customProxyUrl),
+            primary.DownloadUri,
+            primary.ChecksumUri,
             sha256!,
             asset.Size,
-            latest.Release.HtmlUrl ?? "",
+            release.HtmlUrl ?? "",
             notes,
             notesTruncated,
-            proxy is AppSettingsUpdateProxyOption.GhproxyNet or AppSettingsUpdateProxyOption.GhProxyCom
-                ? (downloadUri, checksumUri) : null);
+            routes);
     }
+
+    private static ReleaseUpdateNote BuildNote(
+        StableReleaseVersion version,
+        GitHubReleaseDto release) =>
+        new(
+            version.ToString(),
+            string.IsNullOrWhiteSpace(release.Name)
+                ? $"v{version}"
+                : release.Name!,
+            TruncateReleaseBody(release.Body),
+            release.PublishedAt,
+            release.HtmlUrl ?? "");
 
     private static bool TryParseSha256Digest(string? digest, out string? sha256)
     {
@@ -394,6 +791,10 @@ internal sealed class ReleasePackageStager
     internal const long MaxArchiveBytes = 2L * 1024 * 1024 * 1024;
     internal const long MaxExpandedBytes = 8L * 1024 * 1024 * 1024;
     internal const int MaxEntries = 20_000;
+    internal static readonly TimeSpan DefaultChecksumHeadersTimeout = TimeSpan.FromSeconds(8);
+    internal static readonly TimeSpan DefaultChecksumTotalTimeout = TimeSpan.FromSeconds(12);
+    internal static readonly TimeSpan DefaultResponseHeadersTimeout = TimeSpan.FromSeconds(15);
+    internal static readonly TimeSpan DefaultReadIdleTimeout = TimeSpan.FromSeconds(30);
     private readonly HttpClient _httpClient;
 
     private readonly TimeProvider _timeProvider;
@@ -447,25 +848,16 @@ internal sealed class ReleasePackageStager
             $".VibeTable.Next.update-{candidate.Version}-{Guid.NewGuid():N}");
         Directory.CreateDirectory(stageRoot);
         string archivePath = Path.Combine(stageRoot, "package.zip");
-        using (var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(30), _timeProvider))
-        using (var transfer = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, deadline.Token))
+        try
         {
-            try
-            {
-                await DownloadWithFallbackAsync(candidate, archivePath, transfer.Token, reportProgress)
-                    .ConfigureAwait(false);
-                transfer.Token.ThrowIfCancellationRequested();
-            }
-            catch (Exception exception)
-            {
-                TryDiscardDownload(stageRoot, archivePath);
-                if (exception is OperationCanceledException
-                    && deadline.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
-                {
-                    throw new ReleaseUpdateException("更新下载超时，请重试。", "UPDATE_DOWNLOAD_TIMEOUT", exception);
-                }
-                throw;
-            }
+            await DownloadWithFallbackAsync(candidate, archivePath, cancellationToken, reportProgress)
+                .ConfigureAwait(false);
+            cancellationToken.ThrowIfCancellationRequested();
+        }
+        catch
+        {
+            TryDiscardDownload(stageRoot, archivePath);
+            throw;
         }
 
         string packageContainer = Path.Combine(stageRoot, "package");
@@ -510,24 +902,86 @@ internal sealed class ReleasePackageStager
         }
     }
 
-    private async Task DownloadWithFallbackAsync(
-        ReleaseUpdateCandidate candidate, string archivePath, CancellationToken cancellationToken,
-        Action<long, long>? reportProgress)
+    private static void TryDeletePartialArchive(string archivePath)
     {
         try
         {
-            await DownloadVerifiedAsync(candidate, archivePath, cancellationToken, reportProgress).ConfigureAwait(false);
+            if (File.Exists(archivePath))
+            {
+                File.Delete(archivePath);
+            }
         }
-        catch (Exception error) when (candidate.OfficialFallback is not null
-            && !cancellationToken.IsCancellationRequested && !File.Exists(archivePath)
-            && (error is HttpRequestException || error is ReleaseUpdateException
-                { Code: "UPDATE_CHECKSUM_DOWNLOAD_FAILED" or "UPDATE_DOWNLOAD_FAILED" }))
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
-            var official = candidate.OfficialFallback.Value;
-            await DownloadVerifiedAsync(candidate with { DownloadUri = official.Package, ChecksumUri = official.Checksum },
-                archivePath, cancellationToken, reportProgress).ConfigureAwait(false);
+            Trace.TraceWarning($"Partial update archive cleanup failed: {exception.GetType().Name}");
         }
     }
+
+    private async Task DownloadWithFallbackAsync(
+        ReleaseUpdateCandidate candidate,
+        string archivePath,
+        CancellationToken cancellationToken,
+        Action<long, long>? reportProgress)
+    {
+        IReadOnlyList<ReleaseDownloadRoute> routes = candidate.GetEffectiveDownloadRoutes();
+        for (int index = 0; index < routes.Count; index++)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            TryDeletePartialArchive(archivePath);
+            ReleaseDownloadRoute route = routes[index];
+            ReleaseUpdateCandidate routedCandidate = candidate with
+            {
+                DownloadUri = route.DownloadUri,
+                ChecksumUri = route.ChecksumUri,
+            };
+            try
+            {
+                await DownloadVerifiedAsync(
+                    routedCandidate,
+                    archivePath,
+                    cancellationToken,
+                    reportProgress).ConfigureAwait(false);
+                return;
+            }
+            catch (Exception error)
+            {
+                TryDeletePartialArchive(archivePath);
+                if (cancellationToken.IsCancellationRequested)
+                {
+                    if (error is OperationCanceledException)
+                    {
+                        throw;
+                    }
+                    throw new OperationCanceledException(cancellationToken);
+                }
+                if (index < routes.Count - 1 && IsFallbackEligible(error))
+                {
+                    string reason = error is ReleaseUpdateException updateError
+                        ? updateError.Code
+                        : error.GetType().Name;
+                    Trace.TraceInformation(
+                        $"Release update route '{route.SourceId}' failed ({reason}); switching to next route.");
+                    continue;
+                }
+                throw;
+            }
+        }
+    }
+
+    private static bool IsFallbackEligible(Exception error) =>
+        error is HttpRequestException
+            || error is ReleaseUpdateException
+            {
+                Code: "UPDATE_DOWNLOAD_TIMEOUT"
+                    or "UPDATE_CHECKSUM_DOWNLOAD_FAILED"
+                    or "UPDATE_CHECKSUM_INVALID"
+                    or "UPDATE_CHECKSUM_DIGEST_MISMATCH"
+                    or "UPDATE_DOWNLOAD_FAILED"
+                    or "UPDATE_DOWNLOAD_CONTENT_INVALID"
+                    or "UPDATE_DOWNLOAD_INTERRUPTED"
+                    or "UPDATE_DOWNLOAD_SIZE_MISMATCH"
+                    or "UPDATE_DOWNLOAD_DIGEST_MISMATCH"
+            };
 
     private async Task DownloadVerifiedAsync(
         ReleaseUpdateCandidate candidate,
@@ -545,15 +999,20 @@ internal sealed class ReleasePackageStager
                 "SHA-256 文件与 GitHub Release 元数据不一致。",
                 "UPDATE_CHECKSUM_DIGEST_MISMATCH");
         }
-        using HttpResponseMessage response = await _httpClient.GetAsync(
-            candidate.DownloadUri,
-            HttpCompletionOption.ResponseHeadersRead,
-            cancellationToken).ConfigureAwait(false);
+        var request = new ReleaseTransfer(_httpClient, _timeProvider, cancellationToken, cancellationToken);
+        using HttpResponseMessage response = await request.GetHeadersAsync(candidate.DownloadUri, DefaultResponseHeadersTimeout)
+            .ConfigureAwait(false);
         if (!response.IsSuccessStatusCode)
         {
             throw new ReleaseUpdateException(
                 $"更新包下载失败（HTTP {(int)response.StatusCode}）。",
                 "UPDATE_DOWNLOAD_FAILED");
+        }
+        if (IsDisallowedArchiveContentType(response.Content.Headers.ContentType))
+        {
+            throw new ReleaseUpdateException(
+                "更新源返回了非安装包内容，请切换通道或重试。",
+                "UPDATE_DOWNLOAD_CONTENT_INVALID");
         }
         if (response.Content.Headers.ContentLength is long contentLength
             && contentLength != candidate.Size)
@@ -563,7 +1022,7 @@ internal sealed class ReleasePackageStager
                 "UPDATE_DOWNLOAD_SIZE_MISMATCH");
         }
 
-        await using Stream input = await response.Content.ReadAsStreamAsync(cancellationToken)
+        await using Stream input = await request.OpenAsync(response.Content, DefaultResponseHeadersTimeout)
             .ConfigureAwait(false);
         await using FileStream output = new(
             archivePath,
@@ -578,7 +1037,7 @@ internal sealed class ReleasePackageStager
         int lastPercent = 0;
         reportProgress?.Invoke(0, candidate.Size);
         int read;
-        while ((read = await input.ReadAsync(buffer, cancellationToken).ConfigureAwait(false)) > 0)
+        while ((read = await request.ReadAsync(input, buffer, DefaultReadIdleTimeout).ConfigureAwait(false)) > 0)
         {
             total += read;
             if (total > candidate.Size || total > MaxArchiveBytes)
@@ -620,10 +1079,14 @@ internal sealed class ReleasePackageStager
         CancellationToken cancellationToken)
     {
         const int maxChecksumBytes = 4096;
-        using HttpResponseMessage response = await _httpClient.GetAsync(
-            candidate.ChecksumUri,
-            HttpCompletionOption.ResponseHeadersRead,
-            cancellationToken).ConfigureAwait(false);
+        using var checksumDeadline = new CancellationTokenSource(DefaultChecksumTotalTimeout, _timeProvider);
+        using var checksumToken = CancellationTokenSource.CreateLinkedTokenSource(
+            cancellationToken,
+            checksumDeadline.Token);
+
+        var request = new ReleaseTransfer(_httpClient, _timeProvider, checksumToken.Token, cancellationToken);
+        using HttpResponseMessage response = await request.GetHeadersAsync(candidate.ChecksumUri, DefaultChecksumHeadersTimeout)
+            .ConfigureAwait(false);
         if (!response.IsSuccessStatusCode)
         {
             throw new ReleaseUpdateException(
@@ -638,12 +1101,12 @@ internal sealed class ReleasePackageStager
                 "UPDATE_CHECKSUM_INVALID");
         }
 
-        await using Stream input = await response.Content.ReadAsStreamAsync(cancellationToken)
+        await using Stream input = await request.OpenAsync(response.Content, DefaultChecksumHeadersTimeout)
             .ConfigureAwait(false);
         using var buffer = new MemoryStream();
         byte[] chunk = new byte[512];
         int read;
-        while ((read = await input.ReadAsync(chunk, cancellationToken).ConfigureAwait(false)) > 0)
+        while ((read = await request.ReadAsync(input, chunk, DefaultChecksumHeadersTimeout).ConfigureAwait(false)) > 0)
         {
             if (buffer.Length + read > maxChecksumBytes)
             {
@@ -678,6 +1141,18 @@ internal sealed class ReleasePackageStager
                 "UPDATE_CHECKSUM_INVALID");
         }
         return match.Groups[1].Value.ToLowerInvariant();
+    }
+
+    private static bool IsDisallowedArchiveContentType(MediaTypeHeaderValue? contentType)
+    {
+        string? mediaType = contentType?.MediaType;
+        if (string.IsNullOrWhiteSpace(mediaType)) return false;
+        return mediaType.Equals("text/html", StringComparison.OrdinalIgnoreCase)
+            || mediaType.Equals("application/xhtml+xml", StringComparison.OrdinalIgnoreCase)
+            || mediaType.Equals("text/plain", StringComparison.OrdinalIgnoreCase)
+            || mediaType.Equals("application/json", StringComparison.OrdinalIgnoreCase)
+            || mediaType.Equals("application/xml", StringComparison.OrdinalIgnoreCase)
+            || mediaType.Equals("text/xml", StringComparison.OrdinalIgnoreCase);
     }
 
     internal static string ExtractVerifiedPackage(

@@ -22,7 +22,7 @@
   ],
   "enums": {
     "themePreference": { "values": ["light", "dark", "system"] },
-    "updateProxy": { "values": ["direct", "ghproxyNet", "ghProxyCom", "custom"] },
+    "updateProxy": { "values": ["auto", "direct", "ghProxyCom", "ghFastTop", "ghproxyNet", "custom"] },
     "effectiveBaseTheme": { "values": ["light", "dark"] }
   },
   "preferencesResult": {

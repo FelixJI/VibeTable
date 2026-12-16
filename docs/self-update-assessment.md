@@ -20,13 +20,12 @@ VibeTable 已具备端到端的稳定版自我更新能力。用户可在“设�
 ## 更新流程
 
 1. 宿主直连 `api.github.com/repos/FelixJI/VibeTable/releases`，忽略 draft、
-   prerelease 和非三段数字 SemVer 的条目，并按语义版本选择最高稳定版。
+   prerelease 和非三段数字 SemVer 的条目，并按语义版本选择最高稳定版。若列表接口遇到瞬时网络故障、5xx 或超时，宿主在有限预算内直连降级至 `api.github.com/repos/FelixJI/VibeTable/releases/latest`（最多短重试一次），始终保证元数据与权威 SHA-256 摘要仅来自 GitHub 官方 API。
 2. 宿主要求目标 Release 包含名称精确匹配的 Windows x64 ZIP、同名 `.sha256`
    文件，以及 ZIP 的 GitHub asset 元数据 `sha256:<hex>` digest。
 3. 设置页展示 `(当前版本, 目标版本]` 范围内每个已发布版本的标题、日期和 Release
-   body。当前版本早于 GitHub 仍保留的历史时，界面明确提示日志可能不完整。
-4. 宿主先获取 `.sha256`，再下载 ZIP。两者均直连，或均经过用户显式选择的 `ghproxy.net`、
-   `gh-proxy.com` 或自定义 HTTPS 前缀代理。内置代理在创建 ZIP 暂存文件前发生网络或 HTTP 错误时，宿主改用 GitHub 官方地址，重新获取校验文件和安装包。自定义代理保留用户选定的路径。校验不一致直接报告失败。
+   body。当前版本早于 GitHub 仍保留的历史或触发 `/releases/latest` 降级时，界面明确提示日志可能不完整。
+4. 宿主按响应头超时与读空闲超时（而非短总时限）获取 `.sha256` 与 ZIP，避免慢速有效连接被误杀。默认“自动选择”按 `gh-proxy.com` → `ghfast.top` → GitHub 官方源串行回退；显式选择任一内置镜像（`gh-proxy.com`、`ghfast.top`、`ghproxy.net`）失败时自动回退至 GitHub 官方源；“GitHub 直连”仅直连，“自定义 HTTPS 代理”仅使用用户选定路径。任一源失败（网络/HTTP/超时/非安装包响应/中断/校验不符）会立即清理不完整残片再切源；取消请求会立即停止并清理残片，绝不继续切源。
    宿主严格校验校验文件只含一行
    `<64hex>  <精确 ZIP 文件名>`，先将其中摘要与 GitHub API digest 固定时间比较，
    再校验实际 ZIP。下载期间，设置页按已写入字节和 Release 声明的包大小显示百分比。下载达到 100% 后，界面显示校验与准备状态。校验失败时显示错误，可重新下载。
@@ -54,9 +53,9 @@ VibeTable 已具备端到端的稳定版自我更新能力。用户可在“设�
 
 ## 代理与信任边界
 
-- “GitHub 直连”不会把 ZIP 或校验文件 URL 交给第三方。
-- 固定代理和自定义代理均由用户手动选择；设置页披露第三方可能看到完整下载 URL。
-- 自定义代理必须是无账号、无 query、无 fragment 的 HTTPS 前缀。
+- “GitHub 直连”不会把 ZIP 或校验文件 URL 交给第三方，且绝不自动切换至镜像。
+- 默认“自动选择”仅将资产与校验文件下载路由至已验证内置镜像（`gh-proxy.com`、`ghfast.top`）并回退 GitHub 官方源；`ghproxy.net` 仅在用户显式选择时使用；设置页披露第三方可能看到完整下载 URL。
+- 自定义代理必须是无账号、无 query、无 fragment 的 HTTPS 前缀，且与内置镜像/官方源保持隔离。
 - 安装 RPC 不能提交 asset URL、digest、PID、staging 或目标路径；自定义代理只可通过
   受校验的 HTTPS 偏好设置，且宿主始终在其后追加 GitHub 返回的完整 asset URL。
   安装只使用宿主最近一次检查缓存的不可变候选。
