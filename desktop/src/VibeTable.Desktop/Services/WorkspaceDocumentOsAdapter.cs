@@ -171,14 +171,14 @@ public sealed class WorkspaceDocumentOsAdapter : IWorkspaceDocumentCommands, IDi
         bool requireEffective, Func<bool> isCurrentWorkspace)
     {
         WorkspaceDocumentBinding binding = RequireBinding();
-        DocumentCapabilityDescriptor descriptor = Resolve(handle, "open", binding);
+        // Managed copies use immutable history, not the presence or permissions of a local working file.
+        DocumentCapabilityDescriptor descriptor = Resolve(handle, "diff", binding);
         if (descriptor.DocumentId != documentId || revisionId == Guid.Empty ||
             descriptor.EffectiveRevisionId is not Guid effective || effective == Guid.Empty ||
             (requireEffective && revisionId != effective) ||
             _diffCoordinator is null || !binding.RpcMethods.Contains(MaterializeDiffPairMethod) ||
             !binding.RpcMethods.Contains(AssertEffectiveRevisionMethod))
             throw new DocumentFileOperationException("无法读取引用的文件版本。", "DOCUMENT_REVISION_UNAVAILABLE");
-        _ = Resolve(handle, "diff", binding);
         string extension = Path.GetExtension(descriptor.RelativePath).ToLowerInvariant();
         string mime = extension switch
         {
@@ -189,9 +189,11 @@ public sealed class WorkspaceDocumentOsAdapter : IWorkspaceDocumentCommands, IDi
         };
         return _diffCoordinator.OpenRevisionAsync(binding, documentId, revisionId, effective, extension, mime, path =>
         {
-            if (!isCurrentWorkspace() || _disposed)
+            if (!isCurrentWorkspace() || _disposed || _bindingProvider() is not { } current ||
+                current.WorkspaceId != binding.WorkspaceId || current.SessionEpoch != binding.SessionEpoch ||
+                !ReferenceEquals(current.Gateway, binding.Gateway))
                 throw new DocumentFileOperationException("工作区会话已切换。", "DOCUMENT_SESSION_STALE");
-            _ = Resolve(handle, "open", binding);
+            _ = Resolve(handle, "diff", current);
             _actions.Open(path);
         });
     }

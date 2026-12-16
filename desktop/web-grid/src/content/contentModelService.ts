@@ -14,7 +14,7 @@ import { requestWorkspaceV2UiAction } from "@/services/workspaceV2UiPort";
 import { t } from "@/i18n";
 import { useHostBridge } from "@/services/bridgeContext";
 import { mutationRejectionMessage } from "@/services/notificationPolicy";
-import { supportsLinkContent } from "./linkVersions";
+import { hasRevisionGrant, supportsLinkContent } from "./linkVersions";
 
 const workspaceUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
@@ -114,10 +114,10 @@ export function useContentModelService() {
       const document = page?.entries?.[0];
       if (!document || !Array.isArray(page.entries) || page.entries.length !== 1 || page.nextCursor !== null ||
           document.documentId !== documentId || typeof document.entryHandle !== "string" || !document.entryHandle.trim() ||
-          !Array.isArray(document.capabilities) || !document.capabilities.includes("open") ||
-          document.status !== "active" || !["available", "remote"].includes(document.availability)) {
+          document.status !== "active") {
         throw new Error(t("recordLinks.documentUnavailable"));
       }
+      if (!hasRevisionGrant(document)) throw new Error(t("recordLinks.noRevisionGrant"));
       if (!supportsLinkContent(document)) throw new Error(t("recordLinks.unsupported"));
       const revisionId = link.revisionId ?? document.effectiveRevisionId;
       if (typeof revisionId !== "string" || !workspaceUuid.test(revisionId)) throw new Error(t("recordLinks.revisionUnavailable"));

@@ -53,6 +53,101 @@ public sealed partial class WorkspaceDocumentOsAdapterTests
     }
 
     [TestMethod]
+    [DataRow("revision")]
+    [DataRow("effective")]
+    public async Task RevisionOpenMissingWorkingFileUsesDiffGrantButNeverGrantsLocalActions(string mode)
+    {
+        using var directory = new TemporaryDirectory();
+        string leaf = WriteLeaf(directory.Path);
+        File.Delete(leaf);
+        var actions = new RecordingDocumentActions();
+        bool follow = mode == "effective";
+        using var gateway = Gateway(RevisionHandler([], follow ? "same" : "different"));
+        using var adapter = RevisionAdapter(directory.Path, gateway, new FakeEpochLeaseSource(), actions);
+        var sink = new FakeWebReplySink();
+        var controller = new DocumentBrowseRequestController(sink);
+        controller.SetWorkspace(adapter);
+        var entry = (await adapter.ListGlobalAsync(CancellationToken.None)).Entries.Single();
+        Assert.AreEqual("active", entry.Status);
+        Assert.AreEqual("missing", entry.Availability);
+        Assert.Contains("diff", entry.Capabilities);
+        Assert.DoesNotContain("open", entry.Capabilities);
+        foreach (Action<string> local in new Action<string>[] { adapter.Open, adapter.OpenWith, adapter.Reveal, adapter.Preview })
+        {
+            var denied = Assert.ThrowsExactly<DocumentCapabilityException>(() => local(entry.EntryHandle));
+            Assert.AreEqual("DOCUMENT_CAPABILITY_DENIED", denied.Code);
+        }
+        Assert.IsEmpty(actions.Executed);
+
+        await controller.DispatchAsync(Request("document.openRequested", mode,
+            RevisionPayload(entry.EntryHandle, follow ? RevisionId.ToString("D") : PinnedId, mode), WorkspaceScope()));
+
+        Assert.AreEqual("document.actionCompleted", sink.Replies.Single().Type);
+        string copy = actions.Executed.Single().Path;
+        Assert.IsTrue(new FileInfo(copy).IsReadOnly);
+        Assert.AreEqual(follow ? "after" : "before", File.ReadAllText(copy));
+        Assert.IsFalse(File.Exists(leaf));
+    }
+
+    [TestMethod]
+    public async Task RevisionOpenCannotUseALocalOpenGrantWithoutDiffAuthority()
+    {
+        using var directory = new TemporaryDirectory();
+        string leaf = WriteLeaf(directory.Path);
+        var actions = new RecordingDocumentActions();
+        var capabilities = new DocumentCapabilityStore();
+        using var handler = new RecordingHandler(_ => throw new AssertFailedException("Unexpected history request."));
+        using var gateway = Gateway(handler);
+        var binding = new WorkspaceDocumentBinding(WorkspaceId, 7, true, Path.Combine(directory.Path, "workspace"),
+            gateway, [WorkspaceDocumentOsAdapter.MaterializeDiffPairMethod, WorkspaceDocumentOsAdapter.AssertEffectiveRevisionMethod]);
+        using var adapter = new WorkspaceDocumentOsAdapter(() => binding, capabilities, actions, new NoopPreview(),
+            new NoopPicker(), new FakeEpochLeaseSource(), new InspectingDiffEngine(), Path.Combine(directory.Path, "sessions"));
+        string handle = capabilities.Issue(WorkspaceId, 7, DocumentId, Path.GetRelativePath(binding.Root, leaf), RevisionId, ["open"]);
+        var denied = await Assert.ThrowsExactlyAsync<DocumentCapabilityException>(() =>
+            adapter.OpenRevisionAsync(handle, DocumentId, RevisionId, true, () => true));
+        Assert.AreEqual("DOCUMENT_CAPABILITY_DENIED", denied.Code);
+        Assert.IsEmpty(actions.Executed);
+    }
+
+    [TestMethod]
+    [DataRow("revoked")]
+    [DataRow("session-changed")]
+    public async Task RevisionOpenRechecksDiffGrantAndBindingAtShellHandoff(string scenario)
+    {
+        using var directory = new TemporaryDirectory();
+        WriteLeaf(directory.Path);
+        var actions = new RecordingDocumentActions();
+        var epochs = new FakeEpochLeaseSource();
+        var capabilities = new DocumentCapabilityStore();
+        var calls = new List<string>();
+        using var gateway = Gateway(RevisionHandler(calls, "different"));
+        var binding = new WorkspaceDocumentBinding(WorkspaceId, 7, true, Path.Combine(directory.Path, "workspace"),
+            gateway, [WorkspaceDocumentOsAdapter.QueryDocumentsMethod, WorkspaceDocumentOsAdapter.MaterializeDiffPairMethod,
+                WorkspaceDocumentOsAdapter.AssertEffectiveRevisionMethod]);
+        using var adapter = new WorkspaceDocumentOsAdapter(() => binding, capabilities, actions, new NoopPreview(),
+            new NoopPicker(), epochs, new InspectingDiffEngine(), Path.Combine(directory.Path, "sessions"));
+        var sink = new FakeWebReplySink();
+        var controller = new DocumentBrowseRequestController(sink);
+        controller.SetWorkspace(adapter);
+        var entry = (await adapter.ListGlobalAsync(CancellationToken.None)).Entries.Single();
+        epochs.BeforeUseCurrent = () =>
+        {
+            if (scenario == "revoked") capabilities.RevokeAll();
+            else binding = binding with { SessionEpoch = 8 };
+        };
+        await controller.DispatchAsync(Request("document.openRequested", scenario,
+            RevisionPayload(entry.EntryHandle, PinnedId), WorkspaceScope()));
+
+        Assert.AreEqual(WorkspaceDocumentOsAdapter.AssertEffectiveRevisionMethod, calls.Last());
+        var reply = sink.Replies.Single();
+        Assert.AreEqual("operation.failed", reply.Type);
+        Assert.AreEqual(scenario == "revoked" ? "DOCUMENT_HANDLE_INVALID" : "DOCUMENT_SESSION_STALE",
+            JsonSerializer.SerializeToElement(reply.Payload).GetProperty("code").GetString());
+        Assert.IsEmpty(actions.Executed);
+        Assert.IsEmpty(Directory.GetFileSystemEntries(Path.Combine(directory.Path, "sessions")));
+    }
+
+    [TestMethod]
     [DataRow("deleted")]
     [DataRow("wrong-owner")]
     [DataRow("wrong-revision")]
@@ -262,6 +357,69 @@ public sealed partial class WorkspaceDocumentOsAdapterTests
         }
         broker.CleanupExpired();
         Assert.IsFalse(File.Exists(copy));
+    }
+
+    [TestMethod]
+    public async Task RevisionOpenReplacementBrokerRetriesOnlyDisposedClosingCopiesAfterExternalReaderExits()
+    {
+        using var directory = new TemporaryDirectory();
+        WriteLeaf(directory.Path);
+        var actions = new RecordingDocumentActions();
+        using var gateway = Gateway(RevisionHandler([], "different"));
+        using var adapter = RevisionAdapter(directory.Path, gateway, new FakeEpochLeaseSource(), actions);
+        var sink = new FakeWebReplySink();
+        var controller = new DocumentBrowseRequestController(sink);
+        controller.SetWorkspace(adapter);
+        var entry = (await adapter.ListGlobalAsync(CancellationToken.None)).Entries.Single();
+        await controller.DispatchAsync(Request("document.openRequested", "pin",
+            RevisionPayload(entry.EntryHandle, PinnedId), WorkspaceScope()));
+        string copy = actions.Executed.Single().Path;
+        string root = Path.Combine(directory.Path, "sessions");
+        string manifest = Path.Combine(Directory.GetParent(copy)!.Parent!.FullName, "manifest.json");
+        try
+        {
+            using (File.OpenRead(copy)) adapter.CloseDiffSessions();
+            // Even after expiry, a closing manifest alone is not an ownership transfer.
+            var later = new PublicationTimeProvider { Now = DateTimeOffset.UtcNow.AddDays(2) };
+            using (var observer = new DocumentDiffArtifactBroker(root, timeProvider: later))
+            {
+                observer.CleanupExpired();
+                Assert.IsTrue(File.Exists(copy));
+            }
+            using var externalReader = File.OpenRead(copy);
+            adapter.Dispose();
+            using var replacement = new DocumentDiffArtifactBroker(root);
+            Assert.IsTrue(new FileInfo(copy).IsReadOnly);
+            string closing = File.ReadAllText(manifest);
+            using var parsed = JsonDocument.Parse(closing);
+            Assert.AreEqual("closing", parsed.RootElement.GetProperty("state").GetString());
+            externalReader.Dispose();
+
+            // A substituted manifest may not use the same-process handoff to authorize extra files.
+            string unknown = Path.Combine(Path.GetDirectoryName(copy)!, "unrelated.txt");
+            File.WriteAllText(unknown, "preserve");
+            var altered = System.Text.Json.Nodes.JsonNode.Parse(closing)!;
+            altered["knownFiles"]!.AsArray().Add("output/unrelated.txt");
+            altered["ownerProcessStartedAt"] = DateTimeOffset.UnixEpoch;
+            File.WriteAllText(manifest, altered.ToJsonString());
+            // A forged dead owner must not make a failed handoff fall through to orphan cleanup.
+            using (var future = new DocumentDiffArtifactBroker(root, timeProvider: later))
+                future.CleanupExpired();
+            Assert.IsTrue(File.Exists(copy));
+            Assert.AreEqual("preserve", File.ReadAllText(unknown));
+            File.Delete(unknown);
+            // Restoring the original structure with different whitespace must allow the retry.
+            File.WriteAllText(manifest, JsonSerializer.Serialize(parsed.RootElement));
+
+            replacement.CleanupExpired();
+            Assert.IsFalse(File.Exists(copy));
+            Assert.IsEmpty(Directory.GetFileSystemEntries(root));
+        }
+        finally
+        {
+            // A failing regression must still allow the test fixture to reclaim its own read-only copy.
+            if (File.Exists(copy)) new FileInfo(copy).IsReadOnly = false;
+        }
     }
 
     private static string RevisionPayload(string entryHandle, string revisionId, string mode = "revision")

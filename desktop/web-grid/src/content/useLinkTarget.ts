@@ -1,7 +1,7 @@
 import { computed, ref, shallowRef, watch } from "vue";
 import type { DocumentBridgeEntry, FileRevisionV2 } from "@/contracts";
 import { t } from "@/i18n";
-import { revisionLabel, supportsLinkContent } from "./linkVersions";
+import { hasRevisionGrant, revisionLabel, supportsLinkContent } from "./linkVersions";
 
 export function useLinkTarget(
   listRevisions: (document: DocumentBridgeEntry) => Promise<readonly FileRevisionV2[]>,
@@ -17,19 +17,23 @@ export function useLinkTarget(
   const historyLoading = ref(false);
   const historyError = ref<string | null>(null);
   const revisions = shallowRef<readonly FileRevisionV2[]>([]);
+  const revisionOptions = computed(() => revisions.value.map(item => {
+    const document = selectedDocument.value;
+    const current = item.revisionId === document?.effectiveRevisionId;
+    const mismatch = !supportsLinkContent(document, item);
+    return {
+      value: item.revisionId,
+      ...(mismatch ? { disabled: true } : {}),
+      label: [revisionLabel(item), mismatch && t("recordLinks.mimeMismatch"),
+        current && t("workspaceV2.fileTree.effective"), item.createdAt].filter(Boolean).join(" · "),
+    };
+  }));
   const selectedRevision = computed({
     get: () => revisionId.value,
     set: (value: string | null) => {
-      revisionId.value = revisions.value.some(item => item.revisionId === value) ? value : null;
+      revisionId.value = revisionOptions.value.some(option => option.value === value && !option.disabled) ? value : null;
     },
   });
-  const revisionOptions = computed(() => revisions.value.map(item => {
-    const current = item.revisionId === selectedDocument.value?.effectiveRevisionId;
-    return {
-      value: item.revisionId,
-      label: [revisionLabel(item), current && t("workspaceV2.fileTree.effective"), item.createdAt].filter(Boolean).join(" · "),
-    };
-  }));
 
   watch([selectedDocument, mode], async ([document, nextMode], _previous, onCleanup) => {
     // Retire even an A → B → A selection; a pin always requires an explicit fresh choice.
@@ -40,6 +44,10 @@ export function useLinkTarget(
     historyLoading.value = false;
     historyError.value = null;
     if (!document || !supportsLinkContent(document) || nextMode !== "revision") return;
+    if (!hasRevisionGrant(document)) {
+      historyError.value = t("recordLinks.noRevisionGrant");
+      return;
+    }
     if (!document.capabilities.includes("history") || !document.effectiveRevisionId) {
       historyError.value = t("recordLinks.historyUnavailable");
       return;
@@ -62,7 +70,7 @@ export function useLinkTarget(
     if (!document) return null;
     const { documentId } = document;
     if (mode.value === "follow") return { documentId, revisionId: null };
-    if (!supportsLinkContent(document)) return null;
+    if (!hasRevisionGrant(document) || !supportsLinkContent(document)) return null;
     return revisionId.value ? { documentId, revisionId: revisionId.value } : null;
   });
   return {

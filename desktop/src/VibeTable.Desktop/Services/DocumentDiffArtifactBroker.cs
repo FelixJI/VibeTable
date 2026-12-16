@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
@@ -48,6 +49,11 @@ internal sealed class DocumentDiffArtifactBroker : IDisposable
         "index/result.json.partial",
         "index/result.json",
     ];
+
+    // A disposed broker can hand off a busy Shell copy to the next broker in this process.
+    // Neither the owner PID nor a "closing" manifest alone authorizes a live-owner cleanup.
+    private static readonly ConcurrentDictionary<string, JsonElement> RetiredRevisionCopies =
+        new(StringComparer.OrdinalIgnoreCase);
 
     private readonly object _gate = new();
     private readonly string _root;
@@ -254,8 +260,20 @@ internal sealed class DocumentDiffArtifactBroker : IDisposable
                     IsReparsePoint(operationDirectory) ||
                     _operations.ContainsKey(operationId))
                     continue;
-                OperationState? state = ReadManifest(operationDirectory, operationId);
-                if (state is null || state.Manifest.State == "retained" || state.Manifest.ExpiresAt > _timeProvider.GetUtcNow())
+                bool handedOff = RetiredRevisionCopies.TryGetValue(operationDirectory, out JsonElement retired);
+                OperationState? state = ReadManifest(operationDirectory, operationId, handedOff ? retired : null);
+                if (state is null || state.Manifest.State == "retained")
+                    continue;
+                if (handedOff)
+                {
+                    if (state.Manifest.State != "closing" ||
+                        !RetiredRevisionCopies.TryRemove(new(operationDirectory, retired)))
+                        continue;
+                    if (!TryCleanup(state, writeClosingManifest: false))
+                        HandOffBusyRevision(state);
+                    continue;
+                }
+                if (state.Manifest.ExpiresAt > _timeProvider.GetUtcNow())
                     continue;
                 DocumentDiffOwnerLiveness liveness;
                 try
@@ -585,6 +603,19 @@ internal sealed class DocumentDiffArtifactBroker : IDisposable
         }
         if (TryCleanup(state, writeClosingManifest: true))
             _operations.Remove(state.Manifest.OperationId);
+        else if (_disposed && state.Completed)
+            HandOffBusyRevision(state);
+    }
+
+    private static void HandOffBusyRevision(OperationState state)
+    {
+        ArtifactManifest manifest = state.Manifest;
+        if (manifest.State == "closing" && manifest.Artifacts.Count == 1 &&
+            manifest.Artifacts.TryGetValue(KindName(DocumentDiffArtifactKind.RevisionCopy), out var copy) &&
+            File.Exists(ResolveKnownFile(state, copy.RelativePath)))
+        {
+            RetiredRevisionCopies.TryAdd(state.OperationDirectory, JsonSerializer.SerializeToElement(manifest, JsonOptions));
+        }
     }
 
     private void TryScheduledCleanup()
@@ -609,7 +640,7 @@ internal sealed class DocumentDiffArtifactBroker : IDisposable
         EnsureSafeDirectory(state.OperationDirectory, create: false);
     }
 
-    private OperationState? ReadManifest(string operationDirectory, Guid operationId)
+    private OperationState? ReadManifest(string operationDirectory, Guid operationId, JsonElement? expectedSnapshot)
     {
         string manifestPath = Path.Combine(operationDirectory, ManifestFileName);
         try
@@ -617,6 +648,9 @@ internal sealed class DocumentDiffArtifactBroker : IDisposable
             if (!File.Exists(manifestPath) || IsReparsePoint(manifestPath))
                 return null;
             using JsonDocument document = JsonDocument.Parse(File.ReadAllText(manifestPath));
+            // Reject substitutions before deserialization or fallback to a reported dead owner.
+            if (expectedSnapshot is { } snapshot && !JsonElement.DeepEquals(snapshot, document.RootElement))
+                return null;
             string[] expected =
             [
                 "version", "operationId", "workspaceId", "sessionEpoch",

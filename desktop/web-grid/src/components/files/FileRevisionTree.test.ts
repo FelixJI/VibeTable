@@ -282,6 +282,36 @@ describe("FileRevisionTree", () => {
     wrapper.unmount();
   });
 
+  it("keeps requested and keyboard focus inside this tree when references share revision IDs", async () => {
+    const references = document.createElement("ul");
+    for (const { revisionId } of revisions) {
+      const reference = document.createElement("li");
+      reference.dataset.revisionId = revisionId;
+      reference.tabIndex = -1;
+      references.append(reference);
+    }
+    document.body.append(references);
+    const wrapper = mount(FileRevisionTree, {
+      attachTo: document.body,
+      props: {
+        tree: { documentId, effectiveRevisionId: revisions[2]!.revisionId, revisions },
+        busy: false, requestedRevisionId: revisions[1]!.revisionId,
+      },
+    });
+    try {
+      await wrapper.vm.$nextTick();
+      const rows = wrapper.findAll('[role="treeitem"]');
+      expect(document.activeElement).toBe(rows[1]!.element);
+      await rows[1]!.trigger("keydown", { key: "ArrowDown" });
+      expect(document.activeElement).toBe(rows[2]!.element);
+      await rows[2]!.trigger("keydown", { key: "Home" });
+      expect(document.activeElement).toBe(rows[0]!.element);
+    } finally {
+      wrapper.unmount();
+      references.remove();
+    }
+  });
+
   it("reveals and focuses the exact historical revision requested by search", async () => {
     const scrollIntoView = vi.fn();
     Element.prototype.scrollIntoView = scrollIntoView;

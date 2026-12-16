@@ -8,7 +8,7 @@ import { t } from "@/i18n";
 import { defaultDocumentQuery } from "@/services/documentWorkspaceService";
 import type { DocumentEntry } from "@/stores/documentWorkspaceStore";
 import { ContentModelClientError, useContentModelService } from "./contentModelService";
-import { effectiveLabel, linkVersions, supportsLinkContent } from "./linkVersions";
+import { effectiveLabel, hasRevisionGrant, linkVersions, supportsLinkContent } from "./linkVersions";
 import { useLinkTarget } from "./useLinkTarget";
 
 const props = defineProps<{
@@ -72,7 +72,8 @@ function option(document: Document) {
 }
 
 function available(document: Document | undefined): boolean {
-  return document?.status === "active" && ["available", "remote"].includes(document.availability);
+  // A missing working copy does not break a link to the authority's immutable content.
+  return hasRevisionGrant(document) || (document?.status === "active" && ["available", "remote"].includes(document.availability));
 }
 
 function selectDocument(id: string | null): void {
@@ -112,6 +113,7 @@ async function loadCandidates(cursor: string | null): Promise<void> {
       entries.set(item.documentId, item);
       if (selectedDocument.value?.documentId === item.documentId &&
           (!available(item) || item.effectiveRevisionId !== selectedDocument.value.effectiveRevisionId ||
+            hasRevisionGrant(item) !== hasRevisionGrant(selectedDocument.value) ||
             item.relativePath !== selectedDocument.value.relativePath || item.extension !== selectedDocument.value.extension)) {
         selectedDocument.value = null;
       }
@@ -253,7 +255,7 @@ function changeRole(item: RecordDocumentLinkSnapshot, role: Role): void {
 function canChangeVersion(link: RecordDocumentLink): boolean {
   const document = documentsById.value.get(link.documentId);
   return target.value?.documentId === link.documentId && target.value.revisionId !== (link.revisionId ?? null) &&
-    available(document) && supportsLinkContent(document);
+    available(document) && supportsLinkContent(document) && (target.value.revisionId == null || hasRevisionGrant(document));
 }
 
 function changeVersion(item: RecordDocumentLinkSnapshot): void {
@@ -305,7 +307,7 @@ async function showVersion(link: RecordDocumentLink): Promise<void> {
 
 function canOpenContent(link: RecordDocumentLink): boolean {
   const cached = documentsById.value.get(link.documentId);
-  return !blocked.value && !candidateLoading.value && !fileStatusError.value && available(cached) && supportsLinkContent(cached);
+  return !blocked.value && !candidateLoading.value && !fileStatusError.value && hasRevisionGrant(cached) && supportsLinkContent(cached);
 }
 
 async function openContent(link: RecordDocumentLink): Promise<void> {
@@ -402,6 +404,9 @@ void refreshLinks();
       <NAlert v-if="historyError" type="error" data-testid="content-link-history-error">
         {{ t("recordLinks.historyFailed") }} {{ historyError }}
       </NAlert>
+      <NAlert v-else-if="revisionOptions.some(option => option.disabled)" type="warning" data-testid="content-link-mime-mismatch">
+        {{ t("recordLinks.mimeMismatchHint") }}
+      </NAlert>
     </template>
     <NTag v-if="search.trim()" size="small" :closable="opening === null" data-testid="content-link-search"
       @close="search = ''">{{ t("files.search") }} · {{ search.trim() }}</NTag>
@@ -429,6 +434,10 @@ void refreshLinks();
         type="warning" size="small" data-testid="content-link-status" :title="t('recordLinks.unsupportedHint')">
         {{ t("recordLinks.unsupported") }}
       </NTag>
+      <NTag v-else-if="available(documentsById.get(item.link.documentId)) && !hasRevisionGrant(documentsById.get(item.link.documentId))"
+        type="warning" size="small" data-testid="content-link-status">{{ t("recordLinks.noRevisionGrant") }}</NTag>
+      <NTag v-else-if="hasRevisionGrant(documentsById.get(item.link.documentId)) && documentsById.get(item.link.documentId)?.availability === 'missing'"
+        type="warning" size="small" data-testid="content-link-status">{{ t("recordLinks.workingCopyMissing") }}</NTag>
       <NTag v-else-if="!linksLoading && !linksError && !fileStatusError" data-testid="content-link-status"
         :type="available(documentsById.get(item.link.documentId)) ? 'success' : 'error'" size="small">
         {{ t(available(documentsById.get(item.link.documentId)) ? "recordLinks.active" : "recordLinks.broken") }}

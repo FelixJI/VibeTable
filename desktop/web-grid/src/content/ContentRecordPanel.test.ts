@@ -91,7 +91,7 @@ const activeDocument: DocumentEntry = {
   effectiveRevisionCreatedAt: "2026-08-12T00:00:00Z",
   formalVersion: 1,
   status: "active",
-  capabilities: ["open"],
+  capabilities: ["history", "diff", "open"],
 };
 const brokenDocument: DocumentEntry = {
   ...activeDocument,
@@ -101,12 +101,13 @@ const brokenDocument: DocumentEntry = {
   relativePath: "missing/旧附件.docx",
   availability: "missing",
   status: "deleted",
+  capabilities: ["history"],
 };
 
 const pinnedId = "33333333-3333-4333-8333-333333333333";
 const effectiveId = "44444444-4444-4444-8444-444444444444";
 const versioned: DocumentEntry = {
-  ...activeDocument, capabilities: ["open", "history"], effectiveRevisionId: effectiveId, versionLabel: "r2", formalVersion: null,
+  ...activeDocument, effectiveRevisionId: effectiveId, versionLabel: "r2", formalVersion: null,
 };
 const tree: FileRevisionTreeProjection = {
   documentId: versioned.documentId, effectiveRevisionId: effectiveId,
@@ -737,6 +738,44 @@ describe("ContentRecordPanel", () => {
     panel.unmount();
   });
 
+  it("opens authoritative content without a working copy, but never with only local open permission", async () => {
+    const { documentId } = versioned;
+    const initial = link("following", documentId, "cas-1");
+    const pinned = { ...initial, link: { ...initial.link, linkId: "fixed", revisionId: pinnedId } };
+    let document: DocumentEntry = { ...versioned, availability: "missing", capabilities: ["history", "diff", "relink"] };
+    const request = host({ links: [initial, pinned], documents: () => [document] });
+    const panel = mountPanel();
+    const { get, selector, choose } = linkControls(panel);
+    await flushPromises();
+    expect(panel.find(selector("repair")).exists()).toBe(false);
+    for (const [id, mode, revisionId] of [["following", "effective", effectiveId], ["fixed", "revision", pinnedId]] as const) {
+      const card = get(id);
+      expect(card.get(selector("status")).text()).toContain("本地工作文件缺失");
+      document = { ...document, entryHandle: `fresh-${id}` };
+      await card.get(selector("open-content")).trigger("click");
+      await flushPromises();
+      expect(request).toHaveBeenLastCalledWith("document.openRequested", { entryHandle: `fresh-${id}`, mode, documentId, revisionId });
+    }
+    // The cached grant is not sufficient when the exact requery no longer grants diff.
+    document = { ...versioned, capabilities: ["history", "open"] };
+    await get("fixed").get(selector("open-content")).trigger("click");
+    await flushPromises();
+    expect(get("open-error").text()).toContain("无法打开固定修订");
+    expect(get("open-error").text()).toContain("未获版本读取授权");
+    await panel.get('[data-testid="content-links-refresh"]').trigger("click");
+    await flushPromises();
+    for (const id of ["following", "fixed"]) {
+      expect(get(id).get(selector("status")).text()).toContain("未获版本读取授权");
+      expect(get(id).get(selector("open-content")).attributes("disabled")).toBeDefined();
+    }
+    await choose("document", documentId);
+    await choose("mode", "revision");
+    expect(get("history-error").text()).toContain("未获版本读取授权");
+    expect(get("create").attributes("disabled")).toBeDefined();
+    expect(request.mock.calls.filter(([method]) => method === "document.openRequested")).toHaveLength(2);
+    panel.unmount();
+  });
+
   it("reauthorizes the exact UUID after later batches and search revoke earlier handles", async () => {
     const first = link("first", versioned.documentId, "cas");
     const more = Array.from({ length: 10 }, (_, i) => ({
@@ -979,6 +1018,43 @@ describe("ContentRecordPanel", () => {
       expectedRevision: "link-2", link: { ...expected, role: "source", revisionId: null },
     }));
     expect(readTree).toHaveBeenCalledTimes(1);
+    panel.unmount();
+  });
+
+  it("blocks a text upgrade of a PDF for pin, switch and repair without blocking an older PDF revision", async () => {
+    const document = { ...versioned, displayName: "proof.pdf", relativePath: "proof.pdf", mimeType: "text/plain" };
+    const mixed = { ...tree, revisions: [tree.revisions[0]!, { ...tree.revisions[1]!, mimeType: "text/plain; charset=utf-8" }] };
+    setWorkspaceV2UiPort({ request: vi.fn(async () => mixed) as WorkspaceV2UiPort["request"] });
+    const request = host({ documents: () => [document, brokenDocument], links: [
+      link("following", document.documentId, "cas"), link("broken", brokenDocument.documentId, "old"),
+    ] });
+    const panel = mountPanel();
+    const { choose, get, select, selector } = linkControls(panel);
+    await flushPromises();
+    await choose("document", document.documentId);
+    await choose("mode", "revision");
+    expect(get("mime-mismatch").text()).toContain("内容类型与文件扩展名不匹配");
+    expect(select("revision").props("options")).toEqual([
+      { value: pinnedId, label: expect.stringContaining("V1") },
+      { value: effectiveId, disabled: true, label: expect.stringContaining("格式不匹配，无法固定") },
+    ]);
+    await choose("revision", effectiveId);
+    expect(get("create").attributes("disabled")).toBeDefined();
+    expect(get("repair").attributes("disabled")).toBeDefined();
+    expect(panel.find(selector("change-version")).exists()).toBe(false);
+    await choose("revision", pinnedId);
+    expect(get("create").attributes("disabled")).toBeUndefined();
+    expect(get("repair").attributes("disabled")).toBeUndefined();
+    await get("change-version").trigger("click");
+    await flushPromises();
+    expect(request).toHaveBeenCalledWith("recordDocumentLink.commit", expect.objectContaining({
+      expectedRevision: "cas", link: expect.objectContaining({ revisionId: pinnedId }),
+    }));
+    await get("following").get(selector("open-content")).trigger("click");
+    await flushPromises();
+    expect(request).toHaveBeenLastCalledWith("document.openRequested", {
+      mode: "revision", entryHandle: document.entryHandle, documentId: document.documentId, revisionId: pinnedId,
+    });
     panel.unmount();
   });
 

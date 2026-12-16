@@ -4,15 +4,37 @@ import type { FileRevisionTreeProjection } from "@/contracts/workspaceV2Bridge";
 import { t } from "@/i18n";
 import type { DocumentEntry } from "@/stores/documentWorkspaceStore";
 
-const contentExtensions = new Set([
-  ".pdf", ".docx", ".xlsx", ".pptx", ".txt", ".csv", ".png", ".jpg", ".jpeg", ".md", ".json",
+// Mirror WorkspaceDocumentOsAdapter.MimeTypeFor and its revision-only Markdown/JSON cases.
+const contentTypes = new Map([
+  [".pdf", "application/pdf"],
+  [".docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"],
+  [".xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"],
+  [".pptx", "application/vnd.openxmlformats-officedocument.presentationml.presentation"],
+  [".txt", "text/plain"], [".csv", "text/csv"], [".md", "text/markdown"], [".json", "application/json"],
+  [".png", "image/png"], [".jpg", "image/jpeg"], [".jpeg", "image/jpeg"],
 ]);
 
-export function supportsLinkContent(document: DocumentBridgeEntry | DocumentEntry | undefined): boolean {
+type LinkDocument = DocumentBridgeEntry | DocumentEntry;
+
+export function hasRevisionGrant(document: LinkDocument | undefined): boolean {
+  return document?.status === "active" && ["available", "remote", "missing"].includes(document.availability) &&
+    Array.isArray(document.capabilities) && document.capabilities.includes("diff");
+}
+
+export function supportsLinkContent(
+  document: Pick<LinkDocument, "extension" | "relativePath"> | null | undefined,
+  revision?: Pick<FileRevisionV2, "mimeType">,
+): boolean {
   if (!document || typeof document.extension !== "string" || typeof document.relativePath !== "string") return false;
   const extension = document.extension.toLowerCase();
   const suffix = extension.startsWith(".") ? extension : `.${extension}`;
-  return contentExtensions.has(suffix) && document.relativePath.toLowerCase().endsWith(suffix);
+  const expected = contentTypes.get(suffix);
+  if (!expected || !document.relativePath.toLowerCase().endsWith(suffix)) return false;
+  // An upgrade may have a different MIME than an older, still readable pin.
+  if (!revision) return true;
+  const mime = revision.mimeType.split(";", 1)[0]?.trim().toLowerCase();
+  return mime === expected || mime === "application/octet-stream" ||
+    (mime === "text/plain" && [".md", ".json", ".csv"].includes(suffix));
 }
 
 export function revisionLabel(revision: FileRevisionV2): string {

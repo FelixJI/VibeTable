@@ -1246,6 +1246,9 @@ func (service *Service) ValidateDocumentLink(ctx context.Context, workspaceID, d
 	if revision == nil || revision.DocumentID != documentID {
 		return ErrRevisionNotFound
 	}
+	if revisionID != nil && !canPinRevision(document.RelativePath, revision.MimeType) {
+		return errors.New("file_history.unsupported_revision_type")
+	}
 	reader, err := service.repository.Open(ctx, revision.ObjectID)
 	if err != nil {
 		return err
@@ -1254,6 +1257,25 @@ func (service *Service) ValidateDocumentLink(ctx context.Context, workspaceID, d
 	// object against its revision without materializing it or opening the leaf.
 	verifyErr := copyAndVerifyContent(io.Discard, reader, revision.Size, revision.ContentHash)
 	return errors.Join(verifyErr, reader.Close(), ctx.Err())
+}
+
+// Use the selected object's type, not the latest upload's. A format change
+// can leave the original path intact. Following links remain valid locators.
+var linkMediaTypes = map[string]string{
+	".pdf":  "application/pdf",
+	".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+	".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+	".pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+	".txt":  "text/plain", ".md": "text/markdown", ".json": "application/json", ".csv": "text/csv",
+	".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
+}
+
+func canPinRevision(relativePath, contentType string) bool {
+	ext := strings.ToLower(path.Ext(relativePath))
+	expected, supported := linkMediaTypes[ext]
+	actual, _, err := mime.ParseMediaType(contentType)
+	return supported && err == nil && (actual == expected || actual == "application/octet-stream" ||
+		(actual == "text/plain" && (ext == ".md" || ext == ".json" || ext == ".csv")))
 }
 
 // OpenRevision exposes one immutable revision to derived consumers such as

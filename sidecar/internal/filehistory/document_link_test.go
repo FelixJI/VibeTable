@@ -76,3 +76,24 @@ func TestDocumentLinkValidatesSelectedObjectAndWorkspace(t *testing.T) {
 	check(ctx, testWorkspaceID, pin, ErrDocumentDeleted)
 	check(ctx, testWorkspaceID, nil, ErrDocumentDeleted)
 }
+
+func TestPinRequiresSelectedRevisionTypeToMatchDocument(t *testing.T) {
+	f := newHistoryFixture(t)
+	ctx := t.Context()
+	first, err := f.service.Save(ctx, SaveRequest{Token: f.token, DocumentID: testDocumentOne, Path: "proof.PDF", Kind: RevisionFormal, Content: []byte("original"), MimeType: "application/pdf", CreatedBy: "test-user", DeviceID: testDeviceID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	next, err := f.save(ctx, SaveRequest{Token: f.token, DocumentID: testDocumentOne, ExpectedEffectiveRevision: &first.Revision.RevisionID, Kind: RevisionFormal, Content: []byte("plain text")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.service.ValidateDocumentLink(ctx, testWorkspaceID, testDocumentOne, &next.Revision.RevisionID); err == nil {
+		t.Fatal("accepted a text revision as PDF")
+	}
+	for _, target := range []*string{nil, &first.Revision.RevisionID} {
+		if err := f.service.ValidateDocumentLink(ctx, testWorkspaceID, testDocumentOne, target); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
