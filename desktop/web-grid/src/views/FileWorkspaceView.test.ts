@@ -98,6 +98,25 @@ describe("FileWorkspaceView", () => {
     wrapper.unmount();
   });
 
+  it("allows provisional material edits but blocks read-only and switching sessions", async () => {
+    const session = useWorkspaceSessionStore();
+    session.configureCapabilities(["workspace.session.v2"]);
+    session.sessionState = "openedProvisional";
+    session.provisional = true;
+    const wrapper = mount(FileWorkspaceView, { props: { workspaceScope: "mirror:1" } });
+    const readOnly = () => wrapper.getComponent(DocumentInspector).props("readOnly");
+    await flushPromises();
+    expect(readOnly()).toBe(false);
+    session.sessionState = "switching";
+    await flushPromises();
+    expect(readOnly()).toBe(true);
+    session.sessionState = "openedReadOnly";
+    session.provisional = false;
+    await flushPromises();
+    expect(readOnly()).toBe(true);
+    wrapper.unmount();
+  });
+
   it("keeps the last valid folders after a malformed refresh", async () => {
     const session = useWorkspaceSessionStore();
     session.configureCapabilities(["workspace.session.v2", "fileHistory.tree.v2"]);

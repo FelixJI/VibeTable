@@ -323,7 +323,7 @@ export const messages: Record<string, string> = {
   "materials.saved": "已保存同版材料。",
   "materials.deleted": "已删除材料组，文件和记录引用未改变。",
   "materials.conflict": "材料组已被他人更改或移除。已请求刷新，请核对后重新操作。",
-  "materials.changed": "文件列表已更新，已选修订保持不变。请取消编辑并刷新后复核。",
+  "materials.changed": "文件列表已更新，已选修订保持不变。取消编辑后将刷新材料状态，请复核。",
   "materials.unconfirmed": "未收到匹配的操作结果，请刷新核对。",
   "materials.writeFailed": "材料组操作失败。",
   "recordLinks.references": "被记录引用",

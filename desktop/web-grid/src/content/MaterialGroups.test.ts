@@ -200,6 +200,36 @@ describe("version materials in the document inspector", () => {
     wrapper.unmount();
   });
 
+  it("keeps invalidation through edits and reloads authority on cancel", async () => {
+    const { request } = host();
+    const { wrapper, choose } = inspector();
+    await click("groups-toggle");
+    await click("group-edit");
+    await wrapper.setProps({ entry: { ...entry, entryHandle: "refreshed" } });
+    await choose("edit-purpose", "supporting", 1);
+    expect(get("changed").text()).toContain("文件列表已更新");
+    request.mockResolvedValueOnce({ total: 1, items: [snapshot] })
+      .mockResolvedValueOnce({ entries: [entry, signed], nextCursor: null });
+    await click("cancel");
+    expect(body().find(selector("changed")).exists()).toBe(false);
+    expect(row(2).get(selector("status")).text()).toContain("文件已移除");
+    expect(request.mock.calls.some(([name]) => name === "materialGroup.commit")).toBe(false);
+    wrapper.unmount();
+  });
+
+  it("reports history failure separately from unsupported formats and recovers on refresh", async () => {
+    const { readTree } = host();
+    readTree.mockRejectedValueOnce(new Error("timeout"));
+    const { wrapper } = inspector();
+    await click("groups-toggle");
+    expect(row(1).get(selector("status")).text()).toContain("无法读取修订历史");
+    expect(row(1).get(selector("open")).attributes("disabled")).toBeDefined();
+    await click("refresh");
+    expect(row(1).get(selector("version")).text()).toContain("V1");
+    expect(row(1).get(selector("open")).attributes("disabled")).toBeUndefined();
+    wrapper.unmount();
+  });
+
   it("preserves edits when a member disappears between selection and save", async () => {
     const { request } = host();
     const { wrapper } = inspector();

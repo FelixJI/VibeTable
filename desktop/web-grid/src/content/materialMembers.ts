@@ -50,8 +50,8 @@ export function describeMember(member: MaterialMember, file: MaterialFile | unde
   else if (!active) status = t("materials.missing");
   else if (missingRevision) status = t("recordLinks.revisionUnavailable");
   else if (!hasRevisionGrant(doc)) status = t("recordLinks.noRevisionGrant");
-  else if (!compatible) status = t("recordLinks.unsupported");
   else if (file?.historyError) status = `${t("recordLinks.historyFailed")} ${file.historyError}`;
+  else if (!compatible) status = t("recordLinks.unsupported");
   else if (doc.availability === "missing") status = t("recordLinks.workingCopyMissing");
   return {
     member, version, status, canLocate, canOpen, unavailable: !active || missingRevision, path: doc?.relativePath ?? member.documentId,

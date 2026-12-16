@@ -28,6 +28,7 @@ const saving = ref(false);
 const opening = ref<string | null>(null);
 const blocked = computed(() => loading.value || saving.value || opening.value !== null);
 const panel = ref<HTMLElement | null>(null);
+const projectionChanged = ref(false);
 const failure = ref("");
 const lookupFailure = ref("");
 const operationError = ref("");
@@ -92,6 +93,7 @@ function remember(document: DocumentBridgeEntry, revisions?: readonly FileRevisi
 async function readPage(start: number): Promise<void> {
   const request = ++generation;
   const current = () => !disposed && request === generation;
+  projectionChanged.value = false;
   loading.value = true;
   failure.value = lookupFailure.value = "";
   items.value = [];
@@ -159,6 +161,12 @@ function resetEditor(): void {
   deleting.value = null;
 }
 
+function cancelEdit(): void {
+  resetEditor();
+  clearFeedback();
+  if (projectionChanged.value) void readPage(offset.value);
+}
+
 function replaceMembers(members: readonly MaterialMember[]): void {
   const group = draft.value;
   if (!group || blocked.value || props.readOnly || deleting.value) return;
@@ -223,6 +231,7 @@ async function write(removeGroup = false): Promise<void> {
     }
   } finally {
     if (!disposed) saving.value = false;
+    if (!disposed && !draft.value && projectionChanged.value) void readPage(offset.value);
   }
 }
 
@@ -247,9 +256,9 @@ async function open(member: MaterialMember): Promise<void> {
 
 // A shared list refresh is invalidation, not evidence that an off-page member is missing.
 watch(() => props.entry, () => {
-  if (disposed || saving.value) return;
-  if (draft.value) {
-    operationError.value = t("materials.changed");
+  if (disposed) return;
+  if (draft.value || saving.value) {
+    projectionChanged.value = true;
     return;
   }
   opening.value = null;
@@ -275,6 +284,7 @@ void readPage(0);
       <small>{{ t("materials.hint") }}</small>
       <small v-if="readOnly">{{ t("materials.readOnly") }}</small>
       <NAlert v-if="success" type="success" role="status" data-testid="material-success">{{ success }}</NAlert>
+      <NAlert v-if="projectionChanged" type="warning" role="status" data-testid="material-changed">{{ t("materials.changed") }}</NAlert>
       <NAlert v-if="operationError" type="error" role="alert" data-testid="material-error">{{ operationError }}</NAlert>
       <NAlert v-if="failure" type="error" role="alert">{{ t("materials.readFailed") }} {{ failure }}</NAlert>
       <NAlert v-if="lookupFailure" type="warning" role="alert">{{ t("recordLinks.readFilesFailed") }} {{ lookupFailure }}</NAlert>
@@ -356,7 +366,7 @@ void readPage(0);
     </section>
     <template #footer>
       <div v-if="draft" class="actions">
-        <NButton size="small" :disabled="blocked" data-testid="material-cancel" @click="resetEditor(); clearFeedback()">{{ t("common.cancel") }}</NButton>
+        <NButton size="small" :disabled="blocked" data-testid="material-cancel" @click="cancelEdit">{{ t("common.cancel") }}</NButton>
         <NButton size="small" type="primary" data-testid="material-group-save" :disabled="!canSave" :loading="saving"
           @click="write()">{{ t("common.save") }}</NButton>
       </div>

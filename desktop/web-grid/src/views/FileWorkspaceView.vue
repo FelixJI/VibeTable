@@ -661,7 +661,7 @@ watch(
         :active-tab="store.inspectorTab"
         :busy="protection.busyOperation !== null"
         :workspace-scope="props.workspaceScope"
-        :read-only="session.enabled && !session.writable"
+        :read-only="session.enabled && (session.isTransitioning || !(session.writable || session.provisional))"
         :revision-tree="currentRevisionTree"
         :history-loading="historyTreeLoading"
         :requested-revision-id="props.requestedRevisionId"
