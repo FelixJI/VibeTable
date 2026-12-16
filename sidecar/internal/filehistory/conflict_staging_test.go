@@ -502,3 +502,55 @@ func TestConflictApplyRollsBackHeadWhenAuditPublicationFails(t *testing.T) {
 		)
 	}
 }
+
+func TestConflictPinRecheckedUnderCoordinatorBeforeExternalCommit(t *testing.T) {
+	ctx := context.Background()
+	service, _, store, token := newPersistentConflictFixture(t)
+	defer store.Close()
+	initial, err := service.Save(ctx, SaveRequest{Token: token, DocumentID: testDocumentOne, Path: "signed.pdf", Kind: RevisionFormal, Content: []byte("signed"), MimeType: "application/pdf", CreatedBy: "test", DeviceID: testDeviceID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pin := ConflictPin{DocumentID: testDocumentOne, RevisionID: initial.Revision.RevisionID}
+	if err := service.ValidateConflictPin(ctx, pin, nil); err != nil {
+		t.Fatal(err)
+	}
+	applier, err := NewConflictApplier(service, store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prepare := func(id string, selections []ConflictSelection) ConflictStage {
+		stage, err := applier.Prepare(ctx, ConflictStage{OperationID: id, PlanID: id, Selections: selections, RequiredPins: []ConflictPin{pin}, External: json.RawMessage(`{"formatVersion":1}`), OperationReceipt: conflictOperationReceipt(id, []string{"local", "replica"}), RecoverySnapshotIDs: []string{"local", "replica"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return stage
+	}
+	stage := prepare("bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", nil)
+	if _, err := service.Delete(ctx, token, testDocumentOne, &pin.RevisionID); err != nil {
+		t.Fatal(err)
+	}
+	calls := 0
+	publish := func(context.Context, writecoordinator.WriteIntent, ConflictStage) (ExternalApplyResult, error) {
+		calls++
+		return ExternalApplyResult{}, nil
+	}
+	if _, err = applier.CommitWith(ctx, stage.StageID, publish); !errors.Is(err, ErrDocumentDeleted) || calls != 0 {
+		t.Fatalf("stale pin published: %v, calls=%d", err, calls)
+	}
+	restore := map[string]bool{testDocumentOne: false}
+	if err = service.ValidateConflictPin(ctx, pin, restore); err != nil {
+		t.Fatal(err)
+	}
+	unknown := ConflictPin{DocumentID: testDocumentOne, RevisionID: "11111111-1111-4111-8111-111111111111"}
+	if err = service.ValidateConflictPin(ctx, unknown, restore); !errors.Is(err, ErrRevisionNotFound) {
+		t.Fatalf("missing pin accepted: %v", err)
+	}
+	stage = prepare("cccccccc-cccc-4ccc-8ccc-cccccccccccc", []ConflictSelection{{DocumentID: testDocumentOne, ExpectedDeleted: true, ExpectedPath: "signed.pdf", ExpectedObjectID: initial.Revision.ObjectID, ChosenPath: "signed.pdf", ChosenObjectID: initial.Revision.ObjectID, ChosenMimeType: "application/pdf"}})
+	if _, err = applier.CommitWith(ctx, stage.StageID, publish); err != nil || calls != 1 {
+		t.Fatalf("restoring original pin: %v, calls=%d", err, calls)
+	}
+	if err = service.ValidateDocumentLink(ctx, testWorkspaceID, testDocumentOne, &pin.RevisionID, true); err != nil {
+		t.Fatal(err)
+	}
+}

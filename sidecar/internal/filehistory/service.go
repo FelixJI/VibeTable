@@ -1249,8 +1249,14 @@ func (service *Service) ValidateDocumentLink(ctx context.Context, workspaceID, d
 	}
 	service.mu.RLock()
 	defer service.mu.RUnlock()
-	document, ok := service.documents[documentID]
-	if !ok || document.DocumentID != documentID || document.WorkspaceID != workspaceID || workspaceID != service.coordinatorWorkspaceID() {
+	if workspaceID != service.coordinatorWorkspaceID() {
+		return ErrDocumentNotFound
+	}
+	return service.validateLinkTarget(ctx, service.documents[documentID], workspaceID, documentID, revisionID, unchangedPin)
+}
+
+func (service *Service) validateLinkTarget(ctx context.Context, document Document, workspaceID, documentID string, revisionID *string, unchangedPin bool) error {
+	if document.DocumentID == "" || document.DocumentID != documentID || document.WorkspaceID != workspaceID {
 		return ErrDocumentNotFound
 	}
 	if document.Status != DocumentActive {

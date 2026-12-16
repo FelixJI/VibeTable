@@ -1262,13 +1262,11 @@ func (appender *workspaceConflictAppender) Stage(
 		return conflictresolution.ApplyStage{},
 			conflictresolution.ErrApplyUnproven
 	}
-	diagnostics, err := appender.validateMaterialChoice(ctx, changes)
+	pins, err := appender.materialChoicePins(ctx, changes)
 	if err != nil {
 		return conflictresolution.ApplyStage{}, err
 	}
-	if len(diagnostics) > 0 {
-		return conflictresolution.ApplyStage{}, conflictresolution.ErrResolutionInvalid
-	}
+
 	selections := make(
 		[]filehistory.ConflictSelection, 0, len(changes),
 	)
@@ -1401,6 +1399,7 @@ func (appender *workspaceConflictAppender) Stage(
 			PlanID:              planID,
 			OperationID:         operationID,
 			Selections:          selections,
+			RequiredPins:        pins,
 			Copies:              copies,
 			RecoverySnapshotIDs: recoveryIDs,
 			OperationReceipt:    receipt,
