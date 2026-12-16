@@ -84,7 +84,7 @@ describe("lookup provenance controller", () => {
     const controller = createLookupProvenanceController({
       readPage: vi.fn(), selectTable: vi.fn(), navigateTables: vi.fn(), queryRecord: vi.fn(),
       getCurrentTable: () => "customers", getSchemaContext: () => schema.value,
-      referenceQuery: { ready: () => true, run, reportFailure },
+      referenceQuery: { active: () => true, ready: () => true, run, reportFailure },
       getRows: () => [], getGrid: () => null, getColumns: () => [],
       openContent: vi.fn(), openAttachment: vi.fn(), reportLocated: vi.fn(),
       reportFiltered: vi.fn(), errorMessage: String,
@@ -101,6 +101,8 @@ describe("lookup provenance controller", () => {
     expect(run).not.toHaveBeenCalled();
     await locate();
     expect(run).toHaveBeenCalledWith("id", "one", expect.any(Function));
+    await controller.dispatch({ type: "source.navigate", source: source("two") });
+    expect(run).toHaveBeenLastCalledWith("id", "two", expect.any(Function));
   });
 
   it("owns cross-table query, grid location, and content opening as one transition", async () => {

@@ -736,6 +736,7 @@ const lookupProvenance = createLookupProvenanceController({
     },
   }),
   referenceQuery: {
+    active: table => referenceGridTable.value === table,
     ready: () => referenceQueryReady.value,
     run: readDocumentReference,
     reportFailure: reason => {
@@ -886,7 +887,7 @@ watch(
     if (sequence <= previous) return;
     message.success(t("history.restoreSuccess"));
     // A server restore is a new revision, never a local Ctrl+Z history entry.
-    tableService.refresh();
+    refreshTable();
     revisionHistoryService.refresh();
   },
 );
@@ -1456,16 +1457,17 @@ function locateLinkedDocument(documentId: string): void {
 }
 
 function clearReferenceGrid(restore = true): void {
+  if (restore && referenceRestore !== null) return;
   const tableId = referenceGridTable.value;
   const scope = recordLinkScope.value;
   const hadExactQuery = referenceRead !== null;
   if (tableId === null && referenceRestore === null) return;
-  referenceGridTable.value = null;
   gridHost.value?.clearLocatedRow();
   referenceRead = null;
   referenceRestore = null;
   void lookupProvenance.dispatch({ type: "reference.retire" });
   if (!restore || !hadExactQuery || !scope || workspace.currentTable !== tableId) {
+    referenceGridTable.value = null;
     authoritativeLookups.setQueryOverride(undefined);
     return;
   }
@@ -1473,13 +1475,19 @@ function clearReferenceGrid(restore = true): void {
   referenceRestore = restoration;
   authoritativeLookups.setQueryOverride(null);
   const isCurrent = () => referenceRestore === restoration && recordLinkScope.value === scope
-    && workspace.currentTable === tableId && referenceGridTable.value === null;
+    && workspace.currentTable === tableId && referenceGridTable.value === tableId;
   void tableService.reloadCurrentQuery({ query: viewQuery.toQuery(), isCurrent }).then(result => {
     if (!isCurrent()) return;
     referenceRestore = null;
+    if (result !== "applied") {
+      // Keep export guarded until a normal page has actually replaced the located row.
+      referenceRead = restoration;
+      if (result === "failed") message.warning(t("recordLinks.restoreViewFailed"));
+      return;
+    }
+    referenceGridTable.value = null;
     authoritativeLookups.setQueryOverride(undefined);
-    if (result === "applied") void authoritativeLookups.refresh();
-    else if (result === "failed") message.warning(t("recordLinks.restoreViewFailed"));
+    void authoritativeLookups.refresh();
   });
 }
 
@@ -1655,7 +1663,7 @@ useKeyboard({
   onDelete: () => void tableInteractions.dispatch({ type: "keyboard.delete" }),
   onSelectAll: () => void tableInteractions.dispatch({ type: "keyboard.selectAll" }),
   onEditCell: () => void tableInteractions.dispatch({ type: "keyboard.editCell" }),
-  onRefresh: () => tableService.refresh(),
+  onRefresh: refreshTable,
   onNewTable: () => {
     admin.openCreate();
     ui.openCreate();
@@ -1768,8 +1776,8 @@ onBeforeUnmount(() => pluginPrintScope.dispose());
                 :workspace-key="workspaceSession.activeWorkspaceId ?? ''"
                 :error="presetViews.error"
                 :import-disabled="dataIoBusy || !canImportTableData"
-                :export-disabled="dataIoBusy || !canExportTableData"
-                @export-data="exportTableData"
+                :export-disabled="dataIoBusy || !canExportTableData || referenceGridTable !== null"
+                @export-data="referenceGridTable === null && exportTableData($event)"
                 :date-fields="dateFieldOptions"
                 :title-fields="titleFieldOptions"
                 :group-fields="groupFieldOptions"
@@ -1912,6 +1920,7 @@ onBeforeUnmount(() => pluginPrintScope.dispose());
                 size="small" data-testid="document-reference-exit" @click="clearReferenceGrid()">
                 {{ t("recordLinks.restoreView") }}
               </NButton>
+              <small v-if="referenceGridTable !== null">{{ t("recordLinks.exportHint") }}</small>
               <GridHost
                 ref="gridHost"
                 v-show="activeViewKind === 'table' && !fieldManagementOpen"
@@ -2333,7 +2342,7 @@ onBeforeUnmount(() => pluginPrintScope.dispose());
       @confirm="tableInteractions.dispatch({ type: 'table.delete' })"
       @cancel="tableInteractions.dispatch({ type: 'table.cancelDelete' })"
     />
-    <ShortcutsView />
+    <ShortcutsView :locating-record="referenceGridTable !== null" />
     <RevisionHistoryDrawer
       :field-options="historyFieldOptions"
       :named-revisions="namedRevisions.state"

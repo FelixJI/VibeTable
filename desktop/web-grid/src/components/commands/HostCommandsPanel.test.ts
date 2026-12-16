@@ -68,6 +68,20 @@ describe("Host commands product panel", () => {
     wrapper.getComponent(NPopconfirm).vm.$emit("positive-click"); await flushPromises();
     expect(saved).toHaveLength(0); expect(wrapper.find('[data-testid="shortcut-row"]').exists()).toBe(false);
   });
+  it("blocks both export entry points during temporary record navigation", async () => {
+    open();
+    const wrapper = await panel();
+    await wrapper.get('[data-testid="shortcut-label"] input').setValue("Query export");
+    await wrapper.get('[data-testid="shortcut-save"]').trigger("click");
+    await flushPromises();
+    await wrapper.setProps({ locatingRecord: true });
+    for (const id of ["command-run", "shortcut-launch"]) {
+      expect(wrapper.get(`[data-testid="${id}"]`).attributes("disabled")).toBeDefined();
+    }
+    await wrapper.setProps({ locatingRecord: false });
+    expect(wrapper.get('[data-testid="command-run"]').attributes("disabled")).toBeUndefined();
+  });
+
   it("runs the current filtered query without accepting or persisting a path/grant", async () => {
     open();
     const view = useViewQueryStore();

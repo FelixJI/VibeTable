@@ -5258,7 +5258,9 @@ describe("WorkspaceView", () => {
     if (initialTable === "customers") {
       expect(viewQuery.filters).toEqual(filters);
       expect(viewQuery.sorts).toEqual(sorts);
-      await wrapper.get('[data-testid="document-reference-exit"]').trigger("click");
+      expect(wrapper.getComponent(DataSourceViewBar).props("exportDisabled")).toBe(true);
+      fireKey("r", { ctrlKey: true });
+      await flushPromises();
       const restore = posted.filter(message => message.type === "table.queryRequested" && message.requestId).at(-1)!;
       expect(restore.requestId).not.toBe(request.requestId);
       expect(restore.payload).toMatchObject({ table: "customers", query: { filters, sorts } });

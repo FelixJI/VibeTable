@@ -63,6 +63,7 @@ export interface LookupProvenanceDependencies {
   readonly navigateTables: () => void;
   readonly queryRecord: (collection: string, primaryKey: string, itemId: string) => void;
   readonly referenceQuery?: {
+    readonly active: (collection: string) => boolean;
     readonly ready: () => boolean;
     readonly run: (primaryKey: string, itemId: string, isCurrent: () => boolean) => Promise<"applied" | "failed" | "retired">;
     readonly reportFailure: (reason: "failed" | "missing") => void;
@@ -152,7 +153,10 @@ export function createLookupProvenanceController(
   }
 
   function locate(target: LookupNavigationTarget): void {
-    navigation = { ...target, rowsAtQuery: null, awaitingReferenceQuery: false, locating: false };
+    // A self-relation from a located row replaces the temporary query too.
+    const open = target.open === "locate" && dependencies.referenceQuery?.active(target.source.collection)
+      ? "documentReference" : target.open;
+    navigation = { ...target, open, rowsAtQuery: null, awaitingReferenceQuery: false, locating: false };
     if (dependencies.getCurrentTable() !== target.source.collection) {
       dependencies.selectTable(target.source.collection);
     }

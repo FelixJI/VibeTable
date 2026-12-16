@@ -8,6 +8,7 @@ import { useViewQueryStore } from "@/stores/viewQueryStore";
 import type { ExportFormat, ExportResult, HostShortcut, HostExportParameters } from "@/contracts";
 import { t } from "@/i18n";
 
+const props = defineProps<{ locatingRecord?: boolean }>();
 const bridge = useHostBridge();
 const session = useWorkspaceSessionStore();
 const workspace = useWorkspaceStore();
@@ -26,7 +27,7 @@ const hasExport = ref(false);
 let generation = 0;
 onScopeDispose(() => { generation++; });
 const selected = computed(() => shortcuts.value.find(item => item.shortcutId === selectedId.value));
-const canExport = computed(() => ready.value && !!workspace.currentTable && hasExport.value);
+const canExport = computed(() => ready.value && !!workspace.currentTable && hasExport.value && !props.locatingRecord);
 const targetOptions = computed(() => [
   { label: t("commands.exportTarget"), value: "built-in-command" },
   { label: t("commands.urlTarget"), value: "url" },
@@ -111,6 +112,7 @@ watch([ready, () => session.activeWorkspaceId, () => session.sessionEpoch, () =>
     <header><h3>{{ t('commands.title') }}</h3><NButton size="small" data-testid="shortcut-new" :disabled="busy || !ready" @click="clearDraft">{{ t('commands.new') }}</NButton></header>
     <p>{{ t('commands.description') }}</p>
     <NAlert v-if="!ready" type="info">{{ t('commands.openWorkspace') }}</NAlert>
+    <NAlert v-else-if="locatingRecord" type="info">{{ t("recordLinks.exportHint") }}</NAlert>
     <div class="command-run">
       <NSelect v-model:value="format" :options="[{label:'CSV',value:'csv'},{label:'Excel',value:'xlsx'}]" :disabled="busy" :aria-label="t('commands.format')" />
       <NButton :disabled="busy || !canExport" data-testid="command-run" @click="act('run')">{{ t('commands.export') }}</NButton>
