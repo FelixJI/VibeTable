@@ -500,6 +500,34 @@ describe("ContentRecordPanel", () => {
     reopenedPanel.unmount();
   });
 
+  it("keeps a remote filter visible and removable after closing and reopening the picker", async () => {
+    host();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const wrapper = mountPanel({ documents: [] }, document.body);
+    try {
+      await flushPromises();
+      const select = wrapper.findAllComponents(NSelect).find(node => node.attributes("data-testid") === "content-link-document")!;
+      const picker = wrapper.get('[data-testid="content-link-document"]');
+      await picker.get(".n-base-selection").trigger("click");
+      await picker.get("input").setValue("missing/");
+      await vi.advanceTimersByTimeAsync(180);
+      await flushPromises();
+      expect(select.props("options")).toEqual([]);
+      await picker.get("input").trigger("keydown", { key: "Escape" });
+      await picker.get(".n-base-selection").trigger("click");
+      const tag = wrapper.findAllComponents(NTag).find(node => node.attributes("data-testid") === "content-link-search")!;
+      expect(tag.text()).toContain("missing/");
+      tag.vm.$emit("close");
+      await vi.advanceTimersByTimeAsync(180);
+      await flushPromises();
+      expect(select.props("options")).toContainEqual(expect.objectContaining({ value: activeDocument.documentId }));
+      expect(wrapper.find('[data-testid="content-link-search"]').exists()).toBe(false);
+    } finally {
+      wrapper.unmount();
+      vi.useRealTimers();
+    }
+  });
+
   it("searches and pages existing files by relative path before selecting the exact UUID", async () => {
     const other = { ...activeDocument, documentId: brokenDocument.documentId, relativePath: "其他/需求.pdf" };
     const request = host();

@@ -279,6 +279,8 @@ void refreshLinks();
         {{ t("recordLinks.create") }}
       </NButton>
     </div>
+    <NTag v-if="search.trim()" size="small" closable data-testid="content-link-search"
+      @close="search = ''">{{ t("files.search") }} · {{ search.trim() }}</NTag>
     <NButton v-if="candidateCursor" size="tiny" data-testid="content-link-more-documents"
       :disabled="candidateLoading || saving" @click="loadCandidates(candidateCursor)">{{ t("files.loadMore") }}</NButton>
     <small v-if="linksLoading" role="status">{{ t("recordLinks.loading") }}</small>
