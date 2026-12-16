@@ -21,6 +21,7 @@ import (
 	"github.com/vibetable/vibetable/sidecar/internal/protocolv2"
 	"github.com/vibetable/vibetable/sidecar/internal/replica"
 	"github.com/vibetable/vibetable/sidecar/internal/snapshot"
+	"github.com/vibetable/vibetable/sidecar/internal/writecoordinator"
 )
 
 type productionReplicaConflict struct {
@@ -1457,8 +1458,10 @@ func (appender *workspaceConflictAppender) Commit(
 				context.WithoutCancel(ctx),
 				stage.OperationID,
 			)
-		if receiptErr != nil || persisted {
+		if receiptErr != nil || persisted || errors.Is(err, writecoordinator.ErrExternalCommitted) {
 			appender.requestConflictShutdown()
+			// Never discard a plan if the external transaction may be durable.
+			return conflictresolution.ApplyReceipt{}, errors.Join(err, receiptErr)
 		}
 		if errors.Is(err, filehistory.ErrRevisionConflict) ||
 			errors.Is(err, filehistory.ErrPathConflict) {

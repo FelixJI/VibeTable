@@ -716,7 +716,10 @@ func (applier *ConflictApplier) preflightCurrentStageLocked(
 	// status but only revisions already present before this publication.
 	for _, pin := range stage.RequiredPins {
 		if err := service.validateLinkTarget(ctx, preview[pin.DocumentID], stage.OperationReceipt.WorkspaceID, pin.DocumentID, &pin.RevisionID, true); err != nil {
-			return conflictStagePreflight{}, err
+			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+				return conflictStagePreflight{}, err
+			}
+			return conflictStagePreflight{}, errors.Join(ErrRevisionConflict, err)
 		}
 	}
 	for _, copy := range stage.Copies {

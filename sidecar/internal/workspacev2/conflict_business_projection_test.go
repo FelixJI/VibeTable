@@ -34,18 +34,28 @@ import (
 // Real normalized schema, PB snapshots, public conflict handlers and the actual
 // appender prove that a logical choice retains its private whole-table source.
 func TestConflictBusinessAndSharedSettingsPublicApplyPreservesRecovery(t *testing.T) {
-	for _, foreign := range []bool{false, true} {
-		name := "local-catalog"
-		if foreign {
-			name = "foreign-catalog"
-		}
-		t.Run(name, func(t *testing.T) { testConflictBusinessPublicRecovery(t, foreign, false, false) })
+	for _, scenario := range []string{"local-catalog", "foreign-catalog", "material-history", "legacy-conflict-epoch", "stale-material", "interrupted-material"} {
+		t.Run(scenario, func(t *testing.T) { testConflictBusinessPublicRecovery(t, scenario) })
 	}
-	t.Run("material-history", func(t *testing.T) { testConflictBusinessPublicRecovery(t, false, true, false) })
-	t.Run("legacy-conflict-epoch", func(t *testing.T) { testConflictBusinessPublicRecovery(t, false, false, true) })
 }
 
-func testConflictBusinessPublicRecovery(t *testing.T, foreign, withFiles, legacy bool) {
+type beforeMaterialCommit struct {
+	*workspaceConflictAppender
+	before func() error
+}
+
+func (a beforeMaterialCommit) Commit(ctx context.Context, stage conflictresolution.ApplyStage) (conflictresolution.ApplyReceipt, error) {
+	if err := a.before(); err != nil {
+		return conflictresolution.ApplyReceipt{}, err
+	}
+	return a.workspaceConflictAppender.Commit(ctx, stage)
+}
+
+func testConflictBusinessPublicRecovery(t *testing.T, scenario string) {
+	foreign := scenario == "foreign-catalog"
+	legacy := scenario == "legacy-conflict-epoch"
+	stale := scenario == "stale-material" || scenario == "interrupted-material"
+	withFiles := scenario == "material-history" || stale
 	ctx := context.Background()
 	root := createWorkspace(t, testWorkspaceID)
 	dataDir := filepath.Join(root, ".vibetable", "data")
@@ -171,11 +181,13 @@ func testConflictBusinessPublicRecovery(t *testing.T, foreign, withFiles, legacy
 		requireSnapshotRestore(t, app.Save(groupRecord))
 	}
 	signed := group.Members[1]
-	group.Members[1].RevisionId = uuid.NewString()
+	if !stale {
+		group.Members[1].RevisionId = uuid.NewString()
+	}
 	setGroup()
 	replicaSnapshot, remote := capture("replica")
 	group.Members[1] = signed
-	if !withFiles {
+	if !withFiles || stale {
 		requireSnapshotRestore(t, app.Delete(groupRecord))
 	} else {
 		group.Title = "Local"
@@ -245,7 +257,36 @@ func testConflictBusinessPublicRecovery(t *testing.T, foreign, withFiles, legacy
 	dispatcher.BindSession(protocolv2.Session{WorkspaceID: testWorkspaceID, Epoch: 7})
 	dispatcher.Register("conflict.inspect", protocolv2.WorkspaceScope, owner.inspectConflict)
 	dispatcher.Register("conflict.preview", protocolv2.WorkspaceScope, owner.previewConflict)
-	dispatcher.Register("conflict.apply", protocolv2.WorkspaceScope, owner.applyConflict)
+	if !stale {
+		dispatcher.Register("conflict.apply", protocolv2.WorkspaceScope, owner.applyConflict)
+	} else {
+		dispatcher.Register("conflict.apply", protocolv2.WorkspaceScope, func(ctx context.Context, _ json.RawMessage, raw json.RawMessage) (any, error) {
+			params, err := decodeStrict[applyConflictParams](raw)
+			requireSnapshotRestore(t, err)
+			op, ok := protocolv2.OperationFromContext(ctx)
+			if !ok {
+				t.Fatal("missing operation")
+			}
+			interrupted := errors.New("stop after stage")
+			wrapper := beforeMaterialCommit{&workspaceConflictAppender{owner: owner, context: ctx}, func() error {
+				_, err := runtime.history.Delete(ctx, materialToken, signed.DocumentId, &signed.RevisionId)
+				requireSnapshotRestore(t, err)
+				if scenario == "interrupted-material" {
+					return interrupted
+				}
+				return nil
+			}}
+			_, err = engine.Apply(ctx, params.PlanID, op.OperationID, wrapper)
+			want := conflictresolution.ErrStalePlan
+			if scenario == "interrupted-material" {
+				want = interrupted
+			}
+			if !errors.Is(err, want) {
+				t.Fatalf("stale commit: %v", err)
+			}
+			return map[string]any{"state": "pending"}, nil
+		})
+	}
 	dispatcher.Register("snapshot.list", protocolv2.WorkspaceScope, runtime.listSnapshots)
 	dispatcher.Register("snapshot.previewRestore", protocolv2.WorkspaceScope, runtime.previewSnapshotRestore)
 	sequence := 0
@@ -286,6 +327,30 @@ func testConflictBusinessPublicRecovery(t *testing.T, foreign, withFiles, legacy
 	choices := []conflictresolution.Choice{{ItemID: created.TableID, Kind: conflictresolution.TableItem, Side: conflictresolution.Replica}, {ItemID: "metadata:shared_settings", Kind: conflictresolution.SettingsItem, Side: conflictresolution.Replica}}
 	materialChoice := conflictresolution.Choice{ItemID: conflictresolution.MaterialGroupItemID, Kind: conflictresolution.SettingsItem, Side: conflictresolution.Replica}
 	choices = append(choices, materialChoice)
+	if stale {
+		preview := call("conflict.preview", previewConflictParams{ConflictID: set.ConflictID, Choices: choices})
+		if preview["valid"] != true {
+			t.Fatalf("material preview: %#v", preview)
+		}
+		call("conflict.apply", map[string]any{"planId": preview["planId"]})
+		requireSnapshotRestore(t, engine.Close())
+		reopened, err := conflictresolution.OpenEngine(filepath.Join(root, ".vibetable", "coordination", "projection-conflicts.db"))
+		requireSnapshotRestore(t, err)
+		defer reopened.Close()
+		owner.conflicts = reopened
+		requireSnapshotRestore(t, reopened.Recover(ctx, &workspaceConflictAppender{owner: owner}))
+		current, err := reopened.Inspect(ctx, set.ConflictID)
+		requireSnapshotRestore(t, err)
+		if current.State != conflictresolution.StatePending || !current.ReplanRequired {
+			t.Fatalf("stale plan after restart: %#v", current)
+		}
+		rows, err := app.FindAllRecords(groups.Id)
+		requireSnapshotRestore(t, err)
+		if len(rows) != 0 {
+			t.Fatal("stale material group was published")
+		}
+		return
+	}
 	blocked := call("conflict.preview", previewConflictParams{ConflictID: set.ConflictID, Choices: choices})
 	if blocked["valid"] != false || !reflect.DeepEqual(blocked["diagnostics"], []any{missingMaterialRevision}) {
 		t.Fatalf("unresolvable remote material accepted: %#v", blocked)

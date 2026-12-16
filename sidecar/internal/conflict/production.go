@@ -670,6 +670,11 @@ func (engine *Engine) Recover(
 		if _, err := engine.finishApply(
 			ctx, id, set, stage, appender,
 		); err != nil {
+			// A clean discard has returned this set to pending. A failed
+			// discard is a joined error and must still stop recovery.
+			if err == ErrStalePlan {
+				continue
+			}
 			return err
 		}
 	}
@@ -741,6 +746,7 @@ func (engine *Engine) finishApply(
 				); discardErr != nil {
 					return ApplyReceipt{}, errors.Join(err, discardErr)
 				}
+				return ApplyReceipt{}, ErrStalePlan
 			}
 			return ApplyReceipt{}, err
 		}
