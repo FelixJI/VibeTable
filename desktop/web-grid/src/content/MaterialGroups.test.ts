@@ -200,6 +200,23 @@ describe("version materials in the document inspector", () => {
     wrapper.unmount();
   });
 
+  it("restarts candidate paging after a stale cursor without losing the draft", async () => {
+    const { request } = host();
+    const { wrapper } = inspector();
+    await click("groups-toggle");
+    request.mockResolvedValueOnce({ entries: [entry], nextCursor: "old-page" });
+    await click("group-edit");
+    await get("group-title").get("input").setValue("Draft title");
+    request.mockRejectedValueOnce(new Error("stale cursor"));
+    await click("more");
+    expect(body().find(selector("more")).exists()).toBe(false);
+    await click("retry");
+    expect(request.mock.calls.at(-1)?.[1].query).toMatchObject({ cursor: null });
+    expect(get("group-title").get("input").element.value).toBe("Draft title");
+    expect(body().findAll(selector("member"))).toHaveLength(members.length);
+    wrapper.unmount();
+  });
+
   it("keeps invalidation through edits and reloads authority on cancel", async () => {
     const { request } = host();
     const { wrapper, choose } = inspector();

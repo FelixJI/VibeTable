@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 
+	"github.com/pocketbase/pocketbase/core"
+
 	conflictresolution "github.com/vibetable/vibetable/sidecar/internal/conflict"
 	"github.com/vibetable/vibetable/sidecar/internal/filehistory"
 	"github.com/vibetable/vibetable/sidecar/internal/metadata"
@@ -24,7 +26,7 @@ func (appender *workspaceConflictAppender) validateMaterialChoice(ctx context.Co
 
 func (appender *workspaceConflictAppender) materialChoicePins(ctx context.Context, changes []conflictresolution.ResolvedChange) ([]filehistory.ConflictPin, error) {
 	deleted := map[string]bool{}
-	var chosenID string
+	var chosenID, previousID string
 	for _, change := range changes {
 		if change.DocumentID != "" {
 			deleted[change.DocumentID] = change.Chosen.Deleted
@@ -35,6 +37,12 @@ func (appender *workspaceConflictAppender) materialChoicePins(ctx context.Contex
 				return nil, conflictresolution.ErrCandidateDatabaseInvalid
 			}
 			chosenID = table.DatabaseObjectID
+			if !change.TablePrevious.Deleted {
+				previousID = change.TablePrevious.DatabaseObjectID
+				if previousID == "" {
+					return nil, conflictresolution.ErrCandidateDatabaseInvalid
+				}
+			}
 		}
 	}
 	if chosenID == "" {
@@ -45,6 +53,17 @@ func (appender *workspaceConflictAppender) materialChoicePins(ctx context.Contex
 		return nil, err
 	}
 	defer source.close()
+	// Pin exemptions must use the same frozen table that the commit
+	// compares with live metadata. An intervening edit may be reverted.
+	var previous core.App
+	if previousID != "" {
+		prior, err := appender.openConflictCandidateSource(ctx, objectrepo.ObjectID(previousID))
+		if err != nil {
+			return nil, err
+		}
+		defer prior.close()
+		previous = prior.app
+	}
 	runtime := appender.owner.runtime
 	var pins []filehistory.ConflictPin
 	service := metadata.NewContentService(runtime.app, nil, func(ctx context.Context, document string, revision *string, _ bool) error {
@@ -55,7 +74,7 @@ func (appender *workspaceConflictAppender) materialChoicePins(ctx context.Contex
 		pins = append(pins, pin)
 		return nil
 	})
-	err = service.ValidateMaterialImport(ctx, source.app)
+	err = service.ValidateMaterialImport(ctx, source.app, previous)
 	var content *metadata.ContentError
 	if errors.As(err, &content) && content.Code == "content_model.not_found" {
 		return nil, conflictresolution.ErrResolutionInvalid

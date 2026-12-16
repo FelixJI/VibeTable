@@ -268,7 +268,16 @@ func testConflictBusinessPublicRecovery(t *testing.T, scenario string) {
 				t.Fatal("missing operation")
 			}
 			interrupted := errors.New("stop after stage")
+			// Temporarily match the incoming group, then restore the frozen
+			// empty table between staging and CAS. Pins must not be exempt.
+			transient := core.NewRecord(groups)
+			transient.Set("logical_id", group.GroupId)
+			payload, err := json.Marshal(group)
+			requireSnapshotRestore(t, err)
+			transient.Set("payload_json", pbtypes.JSONRaw(payload))
+			requireSnapshotRestore(t, app.Save(transient))
 			wrapper := beforeMaterialCommit{&workspaceConflictAppender{owner: owner, context: ctx}, func() error {
+				requireSnapshotRestore(t, app.Delete(transient))
 				_, err := runtime.history.Delete(ctx, materialToken, signed.DocumentId, &signed.RevisionId)
 				requireSnapshotRestore(t, err)
 				if scenario == "interrupted-material" {

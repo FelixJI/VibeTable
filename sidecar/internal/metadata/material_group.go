@@ -114,7 +114,7 @@ func (service *ContentService) CommitMaterialGroup(ctx context.Context, request 
 
 // ValidateMaterialImport applies the same pin and confirmation rules as an
 // ordinary edit, without writing the candidate or dropping existing broken pins.
-func (service *ContentService) ValidateMaterialImport(ctx context.Context, candidate core.App) error {
+func (service *ContentService) ValidateMaterialImport(ctx context.Context, candidate, previous core.App) error {
 	items, err := New(candidate).List(ctx, NamespaceMaterialGroups)
 	if err != nil {
 		return err
@@ -124,17 +124,19 @@ func (service *ContentService) ValidateMaterialImport(ctx context.Context, candi
 		if err != nil {
 			return err
 		}
-		current, err := service.current(service.store.app, NamespaceMaterialGroups, item.LogicalID)
-		if err != nil {
-			return err
-		}
 		var prior workbench.MaterialGroup
-		if current != nil {
-			existing, err := materialGroupSnapshot(*current)
+		if previous != nil {
+			current, err := service.current(previous, NamespaceMaterialGroups, item.LogicalID)
 			if err != nil {
 				return err
 			}
-			prior = existing.Group
+			if current != nil {
+				existing, err := materialGroupSnapshot(*current)
+				if err != nil {
+					return err
+				}
+				prior = existing.Group
+			}
 		}
 		if err := service.validateMaterialTargets(ctx, chosen.Group, prior); err != nil {
 			return err

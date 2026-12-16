@@ -72,7 +72,14 @@ async function load(next: string | null): Promise<void> {
     cursor.value = page.nextCursor;
     if (selectedDocument.value) selectedDocument.value = files.get(selectedDocument.value.documentId) ?? null;
   } catch (error) {
-    if (request === generation) failure.value = error instanceof Error ? error.message : String(error);
+    if (request !== generation) return;
+    // A topology change invalidates all pages of the old cursor.
+    if (next) {
+      cursor.value = null;
+      candidates.value = [];
+      selectedDocument.value = null;
+    }
+    failure.value = error instanceof Error ? error.message : String(error);
   } finally {
     if (request === generation) loading.value = false;
   }
@@ -118,7 +125,7 @@ function add(): void {
     <NButton v-if="cursor" size="tiny" data-testid="material-more" :disabled="disabled || loading"
       @click="load(cursor)">{{ t("files.loadMore") }}</NButton>
     <small v-if="failure" role="alert">{{ t("recordLinks.readFilesFailed") }} {{ failure }}
-      <NButton size="tiny" :disabled="disabled" @click="load(cursor)">{{ t("files.retry") }}</NButton>
+      <NButton size="tiny" data-testid="material-retry" :disabled="disabled" @click="load(null)">{{ t("files.retry") }}</NButton>
     </small>
     <small v-else-if="loading" role="status">{{ t("materials.loading") }}</small>
     <template v-if="selectedDocument">
