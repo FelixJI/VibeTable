@@ -91,14 +91,17 @@ function message(error: unknown): string {
 }
 
 function remember(document: DocumentBridgeEntry, revisions?: readonly FileRevisionV2[], historyError?: string): void {
+  const parents = new Set(revisions?.map(item => item.parentRevisionId));
+  const otherLeaf = revisions?.some(item =>
+    item.revisionId !== document.effectiveRevisionId && !parents.has(item.revisionId));
   files.value = new Map(files.value).set(document.documentId, {
+    otherLeaf,
     document, revisions: revisions && new Map(revisions.map(item => [item.revisionId, item])), historyError,
   });
 }
 
-async function resolveHistory(document: DocumentBridgeEntry, members: readonly MaterialMember[], current: () => boolean): Promise<void> {
-  if (!hasRevisionGrant(document) || !document.capabilities.includes("history") || !members.some(member =>
-    member.documentId === document.documentId && member.revisionId !== document.effectiveRevisionId)) {
+async function resolveHistory(document: DocumentBridgeEntry, current: () => boolean): Promise<void> {
+  if (!hasRevisionGrant(document) || !document.capabilities.includes("history")) {
     remember(document);
     return;
   }
@@ -134,11 +137,11 @@ async function readPage(start: number): Promise<void> {
     queriedFiles = true;
     const documents = await service.resolveDocuments(members.map(member => member.documentId), current);
     if (!current()) return;
-    // Effective labels come from the current projection. Read history once per
-    // document with older pins, never by comparing version numbers or paths.
+    // Even an effective pin can have a sibling leaf. Resolve each document
+    // once per page rather than comparing formal versions across files.
     for (const document of documents.values()) {
       if (!current()) return;
-      await resolveHistory(document, members, current);
+      await resolveHistory(document, current);
     }
   } catch (error) {
     if (!current()) return;
@@ -256,13 +259,8 @@ async function open(member: MaterialMember): Promise<void> {
   try {
     const fresh = await service.openLink(member, current);
     if (!fresh || !current()) return;
-    const prior = files.value.get(member.documentId);
-    if (prior?.document.effectiveRevisionId !== fresh.effectiveRevisionId) {
-      await resolveHistory(fresh, items.value.flatMap(item => item.group.members), current);
-      if (!current()) return;
-    } else {
-      files.value = new Map(files.value).set(member.documentId, { ...prior, document: fresh });
-    }
+    await resolveHistory(fresh, current);
+    if (!current()) return;
     success.value = t("materials.opened");
   } catch (error) {
     if (current()) operationError.value = `${t("recordLinks.openPinnedFailed")} ${message(error)}`;
@@ -330,7 +328,7 @@ void readPage(0);
               <small :title="row.member.revisionId" data-testid="material-version">
                 {{ t("recordLinks.pin") }} · {{ row.version }}<template v-if="row.current"> · {{ t("workspaceV2.fileTree.effective") }}</template>
               </small>
-              <small v-if="row.updated" class="warning" data-testid="material-review">{{ t("materials.review", { version: row.effective }) }}</small>
+              <small v-if="row.updated" class="warning" data-testid="material-review">{{ row.current ? t("materials.branchReview") : t("materials.review", { version: row.effective }) }}</small>
               <small :class="{ warning: row.warning }" data-testid="material-status">{{ row.status }}</small>
             </div>
             <div v-if="draft" class="actions">

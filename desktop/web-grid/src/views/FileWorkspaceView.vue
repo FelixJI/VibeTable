@@ -323,7 +323,7 @@ type Transfer = "copy" | "cut" | "export" | "paste";
 const transferBusy = ref(false);
 const transferMessage = ref("");
 async function transfer(action: Transfer, entry?: DocumentEntry): Promise<void> {
-  if (transferBusy.value || (locatingMaterial.value && action === "paste")) return;
+  if (transferBusy.value || locatingMaterial.value) return;
   const handles = action === "paste" ? [] : entry && !store.selectedHandles.includes(entry.entryHandle)
     ? [entry.entryHandle] : [...store.selectedHandles];
   if (action !== "paste" && !handles.length) return;
@@ -371,7 +371,7 @@ async function transfer(action: Transfer, entry?: DocumentEntry): Promise<void> 
   }
 }
 function fileShortcut(event: KeyboardEvent): void {
-  if (renewingGrants.value || (!event.ctrlKey && !event.metaKey) || event.altKey || event.shiftKey ||
+  if (locatingMaterial.value || renewingGrants.value || (!event.ctrlKey && !event.metaKey) || event.altKey || event.shiftKey ||
     (event.target instanceof Element && event.target.closest("input, textarea, [contenteditable=true], [role=textbox]"))) return;
   const action = { c: "copy", x: "cut", v: "paste" }[event.key.toLowerCase()] as Transfer | undefined;
   if (!action) return;
@@ -653,6 +653,10 @@ watch(
           <p>{{ store.query ? t("files.search.emptyHint") : t("files.emptyHint") }}</p>
           <NButton v-if="!locatingMaterial && !store.query" size="small" type="primary" @click="service.importFiles(scope, undefined, folder)">{{ t("files.import") }}</NButton>
         </div>
+        <div v-else-if="locatingMaterial" class="file-empty">
+          <strong>{{ t("materials.fixedTarget") }}</strong>
+          <p>{{ t("materials.fixedHint") }}</p>
+        </div>
         <DocumentList
           v-else
           :class="{ compact: compactView }"
@@ -663,7 +667,7 @@ watch(
           @select-all="store.selectAllVisible"
           @open="service.open($event.entryHandle)"
           @preview="service.preview($event.entryHandle)"
-          @context="(entry, point) => { if (!locatingMaterial) menu = { entry, ...point }; }"
+          @context="(entry, point) => menu = { entry, ...point }"
           @drag-out="service.dragOut($event.entryHandle)"
         />
         <div v-if="store.nextCursor" class="file-pagination">

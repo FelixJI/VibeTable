@@ -169,7 +169,7 @@ describe("version materials in the document inspector", () => {
       logic: "or", filters: members.map(item => ({ field: "documentId", operator: "eq", value: item.documentId })),
       limit: 3, cursor: null, sort: [{ field: "documentId", direction: "asc" }],
     } }));
-    expect(readTree).toHaveBeenCalledOnce();
+    expect(readTree).toHaveBeenCalledTimes(3);
     expect(row(1).get(selector("version")).text()).toContain("V1");
     expect(row(1).get(selector("review")).text()).toContain("V2");
     expect(row(3).get(selector("status")).text()).toContain("本地工作文件缺失");
@@ -250,6 +250,22 @@ describe("version materials in the document inspector", () => {
     await wrapper.setProps({ entry: null, workspaceScope: "b:2" });
     await flushPromises();
     expect(body().find(selector("groups")).exists()).toBe(false);
+    wrapper.unmount();
+  });
+
+  it("flags a sibling leaf even after the pinned version becomes effective again", async () => {
+    const { readTree } = host([{ ...snapshot, group: { ...snapshot.group, pairConfirmed: false,
+      members: [{ ...members[0]!, revisionId: uuid(12) }] } }]);
+    const tree = history(entry);
+    const sibling = { ...tree.revisions[1]!, revisionId: uuid(13), revisionOrdinal: 3, formalVersion: 3 };
+    readTree.mockResolvedValueOnce({ ...tree, revisions: [...tree.revisions, sibling] });
+    const { wrapper } = inspector();
+    await click("groups-toggle");
+    expect(row(1).get(selector("review")).text()).toContain("分支修订");
+    expect(row(1).attributes("data-revision-id")).toBe(uuid(12));
+    expect(row(1).get(selector("version")).text()).toContain("V2");
+    await click("refresh");
+    expect(row(1).find(selector("review")).exists()).toBe(false);
     wrapper.unmount();
   });
 

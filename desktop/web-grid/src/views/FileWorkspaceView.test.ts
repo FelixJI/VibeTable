@@ -117,6 +117,10 @@ describe("FileWorkspaceView", () => {
     await flushPromises();
     expect(wrapper.get('[data-testid="material-location"]').text()).toContain("B/signed.pdf");
     expect(wrapper.find('[data-testid="document-import"]').exists()).toBe(false);
+    expect(wrapper.find('[data-testid="document-row-result"]').exists()).toBe(false);
+    const transfer = vi.spyOn(useHostBridge(), "request").mockResolvedValue({ count: 1 });
+    for (const key of ["c", "x", "v"]) await wrapper.trigger("keydown", { ctrlKey: true, key });
+    expect(transfer.mock.calls.some(([method]) => method === "document.transferRequested")).toBe(false);
     await wrapper.get('[data-testid="material-return"]').trigger("click");
     expect(wrapper.emitted("intent")!.at(-1)![0]).toEqual(original);
     store.setEntries([]);

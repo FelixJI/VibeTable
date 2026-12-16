@@ -32,6 +32,7 @@ export interface MaterialFile {
   readonly document: DocumentBridgeEntry;
   readonly revisions?: ReadonlyMap<string, FileRevisionV2>;
   readonly historyError?: string;
+  readonly otherLeaf?: boolean;
 }
 
 export function describeMember(member: MaterialMember, file: MaterialFile | undefined, lookupFailed: boolean) {
@@ -39,7 +40,7 @@ export function describeMember(member: MaterialMember, file: MaterialFile | unde
   const active = doc?.status === "active";
   const revision = file?.revisions?.get(member.revisionId);
   const current = active && doc.effectiveRevisionId === member.revisionId;
-  const updated = active && !!doc.effectiveRevisionId && !current;
+  const updated = active && !!doc.effectiveRevisionId && (!current || !!file?.otherLeaf);
   const version = revision ? revisionLabel(revision) : current ? effectiveLabel(doc) : member.revisionId;
   const missingRevision = !!file?.revisions && !revision;
   const compatible = supportsPinnedContent(doc, revision ?? (current ? doc : undefined));
