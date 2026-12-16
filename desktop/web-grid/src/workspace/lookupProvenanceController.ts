@@ -71,6 +71,7 @@ export interface LookupProvenanceDependencies {
   readonly getSchemaContext: () => {
     readonly collection: string | null;
     readonly primaryKey: string | null;
+    readonly failedCollection?: string | null;
   };
   readonly getRows: () => readonly Readonly<Record<string, unknown>>[];
   readonly getGrid: () => unknown;
@@ -166,8 +167,15 @@ export function createLookupProvenanceController(
     const collection = dependencies.getCurrentTable();
     const schema = dependencies.getSchemaContext();
     if (!target || collection !== target.source.collection) return;
-    if (target.rowsAtQuery || schema.collection !== collection || !schema.primaryKey) return;
+    if (target.rowsAtQuery) return;
     const referenceQuery = target.open === "documentReference" ? dependencies.referenceQuery : undefined;
+    if (referenceQuery && (schema.failedCollection === collection
+      || (schema.collection === collection && !schema.primaryKey))) {
+      navigation = null;
+      referenceQuery.reportFailure("failed");
+      return;
+    }
+    if (schema.collection !== collection || !schema.primaryKey) return;
     if (!referenceQuery) {
       target.rowsAtQuery = dependencies.getRows();
       dependencies.queryRecord(target.source.collection, schema.primaryKey, target.source.itemId);

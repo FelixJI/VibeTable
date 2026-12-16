@@ -5219,6 +5219,7 @@ describe("WorkspaceView", () => {
       await flushPromises();
       viewQuery.replace("customers", savedView, ["name"]);
     }
+    useRevisionHistoryStore().setSelection({ scope: "cell", itemId: "ordinary-row", field: "name" });
     const selectsBeforeClick = posted.filter(message => message.type === "table.selected").length;
     await wrapper.get('[data-testid="document-reference-locate"]').trigger("click");
     expect(useUiStore().activeView).toBe("tables");
@@ -5249,6 +5250,11 @@ describe("WorkspaceView", () => {
     expect(otherSelected).not.toHaveBeenCalled();
     expect(rowElement.matches('.vt-row-selected[aria-selected="true"]')).toBe(true);
     expect(wrapper.getComponent(ContentRecordPanel).props("row")).toMatchObject({ rowKey: "target-row" });
+    wrapper.getComponent(AppToolbar).vm.$emit("openHistory");
+    await flushPromises();
+    expect(posted.filter(item => item.type === "history.queryRequested").at(-1)?.payload)
+      .toMatchObject({ collection: "customers", scope: "row", itemId: "target-row" });
+    useRevisionHistoryStore().close();
     if (initialTable === "customers") {
       expect(viewQuery.filters).toEqual(filters);
       expect(viewQuery.sorts).toEqual(sorts);

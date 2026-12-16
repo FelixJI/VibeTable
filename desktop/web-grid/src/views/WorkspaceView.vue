@@ -747,13 +747,15 @@ const lookupProvenance = createLookupProvenanceController({
   getSchemaContext: () => ({
     collection: relationLookup.schema?.collection ?? null,
     primaryKey: relationLookup.schema?.primaryKey ?? null,
+    failedCollection: !relationLookup.loading && relationLookup.error !== null
+      ? relationLookup.collection : null,
   }),
   getRows: () => tableStore.allRows,
   getGrid: () => gridHost.value?.renderedGrid ?? null,
   getColumns: () => tableStore.schema ?? [],
   markLocated: rowKey => {
     gridHost.value?.markLocatedRow(rowKey);
-    contentRowKey.value = rowKey;
+    onHistorySelection({ scope: "row", rowKey });
   },
   openContent: () => {
     contentPanelOpen.value = true;
@@ -1433,6 +1435,11 @@ async function readDocumentReference(primaryKey: string, itemId: string, isCurre
 
 function locateDocumentReference(tableId: string, recordId: string): void {
   if (!recordLinkScope.value || ui.activeView !== "files") return;
+  // An explicit new navigation may retry a failed context for the already selected table.
+  if (workspace.currentTable === tableId && relationLookup.collection === tableId
+    && relationLookup.error !== null && !relationLookup.loading) {
+    void relationLookupService.loadContext(tableId);
+  }
   referenceGridTable.value = tableId;
   fieldManagementOpen.value = false;
   void lookupProvenance.dispatch({ type: "source.locate", target: {

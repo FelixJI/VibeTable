@@ -81,7 +81,11 @@ describe("GridHost history selection", () => {
     };
     table.setDatasetReady(page);
     const warnings = vi.spyOn(console, "warn");
-    const wrapper = mount(GridHost, { attachTo: document.body });
+    const runtime = vi.spyOn(tabulatorRuntime, "useTabulator");
+    const wrapper = mount(GridHost, {
+      attachTo: document.body,
+      global: { provide: { [TABULATOR_INJECTION_KEY as symbol]: ref(null) } },
+    });
     try {
       await vi.waitFor(() => expect(wrapper.vm.renderedGrid).not.toBeNull());
       wrapper.vm.markLocatedRow("located");
@@ -94,11 +98,21 @@ describe("GridHost history selection", () => {
         expect(marked()).not.toBe(original);
         expect(marked()?.matches('.tabulator-row.vt-row-selected[aria-selected="true"]')).toBe(true);
       });
+      // Tabulator can initialize its first cell range after the row projection settles.
+      const change = runtime.mock.calls[0]![1]!.onRangeSelectionChanged!;
+      const events = wrapper.emitted("selectionChange")?.length ?? 0;
+      change({ rowKeys: ["located"], fields: ["name"] });
+      expect(wrapper.emitted("selectionChange")?.length ?? 0).toBe(events);
+      expect(marked()?.matches('.vt-row-selected[aria-selected="true"]')).toBe(true);
       expect(marked()?.classList.contains("tabulator-selected")).toBe(false);
+      await wrapper.get(".grid-wrapper").trigger("pointerdown");
+      change({ rowKeys: ["located"], fields: ["name"] });
+      expect(wrapper.emitted("selectionChange")?.at(-1)).toEqual([{ scope: "cell", rowKey: "located", field: "name" }]);
       wrapper.unmount();
       expect(warnings.mock.calls.flat().map(String).join("\n")).not.toContain("Deselection Error");
     } finally {
       wrapper.unmount();
+      runtime.mockRestore();
       warnings.mockRestore();
     }
   });

@@ -319,6 +319,9 @@ const { tabulator: activeGrid, dataApplying, renderedGrid, clearHeaderFilterForM
   },
   onCellEdited: props.onCellEdited,
   onRangeSelectionChanged: ({ rowKeys, fields }) => {
+    // A deferred initial range must not replace navigation selection. Pointer
+    // and keyboard navigation clear the located row before applying user input.
+    if (locatedRowKey !== null) return;
     const dataFields = fields.filter((field) => field !== ROW_NUMBER_FIELD);
     if (dataFields.length > 0) markRangeAriaByKeys(rowKeys, dataFields);
     if (rowKeys.length * dataFields.length > 1) {
