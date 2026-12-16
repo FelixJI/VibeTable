@@ -534,7 +534,8 @@ func (applier *ConflictApplier) CommitWith(
 				"conflict-resolution:%s",
 				stage.OperationID,
 			),
-			"conflict:"+intent.Token.WorkspaceID,
+			// Conflict publication advances the same head counter as ordinary saves.
+			"filehistory:"+intent.Token.WorkspaceID,
 			nextHead.Revision,
 			fmt.Sprintf(
 				"conflict:%s:%d:%d:%s:%d",

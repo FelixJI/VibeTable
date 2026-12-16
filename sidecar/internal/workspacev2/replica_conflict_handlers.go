@@ -939,6 +939,7 @@ func (owner *productionReplicaConflict) previewConflict(
 		ctx,
 		params.ConflictID,
 		params.Choices,
+		(&workspaceConflictAppender{owner: owner}).validateMaterialChoice,
 		func(
 			preview conflictresolution.Preview,
 		) (protocolv2.OperationReceipt, error) {
@@ -1260,6 +1261,13 @@ func (appender *workspaceConflictAppender) Stage(
 	if appender.owner == nil || appender.owner.applier == nil {
 		return conflictresolution.ApplyStage{},
 			conflictresolution.ErrApplyUnproven
+	}
+	diagnostics, err := appender.validateMaterialChoice(ctx, changes)
+	if err != nil {
+		return conflictresolution.ApplyStage{}, err
+	}
+	if len(diagnostics) > 0 {
+		return conflictresolution.ApplyStage{}, conflictresolution.ErrResolutionInvalid
 	}
 	selections := make(
 		[]filehistory.ConflictSelection, 0, len(changes),

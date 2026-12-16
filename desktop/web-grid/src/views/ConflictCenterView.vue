@@ -212,7 +212,7 @@ function inspect(conflictId: string): void {
           :title="selectedPlan.valid ? t('workspaceV2.conflict.planReady') : t('workspaceV2.conflict.planBlocked')"
         >
           <ul v-if="selectedPlan.diagnostics.length">
-            <li v-for="diagnostic in selectedPlan.diagnostics" :key="diagnostic">{{ diagnostic }}</li>
+            <li v-for="diagnostic in selectedPlan.diagnostics" :key="diagnostic">{{ diagnostic === "conflict.material_revision_unavailable" ? t("materials.conflictPin") : diagnostic }}</li>
           </ul>
         </NAlert>
 

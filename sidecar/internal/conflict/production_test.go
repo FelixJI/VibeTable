@@ -360,7 +360,7 @@ func TestInvalidPreviewReceiptSurvivesRestart(t *testing.T) {
 		context.Background(),
 		set.ConflictID,
 		[]Choice{{DocumentID: "doc", Side: Local}},
-		func(result Preview) (protocolv2.OperationReceipt, error) {
+		nil, func(result Preview) (protocolv2.OperationReceipt, error) {
 			raw, err := json.Marshal(result)
 			return protocolv2.OperationReceipt{
 				OperationID: "operation-invalid-preview",

@@ -8,6 +8,8 @@ import (
 	"maps"
 	"reflect"
 	"sort"
+
+	"github.com/vibetable/vibetable/sidecar/internal/metadata"
 )
 
 var ErrStalePlan = errors.New("conflict.stale_plan")
@@ -28,6 +30,7 @@ const (
 	SettingsItem ItemKind = "settings"
 )
 
+const MaterialGroupItemID = "metadata:" + string(metadata.NamespaceMaterialGroups)
 const WorkspaceSettingsItemID = "workspace-settings"
 
 type FileState struct {
@@ -177,7 +180,10 @@ func BuildPlan(base, local, replica Candidate) Plan {
 		r := stateForTable(replica, id)
 		localChanged := !EqualTableContent(l, b)
 		replicaChanged := !EqualTableContent(r, b)
-		if localChanged && replicaChanged && !EqualTableContent(l, r) {
+		// Conflict apply appends file content under a fresh revision ID. A replica
+		// group may therefore need an explicit local fallback even when the
+		// local table itself has not changed.
+		if (localChanged || r.ItemID == MaterialGroupItemID) && replicaChanged && !EqualTableContent(l, r) {
 			tableConflicts = append(tableConflicts, TableConflict{
 				TableID: id, Base: b, Local: l, Replica: r,
 			})

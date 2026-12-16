@@ -328,6 +328,7 @@ export const messages: Record<string, string> = {
   "materials.conflict": "材料组已被他人更改或移除。已请求刷新，请核对后重新操作。",
   "materials.location": "仅显示定位的材料",
   "materials.return": "返回原目录和筛选",
+  "materials.conflictPin": "无法保留副本材料的原始修订。请选择本地材料组，或先恢复包含该修订的完整工作区。",
   "materials.changed": "文件列表已更新，已选修订保持不变。取消编辑后将刷新材料状态，请复核。",
   "materials.unconfirmed": "未收到匹配的操作结果，请刷新核对。",
   "materials.writeFailed": "材料组操作失败。",

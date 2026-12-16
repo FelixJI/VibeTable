@@ -5,6 +5,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"io"
 	"path/filepath"
 	"reflect"
 	"sort"
@@ -18,6 +20,7 @@ import (
 	pbtypes "github.com/pocketbase/pocketbase/tools/types"
 	"github.com/vibetable/vibetable/sidecar/internal/auditledger"
 	conflictresolution "github.com/vibetable/vibetable/sidecar/internal/conflict"
+	"github.com/vibetable/vibetable/sidecar/internal/contracts/workbench"
 	"github.com/vibetable/vibetable/sidecar/internal/filehistory"
 	"github.com/vibetable/vibetable/sidecar/internal/protocolv2"
 	"github.com/vibetable/vibetable/sidecar/internal/replica"
@@ -36,11 +39,12 @@ func TestConflictBusinessAndSharedSettingsPublicApplyPreservesRecovery(t *testin
 		if foreign {
 			name = "foreign-catalog"
 		}
-		t.Run(name, func(t *testing.T) { testConflictBusinessPublicRecovery(t, foreign) })
+		t.Run(name, func(t *testing.T) { testConflictBusinessPublicRecovery(t, foreign, false) })
 	}
+	t.Run("material-history", func(t *testing.T) { testConflictBusinessPublicRecovery(t, false, true) })
 }
 
-func testConflictBusinessPublicRecovery(t *testing.T, foreign bool) {
+func testConflictBusinessPublicRecovery(t *testing.T, foreign, withFiles bool) {
 	ctx := context.Background()
 	root := createWorkspace(t, testWorkspaceID)
 	dataDir := filepath.Join(root, ".vibetable", "data")
@@ -127,7 +131,41 @@ func testConflictBusinessPublicRecovery(t *testing.T, foreign bool) {
 		requireSnapshotRestore(t, err)
 		capturer = snapshot.NewCoordinator(runtime.repository, barrier, foreignCatalog)
 	}
+	// Both sides have the signed document. Only the replica has its new
+	// revision; even identical bytes under a local ID cannot replace it.
+	groups, err := app.FindCollectionByNameOrId("vibetable_material_groups")
+	requireSnapshotRestore(t, err)
+	groupRecord := core.NewRecord(groups)
+	group := workbench.MaterialGroup{ContractVersion: "1.0", GroupId: uuid.NewString(), Title: "Remote", PairConfirmed: true}
+	groupRecord.Set("logical_id", group.GroupId)
+	materialToken, _ := runtime.coordinator.Current()
+	for _, purpose := range []string{"publication", "signed"} {
+		docID, revisionID := uuid.NewString(), uuid.NewString()
+		if withFiles {
+			saved, err := runtime.history.Save(ctx, filehistory.SaveRequest{Token: materialToken, DocumentID: docID, Path: purpose + ".pdf", Kind: filehistory.RevisionFormal,
+				Content: []byte("%PDF-1.4 " + purpose), MimeType: "application/pdf", CreatedBy: "conflict-test", DeviceID: testClaimID})
+			requireSnapshotRestore(t, err)
+			revisionID = saved.Revision.RevisionID
+		}
+		group.Members = append(group.Members, workbench.MaterialMember{DocumentId: docID, RevisionId: revisionID, Purpose: purpose, Representative: purpose == "publication"})
+	}
+	setGroup := func() {
+		data, err := json.Marshal(group)
+		requireSnapshotRestore(t, err)
+		groupRecord.Set("payload_json", pbtypes.JSONRaw(data))
+		requireSnapshotRestore(t, app.Save(groupRecord))
+	}
+	signed := group.Members[1]
+	group.Members[1].RevisionId = uuid.NewString()
+	setGroup()
 	replicaSnapshot, remote := capture("replica")
+	group.Members[1] = signed
+	if !withFiles {
+		requireSnapshotRestore(t, app.Delete(groupRecord))
+	} else {
+		group.Title = "Local"
+		setGroup()
+	}
 	var otherForeignSource snapshot.Record
 	if foreign {
 		token, _ := runtime.coordinator.Current()
@@ -213,7 +251,7 @@ func testConflictBusinessPublicRecovery(t *testing.T, foreign bool) {
 	}
 	inspected := call("conflict.inspect", map[string]any{"conflictId": set.ConflictID})
 	items := inspected["items"].([]any)
-	if len(items) != 2 {
+	if len(items) != 3 {
 		t.Fatalf("exact business/settings choices: %#v", items)
 	}
 	byID := map[string]map[string]any{}
@@ -231,12 +269,26 @@ func testConflictBusinessPublicRecovery(t *testing.T, foreign bool) {
 		t.Fatalf("settings projection = %#v", byID)
 	}
 	choices := []conflictresolution.Choice{{ItemID: created.TableID, Kind: conflictresolution.TableItem, Side: conflictresolution.Replica}, {ItemID: "metadata:shared_settings", Kind: conflictresolution.SettingsItem, Side: conflictresolution.Replica}}
+	materialChoice := conflictresolution.Choice{ItemID: conflictresolution.MaterialGroupItemID, Kind: conflictresolution.SettingsItem, Side: conflictresolution.Replica}
+	choices = append(choices, materialChoice)
+	blocked := call("conflict.preview", previewConflictParams{ConflictID: set.ConflictID, Choices: choices})
+	if blocked["valid"] != false || !reflect.DeepEqual(blocked["diagnostics"], []any{missingMaterialRevision}) {
+		t.Fatalf("unresolvable remote material accepted: %#v", blocked)
+	}
+	appender := workspaceConflictAppender{owner: owner}
+	_, err = appender.Stage(ctx, uuid.NewString(), uuid.NewString(), conflictresolution.Plan{}, []conflictresolution.ResolvedChange{
+		{Kind: conflictresolution.SettingsItem, TablePrevious: local.Tables[groups.Id], TableChosen: remote.Tables[groups.Id]},
+	}, remote)
+	if !errors.Is(err, conflictresolution.ErrResolutionInvalid) {
+		t.Fatalf("unsafe remote material stage: %v", err)
+	}
+	choices[2].Side = conflictresolution.Local
 	for _, invalid := range []conflictresolution.Choice{
 		{ItemID: settingsCollection.Id, Kind: conflictresolution.SettingsItem, Side: conflictresolution.Replica},
 		{ItemID: "metadata:shared_settings", Kind: conflictresolution.TableItem, Side: conflictresolution.Replica},
 		{ItemID: "metadata:shared_settings", Kind: conflictresolution.SettingsItem, Side: conflictresolution.Both},
 	} {
-		result := call("conflict.preview", previewConflictParams{ConflictID: set.ConflictID, Choices: []conflictresolution.Choice{choices[0], invalid}})
+		result := call("conflict.preview", previewConflictParams{ConflictID: set.ConflictID, Choices: []conflictresolution.Choice{choices[0], invalid, choices[2]}})
 		if result["valid"] != false {
 			t.Fatalf("invalid settings choice accepted: %#v", result)
 		}
@@ -248,6 +300,23 @@ func testConflictBusinessPublicRecovery(t *testing.T, foreign bool) {
 	applied := call("conflict.apply", map[string]any{"planId": preview["planId"]})
 	if applied["state"] != "applied" {
 		t.Fatalf("apply = %#v", applied)
+	}
+	if withFiles {
+		record, err := app.FindRecordById(groups.Id, groupRecord.Id)
+		requireSnapshotRestore(t, err)
+		var retained workbench.MaterialGroup
+		requireSnapshotRestore(t, json.Unmarshal(record.GetRaw("payload_json").(pbtypes.JSONRaw), &retained))
+		if !reflect.DeepEqual(group, retained) {
+			t.Fatalf("material fallback changed pins: %#v", retained)
+		}
+		_, reader, err := runtime.history.OpenRevision(ctx, signed.DocumentId, signed.RevisionId)
+		requireSnapshotRestore(t, err)
+		data, err := io.ReadAll(reader)
+		requireSnapshotRestore(t, reader.Close())
+		requireSnapshotRestore(t, err)
+		if string(data) != "%PDF-1.4 signed" {
+			t.Fatalf("wrong original signed revision: %q", data)
+		}
 	}
 	restoredRow, err := app.FindRecordById(collection.Id, row.Id)
 	requireSnapshotRestore(t, err)
@@ -411,8 +480,12 @@ func testConflictBusinessPublicRecovery(t *testing.T, foreign bool) {
 	// A pure table/settings resolution still publishes a file-history head even
 	// when there are no documents. Its next normal protection must be usable,
 	// not only the two pinned recovery snapshots from before the resolution.
-	if len(runtime.history.List()) != 0 || runtime.history.Root() == "" {
-		t.Fatal("fixture did not resolve business changes with an empty published history")
+	wantDocuments := 0
+	if withFiles {
+		wantDocuments = 2
+	}
+	if len(runtime.history.List()) != wantDocuments || runtime.history.Root() == "" {
+		t.Fatalf("expected %d documents in the published history", wantDocuments)
 	}
 	token, _ := runtime.coordinator.Current()
 	protection, captured, err := runtime.snapshots.Capture(ctx, snapshot.CaptureRequest{
