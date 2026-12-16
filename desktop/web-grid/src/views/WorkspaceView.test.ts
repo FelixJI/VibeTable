@@ -5177,6 +5177,56 @@ describe("WorkspaceView", () => {
     } } });
   });
 
+  it("retires pending view restoration before a different table loads its preset", async () => {
+    configureWorkspaceEpochPair();
+    const { bridge, posted, emit } = makeRecordingBridge();
+    setHostBridgeForTesting(bridge);
+    const workspace = useWorkspaceStore();
+    workspace.setOpened([{ collection: "orders" }, { collection: "customers" }], { orders: "订单", customers: "客户" });
+    Object.assign(mockTabulatorRef.current, {
+      getColumns: () => [], getData: () => [], getSorters: () => [], getHeaderFilters: () => [],
+      setSort: vi.fn(), clearHeaderFilter: vi.fn(), setHeaderFilterValue: vi.fn(),
+      getRows: () => [{ getIndex: () => "orders", getData: () => ({ rowKey: "orders" }), scrollTo: async () => {} }],
+    });
+    workspace.selectTable("orders");
+    useUiStore().navigate("tables");
+    const wrapper = mountView();
+    await flushPromises();
+    workspace.selectTable("orders");
+    useUiStore().navigate("files");
+    await flushPromises();
+    const lastQuery = () => posted.filter(item => item.type === "table.queryRequested" && item.requestId).at(-1)!;
+    const page = (table: string) => ({ table, columns: [{ name: "name", title: "名称", editable: false, nullable: false, dataType: "text" as const }],
+      revision: { databaseSessionId: "session-1", schemaRevision: "s", dataRevision: 1 },
+      rows: [{ rowKey: table, name: table }], offset: 0, limit: 1, totalRows: 1, mode: "remote" as const });
+    async function locate(table: string) {
+      wrapper.getComponent(FileWorkspaceView).vm.$emit("locateRecord", table, table);
+      await flushPromises();
+      useRelationLookupStore().schema = { collection: table, primaryKey: "id", columns: [], normalizedRelations: [],
+        schemaRevision: "s", permissionRevision: "p", capabilityHash: "c", lookupRevision: "l" };
+      useTableStore().setDatasetReady(page(table));
+      await flushPromises();
+      const presets = posted.filter(item => item.type === "preset.list").at(-1)!;
+      const layout = posted.filter(item => item.type === "gridState.get").at(-1)!;
+      emit({ type: "preset.list", requestId: presets.requestId, payload: { collection: table, presets: [] } });
+      emit({ type: "gridState.get", requestId: layout.requestId, payload: { state: null, revision: null, conflict: false } });
+      await flushPromises();
+      expect(lastQuery()?.payload).toMatchObject({ table, query: { filters: [{ field: "id", value: table }] } });
+    }
+    await locate("orders");
+    const first = lastQuery();
+    emit({ type: "table.pageLoaded", requestId: first.requestId, payload: page("orders") });
+    await flushPromises();
+    useUiStore().navigate("files");
+    await flushPromises();
+    const restore = lastQuery();
+    expect(restore.requestId).not.toBe(first.requestId);
+    await locate("customers");
+    emit({ type: "table.pageLoaded", requestId: restore.requestId, payload: page("orders") });
+    await flushPromises();
+    expect(useTableStore().allRows[0]?.rowKey).toBe("customers");
+  });
+
   it.each(["customers", "orders"])("selects the exact grid row from Files with %s already selected", async initialTable => {
     const { bridge, posted, emit } = makeRecordingBridge();
     setHostBridgeForTesting(bridge);
@@ -5259,6 +5309,31 @@ describe("WorkspaceView", () => {
       expect(viewQuery.filters).toEqual(filters);
       expect(viewQuery.sorts).toEqual(sorts);
       expect(wrapper.getComponent(DataSourceViewBar).props("exportDisabled")).toBe(true);
+      emit({ type: "data.changed", payload: {
+        contractVersion: "2.0", topic: "data.changed", eventId: "external", sequence: 1,
+        occurredAt: "2026-09-09T01:00:00Z", schemaRevision: "s", dataRevision: "data_0002",
+        changeSetId: "external", tableId: "customers", recordIds: ["ordinary-row"], operation: "update",
+      } });
+      await flushPromises();
+      const reconcile = posted.filter(item => item.type === "events.reconcile").at(-1)!;
+      emit({ type: "events.reconcile", requestId: reconcile.requestId, payload: { action: "refresh-data" } });
+      await flushPromises();
+      // data.changed also retires the old Relation schema; the read waits for its replacement.
+      useRelationLookupStore().schema = schema("customers");
+      await flushPromises();
+      const refreshed = posted.filter(message => message.type === "table.queryRequested" && message.requestId).at(-1)!;
+      expect(refreshed.requestId).not.toBe(request.requestId);
+      expect(refreshed.payload).toEqual(request.payload);
+      expect(posted.filter(message => message.type === "table.selected")).toHaveLength(selectsBeforeClick);
+      wrapper.getComponent(ContentRecordPanel).vm.$emit("saved");
+      await flushPromises();
+      const saved = posted.filter(message => message.type === "table.queryRequested" && message.requestId).at(-1)!;
+      expect(saved.requestId).not.toBe(refreshed.requestId);
+      expect(saved.payload).toEqual(request.payload);
+      emit({ type: "table.pageLoaded", requestId: saved.requestId, payload: { table: "customers", columns, revision,
+        rows: [{ rowKey: "target-row", name: "已保存" }], offset: 0, limit: 1, totalRows: 1, mode: "remote" } });
+      await flushPromises();
+      expect(wrapper.getComponent(ContentRecordPanel).props("row")).toMatchObject({ rowKey: "target-row", name: "已保存" });
       fireKey("r", { ctrlKey: true });
       await flushPromises();
       const restore = posted.filter(message => message.type === "table.queryRequested" && message.requestId).at(-1)!;

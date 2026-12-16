@@ -43,7 +43,7 @@ import {
  *
  * Call `init()` once at app boot to subscribe to inbound events.
  */
-export function useTableService(): {
+export function useTableService(refreshProjection?: (dataOnly: boolean) => boolean): {
   init: (onRealtimeRecovered?: TableRealtimeRecoveredHandler) => void;
   dispose: () => void;
   selectTable: (name: string) => void;
@@ -347,6 +347,7 @@ export function useTableService(): {
   }
 
   function refresh(options: TableRefreshOptions = {}): void {
+    if (refreshProjection?.(options.preserveHistory === true)) return;
     retireQueryReloads();
     const current = workspaceStore.currentTable;
     if (!current) return;
@@ -384,6 +385,7 @@ export function useTableService(): {
     const table = workspaceStore.currentTable;
     if (!table) return "retired";
 
+    if (!override) refreshProjection?.(false);
     const viewQuery = viewQueryStore.toQuery();
     // A one-record navigation read does not replace the user's saved view query.
     const query = override?.query ?? viewQuery;

@@ -154,7 +154,7 @@ const message = useMessage();
 const hostBridge = useHostBridge();
 const documentWorkspaceService = useDocumentWorkspaceService();
 const presetVersionService = usePresetVersionService();
-const tableService = useTableService();
+const tableService = useTableService(refreshReferencePage);
 const pasteService = usePasteService();
 const dataIoService = useDataIoService();
 const mutationService = useMutationService();
@@ -720,8 +720,8 @@ function reportStructuredDialogError(error: unknown): void {
 
 const referenceQueryReady = ref(false);
 const referenceGridTable = ref<string | null>(null);
-let referenceRead: object | null = null;
-let referenceRestore: object | null = null;
+let referenceRead: { itemId: string } | null = null;
+let referenceRestore: { itemId: string } | null = null;
 const lookupProvenance = createLookupProvenanceController({
   readPage: request => relationLookupService.readLookupValuePage(request),
   selectTable: collection => tableService.selectTable(collection),
@@ -1417,7 +1417,7 @@ const workspaceSearchNavigation = createWorkspaceSearchNavigation({
 
 async function readDocumentReference(primaryKey: string, itemId: string, isCurrent: () => boolean) {
   const query = { filters: [{ field: primaryKey, operator: "eq" as const, value: itemId }], sorts: [], offset: 0, limit: 1 };
-  const read = {};
+  const read = { itemId };
   referenceRead = read;
   referenceRestore = null;
   // Retire older Lookup projections before installing the raw one-record window.
@@ -1436,6 +1436,33 @@ async function readDocumentReference(primaryKey: string, itemId: string, isCurre
 
 function locateDocumentReference(tableId: string, recordId: string): void {
   if (!recordLinkScope.value || ui.activeView !== "files") return;
+  // A late restoration of the previous table must not cancel the new preset's navigation.
+  clearReferenceGrid(false);
+  requestReferenceRow(tableId, recordId);
+}
+
+function refreshReferencePage(dataOnly: boolean): boolean {
+  const table = referenceGridTable.value;
+  if (table === null || table !== workspace.currentTable) return false;
+  if (!dataOnly) {
+    clearReferenceGrid(false);
+    return false;
+  }
+  if (referenceRestore) {
+    // Restart the pending normal query against the new data revision.
+    referenceRead = referenceRestore;
+    referenceRestore = null;
+    clearReferenceGrid();
+  } else if (ui.activeView === "tables") {
+    // Before the first read the pending navigation already waits for the fresh schema.
+    if (referenceRead) requestReferenceRow(table, referenceRead.itemId);
+  } else {
+    clearReferenceGrid();
+  }
+  return true;
+}
+
+function requestReferenceRow(tableId: string, recordId: string): void {
   // An explicit new navigation may retry a failed context for the already selected table.
   if (workspace.currentTable === tableId && relationLookup.collection === tableId
     && relationLookup.error !== null && !relationLookup.loading) {
@@ -1460,18 +1487,18 @@ function clearReferenceGrid(restore = true): void {
   if (restore && referenceRestore !== null) return;
   const tableId = referenceGridTable.value;
   const scope = recordLinkScope.value;
-  const hadExactQuery = referenceRead !== null;
+  const priorRead = referenceRead;
   if (tableId === null && referenceRestore === null) return;
   gridHost.value?.clearLocatedRow();
   referenceRead = null;
   referenceRestore = null;
   void lookupProvenance.dispatch({ type: "reference.retire" });
-  if (!restore || !hadExactQuery || !scope || workspace.currentTable !== tableId) {
+  if (!restore || !priorRead || !scope || workspace.currentTable !== tableId) {
     referenceGridTable.value = null;
     authoritativeLookups.setQueryOverride(undefined);
     return;
   }
-  const restoration = {};
+  const restoration = { itemId: priorRead.itemId };
   referenceRestore = restoration;
   authoritativeLookups.setQueryOverride(null);
   const isCurrent = () => referenceRestore === restoration && recordLinkScope.value === scope
@@ -1501,6 +1528,10 @@ watch(recordLinkScope, () => {
     contentPanelOpen.value = false;
   }
 }, { flush: "sync" });
+
+function refreshContentRow(): void {
+  if (!refreshReferencePage(true)) refreshTable();
+}
 
 function refreshTable(): void {
   if (referenceGridTable.value !== null) {
@@ -2119,7 +2150,7 @@ onBeforeUnmount(() => pluginPrintScope.dispose());
       :document-labels="documentWorkspace.documentLabels"
       :workspace-scope="recordLinkScope"
       @close="contentPanelOpen = false"
-      @saved="refreshTable"
+      @saved="refreshContentRow"
       @open-document="locateLinkedDocument"
     />
     <RelationEditorPanel
