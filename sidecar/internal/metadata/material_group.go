@@ -113,13 +113,15 @@ func (service *ContentService) CommitMaterialGroup(ctx context.Context, request 
 
 func (service *ContentService) validateMaterialTargets(ctx context.Context, group, previous workbench.MaterialGroup) error {
 	// Only the CAS-checked snapshot establishes a pin, never the caller's flags.
-	bound := make(map[[2]string]bool, len(previous.Members))
+	bound := make(map[[2]string]workbench.MaterialMember, len(previous.Members))
 	for _, member := range previous.Members {
-		bound[materialPin(member)] = member.Representative
+		bound[materialPin(member)] = member
 	}
 	for i, member := range group.Members {
-		wasRepresentative, unchanged := bound[materialPin(member)]
-		if unchanged && (!member.Representative || wasRepresentative) {
+		prior, unchanged := bound[materialPin(member)]
+		promoted := member.Representative && !prior.Representative
+		newlySigned := member.Purpose == "signed" && prior.Purpose != "signed"
+		if unchanged && !promoted && !newlySigned {
 			continue // Missing pins may be retained or removed, but not promoted.
 		}
 		if service.validateDocument == nil {

@@ -5,7 +5,7 @@ import type { DocumentBridgeEntry, FileRevisionV2 } from "@/contracts";
 import type { MaterialGroup, MaterialGroupSnapshot, MaterialMember } from "@/contracts/generated/workbench";
 import { t } from "@/i18n";
 import type { DocumentEntry } from "@/stores/documentWorkspaceStore";
-import { useContentModelService } from "./contentModelService";
+import { ContentModelClientError, useContentModelService } from "./contentModelService";
 import { hasRevisionGrant } from "./linkVersions";
 import MaterialMemberPicker from "./MaterialMemberPicker.vue";
 import {
@@ -208,7 +208,13 @@ async function write(removeGroup = false): Promise<void> {
   } catch (error) {
     if (disposed) return;
     const code = error instanceof Error && "code" in error ? error.code : null;
-    if (code === "content_model.edit_conflict" || code === "content_model.not_found") {
+    if (!removeGroup && code === "content_model.not_found") {
+      // A missing group on commit fails CAS. A missing pin can be corrected in this draft.
+      const index = error instanceof ContentModelClientError && error.path?.match(/^group\.members\[(\d+)\]$/)?.[1];
+      const member = index && group?.members[Number(index)];
+      const path = member && (files.value.get(member.documentId)?.document.relativePath ?? member.documentId);
+      operationError.value = [path, t("materials.unavailable")].filter(Boolean).join(" · ");
+    } else if (code === "content_model.edit_conflict" || code === "content_model.not_found") {
       operationError.value = t("materials.conflict");
       resetEditor();
       await readPage(offset.value);
@@ -301,11 +307,13 @@ void readPage(0);
               <small :class="{ warning: row.warning }" data-testid="material-status">{{ row.status }}</small>
             </div>
             <div v-if="draft" class="actions">
-              <NSelect size="small" class="purpose" data-testid="material-edit-purpose" :options="purposes" :value="row.member.purpose"
+              <NSelect size="small" class="purpose" data-testid="material-edit-purpose"
+                :options="row.unavailable ? purposes.filter(option => option.value !== 'signed' || row.member.purpose === 'signed') : purposes" :value="row.member.purpose"
                 :aria-label="t('materials.purpose')" :disabled="blocked || readOnly || !!deleting"
                 :node-props="option => ({ 'data-testid': 'material-purpose-option', 'data-purpose': option.value })"
                 @update:value="setPurpose(row.member, $event)" />
-              <NCheckbox data-testid="material-representative" :checked="row.member.representative" :disabled="blocked || readOnly || !!deleting"
+              <NCheckbox data-testid="material-representative" :checked="row.member.representative"
+                :disabled="blocked || readOnly || !!deleting || (row.unavailable && !row.member.representative)"
                 @update:checked="represent(row.member, $event)">{{ t("materials.representative") }}</NCheckbox>
               <NButton size="tiny" :disabled="blocked || readOnly || !!deleting" data-testid="material-remove"
                 @click="remove(row.member)">{{ t("materials.remove") }}</NButton>

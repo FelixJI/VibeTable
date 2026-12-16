@@ -319,7 +319,7 @@ export const messages: Record<string, string> = {
   "materials.opened": "已打开所选修订的副本。",
   "materials.review": "请复核 · 当前有效修订为 {version}，归组修订未替换。",
   "materials.missing": "工作区文件已移除或不可用。",
-  "materials.mismatch": "固定修订与文件扩展名不匹配。",
+  "materials.unavailable": "成员修订不可用。请检查文件或移除该成员后再保存。",
   "materials.saved": "已保存同版材料。",
   "materials.deleted": "已删除材料组，文件和记录引用未改变。",
   "materials.conflict": "材料组已被他人更改或移除。已请求刷新，请核对后重新操作。",

@@ -52,7 +52,7 @@ async function click(id: string, documentNumber?: number) {
   await (documentNumber ? row(documentNumber).get(selector(id)) : get(id)).trigger("click");
   await flushPromises();
 }
-function host(initial: MaterialGroupSnapshot[] = [snapshot]) {
+function host(initial: MaterialGroupSnapshot[] = [snapshot], available = files) {
   let items = initial;
   let grant = 0;
   const request = vi.fn(async (type: string, payload: Record<string, unknown>): Promise<unknown> => {
@@ -74,7 +74,7 @@ function host(initial: MaterialGroupSnapshot[] = [snapshot]) {
       const ids = query.filters.filter(filter => filter.field === "documentId").map(filter => filter.value);
       grant++;
       return {
-        entries: files.filter(file => !ids.length || ids.includes(file.documentId)).map(file => ({
+        entries: available.filter(file => !ids.length || ids.includes(file.documentId)).map(file => ({
           ...file, currentRevision: file.versionLabel, entryHandle: `grant-${grant}`,
         })), nextCursor: null,
       };
@@ -187,6 +187,37 @@ describe("version materials in the document inspector", () => {
     wrapper.unmount();
   });
 
+  it("opens an existing PDF pin by its own MIME after a rename to another allowed suffix", async () => {
+    const renamed = { ...pdf, relativePath: "A/proof.txt", extension: "txt", displayName: "proof.txt" };
+    const { request } = host([snapshot], [entry, renamed, signed]);
+    const { wrapper } = inspector();
+    await click("groups-toggle");
+    expect(row(2).get(selector("open")).attributes("disabled")).toBeUndefined();
+    await click("open", 2);
+    expect(request).toHaveBeenLastCalledWith("document.openRequested", expect.objectContaining({
+      documentId: pdf.documentId, revisionId: uuid(21), mode: "revision",
+    }));
+    wrapper.unmount();
+  });
+
+  it("preserves edits when a member disappears between selection and save", async () => {
+    const { request } = host();
+    const { wrapper } = inspector();
+    await click("groups-toggle");
+    await click("group-edit");
+    await get("group-title").get("input").setValue("Edited");
+    await flushPromises();
+    request.mockResolvedValueOnce({ error: { code: "content_model.not_found", path: "group.members[1]", message: "gone" } });
+    await click("group-save");
+    expect(get("error").text()).toContain("A/contract.pdf");
+    await click("remove", 2);
+    await click("group-save");
+    expect(request).toHaveBeenCalledWith("materialGroup.commit", expect.objectContaining({
+      expectedRevision: "cas-1", group: expect.objectContaining({ title: "Edited", members: [members[0], members[2]] }),
+    }));
+    wrapper.unmount();
+  });
+
   it("discards an outdated CAS draft and deletes only the group on last removal", async () => {
     const { request } = host();
     const { wrapper } = inspector();
@@ -288,6 +319,10 @@ describe("version materials in the document inspector", () => {
     expect(row(98).get(selector("locate")).attributes("disabled")).toBeDefined();
     expect(row(1).text()).toContain("修订不存在");
     expect(row(1).get(selector("open")).attributes("disabled")).toBeDefined();
+    await click("group-edit");
+    const choices = wrapper.findAllComponents(NCheckbox).filter(item => item.attributes("data-testid") === "material-representative");
+    expect(choices.map(item => item.props("disabled"))).toEqual([false, true]);
+    await click("cancel");
     await click("group-delete");
     request.mockResolvedValueOnce({ error: { code: "content_model.persistence_failed", message: "write refused" } });
     await click("delete-confirm");

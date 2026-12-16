@@ -1,7 +1,7 @@
 import type { DocumentBridgeEntry, FileRevisionV2 } from "@/contracts";
 import type { MaterialMember } from "@/contracts/generated/workbench";
 import { t } from "@/i18n";
-import { effectiveLabel, hasRevisionGrant, revisionLabel, supportsLinkContent } from "./linkVersions";
+import { effectiveLabel, hasRevisionGrant, revisionLabel, supportsPinnedContent } from "./linkVersions";
 
 export function materialPurposes() {
   return (["draft", "publication", "signed", "supporting"] as const).map(value => ({
@@ -42,7 +42,7 @@ export function describeMember(member: MaterialMember, file: MaterialFile | unde
   const updated = active && !!doc.effectiveRevisionId && !current;
   const version = revision ? revisionLabel(revision) : current ? effectiveLabel(doc) : member.revisionId;
   const missingRevision = !!file?.revisions && !revision;
-  const compatible = supportsLinkContent(doc, revision ?? (current ? doc : undefined));
+  const compatible = supportsPinnedContent(doc, revision ?? (current ? doc : undefined));
   const canLocate = active && doc.capabilities.includes("history");
   const canOpen = hasRevisionGrant(doc) && compatible && !missingRevision;
   let status = t("recordLinks.active");
@@ -50,11 +50,11 @@ export function describeMember(member: MaterialMember, file: MaterialFile | unde
   else if (!active) status = t("materials.missing");
   else if (missingRevision) status = t("recordLinks.revisionUnavailable");
   else if (!hasRevisionGrant(doc)) status = t("recordLinks.noRevisionGrant");
-  else if (!compatible) status = t(supportsLinkContent(doc) ? "materials.mismatch" : "recordLinks.unsupported");
+  else if (!compatible) status = t("recordLinks.unsupported");
   else if (file?.historyError) status = `${t("recordLinks.historyFailed")} ${file.historyError}`;
   else if (doc.availability === "missing") status = t("recordLinks.workingCopyMissing");
   return {
-    member, version, status, canLocate, canOpen, path: doc?.relativePath ?? member.documentId,
+    member, version, status, canLocate, canOpen, unavailable: !active || missingRevision, path: doc?.relativePath ?? member.documentId,
     current, updated, effective: active ? effectiveLabel(doc) : "",
     warning: !canOpen || !!file?.historyError || doc?.availability === "missing",
   };

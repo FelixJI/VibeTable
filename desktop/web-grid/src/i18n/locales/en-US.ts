@@ -319,7 +319,7 @@ export const messages: Record<string, string> = {
   "materials.opened": "Opened a copy of the selected revision.",
   "materials.review": "Review needed · The effective revision is {version}. The pin has not changed.",
   "materials.missing": "Workspace file removed or unavailable.",
-  "materials.mismatch": "Pinned content does not match the file extension.",
+  "materials.unavailable": "Member revision unavailable. Check the file or remove this member before saving.",
   "materials.saved": "Version materials saved.",
   "materials.deleted": "Group deleted. Files and record links have not changed.",
   "materials.conflict": "The group changed or was removed elsewhere. Review the refreshed list before trying again.",

@@ -80,6 +80,9 @@ func TestMaterialGroupRuntimePinsMembersAndNeverRewritesLinksOrFiles(t *testing.
 	list(draft.DocumentID, initial)
 	f.fileCall(6, "fileHistory.unlink", map[string]any{"documentId": publication.DocumentID, "expectedEffectiveRevisionId": publication.EffectiveRevisionID}, "")
 	list(publication.DocumentID, initial)
+	group.Members[1].Purpose = "signed"
+	reject(params(&initial.Revision, "sign-missing"), productrpc.CodeContentModel, "content_model.not_found")
+	group.Members[1].Purpose = "publication"
 	group.Members[0].Representative, group.Members[1].Representative = false, true
 	reject(params(&initial.Revision, "select"), productrpc.CodeContentModel, "content_model.not_found")
 	// The missing member can remain when changing to an available representative.

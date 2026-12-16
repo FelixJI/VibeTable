@@ -108,7 +108,7 @@ def test_repository_versions_are_consistent() -> None:
     assert versions.pocketbase == "0.40.6"
     assert versions.cel == "0.33.4"
     assert versions.contract == "v1"
-    assert versions.schema == "20"
+    assert versions.schema == "21"
     assert len(versions.migration_hash) == 64
 
 
