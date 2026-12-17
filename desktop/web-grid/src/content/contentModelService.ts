@@ -1,23 +1,52 @@
 import type {
   ContentProfile,
   ContentProfileSnapshot,
+  MaterialGroup,
+  MaterialGroupByDocumentRequest,
+  MaterialGroupByDocumentResult,
+  MaterialGroupDeleteResult,
+  MaterialGroupSnapshot,
+  MaterialMember,
   RecordDocumentLink,
+  RecordDocumentLinkByDocumentRequest,
+  RecordDocumentLinkByDocumentResult,
   RecordDocumentLinkListResult,
+  RecordDocumentLinkRepairRequest,
   RecordDocumentLinkSnapshot,
 } from "@/contracts/generated/workbench";
-import type { MutationReceipt } from "@/contracts";
+import type { DocumentBridgeEntry, DocumentListLoadedPayload, FileRevisionV2, MutationReceipt } from "@/contracts";
+import type { FileDocumentQuery } from "@/contracts/workspaceV2Bridge";
+import { requestWorkspaceV2UiAction } from "@/services/workspaceV2UiPort";
+import { t } from "@/i18n";
 import { useHostBridge } from "@/services/bridgeContext";
 import { mutationRejectionMessage } from "@/services/notificationPolicy";
+import { hasFollowMimeMismatch, hasRevisionGrant, supportsLinkContent } from "./linkVersions";
+
+const workspaceUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
 export class ContentModelClientError extends Error {
-  constructor(readonly code: string, message: string) {
+  constructor(readonly code: string, message: string, readonly path?: string) {
     super(message);
     this.name = "ContentModelClientError";
   }
 }
 
+export class FollowMimeMismatchError extends Error {
+  constructor(readonly document: DocumentBridgeEntry) {
+    super(t("recordLinks.followMimeMismatch"));
+  }
+}
+
 export function useContentModelService() {
   const bridge = useHostBridge();
+
+  function listDocuments(query: FileDocumentQuery): Promise<DocumentListLoadedPayload> {
+    // A panel query must not replace the workspace file list or its selection.
+    return checked(bridge.request("document.listRequested", {
+      scope: { kind: "global" }, authority: "workspace", query,
+    }) as Promise<DocumentListLoadedPayload>);
+  }
+
   return {
     async loadProfile(tableId: string): Promise<ContentProfileSnapshot | null> {
       const result = await bridge.request("contentProfile.load", { tableId }) as ContentProfileSnapshot;
@@ -69,6 +98,88 @@ export function useContentModelService() {
         tableId, recordId,
       }) as Promise<RecordDocumentLinkListResult>);
     },
+    listLinksByDocument(request: RecordDocumentLinkByDocumentRequest): Promise<RecordDocumentLinkByDocumentResult> {
+      return checked(bridge.request("recordDocumentLink.listByDocument", request));
+    },
+    listMaterialGroups(request: MaterialGroupByDocumentRequest): Promise<MaterialGroupByDocumentResult> {
+      return checked(bridge.request("materialGroup.listByDocument", request));
+    },
+    async commitMaterialGroup(group: MaterialGroup, expectedRevision: string | null): Promise<MaterialGroupSnapshot> {
+      const result = await checked(bridge.request("materialGroup.commit", {
+        group, expectedRevision, idempotencyKey: crypto.randomUUID(),
+      }));
+      if (result?.group?.groupId !== group.groupId || !result.revision) throw new Error(t("materials.unconfirmed"));
+      return result;
+    },
+    async deleteMaterialGroup(groupId: string, expectedRevision: string): Promise<MaterialGroupDeleteResult> {
+      const result = await checked(bridge.request("materialGroup.delete", {
+        groupId, expectedRevision, idempotencyKey: crypto.randomUUID(),
+      }));
+      if (result?.groupId !== groupId) throw new Error(t("materials.unconfirmed"));
+      return result;
+    },
+    listDocuments,
+    async resolveDocuments(documentIds: readonly string[], isCurrent: () => boolean) {
+      // Resolve only exact UUIDs, independently of the currently visible folder and page.
+      const ids = [...new Set(documentIds)];
+      const resolved = new Map<string, DocumentBridgeEntry>();
+      for (let offset = 0; offset < ids.length && isCurrent(); offset += 10) {
+        const batch = ids.slice(offset, offset + 10);
+        const page = await listDocuments({
+          logic: "or",
+          filters: batch.map(value => ({ field: "documentId", operator: "eq", value })),
+          sort: [{ field: "documentId", direction: "asc" }],
+          limit: batch.length,
+          cursor: null,
+        });
+        for (const item of page.entries) if (batch.includes(item.documentId)) resolved.set(item.documentId, item);
+      }
+      return resolved;
+    },
+    async listRevisions(document: DocumentBridgeEntry): Promise<readonly FileRevisionV2[]> {
+      const { documentId, effectiveRevisionId } = document;
+      // Use the session-bound port (capabilities, wire and parsed tree), not a raw bridge request.
+      const tree = await requestWorkspaceV2UiAction({ method: "fileHistory.readTree", params: { documentId } });
+      if (tree.documentId !== documentId || !effectiveRevisionId || tree.effectiveRevisionId !== effectiveRevisionId ||
+          tree.revisions.some(item => item.documentId !== documentId) ||
+          !tree.revisions.some(item => item.revisionId === effectiveRevisionId)) {
+        throw new Error(t("recordLinks.historyStale"));
+      }
+      return tree.revisions;
+    },
+    async openLink(link: RecordDocumentLink | MaterialMember, isCurrent: () => boolean): Promise<DocumentBridgeEntry | null> {
+      const { documentId } = link;
+      if (!workspaceUuid.test(documentId)) throw new Error(t("recordLinks.documentUnavailable"));
+      // Material pins never use the record link's optional follow-current mode.
+      if ("purpose" in link && !workspaceUuid.test(link.revisionId)) throw new Error(t("recordLinks.revisionUnavailable"));
+      // A new global query revokes earlier handles, including those in other batches.
+      // Reauthorize just this UUID and dispatch synchronously after the scope check.
+      const page = await listDocuments({
+        logic: "and", filters: [{ field: "documentId", operator: "eq", value: documentId }],
+        sort: [{ field: "documentId", direction: "asc" }], limit: 1, cursor: null,
+      });
+      if (!isCurrent()) return null;
+      const document = page?.entries?.[0];
+      if (!document || !Array.isArray(page.entries) || page.entries.length !== 1 || page.nextCursor !== null ||
+          document.documentId !== documentId || typeof document.entryHandle !== "string" || !document.entryHandle.trim() ||
+          document.status !== "active") {
+        throw new Error(t("recordLinks.documentUnavailable"));
+      }
+      if (!hasRevisionGrant(document)) throw new Error(t("recordLinks.noRevisionGrant"));
+      if (!supportsLinkContent(document)) throw new Error(t("recordLinks.unsupported"));
+      const revisionId = link.revisionId ?? document.effectiveRevisionId;
+      if (typeof revisionId !== "string" || !workspaceUuid.test(revisionId)) throw new Error(t("recordLinks.revisionUnavailable"));
+      if (hasFollowMimeMismatch(document, link.revisionId)) throw new FollowMimeMismatchError(document);
+      const { entryHandle } = document;
+      const result = await checked(bridge.request("document.openRequested", {
+        entryHandle, mode: link.revisionId == null ? "effective" : "revision", documentId, revisionId,
+      }));
+      if (!result || typeof result !== "object" || !("action" in result) || result.action !== "open" ||
+          !("entryHandle" in result) || result.entryHandle !== entryHandle) {
+        throw new Error(t("recordLinks.openUnconfirmed"));
+      }
+      return document;
+    },
     commitLink(
       link: RecordDocumentLink,
       expectedRevision: string | null = null,
@@ -79,15 +190,9 @@ export function useContentModelService() {
         idempotencyKey: crypto.randomUUID(),
       }) as Promise<RecordDocumentLinkSnapshot>);
     },
-    repairLink(
-      linkId: string,
-      documentId: string,
-      expectedRevision: string,
-    ): Promise<RecordDocumentLinkSnapshot> {
+    repairLink(request: Omit<RecordDocumentLinkRepairRequest, "idempotencyKey">): Promise<RecordDocumentLinkSnapshot> {
       return checked(bridge.request("recordDocumentLink.repair", {
-        linkId,
-        documentId,
-        expectedRevision,
+        ...request,
         idempotencyKey: crypto.randomUUID(),
       }) as Promise<RecordDocumentLinkSnapshot>);
     },
@@ -121,10 +226,10 @@ function productError(value: unknown): ContentModelClientError | null {
   if (!envelope.error || typeof envelope.error !== "object" || Array.isArray(envelope.error)) {
     return null;
   }
-  const error = envelope.error as { code?: unknown; message?: unknown };
+  const error = envelope.error as { code?: unknown; message?: unknown; path?: unknown };
   if (typeof error.code !== "string" || typeof error.message !== "string") return null;
   const message = error.code === "mutation.field_protected"
     ? mutationRejectionMessage({ kind: "not_writable", code: error.code, message: error.message })
     : error.message;
-  return new ContentModelClientError(error.code, message);
+  return new ContentModelClientError(error.code, message, typeof error.path === "string" ? error.path : undefined);
 }

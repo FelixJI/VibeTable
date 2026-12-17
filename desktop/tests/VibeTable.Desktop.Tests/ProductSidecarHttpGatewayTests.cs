@@ -965,6 +965,11 @@ public sealed partial class ProductSidecarHttpGatewayTests
             (Method: "contentProfile.load", Code: "content_model.idempotency_conflict", Accepted: true),
             (Method: "contentProfile.load", Code: "content_model.future_error", Accepted: false),
             (Method: "contentProfile.load", Code: "schema.invalid", Accepted: false),
+            (Method: "materialGroup.listByDocument", Code: "content_model.storage_invalid", Accepted: true),
+            (Method: "materialGroup.commit", Code: "content_model.edit_conflict", Accepted: true),
+            (Method: "materialGroup.delete", Code: "content_model.not_found", Accepted: true),
+            (Method: "materialGroup.delete", Code: "record_document_link.not_found", Accepted: false),
+            (Method: "materialGroup.commit", Code: "content_model.future_error", Accepted: false),
             (Method: "query.page", Code: "content_profile.not_found", Accepted: false),
         })
         {

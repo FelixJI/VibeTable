@@ -334,6 +334,11 @@ async function fillNInput(page, testId, value) {
   await page.getByTestId(testId).locator("input, textarea").first().fill(value);
 }
 
+function documentLinkCards(page, documentId) {
+  return page.getByTestId("content-record-links")
+    .locator(`.link-card[data-document-id="${documentId}"]`);
+}
+
 async function selectVisibleNOption(page, testId, label) {
   const select = page.getByTestId(testId);
   // NSelect disables its div through a class, not a native disabled attribute.
@@ -8974,6 +8979,7 @@ async function qualifyDocumentDiff(page, recorder, runtime) {
   let rawMaterializeFailure = "";
   try {
     await rawWorkspaceV2Request(page, "fileHistory.materializeDiffPair", {
+      historicalOnly: false,
       documentId: document.documentId,
       historicalRevisionId,
       expectedEffectiveRevisionId: effectiveRevisionId,
@@ -9354,10 +9360,10 @@ async function scenario39Seed(page, recorder, runtime) {
   await page.getByTestId("content-profile-save").click();
   const contentPanel = page.getByTestId("content-record-panel");
   await contentPanel.waitFor({ state: "visible", timeout: 30_000 });
-  for (const name of [COMBINATION_DOCX, COMBINATION_XLSX]) {
+  for (const { name, documentId } of [docx, xlsx]) {
     await selectVisibleNOption(page, "content-link-document", name);
     await page.getByTestId("content-link-create").click();
-    await contentPanel.locator(".link-card").filter({ hasText: name })
+    await documentLinkCards(page, documentId).filter({ hasText: name })
       .getByText("正常", { exact: true }).waitFor({ timeout: 30_000 });
   }
   const links = await rawBridgeRequest(page, "recordDocumentLink.list", {
@@ -9366,7 +9372,7 @@ async function scenario39Seed(page, recorder, runtime) {
   recorder.check("both qualified documents link to the existing 合同甲 record through the content UI",
     links.payload?.items?.length === 2 && [docx.documentId, xlsx.documentId].every(id =>
       links.payload.items.some(item => item.link?.documentId === id)), { links: links.payload });
-  const linkedDocxCard = contentPanel.locator(".link-card").filter({ hasText: COMBINATION_DOCX });
+  const linkedDocxCard = documentLinkCards(page, docx.documentId).filter({ hasText: COMBINATION_DOCX });
   await linkedDocxCard.getByTestId("content-link-open").click();
   await contentPanel.waitFor({ state: "hidden", timeout: 30_000 });
   const linkedTree = page.getByTestId("file-revision-tree");
@@ -10180,6 +10186,151 @@ async function scenario17(page, recorder, _network, runtime) {
   });
 }
 
+async function checkLinkedVersions(page, recorder, runtime, document, pinned, following) {
+  const { documentId, effectiveRevisionId: first } = document;
+  const control = (name) => path.join(runtime.controlsDir, name);
+  const original = await fs.readFile(control("content-reference-b.json"));
+  const replacement = Buffer.from(JSON.stringify({ title: "Second evidence", body: "V2" }));
+  const observe = async (card, bytes, fixed) => {
+    const operationId = crypto.randomUUID();
+    await fs.writeFile(control("document-open-arm.txt"), operationId, "utf8");
+    await card.getByTestId("content-link-open-content").click();
+    const observed = await waitForJsonFile(control("document-open-result.json"),
+      (result) => result?.operationId === operationId);
+    recorder.check(fixed ? "pinned evidence opens the immutable original bytes" : "following evidence opens the effective bytes",
+      observed.action === "open" && observed.readOnly === true
+        && Buffer.from(observed.bytesBase64, "base64").equals(bytes),
+      { fixed, readOnly: observed.readOnly, expectedLength: bytes.length });
+  };
+  await fs.writeFile(control("file-upgrade-source.txt"), control("reference-v2.json") + "\n", "utf8");
+  await fs.writeFile(control("reference-v2.json"), replacement);
+  const upgraded = await rawWorkspaceV2Request(page, "fileHistory.upgrade", {
+    documentId, revisionId: first, pathGrant: "host-picker://file-upgrade",
+  });
+  const second = upgraded.result?.revisionId;
+  recorder.check("linked JSON advances to a distinct effective revision",
+    typeof second === "string" && second !== first, { first, second });
+  await page.getByTestId("content-links-refresh").click();
+  await pinned.locator('[data-testid="content-link-version"][data-has-update="true"]').waitFor();
+  // A first page of search results revokes all previously issued entry handles.
+  const search = await rawBridgeRequest(page, "document.listRequested", {
+    scope: { kind: "global" }, authority: "workspace",
+    query: { logic: "and", filters: [{ field: "documentId", operator: "eq", value: documentId }],
+      sort: [{ field: "documentId", direction: "asc" }], limit: 1, cursor: null },
+  }, 20_000, ["document.listLoaded"]);
+  recorder.check("candidate search renews the available document handles",
+    search.payload?.entries?.[0]?.documentId === documentId, { documentId });
+  await observe(pinned, original, true);
+  await observe(following, replacement, false);
+  const restored = await rawWorkspaceV2Request(page, "fileHistory.restore", {
+    documentId, expectedEffectiveRevisionId: second, historicalRevisionId: first,
+  });
+  const third = restored.result?.revisionId;
+  await page.getByTestId("content-links-refresh").click();
+  await following.and(page.locator(`[data-effective-revision-id="${third}"]`)).waitFor({ state: "visible" });
+  const tree = await rawWorkspaceV2Request(page, "fileHistory.readTree", { documentId });
+  recorder.check("restore creates a new effective revision without retargeting the pin",
+    typeof third === "string" && third !== first && third !== second
+      && tree.result?.effectiveRevisionId === third
+      && [first, second, third].every(id => tree.result.revisions.some(revision =>
+        revision.revisionId === id && revision.mimeType === "application/json"))
+      && await pinned.getAttribute("data-revision-id") === first
+      && await following.getAttribute("data-mode") === "follow",
+    { first, second, third });
+  await observe(pinned, original, true);
+  await observe(following, original, false);
+}
+
+async function materialDocuments(page) {
+  const names = ["search-visible.docx", "publication.pdf", "signed-scan.pdf"];
+  const reply = await rawWorkspaceV2Request(page, "fileHistory.queryDocuments", {
+    logic: "or",
+    filters: names.map(value => ({ field: "displayName", operator: "eq", value })),
+    sort: [{ field: "relativePath", direction: "asc" }],
+    limit: 50,
+    cursor: null,
+  });
+  const docs = reply.result?.documents ?? [];
+  if (docs.length !== names.length) throw new Error("Expected exactly three original material files");
+  return names.map(name => {
+    const doc = docs.find(item => item.relativePath === name && item.status === "active");
+    if (!doc?.effectiveRevisionId) throw new Error(`Missing material ${name}`);
+    return { documentId: doc.documentId, revisionId: doc.effectiveRevisionId };
+  });
+}
+
+async function createMaterialGroup(page, recorder, runtime) {
+  await page.getByTestId("nav-files").click();
+  const row = name => page.locator('[data-testid^="document-row-"]').filter({ hasText: name });
+  for (const name of ["publication.pdf", "signed-scan.pdf"]) {
+    await fs.writeFile(path.join(runtime.controlsDir, "document-source.txt"),
+      `${path.join(runtime.controlsDir, name)}\n`, "utf8");
+    await page.getByTestId("document-import").click();
+    await row(name).waitFor({ state: "visible", timeout: 30_000 });
+  }
+  const docs = await materialDocuments(page);
+  await row("search-visible.docx").click();
+  await page.getByTestId("material-groups-toggle").click();
+  await page.getByTestId("material-empty").waitFor();
+  await page.getByTestId("material-group-new").click();
+  await page.getByTestId("material-group-title").locator("input").fill("Protocol 2026");
+  async function choose(field, attr, value) {
+    await page.getByTestId(`material-${field}`)
+      .locator(".n-base-selection:not(.n-base-selection--disabled)").click();
+    await page.locator(`[data-testid="material-${field}-option"][data-${attr}="${value}"]:visible`).click();
+  }
+  const members = [];
+  for (const [index, purpose] of ["draft", "publication", "signed"].entries()) {
+    const doc = docs[index];
+    if (index) await choose("document", "document-id", doc.documentId);
+    await choose("revision", "revision-id", doc.revisionId);
+    await choose("purpose", "purpose", purpose);
+    await page.getByTestId("material-add").click();
+    await page.locator(`[data-testid="material-member"][data-revision-id="${doc.revisionId}"]`).waitFor();
+    members.push({ ...doc, purpose, representative: purpose === "publication" });
+  }
+  await page.locator('[data-testid="material-member"][data-purpose="publication"]')
+    .getByTestId("material-representative").click();
+  const save = page.getByTestId("material-group-save");
+  await page.getByTestId("material-pair-confirm").waitFor();
+  recorder.check("a separate signed copy and representative require explicit confirmation", await save.isDisabled());
+  await page.getByTestId("material-pair-confirm").click();
+  await save.click();
+  await page.getByTestId("material-confirmed").waitFor();
+  await page.getByTestId("material-close").click();
+  await page.getByTestId("material-groups").waitFor({ state: "hidden" });
+  return { docs, members };
+}
+
+async function verifyRecoveredMaterials(page, recorder, runtime, expected) {
+  await page.locator(".n-drawer-header__close").last().click();
+  await page.getByTestId("nav-files").click();
+  const list = documentId => rawBridgeRequest(page, "materialGroup.listByDocument", { documentId, offset: 0, limit: 10 });
+  const saved = await list(expected.docs[2].documentId);
+  const group = saved.payload?.items?.[0]?.group;
+  recorder.check("confirmed signed scan and searchable publication survive the sidecar restart",
+    saved.payload?.total === 1 && group?.pairConfirmed && isDeepStrictEqual(group.members, expected.members),
+    { group, expected });
+  await page.locator('[data-testid^="document-row-"]').filter({ hasText: "search-visible.docx" }).click();
+  for (const member of expected.members.slice(1)) {
+    await page.getByTestId("material-groups-toggle").click();
+    await page.getByTestId("material-confirmed").waitFor();
+    const card = page.locator(`[data-testid="material-member"][data-document-id="${member.documentId}"][data-revision-id="${member.revisionId}"]`);
+    if (member.representative) await page.screenshot({ path: path.join(runtime.evidenceDir, "18-materials.png") });
+    await card.getByTestId("material-locate").click();
+    await page.getByTestId("file-revision-tree")
+      .locator(`.tree-row.requested[data-revision-id="${member.revisionId}"]`).waitFor();
+  }
+  await page.getByTestId("material-groups-toggle").click();
+  await page.getByTestId("material-group-delete").click();
+  await page.getByTestId("material-delete-confirm").click();
+  await page.getByTestId("material-empty").waitFor();
+  await page.getByTestId("material-close").click();
+  const removed = await list(expected.docs[0].documentId);
+  recorder.check("ungrouping leaves the same three documents and revisions without reimport",
+    removed.payload?.total === 0 && isDeepStrictEqual(await materialDocuments(page), expected.docs));
+}
+
 async function scenario18(page, recorder, _network, runtime) {
   await waitForShell(page, recorder);
   await page.getByTestId("nav-tables").click();
@@ -10347,10 +10498,10 @@ async function scenario18(page, recorder, _network, runtime) {
   await contentPanel.waitFor({ state: "visible", timeout: 30_000 });
   await selectVisibleNOption(page, "content-link-document", "content-reference-a.md");
   await page.getByTestId("content-link-create").click();
-  const linkedMarkdown = contentPanel.locator(".link-card").filter({
+  const linkedMarkdown = documentLinkCards(page, markdownDocument.documentId).filter({
     hasText: "content-reference-a.md",
   });
-  await linkedMarkdown.waitFor({ state: "visible", timeout: 30_000 });
+  await linkedMarkdown.getByText("正常", { exact: true }).waitFor({ state: "visible", timeout: 30_000 });
   recorder.check("RecordDocumentLink is created through the content UI without copying identity",
     (await linkedMarkdown.innerText()).includes("正常"),
   { markdownDocument });
@@ -10379,13 +10530,13 @@ async function scenario18(page, recorder, _network, runtime) {
   await titleCell.click();
   await page.getByTestId("toolbar-content-record").click();
   await contentPanel.waitFor({ state: "visible", timeout: 30_000 });
-  const brokenLink = contentPanel.locator(".link-card").filter({
+  const brokenLink = documentLinkCards(page, markdownDocument.documentId).filter({
     hasText: "content-reference-a.md",
   });
-  await brokenLink.getByText("关联已断开", { exact: true }).waitFor({ timeout: 30_000 });
+  await brokenLink.getByText("关联已断开：文件不可用", { exact: true }).waitFor({ timeout: 30_000 });
   await selectVisibleNOption(page, "content-link-document", "content-reference-b.json");
   await brokenLink.getByTestId("content-link-repair").click();
-  const repairedLink = contentPanel.locator(".link-card").filter({
+  const repairedLink = documentLinkCards(page, jsonDocument.documentId).filter({
     hasText: "content-reference-b.json",
   });
   await repairedLink.getByText("正常", { exact: true }).waitFor({ timeout: 30_000 });
@@ -10397,7 +10548,51 @@ async function scenario18(page, recorder, _network, runtime) {
     persistedLinks.payload?.items?.length === 1
       && persistedLinks.payload.items[0]?.link?.documentId === jsonDocument?.documentId,
   { persistedLinks, jsonDocument });
+  const reference = persistedLinks.payload.items[0];
+  await selectVisibleNOption(page, "content-link-document", "content-reference-b.json");
+  await selectVisibleNOption(page, "content-link-role", "来源");
+  await selectVisibleNOption(page, "content-link-mode", "固定此修订");
+  await page.getByTestId("content-link-revision").locator(".n-base-selection:not(.n-base-selection--disabled)").click();
+  await page.locator(`[data-testid="content-link-revision-option"][data-revision-id="${jsonDocument.effectiveRevisionId}"]:visible`).click();
+  await page.getByTestId("content-link-create").click();
+  const sourceCard = documentLinkCards(page, jsonDocument.documentId).and(page.locator('[data-role="source"]'));
+  await sourceCard.getByText("正常", { exact: true }).waitFor({ timeout: 30_000 });
+  const followingCard = documentLinkCards(page, jsonDocument.documentId).and(page.locator('[data-role="reference"]'));
+  await checkLinkedVersions(page, recorder, runtime, jsonDocument, sourceCard, followingCard);
+  await sourceCard.getByTestId("content-link-open").click();
+  await contentPanel.waitFor({ state: "hidden", timeout: 30_000 });
+  await page.getByTestId("document-references-toggle").click();
+  const references = page.getByTestId("document-reference");
+  const original = page.locator(`[data-testid="document-reference"][data-link-id="${reference.link.linkId}"]`);
+  await original.waitFor({ state: "visible", timeout: 30_000 });
+  recorder.check("the file inspector lists distinct roles for the same record after repair",
+    await references.count() === 2
+      && await original.getAttribute("data-table-id") === tableId
+      && await original.getAttribute("data-record-id") === seededRecordId
+      && await original.getAttribute("data-role") === "reference"
+      && await page.locator('[data-testid="document-reference"][data-role="source"]').count() === 1,
+    { reference, seededRecordId });
+  await original.getByTestId("document-reference-locate").click();
+  const located = page.locator('.tabulator-row.vt-row-selected[aria-selected="true"]')
+    .filter({ hasText: "E2E content record edited" });
+  await located.waitFor({ state: "visible", timeout: 30_000 });
+  await page.getByTestId("toolbar-content-record").click();
+  await sourceCard.getByTestId("content-link-delete").click();
+  await sourceCard.waitFor({ state: "detached", timeout: 30_000 });
+  const remaining = await rawBridgeRequest(page, "recordDocumentLink.listByDocument", {
+    documentId: jsonDocument.documentId, offset: 0, limit: 1,
+  });
+  recorder.check("unlinking one role preserves the repaired reference and its revision",
+    remaining.payload?.total === 1 && remaining.payload.items[0]?.recordAvailable === true
+      && remaining.payload.items[0].link.linkId === reference.link.linkId
+      && remaining.payload.items[0].revision === reference.revision,
+    { remaining: remaining.payload, reference });
   await page.locator(".n-drawer-header__close").last().click();
+  const exitReference = page.getByTestId("document-reference-exit");
+  await exitReference.click();
+  await exitReference.waitFor({ state: "hidden", timeout: 30_000 });
+  await located.waitFor({ state: "hidden", timeout: 30_000 });
+  await titleCell.waitFor({ state: "visible", timeout: 30_000 });
 
   await page.getByTestId("nav-search").click();
   const workspace = page.getByTestId("workspace-search-view");
@@ -10593,6 +10788,9 @@ async function scenario18(page, recorder, _network, runtime) {
       && await activeSearchInput.evaluate((element) => element === document.activeElement),
   { staleMessage: staleMessageText });
 
+  const materials = await createMaterialGroup(page, recorder, runtime);
+  await page.getByTestId("nav-search").click();
+  await workspace.waitFor({ state: "visible", timeout: 30_000 });
   const freshTableName = page.getByTestId("sidebar-table-name")
     .filter({ hasText: "E2E Search Records" });
   // S7-aligned pre-kill guard: the destructive fault phase may only start from
@@ -10630,7 +10828,9 @@ async function scenario18(page, recorder, _network, runtime) {
     triggerFreshContent: () => page.getByTestId("toolbar-content-record").click(),
     readFreshContent: async () => {
       await contentPanel.waitFor({ state: "visible", timeout: 30_000 });
-      return contentPanel.innerText();
+      await repairedLink.getByText("正常", { exact: true }).waitFor({ state: "visible", timeout: 30_000 });
+      const linkText = await page.getByTestId("content-record-links").innerText();
+      return [await contentPanel.innerText(), linkText].join("\n");
     },
   });
   const restart = recovery.fault;
@@ -10647,6 +10847,7 @@ async function scenario18(page, recorder, _network, runtime) {
     path: path.join(runtime.evidenceDir, "18-workspace-search.png"),
     fullPage: true,
   });
+  await verifyRecoveredMaterials(page, recorder, runtime, materials);
 }
 
 async function waitForGalleryProjection(page, expectedCount) {

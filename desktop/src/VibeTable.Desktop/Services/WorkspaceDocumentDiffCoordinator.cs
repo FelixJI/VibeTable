@@ -42,6 +42,59 @@ internal sealed class WorkspaceDocumentDiffCoordinator
         _artifacts.SessionClosed += id => _sessions.TryRemove(id, out _);
     }
 
+    internal async Task OpenRevisionAsync(WorkspaceDocumentBinding binding, Guid documentId,
+        Guid historicalId, Guid effectiveId, WorkspaceDocumentOsAdapter.RevisionCopyFormat format, Action<string> open)
+    {
+        Guid operationId = Guid.NewGuid();
+        if (!_epochLeaseSource.TryCaptureHost(binding.WorkspaceId, binding.SessionEpoch, operationId,
+                out var lease) || lease is null)
+            throw new DocumentFileOperationException("工作区会话已切换。", "DOCUMENT_SESSION_STALE");
+
+        using (lease)
+        using (var timeout = CancellationTokenSource.CreateLinkedTokenSource(lease.CancellationToken))
+        {
+            timeout.CancelAfter(TimeSpan.FromSeconds(30));
+            CancellationToken token = timeout.Token;
+            try
+            {
+                using var artifacts = _artifacts.CreateOperation(operationId, binding.WorkspaceId, binding.SessionEpoch);
+                MaterializedDiffPair pair = await MaterializeAsync(binding, documentId, historicalId, effectiveId,
+                    artifacts.InputDirectory, lease, historicalOnly: true, token).ConfigureAwait(false);
+                string extension = format.ExtensionFor(pair.HistoricalMimeType);
+
+                // Both fixed and following references open the requested immutable object, never local edits.
+                artifacts.PrepareArtifact(DocumentDiffArtifactKind.RevisionCopy, $"revision.{historicalId:N}{extension}");
+                await using var inputs = await artifacts.OpenVerifiedInputsAsync(
+                    pair.HistoricalContentHash, pair.EffectiveContentHash, token).ConfigureAwait(false);
+                if (await AssertPairAsync(binding, pair, lease, token).ConfigureAwait(false) is not null)
+                    throw Unavailable();
+                inputs.ConfirmSourceStable();
+                Guid sessionId = Guid.NewGuid();
+                artifacts.Complete(sessionId);
+                try
+                {
+                    if (!_epochLeaseSource.TryUseCurrent(lease,
+                        () => !token.IsCancellationRequested && _artifacts.TryOpenRevision(sessionId, open)))
+                        throw Unavailable();
+                }
+                catch
+                {
+                    _artifacts.CloseSession(sessionId);
+                    throw;
+                }
+            }
+            catch (Exception error) when (error is DocumentDiffSidecarException or DocumentDiffArtifactStaleException
+                or IOException or UnauthorizedAccessException or JsonException or OperationCanceledException
+                or TimeoutException or System.Net.Http.HttpRequestException or System.ComponentModel.Win32Exception)
+            {
+                throw Unavailable();
+            }
+        }
+
+        static DocumentFileOperationException Unavailable()
+            => new("无法打开引用的文件版本。", "DOCUMENT_REVISION_UNAVAILABLE");
+    }
+
     public Task<DocumentDiffSessionResult> CompareAsync(
         WorkspaceDocumentBinding binding,
         DocumentCapabilityDescriptor descriptor,
@@ -108,6 +161,7 @@ internal sealed class WorkspaceDocumentDiffCoordinator
                     expectedId,
                     artifacts.InputDirectory,
                     lease,
+                    historicalOnly: false,
                     linkedCancellation.Token).ConfigureAwait(false);
                 await using DocumentDiffVerifiedInputLease inputs =
                     await artifacts.OpenVerifiedInputsAsync(
@@ -151,17 +205,8 @@ internal sealed class WorkspaceDocumentDiffCoordinator
                             : FailureName(outcome.Failure));
                 }
 
-                DocumentDiffSessionResult? assertionFailure = await AssertEffectiveAsync(
-                    binding,
-                    documentId,
-                    historicalId,
-                    pair.HistoricalContentHash,
-                    expectedId,
-                    pair.EffectiveContentHash,
-                    entryHandle,
-                    historicalRevisionId,
-                    lease,
-                    linkedCancellation.Token).ConfigureAwait(false);
+                DocumentDiffSessionResult? assertionFailure = await AssertPairAsync(
+                    binding, pair, lease, linkedCancellation.Token).ConfigureAwait(false);
                 if (assertionFailure is not null)
                     return assertionFailure;
                 inputs.ConfirmSourceStable();
@@ -183,16 +228,14 @@ internal sealed class WorkspaceDocumentDiffCoordinator
                     }
                 }
                 // Recheck after writing the derived index; a ready session must still be current.
-                assertionFailure = await AssertEffectiveAsync(binding, documentId,
-                    historicalId, pair.HistoricalContentHash, expectedId, pair.EffectiveContentHash,
-                    entryHandle, historicalRevisionId, lease, linkedCancellation.Token).ConfigureAwait(false);
+                assertionFailure = await AssertPairAsync(binding, pair, lease, linkedCancellation.Token).ConfigureAwait(false);
                 if (assertionFailure is not null) return assertionFailure;
                 linkedCancellation.Token.ThrowIfCancellationRequested();
                 Guid sessionId = Guid.NewGuid();
                 var session = CreateSession(sessionId, entryHandle, historicalId, expectedId, details,
                     _canExportComparisonArtifact);
                 var ready = new ReadySession(binding.WorkspaceId, binding.SessionEpoch, documentId,
-                    pair, entryHandle, offsets.ToArray(), relativePath, session,
+                    pair, offsets.ToArray(), relativePath, session,
                     _retainContext ? details.Changes.Select((change, index) => (change.ChangeId, index))
                         .ToDictionary(item => item.ChangeId, item => item.index) : null);
                 _sessions[sessionId] = ready;
@@ -383,9 +426,7 @@ internal sealed class WorkspaceDocumentDiffCoordinator
         await _readAssertionGate.WaitAsync(token).ConfigureAwait(false);
         try
         {
-            return await AssertEffectiveAsync(binding, session.DocumentId, session.Pair.HistoricalRevisionId,
-                session.Pair.HistoricalContentHash, session.Pair.EffectiveRevisionId, session.Pair.EffectiveContentHash,
-                session.EntryHandle, session.Pair.HistoricalRevisionId.ToString("D"), lease, token).ConfigureAwait(false);
+            return await AssertPairAsync(binding, session.Pair, lease, token).ConfigureAwait(false);
         }
         finally { _readAssertionGate.Release(); }
     }
@@ -660,12 +701,19 @@ internal sealed class WorkspaceDocumentDiffCoordinator
     }
 
     private sealed record ReadySession(Guid WorkspaceId, ulong SessionEpoch, Guid DocumentId,
-        MaterializedDiffPair Pair, string EntryHandle, long[] Offsets, string RelativePath,
+        MaterializedDiffPair Pair, long[] Offsets, string RelativePath,
         DocumentDiffSession Session, IReadOnlyDictionary<Guid, int>? ChangeOffsets)
     {
         public ConcurrentDictionary<string, int> Cursors { get; } = new(StringComparer.Ordinal);
         public ConcurrentDictionary<int, string> CursorNames { get; } = [];
     }
+
+    private sealed record MaterializeRequest(
+        Guid DocumentId,
+        Guid HistoricalRevisionId,
+        Guid ExpectedEffectiveRevisionId,
+        string PathGrant,
+        bool HistoricalOnly);
 
     private async Task<MaterializedDiffPair> MaterializeAsync(
         WorkspaceDocumentBinding binding,
@@ -674,16 +722,12 @@ internal sealed class WorkspaceDocumentDiffCoordinator
         Guid expectedEffectiveRevisionId,
         string destination,
         WorkspaceRequestEpochLease lease,
+        bool historicalOnly,
         CancellationToken cancellationToken)
     {
         string grantId = $"host-path-grant://{Guid.NewGuid():D}";
-        JsonElement parameters = JsonSerializer.SerializeToElement(new
-        {
-            documentId = documentId.ToString("D"),
-            historicalRevisionId = historicalRevisionId.ToString("D"),
-            expectedEffectiveRevisionId = expectedEffectiveRevisionId.ToString("D"),
-            pathGrant = grantId,
-        });
+        JsonElement parameters = JsonSerializer.SerializeToElement(new MaterializeRequest(
+            documentId, historicalRevisionId, expectedEffectiveRevisionId, grantId, historicalOnly), JsonOptions);
         WorkspaceV2ForwardResult response = await binding.Gateway.ForwardAsync(
             $"desktop-diff-{lease.Scope.OperationId:N}",
             WorkspaceDocumentOsAdapter.MaterializeDiffPairMethod,
@@ -719,24 +763,25 @@ internal sealed class WorkspaceDocumentDiffCoordinator
         if (pair.DocumentId != documentId ||
             pair.HistoricalRevisionId != historicalRevisionId ||
             pair.EffectiveRevisionId != expectedEffectiveRevisionId ||
-            !File.Exists(Path.Combine(destination, "historical.content")) ||
-            !File.Exists(Path.Combine(destination, "effective.content")))
+            (historicalRevisionId == expectedEffectiveRevisionId &&
+                (pair.HistoricalContentHash != pair.EffectiveContentHash || pair.HistoricalMimeType != pair.EffectiveMimeType)) ||
+            !File.Exists(Path.Combine(destination, HistoricalFileName)) ||
+            (!historicalOnly && !File.Exists(Path.Combine(destination, EffectiveFileName))))
             throw new JsonException("Materialized diff identity is invalid.");
         return pair;
     }
 
-    private async Task<DocumentDiffSessionResult?> AssertEffectiveAsync(
+    private async Task<DocumentDiffSessionResult?> AssertPairAsync(
         WorkspaceDocumentBinding binding,
-        Guid documentId,
-        Guid historicalRevisionId,
-        string expectedHistoricalContentHash,
-        Guid expectedEffectiveRevisionId,
-        string expectedEffectiveContentHash,
-        string entryHandle,
-        string historicalRevisionIdText,
+        MaterializedDiffPair pair,
         WorkspaceRequestEpochLease operationLease,
         CancellationToken cancellationToken)
     {
+        Guid documentId = pair.DocumentId;
+        Guid historicalRevisionId = pair.HistoricalRevisionId;
+        Guid expectedEffectiveRevisionId = pair.EffectiveRevisionId;
+        string expectedHistoricalContentHash = pair.HistoricalContentHash;
+        string expectedEffectiveContentHash = pair.EffectiveContentHash;
         if (!_epochLeaseSource.TryCaptureHost(
                 binding.WorkspaceId,
                 binding.SessionEpoch,
@@ -744,8 +789,7 @@ internal sealed class WorkspaceDocumentDiffCoordinator
                 out WorkspaceRequestEpochLease? assertionLease) ||
             assertionLease is null)
         {
-            return Failure(entryHandle, historicalRevisionIdText,
-                expectedEffectiveRevisionId.ToString("D"), "stale");
+            return DocumentDiffSessionResult.Failed(DocumentDiffSessionFailure.Stale);
         }
         using (assertionLease)
         {
@@ -765,9 +809,8 @@ internal sealed class WorkspaceDocumentDiffCoordinator
                 pathGrant: null,
                 cancellationToken).ConfigureAwait(false);
             if (response.Error is not null)
-                return Failure(entryHandle, historicalRevisionIdText,
-                    expectedEffectiveRevisionId.ToString("D"),
-                    MapSidecarFailure(response.Error.Code));
+                return DocumentDiffSessionResult.Failed(MapSidecarFailure(response.Error.Code) == "stale"
+                    ? DocumentDiffSessionFailure.Stale : DocumentDiffSessionFailure.Io);
             JsonElement result = response.Result
                 ?? throw new JsonException("Missing revision assertion result.");
             RequireExactProperties(
@@ -794,8 +837,7 @@ internal sealed class WorkspaceDocumentDiffCoordinator
                 !_epochLeaseSource.IsCurrent(operationLease) ||
                 !_epochLeaseSource.IsCurrent(assertionLease))
             {
-                return Failure(entryHandle, historicalRevisionIdText,
-                    expectedEffectiveRevisionId.ToString("D"), "stale");
+                return DocumentDiffSessionResult.Failed(DocumentDiffSessionFailure.Stale);
             }
             return null;
         }

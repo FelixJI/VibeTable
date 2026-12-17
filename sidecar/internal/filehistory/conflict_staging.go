@@ -41,7 +41,28 @@ type ConflictCopy struct {
 	ChosenMimeType   string              `json:"chosenMimeType,omitempty"`
 }
 
+// ConflictPin is an existing immutable revision required by an external
+// choice. It must still be readable just before that choice is published.
+type ConflictPin struct {
+	DocumentID string `json:"documentId"`
+	RevisionID string `json:"revisionId"`
+}
+
+func (service *Service) ValidateConflictPin(ctx context.Context, pin ConflictPin, deletions map[string]bool) error {
+	service.mu.RLock()
+	defer service.mu.RUnlock()
+	document := service.documents[pin.DocumentID]
+	if deleted, selected := deletions[pin.DocumentID]; selected {
+		if deleted {
+			return ErrDocumentDeleted
+		}
+		document.Status = DocumentActive
+	}
+	return service.validateLinkTarget(ctx, document, service.coordinatorWorkspaceID(), pin.DocumentID, &pin.RevisionID, true)
+}
+
 type ConflictStage struct {
+	RequiredPins        []ConflictPin               `json:"requiredPins,omitempty"`
 	StageID             string                      `json:"stageId"`
 	PlanID              string                      `json:"planId"`
 	OperationID         string                      `json:"operationId"`
@@ -133,6 +154,13 @@ func (applier *ConflictApplier) Prepare(
 			[]byte("vibetable-conflict-stage:"+stage.OperationID),
 		).String()
 	}
+	sort.Slice(stage.RequiredPins, func(i, j int) bool {
+		a, b := stage.RequiredPins[i], stage.RequiredPins[j]
+		if a.DocumentID == b.DocumentID {
+			return a.RevisionID < b.RevisionID
+		}
+		return a.DocumentID < b.DocumentID
+	})
 	sort.Slice(stage.Selections, func(i, j int) bool {
 		return stage.Selections[i].DocumentID <
 			stage.Selections[j].DocumentID
@@ -534,7 +562,8 @@ func (applier *ConflictApplier) CommitWith(
 				"conflict-resolution:%s",
 				stage.OperationID,
 			),
-			"conflict:"+intent.Token.WorkspaceID,
+			// Conflict publication advances the same head counter as ordinary saves.
+			service.headAuditSource(intent.Token.WorkspaceID),
 			nextHead.Revision,
 			fmt.Sprintf(
 				"conflict:%s:%d:%d:%s:%d",
@@ -682,6 +711,16 @@ func (applier *ConflictApplier) preflightCurrentStageLocked(
 			)
 		}
 		result.revisionIDs[selection.DocumentID] = revisionID
+	}
+	// The coordinator and history lock are held here. Check the projected
+	// status but only revisions already present before this publication.
+	for _, pin := range stage.RequiredPins {
+		if err := service.validateLinkTarget(ctx, preview[pin.DocumentID], stage.OperationReceipt.WorkspaceID, pin.DocumentID, &pin.RevisionID, true); err != nil {
+			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+				return conflictStagePreflight{}, err
+			}
+			return conflictStagePreflight{}, errors.Join(ErrRevisionConflict, err)
+		}
 	}
 	for _, copy := range stage.Copies {
 		if _, exists := preview[copy.DocumentID]; exists {

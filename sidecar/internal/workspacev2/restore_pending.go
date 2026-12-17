@@ -889,7 +889,7 @@ func rollbackPendingSnapshotRestore(
 					journal.WorkspaceID,
 					rollbackHead.Revision,
 				),
-				"filehistory:"+journal.WorkspaceID,
+				journal.HeadAudit.SourceEpoch,
 				rollbackHead.Revision,
 				"restore-rollback:"+journal.OperationID,
 				payload,

@@ -20,6 +20,7 @@ import { createHostBridge, type HostBridge } from "@/bridge/hostBridge";
 import { setHostBridgeForTesting } from "@/services/bridgeContext";
 import { derivePresetId } from "@/services/uuidV5";
 import { useUiStore } from "@/stores/uiStore";
+import { useViewQueryStore } from "@/stores/viewQueryStore";
 import { useTableAdminStore } from "@/stores/tableAdminStore";
 import { useWorkspaceStore } from "@/stores/workspaceStore";
 import { useWorkspaceSessionStore } from "@/stores/workspaceSessionStore";
@@ -1769,6 +1770,72 @@ describe("WorkspaceView", () => {
     expect(reopenedView.findComponent(ContentRecordPanel).props("documentLabels")).toEqual({
       [documentId]: "content-reference-a.md",
     });
+  });
+
+  it("rebinds retired file grants after the material dialog and locates the exact pinned member", async () => {
+    const { bridge, posted, emit } = makeRecordingBridge();
+    setHostBridgeForTesting(bridge);
+    useUiStore().navigate("files");
+    const wrapper = mountView();
+    await flushPromises();
+    const documents = useDocumentWorkspaceStore();
+    const first = "11111111-1111-4111-8111-111111111111";
+    const target = "22222222-2222-4222-8222-222222222222";
+    const file = (documentId: string, entryHandle: string) => ({
+      documentId, entryHandle, displayName: "a.txt", relativePath: `${documentId}/a.txt`, extension: "txt",
+      mimeType: "text/plain", sizeBytes: 1, status: "active", availability: "available", currentRevision: "V1",
+      effectiveRevisionId: documentId === first ? "33333333-3333-4333-8333-333333333333" : "44444444-4444-4444-8444-444444444444",
+      effectiveRevisionCreatedAt: "2026-08-12T00:00:00Z", formalVersion: 1, capabilities: ["history", "diff"],
+    });
+    const lastList = () => posted.filter(item => item.type === "document.listRequested").at(-1)!;
+    const deliver = async (...entries: ReturnType<typeof file>[]) => {
+      emit({ type: "document.listLoaded", requestId: lastList().requestId, payload: { entries, nextCursor: null, topologyRevision: 3 } });
+      await flushPromises();
+    };
+    const initial = lastList();
+    await deliver(file(first, "original"));
+    documents.selectAt(0);
+    await flushPromises();
+    const openDialog = async () => {
+      await wrapper.get('[data-testid="material-groups-toggle"]').trigger("click");
+      const read = posted.filter(item => item.type === "materialGroup.listByDocument").at(-1)!;
+      const entries = [file(first, "lookup-a"), file(target, "lookup-b")];
+      emit({ type: read.type, requestId: read.requestId, payload: { total: 1, items: [{ revision: "cas", group: {
+        contractVersion: "1.0", groupId: "55555555-5555-4555-8555-555555555555", title: "Final", pairConfirmed: false,
+        members: entries.map(item => ({ documentId: item.documentId, revisionId: item.effectiveRevisionId, purpose: "draft", representative: false })),
+      } }] } });
+      await flushPromises();
+      await deliver(...entries);
+    };
+    await openDialog();
+    expect(documents.primaryHandle).toBe("original");
+    document.querySelector<HTMLButtonElement>('[data-testid="material-close"]')!.click();
+    await flushPromises();
+    expect(lastList().payload).toEqual(initial.payload);
+    expect(wrapper.get(".file-body").attributes("inert")).toBeDefined();
+    await deliver(file(first, "rebound"));
+    expect(wrapper.get(".file-body").attributes("inert")).toBeUndefined();
+    expect(documents.primaryHandle).toBe("rebound");
+    await openDialog();
+    document.querySelector<HTMLButtonElement>(`[data-document-id="${target}"] [data-testid="material-locate"]`)!.click();
+    await flushPromises();
+    expect(lastList().payload).toMatchObject({ query: { filters: [{ field: "documentId", operator: "eq", value: target }], limit: 1 } });
+    const selected = file(target, "located");
+    await deliver(selected);
+    expect(documents.primaryHandle).toBe("located");
+    expect(documents.inspectorTab).toBe("history");
+    expect(wrapper.getComponent(FileWorkspaceView).props("requestedRevisionId")).toBe(selected.effectiveRevisionId);
+    await wrapper.get('[data-testid="material-return"]').trigger("click");
+    await flushPromises();
+    expect(lastList().payload).toEqual(initial.payload);
+    await deliver(file(first, "back"));
+    await wrapper.get('[data-testid="document-import"]').trigger("click");
+    const previousList = lastList();
+    emit({ type: "document.workspaceChanged", payload: { reason: "import", affectedCount: 1 } });
+    await flushPromises();
+    expect(lastList().requestId).not.toBe(previousList.requestId);
+    expect(lastList().payload).toEqual(initial.payload);
+    await deliver(file(first, "after-import"), file(target, "imported"));
   });
 
   it("projects a successful unlink out of the active Content document set", async () => {
@@ -5176,11 +5243,204 @@ describe("WorkspaceView", () => {
     } } });
   });
 
-  it("opens content from the record identity revalidated by search after the matching grid row arrives", async () => {
+  it("retires pending view restoration before a different table loads its preset", async () => {
+    configureWorkspaceEpochPair();
+    const { bridge, posted, emit } = makeRecordingBridge();
+    setHostBridgeForTesting(bridge);
+    const workspace = useWorkspaceStore();
+    workspace.setOpened([{ collection: "orders" }, { collection: "customers" }], { orders: "订单", customers: "客户" });
+    Object.assign(mockTabulatorRef.current, {
+      getColumns: () => [], getData: () => [], getSorters: () => [], getHeaderFilters: () => [],
+      setSort: vi.fn(), clearHeaderFilter: vi.fn(), setHeaderFilterValue: vi.fn(),
+      getRows: () => [{ getIndex: () => "orders", getData: () => ({ rowKey: "orders" }), scrollTo: async () => {} }],
+    });
+    workspace.selectTable("orders");
+    useUiStore().navigate("tables");
+    const wrapper = mountView();
+    await flushPromises();
+    workspace.selectTable("orders");
+    useUiStore().navigate("files");
+    await flushPromises();
+    const lastQuery = () => posted.filter(item => item.type === "table.queryRequested" && item.requestId).at(-1)!;
+    const page = (table: string) => ({ table, columns: [{ name: "name", title: "名称", editable: false, nullable: false, dataType: "text" as const }],
+      revision: { databaseSessionId: "session-1", schemaRevision: "s", dataRevision: 1 },
+      rows: [{ rowKey: table, name: table }], offset: 0, limit: 1, totalRows: 1, mode: "remote" as const });
+    async function locate(table: string) {
+      wrapper.getComponent(FileWorkspaceView).vm.$emit("locateRecord", table, table);
+      await flushPromises();
+      useRelationLookupStore().schema = { collection: table, primaryKey: "id", columns: [], normalizedRelations: [],
+        schemaRevision: "s", permissionRevision: "p", capabilityHash: "c", lookupRevision: "l" };
+      useTableStore().setDatasetReady(page(table));
+      await flushPromises();
+      const presets = posted.filter(item => item.type === "preset.list").at(-1)!;
+      const layout = posted.filter(item => item.type === "gridState.get").at(-1)!;
+      emit({ type: "preset.list", requestId: presets.requestId, payload: { collection: table, presets: [] } });
+      emit({ type: "gridState.get", requestId: layout.requestId, payload: { state: null, revision: null, conflict: false } });
+      await flushPromises();
+      expect(lastQuery()?.payload).toMatchObject({ table, query: { filters: [{ field: "id", value: table }] } });
+    }
+    await locate("orders");
+    const first = lastQuery();
+    emit({ type: "table.pageLoaded", requestId: first.requestId, payload: page("orders") });
+    await flushPromises();
+    useUiStore().navigate("files");
+    await flushPromises();
+    const restore = lastQuery();
+    expect(restore.requestId).not.toBe(first.requestId);
+    await locate("customers");
+    emit({ type: "table.pageLoaded", requestId: restore.requestId, payload: page("orders") });
+    await flushPromises();
+    expect(useTableStore().allRows[0]?.rowKey).toBe("customers");
+  });
+
+  it.each(["customers", "orders"])("selects the exact grid row from Files with %s already selected", async initialTable => {
+    const { bridge, posted, emit } = makeRecordingBridge();
+    setHostBridgeForTesting(bridge);
+    const workspace = useWorkspaceStore();
+    workspace.setOpened([{ collection: "customers" }, { collection: "orders" }], { customers: "客户", orders: "订单" });
+    workspace.selectTable(initialTable);
+    useUiStore().navigate("files");
+    const wrapper = mountView();
+    await flushPromises();
+    const schema = (collection: string) => ({ collection, primaryKey: "public_id", columns: [], normalizedRelations: [],
+      schemaRevision: "s", permissionRevision: "p", capabilityHash: "c", lookupRevision: "l" });
+    useRelationLookupStore().schema = schema(initialTable);
+    const viewQuery = useViewQueryStore();
+    const documents = useDocumentWorkspaceStore();
+    const documentId = "11111111-1111-4111-8111-111111111111";
+    documents.setEntries([{
+      documentId, displayName: "a.txt", entryHandle: "entry-a", relativePath: "docs/a.txt", extension: ".txt",
+      authority: "workspace", availability: "available", mimeType: "text/plain", sizeBytes: 1,
+      effectiveRevisionCreatedAt: "2026-08-12T00:00:00Z", formalVersion: 1, status: "active", capabilities: [],
+    }]);
+    documents.selectAt(0);
+    await flushPromises();
+    await wrapper.get('[data-testid="document-references-toggle"]').trigger("click");
+    const references = posted.find(message => message.type === "recordDocumentLink.listByDocument")!;
+    expect(references.payload).toEqual({ documentId, offset: 0, limit: 20 });
+    emit({ type: references.type, requestId: references.requestId, payload: { total: 1, items: [{
+      link: { contractVersion: "1.0", linkId: "linked-customer", tableId: "customers", recordId: "target-row", documentId, role: "source", order: 0 },
+      revision: "link-rev", recordAvailable: true,
+    }] } });
+    await flushPromises();
+
+    const filters = [{ field: "name", operator: "eq" as const, value: "普通记录" }];
+    const sorts = [{ field: "name", direction: "desc" as const }];
+    const savedView = { layout: "table", search: "", columns: [{ name: "name" }], visibleFields: ["name"], filters, sorts };
+    const columns: ColumnSchema[] = [{ name: "name", title: "名称", editable: false, nullable: false, dataType: "text" }];
+    const revision = { databaseSessionId: "session-1", schemaRevision: "s", dataRevision: 1 };
+    if (initialTable === "customers") {
+      useTableStore().setDatasetReady({ table: "customers", columns, revision,
+        rows: [{ rowKey: "ordinary-row", name: "普通记录" }], offset: 0, limit: 500, totalRows: 1, mode: "remote" });
+      await flushPromises();
+      viewQuery.replace("customers", savedView, ["name"]);
+    }
+    useRevisionHistoryStore().setSelection({ scope: "cell", itemId: "ordinary-row", field: "name" });
+    const selectsBeforeClick = posted.filter(message => message.type === "table.selected").length;
+    await wrapper.get('[data-testid="document-reference-locate"]').trigger("click");
+    expect(useUiStore().activeView).toBe("tables");
+    expect(workspace.currentTable).toBe("customers");
+    if (initialTable === "customers") {
+      expect(posted.filter(message => message.type === "table.selected")).toHaveLength(selectsBeforeClick);
+    } else {
+      useRelationLookupStore().schema = schema("customers");
+    }
+    await flushPromises();
+    const request = posted.filter(message => message.type === "table.queryRequested" && message.requestId).at(-1)!;
+    expect(request.payload).toEqual({ table: "customers", query: {
+      filters: [{ field: "public_id", operator: "eq", value: "target-row" }], sorts: [], offset: 0, limit: 1,
+    } });
+
+    const selected = vi.fn();
+    const otherSelected = vi.fn();
+    const rowElement = document.createElement("div");
+    mockTabulatorRef.current.getRows = () => [
+      { getIndex: () => "other-row", getData: () => ({ rowKey: "other-row" }), select: otherSelected },
+      { getIndex: () => "target-row", getData: () => ({ rowKey: "target-row" }),
+        scrollTo: async () => {}, select: selected, getElement: () => rowElement },
+    ];
+    emit({ type: "table.pageLoaded", requestId: request.requestId, payload: { table: "customers", columns, revision,
+      rows: [{ rowKey: "target-row", name: "目标记录" }], offset: 0, limit: 1, totalRows: 1, mode: "remote" } });
+    await flushPromises();
+    expect(selected).not.toHaveBeenCalled();
+    expect(otherSelected).not.toHaveBeenCalled();
+    expect(rowElement.matches('.vt-row-selected[aria-selected="true"]')).toBe(true);
+    expect(wrapper.getComponent(ContentRecordPanel).props("row")).toMatchObject({ rowKey: "target-row" });
+    useRevisionHistoryStore().updateQuery({ recordId: "ordinary-row" });
+    wrapper.getComponent(AppToolbar).vm.$emit("openHistory");
+    await flushPromises();
+    expect(posted.filter(item => item.type === "history.queryRequested").at(-1)?.payload)
+      .toMatchObject({ collection: "customers", scope: "row", itemId: "target-row" });
+    expect(posted.filter(item => item.type === "history.queryRequested").at(-1)?.payload).not.toHaveProperty("recordId", "ordinary-row");
+    useRevisionHistoryStore().close();
+    if (initialTable === "customers") {
+      expect(viewQuery.filters).toEqual(filters);
+      expect(viewQuery.sorts).toEqual(sorts);
+      expect(wrapper.getComponent(DataSourceViewBar).props("exportDisabled")).toBe(true);
+      emit({ type: "data.changed", payload: {
+        contractVersion: "2.0", topic: "data.changed", eventId: "external", sequence: 1,
+        occurredAt: "2026-09-09T01:00:00Z", schemaRevision: "s", dataRevision: "data_0002",
+        changeSetId: "external", tableId: "customers", recordIds: ["ordinary-row"], operation: "update",
+      } });
+      await flushPromises();
+      const reconcile = posted.filter(item => item.type === "events.reconcile").at(-1)!;
+      emit({ type: "events.reconcile", requestId: reconcile.requestId, payload: { action: "refresh-data" } });
+      await flushPromises();
+      // data.changed also retires the old Relation schema; the read waits for its replacement.
+      useRelationLookupStore().schema = schema("customers");
+      await flushPromises();
+      const refreshed = posted.filter(message => message.type === "table.queryRequested" && message.requestId).at(-1)!;
+      expect(refreshed.requestId).not.toBe(request.requestId);
+      expect(refreshed.payload).toEqual(request.payload);
+      expect(posted.filter(message => message.type === "table.selected")).toHaveLength(selectsBeforeClick);
+      wrapper.getComponent(ContentRecordPanel).vm.$emit("saved");
+      await flushPromises();
+      const saved = posted.filter(message => message.type === "table.queryRequested" && message.requestId).at(-1)!;
+      expect(saved.requestId).not.toBe(refreshed.requestId);
+      expect(saved.payload).toEqual(request.payload);
+      emit({ type: "table.pageLoaded", requestId: saved.requestId, payload: { table: "customers", columns, revision,
+        rows: [{ rowKey: "target-row", name: "已保存" }], offset: 0, limit: 1, totalRows: 1, mode: "remote" } });
+      await flushPromises();
+      expect(wrapper.getComponent(ContentRecordPanel).props("row")).toMatchObject({ rowKey: "target-row", name: "已保存" });
+      const recover = async () => {
+        emit({ type: "realtime.recovered", payload: {
+          contractVersion: "2.0", topic: "realtime.recovered", activeFormulaTasks: [], terminalNotifications: [],
+        } });
+        await flushPromises();
+        expect(wrapper.find('[data-testid="document-reference-exit"]').exists()).toBe(true);
+        return posted.filter(message => message.type === "table.queryRequested" && message.requestId).at(-1)!;
+      };
+      const stale = await recover();
+      const failed = await recover();
+      expect(failed.requestId).not.toBe(stale.requestId);
+      emit({ type: "table.pageLoaded", requestId: stale.requestId, payload: { table: "customers", columns, revision,
+        rows: [], offset: 0, limit: 500, totalRows: 0, mode: "remote" } });
+      emit({ type: "operation.failed", requestId: failed.requestId,
+        payload: { code: "BACKEND_UNAVAILABLE", message: "read failed", operation: "query" } });
+      await flushPromises();
+      expect(wrapper.getComponent(DataSourceViewBar).props("exportDisabled")).toBe(true);
+      expect(wrapper.find('[data-testid="document-reference-exit"]').exists()).toBe(true);
+      expect(useTableStore().allRows[0]?.rowKey).toBe("target-row");
+      fireKey("r", { ctrlKey: true });
+      await flushPromises();
+      const restore = posted.filter(message => message.type === "table.queryRequested" && message.requestId).at(-1)!;
+      expect(restore.requestId).not.toBe(request.requestId);
+      expect(restore.payload).toMatchObject({ table: "customers", query: { filters, sorts } });
+      mockTabulatorRef.current.getRows = () => [];
+      emit({ type: "table.pageLoaded", requestId: restore.requestId, payload: { table: "customers", columns, revision,
+        rows: [{ rowKey: "ordinary-row", name: "普通记录" }], offset: 0, limit: 500, totalRows: 1, mode: "remote" } });
+      await flushPromises();
+      expect(useTableStore().allRows.map(row => row.rowKey)).toEqual(["ordinary-row"]);
+      expect(wrapper.find('[data-testid="document-reference-exit"]').exists()).toBe(false);
+    }
+  });
+
+  it.each(["orders", "customers"])("opens revalidated search content from %s without reselecting the target table", async initial => {
     const { bridge, posted } = makeRecordingBridge();
     setHostBridgeForTesting(bridge);
     const workspace = useWorkspaceStore();
-    workspace.setOpened([{ collection: "orders" }], { orders: "订单" });
+    workspace.setOpened([{ collection: "orders" }, { collection: "customers" }], { orders: "订单", customers: "客户" });
+    workspace.selectTable(initial);
     useUiStore().navigate("search");
     const indexed = {
       contractVersion: "1.0", hitId: "record-hit", kind: "record", canonicalId: "record-1", title: "订单",
@@ -5193,17 +5453,23 @@ describe("WorkspaceView", () => {
     const wrapper = mountView();
     await flushPromises();
     setWorkspaceV2UiPort({ request } as unknown as WorkspaceV2UiPort);
+    const schema = { collection: "orders", primaryKey: "id", columns: [], normalizedRelations: [],
+      schemaRevision: "s", permissionRevision: "p", capabilityHash: "c", lookupRevision: "l" };
+    if (initial === "orders") useRelationLookupStore().schema = schema;
+    posted.length = 0;
     const selected = vi.fn();
     const row = document.createElement("div");
     mockTabulatorRef.current.getRows = () => [{
-      getIndex: () => "current-row", scrollTo: async () => {}, select: selected, getElement: () => row,
+      getIndex: () => "current-row", getData: () => ({ rowKey: "current-row" }),
+      scrollTo: async () => {}, select: selected, getElement: () => row,
     }];
     wrapper.getComponent({ name: "WorkspaceSearchView" }).vm.$emit("open", indexed);
     await flushPromises();
     expect(request).toHaveBeenCalledWith(expect.objectContaining({ method: "workspaceSearch.resolveHit" }));
     expect(workspace.currentTable).toBe("orders");
-    useRelationLookupStore().schema = { collection: "orders", primaryKey: "id", columns: [], normalizedRelations: [],
-      schemaRevision: "s", permissionRevision: "p", capabilityHash: "c", lookupRevision: "l" };
+    expect(useUiStore().activeView).toBe("tables");
+    expect(posted.filter(item => item.type === "table.selected")).toHaveLength(initial === "orders" ? 0 : 1);
+    if (initial !== "orders") useRelationLookupStore().schema = schema;
     await flushPromises();
     expect(posted).toContainEqual({ type: "table.queryRequested", payload: { table: "orders", query: {
       filters: [{ field: "id", operator: "eq", value: "current-row" }], sorts: [], offset: 0, limit: 1,
@@ -5212,7 +5478,8 @@ describe("WorkspaceView", () => {
       columns: [{ name: "name", title: "名称", editable: false, nullable: false, dataType: "text" }],
       rows: [{ rowKey: "current-row", name: "订单" }], offset: 0, limit: 1, totalRows: 1, mode: "remote" });
     await flushPromises();
-    expect(selected).toHaveBeenCalledOnce();
+    expect(selected).not.toHaveBeenCalled();
+    expect(row.matches('.vt-row-selected[aria-selected="true"]')).toBe(true);
     expect(wrapper.getComponent(ContentRecordPanel).props()).toMatchObject({ show: true, row: { rowKey: "current-row" } });
   });
 

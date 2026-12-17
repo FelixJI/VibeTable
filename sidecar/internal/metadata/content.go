@@ -15,16 +15,17 @@ import (
 	"github.com/vibetable/vibetable/sidecar/internal/writecoordinator"
 )
 
-// ContentService owns profile and record/document link validation, CAS and durable
+// ContentService owns profile, document link and material group validation, CAS and durable
 // results. Its query source always receives the metadata transaction's app handle.
 type ContentService struct {
-	store    *Service
-	source   query.Source
-	describe func(context.Context, core.App, string) (v2.SchemaSnapshot, error)
+	store            *Service
+	source           query.Source
+	validateDocument func(context.Context, string, *string, bool) error
+	describe         func(context.Context, core.App, string) (v2.SchemaSnapshot, error)
 }
 
-func NewContentService(app core.App, source query.Source) *ContentService {
-	return &ContentService{store: New(app), source: source, describe: func(ctx context.Context, tx core.App, tableID string) (v2.SchemaSnapshot, error) {
+func NewContentService(app core.App, source query.Source, validateDocument func(context.Context, string, *string, bool) error) *ContentService {
+	return &ContentService{store: New(app), source: source, validateDocument: validateDocument, describe: func(ctx context.Context, tx core.App, tableID string) (v2.SchemaSnapshot, error) {
 		table, err := schemaapi.New(tx).Describe(ctx, tableID)
 		return table.Snapshot, err
 	}}
@@ -117,18 +118,24 @@ func (service *ContentService) ListLinks(ctx context.Context, tableID, recordID 
 
 func (service *ContentService) CommitLink(ctx context.Context, request workbench.RecordDocumentLinkCommitRequest) (workbench.RecordDocumentLinkSnapshot, error) {
 	receipt, err := service.write(ctx, "recordDocumentLink.commit", request.IdempotencyKey, request, func(tx core.App) (Item, metadataChange, error) {
-		rows, err := query.NewPort(tx, service.source).ReadRows(ctx, request.Link.TableId, []string{request.Link.RecordId})
+		current, err := service.current(tx, NamespaceRecordDocumentLinks, request.Link.LinkId)
 		if err != nil {
-			if ctx.Err() != nil {
-				return Item{}, metadataChange{}, ctx.Err()
-			}
-			return Item{}, metadataChange{}, contentError("record_document_link.record_lookup_failed", "Record could not be validated.")
+			return Item{}, metadataChange{}, err
 		}
-		if len(rows) != 1 {
-			return Item{}, metadataChange{}, contentError("record_document_link.record_missing", "Record does not exist.", "recordId")
-		}
-		if request.ExpectedRevision != nil && *request.ExpectedRevision == "" {
+		if (current == nil && request.ExpectedRevision != nil) ||
+			(current != nil && (request.ExpectedRevision == nil || current.Revision != *request.ExpectedRevision)) {
 			return Item{}, metadataChange{}, contentConflict("record_document_link.edit_conflict")
+		}
+		var previous *workbench.RecordDocumentLink
+		if current != nil {
+			snapshot, err := linkSnapshot(*current)
+			if err != nil {
+				return Item{}, metadataChange{}, err
+			}
+			previous = &snapshot.Link
+		}
+		if err := service.validateLinkTarget(ctx, tx, request.Link, previous); err != nil {
+			return Item{}, metadataChange{}, err
 		}
 		return service.replace(tx, NamespaceRecordDocumentLinks, request.Link.LinkId, request.Link, optionalRevision(request.ExpectedRevision), "record_document_link.edit_conflict")
 	})
@@ -158,7 +165,12 @@ func (service *ContentService) RepairLink(ctx context.Context, request workbench
 		if err != nil {
 			return Item{}, metadataChange{}, err
 		}
+		previous := snapshot.Link
 		snapshot.Link.DocumentId = request.DocumentId
+		snapshot.Link.RevisionId = request.RevisionId
+		if err := service.validateLinkTarget(ctx, tx, snapshot.Link, &previous); err != nil {
+			return Item{}, metadataChange{}, err
+		}
 		return service.replace(tx, NamespaceRecordDocumentLinks, request.LinkId, snapshot.Link, request.ExpectedRevision, "record_document_link.edit_conflict")
 	})
 	if err != nil && err != writecoordinator.ErrBusinessReplay {
@@ -375,14 +387,22 @@ func optionalRevision(value *string) string {
 	return *value
 }
 
-// Only an exact, validated replay may abort the outer workspace write intent.
-func contentBusinessReplay(ctx context.Context, method, key string) error {
-	namespace, operation := "content_profiles", "upsert"
-	if strings.HasPrefix(method, "recordDocumentLink.") {
-		namespace = "record_document_links"
+// ContentWriteKind keeps admission and receipt replay in the same namespace.
+func ContentWriteKind(method string) string {
+	namespace, operation := NamespaceContentProfiles, "upsert"
+	switch {
+	case strings.HasPrefix(method, "recordDocumentLink."):
+		namespace = NamespaceRecordDocumentLinks
+	case strings.HasPrefix(method, "materialGroup."):
+		namespace = NamespaceMaterialGroups
 	}
 	if strings.HasSuffix(method, ".delete") {
 		operation = "delete"
 	}
-	return writecoordinator.ReplayedBusinessWrite(ctx, "metadata."+namespace+"."+operation, key)
+	return "metadata." + string(namespace) + "." + operation
+}
+
+// Only an exact, validated replay may abort the outer workspace write intent.
+func contentBusinessReplay(ctx context.Context, method, key string) error {
+	return writecoordinator.ReplayedBusinessWrite(ctx, ContentWriteKind(method), key)
 }

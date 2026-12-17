@@ -110,6 +110,14 @@ internal static class ProductDataRpcRegistry
             && HasExactProperties(p, "tableId", "recordId")
             && HasStrings(p, "tableId", "recordId"),
             (g, p, t) => g.ListRecordDocumentLinksAsync(p, t)),
+        new("recordDocumentLink.listByDocument", p => Safe(p)
+            && HasExactProperties(p, "documentId", "offset", "limit")
+            && HasStrings(p, "documentId")
+            && p.GetProperty("offset") is { ValueKind: JsonValueKind.Number } offset
+            && offset.TryGetInt32(out int start) && start >= 0
+            && p.GetProperty("limit") is { ValueKind: JsonValueKind.Number } limit
+            && limit.TryGetInt32(out int count) && count is >= 1 and <= 100,
+            (g, p, t) => g.ListRecordDocumentLinksByDocumentAsync(p, t)),
         new("recordDocumentLink.commit", p => Safe(p)
             && HasExactProperties(p, "link", "expectedRevision", "idempotencyKey")
             && HasObject(p, "link") && HasNullableString(p, "expectedRevision")
@@ -118,8 +126,10 @@ internal static class ProductDataRpcRegistry
             MutatesWorkspace: true,
             ProtectionPolicy: ProtectionSnapshotPolicy.AlwaysSideEffectOnly),
         new("recordDocumentLink.repair", p => Safe(p)
-            && HasExactProperties(
-                p, "linkId", "documentId", "expectedRevision", "idempotencyKey")
+            && (p.TryGetProperty("revisionId", out _)
+                ? HasExactProperties(p, "linkId", "documentId", "revisionId", "expectedRevision", "idempotencyKey")
+                    && HasNullableString(p, "revisionId")
+                : HasExactProperties(p, "linkId", "documentId", "expectedRevision", "idempotencyKey"))
             && HasStrings(
                 p, "linkId", "documentId", "expectedRevision", "idempotencyKey"),
             (g, p, t) => g.RepairRecordDocumentLinkAsync(p, t),
@@ -129,6 +139,16 @@ internal static class ProductDataRpcRegistry
             && HasExactProperties(p, "linkId", "expectedRevision", "idempotencyKey")
             && HasStrings(p, "linkId", "expectedRevision", "idempotencyKey"),
             (g, p, t) => g.DeleteRecordDocumentLinkAsync(p, t),
+            MutatesWorkspace: true,
+            ProtectionPolicy: ProtectionSnapshotPolicy.AlwaysSideEffectOnly),
+        new("materialGroup.listByDocument", p => Safe(p) && MaterialGroupPayloadContract.IsValidPage(p),
+            (g, p, t) => g.ListMaterialGroupsByDocumentAsync(p, t)),
+        new("materialGroup.commit", p => Safe(p) && MaterialGroupPayloadContract.IsValidCommit(p),
+            (g, p, t) => g.CommitMaterialGroupAsync(p, t),
+            MutatesWorkspace: true,
+            ProtectionPolicy: ProtectionSnapshotPolicy.AlwaysSideEffectOnly),
+        new("materialGroup.delete", p => Safe(p) && MaterialGroupPayloadContract.IsValidDelete(p),
+            (g, p, t) => g.DeleteMaterialGroupAsync(p, t),
             MutatesWorkspace: true,
             ProtectionPolicy: ProtectionSnapshotPolicy.AlwaysSideEffectOnly),
         new("query.page", p => Safe(p) && HasString(p, "tableId") && HasObject(p, "query"),

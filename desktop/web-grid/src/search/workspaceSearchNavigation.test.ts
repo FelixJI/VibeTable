@@ -68,7 +68,6 @@ function harness(resolved: SearchHit | null) {
     showDocumentHistory: vi.fn(),
     readDocumentHistory: vi.fn(),
     setLookupNavigation: vi.fn(),
-    selectTable: vi.fn(),
     navigate: vi.fn(),
     warnStale: vi.fn(),
     reportInvalid: vi.fn(),
@@ -183,7 +182,7 @@ describe("workspace search navigation", () => {
     expect(h.ports.selectDocument).not.toHaveBeenCalled();
     resolveSearch(hit("record"));
     await nextSearch;
-    expect(h.ports.navigate).toHaveBeenLastCalledWith("tables");
+    expect(h.ports.setLookupNavigation).toHaveBeenCalledOnce();
   });
   it("retires an older scheduled document query after a newer linked click", async () => {
     const h = harness(null);
@@ -206,7 +205,7 @@ describe("workspace search navigation", () => {
     h.documents.value = [document()];
     h.phase.value = "ready";
     await nextTick();
-    expect(h.ports.navigate).toHaveBeenLastCalledWith("tables");
+    expect(h.ports.setLookupNavigation).toHaveBeenCalledOnce();
     expect(h.ports.selectDocument).not.toHaveBeenCalled();
     expect(h.ports.readDocumentHistory).not.toHaveBeenCalled();
   });
@@ -241,8 +240,7 @@ describe("workspace search navigation", () => {
       fieldId: "files",
       source: expect.objectContaining({ collection: "orders", itemId: "record-2" }),
     }));
-    expect(h.ports.selectTable).toHaveBeenCalledWith("orders");
-    expect(h.ports.navigate).toHaveBeenCalledWith("tables");
+    expect(h.ports.setLookupNavigation).toHaveBeenCalledOnce();
   });
 
   it("queries a file by stable document identity and opens an historical revision", async () => {
@@ -262,6 +260,37 @@ describe("workspace search navigation", () => {
     expect(h.navigation.requestedRevisionId.value).toBe("revision-old");
     expect(h.ports.showDocumentHistory).toHaveBeenCalledOnce();
     expect(h.ports.readDocumentHistory).toHaveBeenCalledWith("document-1");
+  });
+
+  it("locates a pinned material in history even when its revision is effective", async () => {
+    const h = harness(null);
+    h.navigation.openDocument("document-1", "revision-current", true);
+    await nextTick();
+    expect(h.ports.dispatchDocument).toHaveBeenCalledWith(expect.objectContaining({
+      query: expect.objectContaining({ filters: [{ field: "documentId", operator: "eq", value: "document-1" }] }),
+    }));
+    h.documents.value = [document()];
+    h.phase.value = "ready";
+    await nextTick();
+    expect(h.navigation.requestedRevisionId.value).toBe("revision-current");
+    expect(h.ports.readDocumentHistory).toHaveBeenCalledWith("document-1");
+    h.navigation.openDocument("document-1", "revision-old", true);
+    h.navigation.retire();
+    await nextTick();
+    expect(h.navigation.requestedRevisionId.value).toBeNull();
+    expect(h.ports.dispatchDocument).toHaveBeenCalledOnce();
+  });
+
+  it("does not open a working copy if a material loses history access while locating", async () => {
+    const h = harness(null);
+    h.navigation.openDocument("document-1", "revision-current", true);
+    await nextTick();
+    h.documents.value = [{ ...document(), capabilities: ["open"] }];
+    h.phase.value = "ready";
+    await nextTick();
+    expect(h.ports.warnStale).toHaveBeenCalledOnce();
+    expect(h.ports.selectDocument).not.toHaveBeenCalled();
+    expect(h.ports.readDocumentHistory).not.toHaveBeenCalled();
   });
 
   it("keeps a current file on the effective revision", async () => {

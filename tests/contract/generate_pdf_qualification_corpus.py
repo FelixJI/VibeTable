@@ -16,28 +16,30 @@ PRODUCER_FIXTURES = (
 )
 
 
+def stream(data: bytes, filter_name: str = "") -> bytes:
+    filter_value = f" /Filter /{filter_name}" if filter_name else ""
+    return f"<< /Length {len(data)}{filter_value} >>\nstream\n".encode() + data + b"\nendstream"
+
+
+def document(objects: list[bytes], header_padding: bytes = b"") -> bytes:
+    data = bytearray(b"%PDF-1.7\n%\xe2\xe3\xcf\xd3\n")
+    data.extend(header_padding)
+    offsets = []
+    for number, value in enumerate(objects, 1):
+        offsets.append(len(data))
+        data.extend(f"{number} 0 obj\n".encode() + value + b"\nendobj\n")
+    start = len(data)
+    data.extend(f"xref\n0 {len(objects) + 1}\n0000000000 65535 f\r\n".encode())
+    for offset in offsets:
+        data.extend(f"{offset:010d} 00000 n\r\n".encode())
+    data.extend(
+        f"trailer\n<< /Size {len(objects) + 1} /Root 1 0 R >>\nstartxref\n{start}\n%%EOF\n".encode()
+    )
+    return bytes(data)
+
+
 def generated_documents() -> dict[str, bytes]:
     samples: dict[str, bytes] = {}
-
-    def stream(data: bytes, filter_name: str = "") -> bytes:
-        filter_value = f" /Filter /{filter_name}" if filter_name else ""
-        return f"<< /Length {len(data)}{filter_value} >>\nstream\n".encode() + data + b"\nendstream"
-
-    def document(objects: list[bytes], header_padding: bytes = b"") -> bytes:
-        data = bytearray(b"%PDF-1.7\n%\xe2\xe3\xcf\xd3\n")
-        data.extend(header_padding)
-        offsets = []
-        for number, value in enumerate(objects, 1):
-            offsets.append(len(data))
-            data.extend(f"{number} 0 obj\n".encode() + value + b"\nendobj\n")
-        start = len(data)
-        data.extend(f"xref\n0 {len(objects) + 1}\n0000000000 65535 f\r\n".encode())
-        for offset in offsets:
-            data.extend(f"{offset:010d} 00000 n\r\n".encode())
-        data.extend(
-            f"trailer\n<< /Size {len(objects) + 1} /Root 1 0 R >>\nstartxref\n{start}\n%%EOF\n".encode()
-        )
-        return bytes(data)
 
     common = [b"<< /Type /Catalog /Pages 2 0 R >>", b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>"]
     cmap = b"/CIDInit /ProcSet findresource begin\n12 dict begin begincmap\n/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def\n/CMapName /VibeTableNonIdentity def /CMapType 2 def\n1 begincodespacerange <0000> <FFFF> endcodespacerange\n4 beginbfchar <0001> <6570> <0002> <636E> <0003> <5DE5> <0004> <4F5C> endbfchar\nendcmap CMapName currentdict /CMap defineresource pop end end"

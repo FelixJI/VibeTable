@@ -735,6 +735,8 @@ func TestReplicaOneShotInitializeVerifyRecoverRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	definition, _, record := createSnapshotAttachmentFixture(t, ctx, fileRuntime.app)
+	pair := seedReferencePair(t, fileRuntime, definition.Snapshot.TableID, record.Id)
 	fileToken, _ := fileRuntime.coordinator.Current()
 	if _, err := fileRuntime.history.Save(
 		ctx,
@@ -905,6 +907,11 @@ func TestReplicaOneShotInitializeVerifyRecoverRoundTrip(t *testing.T) {
 	if verifyErr != nil || closeErr != nil {
 		t.Fatalf("recovered ledger verify=%v close=%v", verifyErr, closeErr)
 	}
+	recoveryOptions.ActivityRoot = ""
+	restoredRuntime, closeRestored, err := openReplicaOneShotRuntime(ctx, recoveryOptions)
+	requireSnapshotRestore(t, err)
+	defer func() { requireSnapshotRestore(t, closeRestored()) }()
+	pair.verify(t, restoredRuntime)
 }
 
 func setReplicaOneShotManifestMirrored(t *testing.T, activity string) {

@@ -59,6 +59,7 @@ public partial class MainWindow : Window
     private readonly PluginRequestDispatcher _pluginDispatcher;
     private readonly ApplicationRequestController _applicationRequests;
     private readonly HostRequestDispatcher _hostRequests;
+    private readonly ILocalDocumentActions _documentActions;
     private readonly ILocalDocumentPreview _attachmentPreview;
     private readonly string _attachmentPreviewRoot;
     private readonly string _productDataRoot;
@@ -130,6 +131,10 @@ public partial class MainWindow : Window
             && !string.IsNullOrWhiteSpace(startup.E2eControlsDir)
                 ? Path.GetFullPath(startup.E2eControlsDir)
                 : null;
+        var shell = new WindowsLocalDocumentActions();
+        _documentActions = startup.TestMode
+            ? new TestModeLocalDocumentActions(_e2eControlsDir, () => _documentNativeSource, shell)
+            : shell;
         _readiness = startup.TestMode
             ? new TestModeReadinessWriter(startup.ReadinessDir)
             : null;
@@ -857,7 +862,7 @@ public partial class MainWindow : Window
         _documentWorkspace = new WorkspaceDocumentOsAdapter(
             CurrentWorkspaceDocumentBinding,
             new DocumentCapabilityStore(),
-            new WindowsLocalDocumentActions(),
+            _documentActions,
             new ShellDocumentPreview(new ShellPreviewHandlerResolver(), AppContext.BaseDirectory,
                 _e2eControlsDir),
             _e2eControlsDir is null

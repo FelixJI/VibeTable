@@ -1,0 +1,198 @@
+package workspacev2
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"io"
+	"reflect"
+	"testing"
+
+	"github.com/pocketbase/pocketbase/core"
+	"github.com/vibetable/vibetable/sidecar/internal/contracts/workbench"
+	"github.com/vibetable/vibetable/sidecar/internal/filehistory"
+	"github.com/vibetable/vibetable/sidecar/internal/metadata"
+	"github.com/vibetable/vibetable/sidecar/internal/queryschema"
+	v2 "github.com/vibetable/vibetable/sidecar/internal/schema/v2"
+	"github.com/vibetable/vibetable/sidecar/internal/schemacore"
+	"github.com/vibetable/vibetable/sidecar/internal/schemaexecution"
+)
+
+type savedReferencePair struct {
+	table, record, document string
+	pinned, current         filehistory.Revision
+	group                   workbench.MaterialGroupSnapshot
+	extra                   []workbench.RecordDocumentLink
+}
+
+func seedReferencePair(t *testing.T, runtime *Runtime, table, record string) savedReferencePair {
+	t.Helper()
+	ctx := t.Context()
+	token, _ := runtime.coordinator.Current()
+	const document = "55555555-5555-4555-8555-555555555555"
+	first, err := runtime.history.Save(ctx, filehistory.SaveRequest{Token: token, DocumentID: document, Path: "reference.txt", Kind: filehistory.RevisionFormal, Content: []byte("first evidence"), MimeType: "text/plain", CreatedBy: "restore-test", DeviceID: testClaimID})
+	requireSnapshotRestore(t, err)
+	source, err := queryschema.New(runtime.app.DataDir())
+	requireSnapshotRestore(t, err)
+	service := metadata.NewContentService(runtime.app, source, runtime.ValidateDocumentLink)
+	for id, revision := range map[string]*string{"fixed": &first.Revision.RevisionID, "follow": nil} {
+		link := workbench.RecordDocumentLink{ContractVersion: "1.0", LinkId: id, TableId: table, RecordId: record, DocumentId: document, RevisionId: revision, Role: "reference"}
+		err := runtime.CoordinateBusinessWrite(ctx, metadata.ContentWriteKind("recordDocumentLink.commit"), id, func(writeCtx context.Context) error {
+			_, err := service.CommitLink(writeCtx, workbench.RecordDocumentLinkCommitRequest{Link: link, IdempotencyKey: id})
+			return err
+		})
+		requireSnapshotRestore(t, err)
+	}
+	second, err := runtime.history.Save(ctx, filehistory.SaveRequest{Token: token, DocumentID: document, ParentRevisionID: first.Revision.RevisionID, Kind: filehistory.RevisionFormal, Content: []byte("second evidence"), MimeType: "text/plain", CreatedBy: "restore-test", DeviceID: testClaimID})
+	requireSnapshotRestore(t, err)
+	pair := savedReferencePair{table: table, record: record, document: document, pinned: first.Revision, current: second.Revision}
+	lifecycle, err := schemacore.NewTableLifecycle(runtime.app)
+	requireSnapshotRestore(t, err)
+	other, err := lifecycle.Create(ctx, v2.TableCreateIntent{
+		DisplayName: "Service", OperationID: "service_table",
+		Actor: v2.Actor{ID: "local-user", Kind: "user"},
+	})
+	requireSnapshotRestore(t, err)
+	for _, target := range []struct{ table, role string }{{table, "source"}, {other.TableID, "supporting"}} {
+		definition, err := schemaexecution.Describe(ctx, runtime.app, target.table)
+		requireSnapshotRestore(t, err)
+		collection, err := runtime.app.FindCollectionByNameOrId(definition.PhysicalName)
+		requireSnapshotRestore(t, err)
+		row := core.NewRecord(collection)
+		requireSnapshotRestore(t, runtime.app.Save(row))
+		link := workbench.RecordDocumentLink{ContractVersion: "1.0", LinkId: target.role,
+			TableId: target.table, RecordId: row.Id, DocumentId: document, Role: target.role}
+		requireSnapshotRestore(t, runtime.CoordinateBusinessWrite(ctx, metadata.ContentWriteKind("recordDocumentLink.commit"), link.LinkId, func(writeCtx context.Context) error {
+			_, err := service.CommitLink(writeCtx, workbench.RecordDocumentLinkCommitRequest{Link: link, IdempotencyKey: link.LinkId})
+			return err
+		}))
+		pair.extra = append(pair.extra, link)
+	}
+	requireSnapshotRestore(t, runtime.history.Organize(ctx, token, "archive", []filehistory.MoveEntry{{
+		DocumentID: document, ExpectedRevisionID: second.Revision.RevisionID, ExpectedPath: "reference.txt",
+	}}))
+	group := workbench.MaterialGroup{ContractVersion: "1.0", GroupId: "77777777-7777-4777-8777-777777777777",
+		Title: "Agreement", PairConfirmed: true, Members: []workbench.MaterialMember{{
+			DocumentId: document, RevisionId: first.Revision.RevisionID, Purpose: "draft",
+		}}}
+	for purpose, id := range map[string]string{"publication": "88888888-8888-4888-8888-888888888888", "signed": "99999999-9999-4999-8999-999999999999"} {
+		saved, err := runtime.history.Save(ctx, filehistory.SaveRequest{Token: token, DocumentID: id, Path: purpose + ".pdf", Kind: filehistory.RevisionFormal,
+			Content: []byte("%PDF-1.4 " + purpose), MimeType: "application/pdf", CreatedBy: "restore-test", DeviceID: testClaimID})
+		requireSnapshotRestore(t, err)
+		group.Members = append(group.Members, workbench.MaterialMember{DocumentId: id, RevisionId: saved.Revision.RevisionID, Purpose: purpose, Representative: purpose == "publication"})
+	}
+	requireSnapshotRestore(t, runtime.CoordinateBusinessWrite(ctx, metadata.ContentWriteKind("materialGroup.commit"), "group-create", func(writeCtx context.Context) error {
+		snapshot, err := service.CommitMaterialGroup(writeCtx, workbench.MaterialGroupCommitRequest{Group: group, IdempotencyKey: "group-create"})
+		pair.group = snapshot
+		return err
+	}))
+	return pair
+}
+
+func (pair savedReferencePair) verify(t *testing.T, runtime *Runtime) {
+	t.Helper()
+	ctx := t.Context()
+	doc, err := runtime.history.Inspect(pair.document)
+	requireSnapshotRestore(t, err)
+	source, err := queryschema.New(runtime.app.DataDir())
+	requireSnapshotRestore(t, err)
+	service := metadata.NewContentService(runtime.app, source, runtime.ValidateDocumentLink)
+	result, err := service.ListLinks(ctx, pair.table, pair.record)
+	requireSnapshotRestore(t, err)
+	if len(result.Items) != 2 {
+		t.Fatalf("restored references: %#v", result)
+	}
+	seen := map[string]bool{}
+	for _, item := range result.Items {
+		link := item.Link
+		if link.DocumentId != pair.document || seen[link.LinkId] {
+			t.Fatalf("wrong restored reference: %#v", item)
+		}
+		seen[link.LinkId] = true
+		revisionID, want := doc.EffectiveRevisionID, pair.current.ContentHash
+		switch link.LinkId {
+		case "fixed":
+			if link.RevisionId == nil || *link.RevisionId != pair.pinned.RevisionID {
+				t.Fatalf("lost pinned revision: %#v", link)
+			}
+			revisionID, want = *link.RevisionId, pair.pinned.ContentHash
+		case "follow":
+			if link.RevisionId != nil || revisionID == pair.pinned.RevisionID {
+				t.Fatalf("follow no longer tracks effective: %#v", link)
+			}
+		default:
+			t.Fatalf("unrecognized reference: %#v", link)
+		}
+		revision, reader, err := runtime.history.OpenRevision(ctx, link.DocumentId, revisionID)
+		requireSnapshotRestore(t, err)
+		data, err := io.ReadAll(reader)
+		requireSnapshotRestore(t, reader.Close())
+		requireSnapshotRestore(t, err)
+		digest := sha256.Sum256(data)
+		if revision.RevisionID != revisionID || "sha256:"+hex.EncodeToString(digest[:]) != want {
+			t.Fatalf("restored %s resolved to incorrect revision or bytes: %s", link.LinkId, revision.RevisionID)
+		}
+	}
+	if doc.RelativePath != "archive/reference.txt" {
+		t.Fatalf("lost moved document: %s", doc.RelativePath)
+	}
+	pair.verifyArchive(t, runtime, service)
+}
+
+func (pair savedReferencePair) verifyArchive(t *testing.T, runtime *Runtime, service *metadata.ContentService) {
+	t.Helper()
+	ctx := t.Context()
+	for _, member := range pair.group.Group.Members {
+		groups, err := service.ListMaterialGroupsByDocument(ctx, workbench.MaterialGroupByDocumentRequest{DocumentId: member.DocumentId, Limit: 10})
+		requireSnapshotRestore(t, err)
+		if len(groups.Items) != 1 || !reflect.DeepEqual(groups.Items[0], pair.group) {
+			t.Fatalf("restored material group for %s: %#v", member.Purpose, groups)
+		}
+		_, reader, err := runtime.history.OpenRevision(ctx, member.DocumentId, member.RevisionId)
+		requireSnapshotRestore(t, err)
+		data, err := io.ReadAll(reader)
+		requireSnapshotRestore(t, reader.Close())
+		requireSnapshotRestore(t, err)
+		want := "%PDF-1.4 " + member.Purpose
+		if member.Purpose == "draft" {
+			want = "first evidence"
+		}
+		if string(data) != want {
+			t.Fatalf("wrong %s content", member.Purpose)
+		}
+	}
+	req := workbench.RecordDocumentLinkByDocumentRequest{DocumentId: pair.document, Limit: 10}
+	refs, err := service.ListLinksByDocument(ctx, req)
+	requireSnapshotRestore(t, err)
+	if refs.Total != 4 {
+		t.Fatalf("restored reverse references: %#v", refs)
+	}
+	for _, expected := range pair.extra {
+		links, err := service.ListLinks(ctx, expected.TableId, expected.RecordId)
+		requireSnapshotRestore(t, err)
+		if len(links.Items) != 1 || !reflect.DeepEqual(links.Items[0].Link, expected) {
+			t.Fatalf("restored record: %#v", links)
+		}
+		found := false
+		for _, ref := range refs.Items {
+			if ref.RecordAvailable && reflect.DeepEqual(ref.Link, expected) {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("missing restored reverse reference: %#v", expected)
+		}
+	}
+	victim := refs.Items[0]
+	requireSnapshotRestore(t, runtime.CoordinateBusinessWrite(ctx, metadata.ContentWriteKind("recordDocumentLink.delete"), "unlink-restored", func(writeCtx context.Context) error {
+		_, err := service.DeleteLink(writeCtx, workbench.RecordDocumentLinkDeleteRequest{LinkId: victim.Link.LinkId, ExpectedRevision: victim.Revision, IdempotencyKey: "unlink-restored"})
+		return err
+	}))
+	refs, err = service.ListLinksByDocument(ctx, req)
+	requireSnapshotRestore(t, err)
+	if refs.Total != 3 {
+		t.Fatalf("unlink changed other references: %#v", refs)
+	}
+	_, err = runtime.history.Inspect(pair.document)
+	requireSnapshotRestore(t, err)
+}

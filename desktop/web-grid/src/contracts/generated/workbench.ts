@@ -77,6 +77,7 @@ export interface RecordDocumentLink {
   readonly tableId: string;
   readonly recordId: string;
   readonly documentId: string;
+  readonly revisionId?: string | null;
   readonly role: "source" | "reference" | "supporting" | "output";
   readonly order: number;
 }
@@ -95,6 +96,23 @@ export interface RecordDocumentLinkListResult {
   readonly items: ReadonlyArray<RecordDocumentLinkSnapshot>;
 }
 
+export interface RecordDocumentReference {
+  readonly link: RecordDocumentLink;
+  readonly revision: string;
+  readonly recordAvailable: boolean;
+}
+
+export interface RecordDocumentLinkByDocumentRequest {
+  readonly documentId: string;
+  readonly offset: number;
+  readonly limit: number;
+}
+
+export interface RecordDocumentLinkByDocumentResult {
+  readonly items: ReadonlyArray<RecordDocumentReference>;
+  readonly total: number;
+}
+
 export interface RecordDocumentLinkCommitRequest {
   readonly link: RecordDocumentLink;
   readonly expectedRevision: string | null;
@@ -104,6 +122,7 @@ export interface RecordDocumentLinkCommitRequest {
 export interface RecordDocumentLinkRepairRequest {
   readonly linkId: string;
   readonly documentId: string;
+  readonly revisionId?: string | null;
   readonly expectedRevision: string;
   readonly idempotencyKey: string;
 }
@@ -116,6 +135,53 @@ export interface RecordDocumentLinkDeleteRequest {
 
 export interface RecordDocumentLinkDeleteResult {
   readonly linkId: string;
+}
+
+export interface MaterialMember {
+  readonly documentId: string;
+  readonly revisionId: string;
+  readonly purpose: "draft" | "publication" | "signed" | "supporting";
+  readonly representative: boolean;
+}
+
+export interface MaterialGroup {
+  readonly contractVersion: "1.0";
+  readonly groupId: string;
+  readonly title: string;
+  readonly members: ReadonlyArray<MaterialMember>;
+  readonly pairConfirmed: boolean;
+}
+
+export interface MaterialGroupSnapshot {
+  readonly group: MaterialGroup;
+  readonly revision: string;
+}
+
+export interface MaterialGroupByDocumentRequest {
+  readonly documentId: string;
+  readonly offset: number;
+  readonly limit: number;
+}
+
+export interface MaterialGroupByDocumentResult {
+  readonly items: ReadonlyArray<MaterialGroupSnapshot>;
+  readonly total: number;
+}
+
+export interface MaterialGroupCommitRequest {
+  readonly group: MaterialGroup;
+  readonly expectedRevision: string | null;
+  readonly idempotencyKey: string;
+}
+
+export interface MaterialGroupDeleteRequest {
+  readonly groupId: string;
+  readonly expectedRevision: string;
+  readonly idempotencyKey: string;
+}
+
+export interface MaterialGroupDeleteResult {
+  readonly groupId: string;
 }
 
 export interface SearchFilter {

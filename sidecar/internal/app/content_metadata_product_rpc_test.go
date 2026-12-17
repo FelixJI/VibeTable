@@ -11,6 +11,7 @@ import (
 
 	"github.com/pocketbase/pocketbase/core"
 	"github.com/pocketbase/pocketbase/tools/router"
+	"github.com/vibetable/vibetable/sidecar/internal/contracts/workbench"
 	"github.com/vibetable/vibetable/sidecar/internal/metadata"
 	"github.com/vibetable/vibetable/sidecar/internal/productrpc"
 	v2 "github.com/vibetable/vibetable/sidecar/internal/schema/v2"
@@ -118,6 +119,54 @@ func TestContentProductHTTPUsesRealSchemaAndPreservesScopeErrorsAndReplay(t *tes
 	}
 }
 
+func TestContentLinksByDocumentProductContract(t *testing.T) {
+	pb := schemaProductStore(t)
+	mux := schemaProductMux(t, pb)
+	ctx := t.Context()
+	call := func(params, wire string) productrpc.ResponseEnvelope {
+		return schemaProductRequestForMethod(t, mux, ctx, "recordDocumentLink.listByDocument", params, wire)
+	}
+	for _, params := range []string{
+		`{"offset":0,"limit":1}`, `{"documentId":"d","limit":1}`, `{"documentId":"d","offset":0}`,
+		`{"documentId":"d","offset":null,"limit":1}`, `{"documentId":"d","offset":-1,"limit":1}`, `{"documentId":"d","offset":2147483648,"limit":1}`, `{"documentId":"d","offset":0,"limit":1.5}`,
+		`{"documentId":"d","offset":0,"limit":0}`, `{"documentId":"d","offset":0,"limit":101}`, `{"documentId":"d","offset":0,"limit":true}`,
+		`{"document_id":"d","offset":0,"limit":1}`, `{"documentId":"d","offset":"0","limit":1}`, `{"documentId":"d","offset":0,"limit":1,"extra":null}`,
+	} {
+		result := call(params, schemaListWire)
+		if result.Error == nil || result.Error.Code != productrpc.CodeInvalidParams {
+			t.Fatalf("params %s = %+v", params, result)
+		}
+	}
+	const valid = `{"documentId":"22222222-2222-4222-8222-222222222222","offset":0,"limit":100}`
+	foreign := strings.Replace(schemaListWire, "11111111-1111-4111-8111-111111111111", "55555555-5555-4555-8555-555555555555", 1)
+	if result := call(valid, foreign); result.Error == nil || result.Error.Code != productrpc.CodeInvalidRequest {
+		t.Fatalf("cross-workspace response = %+v", result)
+	}
+	for _, params := range []string{valid, `{"documentId":"d","offset":2147483647,"limit":1}`} {
+		result := call(params, schemaListWire)
+		if result.Error != nil || string(result.Result) != `{"items":[],"total":0}` {
+			t.Fatalf("empty response = %s %+v", result.Result, result.Error)
+		}
+	}
+	payload := json.RawMessage(`{"contractVersion":"1.0","linkId":"orphan","tableId":"deleted-table","recordId":"record","documentId":"22222222-2222-4222-8222-222222222222","role":"source","order":1}`)
+	if _, err := metadata.New(pb).Upsert(ctx, metadata.UpsertRequest{Namespace: metadata.NamespaceRecordDocumentLinks, LogicalID: "orphan", Payload: payload, IdempotencyKey: "seed-orphan"}); err != nil {
+		t.Fatal(err)
+	}
+	result := call(valid, schemaListWire)
+	var page workbench.RecordDocumentLinkByDocumentResult
+	if result.Error != nil || json.Unmarshal(result.Result, &page) != nil || page.Total != 1 || len(page.Items) != 1 || page.Items[0].RecordAvailable || page.Items[0].Revision == "" || !strings.Contains(string(result.Result), `"recordAvailable":false`) {
+		t.Fatalf("missing record response = %s %+v", result.Result, result.Error)
+	}
+	invalidStored := json.RawMessage(strings.ReplaceAll(string(payload), `"role":"source"`, `"role":"not-a-role"`))
+	if _, err := metadata.New(pb).Upsert(ctx, metadata.UpsertRequest{Namespace: metadata.NamespaceRecordDocumentLinks, LogicalID: "invalid", Payload: invalidStored, IdempotencyKey: "seed-invalid"}); err != nil {
+		t.Fatal(err)
+	}
+	result = call(valid, schemaListWire)
+	if result.Error == nil || result.Error.Code != productrpc.CodeContentModel || result.Error.Data["code"] != "content_model.storage_invalid" {
+		t.Fatalf("stored-data error = %+v", result.Error)
+	}
+}
+
 func TestContentProductWriteGateReceivesCallerKeyAndCancellation(t *testing.T) {
 	called := false
 	gate := func(ctx context.Context, kind, key string, apply func(context.Context) error) error {
@@ -130,7 +179,7 @@ func TestContentProductWriteGateReceivesCallerKeyAndCancellation(t *testing.T) {
 		return apply(canceled)
 	}
 	// A nil store proves cancellation is checked before any transaction.
-	registration := contentMetadataRegistration("contentProfile.commit", metadata.NewContentService(nil, nil), gate)
+	registration := contentMetadataRegistration("contentProfile.commit", metadata.NewContentService(nil, nil, nil), gate)
 	raw := json.RawMessage(`{"profile":{"contractVersion":"1.0","tableId":"t","titleFieldId":"a","bodyFieldId":"b","summaryFieldId":null,"searchableFieldIds":["a"]},"expectedRevision":null,"idempotencyKey":"same-request"}`)
 	_, err := registration.Handler(context.Background(), raw)
 	if !called || !errors.Is(err, context.Canceled) {
@@ -148,10 +197,14 @@ func TestGenericContentWritesAreRetiredWhileMetadataReadsRemain(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, namespace := range []string{"content_profiles", "record_document_links"} {
+	for _, namespace := range []string{"content_profiles", "record_document_links", "material_groups"} {
 		for _, operation := range []string{"upsert", "delete"} {
+			path := "/api/vibetable/v1/metadata/" + namespace + "/" + operation
+			if workspaceV2RequestAllowed(http.MethodPost, path) {
+				t.Fatalf("content mutation %s allowed by workspace boundary", path)
+			}
 			response := httptest.NewRecorder()
-			mux.ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/api/vibetable/v1/metadata/"+namespace+"/"+operation, strings.NewReader(`{}`)))
+			mux.ServeHTTP(response, httptest.NewRequest(http.MethodPost, path, strings.NewReader(`{}`)))
 			if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), "metadata.namespace.invalid") {
 				t.Fatalf("generic %s/%s=%d %s", namespace, operation, response.Code, response.Body)
 			}

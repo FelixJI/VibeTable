@@ -265,6 +265,7 @@ func Open(ctx context.Context, options Options) (_ *Runtime, err error) {
 			result.coordinator,
 			result.headStore,
 			filehistory.WithMaterializer(result.materializer),
+			filehistory.WithAuditLedger(result.ledger),
 		)
 		if err != nil {
 			return nil, err
@@ -468,6 +469,12 @@ func (runtime *Runtime) StartBackgroundWorkers(
 
 func (runtime *Runtime) Dispatcher() *protocolv2.Dispatcher {
 	return runtime.dispatcher
+}
+
+// ValidateDocumentLink binds link writes to this workspace inside the
+// serialized business-write gate, before the PocketBase transaction commits.
+func (runtime *Runtime) ValidateDocumentLink(ctx context.Context, documentID string, revisionID *string, unchangedPin bool) error {
+	return runtime.history.ValidateDocumentLink(ctx, runtime.manifest.WorkspaceID, documentID, revisionID, unchangedPin)
 }
 
 // CoordinateBusinessWrite is the only Workspace v2 entry point for formal
@@ -1262,6 +1269,7 @@ func (runtime *Runtime) recoverPreparedExternalConflict(
 				runtime.coordinator,
 				runtime.headStore,
 				filehistory.WithMaterializer(runtime.materializer),
+				filehistory.WithAuditLedger(runtime.ledger),
 			)
 		if err != nil {
 			return err

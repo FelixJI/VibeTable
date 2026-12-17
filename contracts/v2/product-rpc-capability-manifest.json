@@ -354,6 +354,30 @@
       "effect": "read"
     },
     {
+      "method": "materialGroup.commit",
+      "scope": "workspace",
+      "audience": "rendererPublic",
+      "capabilityId": "content.model",
+      "owner": "goSidecar",
+      "effect": "write"
+    },
+    {
+      "method": "materialGroup.delete",
+      "scope": "workspace",
+      "audience": "rendererPublic",
+      "capabilityId": "content.model",
+      "owner": "goSidecar",
+      "effect": "write"
+    },
+    {
+      "method": "materialGroup.listByDocument",
+      "scope": "workspace",
+      "audience": "rendererPublic",
+      "capabilityId": "content.model",
+      "owner": "goSidecar",
+      "effect": "read"
+    },
+    {
       "method": "mutation.apply",
       "scope": "workspace",
       "audience": "rendererPublic",
@@ -691,6 +715,14 @@
     },
     {
       "method": "recordDocumentLink.list",
+      "scope": "workspace",
+      "audience": "rendererPublic",
+      "capabilityId": "content.model",
+      "owner": "goSidecar",
+      "effect": "read"
+    },
+    {
+      "method": "recordDocumentLink.listByDocument",
       "scope": "workspace",
       "audience": "rendererPublic",
       "capabilityId": "content.model",

@@ -164,6 +164,23 @@ public sealed class DocumentDiffArtifactBrokerTests
     }
 
     [TestMethod]
+    public async Task DisposedBusyComparisonDoesNotTransferLiveOwnerCleanupToAnotherBroker()
+    {
+        using var directory = new TemporaryDirectory();
+        var time = new ManualTimeProvider();
+        using var broker = new DocumentDiffArtifactBroker(directory.Path, timeProvider: time);
+        using var operation = broker.CreateOperation(Guid.NewGuid(), WorkspaceId, 7);
+        await PublishComparisonAsync(operation);
+        string comparison = Path.Combine(operation.OperationDirectory, "output", "comparison.docx");
+        using (File.OpenRead(comparison)) broker.Dispose();
+        time.Advance(TimeSpan.FromDays(2));
+
+        using var replacement = new DocumentDiffArtifactBroker(directory.Path, timeProvider: time);
+        replacement.CleanupExpired();
+        Assert.AreEqual("derived comparison", File.ReadAllText(comparison));
+    }
+
+    [TestMethod]
     public async Task CleanupExpiredRevokesReadySessionInCurrentBroker()
     {
         using var directory = new TemporaryDirectory();

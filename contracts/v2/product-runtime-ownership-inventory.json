@@ -266,7 +266,9 @@
       "kind": "rpc",
       "names": [
         "contentProfile.load",
-        "recordDocumentLink.list"
+        "materialGroup.listByDocument",
+        "recordDocumentLink.list",
+        "recordDocumentLink.listByDocument"
       ],
       "currentPath": [
         "wpfHost",
@@ -280,7 +282,9 @@
       "effects": {
         "read": [
           "contentProfile.load",
-          "recordDocumentLink.list"
+          "materialGroup.listByDocument",
+          "recordDocumentLink.list",
+          "recordDocumentLink.listByDocument"
         ],
         "write": [],
         "notification": [],
@@ -311,6 +315,8 @@
       "names": [
         "contentProfile.commit",
         "contentProfile.delete",
+        "materialGroup.commit",
+        "materialGroup.delete",
         "recordDocumentLink.commit",
         "recordDocumentLink.delete",
         "recordDocumentLink.repair"
@@ -329,6 +335,8 @@
         "write": [
           "contentProfile.commit",
           "contentProfile.delete",
+          "materialGroup.commit",
+          "materialGroup.delete",
           "recordDocumentLink.commit",
           "recordDocumentLink.delete",
           "recordDocumentLink.repair"

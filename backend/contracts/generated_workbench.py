@@ -113,6 +113,10 @@ class RecordDocumentLink(V2Model):
         str,
         Field(pattern="^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"),
     ]
+    revision_id: Annotated[
+        str | None,
+        Field(pattern="^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"),
+    ] = Field(default=None, exclude_if=lambda value: value is None)
     role: Literal["source", "reference", "supporting", "output"]
     order: Annotated[int, Field(ge=0, le=10000)]
 
@@ -131,6 +135,23 @@ class RecordDocumentLinkListResult(V2Model):
     items: list[RecordDocumentLinkSnapshot]
 
 
+class RecordDocumentReference(V2Model):
+    link: RecordDocumentLink
+    revision: Annotated[str, Field(min_length=1)]
+    record_available: bool
+
+
+class RecordDocumentLinkByDocumentRequest(V2Model):
+    document_id: Annotated[str, Field(min_length=1)]
+    offset: Annotated[int, Field(ge=0, le=2147483647)]
+    limit: Annotated[int, Field(ge=1, le=100)]
+
+
+class RecordDocumentLinkByDocumentResult(V2Model):
+    items: list[RecordDocumentReference]
+    total: Annotated[int, Field(ge=0)]
+
+
 class RecordDocumentLinkCommitRequest(V2Model):
     link: RecordDocumentLink
     expected_revision: str | None
@@ -143,6 +164,10 @@ class RecordDocumentLinkRepairRequest(V2Model):
         str,
         Field(pattern="^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"),
     ]
+    revision_id: Annotated[
+        str | None,
+        Field(pattern="^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"),
+    ] = Field(default=None, exclude_if=lambda value: value is None)
     expected_revision: Annotated[str, Field(min_length=1)]
     idempotency_key: Annotated[str, Field(min_length=1)]
 
@@ -155,6 +180,71 @@ class RecordDocumentLinkDeleteRequest(V2Model):
 
 class RecordDocumentLinkDeleteResult(V2Model):
     link_id: Annotated[str, Field(min_length=1)]
+
+
+class MaterialMember(V2Model):
+    document_id: Annotated[
+        str,
+        Field(pattern="^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"),
+    ]
+    revision_id: Annotated[
+        str,
+        Field(pattern="^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"),
+    ]
+    purpose: Literal["draft", "publication", "signed", "supporting"]
+    representative: bool
+
+
+class MaterialGroup(V2Model):
+    contract_version: Literal["1.0"]
+    group_id: Annotated[
+        str,
+        Field(pattern="^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"),
+    ]
+    title: Annotated[str, Field(min_length=1, max_length=120)]
+    members: Annotated[list[MaterialMember], Field(min_length=1, max_length=32)]
+    pair_confirmed: bool
+
+
+class MaterialGroupSnapshot(V2Model):
+    group: MaterialGroup
+    revision: Annotated[str, Field(min_length=1)]
+
+
+class MaterialGroupByDocumentRequest(V2Model):
+    document_id: Annotated[
+        str,
+        Field(pattern="^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"),
+    ]
+    offset: Annotated[int, Field(ge=0, le=2147483647)]
+    limit: Annotated[int, Field(ge=1, le=100)]
+
+
+class MaterialGroupByDocumentResult(V2Model):
+    items: list[MaterialGroupSnapshot]
+    total: Annotated[int, Field(ge=0)]
+
+
+class MaterialGroupCommitRequest(V2Model):
+    group: MaterialGroup
+    expected_revision: str | None
+    idempotency_key: Annotated[str, Field(min_length=1)]
+
+
+class MaterialGroupDeleteRequest(V2Model):
+    group_id: Annotated[
+        str,
+        Field(pattern="^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"),
+    ]
+    expected_revision: Annotated[str, Field(min_length=1)]
+    idempotency_key: Annotated[str, Field(min_length=1)]
+
+
+class MaterialGroupDeleteResult(V2Model):
+    group_id: Annotated[
+        str,
+        Field(pattern="^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"),
+    ]
 
 
 class SearchFilter(V2Model):

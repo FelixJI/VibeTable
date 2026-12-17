@@ -26,8 +26,9 @@ internal static class ProductRpcErrorMapper
     internal static bool TryMapContent(string method, JsonElement data, out JsonElement response)
     {
         response = default;
-        if (method is not ("contentProfile.load" or "contentProfile.commit" or "contentProfile.delete"
-            or "recordDocumentLink.list" or "recordDocumentLink.commit"
+        bool materialGroup = method is "materialGroup.listByDocument" or "materialGroup.commit" or "materialGroup.delete";
+        if (!materialGroup && method is not ("contentProfile.load" or "contentProfile.commit" or "contentProfile.delete"
+            or "recordDocumentLink.list" or "recordDocumentLink.listByDocument" or "recordDocumentLink.commit"
             or "recordDocumentLink.repair" or "recordDocumentLink.delete"))
             return false;
         bool hasPath = data.ValueKind == JsonValueKind.Object && data.TryGetProperty("path", out _);
@@ -35,16 +36,16 @@ internal static class ProductRpcErrorMapper
             || data.GetProperty("kind").ValueKind != JsonValueKind.String
             || data.GetProperty("kind").GetString() != "content_model_error"
             || !TryString(data, "message", out _)
-            || !TryString(data, "code", out _)
+            || !TryString(data, "code", out string code)
             || (hasPath && data.GetProperty("path").ValueKind != JsonValueKind.String))
             return false;
-        string code = data.GetProperty("code").GetString()!;
-        if (code is not ("content_model.edit_conflict"
+        if (code is "content_model.edit_conflict"
             or "content_model.idempotency_conflict"
             or "content_model.not_found"
             or "content_model.persistence_failed"
-            or "content_model.storage_invalid"
-            or "content_profile.body_type_invalid"
+            or "content_model.storage_invalid")
+            return TryMap(data, out response);
+        if (materialGroup || code is not ("content_profile.body_type_invalid"
             or "content_profile.edit_conflict"
             or "content_profile.field_missing"
             or "content_profile.not_found"
@@ -53,8 +54,13 @@ internal static class ProductRpcErrorMapper
             or "content_profile.summary_type_invalid"
             or "content_profile.table_missing"
             or "content_profile.title_type_invalid"
+            or "record_document_link.document_lookup_failed"
+            or "record_document_link.document_missing"
+            or "record_document_link.duplicate"
             or "record_document_link.edit_conflict"
+            or "record_document_link.invalid_page"
             or "record_document_link.not_found"
+            or "record_document_link.read_failed"
             or "record_document_link.record_lookup_failed"
             or "record_document_link.record_missing"))
             return false;

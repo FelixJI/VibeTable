@@ -36,11 +36,19 @@ import type {
   ContentProfileDeleteResult,
   ContentProfileLoadRequest,
   ContentProfileSnapshot,
+  MaterialGroupByDocumentRequest,
+  MaterialGroupByDocumentResult,
+  MaterialGroupCommitRequest,
+  MaterialGroupDeleteRequest,
+  MaterialGroupDeleteResult,
+  MaterialGroupSnapshot,
   RecordDocumentLinkCommitRequest,
   RecordDocumentLinkDeleteRequest,
   RecordDocumentLinkDeleteResult,
   RecordDocumentLinkListRequest,
+  RecordDocumentLinkByDocumentRequest,
   RecordDocumentLinkListResult,
+  RecordDocumentLinkByDocumentResult,
   RecordDocumentLinkRepairRequest,
   RecordDocumentLinkSnapshot,
 } from "./generated/workbench";
@@ -1515,9 +1523,13 @@ export type WebMessageType =
   | "contentProfile.commit"
   | "contentProfile.delete"
   | "recordDocumentLink.list"
+  | "recordDocumentLink.listByDocument"
   | "recordDocumentLink.commit"
   | "recordDocumentLink.repair"
   | "recordDocumentLink.delete"
+  | "materialGroup.listByDocument"
+  | "materialGroup.commit"
+  | "materialGroup.delete"
   | "query.page"
   | "query.cursorOpen"
   | "query.cursorFetch"
@@ -1674,9 +1686,13 @@ export type HostMessageType =
   | "contentProfile.commit"
   | "contentProfile.delete"
   | "recordDocumentLink.list"
+  | "recordDocumentLink.listByDocument"
   | "recordDocumentLink.commit"
   | "recordDocumentLink.repair"
   | "recordDocumentLink.delete"
+  | "materialGroup.listByDocument"
+  | "materialGroup.commit"
+  | "materialGroup.delete"
   | "query.page"
   | "query.cursorOpen"
   | "query.view"
@@ -2011,9 +2027,13 @@ export interface HostPayloadMap {
   "contentProfile.commit": ContentProfileSnapshot;
   "contentProfile.delete": ContentProfileDeleteResult;
   "recordDocumentLink.list": RecordDocumentLinkListResult;
+  "recordDocumentLink.listByDocument": RecordDocumentLinkByDocumentResult;
   "recordDocumentLink.commit": RecordDocumentLinkSnapshot;
   "recordDocumentLink.repair": RecordDocumentLinkSnapshot;
   "recordDocumentLink.delete": RecordDocumentLinkDeleteResult;
+  "materialGroup.listByDocument": MaterialGroupByDocumentResult;
+  "materialGroup.commit": MaterialGroupSnapshot;
+  "materialGroup.delete": MaterialGroupDeleteResult;
   "query.page": Readonly<Record<string, unknown>>;
   "query.view": QueryViewResult;
   "query.cursorOpen": QueryCursorWindow;
@@ -2127,9 +2147,13 @@ export interface WebPayloadMap {
   "contentProfile.commit": ContentProfileCommitRequest;
   "contentProfile.delete": ContentProfileDeleteRequest;
   "recordDocumentLink.list": RecordDocumentLinkListRequest;
+  "recordDocumentLink.listByDocument": RecordDocumentLinkByDocumentRequest;
   "recordDocumentLink.commit": RecordDocumentLinkCommitRequest;
   "recordDocumentLink.repair": RecordDocumentLinkRepairRequest;
   "recordDocumentLink.delete": RecordDocumentLinkDeleteRequest;
+  "materialGroup.listByDocument": MaterialGroupByDocumentRequest;
+  "materialGroup.commit": MaterialGroupCommitRequest;
+  "materialGroup.delete": MaterialGroupDeleteRequest;
   "query.page": Readonly<Record<string, unknown>>;
   "query.view": QueryViewRequestPayload;
   "query.cursorOpen": {
@@ -2287,7 +2311,10 @@ export interface WebPayloadMap {
   "document.externalDropRequested": DocumentImportRequestedPayload;
   "document.dragOutRequested": DocumentOpaqueHandlePayload;
   "document.transferRequested": { readonly action: "copy" | "export" | "paste" | "cut" | "checkCut"; readonly handles: readonly string[]; readonly folder?: string };
-  "document.openRequested": DocumentHandlePayload & { readonly mode?: "chooseApplication" };
+  "document.openRequested": DocumentHandlePayload & (
+    | { readonly mode?: "chooseApplication"; readonly documentId?: never; readonly revisionId?: never }
+    | { readonly mode: "revision" | "effective"; readonly documentId: string; readonly revisionId: string }
+  );
   "document.previewRequested": DocumentHandlePayload & { readonly mode?: "inline" | "text" };
   "document.diffRequested": DocumentDiffRequestedPayload;
   "document.diffCancelRequested": DocumentDiffCancelRequestedPayload;

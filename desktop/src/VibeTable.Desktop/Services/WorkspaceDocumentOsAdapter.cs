@@ -167,6 +167,30 @@ public sealed class WorkspaceDocumentOsAdapter : IWorkspaceDocumentCommands, IDi
     public void Open(string handle)
         => _actions.Open(ResolveExisting(handle, "open"));
 
+    internal Task OpenRevisionAsync(string handle, Guid documentId, Guid revisionId,
+        bool requireEffective, Func<bool> isCurrentWorkspace)
+    {
+        WorkspaceDocumentBinding binding = RequireBinding();
+        // Managed copies use immutable history, not the presence or permissions of a local working file.
+        DocumentCapabilityDescriptor descriptor = Resolve(handle, "diff", binding);
+        if (descriptor.DocumentId != documentId || revisionId == Guid.Empty ||
+            descriptor.EffectiveRevisionId is not Guid effective || effective == Guid.Empty ||
+            (requireEffective && revisionId != effective) ||
+            _diffCoordinator is null || !binding.RpcMethods.Contains(MaterializeDiffPairMethod) ||
+            !binding.RpcMethods.Contains(AssertEffectiveRevisionMethod))
+            throw new DocumentFileOperationException("无法读取引用的文件版本。", "DOCUMENT_REVISION_UNAVAILABLE");
+        var format = new RevisionCopyFormat(descriptor.RelativePath, requireEffective);
+        return _diffCoordinator.OpenRevisionAsync(binding, documentId, revisionId, effective, format, path =>
+        {
+            if (!isCurrentWorkspace() || _disposed || _bindingProvider() is not { } current ||
+                current.WorkspaceId != binding.WorkspaceId || current.SessionEpoch != binding.SessionEpoch ||
+                !ReferenceEquals(current.Gateway, binding.Gateway))
+                throw new DocumentFileOperationException("工作区会话已切换。", "DOCUMENT_SESSION_STALE");
+            _ = Resolve(handle, "diff", current);
+            _actions.Open(path);
+        });
+    }
+
     public void Reveal(string handle)
         => _actions.Reveal(ResolveExisting(handle, "reveal"));
 
@@ -418,7 +442,11 @@ public sealed class WorkspaceDocumentOsAdapter : IWorkspaceDocumentCommands, IDi
             .ReadPageAsync(RequireBinding(), request, cancellationToken);
 
     public void CloseDiffSession(Guid sessionId) => _diffCoordinator?.CloseSession(sessionId);
-    public void CloseDiffSessions() => _diffCoordinator?.CloseAllSessions();
+    public void CloseDiffSessions()
+    {
+        _diffCoordinator?.CloseAllSessions();
+        _diffArtifacts?.CloseRevisionCopies();
+    }
 
     public async Task<DocumentDiffExportResult> ExportDiffReportAsync(
         Guid sessionId,
@@ -1147,9 +1175,45 @@ public sealed class WorkspaceDocumentOsAdapter : IWorkspaceDocumentCommands, IDi
     private static bool IsReparsePoint(string path)
         => File.GetAttributes(path).HasFlag(FileAttributes.ReparsePoint);
 
-    private static string? MimeTypeFor(string path)
-        => Path.GetExtension(path).ToLowerInvariant() switch
+    internal sealed class RevisionCopyFormat
+    {
+        // Shell allowlist independent of future import types. First matching suffix is canonical.
+        private static readonly string[] Extensions =
+            [".pdf", ".docx", ".xlsx", ".pptx", ".txt", ".csv", ".png", ".jpg", ".jpeg", ".md", ".json"];
+        private readonly string _current;
+        private readonly bool _requireEffective;
+
+        internal RevisionCopyFormat(string relativePath, bool requireEffective)
         {
+            _current = Path.GetExtension(relativePath).ToLowerInvariant();
+            if (!Extensions.Contains(_current, StringComparer.Ordinal)) throw Unsupported();
+            _requireEffective = requireEffective;
+        }
+
+        internal string ExtensionFor(string historicalMimeType)
+        {
+            string mime = historicalMimeType.Split(';', 2)[0].Trim().ToLowerInvariant();
+            // A mutable filename cannot establish a format for an untyped object.
+            if (_requireEffective)
+                return MimeTypeForExtension(_current) == mime ? _current : throw Unsupported();
+
+            // A pin survives a rename or a change of format in a later revision.
+            return Array.Find(Extensions, extension => MimeTypeForExtension(extension) == mime) ?? throw Unsupported();
+        }
+
+
+        private static DocumentFileOperationException Unsupported()
+            => new("不支持此文件类型。", "DOCUMENT_REVISION_TYPE_UNSUPPORTED");
+    }
+
+    private static string? MimeTypeFor(string path)
+        => MimeTypeForExtension(Path.GetExtension(path).ToLowerInvariant());
+
+    private static string? MimeTypeForExtension(string extension)
+        => extension switch
+        {
+            ".md" => "text/markdown",
+            ".json" => "application/json",
             ".pdf" => "application/pdf",
             ".docx" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
             ".xlsx" => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",

@@ -286,6 +286,13 @@ func (ledger *Ledger) appendBatch(ctx context.Context, envelopes []Envelope) ([]
 	return results, nil
 }
 
+// HasSource reports whether a verified event was recorded for this source.
+func (ledger *Ledger) HasSource(epoch string) bool {
+	ledger.mu.Lock()
+	defer ledger.mu.Unlock()
+	return ledger.sourceHigh[epoch] != 0
+}
+
 func (ledger *Ledger) Anchor() Anchor {
 	ledger.mu.Lock()
 	defer ledger.mu.Unlock()

@@ -6650,7 +6650,8 @@
           "documentId",
           "historicalRevisionId",
           "expectedEffectiveRevisionId",
-          "pathGrant"
+          "pathGrant",
+          "historicalOnly"
         ],
         "properties": {
           "documentId": {
@@ -6664,6 +6665,9 @@
           },
           "pathGrant": {
             "type": "string"
+          },
+          "historicalOnly": {
+            "type": "boolean"
           }
         }
       },
@@ -6718,7 +6722,8 @@
           "documentId": "22222222-2222-4222-8222-222222222222",
           "historicalRevisionId": "66666666-6666-4666-8666-666666666666",
           "expectedEffectiveRevisionId": "33333333-3333-4333-8333-333333333333",
-          "pathGrant": "host-path-grant://aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+          "pathGrant": "host-path-grant://aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+          "historicalOnly": false
         }
       },
       "success": {

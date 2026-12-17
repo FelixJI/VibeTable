@@ -1009,6 +1009,42 @@
     {
       "reference": {
         "source": "product",
+        "method": "materialGroup.commit"
+      },
+      "family": "core",
+      "status": "active",
+      "routerWeb": true,
+      "routerHost": false,
+      "bridgeWeb": true,
+      "bridgeHost": true
+    },
+    {
+      "reference": {
+        "source": "product",
+        "method": "materialGroup.delete"
+      },
+      "family": "core",
+      "status": "active",
+      "routerWeb": true,
+      "routerHost": false,
+      "bridgeWeb": true,
+      "bridgeHost": true
+    },
+    {
+      "reference": {
+        "source": "product",
+        "method": "materialGroup.listByDocument"
+      },
+      "family": "core",
+      "status": "active",
+      "routerWeb": true,
+      "routerHost": false,
+      "bridgeWeb": true,
+      "bridgeHost": true
+    },
+    {
+      "reference": {
+        "source": "product",
         "method": "mutation.apply"
       },
       "family": "core",
@@ -1445,6 +1481,18 @@
       "reference": {
         "source": "product",
         "method": "recordDocumentLink.list"
+      },
+      "family": "core",
+      "status": "active",
+      "routerWeb": true,
+      "routerHost": false,
+      "bridgeWeb": true,
+      "bridgeHost": true
+    },
+    {
+      "reference": {
+        "source": "product",
+        "method": "recordDocumentLink.listByDocument"
       },
       "family": "core",
       "status": "active",

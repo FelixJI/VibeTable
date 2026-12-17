@@ -83,6 +83,9 @@ public sealed class ProductRpcCapabilityManifestTests
                 "lookup.list:workspace",
                 "lookup.query:workspace",
                 "lookup.valuePage:workspace",
+                "materialGroup.commit:workspace",
+                "materialGroup.delete:workspace",
+                "materialGroup.listByDocument:workspace",
                 "mutation.apply:workspace",
                 "mutation.preview:workspace",
                 "plugin.fieldProtection.describe:workspace",
@@ -108,6 +111,7 @@ public sealed class ProductRpcCapabilityManifestTests
                 "recordDocumentLink.commit:workspace",
                 "recordDocumentLink.delete:workspace",
                 "recordDocumentLink.list:workspace",
+                "recordDocumentLink.listByDocument:workspace",
                 "recordDocumentLink.repair:workspace",
                 "relation.applyDelta:workspace",
                 "relation.createTarget:workspace",
@@ -143,6 +147,19 @@ public sealed class ProductRpcCapabilityManifestTests
         Assert.IsTrue(manifest.TryGet("plugin.fieldProtection.describe", out ProductRpcCapability protectionDescribe));
         Assert.AreEqual("read", protectionDescribe.Effect);
         Assert.AreEqual("hostOnly", protectionDescribe.Audience);
+    }
+
+    [TestMethod]
+    [DataRow("materialGroup.listByDocument", "read")]
+    [DataRow("materialGroup.commit", "write")]
+    [DataRow("materialGroup.delete", "write")]
+    public void MaterialGroupUsesWorkspaceContentModel(string method, string effect)
+    {
+        Assert.IsTrue(ProductRpcCapabilityManifest.Default.TryGet(method, out var capability));
+        Assert.AreEqual(new ProductRpcCapability(
+            method, "workspace", "rendererPublic", "content.model", "goSidecar", effect), capability);
+        Assert.IsTrue(ProductDataRpcRegistry.TryGet(method, out var endpoint));
+        Assert.AreEqual(effect == "write", endpoint.MutatesWorkspace);
     }
 
     [TestMethod]

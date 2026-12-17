@@ -1,6 +1,6 @@
 {
   "formatVersion": 1,
-  "schemaVersion": 19,
+  "schemaVersion": 21,
   "migrations": [
     {
       "id": 2026072401,
@@ -109,6 +109,18 @@
       "name": "plugin_event_index",
       "source": "2026110701_plugin_event_index.go",
       "sha256": "4bcbacc164fd1eca7622a6fb96f268981a0f0f973cc56f2c5da80d25de5db168"
+    },
+    {
+      "id": 2026110702,
+      "name": "record_document_link_index",
+      "source": "2026110702_record_document_link_index.go",
+      "sha256": "30a0b8e56599e75b3cfcb7e6b5b6fc80c7fb9308781be71451e166934695503f"
+    },
+    {
+      "id": 2026110703,
+      "name": "material_groups",
+      "source": "2026110703_material_groups.go",
+      "sha256": "ac3f7e80219c09b958296adc7147f581722a48f7b378280ad6295e70f4e22ba2"
     }
   ]
 }

@@ -19,6 +19,7 @@ import (
 	"github.com/pocketbase/pocketbase/tools/router"
 	"github.com/vibetable/vibetable/sidecar/internal/audit"
 	"github.com/vibetable/vibetable/sidecar/internal/fieldchange"
+	"github.com/vibetable/vibetable/sidecar/internal/filehistory"
 	"github.com/vibetable/vibetable/sidecar/internal/formula"
 	"github.com/vibetable/vibetable/sidecar/internal/metadata"
 	"github.com/vibetable/vibetable/sidecar/internal/productrpc"
@@ -701,7 +702,12 @@ func schemaProductMux(t *testing.T, pb *pocketbase.PocketBase) http.Handler {
 	if err != nil {
 		t.Fatal(err)
 	}
-	contentMetadata := metadata.NewContentService(pb, contentSource)
+	contentMetadata := metadata.NewContentService(pb, contentSource, func(_ context.Context, id string, _ *string, _ bool) error {
+		if id != "22222222-2222-4222-8222-222222222222" && id != "33333333-3333-4333-8333-333333333333" {
+			return filehistory.ErrDocumentNotFound
+		}
+		return nil
+	})
 	formulaCompiler := formula.NewAppCompiler(pb)
 	dispatcher, err := productrpc.New(productrpc.Identity{
 		WorkspaceID: "11111111-1111-4111-8111-111111111111", SessionEpoch: 7,
@@ -712,9 +718,13 @@ func schemaProductMux(t *testing.T, pb *pocketbase.PocketBase) http.Handler {
 			contentMetadataRegistration("contentProfile.commit", contentMetadata),
 			contentMetadataRegistration("contentProfile.delete", contentMetadata),
 			contentMetadataRegistration("recordDocumentLink.list", contentMetadata),
+			contentMetadataRegistration("recordDocumentLink.listByDocument", contentMetadata),
 			contentMetadataRegistration("recordDocumentLink.commit", contentMetadata),
 			contentMetadataRegistration("recordDocumentLink.repair", contentMetadata),
 			contentMetadataRegistration("recordDocumentLink.delete", contentMetadata),
+			contentMetadataRegistration("materialGroup.listByDocument", contentMetadata),
+			contentMetadataRegistration("materialGroup.commit", contentMetadata),
+			contentMetadataRegistration("materialGroup.delete", contentMetadata),
 			unrelatedPluginCatalogRegistration(t, "plugin.listCatalog"),
 			unrelatedPluginCatalogRegistration(t, "plugin.listAudit"),
 			unrelatedPluginCatalogRegistration(t, "plugin.listAuditPage"),

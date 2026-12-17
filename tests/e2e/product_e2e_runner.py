@@ -3425,6 +3425,35 @@ def run_scenario(
 
         _pack_example(ROOT / "tests/e2e/fixtures/document-diff", controls_dir, "document-diff")
     if scenario.id == "18-workspace-search":
+        from tests.contract.generate_pdf_qualification_corpus import document, stream
+
+        shutil.copyfile(
+            ROOT / "tests/contract/pdf_producer_fixtures/independent-reportlab-plain.pdf",
+            controls_dir / "publication.pdf",
+        )
+        # Image-only test scan with a synthetic red seal.
+        pixels = b"".join(
+            b"\xff\x00\x00" if 80 <= x * x + y * y <= 121 else b"\xff\xff\xff"
+            for y in range(-16, 16)
+            for x in range(-16, 16)
+        )
+        (controls_dir / "signed-scan.pdf").write_bytes(
+            document(
+                [
+                    b"<< /Type /Catalog /Pages 2 0 R >>",
+                    b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+                    b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] "
+                    b"/Resources << /XObject << /Im1 5 0 R >> >> /Contents 4 0 R >>",
+                    stream(b"q 200 0 0 200 72 500 cm /Im1 Do Q"),
+                    stream(pixels).replace(
+                        b"<< /Length",
+                        b"<< /Type /XObject /Subtype /Image /Width 32 /Height 32 "
+                        b"/ColorSpace /DeviceRGB /BitsPerComponent 8 /Length",
+                        1,
+                    ),
+                ]
+            )
+        )
         for fixture_name, document_name in (
             ("docx-contract-split", "search-visible.docx"),
             ("xlsx-ledger", "search-visible.xlsx"),

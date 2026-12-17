@@ -151,6 +151,7 @@ export function useRevisionHistoryService(): {
     store.beginLoad(append);
     const generation = ++queryGeneration;
     const filters = store.query;
+    const recordId = store.scope === "table" || store.scope === "archived" ? filters.recordId.trim() : "";
     const payload: HistoryQueryPayload = {
       collection,
       scope: store.scope,
@@ -161,7 +162,7 @@ export function useRevisionHistoryService(): {
       dateTo: filters.dateTo || undefined,
       actorId: filters.actorId.trim() || undefined,
       actions: filters.actions.length ? [...filters.actions] : undefined,
-      recordId: filters.recordId.trim() || undefined,
+      recordId: recordId || undefined,
       limit: store.limit,
       offset: append ? store.offset : 0,
     };
@@ -180,7 +181,7 @@ export function useRevisionHistoryService(): {
                 dateTo: filters.dateTo || null,
                 actorId: filters.actorId.trim() || null,
                 actions: [...filters.actions],
-                recordId: filters.recordId.trim() || null,
+                recordId: recordId || null,
                 limit: store.limit,
                 offset: append ? store.offset : 0,
               },

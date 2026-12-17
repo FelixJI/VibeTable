@@ -269,6 +269,11 @@ func TestRenameDeletePreserveIdentityHistoryAndReservePath(t *testing.T) {
 		len(renamed.Document.Revisions) != 1 {
 		t.Fatalf("rename = %#v, %v", renamed, err)
 	}
+	if !fixture.service.HasActiveDocument(fixture.token.WorkspaceID, testDocumentOne) ||
+		fixture.service.HasActiveDocument("77777777-7777-4777-8777-777777777777", testDocumentOne) ||
+		fixture.service.HasActiveDocument(fixture.token.WorkspaceID, "archive/a.txt") {
+		t.Fatal("active identity lookup must be bound to workspace and UUID, not path")
+	}
 	if _, err := fixture.save(ctx, SaveRequest{
 		Token: fixture.token, DocumentID: testDocumentTwo, Path: "archive/a.txt",
 		Kind: RevisionFormal, Content: []byte("other"),
@@ -286,6 +291,9 @@ func TestRenameDeletePreserveIdentityHistoryAndReservePath(t *testing.T) {
 		deleted.Document.EffectiveRevisionID != first.Revision.RevisionID ||
 		len(deleted.Document.Revisions) != 1 {
 		t.Fatalf("delete = %#v, %v", deleted, err)
+	}
+	if fixture.service.HasActiveDocument(fixture.token.WorkspaceID, testDocumentOne) {
+		t.Fatal("deleted document still eligible as a link target")
 	}
 	repeated, err := fixture.service.Delete(
 		ctx,

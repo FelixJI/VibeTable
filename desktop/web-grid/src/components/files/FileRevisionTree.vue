@@ -135,6 +135,12 @@ const expanded = ref<ReadonlySet<string>>(new Set());
 const collapsed = ref<ReadonlySet<string>>(new Set());
 const showAutosaves = ref(false);
 const focusedRevisionId = ref<string | null>(null);
+const treeRows = ref<HTMLElement | null>(null);
+
+function treeItem(revisionId: string) {
+  return treeRows.value?.querySelector<HTMLElement>(`[role="treeitem"][data-revision-id="${revisionId}"]`);
+}
+
 // Deep trees format thousands of timestamps per render; constructing one
 // formatter per row is pure overhead. A single computed instance keeps the
 // exact same output while rebuilding only when the UI locale changes.
@@ -186,6 +192,15 @@ const requestedPath = computed(() => {
   }
   return path;
 });
+
+// Reveal only the requested ancestors on a new navigation or delayed tree
+// arrival. A later manual collapse remains effective until the next request.
+watch([() => props.requestedRevisionId, () => requestedPath.value.size > 0], ([requested, available]) => {
+  if (!requested || !available || !collapsed.value.size) return;
+  const next = new Set(collapsed.value);
+  for (const id of requestedPath.value) if (id !== requested) next.delete(id);
+  if (next.size !== collapsed.value.size) collapsed.value = next;
+}, { immediate: true });
 
 const collapsibleAutosaves = computed(() => (props.tree?.revisions ?? []).filter(revision =>
   revision.kind === "autosave" && !isProvisional(revision) &&
@@ -248,7 +263,7 @@ watch(
     if (!requestedRevisionId || !next.some((row) => row.revision.revisionId === requestedRevisionId)) return;
     focusedRevisionId.value = requestedRevisionId;
     await nextTick();
-    const target = document.querySelector<HTMLElement>(`[data-revision-id="${requestedRevisionId}"]`);
+    const target = treeItem(requestedRevisionId);
     target?.focus();
     target?.scrollIntoView?.({ block: "nearest" });
   },
@@ -274,8 +289,7 @@ function focusRow(index: number): void {
   const row = rows.value[index];
   if (!row) return;
   focusedRevisionId.value = row.revision.revisionId;
-  void nextTick(() =>
-    document.querySelector<HTMLElement>(`[data-revision-id="${row.revision.revisionId}"]`)?.focus());
+  void nextTick(() => treeItem(row.revision.revisionId)?.focus());
 }
 
 function onKeydown(event: KeyboardEvent, row: TreeRow, index: number): void {
@@ -605,6 +619,7 @@ const diffExportMessage = computed(() => {
 
     <div
       v-else
+      ref="treeRows"
       class="tree-rows"
       role="tree"
       :aria-label="t('workspaceV2.fileTree.title')"

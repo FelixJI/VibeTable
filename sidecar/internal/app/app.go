@@ -465,7 +465,7 @@ func New(options Options) (*pocketbase.PocketBase, error) {
 			registerPluginSurfaceAPIRoutes(event.Router, pb, querySource, mutationKernel, capabilities.WorkspaceID, capabilities.SessionEpoch, businessGate, &pluginSurfaceIO{plans: importPlans, attachments: attachmentManager, models: &fieldSettings, transactionEpoch: workspaceRuntime.BusinessEpoch})
 			registerPluginWorkerRetiredRoutes(event.Router)
 			schemaCatalog := schemaapi.New(pb)
-			contentMetadata := metadata.NewContentService(pb, querySource)
+			contentMetadata := metadata.NewContentService(pb, querySource, workspaceRuntime.ValidateDocumentLink)
 			presets := metadata.NewPreset(pb)
 			legacyPreservation := metadata.NewLegacyPreservation(pb)
 			paste := newPasteOwner(schemaCatalog.Describe, queryPort, importvalue.New(fieldchange.NewCatalog(pb)), mutationKernel, businessGate, capabilities.WorkspaceID)
@@ -476,9 +476,13 @@ func New(options Options) (*pocketbase.PocketBase, error) {
 				contentMetadataRegistration("contentProfile.commit", contentMetadata, businessGate),
 				contentMetadataRegistration("contentProfile.delete", contentMetadata, businessGate),
 				contentMetadataRegistration("recordDocumentLink.list", contentMetadata, businessGate),
+				contentMetadataRegistration("recordDocumentLink.listByDocument", contentMetadata),
 				contentMetadataRegistration("recordDocumentLink.commit", contentMetadata, businessGate),
 				contentMetadataRegistration("recordDocumentLink.repair", contentMetadata, businessGate),
 				contentMetadataRegistration("recordDocumentLink.delete", contentMetadata, businessGate),
+				contentMetadataRegistration("materialGroup.listByDocument", contentMetadata),
+				contentMetadataRegistration("materialGroup.commit", contentMetadata, businessGate),
+				contentMetadataRegistration("materialGroup.delete", contentMetadata, businessGate),
 				presetRegistration("preset.list", presets, businessGate),
 				presetRegistration("preset.save", presets, businessGate),
 				presetRegistration("preset.delete", presets, businessGate),

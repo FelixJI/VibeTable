@@ -18,7 +18,27 @@ public sealed class ProductDataSidecarRoutingTests
         {"contract":"vibetable.lookup-query.v1","collection":"orders","fieldRefs":["customer_name"],"query":{"offset":0,"limit":50},"requestGeneration":7,"schemaRevision":"schema-1","permissionRevision":"schema-1","lookupRevision":"lookup-1"}
         """;
 
+    internal const string MaterialPagePayload = """
+        {"documentId":"11111111-1111-4111-8111-111111111111","offset":0,"limit":100}
+        """;
+    internal const string MaterialCommitPayload = """
+        {"group":{"contractVersion":"1.0","groupId":"22222222-2222-4222-8222-222222222222",
+          "title":"合同第一版","pairConfirmed":true,"members":[
+            {"documentId":"11111111-1111-4111-8111-111111111111","revisionId":"33333333-3333-4333-8333-333333333333","purpose":"draft","representative":true},
+            {"documentId":"11111111-1111-4111-8111-111111111111","revisionId":"44444444-4444-4444-8444-444444444444","purpose":"signed","representative":false}]},
+          "expectedRevision":null,"idempotencyKey":"create-group"}
+        """;
+    internal const string MaterialDeletePayload = """
+        {"groupId":"22222222-2222-4222-8222-222222222222","expectedRevision":"rev-1","idempotencyKey":"delete-group"}
+        """;
+
     [TestMethod]
+    [DataRow("materialGroup.listByDocument", true)]
+    [DataRow("materialGroup.listByDocument", false)]
+    [DataRow("materialGroup.commit", true)]
+    [DataRow("materialGroup.commit", false)]
+    [DataRow("materialGroup.delete", true)]
+    [DataRow("materialGroup.delete", false)]
     [DataRow("relation.createTarget", true)]
     [DataRow("relation.createTarget", false)]
     [DataRow("relation.updateSingle", true)]
@@ -56,7 +76,13 @@ public sealed class ProductDataSidecarRoutingTests
         RoutedWebRequest request = QueryRequest("describe-go") with
         {
             Type = method,
-            Payload = method == "relation.createTarget"
+            Payload = method == "materialGroup.listByDocument"
+                ? JsonSerializer.Deserialize<JsonElement>(MaterialPagePayload)
+                : method == "materialGroup.commit"
+                ? JsonSerializer.Deserialize<JsonElement>(MaterialCommitPayload)
+                : method == "materialGroup.delete"
+                ? JsonSerializer.Deserialize<JsonElement>(MaterialDeletePayload)
+                : method == "relation.createTarget"
                 ? JsonSerializer.SerializeToElement(new { relationId = "records.owner", label = "New target", idempotencyKey = "create" })
                 : method == "relation.updateSingle"
                 ? JsonSerializer.SerializeToElement(new { relationId = "records.owner", sourceItemId = "record-1", target = (object?)null, expectedSchemaRevision = "schema-1", idempotencyKey = "clear" })
@@ -421,13 +447,16 @@ public sealed class ProductDataSidecarRoutingTests
     [DataRow("contentProfile.load", "content_profile.not_found", true)]
     [DataRow("contentProfile.load", "content_profile.field_missing", true)]
     [DataRow("contentProfile.load", "content_model.future_error", false)]
+    [DataRow("materialGroup.commit", "content_model.edit_conflict", true)]
+    [DataRow("materialGroup.commit", "content_model.idempotency_conflict", true)]
+    [DataRow("materialGroup.commit", "content_profile.edit_conflict", false)]
     [DataRow("query.page", "content_profile.not_found", false)]
     public async Task ContentGoErrorsReachRendererWithoutBroadeningOtherMethods(
         string method, string code, bool accepted)
     {
         JsonElement errorData = JsonSerializer.SerializeToElement(new
         {
-            kind = "content_model_error", code, message = "Content profile not found.", path = "",
+            kind = "content_model_error", code, message = "Content metadata rejected.", path = "",
         });
         var sink = new FakeWebReplySink();
         var controller = new ProductDataRequestController(sink);
@@ -438,6 +467,8 @@ public sealed class ProductDataSidecarRoutingTests
             Type = method,
             Payload = method == "contentProfile.load"
                 ? JsonSerializer.SerializeToElement(new { tableId = "records" })
+                : method == "materialGroup.commit"
+                ? JsonSerializer.Deserialize<JsonElement>(MaterialCommitPayload)
                 : QueryRequest("content-error").Payload,
         };
         await controller.DispatchAsync(request);

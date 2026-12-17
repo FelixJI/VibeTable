@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"mime"
 	"os"
 	"path/filepath"
 	"sort"
@@ -287,16 +286,12 @@ func (watcher *Watcher) rescan(ctx context.Context, logger *slog.Logger) error {
 				continue
 			}
 		}
-		mimeType := mime.TypeByExtension(filepath.Ext(relative))
-		if mimeType == "" {
-			mimeType = "application/octet-stream"
-		}
 		change := ExternalChange{
 			Token: token, Kind: ExternalStableSave,
 			TargetPath: relative,
 			Content:    content, ContentProvided: true,
 			RevisionKind: RevisionAutosave,
-			MimeType:     mimeType,
+			MimeType:     SourceMediaType(relative),
 			CreatedBy:    "workspace-file-watcher",
 			DeviceID:     token.ClaimID,
 			Comment:      "Ingested from files/",

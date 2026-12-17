@@ -586,6 +586,58 @@ func (port *Port) ReadRows(
 	return result, nil
 }
 
+// ExistingRowIDs reads only primary keys, respecting the same archive policy as
+// ReadRows. Callers can batch checks using their transaction's app handle.
+func (port *Port) ExistingRowIDs(ctx context.Context, tableID string, rowIDs []string) (map[string]bool, error) {
+	if err := port.validateConfigured(); err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if len(rowIDs) == 0 {
+		return map[string]bool{}, nil
+	}
+	if len(rowIDs) > maxInValues {
+		return nil, productError("query.rows.limit", "rowIds", "at most 200 row ids are allowed", nil)
+	}
+	var descriptor TableDescriptor
+	var err error
+	if source, ok := port.source.(interface {
+		DescribeProjectionTable(context.Context, core.App, string, []string) (TableDescriptor, v2.SchemaSnapshot, error)
+	}); ok {
+		descriptor, _, err = source.DescribeProjectionTable(ctx, port.app, tableID, nil)
+	} else {
+		descriptor, err = port.describe(ctx, port.app, tableID)
+	}
+	if err != nil {
+		return nil, port.mapDescribeError(err)
+	}
+	primaryKey := descriptor.PrimaryKey
+	descriptor.ProjectionFields = []string{primaryKey}
+	descriptor.PresenceFields = nil
+	values := make([]any, len(rowIDs))
+	for i, id := range rowIDs {
+		values[i] = id
+	}
+	compiled, err := Compile(descriptor, TableQuery{
+		Filters: []FilterExpression{{Field: primaryKey, Operator: OperatorIn, Value: values, Logic: LogicAnd}},
+		Limit:   len(values),
+	})
+	if err != nil {
+		return nil, err
+	}
+	rows, err := readQueryRows(ctx, port.app, compiled.SQL, compiled.Params, descriptor)
+	if err != nil {
+		return nil, err
+	}
+	found := make(map[string]bool, len(rows))
+	for _, row := range rows {
+		found[fmt.Sprint(row[primaryKey])] = true
+	}
+	return found, nil
+}
+
 func (port *Port) Aggregate(
 	ctx context.Context,
 	tableID string,

@@ -249,7 +249,25 @@ func WithMaterializer(materializer *Materializer) Option {
 	}
 }
 
+// WithAuditLedger preserves the source used before an upgrade or replica
+// recovery. The outbox alone is insufficient: replicas restore the ledger
+// prefix and head, not the drained outbox.
+func WithAuditLedger(ledger *auditledger.Ledger) Option {
+	return func(service *Service) { service.auditLedger = ledger }
+}
+
+func (service *Service) headAuditSource(workspaceID string) string {
+	// Older workspaces with only table conflicts advanced the head under
+	// this epoch. Continue it for all publications, including ordinary saves.
+	legacy := "conflict:" + workspaceID
+	if service.auditLedger != nil && service.auditLedger.HasSource(legacy) {
+		return legacy
+	}
+	return "filehistory:" + workspaceID
+}
+
 type Service struct {
+	auditLedger  *auditledger.Ledger
 	repository   objectrepo.Repository
 	coordinator  *writecoordinator.WorkspaceWriteCoordinator
 	now          func() time.Time
@@ -1214,6 +1232,89 @@ func (service *Service) Inspect(documentID string) (Document, error) {
 	return cloneDocument(document), nil
 }
 
+// HasActiveDocument checks identity only, without loading or copying revisions.
+func (service *Service) HasActiveDocument(workspaceID, documentID string) bool {
+	service.mu.RLock()
+	defer service.mu.RUnlock()
+	document, ok := service.documents[documentID]
+	return ok && document.WorkspaceID == workspaceID && document.Status == DocumentActive
+}
+
+// ValidateDocumentLink checks one active link target. Unlike OpenRevision,
+// links cannot read tombstones. A nil selection follows the effective leaf;
+// a pin never falls back to that leaf, even when its object cannot be read.
+func (service *Service) ValidateDocumentLink(ctx context.Context, workspaceID, documentID string, revisionID *string, unchangedPin bool) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	service.mu.RLock()
+	defer service.mu.RUnlock()
+	if workspaceID != service.coordinatorWorkspaceID() {
+		return ErrDocumentNotFound
+	}
+	return service.validateLinkTarget(ctx, service.documents[documentID], workspaceID, documentID, revisionID, unchangedPin)
+}
+
+func (service *Service) validateLinkTarget(ctx context.Context, document Document, workspaceID, documentID string, revisionID *string, unchangedPin bool) error {
+	if document.DocumentID == "" || document.DocumentID != documentID || document.WorkspaceID != workspaceID {
+		return ErrDocumentNotFound
+	}
+	if document.Status != DocumentActive {
+		return ErrDocumentDeleted
+	}
+	target := document.EffectiveRevisionID
+	if revisionID != nil {
+		target = *revisionID
+	}
+	revision := revisionByID(document, target)
+	if revision == nil || revision.DocumentID != documentID {
+		return ErrRevisionNotFound
+	}
+	// A later rename must not invalidate a role edit on an existing pin.
+	// Its original object is still verified below, regardless of current path.
+	if revisionID != nil && !unchangedPin && !canPinRevision(document.RelativePath, revision.MimeType) {
+		return errors.New("file_history.unsupported_revision_type")
+	}
+	reader, err := service.repository.Open(ctx, revision.ObjectID)
+	if err != nil {
+		return err
+	}
+	// Repository streams can fail after Open. Verify the selected immutable
+	// object against its revision without materializing it or opening the leaf.
+	verifyErr := copyAndVerifyContent(io.Discard, reader, revision.Size, revision.ContentHash)
+	return errors.Join(verifyErr, reader.Close(), ctx.Err())
+}
+
+// Use the selected object's type, not the latest upload's. A format change
+// can leave the original path intact. Following links remain valid locators.
+var linkMediaTypes = map[string]string{
+	".pdf":  "application/pdf",
+	".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+	".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+	".pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+	".txt":  "text/plain", ".md": "text/markdown", ".json": "application/json", ".csv": "text/csv",
+	".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
+}
+
+// SourceMediaType gives supported sources a stable format across desktop,
+// watcher, upgrade, and replica ingestion regardless of the Windows registry.
+func SourceMediaType(relativePath string) string {
+	ext := strings.ToLower(path.Ext(relativePath))
+	if known, ok := linkMediaTypes[ext]; ok {
+		return known
+	}
+	if value := mime.TypeByExtension(ext); value != "" {
+		return value
+	}
+	return "application/octet-stream"
+}
+
+func canPinRevision(relativePath, contentType string) bool {
+	expected, supported := linkMediaTypes[strings.ToLower(path.Ext(relativePath))]
+	actual, _, err := mime.ParseMediaType(contentType)
+	return supported && err == nil && actual == expected
+}
+
 // OpenRevision exposes one immutable revision to derived consumers such as
 // WorkspaceSearch. It keeps repository object identities private and permits
 // historical reads for soft-deleted documents without changing the effective
@@ -1264,6 +1365,16 @@ func (service *Service) OpenDiffPair(
 	historicalRevisionID string,
 	expectedEffectiveRevisionID string,
 ) (DiffPair, error) {
+	return service.openPair(ctx, documentID, historicalRevisionID, expectedEffectiveRevisionID, true)
+}
+
+// OpenLinkedRevision retains the effective metadata for the post-read CAS,
+// but only opens the requested immutable object, even when it is effective.
+func (service *Service) OpenLinkedRevision(ctx context.Context, documentID, historicalRevisionID, expectedEffectiveRevisionID string) (DiffPair, error) {
+	return service.openPair(ctx, documentID, historicalRevisionID, expectedEffectiveRevisionID, false)
+}
+
+func (service *Service) openPair(ctx context.Context, documentID, historicalRevisionID, expectedEffectiveRevisionID string, includeEffectiveContent bool) (DiffPair, error) {
 	if !validUUID(documentID) ||
 		!validUUID(historicalRevisionID) ||
 		!validUUID(expectedEffectiveRevisionID) {
@@ -1310,10 +1421,13 @@ func (service *Service) OpenDiffPair(
 	if err != nil {
 		return DiffPair{}, err
 	}
-	effectiveContent, err := service.repository.Open(ctx, effective.ObjectID)
-	if err != nil {
-		_ = historicalContent.Close()
-		return DiffPair{}, err
+	var effectiveContent io.ReadCloser
+	if includeEffectiveContent {
+		effectiveContent, err = service.repository.Open(ctx, effective.ObjectID)
+		if err != nil {
+			_ = historicalContent.Close()
+			return DiffPair{}, err
+		}
 	}
 	return DiffPair{
 		DocumentID:         documentID,
@@ -1541,6 +1655,11 @@ func (service *Service) StageSnapshotRestore(
 	if err := validatePaths(next); err != nil {
 		return StagedSnapshotRestore{}, err
 	}
+	// Separate valid branches may reuse a device sequence on different
+	// documents, including a document that became a tombstone in this merge.
+	if err := validateLocalSequences(next); err != nil {
+		return StagedSnapshotRestore{}, err
+	}
 	documents := sortedDocuments(next)
 	payload := rootPayload{
 		FormatVersion: rootFormatVersion,
@@ -1616,7 +1735,7 @@ func (service *Service) StageSnapshotRestore(
 			intent.Token.WorkspaceID,
 			nextHead.Revision,
 		),
-		"filehistory:"+intent.Token.WorkspaceID,
+		service.headAuditSource(intent.Token.WorkspaceID),
 		nextHead.Revision,
 		fmt.Sprintf(
 			"filehistory:%s:%d:%d:%s:%d",
@@ -1660,21 +1779,31 @@ func mergeSnapshotDocument(
 			current.WorkspaceID != source.WorkspaceID {
 			return Document{}, ErrStateCorrupt
 		}
-		known := make(map[string]Revision, len(current.Revisions))
-		for _, revision := range current.Revisions {
-			known[revision.RevisionID] = revision
+		known := make(map[string]int, len(current.Revisions))
+		for index, revision := range current.Revisions {
+			known[revision.RevisionID] = index
 		}
 		for _, revision := range source.Revisions {
-			if existing, ok := known[revision.RevisionID]; ok {
-				left, _ := json.Marshal(existing)
-				right, _ := json.Marshal(revision)
-				if !bytes.Equal(left, right) {
+			if index, ok := known[revision.RevisionID]; ok {
+				// A published offline revision may have acquired its canonical
+				// numbers since the snapshot. Never roll those numbers back.
+				existing := current.Revisions[index]
+				if publishedRevisionMatchesCurrent(revision, existing) {
+					continue
+				}
+				if !publishedRevisionMatchesCurrent(existing, revision) {
 					return Document{}, ErrStateCorrupt
 				}
+				current.Revisions[index] = *cloneRevision(&revision)
 				continue
 			}
 			current.Revisions = append(current.Revisions, *cloneRevision(&revision))
 		}
+		// The next restore revision must follow both histories, even for an
+		// active document brought forward from a newer replica.
+		current.TopologyRevision = max(current.TopologyRevision, source.TopologyRevision)
+		current.NextRevisionOrdinal = max(current.NextRevisionOrdinal, source.NextRevisionOrdinal)
+		current.NextFormalVersion = max(current.NextFormalVersion, source.NextFormalVersion)
 	}
 	if source.Status == DocumentDeleted {
 		if current.DocumentID != source.DocumentID ||
@@ -1686,15 +1815,6 @@ func mergeSnapshotDocument(
 				return Document{}, err
 			}
 			return current, nil
-		}
-		if current.TopologyRevision < source.TopologyRevision {
-			current.TopologyRevision = source.TopologyRevision
-		}
-		if current.NextRevisionOrdinal < source.NextRevisionOrdinal {
-			current.NextRevisionOrdinal = source.NextRevisionOrdinal
-		}
-		if current.NextFormalVersion < source.NextFormalVersion {
-			current.NextFormalVersion = source.NextFormalVersion
 		}
 		current.RelativePath = source.RelativePath
 		current.Status = DocumentDeleted
@@ -2031,7 +2151,7 @@ func (service *Service) commitTopology(ctx context.Context, intent writecoordina
 			authority.WorkspaceID,
 			nextHead.Revision,
 		),
-		"filehistory:"+authority.WorkspaceID,
+		service.headAuditSource(authority.WorkspaceID),
 		nextHead.Revision,
 		fmt.Sprintf(
 			"filehistory:%s:%d:%d:%s:%d",

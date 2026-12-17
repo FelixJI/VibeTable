@@ -73,13 +73,14 @@ type ContentProfileDeleteResult struct {
 }
 
 type RecordDocumentLink struct {
-	ContractVersion string `json:"contractVersion"`
-	LinkId          string `json:"linkId"`
-	TableId         string `json:"tableId"`
-	RecordId        string `json:"recordId"`
-	DocumentId      string `json:"documentId"`
-	Role            string `json:"role"`
-	Order           int64  `json:"order"`
+	ContractVersion string  `json:"contractVersion"`
+	LinkId          string  `json:"linkId"`
+	TableId         string  `json:"tableId"`
+	RecordId        string  `json:"recordId"`
+	DocumentId      string  `json:"documentId"`
+	RevisionId      *string `json:"revisionId,omitempty"`
+	Role            string  `json:"role"`
+	Order           int64   `json:"order"`
 }
 
 type RecordDocumentLinkSnapshot struct {
@@ -96,6 +97,23 @@ type RecordDocumentLinkListResult struct {
 	Items []RecordDocumentLinkSnapshot `json:"items"`
 }
 
+type RecordDocumentReference struct {
+	Link            RecordDocumentLink `json:"link"`
+	Revision        string             `json:"revision"`
+	RecordAvailable bool               `json:"recordAvailable"`
+}
+
+type RecordDocumentLinkByDocumentRequest struct {
+	DocumentId string `json:"documentId"`
+	Offset     int64  `json:"offset"`
+	Limit      int64  `json:"limit"`
+}
+
+type RecordDocumentLinkByDocumentResult struct {
+	Items []RecordDocumentReference `json:"items"`
+	Total int64                     `json:"total"`
+}
+
 type RecordDocumentLinkCommitRequest struct {
 	Link             RecordDocumentLink `json:"link"`
 	ExpectedRevision *string            `json:"expectedRevision"`
@@ -103,10 +121,11 @@ type RecordDocumentLinkCommitRequest struct {
 }
 
 type RecordDocumentLinkRepairRequest struct {
-	LinkId           string `json:"linkId"`
-	DocumentId       string `json:"documentId"`
-	ExpectedRevision string `json:"expectedRevision"`
-	IdempotencyKey   string `json:"idempotencyKey"`
+	LinkId           string  `json:"linkId"`
+	DocumentId       string  `json:"documentId"`
+	RevisionId       *string `json:"revisionId,omitempty"`
+	ExpectedRevision string  `json:"expectedRevision"`
+	IdempotencyKey   string  `json:"idempotencyKey"`
 }
 
 type RecordDocumentLinkDeleteRequest struct {
@@ -117,6 +136,53 @@ type RecordDocumentLinkDeleteRequest struct {
 
 type RecordDocumentLinkDeleteResult struct {
 	LinkId string `json:"linkId"`
+}
+
+type MaterialMember struct {
+	DocumentId     string `json:"documentId"`
+	RevisionId     string `json:"revisionId"`
+	Purpose        string `json:"purpose"`
+	Representative bool   `json:"representative"`
+}
+
+type MaterialGroup struct {
+	ContractVersion string           `json:"contractVersion"`
+	GroupId         string           `json:"groupId"`
+	Title           string           `json:"title"`
+	Members         []MaterialMember `json:"members"`
+	PairConfirmed   bool             `json:"pairConfirmed"`
+}
+
+type MaterialGroupSnapshot struct {
+	Group    MaterialGroup `json:"group"`
+	Revision string        `json:"revision"`
+}
+
+type MaterialGroupByDocumentRequest struct {
+	DocumentId string `json:"documentId"`
+	Offset     int64  `json:"offset"`
+	Limit      int64  `json:"limit"`
+}
+
+type MaterialGroupByDocumentResult struct {
+	Items []MaterialGroupSnapshot `json:"items"`
+	Total int64                   `json:"total"`
+}
+
+type MaterialGroupCommitRequest struct {
+	Group            MaterialGroup `json:"group"`
+	ExpectedRevision *string       `json:"expectedRevision"`
+	IdempotencyKey   string        `json:"idempotencyKey"`
+}
+
+type MaterialGroupDeleteRequest struct {
+	GroupId          string `json:"groupId"`
+	ExpectedRevision string `json:"expectedRevision"`
+	IdempotencyKey   string `json:"idempotencyKey"`
+}
+
+type MaterialGroupDeleteResult struct {
+	GroupId string `json:"groupId"`
 }
 
 type SearchFilter struct {
