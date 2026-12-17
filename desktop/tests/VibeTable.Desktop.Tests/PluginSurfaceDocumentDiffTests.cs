@@ -65,6 +65,34 @@ public sealed partial class PluginSurfaceApiTests
     }
 
     [TestMethod]
+    public async Task DocumentDiffConcurrentContextReadsKeepRevisionChecksInSequence()
+    {
+        using var workspace = new WorkspaceDocumentOsAdapterTests.PluginDiffWorkspace();
+        using var f = new Fixture(documents: workspace.Documents);
+        var opened = await f.Call("documentDiff.open", workspace.OpenParams);
+        var sessionId = opened.GetProperty("result").GetProperty("sessionId").GetGuid();
+        var page = await f.Call("documentDiff.page", JsonSerializer.Serialize(new { sessionId }));
+        var changeId = page.GetProperty("result").GetProperty("changes")[0].GetProperty("changeId").GetGuid();
+        var (binding, coordinator) = workspace.Documents.BindPluginDiff(f.Context);
+        Task<object> Read(bool before) =>
+            coordinator.ReadChangeContextAsync(binding, sessionId, changeId, before, 100, CancellationToken.None);
+
+        // Suspend the first read after it has captured its assertion sequence but before
+        // it enters the gateway. The other side can now overtake it on an unordered host.
+        Task<object>? after = null;
+        int captures = 0;
+        workspace.AfterCapture = () =>
+        {
+            if (++captures == 2) after = Read(false);
+        };
+        var before = Read(true);
+        Assert.IsNotNull(after);
+        await Task.WhenAll(before, after);
+        var sequences = workspace.AssertionSequences.ToArray();
+        CollectionAssert.AreEqual(sequences.Order().ToArray(), sequences);
+    }
+
+    [TestMethod]
     [DataRow(false)]
     [DataRow(true)]
     public async Task CancelledOpenReclaimsTheComparisonEvenWhenDeliveryHasFinished(bool afterDelivery)
@@ -152,6 +180,9 @@ public sealed partial class WorkspaceDocumentOsAdapterTests
     {
         private readonly TemporaryDirectory _root = new();
         private readonly WorkspaceV2HttpGateway _gateway;
+        private readonly FakeEpochLeaseSource _epochs = new();
+        internal Action? AfterCapture { set => _epochs.AfterCapture = value; }
+        internal System.Collections.Concurrent.ConcurrentQueue<ulong> AssertionSequences { get; } = new();
         internal bool CurrentRevision { get; set; } = true;
         internal WorkspaceDocumentOsAdapter Documents { get; }
         internal Guid EffectiveRevisionId => RevisionId;
@@ -186,6 +217,7 @@ public sealed partial class WorkspaceDocumentOsAdapterTests
                         }
                         break;
                     case WorkspaceDocumentOsAdapter.AssertEffectiveRevisionMethod:
+                        AssertionSequences.Enqueue(root.GetProperty("wire").GetProperty("sequence").GetUInt64());
                         materialize = false;
                         break;
                     default: throw new AssertFailedException(root.GetRawText());
@@ -196,7 +228,7 @@ public sealed partial class WorkspaceDocumentOsAdapterTests
             }));
             Documents = Adapter(_root.Path, _gateway, [WorkspaceDocumentOsAdapter.QueryDocumentsMethod,
                 WorkspaceDocumentOsAdapter.MaterializeDiffPairMethod, WorkspaceDocumentOsAdapter.AssertEffectiveRevisionMethod],
-                new FakeEpochLeaseSource(), new DocumentDiffEngine(), Path.Combine(_root.Path, "sessions"));
+                _epochs, new DocumentDiffEngine(), Path.Combine(_root.Path, "sessions"));
         }
 
         public void Dispose()
