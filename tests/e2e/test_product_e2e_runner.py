@@ -8270,15 +8270,18 @@ def test_historical_archive_accepts_wire_sequence_strings_but_preserves_raw_byte
 
 
 @pytest.mark.parametrize(
-    ("scenario", "elapsed", "budget"),
+    ("scenario", "phase", "elapsed", "budget"),
     [
-        ("35-data-io-interoperability", 181, None),
-        ("35-data-io-interoperability", 481, 480),
-        ("34-relation-lookup-data-io", 181, 180),
+        ("35-data-io-interoperability", None, 181, None),
+        ("35-data-io-interoperability", None, 481, 480),
+        ("34-relation-lookup-data-io", None, 181, 180),
+        ("39-file-workflow-combination", "seed", 181, None),
+        ("39-file-workflow-combination", "seed", 361, 360),
+        ("39-file-workflow-combination", "resume", 181, 180),
     ],
 )
 def test_guarded_runner_budgets_the_combined_file_import_journey(
-    tmp_path, monkeypatch, scenario, elapsed, budget
+    tmp_path, monkeypatch, scenario, phase, elapsed, budget
 ):
     class Node:
         returncode = None
@@ -8303,6 +8306,8 @@ def test_guarded_runner_budgets_the_combined_file_import_journey(
     monkeypatch.setattr(runner.time, "monotonic", lambda: next(times))
     monkeypatch.setattr(runner.time, "sleep", lambda seconds: None)
     command = ["node", "--scenario", scenario]
+    if phase:
+        command.extend(["--persistent-phase", phase])
     if budget is None:
         assert runner._run_node_runner_guarded(
             command, scenario_dir=tmp_path, local_data=tmp_path, host_scope=SimpleNamespace()
