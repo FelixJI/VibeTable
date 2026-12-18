@@ -2305,8 +2305,16 @@ def _run_node_runner_guarded(
     next_network_sample = 0.0
     scenario = command[command.index("--scenario") + 1] if "--scenario" in command else ""
     # Existing interoperability: 180s; .base terminal receipt: 180s; native
-    # controls and reopen: 120s. Other scenarios keep their original budget.
+    # controls and reopen: 120s.
     timeout_seconds = 480 if scenario == "35-data-io-interoperability" else 180
+    # S39 runs both the S38 calculation chain and S14 document diff before
+    # restoring revisions in the same Host. Resume only verifies persisted state.
+    if (
+        scenario == "39-file-workflow-combination"
+        and "--persistent-phase" in command
+        and command[command.index("--persistent-phase") + 1] == "seed"
+    ):
+        timeout_seconds = 360
     deadline = time.monotonic() + timeout_seconds
     while node_process.poll() is None:
         if time.monotonic() >= deadline:
@@ -2759,6 +2767,7 @@ def summarize_performance(results: Sequence[dict[str, Any]]) -> dict[str, Any]:
             "historyDrawerHardLimitMs": 2_000,
             "scenarioHardTimeoutMs": 180_000,
             "note": (
+                "The default Node timeout excludes S35 (480s) and S39 seed (360s). "
                 "Scenario duration includes app startup and fixture work. "
                 "Deliberate sidecar recovery is assessed separately from normal bridge latency."
             ),
