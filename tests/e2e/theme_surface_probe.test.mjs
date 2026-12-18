@@ -46,8 +46,8 @@ async function closeEdge() {
   }
 }
 
-// Browser startup has its own bounded setup budget; it must not consume the
-// theme assertions' unchanged 10-second budget.
+// Browser startup and initial fixture rendering share the bounded setup budget.
+// Theme assertions retain their own 10-second budget.
 before(async () => {
   // Node's before-hook timeout does not abort HookContext.signal. The after hook
   // cancels startup explicitly; stderr remains observable after that hook fails.
@@ -66,20 +66,7 @@ before(async () => {
     const context = await phases.phase("create browser context", () => browser.newContext());
     if (startupAbort.signal.aborted) return;
     page = await phases.phase("open browser page", () => context.newPage());
-  } finally {
-    phases.close();
-  }
-}, { timeout: 30_000 });
-
-after(async () => {
-  startupAbort.abort();
-  if (browser) await closeEdge();
-}, { timeout: cleanupTimeoutMs });
-
-test("connected theme sampling never reads a stale Tabulator cell", { timeout: 10_000 }, async (t) => {
-  const phases = observeTestPhases(t);
-  t.after(() => phases.close());
-  try {
+    if (startupAbort.signal.aborted) return;
     await phases.phase("render Tabulator fixture", () => page.setContent(`
       <style>
         html.dark { color-scheme: dark; }
@@ -106,11 +93,27 @@ test("connected theme sampling never reads a stale Tabulator cell", { timeout: 1
       });
     }));
 
+    await phases.phase("wait for initial Tabulator render", () =>
+      page.locator(".tabulator-row .tabulator-cell").first().waitFor({ state: "visible" }));
+  } catch (error) {
+    if (page) await reportFixtureState((message) => console.error(message));
+    throw error;
+  } finally {
+    phases.close();
+  }
+}, { timeout: 30_000 });
+
+after(async () => {
+  startupAbort.abort();
+  if (browser) await closeEdge();
+}, { timeout: cleanupTimeoutMs });
+
+test("connected theme sampling never reads a stale Tabulator cell", { timeout: 10_000 }, async (t) => {
+  const phases = observeTestPhases(t);
+  t.after(() => phases.close());
+  try {
     const initialCell = page.locator(".tabulator-row .tabulator-cell").first();
-    const staleCell = await phases.phase("capture initial Tabulator cell", async () => {
-      await initialCell.waitFor({ state: "visible", timeout: 3_000 });
-      return initialCell.elementHandle();
-    });
+    const staleCell = await phases.phase("capture initial Tabulator cell", () => initialCell.elementHandle());
     await phases.phase("replace Tabulator column", async () => {
       await page.evaluate(() => window.__themeProbeTable.setColumns([
         { title: "Replacement", field: "replacement" },
@@ -172,51 +175,55 @@ test("connected theme sampling never reads a stale Tabulator cell", { timeout: 1
       );
     });
   } catch (error) {
-    let diagnosticTimer;
-    try {
-      const diagnosticPromise = page.evaluate(() => {
-        const box = (element) => {
-          if (!element) return null;
-          const rect = element.getBoundingClientRect();
-          return {
-            width: rect.width,
-            height: rect.height,
-            offsetWidth: element.offsetWidth,
-            offsetHeight: element.offsetHeight,
-            display: getComputedStyle(element).display,
-            visibility: getComputedStyle(element).visibility,
-          };
-        };
-        const table = window.__themeProbeTable;
-        return {
-          grid: box(document.querySelector("#grid")),
-          tableholder: box(document.querySelector(".tabulator-tableholder")),
-          firstCell: box(document.querySelector(".tabulator-row .tabulator-cell")),
-          domRowCount: document.querySelectorAll(".tabulator-row").length,
-          domCellCount: document.querySelectorAll(".tabulator-row .tabulator-cell").length,
-          table: table
-            ? {
-              initialized: table.initialized ?? null,
-              renderMode: table.rowManager?.getRenderMode?.() ?? null,
-            }
-            : null,
-        };
-      });
-      const state = await Promise.race([
-        diagnosticPromise,
-        new Promise((_, reject) => {
-          diagnosticTimer = setTimeout(
-            () => reject(new Error("fixture state diagnostic exceeded 1000ms")),
-            1_000,
-          );
-        }),
-      ]);
-      t.diagnostic(`theme probe fixture state on failure: ${JSON.stringify(state)}`);
-    } catch (diagnosticError) {
-      t.diagnostic(`theme probe fixture state unavailable: ${diagnosticError}`);
-    } finally {
-      clearTimeout(diagnosticTimer);
-    }
+    await reportFixtureState((message) => t.diagnostic(message));
     throw error;
   }
 });
+
+async function reportFixtureState(diagnostic) {
+  let diagnosticTimer;
+  try {
+    const diagnosticPromise = page.evaluate(() => {
+      const box = (element) => {
+        if (!element) return null;
+        const rect = element.getBoundingClientRect();
+        return {
+          width: rect.width,
+          height: rect.height,
+          offsetWidth: element.offsetWidth,
+          offsetHeight: element.offsetHeight,
+          display: getComputedStyle(element).display,
+          visibility: getComputedStyle(element).visibility,
+        };
+      };
+      const table = window.__themeProbeTable;
+      return {
+        grid: box(document.querySelector("#grid")),
+        tableholder: box(document.querySelector(".tabulator-tableholder")),
+        firstCell: box(document.querySelector(".tabulator-row .tabulator-cell")),
+        domRowCount: document.querySelectorAll(".tabulator-row").length,
+        domCellCount: document.querySelectorAll(".tabulator-row .tabulator-cell").length,
+        table: table
+          ? {
+            initialized: table.initialized ?? null,
+            renderMode: table.rowManager?.getRenderMode?.() ?? null,
+          }
+          : null,
+      };
+    });
+    const state = await Promise.race([
+      diagnosticPromise,
+      new Promise((_, reject) => {
+        diagnosticTimer = setTimeout(
+          () => reject(new Error("fixture state diagnostic exceeded 1000ms")),
+          1_000,
+        );
+      }),
+    ]);
+    diagnostic(`theme probe fixture state on failure: ${JSON.stringify(state)}`);
+  } catch (diagnosticError) {
+    diagnostic(`theme probe fixture state unavailable: ${diagnosticError}`);
+  } finally {
+    clearTimeout(diagnosticTimer);
+  }
+}
