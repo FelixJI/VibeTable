@@ -347,6 +347,20 @@ describe("document workspace bridge integration", () => {
     expect(useDocumentWorkspaceStore().topologyRevision).toBe(3);
   });
 
+  it.each(["PREVIEW_HANDLER_FAILED", "DOCUMENT_CAPABILITY_DENIED"])("only falls back from a system preview error: %s", async code => {
+    const request = vi.fn(async () => { throw new BridgeOperationError({ code, message: "preview failed" }); });
+    setHostBridgeForTesting({ request, on: () => () => undefined } as unknown as HostBridge);
+    const service = useDocumentWorkspaceService();
+    const store = useDocumentWorkspaceStore();
+    store.setEntries([{ ...entry(), authority: "workspace", availability: "available", status: "active",
+      capabilities: ["preview", "inlinePreview"] }]);
+    service.dispatch({ type: "document.previewRequested", entryHandle: "entry-1" });
+    await flushPromises();
+    expect(request).toHaveBeenCalledWith("document.previewRequested", { entryHandle: "entry-1" });
+    expect(store.previewFallback).toBe(code === "PREVIEW_HANDLER_FAILED" ? "entry-1" : null);
+    if (code === "DOCUMENT_CAPABILITY_DENIED") expect(store.phase).toBe("failed");
+  });
+
   it("routes all notification/request intents and keeps failures stable", async () => {
     const notify = vi.fn();
     const request = vi.fn(async (type: string) => {

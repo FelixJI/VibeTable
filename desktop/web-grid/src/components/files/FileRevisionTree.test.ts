@@ -250,6 +250,20 @@ describe("FileRevisionTree", () => {
     expect(wrapper.text()).not.toContain("r2");
   });
 
+  it("keeps branch origins visible and reveals a collapsed current path", async () => {
+    const sibling = { ...revisions[2]!, revisionId: "other", parentRevisionId: revisions[0]!.revisionId, formalVersion: 3 };
+    const wrapper = mount(FileRevisionTree, { props: {
+      tree: { documentId, effectiveRevisionId: revisions[2]!.revisionId, revisions: [...revisions, sibling] }, busy: false,
+    } });
+    expect(wrapper.get('[data-revision-id="other"] .fork-origin').text()).toContain("V1");
+    await wrapper.get('[data-testid="current-path"]').trigger("click");
+    expect(wrapper.find('[data-revision-id="other"]').exists()).toBe(false);
+    await wrapper.get(".tree-toggle").trigger("click");
+    expect(wrapper.find('[aria-current="true"]').exists()).toBe(false);
+    await wrapper.get('[data-testid="locate-current"]').trigger("click");
+    expect(wrapper.get('[aria-current="true"]').attributes("data-revision-id")).toBe(revisions[2]!.revisionId);
+  });
+
   it("supports roving focus with arrow keys", async () => {
     const wrapper = mount(FileRevisionTree, {
       attachTo: document.body,

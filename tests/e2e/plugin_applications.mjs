@@ -657,11 +657,11 @@ export async function runPluginApplications(page, recorder, runtime, helpers, st
   await fs.rename(cached, withheld);
   try {
     await page.getByTestId("nav-plugins").click();
-    await page.getByRole("button", { name: "刷新目录", exact: true }).click();
+    await page.getByTestId("plugin-refresh").click();
     await page.getByTestId(APP(A)).waitFor({ state: "hidden" });
     recorder.check("missing retained package removes unusable navigation while keeping platform management", await page.getByTestId("plugin-install-package").isVisible());
   } finally { await fs.rename(withheld, cached); }
-  await page.getByRole("button", { name: "刷新目录", exact: true }).click();
+  await page.getByTestId("plugin-refresh").click();
   await page.getByTestId(APP(A)).waitFor();
   await selectPlugin(page, A);
   await page.getByTestId("plugin-uninstall").click();

@@ -27,11 +27,13 @@ export function permissionOverview(permissions: Readonly<Record<string, unknown>
   if (permissions.privateStorage === true) result.push("保存插件专属数据");
   if (permissions.model && typeof permissions.model === "object" && "entities" in permissions.model
     && Array.isArray(permissions.model.entities)) {
+    const operations = new Set<string>();
     for (const entity of permissions.model.entities) {
       if (entity && typeof entity.label === "string" && Array.isArray(entity.fields) && Array.isArray(entity.operations)) {
-        result.push(`${entity.label} · ${entity.operations.map((op: string) => verbs[op] ?? op).join("、")} · ${entity.fields.length} 个字段`);
+        for (const op of entity.operations) operations.add(verbs[op] ?? op);
       }
     }
+    if (operations.size) result.push(`数据模型 · ${permissions.model.entities.length} 个实体 · ${[...operations].join("、")}`);
   }
   return result;
 }

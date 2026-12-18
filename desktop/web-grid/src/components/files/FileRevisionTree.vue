@@ -85,6 +85,8 @@ function diffStyleSummary(snippet: DocumentDiffRichSnippet | null): string {
 interface TreeRow {
   readonly revision: FileRevisionV2;
   readonly level: number;
+  readonly lane: number;
+  readonly fork: string | null;
   readonly hasChildren: boolean;
   readonly expanded: boolean;
   readonly effective: boolean;
@@ -133,6 +135,7 @@ const emit = defineEmits<{
 const ui = useUiStore();
 const expanded = ref<ReadonlySet<string>>(new Set());
 const collapsed = ref<ReadonlySet<string>>(new Set());
+const pathOnly = ref(false);
 const showAutosaves = ref(false);
 const focusedRevisionId = ref<string | null>(null);
 const treeRows = ref<HTMLElement | null>(null);
@@ -196,7 +199,9 @@ const requestedPath = computed(() => {
 // Reveal only the requested ancestors on a new navigation or delayed tree
 // arrival. A later manual collapse remains effective until the next request.
 watch([() => props.requestedRevisionId, () => requestedPath.value.size > 0], ([requested, available]) => {
-  if (!requested || !available || !collapsed.value.size) return;
+  if (!requested || !available) return;
+  pathOnly.value = false;
+  if (!collapsed.value.size) return;
   const next = new Set(collapsed.value);
   for (const id of requestedPath.value) if (id !== requested) next.delete(id);
   if (next.size !== collapsed.value.size) collapsed.value = next;
@@ -210,12 +215,17 @@ const collapsibleAutosaves = computed(() => (props.tree?.revisions ?? []).filter
 const hasBranch = computed(() =>
   [...childMap.value.values()].some((children) => children.length > 1));
 
+watch(() => props.tree?.documentId, () => { pathOnly.value = false; });
+watch(hasBranch, available => { if (!available) pathOnly.value = false; });
+
 const rows = computed<TreeRow[]>(() => {
   const result: TreeRow[] = [];
   const pending = [...(childMap.value.get(null) ?? [])]
-    .reverse().map((revision) => ({ revision, level: 1 }));
+    .reverse().map((revision) => ({ revision, level: 1, lane: 0, fork: null as string | null }));
   while (pending.length > 0) {
-    const { revision, level } = pending.pop()!;
+    const { revision, level, lane, fork } = pending.pop()!;
+    if (pathOnly.value && !effectivePath.value.has(revision.revisionId)) continue;
+    let childFork = fork;
     let childLevel = level;
     const children = childMap.value.get(revision.revisionId) ?? [];
     const forceVisible = isProvisional(revision)
@@ -232,17 +242,21 @@ const rows = computed<TreeRow[]>(() => {
         && !collapsed.value.has(revision.revisionId);
       result.push({
         revision,
-        level,
-        hasChildren: children.length > 0,
-        expanded: visibleExpanded,
+        level, lane, fork,
+        hasChildren: children.length > 0 && (!pathOnly.value || revision.revisionId !== props.tree?.effectiveRevisionId),
+        expanded: visibleExpanded && (!pathOnly.value || revision.revisionId !== props.tree?.effectiveRevisionId),
         effective: revision.revisionId === props.tree?.effectiveRevisionId,
         onEffectivePath: effectivePath.value.has(revision.revisionId),
       });
       if (!visibleExpanded) continue;
       childLevel += 1;
+      childFork = null;
     }
     for (let index = children.length - 1; index >= 0; index -= 1) {
-      pending.push({ revision: children[index]!, level: childLevel });
+      const split = children.length > 1;
+      pending.push({ revision: children[index]!, level: childLevel,
+        lane: lane + (split ? 1 : 0),
+        fork: split ? revisionLabel(revision) : childFork });
     }
   }
   return result;
@@ -269,6 +283,16 @@ watch(
   },
   { immediate: true },
 );
+
+async function locateCurrent() {
+  const id = props.tree?.effectiveRevisionId;
+  if (!id) return;
+  collapsed.value = new Set([...collapsed.value].filter(key => !effectivePath.value.has(key)));
+  await nextTick();
+  const target = treeItem(id);
+  target?.focus();
+  target?.scrollIntoView?.({ block: "nearest" });
+}
 
 function toggle(revisionId: string): void {
   const nextExpanded = new Set(expanded.value);
@@ -488,11 +512,18 @@ const diffExportMessage = computed(() => {
   <section class="file-revision-tree" data-testid="file-revision-tree">
     <header>
       <div>
-        <strong>{{ t("workspaceV2.fileTree.title") }}</strong>
-        <small>{{ t("workspaceV2.fileTree.hint") }}</small>
+        <strong :title="t('workspaceV2.fileTree.hint')">{{ t("workspaceV2.fileTree.title") }} · {{ tree?.revisions.length ?? 0 }}</strong>
       </div>
+      <NButton v-if="tree?.effectiveRevisionId" size="tiny" quaternary data-testid="locate-current" @click="locateCurrent">
+        {{ t("workspaceV2.fileTree.locate") }}
+      </NButton>
+      <NButton v-if="hasBranch && tree?.effectiveRevisionId" size="tiny" :aria-pressed="pathOnly"
+        :type="pathOnly ? 'primary' : 'default'" secondary data-testid="current-path" @click="pathOnly = !pathOnly">
+        {{ t(pathOnly ? "workspaceV2.fileTree.allBranches" : "workspaceV2.fileTree.pathOnly") }}
+      </NButton>
       <NButton
         v-if="collapsibleAutosaves"
+        data-testid="toggle-autosaves"
         size="tiny"
         quaternary
         :aria-pressed="showAutosaves"
@@ -641,7 +672,7 @@ const diffExportMessage = computed(() => {
         :aria-current="row.effective ? 'true' : undefined"
         :tabindex="focusedRevisionId === row.revision.revisionId ? 0 : -1"
         :data-revision-id="row.revision.revisionId"
-        :style="{ '--tree-level': row.level }"
+        :style="{ '--tree-lane': pathOnly ? 0 : row.lane }"
         @focus="focusedRevisionId = row.revision.revisionId"
         @keydown="onKeydown($event, row, index)"
       >
@@ -662,6 +693,7 @@ const diffExportMessage = computed(() => {
             <strong>
               {{ revisionLabel(row.revision) }}
             </strong>
+            <small v-if="row.fork && !pathOnly" class="fork-origin"><GitBranch :size="12" />{{ t("workspaceV2.fileTree.from", { version: row.fork }) }}</small>
             <NTag v-if="row.effective" size="small" type="success">{{ t("workspaceV2.fileTree.effective") }}</NTag>
             <NTag v-if="isProvisional(row.revision)" size="small" type="warning">{{ t("workspaceV2.fileTree.provisional") }}</NTag>
             <NTag v-else-if="row.revision.kind === 'restore'" size="small" type="warning">{{ t("workspaceV2.fileTree.restored") }}</NTag>
@@ -705,7 +737,7 @@ const diffExportMessage = computed(() => {
             @keydown.stop
           >
             <template #icon><NIcon><Sparkles /></NIcon></template>
-            {{ t(row.hasChildren ? "workspaceV2.fileTree.branch" : "workspaceV2.fileTree.upgrade") }}
+            {{ t(childMap.has(row.revision.revisionId) ? "workspaceV2.fileTree.branch" : "workspaceV2.fileTree.upgrade") }}
           </NButton>
           <NButton
             v-if="!isProvisional(row.revision) && (!row.effective || row.revision.formalVersion === null)"
@@ -720,7 +752,7 @@ const diffExportMessage = computed(() => {
             {{ t(row.revision.formalVersion === null ? "workspaceV2.fileTree.promote" : "workspaceV2.fileTree.restore") }}
           </NButton>
           <NButton
-            v-if="!isProvisional(row.revision) && !row.hasChildren && !row.effective"
+            v-if="!isProvisional(row.revision) && !childMap.has(row.revision.revisionId) && !row.effective"
             size="tiny"
             quaternary
             :disabled="busy"
@@ -762,10 +794,10 @@ const diffExportMessage = computed(() => {
 .diff-details > p[role="alert"] { color: var(--vt-color-danger); }
 .file-revision-tree > header {
   display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 12px 16px;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 8px 12px;
   border-bottom: 1px solid var(--vt-border);
   background: var(--vt-bg-subtle);
 }
@@ -777,7 +809,17 @@ const diffExportMessage = computed(() => {
 .tree-empty { display: flex; min-height: 240px; align-items: center; justify-content: center; flex-direction: column; color: var(--vt-fg-muted); text-align: center; }
 .tree-empty strong { margin-top: 8px; color: var(--vt-fg-secondary); }
 .tree-empty p { max-width: 280px; margin: 4px 0; font-size: var(--vt-font-caption); }
-.tree-rows { padding: 10px 0 18px; }
+.tree-rows { padding: 4px 0 18px; }
+.fork-origin { display: inline-flex; align-items: center; gap: 3px; }
+.tree-row:not(:last-child)::before {
+  content: "";
+  position: absolute;
+  inset-block: 17px -17px;
+  left: calc(37px + min(4, var(--tree-lane)) * 12px);
+  border-left: 1px solid var(--vt-border-strong);
+}
+.tree-row.effective-path::before { border-color: var(--vt-color-primary-200); }
+.tree-row.effective .tree-node { background: var(--vt-color-primary-500); }
 .tree-row {
   position: relative;
   display: grid;
@@ -785,7 +827,7 @@ const diffExportMessage = computed(() => {
   align-items: start;
   gap: 5px;
   min-height: 62px;
-  padding: 8px 10px 8px calc(10px + min(5, var(--tree-level) - 1) * 14px);
+  padding: 8px 10px 8px calc(10px + min(4, var(--tree-lane)) * 12px);
   outline: none;
 }
 .tree-row.requested {
@@ -819,16 +861,7 @@ const diffExportMessage = computed(() => {
   background: var(--vt-bg);
 }
 .tree-row.effective-path .tree-node { border-color: var(--vt-color-primary-500); }
-.tree-row.effective-path .tree-node::after {
-  position: absolute;
-  top: 7px;
-  left: 2px;
-  width: 1px;
-  height: 51px;
-  background: var(--vt-color-primary-200);
-  content: "";
-}
-.tree-copy { display: flex; min-width: 0; flex-direction: column; gap: 2px; }
+.tree-copy { overflow-wrap: anywhere; display: flex; min-width: 0; flex-direction: column; gap: 2px; }
 .tree-copy > span { display: flex; align-items: center; flex-wrap: wrap; gap: 5px; }
 .tree-copy strong { font-size: var(--vt-font-body); font-weight: 600; }
 .tree-copy small,

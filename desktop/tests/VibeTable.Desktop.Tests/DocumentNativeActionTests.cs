@@ -61,13 +61,92 @@ public sealed class DocumentNativeActionTests
         using (var stream = File.Create(fixture.Path))
         using (var archive = new System.IO.Compression.ZipArchive(stream, System.IO.Compression.ZipArchiveMode.Create))
         using (var xml = new StreamWriter(archive.CreateEntry("xl/worksheets/sheet1.xml").Open()))
-            xml.Write("""<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row><c t="inlineStr"><is><t>预算总额</t></is></c><c><v>1250</v></c></row></sheetData></worksheet>""");
+            xml.Write("""<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row><c t="inlineStr"><is><t>预算总额</t></is></c><c r="C1"><v>1250</v></c></row></sheetData></worksheet>""");
         var result = await fixture.DispatchAsync("preview", fixture.Grant("inlinePreview"), "inline");
         Assert.AreEqual("document.actionCompleted", result.Type);
         var preview = JsonSerializer.SerializeToElement(result.Payload).GetProperty("preview");
-        Assert.AreEqual("text", preview.GetProperty("kind").GetString());
-        StringAssert.Contains(preview.GetProperty("text").GetString(), "预算总额");
-        StringAssert.Contains(preview.GetProperty("text").GetString(), "1250");
+        Assert.AreEqual("workbook", preview.GetProperty("kind").GetString());
+        var row = preview.GetProperty("blocks")[0].GetProperty("rows")[0];
+        Assert.AreEqual("预算总额", row[1].GetString());
+        Assert.AreEqual("", row[2].GetString());
+        Assert.AreEqual("1250", row[3].GetString());
+        Assert.IsEmpty(fixture.Calls);
+    }
+
+    [TestMethod]
+    public async Task WorkbookPreviewUsesVisibleSheetNamesAndBoundsSparseColumns()
+    {
+        using var fixture = new ActionFixture("plan.xlsx");
+        using (var stream = File.Create(fixture.Path))
+        using (var archive = new System.IO.Compression.ZipArchive(stream, System.IO.Compression.ZipArchiveMode.Create))
+        {
+            void Part(string name, string content)
+            {
+                using var xml = new StreamWriter(archive.CreateEntry(name).Open());
+                xml.Write(content);
+            }
+            Part("xl/workbook.xml", """
+                <workbook xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+                  <sheets><sheet name="隐藏" state="hidden" r:id="a"/><sheet name="报价" r:id="b"/></sheets>
+                </workbook>
+                """);
+            Part("xl/_rels/workbook.xml.rels", """
+                <Relationships>
+                  <Relationship Id="a" Target="worksheets/sheet1.xml"/>
+                  <Relationship Id="b" Target="/xl/worksheets/sheet2.xml"/>
+                </Relationships>
+                """);
+            Part("xl/worksheets/sheet1.xml", "<worksheet/>");
+            Part("xl/sharedStrings.xml", """
+                <sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><si><t>单价</t></si></sst>
+                """);
+            Part("xl/worksheets/sheet2.xml", """
+                <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>
+                  <row r="7"><c r="A7" t="s"><v>0</v></c><c r="XFD7"><v>99</v></c></row>
+                </sheetData></worksheet>
+                """);
+        }
+        var result = await fixture.DispatchAsync("preview", fixture.Grant("inlinePreview"), "inline");
+        var preview = JsonSerializer.SerializeToElement(result.Payload).GetProperty("preview");
+        Assert.IsTrue(preview.GetProperty("truncated").GetBoolean());
+        var sheets = preview.GetProperty("blocks");
+        Assert.AreEqual(1, sheets.GetArrayLength());
+        Assert.AreEqual("报价", sheets[0].GetProperty("name").GetString());
+        var row = sheets[0].GetProperty("rows")[0];
+        Assert.AreEqual(2, row.GetArrayLength());
+        Assert.AreEqual("7", row[0].GetString());
+        Assert.AreEqual("单价", row[1].GetString());
+    }
+
+    [TestMethod]
+    public async Task EmbeddedPreviewRejectsInvalidBoundsAndSingleCapabilityGrants()
+    {
+        using var fixture = new ActionFixture("test.docx");
+        Assert.AreEqual("BAD_PAYLOAD", ErrorCode(await fixture.PaneAsync(fixture.Grant("preview"), 1.5)));
+        Assert.AreEqual("DOCUMENT_CAPABILITY_DENIED", ErrorCode(await fixture.PaneAsync(fixture.Grant("preview"), 1)));
+        Assert.AreEqual("DOCUMENT_CAPABILITY_DENIED", ErrorCode(await fixture.PaneAsync(fixture.Grant("inlinePreview"), 1)));
+        Assert.IsEmpty(fixture.Calls);
+    }
+
+    [TestMethod]
+    public async Task WordPreviewPreservesHeadingAndTableCells()
+    {
+        using var fixture = new ActionFixture("sample.docx");
+        using (var stream = File.Create(fixture.Path))
+        using (var archive = new System.IO.Compression.ZipArchive(stream, System.IO.Compression.ZipArchiveMode.Create))
+        using (var xml = new StreamWriter(archive.CreateEntry("word/document.xml").Open()))
+            xml.Write("""
+                <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>
+                  <w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>预算</w:t></w:r></w:p>
+                  <w:tbl><w:tr><w:tc><w:p><w:r><w:t>总额</w:t></w:r></w:p></w:tc>
+                  <w:tc><w:p><w:r><w:t>1250</w:t></w:r></w:p></w:tc></w:tr></w:tbl>
+                </w:body></w:document>
+                """);
+        var result = await fixture.DispatchAsync("preview", fixture.Grant("inlinePreview"), "inline");
+        var blocks = JsonSerializer.SerializeToElement(result.Payload).GetProperty("preview").GetProperty("blocks");
+        Assert.AreEqual("heading", blocks[0].GetProperty("type").GetString());
+        Assert.AreEqual("预算", blocks[0].GetProperty("text").GetString());
+        Assert.AreEqual("1250", blocks[1].GetProperty("rows")[0][1].GetString());
         Assert.IsEmpty(fixture.Calls);
     }
 
@@ -123,6 +202,18 @@ public sealed class DocumentNativeActionTests
         internal DocumentBrowseRequestController Controller { get; }
         internal string Grant(string action) =>
             _capabilities.Issue(_workspace, 1, Guid.NewGuid(), System.IO.Path.GetFileName(Path), null, [action]);
+
+        internal async Task<FakeWebReplySink.Reply> PaneAsync(string handle, double right)
+        {
+            string id = Guid.NewGuid().ToString();
+            var payload = JsonSerializer.SerializeToElement(new
+            {
+                entryHandle = handle, mode = "pane", paneId = Guid.NewGuid(),
+                bounds = new { left = 0.5, top = 0.2, right, bottom = 1 }
+            });
+            await Controller.DispatchAsync(new RoutedWebRequest("document.previewRequested", id, payload, "{}"));
+            return _sink.Replies.Single(reply => reply.RequestId == id);
+        }
 
         internal async Task<FakeWebReplySink.Reply> DispatchAsync(string action, string handle, string? mode = null)
         {

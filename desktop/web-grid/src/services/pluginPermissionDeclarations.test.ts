@@ -2,6 +2,12 @@ import { describe, expect, it } from "vitest";
 import { permissionDeclarations, permissionOverview } from "./pluginPermissionDeclarations";
 
 describe("model permission declarations", () => {
+  it("summarizes model operations without repeating each entity", () => {
+    const entities = Array.from({ length: 60 }, (_, i) => ({
+      label: String(i), fields: [], operations: i ? ["read"] : ["read", "delete"],
+    }));
+    expect(permissionOverview({ model: { entities } }).slice(1)).toEqual(["数据模型 · 60 个实体 · 读取、删除"]);
+  });
   it("shows installation trust and ignores legacy table restrictions", () => {
     expect(permissionOverview({ data: [
       { collection: "$active", operations: ["read"], fields: ["*"] },

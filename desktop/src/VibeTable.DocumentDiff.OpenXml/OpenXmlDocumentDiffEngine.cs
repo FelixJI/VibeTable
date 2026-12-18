@@ -17,7 +17,7 @@ internal static class OpenXmlExtractionLimits
     internal const int MaxVisibleTextCharacters = 4 * 1024 * 1024;
 }
 
-public sealed class OpenXmlDocumentDiffEngine : IDocumentDiffEngine
+public sealed partial class OpenXmlDocumentDiffEngine : IDocumentDiffEngine
 {
     private const string DocxMime =
         "application/vnd.openxmlformats-officedocument.wordprocessingml.document";

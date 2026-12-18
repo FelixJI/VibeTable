@@ -28,7 +28,7 @@ const emit = defineEmits<{ cancel: [taskId: string]; resolve: [decision: "approv
       <section v-if="task.error" data-testid="plugin-surface-task-error" class="host-error" role="alert">
         <div><span>{{ t("pluginTask.error", { code: task.error.code }) }}</span><strong>{{ task.error.message }}</strong></div>
         <p v-if="task.error.code === 'plugin_commit_unknown'">写入结果未知，请核对实际数据；请勿重复执行。</p>
-        <p>恢复方式：<code>{{ task.error.recoverability }}</code></p>
+        <p v-if="task.error.recoverability !== 'none'">恢复方式：<code>{{ task.error.recoverability }}</code></p>
       </section>
       <section v-if="task.result" class="host-result"><strong>{{ task.result.summary }}</strong></section>
     </footer>

@@ -1070,6 +1070,8 @@ describe("WorkspaceView", () => {
       expect(receipts.get('[data-task-id="old-write"] b').attributes("data-state")).toBe(outcome === "succeeded" ? "succeeded" : "aborted");
       expect(record.posted.filter(item => item.type === "plugin.surface.event" && (item.payload as { event: string }).event === "close")).toHaveLength(1);
       expect(record.posted.some(item => item.type === "plugin.action.start")).toBe(false);
+      await receipts.get('[data-testid="dismiss-receipts"]').trigger("click");
+      expect(wrapper.find('[data-testid="closed-plugin-task-receipts"]').exists()).toBe(false);
       plugins.setProjectContext(plugin.projectKey, "reopened-session"); await flushPromises();
       expect(wrapper.find('[data-testid="closed-plugin-task-receipts"]').exists()).toBe(false);
     });
@@ -1417,6 +1419,7 @@ describe("WorkspaceView", () => {
       expect(record.posted.filter(item => item.type === "plugin.catalog.list").length).toBe(lists + 1);
       expect(useUiStore().activePluginApp).toBeNull();
       expect(document.body.textContent).toContain("插件版本已更新，请重新打开应用");
+      expect(wrapper.get('[data-testid="nav-plugin-app-com.acme.native/application"]').attributes("aria-current")).toBeUndefined();
       expect(surfaceCloses(record)).toEqual(["application-token"]);
       const replacement = prewarmSlots(wrapper, "background")[0]!;
       expect(replacement.get("iframe").attributes("name")).toBe("upgraded-token");
