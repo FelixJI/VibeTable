@@ -42,14 +42,9 @@ function measure() {
   const rect = node.getBoundingClientRect();
   const { innerWidth: width, innerHeight: height } = window;
   // A native child sits above the compositor. Never cover a web dialog or popover.
-  if (rect.width < 80 || rect.height < 60 || rect.left < -1 || rect.top < -1 ||
-    rect.right > width + 1 || rect.bottom > height + 1) {
-    retire();
-    failed.value = true;
-    disconnect();
-    return;
-  }
-  const covered = document.hidden || Boolean(node.closest("[inert]")) ||
+  const tooSmall = rect.width < 80 || rect.height < 60 || rect.left < -1 || rect.top < -1 ||
+    rect.right > width + 1 || rect.bottom > height + 1;
+  const covered = tooSmall || document.hidden || Boolean(node.closest("[inert]")) ||
     Array.from(document.querySelectorAll('.n-modal-mask, [role="dialog"], .n-dropdown-menu, .n-base-select-menu, .n-popover'))
       .some(overlay => {
         const box = overlay.getBoundingClientRect();

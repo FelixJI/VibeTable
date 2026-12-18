@@ -41,7 +41,7 @@ describe("DocumentInspector record references", () => {
   it.each([true, false])("tries the system pane before reading a structured excerpt, shown=%s", async shown => {
     vi.useFakeTimers();
     vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
-    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(new DOMRect(500, 150, 300, 350));
+    const bounds = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(new DOMRect(500, 150, 30, 35));
     const request = vi.fn(async (_type, payload) => payload.mode === "pane"
       ? { paneId: payload.paneId, shown }
       : { entryHandle: entry.entryHandle, preview: { kind: "document", blocks: [{ type: "heading", text: "预算" }] } });
@@ -49,6 +49,10 @@ describe("DocumentInspector record references", () => {
     setHostBridgeForTesting({ request, on } as unknown as HostBridge);
     const wrapper = mount(DocumentInspector, { props: { entry: { ...entry, displayName: "a.docx",
       capabilities: ["preview", "inlinePreview"] }, activeTab: "preview", busy: false } });
+    await vi.advanceTimersByTimeAsync(300);
+    expect(request).not.toHaveBeenCalled();
+    bounds.mockReturnValue(new DOMRect(500, 150, 300, 350));
+    window.dispatchEvent(new Event("resize"));
     await vi.advanceTimersByTimeAsync(300);
     expect(request.mock.calls[0]?.[1]).toMatchObject({ mode: "pane", entryHandle: entry.entryHandle });
     expect(wrapper.find(".system-pane").exists()).toBe(shown);

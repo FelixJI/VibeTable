@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Text.Json;
 using VibeTable.PreviewHost;
+using VibeTable.Infrastructure.Backend;
 
 namespace VibeTable.Desktop.Services;
 
@@ -68,9 +69,12 @@ internal sealed class DocumentPreviewPane(Func<nint> parent) : IDisposable
             start.Environment[EmbeddedPreview.EnvironmentKey] = JsonSerializer.Serialize(
                 new EmbeddedPreview(Environment.ProcessId, hwnd.ToInt64(), bounds));
             token.ThrowIfCancellationRequested();
+            using var job = JobObject.Create();
             using var process = Process.Start(start) ?? throw new IOException("Preview process unavailable.");
             try
             {
+                // Keep a hung shell handler tied to the desktop even before its pipe reader starts.
+                job.AssignProcess(process.SafeHandle.DangerousGetHandle());
                 using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
                 timeout.CancelAfter(TimeSpan.FromSeconds(8));
                 if (await process.StandardOutput.ReadLineAsync().WaitAsync(timeout.Token).ConfigureAwait(false) != "ready")

@@ -406,8 +406,8 @@ export async function historyUi(page, relativePath, effectiveRevisionId) {
   const treeUi = page.getByTestId("file-revision-tree");
   await treeUi.locator(`[data-revision-id="${effectiveRevisionId}"][aria-current="true"]`)
     .waitFor({ state: "visible", timeout: 30000 });
-  const show = treeUi.locator('header button[aria-pressed="false"]');
-  if (await show.count()) await show.click();
+  const show = treeUi.getByTestId("toggle-autosaves");
+  if (await show.count() && await show.getAttribute("aria-pressed") === "false") await show.click();
   return treeUi;
 }
 

@@ -182,7 +182,7 @@ async function moveTab(event: KeyboardEvent, currentTab: InspectorTab): Promise<
       </div>
 
       <SystemDocumentPane v-else-if="effectiveTab === 'preview' && entry.capabilities.includes('inlinePreview')
-        && entry.capabilities.includes('preview') && /\.(docx?|xlsx?|pptx?|pdf|rtf|png|jpe?g|bmp|tiff?)$/i.test(entry.displayName)"
+        && entry.capabilities.includes('preview')"
         :key="entry.entryHandle" :handle="entry.entryHandle" />
       <InlineDocumentPreview v-else-if="effectiveTab === 'preview' && entry.capabilities.includes('inlinePreview')" :handle="entry.entryHandle" mode="inline" />
       <section v-else-if="effectiveTab === 'preview'" class="preview-stage">

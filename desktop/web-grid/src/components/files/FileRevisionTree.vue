@@ -523,6 +523,7 @@ const diffExportMessage = computed(() => {
       </NButton>
       <NButton
         v-if="collapsibleAutosaves"
+        data-testid="toggle-autosaves"
         size="tiny"
         quaternary
         :aria-pressed="showAutosaves"
