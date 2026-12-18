@@ -89,6 +89,48 @@ jobs:
           --event '${{ github.event_name }}'
           --source-sha '${{ github.sha }}'
 
+  quick:
+    env:
+      UV_FROZEN: "true"
+    needs: plan
+    if: needs.plan.outputs.sharded == 'true'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version-file: .python-version
+      - uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
+        with:
+          version: "0.13.13"
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+      - uses: actions/setup-dotnet@a98b56852c35b8e3190ac28c8c2271da59106c68 # v6.0.0
+        if: hashFiles('global.json') != ''
+        with:
+          global-json-file: global.json
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        if: hashFiles('**/package-lock.json') != ''
+        with:
+          node-version-file: .node-version
+          cache: npm
+          cache-dependency-path: '**/package-lock.json'
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        if: hashFiles('sidecar/go.mod') != ''
+        with:
+          go-version-file: sidecar/go.mod
+          # Keep race compilation separate from the regular Go cache.
+          cache-dependency-path: sidecar/go.*
+      - name: Restore w64devkit cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .tools/w64devkit
+          key: w64devkit-${{ runner.os }}-${{ hashFiles('scripts/automation_project.py', 'scripts/toolchain_metadata.py') }}
+      - name: Check source contracts and static analysis
+        run: python -m qa.next --quick
+
   prepare:
     needs: plan
     if: needs.plan.outputs.sharded == 'true'
@@ -200,7 +242,7 @@ jobs:
         if: matrix.go == true && hashFiles('sidecar/go.mod') != ''
         with:
           go-version-file: sidecar/go.mod
-          cache-dependency-path: sidecar/go.sum
+          cache-dependency-path: ${{ startsWith(matrix.name, 'race-') && 'sidecar/go.*' || 'sidecar/go.sum' }}
       - name: Restore w64devkit cache
         if: startsWith(matrix.name, 'race-') || matrix.name == 'quality' || matrix.name == 'file-io'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -244,6 +286,32 @@ jobs:
             build/automation/lane-evidence/${{ matrix.name }}
           if-no-files-found: error
           retention-days: 3
+
+  impact-history:
+    if: github.event_name == 'schedule'
+    continue-on-error: true
+    runs-on: windows-latest
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version-file: .python-version
+      - name: Replay the last 30 days of PR attempts
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python -m qa.ci_impact_history
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always()
+        with:
+          name: ci-impact-history
+          path: build/ci-impact-history/
+          if-no-files-found: error
+          retention-days: 35
 
   impact-shadow:
     name: CI impact shadow
@@ -289,7 +357,7 @@ jobs:
           name: ci-impact-shadow-${{ github.run_attempt }}
           path: build/ci-impact-shadow/
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 35
 
       - name: Report unavailable shadow evidence
         if: failure()
@@ -299,7 +367,7 @@ jobs:
     permissions:
       contents: read
       actions: read
-    needs: [plan, prepare, shard, codeql]
+    needs: [plan, quick, prepare, shard, codeql]
     if: always() && github.event_name != 'schedule' && (github.event_name != 'pull_request' || github.event.action != 'closed')
     name: required
     runs-on: windows-latest
@@ -308,6 +376,7 @@ jobs:
         env:
           CI_SHARDED: ${{ needs.plan.outputs.sharded }}
           CI_PLAN_RESULT: ${{ needs.plan.result }}
+          CI_QUICK_RESULT: ${{ needs.quick.result }}
           CI_PREPARE_RESULT: ${{ needs.prepare.result }}
           CI_SHARD_RESULT: ${{ needs.shard.result }}
           CI_CODEQL_RESULT: ${{ needs.codeql.result }}
@@ -316,9 +385,9 @@ jobs:
           if ($env:CI_PLAN_RESULT -ne 'success') { exit 1 }
           if ($env:CI_CODEQL_RESULT -ne 'success') { exit 1 }
           if ($env:CI_SHARDED -eq 'true') {
-            if ($env:CI_PREPARE_RESULT -ne 'success' -or $env:CI_SHARD_RESULT -ne 'success') { exit 1 }
+            if ($env:CI_QUICK_RESULT -ne 'success' -or $env:CI_PREPARE_RESULT -ne 'success' -or $env:CI_SHARD_RESULT -ne 'success') { exit 1 }
           } elseif ($env:CI_SHARDED -eq 'false') {
-            if ($env:CI_PREPARE_RESULT -ne 'skipped' -or $env:CI_SHARD_RESULT -ne 'skipped') { exit 1 }
+            if ($env:CI_QUICK_RESULT -ne 'skipped' -or $env:CI_PREPARE_RESULT -ne 'skipped' -or $env:CI_SHARD_RESULT -ne 'skipped') { exit 1 }
           } else {
             exit 1
           }

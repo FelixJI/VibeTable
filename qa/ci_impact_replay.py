@@ -60,7 +60,7 @@ class Check:
 def _check(job: str) -> Check:
     if job == SHADOW_JOB:
         return Check("shadow")
-    if job in {"plan", "prepare", "required"}:
+    if job in {"plan", "quick", "prepare", "required", "impact-history"}:
         return Check(job)
     codeql = re.fullmatch(r"CodeQL \(([^,()]+)\)", job)
     if codeql and codeql[1] in CODEQL_LANGUAGES:
@@ -147,6 +147,8 @@ def _failure_result(
             return "unknown"  # A lane also runs shared setup, handoff and upload steps.
     elif check.role == "codeql" and not scenario and stage in {"codeql", check.name}:
         selected = full or check.name in plan.codeql
+    elif check.role == "quick" and stage == "quick":
+        selected = True
     elif check.role == "prepare" and scenario:
         # Release smoke has its own journeys, independent of the sharded product selection.
         if scenario not in plan_for_paths((), release_pr=True).prepare_scenarios:
@@ -163,7 +165,7 @@ def _failure_result(
     return "captured" if selected else "potential_miss"
 
 
-def _duration(job: dict) -> tuple[float | None, str]:
+def _duration(job: dict, rerun_start: str | None = None) -> tuple[float | None, str]:
     if job.get("conclusion") == "skipped":
         return None, "skipped"
     labels = job.get("labels")
@@ -194,6 +196,12 @@ def _duration(job: dict) -> tuple[float | None, str]:
         end = datetime.fromisoformat(job["completed_at"])
         if start.tzinfo is None or end.tzinfo is None or start.year < 2008 or end < start:
             return None, "invalid_time"
+        # GitHub reissues successful jobs with new IDs and attempt numbers, but
+        # retains their original timestamps. Keep gate evidence without charging twice.
+        if rerun_start is not None:
+            boundary = datetime.fromisoformat(rerun_start)
+            if start < boundary:
+                return None, "carried_forward" if end <= boundary else "invalid_time"
         return (end - start).total_seconds(), "measured"
     except KeyError, ValueError, TypeError:
         return None, "incomplete_time"
@@ -203,12 +211,13 @@ def _timing(
     jobs: list[dict],
     plan: ImpactPlan | None,
     partitions: dict[str, set[str]],
+    rerun_start: str | None,
 ) -> dict:
     totals = dict.fromkeys(TIME_FIELDS, 0.0)
     rows = []
     for job in jobs:
         check = _check(job["name"])
-        seconds, timing = _duration(job)
+        seconds, timing = _duration(job, rerun_start)
         keep = _keep(check, plan, partitions) if plan is not None else None
         treatment = "unknown" if keep is None else "retained" if keep else "removable"
         if check.role == "shadow":
@@ -332,7 +341,7 @@ def _replay(record: dict, partitions: dict[str, set[str]]) -> dict:
     unverified = [
         job["name"]
         for check, job in checks.items()
-        if check in EXPECTED_JOBS
+        if (check in EXPECTED_JOBS or check.role == "quick")
         and (
             job.get("status", "completed") != "completed"
             or job.get("conclusion") not in FAILED | {"cancelled", "success"}
@@ -395,7 +404,12 @@ def _replay(record: dict, partitions: dict[str, set[str]]) -> dict:
         "unverified_jobs": unverified,
         "plan": asdict(plan) if plan is not None else None,
         "failures": observations,
-        "windows": _timing(job_rows, plan, partitions),
+        "windows": _timing(
+            job_rows,
+            plan,
+            partitions,
+            record.get("run_started_at") if record["attempt"] > 1 else None,
+        ),
     }
 
 
@@ -500,6 +514,7 @@ def markdown_summary(report: dict) -> str:
             f"可计量 Windows 基线小计 {totals['baseline_seconds'] / 60:.2f} runner 分钟，"
             f"其中预计可省 {totals['removable_seconds'] / 60:.2f} 分钟。"
             f"{overhead}",
+            f"重跑沿用的 {timings.get('carried_forward', 0)} 个 job 不重复累计。"
             f"{missing} 个 job 的平台、分配或起止时间无法计量，"
             f"{totals['gaps'].get('missing_baseline_jobs', 0)} 次尝试缺少基线 job，"
             f"{totals['unknown_job_treatment']} 个 job 无法预测是否保留。"

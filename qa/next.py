@@ -44,6 +44,7 @@ from qa.go_test_schedule import (
     is_windows_tempdir_cleanup_flake as _is_windows_tempdir_cleanup_flake,
 )
 from qa.product_scenario_manifest import load_scenarios
+from scripts import automation_project
 from scripts.build_next import resolve_go
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -758,11 +759,6 @@ def _run_command(
             )
         )
 
-    popen_kwargs: dict[str, object] = {}
-    if os.name == "nt":
-        popen_kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
-    else:
-        popen_kwargs["start_new_session"] = True
     try:
         process = subprocess.Popen(
             command,
@@ -773,7 +769,8 @@ def _run_command(
             text=True,
             encoding="utf-8",
             errors="replace",
-            **popen_kwargs,
+            creationflags=subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0,
+            start_new_session=os.name != "nt",
         )
     except OSError as exc:
         if race_build:
@@ -997,6 +994,35 @@ def _run_race_package(
                 binary.unlink(missing_ok=True)
             except OSError as exc:
                 errors.append(f"race binary cleanup failed for {binary}: {exc}")
+
+
+def _race_preflight() -> int:
+    """Exercise a source-only concurrent mutation and prime the Go race build cache."""
+    test = "TestWorkspaceMutationReplaySerializesConcurrentSameKey"
+    command = [
+        _resolve("go"),
+        "test",
+        "-race",
+        "-count=1",
+        "-v",
+        "-run",
+        f"^{test}$",
+        "./internal/app",
+    ]
+    code, stdout, stderr = _run_command(
+        command,
+        cwd=str(SIDECAR_DIR),
+        environment=_stage_environment("go-race", command),
+        timeout=RACE_COMMAND_TIMEOUT_SECONDS,
+    )
+    _write_console_text(sys.stdout, stdout)
+    _write_console_text(sys.stderr, stderr)
+    if code:
+        return code
+    if not any(line.startswith(f"--- PASS: {test} (") for line in stdout.splitlines()):
+        print(f"race preflight did not pass {test}", file=sys.stderr)
+        return 1
+    return 0
 
 
 def _run_go_race(
@@ -2150,6 +2176,7 @@ def _parser() -> argparse.ArgumentParser:
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--list", action="store_true")
     mode.add_argument("--ci", action="store_true")
+    mode.add_argument("--quick", action="store_true")
     mode.add_argument("--stage", choices=STAGES)
     mode.add_argument("--lane", choices=tuple(LANE_STAGES))
     parser.add_argument("--json-report", type=Path)
@@ -2160,6 +2187,15 @@ def _parser() -> argparse.ArgumentParser:
 
 def _main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
+    if args.quick:
+        if args.package_root or args.package_archive or args.json_report:
+            _parser().error("quick checks cannot produce or consume candidate evidence")
+        try:
+            automation_project.quick_checks()
+        except (OSError, RuntimeError, ValueError, subprocess.CalledProcessError) as exc:
+            print(f"quick checks failed: {exc}", file=sys.stderr)
+            return 1
+        return _race_preflight()
     if args.list:
         print("\n".join(STAGES))
         return 0
