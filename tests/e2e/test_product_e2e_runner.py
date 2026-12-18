@@ -879,6 +879,14 @@ def test_native_shell_open_closes_only_a_verified_new_single_synthetic_document(
     request, data, controls, source = _native_document_fixture(tmp_path)
     closed: list[tuple[int, int]] = []
     windows = [{"hwnd": 10, "pid": 20, "title": source.name, "visible": True}]
+    elapsed = 0.0
+
+    def advance(seconds: float) -> None:
+        nonlocal elapsed
+        elapsed += seconds
+
+    monkeypatch.setattr(runner.time, "monotonic", lambda: elapsed)
+    monkeypatch.setattr(runner.time, "sleep", advance)
     secret_name = "secret-fixture-name.txt"
     secret_text = "secret fixture text 中文\n"
     secret_frame = "\t".join(
@@ -891,6 +899,8 @@ def test_native_shell_open_closes_only_a_verified_new_single_synthetic_document(
 
     class NativeObserverStub:
         def windows(self):
+            if observation == "exact-new" and elapsed < 3:
+                return windows[:1]
             return windows
 
         def document_text(self, _hwnd):
@@ -1241,6 +1251,8 @@ def test_native_window_failure_records_only_bounded_fixture_metadata_without_rel
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str
 ) -> None:
     request, data, controls, source = _native_document_fixture(tmp_path)
+    ticks = iter(range(0, 1000, 11))
+    monkeypatch.setattr(runner.time, "monotonic", lambda: next(ticks))
     request["action"] = "open-observe"
     existing = {"hwnd": 10, "pid": 20, "title": source.name, "visible": True}
     windows = [

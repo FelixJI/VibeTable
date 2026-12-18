@@ -144,6 +144,7 @@ func TestPluginDatasetThreeTablesExactSnapshotBudgetsAndProjection(t *testing.T)
 	lifecycle, _ := schemacore.NewTableLifecycle(pb)
 	request := pluginDatasetRequest{Contract: pluginDatasetContract}
 	grants := []any{}
+	const sentinelAmount = "9007199254740993.01"
 	var hidden v2.FieldDefinition
 	jsonFieldID := ""
 	ordinaryJSON := []map[string]any{{"fresh": true, "value": "x", "other": 42}, {"fresh": true}}
@@ -176,7 +177,7 @@ func TestPluginDatasetThreeTablesExactSnapshotBudgetsAndProjection(t *testing.T)
 				r.Set(group.Identity.PhysicalName, fmt.Sprintf("SYNTHETIC-%d", j%2))
 				r.Set(group.Value.Presence.PhysicalName, true)
 				if j == 0 {
-					r.Set(amount.Identity.PhysicalName, "9007199254740993.01")
+					r.Set(amount.Identity.PhysicalName, sentinelAmount)
 				}
 				if payload != nil && j < len(ordinaryJSON) {
 					r.Set(payload.Identity.PhysicalName, ordinaryJSON[j])
@@ -190,8 +191,13 @@ func TestPluginDatasetThreeTablesExactSnapshotBudgetsAndProjection(t *testing.T)
 		}); err != nil {
 			t.Fatal(err)
 		}
-		// Oversized unprojected columns must not enter dataset materialization.
-		if _, err = pb.DB().NewQuery("UPDATE " + pb.DB().QuoteSimpleTableName(description.PhysicalName) + " SET " + pb.DB().QuoteSimpleColumnName(hidden.Identity.PhysicalName) + "={:large} WHERE id=(SELECT id FROM " + pb.DB().QuoteSimpleTableName(description.PhysicalName) + " LIMIT 1)").Bind(dbx.Params{"large": strings.Repeat("x", 1<<20)}).Execute(); err != nil {
+		// The concurrent writer deletes ordinary 0.01 rows. Keep the oversized
+		// cell on the exact-decimal sentinel so the later projection still sees it.
+		quotedTable := pb.DB().QuoteSimpleTableName(description.PhysicalName)
+		quotedHidden := pb.DB().QuoteSimpleColumnName(hidden.Identity.PhysicalName)
+		quotedAmount := pb.DB().QuoteSimpleColumnName(amount.Identity.PhysicalName)
+		if _, err = pb.DB().NewQuery("UPDATE " + quotedTable + " SET " + quotedHidden + "={:large} WHERE " + quotedAmount + "={:sentinel}").
+			Bind(dbx.Params{"large": strings.Repeat("x", 1<<20), "sentinel": sentinelAmount}).Execute(); err != nil {
 			t.Fatal(err)
 		}
 		fields := []string{"id", amount.Identity.FieldID, group.Identity.FieldID}

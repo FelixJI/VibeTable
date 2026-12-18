@@ -138,9 +138,11 @@ export async function runFileDocumentNativeOperationsJourney(page, recorder, run
     await writeJson(path.join(runtime.evidenceDir, "file-document-native-request.json"), {
       requestId, operationId, action, workspaceId, relativePath: fixture.name, ...extra,
     });
+    // Shell Open allows 10s for a titled window, 5s for UIA and 2s for close.
+    const timeoutMs = action === "open-observe" ? 20_000 : 10_000;
     const result = await waitJson(path.join(runtime.evidenceDir, "file-document-native-result.json"),
       value => value.requestId === requestId,
-      action === "preview-observe" ? PREVIEW_ACK_TIMEOUT_MS : 10_000);
+      action === "preview-observe" ? PREVIEW_ACK_TIMEOUT_MS : timeoutMs);
     recorder.check(`native ${action} observation is verified`,
       result.status === (action === "copy" || action === "cancel" ? "injected" : "observed"), result);
     return result;

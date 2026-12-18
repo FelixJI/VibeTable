@@ -2103,7 +2103,9 @@ def _handle_document_native_request(
         ):
             raise ValueError("native Shell Open baseline is missing or belongs to another file")
         previous = {item["hwnd"] for item in baseline["windows"]}
-        deadline = time.monotonic() + 2
+        # Shell dispatch returns before the editor creates and titles its window.
+        # Reserve separate time for UIA and close within the Node acknowledgement.
+        deadline = time.monotonic() + 10
         while True:
             windows = native.windows()
             candidates = [
