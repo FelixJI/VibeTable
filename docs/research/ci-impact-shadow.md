@@ -28,7 +28,7 @@ uv run --frozen python -m qa.ci_impact_history --input build/ci-impact-history/h
 
 周报从已完成的 PR CI 中排除整体 skipped 的运行，按 run 和 attempt 读取对应的影子 artifact。只读取压缩包内单个受限大小的 attempts.json。核对仓库、run、attempt 和 head 后，向 GitHub 刷新 job 与失败证据。过期、缺失或无法核对的报告计入 unavailable。历史路径使用当前规则重算，legacy_full 仍保留原全量基线。报告只用于观测。
 
-- `history.json` 保存可离线回放的输入。`report.json` 包含回退原因及具体路径、Windows runner 时间、取消时完成的检查、同一 run 重跑转绿的 job 和证据缺口。`summary.md` 给出汇总。重跑转绿只说明结果发生变化，不能据此认定根因。
+- `history.json` 保存可离线回放的输入。`report.json` 包含回退原因及具体路径、Windows runner 时间、取消时完成的检查、同一 run 重跑转绿的 job 和证据缺口。`summary.md` 给出汇总。重跑转绿只说明结果发生变化，不能据此认定根因。GitHub 有时给沿用任务分配新 job ID 和 attempt 编号。重跑开始前已完成的任务标为 carried_forward，保留门禁证据且不重复累计时间。
 - `quick` 记录从 run 启动至快速任务成功或失败的时间。`first_failure` 记录首个非聚合任务失败的时间。缺少 run 起点时从最早可计量的任务开始计算。成功耗时只取证据完整的首轮。真实门禁与整轮结论不符的情况单列。
 - 合批模拟只取有 quick 实测的普通 PR，每个 PR 取最近一次符合条件的首轮成功样本。按 UTC 日分组，比较逐 PR 全量成本与逐 PR 快速检查加当日一次平均全量成本。只模拟 PR 侧，不包含 main、集成冲突和额外重跑。缺少快速层实测时不估算净收益。
 - 12 月 18 日补入已核对的 Go 导入匹配、查询计数及对应测试。该路径仍预测完整 Go、跨栈契约和全部产品场景。未知文件、共享协议和敏感路径继续回退全量。[近期结果与并行边界](../ci-acceleration-plan.md)另列。

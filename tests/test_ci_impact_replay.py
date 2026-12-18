@@ -39,6 +39,23 @@ def attempt(jobs: list[dict], **fields) -> dict:
     }
 
 
+def test_rerun_keeps_reissued_job_evidence_without_counting_its_time_twice():
+    first = attempt([job("shard (race-a)", 90, id=1)])
+    second = attempt(
+        [
+            job("shard (race-a)", 90, id=2, run_attempt=2),
+            job("required", 160, started_at=(START + timedelta(seconds=120)).isoformat()),
+        ],
+        attempt=2,
+        run_started_at=(START + timedelta(seconds=120)).isoformat(),
+    )
+    report = replay_attempts([first, second])
+    assert report["totals"]["baseline_seconds"] == 130
+    assert report["totals"]["removable_seconds"] == 90
+    assert report["totals"]["timing"] == {"measured": 2, "carried_forward": 1}
+    assert "race-a" not in report["attempts"][1]["missing_checks"]
+
+
 def test_sums_concurrent_windows_jobs_and_keeps_mixed_lane_cost():
     sample = attempt(
         [
