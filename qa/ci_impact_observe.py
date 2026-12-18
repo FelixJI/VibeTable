@@ -40,6 +40,8 @@ def failure_details(job: dict, repo: str) -> list[dict[str, str]]:
     detail = {"job": name, "detail": ", ".join(failed_steps) or "job failed without step details"}
     if name == "required" and failed_steps == ["Fail closed on orchestration errors"]:
         return [{**detail, "kind": "upstream"}]
+    if name == "quick" and failed_steps == ["Check source contracts and static analysis"]:
+        return [{**detail, "stage": "quick"}]
     if name.startswith("CodeQL (") and failed_steps == ["Analyze"]:
         return [{**detail, "stage": "codeql"}]
     shard = re.fullmatch(r"shard \(([\w-]+)(?:, [^)]*)?\)", name)
@@ -155,6 +157,7 @@ def refresh_attempt(record: dict) -> dict:
     return {
         **record,
         "conclusion": metadata["conclusion"],
+        "run_started_at": metadata.get("run_started_at"),
         "baseline_conclusion": gate[0]["conclusion"] if len(gate) == 1 else None,
         "jobs": [{key: job.get(key) for key in fields} for job in jobs],
         "failures": failures,

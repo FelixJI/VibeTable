@@ -261,6 +261,20 @@ _RULES = (
         ("plugin.data-io", "plugin.application.lifecycle", "plugin.application.print"),
     ),
     _Rule(
+        "Go 导入匹配与粘贴预检，覆盖 query、导入及跨栈消费者",
+        (
+            "sidecar/internal/importvalue/match.go",
+            "sidecar/internal/importvalue/service.go",
+            "sidecar/internal/importvalue/service_test.go",
+            "sidecar/internal/importvalue/upsert_test.go",
+            "sidecar/internal/query/match_counts.go",
+            "sidecar/tests/integration/query_match_counts_test.go",
+        ),
+        (*_GO, "contracts", "workbench-qualification", "python", "dotnet", *_WEB),
+        ("go",),
+        all_scenarios=True,
+    ),
+    _Rule(
         "Go 公式计算、导出及完整 Go 质量检查",
         (
             "sidecar/internal/formula/collection_runtime.go",
@@ -351,6 +365,11 @@ def _full_reason(path: str) -> str:
     ):
         return "插件通道、隔离或更新边界"
     return "未列入可缩减范围，保留全量门禁"
+
+
+def fallback_paths(paths: Sequence[str]) -> dict[str, str]:
+    """Group unmapped paths without interpreting human-facing plan text."""
+    return {path: _full_reason(path) for path in sorted(set(paths)) if path not in _RULE_BY_PATH}
 
 
 def plan_for_paths(paths: Sequence[str], *, release_pr: bool = False) -> ImpactPlan:

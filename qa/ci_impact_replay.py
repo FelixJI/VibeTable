@@ -60,7 +60,7 @@ class Check:
 def _check(job: str) -> Check:
     if job == SHADOW_JOB:
         return Check("shadow")
-    if job in {"plan", "prepare", "required"}:
+    if job in {"plan", "quick", "prepare", "required", "impact-history"}:
         return Check(job)
     codeql = re.fullmatch(r"CodeQL \(([^,()]+)\)", job)
     if codeql and codeql[1] in CODEQL_LANGUAGES:
@@ -147,6 +147,8 @@ def _failure_result(
             return "unknown"  # A lane also runs shared setup, handoff and upload steps.
     elif check.role == "codeql" and not scenario and stage in {"codeql", check.name}:
         selected = full or check.name in plan.codeql
+    elif check.role == "quick" and stage == "quick":
+        selected = True
     elif check.role == "prepare" and scenario:
         # Release smoke has its own journeys, independent of the sharded product selection.
         if scenario not in plan_for_paths((), release_pr=True).prepare_scenarios:
@@ -332,7 +334,7 @@ def _replay(record: dict, partitions: dict[str, set[str]]) -> dict:
     unverified = [
         job["name"]
         for check, job in checks.items()
-        if check in EXPECTED_JOBS
+        if (check in EXPECTED_JOBS or check.role == "quick")
         and (
             job.get("status", "completed") != "completed"
             or job.get("conclusion") not in FAILED | {"cancelled", "success"}

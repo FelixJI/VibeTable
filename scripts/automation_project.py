@@ -241,6 +241,24 @@ def contracts() -> None:
     )
 
 
+def quick_checks() -> None:
+    """Give source feedback while prepare builds the immutable candidate."""
+    _run("uv", "sync", "--frozen", "--group", "dev", "--group", "build")
+    _run("uv", "run", "ruff", "format", "--check", ".")
+    _run("uv", "run", "ruff", "check", ".")
+    _run("uv", "run", "python", "qa/version_check.py")
+    _run("uv", "run", "python", "qa/package_check.py")
+    _run("uv", "run", "python", "qa/go_format_check.py")
+    _run("go", "vet", "./...", cwd=REPO_ROOT / "sidecar")
+    node_env = _node_environment()
+    grid = REPO_ROOT / "desktop/web-grid"
+    _run("npm", "ci", cwd=grid, env=node_env)
+    _run("npm", "run", "typecheck", cwd=grid, env=node_env)
+    _run("dotnet", "restore", "desktop/VibeTable.Desktop.sln", "--locked-mode")
+    contracts()
+    _install_w64devkit()
+
+
 def python_quality() -> None:
     """Run the same Python quality gate locally and in the candidate quality lane."""
     commands = (

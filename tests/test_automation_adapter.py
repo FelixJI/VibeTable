@@ -354,11 +354,12 @@ def test_ci_prepare_scopes_candidate_mode_to_the_prepare_step() -> None:
     assert ci.count("VIBETABLE_CI_PREPARE_MODE: candidate") == 1
 
 
-@pytest.mark.parametrize("codeql_result", ["success", "failure", "cancelled", "skipped", ""])
-def test_required_gate_rejects_unsuccessful_codeql(codeql_result: str) -> None:
+@pytest.mark.parametrize("dependency", ["CODEQL", "QUICK"])
+@pytest.mark.parametrize("result", ["success", "failure", "cancelled", "skipped", ""])
+def test_required_gate_rejects_unsuccessful_dependency(dependency: str, result: str) -> None:
     ci = (REPO_ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
     required = ci.split("\n  required:\n", 1)[1]
-    assert "needs: [plan, prepare, shard, codeql]" in required
+    assert "needs: [plan, quick, prepare, shard, codeql]" in required
     assert "github.event_name != 'schedule'" in required
     step = required.split("- name: Fail closed on orchestration errors", 1)[1].split(
         "\n      - uses:", 1
@@ -378,13 +379,15 @@ def test_required_gate_rejects_unsuccessful_codeql(codeql_result: str) -> None:
             "CI_PLAN_RESULT": "success",
             "CI_PREPARE_RESULT": "success",
             "CI_SHARD_RESULT": "success",
-            "CI_CODEQL_RESULT": codeql_result,
+            "CI_CODEQL_RESULT": "success",
+            "CI_QUICK_RESULT": "success",
+            f"CI_{dependency}_RESULT": result,
         },
         capture_output=True,
         text=True,
         timeout=30,
     )
-    assert completed.returncode == (0 if codeql_result == "success" else 1)
+    assert completed.returncode == (0 if result == "success" else 1)
 
 
 def test_ci_prepare_failure_preserves_product_e2e_evidence() -> None:

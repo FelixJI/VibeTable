@@ -526,6 +526,23 @@ def test_release_workflow_runs_candidate_bound_shards_and_aggregates_them() -> N
     assert '"--reports-dir",' in adapter
 
 
+@pytest.mark.parametrize(
+    ("label", "code", "expected"),
+    [("PASS", 0, 0), ("SKIP", 0, 1), ("missing", 0, 1), ("PASS", 7, 7)],
+)
+def test_race_preflight_requires_an_executed_test(monkeypatch, label, code, expected):
+    def run(command, *, environment, **kwargs):
+        assert "-race" in command
+        assert "-count=1" in command
+        name = command[command.index("-run") + 1].strip("^$")
+        return code, f"--- {label}: {name} (0.01s)", ""
+
+    monkeypatch.setattr(next_gate, "_run_command", run)
+    monkeypatch.setattr(next_gate, "_stage_environment", lambda *args: {})
+    monkeypatch.setattr(next_gate.automation_project, "quick_checks", lambda: None)
+    assert next_gate.main(["--quick"]) == expected
+
+
 def test_race_stage_compiles_each_package_once_and_runs_every_test_in_isolation(
     monkeypatch,
     tmp_path: Path,

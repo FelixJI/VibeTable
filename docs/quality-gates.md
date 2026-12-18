@@ -4,6 +4,8 @@ VibeTable 是仅支持 Windows 10/11 的桌面产品，同时包含 Python、Vue
 
 ## PR 与 main 必需门禁
 
+`plan` 完成后，`quick` 和 `prepare` 并行。可用 `uv run --frozen python -m qa.next --quick` 本地执行快速检查，覆盖 Ruff、版本与源码包、Go 格式与 vet、Grid 类型、Python/Web/.NET/Go 契约及一项 Go race 并发写入测试。快速层不产生候选资格报告。`required` 同时要求快速检查、完整候选分片及 CodeQL 成功。[CI 加速方案](ci-acceleration-plan.md)记录测量方法与并行边界。
+
 PR 不强制附截图，包括 WPF/Web 可见改动；截图仅在有助于说明问题或用户明确要求时提供。既有自动化测试的截图证据仍按场景契约采集，行为验证和 CI 门禁保持不变。
 
 `.github/workflows/ci.yml` 在 `pull_request` 和 `main` push 上运行单一 `required` job。workflow 只负责固定工具链和编排入口；项目阶段由 `.ci/project.json` 与 `scripts/automation_project.py` 定义，并依次 fail closed：
@@ -11,7 +13,7 @@ PR 不强制附截图，包括 WPF/Web 可见改动；截图仅在有助于说�
 | 阶段 | 覆盖 |
 |---|---|
 | `bootstrap` | 锁定 Python、Node、Go 与 .NET 依赖及项目所需工具 |
-| `quality` | 版本/包契约、Ruff、Pyright、mypy、Python 覆盖率、六个 Node 项目、Go format/vet/test/build、.NET tests |
+| `quality` | 版本/包契约、Ruff、Pyright、mypy、Python 覆盖率、全部声明的 Node 项目、Go format/vet/test/build、.NET tests |
 | `e2e` | 执行 `pr-e2e`，构建真实包并运行 `release.smoke` 产品场景与工作台资格检查 |
 | `release_build` | 构建真实 Windows x64 离线发布包及 identity/checksum/SBOM |
 | `release_smoke` | 并行执行 `qa/next.py --lane` 后聚合，覆盖 Go race、sidecar、升级/故障注入、WPF/WebView2 产品 E2E、包契约和最终只读 smoke |
@@ -22,7 +24,7 @@ CI 使用 `windows-latest` 与最小 `contents: read` 权限。PR 的同编号�
 
 ## CD
 
-发布资格以当前候选的 lane 聚合门禁为权威：`qa/release_eligibility.py` 的聚合强制同一候选的十四个 lane 报告（core、quality、race-a 至 race-h、resilience、data-io、file-io、release）齐全、全部 stage 返回码为零、commit/artifactHashes/sourceHash/releaseCandidate 与当前候选一致，三个产品 E2E 分片（`product-e2e`、`product-e2e-data-io`、`product-e2e-file-io`）对当前 manifest 精确、不重复覆盖，smoke 必须携带 required-passed 的 WebView2 证据。Python、contracts、tooling、.NET 和 Web 检查在独立的 quality lane 执行，Go 与开发包构建/smoke 留在 core；24 个必需阶段不变。聚合成功且 CodeQL 全部通过后 required 才通过；CD 只发布触发它的成功 main CI、同 source 的定稿候选。
+发布资格以当前候选的 lane 聚合门禁为权威：`qa/release_eligibility.py` 的聚合强制同一候选的十四个 lane 报告（core、quality、race-a 至 race-h、resilience、data-io、file-io、release）齐全、全部 stage 返回码为零、commit/artifactHashes/sourceHash/releaseCandidate 与当前候选一致，三个产品 E2E 分片（`product-e2e`、`product-e2e-data-io`、`product-e2e-file-io`）对当前 manifest 精确、不重复覆盖，smoke 必须携带 required-passed 的 WebView2 证据。Python、contracts、tooling、.NET 和 Web 检查在独立的 quality lane 执行，Go 与开发包构建/smoke 留在 core；24 个必需阶段不变。聚合成功且 quick 和 CodeQL 全部通过后 required 才通过；CD 只发布触发它的成功 main CI、同 source 的定稿候选。
 
 版本 PR 质量段与 CD 发布前运行的 `uv run python scripts/automation_project.py release-evidence` 只核对[当前证据](e2e-performance.md#当前产品-e2e-证据)文档的一致性与真实性：source SHA、run、契约版本、结果与 manifest 引用必须相互一致，历史样本可以诚实保留 gap/changed，不要求文档差距为零，但谎报闭合或伪造覆盖仍会失败；该检查只比对文档元数据、可追溯 source 与差距声明，不访问 GitHub 验证 run 成功与否。生成器的 `--require-closed-evidence` 保留为可显式调用的严格审计选项。新增或变更场景后，建议尽快用成功主干样本刷新当前证据，不能只清空差距声明或重跑旧提交。
 

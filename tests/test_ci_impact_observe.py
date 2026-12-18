@@ -111,10 +111,16 @@ def test_collect_rejects_jobs_from_another_attempt(monkeypatch):
 def test_shadow_is_read_only_and_outside_existing_required_dependencies():
     path = Path(__file__).resolve().parents[1] / ".github/workflows/ci.yml"
     jobs = yaml.safe_load(path.read_text(encoding="utf-8"))["jobs"]
+    assert jobs["quick"]["needs"] == jobs["prepare"]["needs"] == "plan"
+    assert set(jobs["shard"]["needs"]) == {"plan", "prepare"}
+    history = jobs["impact-history"]
+    assert history["permissions"] == {"contents": "read", "actions": "read"}
+    assert history["if"] == "github.event_name == 'schedule'"
+    assert all("impact-history" not in job.get("needs", []) for job in jobs.values())
     watcher = jobs["impact-shadow"]
     assert watcher["permissions"] == {"contents": "read", "actions": "read"}
     assert watcher["needs"] == "required"
-    assert set(jobs["required"]["needs"]) == {"plan", "prepare", "shard", "codeql"}
+    assert set(jobs["required"]["needs"]) == {"plan", "quick", "prepare", "shard", "codeql"}
     assert "pull_request" in watcher["if"]
     assert "closed" in watcher["if"]
     assert all("impact-shadow" not in job.get("needs", []) for job in jobs.values())
