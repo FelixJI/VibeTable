@@ -1,5 +1,6 @@
 using System.IO.Compression;
 using System.Text;
+using System.Text.Json;
 using VibeTable.DocumentDiff.OpenXml;
 using VibeTable.Workspace.Diff;
 
@@ -361,6 +362,94 @@ public sealed class OpenXmlDocumentDiffEngineTests
             mimeType ?? DocxMime,
             declaredLength,
             _ => ValueTask.FromResult<Stream>(new NonSeekableStream(bytes)));
+    }
+
+    private static JsonElement Preview(byte[] package, bool workbook = false)
+    {
+        using var stream = new MemoryStream(package);
+        return JsonSerializer.SerializeToElement(OpenXmlDocumentDiffEngine.ReadLayoutPreview(stream, workbook, default));
+    }
+
+    [TestMethod]
+    public void WordPreviewPreservesParagraphBoundariesAndClipsWithoutSplittingUnicode()
+    {
+        var result = Preview(Docx("A</w:t><w:tab/><w:t>B</w:t><w:br/><w:t>C</w:t></w:r></w:p>"
+            + "<w:p><w:r><w:t>" + new string('字', 16378) + "😀后"));
+        Assert.IsTrue(result.GetProperty("truncated").GetBoolean());
+        var blocks = result.GetProperty("blocks");
+        Assert.AreEqual("A\tB\nC", blocks[0].GetProperty("text").GetString());
+        Assert.AreEqual(new string('字', 16378), blocks[1].GetProperty("text").GetString());
+    }
+
+    [TestMethod]
+    public void WordPreviewKeepsHeadingAndMultilineCellSeparate()
+    {
+        var preview = Preview(Docx("""
+            title</w:t></w:r><w:pStyle w:val="Heading1"/></w:p>
+            <w:tbl><w:tr><w:tc><w:p><w:r><w:t>one</w:t></w:r></w:p><w:p><w:r><w:t>two</w:t></w:r></w:p></w:tc>
+            <w:tc><w:p/></w:tc></w:tr></w:tbl><w:p><w:r><w:t>after
+            """));
+        var blocks = preview.GetProperty("blocks");
+        Assert.AreEqual("heading", blocks[0].GetProperty("type").GetString());
+        var row = blocks[1].GetProperty("rows")[0];
+        Assert.AreEqual("one\ntwo", row[0].GetString());
+        Assert.AreEqual("", row[1].GetString());
+        Assert.AreEqual("after", blocks[2].GetProperty("text").GetString());
+    }
+
+    [TestMethod]
+    public void PreviewRefusesMalformedPackagesAndPropagatesCancellation()
+    {
+        Assert.AreEqual("unavailable", Preview([0, 1]).GetProperty("kind").GetString());
+        Assert.AreEqual("unavailable", Preview(Xlsx("A")).GetProperty("kind").GetString());
+        Assert.AreEqual("unavailable", Preview(Docx("<")).GetProperty("kind").GetString());
+        Assert.AreEqual("unavailable", Preview(Docx("</w:t></w:r></w:p><w:tbl><w:tr><w:tc><w:tbl/></w:tc></w:tr></w:tbl><w:p><w:r><w:t>")).GetProperty("kind").GetString());
+        using var stream = new MemoryStream(Docx("body"));
+        Assert.ThrowsExactly<OperationCanceledException>(() =>
+            OpenXmlDocumentDiffEngine.ReadLayoutPreview(stream, false, new CancellationToken(true)));
+    }
+
+    [TestMethod]
+    public void WorkbookPreviewUsesVisibleInternalSheetsAndLimitsSparseRows()
+    {
+        using var package = new MemoryStream();
+        using (var archive = new ZipArchive(package, ZipArchiveMode.Create, leaveOpen: true))
+        {
+            WriteEntry(archive, "xl/workbook.xml", """
+                <workbook xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+                  <sheets><sheet name="private" state="veryHidden" r:id="a"/><sheet name="private" state="hidden" r:id="b"/>
+                  <sheet name="remote" r:id="remote"/><sheet name="成本" r:id="c"/><sheet r:id="a"/></sheets>
+                </workbook>
+                """);
+            WriteEntry(archive, "xl/_rels/workbook.xml.rels", """
+                <Relationships>
+                  <Relationship Id="remote" TargetMode="External" Target="worksheets/data.xml"/>
+                  <Relationship Id="c" Target="/xl/worksheets/data.xml"/>
+                  <Relationship Id="a" Target="worksheets/second.xml"/>
+                  <Relationship Id="unknown" Target="missing.xml"/>
+                </Relationships>
+                """);
+            WriteEntry(archive, "xl/worksheets/data.xml", """
+                <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+                  <sheetData><row r="7"><c t="inlineStr"><is><t>Price</t></is></c><c r="C7"><v>125</v></c>
+                  <c r="XFD7"><v>999</v></c></row></sheetData>
+                </worksheet>
+                """);
+            WriteEntry(archive, "xl/worksheets/second.xml", """
+                <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>
+                """ + string.Concat(Enumerable.Repeat("<row><c/></row>", 101)) + "</sheetData></worksheet>");
+        }
+        var preview = Preview(package.ToArray(), true);
+        var sheets = preview.GetProperty("blocks");
+        Assert.IsTrue(preview.GetProperty("truncated").GetBoolean());
+        Assert.AreEqual(2, sheets.GetArrayLength());
+        Assert.AreEqual("成本", sheets[0].GetProperty("name").GetString());
+        CollectionAssert.AreEqual(new[] { "7", "Price", "", "125" },
+            sheets[0].GetProperty("rows")[0].Deserialize<string[]>());
+        Assert.AreEqual(100, sheets[1].GetProperty("rows").GetArrayLength());
+        var simple = Preview(Xlsx("shared value"), true);
+        Assert.IsFalse(simple.GetProperty("truncated").GetBoolean());
+        Assert.AreEqual("shared value", simple.GetProperty("blocks")[0].GetProperty("rows")[0][1].GetString());
     }
 
     private static byte[] Docx(string text, string? packageMarker = null)

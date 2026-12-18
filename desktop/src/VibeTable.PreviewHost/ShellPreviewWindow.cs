@@ -83,7 +83,7 @@ internal sealed class ShellPreviewHost : HwndHost
     private int HeightPixels => Math.Max(1, (int)Math.Ceiling(ActualHeight * VisualTreeHelper.GetDpi(this).DpiScaleY));
 
     [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-    private static extern IntPtr CreateWindowEx(
+    internal static extern IntPtr CreateWindowEx(
         int extendedStyle,
         string className,
         string windowName,
@@ -99,7 +99,7 @@ internal sealed class ShellPreviewHost : HwndHost
 
     [DllImport("user32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool DestroyWindow(IntPtr window);
+    internal static extern bool DestroyWindow(IntPtr window);
 }
 
 internal sealed class ShellPreviewSession : IDisposable

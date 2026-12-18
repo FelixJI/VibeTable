@@ -270,7 +270,7 @@ export async function resumeWorkspaceSnapshotPackage(page, recorder, runtime, he
 
   await page.getByTestId("nav-plugins").click();
   await pluginRow(page).waitFor({ timeout: 60000 });
-  await page.getByRole("button", { name: "刷新目录", exact: true }).click();
+  await page.getByTestId("plugin-refresh").click();
   await page.getByTestId(ENTRY).waitFor({ state: "hidden", timeout: 30000 });
   await pluginRow(page).click();
   await page.getByTestId("plugin-upgrade").waitFor({ state: "visible", timeout: 30000 });

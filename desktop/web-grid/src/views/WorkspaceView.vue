@@ -1030,8 +1030,15 @@ watch(
   },
 );
 /** Sidebar opens through the same controller as the toolbar, row context menu and plugin center. */
-function onOpenPluginApp(key: string): Promise<void> {
-  return pluginController.dispatch({ type: "app.open", key });
+let pluginOpenAttempt = 0;
+const pluginOpenCompletion = ref(0);
+async function onOpenPluginApp(key: string): Promise<void> {
+  const attempt = ++pluginOpenAttempt;
+  try {
+    await pluginController.dispatch({ type: "app.open", key });
+  } finally {
+    if (attempt === pluginOpenAttempt) pluginOpenCompletion.value = attempt;
+  }
 }
 
 // #482 native host chrome: the always-reachable WPF row steers the trusted
@@ -1577,6 +1584,7 @@ async function onDuplicateTable(collection: string, displayName: string, scope?:
 }
 
 const pageTitle = computed(() => {
+  if (activePluginAppEntry.value) return activePluginAppEntry.value.label;
   if (ui.activeView === "home") return t("nav.home");
   if (ui.activeView === "imports") return t("nav.imports");
   if (ui.activeView === "settings") return t("nav.settings");
@@ -1591,6 +1599,12 @@ const showWorkspaceCenterScreen = computed(() =>
   workspaceSession.enabled
   && (showWorkspaceCenter.value
     || (!workspaceSession.hasOpenWorkspace && ui.activeView === "home")));
+
+function dismissVisibleReceipts() {
+  for (const task of closedPluginTaskReceipts.value) {
+    dismissedReceiptStates.value.set(task.taskId, task.state);
+  }
+}
 
 const receiptTimers = new Map<string, number>();
 watch(closedPluginTaskReceipts, receipts => {
@@ -1726,6 +1740,7 @@ onBeforeUnmount(() => pluginPrintScope.dispose());
     <AppNavigation
       :plugin-apps="pluginAppNav.entries.value.map(entry => ({ key: entry.key, label: entry.label }))"
       :active-plugin-app-key="activePluginAppKey"
+      :plugin-open-completion="pluginOpenCompletion"
       @navigate="onNavigate"
       @open-admin="onOpenAdmin"
       @open-help="ui.openShortcuts"
@@ -1743,7 +1758,7 @@ onBeforeUnmount(() => pluginPrintScope.dispose());
           <i></i>
           <strong>{{ pageTitle }}</strong>
         </div>
-        <div v-if="ui.activeView === 'tables' && activeViewKind === 'table'" class="grid-clipboard-actions">
+        <div v-if="!activePluginAppEntry && ui.activeView === 'tables' && activeViewKind === 'table'" class="grid-clipboard-actions">
           <NButton
             size="tiny"
             secondary
@@ -2121,10 +2136,14 @@ onBeforeUnmount(() => pluginPrintScope.dispose());
       </div>
       <section v-if="closedPluginTaskReceipts.length" data-testid="closed-plugin-task-receipts"
         class="closed-plugin-task-receipts" aria-label="已关闭插件页面的任务回执">
-        <div class="receipt-heading"><strong>已关闭插件页面的任务回执</strong><span>关闭页面不代表写入已取消，请核对结果，勿重复执行。</span></div>
+        <div class="receipt-heading"><strong>已关闭插件页面的任务回执</strong><span>关闭页面不代表写入已取消，请核对结果，勿重复执行。</span>
+          <button type="button" data-testid="dismiss-receipts" @click="dismissVisibleReceipts">
+            {{ closedPluginTaskReceipts.length > 1 ? "关闭全部通知" : "关闭通知" }} ×
+          </button>
+        </div>
         <article v-for="task in closedPluginTaskReceipts" :key="task.taskId">
           <div class="receipt-source">{{ task.pluginId }} / {{ task.actionId }}
-            <button type="button" @click="dismissedReceiptStates.set(task.taskId, task.state)">{{ t("pluginTask.dismissReceipt") }}</button>
+            <button v-if="closedPluginTaskReceipts.length > 1" type="button" @click="dismissedReceiptStates.set(task.taskId, task.state)">{{ t("pluginTask.dismissReceipt") }}</button>
           </div>
           <PluginTaskList :tasks="[task]" variant="app"
             @cancel="pluginController.dispatch({ type: 'receipt.cancel', taskId: $event })" />
@@ -2488,10 +2507,12 @@ onBeforeUnmount(() => pluginPrintScope.dispose());
   background: var(--vt-bg);
 }
 .closed-plugin-task-receipts { flex: 0 1 auto; min-height: 0; max-height: min(320px, 35vh); overflow: auto; border-top: 1px solid var(--vt-border); background: var(--vt-bg); }
-.receipt-heading { display: flex; flex-wrap: wrap; gap: 6px 14px; padding: 8px 12px; }
+.receipt-heading { position: sticky; top: 0; z-index: 1; background: var(--vt-bg); display: flex; align-items: center; flex-wrap: wrap; gap: 6px 14px; padding: 8px 12px; }
 .receipt-heading span, .receipt-source { color: var(--vt-fg-muted); font-size: var(--vt-font-caption); }
 .receipt-source { display: flex; align-items: center; justify-content: space-between; padding: 4px 12px; }
-.receipt-source button { color: var(--vt-fg-secondary); background: var(--vt-bg); border: 1px solid var(--vt-border); border-radius: var(--vt-radius-sm); }
+.receipt-heading button { margin-left: auto; flex-shrink: 0; }
+.closed-plugin-task-receipts article { overflow-wrap: anywhere; }
+.receipt-heading button, .receipt-source button { cursor: pointer; padding: 4px 9px; color: var(--vt-fg-secondary); background: var(--vt-bg); border: 1px solid var(--vt-border); border-radius: var(--vt-radius-sm); }
 .closed-plugin-task-receipts :deep(.task-list) { max-height: none; }
 .plugin-action-overlay { position: fixed; z-index: 80; inset: 0; display: grid; place-items: stretch end; background: rgba(10, 15, 22, .38); backdrop-filter: blur(2px); }
 .plugin-action-overlay--headless { pointer-events: none; place-items: end; padding: 16px; background: transparent; backdrop-filter: none; }

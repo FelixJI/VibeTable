@@ -2315,7 +2315,13 @@ export interface WebPayloadMap {
     | { readonly mode?: "chooseApplication"; readonly documentId?: never; readonly revisionId?: never }
     | { readonly mode: "revision" | "effective"; readonly documentId: string; readonly revisionId: string }
   );
-  "document.previewRequested": DocumentHandlePayload & { readonly mode?: "inline" | "text" };
+  "document.previewRequested": DocumentHandlePayload & (
+    | { readonly mode?: "inline" | "text" }
+    | { readonly mode: "pane"; readonly paneId: string; readonly bounds: {
+      readonly left: number; readonly top: number; readonly right: number; readonly bottom: number;
+    } }
+    | { readonly mode: "paneClose"; readonly paneId: string }
+  );
   "document.diffRequested": DocumentDiffRequestedPayload;
   "document.diffCancelRequested": DocumentDiffCancelRequestedPayload;
   "document.diffPageRequested": DocumentDiffChangePageRequest;
@@ -2712,6 +2718,8 @@ export interface DocumentListLoadedPayload {
 export interface DocumentActionCompletedPayload {
   readonly entryHandle: string;
   readonly action: "open" | "preview" | "reveal";
+  readonly paneId?: string;
+  readonly paneExited?: boolean;
 }
 
 export interface DocumentOperationFailedPayload extends NativeDocumentOperationOrigin {

@@ -121,6 +121,18 @@ public static class PreviewHostEntry
         if (!PreviewHostArguments.TryParse(args, out var arguments)) return 2;
         TraceStage(PreviewHostStage.ArgumentsAccepted, handlerClsid: arguments.HandlerClsid);
 
+        if (Environment.GetEnvironmentVariable(EmbeddedPreview.EnvironmentKey) is { } pane)
+        {
+            Environment.SetEnvironmentVariable(EmbeddedPreview.EnvironmentKey, null);
+            application.DispatcherUnhandledException += (_, error) =>
+            {
+                error.Handled = true;
+                TraceStage(PreviewHostStage.PreviewWindowFailed, error.Exception);
+                application.Shutdown(4);
+            };
+            return EmbeddedPreview.Start(application, arguments, pane);
+        }
+
         void WriteEvidence(string outcome, IntPtr hwnd = default)
             => PreviewHostEntry.WriteEvidence(arguments, outcome, hwnd);
 
