@@ -388,7 +388,6 @@ onBeforeUnmount(() => { cancelPluginPreservation(); service.dispose(); });
         <p>{{ t("pluginCenter.subtitle") }}</p>
       </div>
       <div class="install-source">
-        <button type="button" class="quiet-button" data-testid="plugin-refresh" :disabled="store.busy" @click="safely(() => service.list())">刷新目录</button>
         <input
           v-model="remoteReleaseSource"
           aria-label="远程插件 Release 来源"
@@ -406,13 +405,13 @@ onBeforeUnmount(() => { cancelPluginPreservation(); service.dispose(); });
           title="Release metadata 直连 GitHub / Codeberg 官方 API，不跟随重定向；GitHub 资产按粘贴镜像或设置中的下载通道下载，Codeberg 直连；安装与升级仍需确认"
           @click="inspectRemoteRelease"
         >
-          <NIcon :size="15"><GitBranch /></NIcon> 检查远程 Release
+          <NIcon :size="15"><GitBranch /></NIcon> 检查远程插件
         </button>
         <button class="install-button" type="button" data-testid="plugin-install-package" :disabled="!store.projectContextReady || store.busy" @click="inspectInstall('host-picker:package')">
-          <NIcon :size="15"><Upload /></NIcon> 选择 .vtplugin
+          <NIcon :size="15"><Upload /></NIcon> 选择插件包 (.vtplugin)
         </button>
         <button class="quiet-button" type="button" data-testid="plugin-install-folder" :disabled="!store.projectContextReady || store.busy" @click="inspectInstall('host-picker:folder')">
-          <NIcon :size="15"><PackageOpen /></NIcon> 加载本地文件夹
+          <NIcon :size="15"><PackageOpen /></NIcon> 选择开发目录
         </button>
         <details class="install-hint" data-testid="plugin-install-private-hint">
           <summary>私有仓库授权说明</summary>
@@ -449,10 +448,13 @@ onBeforeUnmount(() => { cancelPluginPreservation(); service.dispose(); });
         <div v-if="upgradePermissionDelta">
           <small>{{ t("pluginCenter.plan.permissionChanges") }}</small>
           <p v-if="!upgradePermissionDelta.added.length && !upgradePermissionDelta.removed.length">本次升级权限无变化。</p>
-          <ul v-else data-testid="plugin-upgrade-permission-delta">
+          <details v-else :key="store.installPlan.planId">
+            <summary>查看变更（新增 {{ upgradePermissionDelta.added.length }} 项，移除 {{ upgradePermissionDelta.removed.length }} 项）</summary>
+            <ul data-testid="plugin-upgrade-permission-delta">
             <li v-for="item in upgradePermissionDelta.added" :key="`+${item}`">+ {{ item }}</li>
             <li v-for="item in upgradePermissionDelta.removed" :key="`-${item}`">- {{ item }}</li>
-          </ul>
+            </ul>
+          </details>
         </div>
         <div><small>{{ t("pluginCenter.plan.compatibility") }}</small><p>{{ compatibility(store.installPlan.manifest.compatibility) }}</p></div>
         <div><small>{{ t("pluginCenter.plan.actions") }}</small><p>{{ store.installPlan.manifest.actions.map((action) => `${localize(action.displayName, action.actionId)}:${riskLabel(action.risk)}`).join(' · ') || '无动作' }}</p></div>
@@ -480,7 +482,9 @@ onBeforeUnmount(() => { cancelPluginPreservation(); service.dispose(); });
 
     <div class="center-grid">
       <aside class="catalog" aria-label="已安装插件">
-        <div class="catalog-caption"><span>{{ t("pluginCenter.catalog.installed") }}</span><b>{{ store.plugins.length }}</b></div>
+        <div class="catalog-caption"><span>{{ t("pluginCenter.catalog.installed") }}</span><b>{{ store.plugins.length }}</b>
+          <button type="button" class="quiet-button" data-testid="plugin-refresh" :disabled="store.busy" @click="safely(() => service.list())">刷新列表</button>
+        </div>
         <button
           v-for="item in store.plugins"
           :key="item.pluginId"
@@ -501,7 +505,7 @@ onBeforeUnmount(() => { cancelPluginPreservation(); service.dispose(); });
         <div class="identity-line">
           <div><span class="section-code">{{ plugin.pluginId }}</span><h2>{{ displayName(plugin) }}</h2></div>
           <button data-testid="plugin-toggle" class="toggle-button" :class="{ enabled: plugin.status === 'enabled' }" type="button" :disabled="store.busy" @click="safely(() => service.setEnabled(plugin!, plugin!.status !== 'enabled'))">
-            <Power :size="14" />{{ plugin.status === 'enabled' ? '整体启用' : '整体禁用' }}
+            <Power :size="14" />{{ plugin.status === 'enabled' ? '停用插件' : '启用插件' }}
           </button>
         </div>
 
@@ -551,7 +555,7 @@ onBeforeUnmount(() => { cancelPluginPreservation(); service.dispose(); });
             <div><strong>{{ localize(action.displayName, action.actionId) }}</strong><code>{{ action.actionId }}</code></div>
             <span class="risk-chip" :data-risk="action.risk">{{ riskLabel(action.risk) }}</span>
             <p>{{ localize(action.description, action.mode) }}</p>
-            <button class="run-button" type="button" :disabled="!canRunAction(plugin, action)" @click="openAction(plugin.pluginId, action.actionId)"><Play :size="13" />运行</button>
+            <button class="run-button" type="button" :disabled="!canRunAction(plugin, action)" @click="openAction(plugin.pluginId, action.actionId)"><Play :size="13" />{{ action.presentation === "application" ? "打开应用" : "运行动作" }}</button>
           </article>
           <p v-if="!plugin.manifest.actions.length" class="empty-line">此插件不注册桌面动作。</p>
         </section>
@@ -572,14 +576,23 @@ onBeforeUnmount(() => { cancelPluginPreservation(); service.dispose(); });
 
 <style scoped>
 .plugin-center { position: relative; display: flex; height: 100%; flex-direction: column; overflow: hidden; color: var(--vt-fg); background: var(--vt-bg-subtle); }
-.center-header { display: flex; min-height: 86px; align-items: center; justify-content: space-between; padding: 14px 22px; border-bottom: 1px solid var(--vt-border); background: var(--vt-bg); }
+.center-header { display: flex; gap: 16px; flex-wrap: wrap; max-height: 38vh; overflow: auto; min-height: 86px; align-items: center; justify-content: space-between; padding: 14px 22px; border-bottom: 1px solid var(--vt-border); background: var(--vt-bg); }
 .section-code { color: var(--vt-fg-muted); font: 550 10px/1.3 ui-monospace, SFMono-Regular, Consolas, monospace; }
 .catalog-caption span, .install-plan small { color: var(--vt-fg-muted); font-size: 10px; font-weight: 600; }
 .center-header h1 { margin: 0 0 1px; font-size: 20px; letter-spacing: -.02em; }
 .center-header p { margin: 0; color: var(--vt-fg-muted); font-size: 12px; }
-.install-source { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 7px; }
-.install-source input { width: 260px; height: 32px; padding: 0 9px; color: var(--vt-fg); border: 1px solid var(--vt-border); border-radius: 4px; background: var(--vt-bg); }
-.install-source .install-hint { flex-basis: 100%; text-align: right; font-size: 12px; color: var(--vt-fg-muted); }
+.install-source { display: grid; flex: 1 1 450px; max-width: 610px; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 8px; }
+.install-source input { grid-column: 1; min-width: 0; box-sizing: border-box; }
+.install-source button { min-height: 32px; justify-content: center; }
+.install-source .install-button { grid-row: 2; }
+.install-source button[data-testid="plugin-install-folder"] { grid-row: 2; }
+@media (max-width: 640px) {
+  .install-source { grid-template-columns: 1fr 1fr; }
+  .install-source input, .install-source button[data-testid="plugin-install-github"] { grid-column: 1 / -1; }
+  .install-source .install-button, .install-source button[data-testid="plugin-install-folder"] { grid-row: 3; }
+}
+.install-source input { width: 100%; height: 32px; padding: 0 9px; color: var(--vt-fg); border: 1px solid var(--vt-border); border-radius: 4px; background: var(--vt-bg); }
+.install-source .install-hint { grid-column: 1 / -1; text-align: right; font-size: 12px; color: var(--vt-fg-muted); }
 .install-hint summary, .plan-permissions summary { cursor: pointer; }
 .install-hint p { max-width: 72ch; margin: 4px 0 0 auto; }
 .install-button, .primary-button { display: inline-flex; min-height: 32px; align-items: center; gap: 6px; padding: 0 12px; color: #fff; border: 0; border-radius: 4px; background: var(--vt-color-primary-600); cursor: pointer; }
@@ -609,6 +622,9 @@ onBeforeUnmount(() => { cancelPluginPreservation(); service.dispose(); });
   border-block: 1px solid var(--vt-border);
   background: var(--vt-bg-subtle);
 }
+.plan-body details summary, .package-facts summary { cursor: pointer; }
+.package-facts details { min-width: 0; overflow-wrap: anywhere; }
+.permission-chip { display: block; margin-top: 5px; }
 .plan-body > * { min-width: 0; }
 .plan-body small { display: block; }
 .plan-body p, .plan-body ul { margin: 4px 0 0; }
@@ -619,9 +635,9 @@ onBeforeUnmount(() => { cancelPluginPreservation(); service.dispose(); });
 .plan-permissions summary { color: var(--vt-fg); font-weight: 600; }
 .plan-body [role="alert"] { color: var(--vt-color-danger); }
 .plan-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
-.center-grid { display: grid; grid-template-columns: 252px minmax(0, 1fr); flex: 1 1 auto; min-height: 0; }
+.center-grid { display: grid; grid-template-columns: clamp(150px, 22vw, 252px) minmax(0, 1fr); flex: 1 1 auto; min-height: 0; }
 .catalog { overflow: auto; border-right: 1px solid var(--vt-border); background: var(--vt-bg); }
-.catalog-caption { display: flex; align-items: center; justify-content: space-between; height: 37px; padding: 0 13px; border-bottom: 1px solid var(--vt-border); }.catalog-caption b { color: var(--vt-fg-muted); font-size: 11px; font-weight: 600; }
+.catalog-caption { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; height: 37px; padding: 0 13px; border-bottom: 1px solid var(--vt-border); }.catalog-caption b { color: var(--vt-fg-muted); font-size: 11px; font-weight: 600; }
 .plugin-row { display: grid; grid-template-columns: 30px 1fr 8px; gap: 8px; width: 100%; align-items: center; padding: 10px 11px; color: var(--vt-fg); text-align: left; border: 0; border-bottom: 1px solid var(--vt-border); background: transparent; cursor: pointer; }.plugin-row:hover { background: var(--vt-bg-subtle); }.plugin-row.active { background: var(--vt-color-primary-50); box-shadow: inset 3px 0 var(--vt-color-primary-500); }.package-glyph { display: grid; width: 28px; height: 28px; place-items: center; color: var(--vt-color-primary-500); border: 1px solid var(--vt-border); border-radius: 5px; background: var(--vt-bg); }.plugin-row-copy { display: grid; min-width: 0; }.plugin-row-copy code { overflow: hidden; color: var(--vt-fg-muted); font-size: 9px; text-overflow: ellipsis; }.plugin-row > i { width: 7px; height: 7px; border-radius: 50%; background: var(--vt-color-success); }.plugin-row > i[data-health="disabled"] { background: var(--vt-color-warning); }.plugin-row > i[data-health="error"] { background: var(--vt-color-danger); }
 .empty-catalog, .no-selection { display: grid; place-items: center; align-content: center; gap: 7px; height: 220px; padding: 20px; color: var(--vt-fg-muted); text-align: center; }.empty-catalog span { font-size: 11px; }
 .plugin-detail { overflow: auto; padding: 18px 22px 30px; }.identity-line { display: flex; align-items: flex-start; justify-content: space-between; }.identity-line h2 { margin: 4px 0 12px; font-size: 21px; }.toggle-button { display: inline-flex; align-items: center; gap: 6px; height: 31px; padding: 0 10px; color: var(--vt-color-danger); border: 1px solid currentColor; border-radius: 4px; background: transparent; cursor: pointer; }.toggle-button.enabled { color: var(--vt-color-success); }

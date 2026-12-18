@@ -60,6 +60,7 @@ const emit = defineEmits<{
   locateMaterial: [documentId: string, revisionId: string];
   refreshDocuments: [];
   preview: [entry: DocumentEntry];
+  expand: [entry: DocumentEntry];
   history: [entry: DocumentEntry];
   relink: [entry: DocumentEntry];
   restoreFileRevision: [entry: DocumentEntry, revision: FileRevisionV2];
@@ -149,11 +150,15 @@ async function moveTab(event: KeyboardEvent, currentTab: InspectorTab): Promise<
       <header class="inspector-heading">
         <strong :title="entry.displayName">{{ entry.displayName }}</strong>
         <small>{{ entry.versionLabel ?? t("files.authority.workspace") }}</small>
-        <div v-if="workspaceScope" class="inspector-links">
+        <div v-if="workspaceScope || entry.capabilities.includes('inlinePreview')" class="inspector-links">
+          <NButton v-if="entry.capabilities.includes('inlinePreview') && effectiveTab === 'preview'" size="tiny"
+            @click="emit('expand', entry)">{{ t("files.preview.expand") }}</NButton>
+          <template v-if="workspaceScope">
           <NButton size="tiny" data-testid="document-references-toggle" :aria-expanded="referencesExpanded"
             @click="referencesExpanded = !referencesExpanded">{{ t("recordLinks.references") }}</NButton>
           <NButton size="tiny" data-testid="material-groups-toggle" aria-haspopup="dialog" :aria-expanded="!!materialAnchor"
             @click="materialAnchor = { documentId: entry.documentId, relativePath: entry.relativePath }">{{ t("materials.title") }}</NButton>
+          </template>
         </div>
       </header>
       <DocumentReferences v-if="referencesExpanded && workspaceScope"

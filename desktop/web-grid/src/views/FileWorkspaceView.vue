@@ -684,7 +684,7 @@ watch(
           @select="select"
           @select-all="store.selectAllVisible"
           @open="service.open($event.entryHandle)"
-          @preview="service.preview($event.entryHandle)"
+          @preview="onAction('preview', $event)"
           @context="(entry, point) => menu = { entry, ...point }"
           @drag-out="service.dragOut($event.entryHandle)"
         />
@@ -728,6 +728,7 @@ watch(
         @locate-record="(tableId, recordId) => emit('locateRecord', tableId, recordId)"
         @refresh-documents="renewGrants()"
         @locate-material="renewGrants"
+        @expand="detailTarget = { entryHandle: $event.entryHandle, mode: 'inline' }"
         @preview="service.preview($event.entryHandle)"
         @history="history"
         @relink="service.relink($event.entryHandle)"
@@ -927,7 +928,7 @@ watch(
 .file-skeleton { padding: 33px 12px 0; }
 .file-skeleton i { display: block; height: 40px; border-bottom: 1px solid var(--vt-border); background: linear-gradient(90deg, transparent 0%, var(--vt-bg-subtle) 30%, var(--vt-bg-sunken) 50%, var(--vt-bg-subtle) 70%, transparent 100%); background-size: 240% 100%; animation: shimmer 1.4s infinite; }
 .modal-actions { display: flex; justify-content: flex-end; gap: 8px; }
-:global(.file-detail-modal) { width: min(700px, 90vw); max-height: 80vh; overflow: auto; }
+:global(.file-detail-modal) { width: min(1120px, 92vw); max-height: 88vh; overflow: auto; }
 .document-properties { display: grid; grid-template-columns: auto 1fr; gap: 8px 12px; }
 .document-properties dd { margin: 0; overflow-wrap: anywhere; }
 :global(.unlink-modal) { width: min(500px, calc(100vw - 28px)); }

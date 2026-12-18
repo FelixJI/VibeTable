@@ -1357,6 +1357,8 @@ public partial class MainWindow : Window
                 args.Cancel = true;
                 if (_nativeCloseDrainPending) return;
                 _nativeCloseDrainPending = true;
+                Hide();
+                await Task.Yield();
                 await surfaceApi.DrainAsync();
                 _nativeCloseDrainCompleted = true;
                 _nativeCloseDrainPending = false;
@@ -1564,7 +1566,9 @@ public partial class MainWindow : Window
         _workspaceSessionFilter.Dispose();
         try
         {
-            _workspaceSessions.DisposeAsync().AsTask()
+            // Closed blocks the WPF dispatcher. Session shutdown must be able to
+            // resume after stopping the backend and release the writer lease.
+            Task.Run(async () => await _workspaceSessions.DisposeAsync().ConfigureAwait(false))
                 .Wait(WorkspaceSessionShutdownTimeout);
         }
         catch

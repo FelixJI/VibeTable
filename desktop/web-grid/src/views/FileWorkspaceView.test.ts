@@ -74,6 +74,28 @@ describe("FileWorkspaceView", () => {
     document.body.replaceChildren();
   });
 
+  it("renders stored cells as inert text and switches sheets", async () => {
+    const store = useDocumentWorkspaceStore();
+    vi.spyOn(useHostBridge(), "request").mockResolvedValue({
+      entryHandle: "book", preview: { kind: "workbook", blocks: [
+        { type: "sheet", name: "预算", rows: [["1", "<img>", "", "1250"]] },
+        { type: "sheet", name: "实际", rows: [["2", "840"]] },
+      ] },
+    });
+    const wrapper = mount(FileWorkspaceView);
+    await flushPromises();
+    store.setEntries([entry({ documentId: "11111111-1111-4111-8111-111111111111", entryHandle: "book",
+      displayName: "plan.xlsx", capabilities: ["inlinePreview"] })]);
+    await flushPromises();
+    await wrapper.get('[data-testid="document-row-book"]').trigger("click");
+    await flushPromises();
+    expect(wrapper.findAll(".inline-preview td").map(cell => cell.text())).toEqual(["<img>", "", "1250"]);
+    expect(wrapper.find(".inline-preview img").exists()).toBe(false);
+    await wrapper.findAll(".sheet-tabs button")[1].trigger("click");
+    expect(wrapper.get(".inline-preview td").text()).toBe("840");
+    wrapper.unmount();
+  });
+
   it("refreshes the document list before previewing a selection after remount", async () => {
     const store = useDocumentWorkspaceStore();
     const oldEntry = entry({ documentId: "11111111-1111-4111-8111-111111111111", entryHandle: "retired",

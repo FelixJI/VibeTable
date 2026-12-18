@@ -187,6 +187,8 @@ export const messages: Record<string, string> = {
   "files.action.asText": "作为文本打开",
   "files.action.properties": "属性",
   "files.preview.inlineUnavailable": "此文件无法在侧栏中预览。可双击用默认应用打开，或使用右键菜单中的系统预览。",
+  "files.preview.partial": "仅显示部分内容，请打开原文件查看全部。",
+  "files.preview.expand": "放大预览",
   "files.preview.excerpt": "仅显示开头的 16,384 个字符。",
   "files.importFolder": "导入文件夹",
   "files.transfer.copy": "复制",

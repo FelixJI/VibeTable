@@ -125,7 +125,7 @@ function onKeydown(event: KeyboardEvent, entry: DocumentEntry, index: number): v
   } else if (event.key === " ") {
     event.preventDefault();
     emit("select", index, { toggle: false, range: false });
-    if (entry.capabilities.includes("preview")) emit("preview", entry);
+    if (entry.capabilities.includes("preview") || entry.capabilities.includes("inlinePreview")) emit("preview", entry);
   } else if (event.key === "F10" && event.shiftKey) {
     event.preventDefault();
     const target = event.currentTarget as HTMLElement;

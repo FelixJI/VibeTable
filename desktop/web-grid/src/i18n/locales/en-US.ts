@@ -187,6 +187,8 @@ export const messages: Record<string, string> = {
   "files.action.asText": "Open as text",
   "files.action.properties": "Properties",
   "files.preview.inlineUnavailable": "This file cannot be previewed here. Open it in the default app or choose Preview from its context menu if available.",
+  "files.preview.partial": "Partial preview. Open the original for all content.",
+  "files.preview.expand": "Expand preview",
   "files.preview.excerpt": "Showing the first 16,384 characters.",
   "files.importFolder": "Import folder",
   "files.transfer.copy": "Copy",

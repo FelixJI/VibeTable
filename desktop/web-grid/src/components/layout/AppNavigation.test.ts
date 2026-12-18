@@ -63,6 +63,7 @@ describe("AppNavigation", () => {
     // 点击即高亮：不等待宿主 describeAction 往返。
     expect(erp.classes()).toContain("nav-button--active");
     expect(erp.attributes("aria-current")).toBe("page");
+    expect(wrapper.findAll('[aria-current="page"]')).toHaveLength(1);
     expect(wrapper.emitted("openPluginApp")?.[0]).toEqual(["com.example.erp/app"]);
 
     // 真实激活键到达后由真实状态接管。

@@ -31,6 +31,7 @@ const protection = useWorkspaceProtectionStore();
 const props = defineProps<{
   pluginApps?: readonly PluginAppNavEntry[];
   activePluginAppKey?: string | null;
+  pluginOpenCompletion?: number;
 }>();
 const emit = defineEmits<{
   navigate: [view: AppView];
@@ -62,14 +63,14 @@ function navigate(view: AppView) {
 // 插件应用入口的打开是异步的（先 describeAction 再授权视口）。点击即高亮：
 // 点击意图（pending）优先于当前真实键——已有 A 打开时点击 B，往返期间高亮
 // 跟随点击的 B；成功（真实键变为 B）或用户导航离开后由真实状态接管/清除。
-// 打开失败时仅保留乐观态直至下一次导航（错误提示由容器统一弹出）。
+// 打开失败或目录已变化时，恢复实际页面的选中状态。
 const pendingPluginAppKey = ref<string | null>(null);
 const effectivePluginAppKey = computed(() =>
   pendingPluginAppKey.value ?? props.activePluginAppKey ?? null);
 watch(() => props.activePluginAppKey, (key) => {
   if (key) pendingPluginAppKey.value = null;
 });
-watch(() => ui.activePluginApp, () => {
+watch(() => [ui.activePluginApp, props.pluginOpenCompletion] as const, () => {
   pendingPluginAppKey.value = null;
 });
 watch(() => props.pluginApps, (apps) => {
@@ -94,9 +95,9 @@ function openPluginApp(key: string) {
           <NButton
             quaternary
             class="nav-button"
-            :class="{ 'nav-button--active': ui.activeView === item.view }"
+            :class="{ 'nav-button--active': !effectivePluginAppKey && ui.activeView === item.view }"
             :aria-label="t(item.label)"
-            :aria-current="ui.activeView === item.view ? 'page' : undefined"
+            :aria-current="!effectivePluginAppKey && ui.activeView === item.view ? 'page' : undefined"
             :data-testid="'testid' in item && item.testid ? item.testid : `nav-${item.view}`"
             @click="navigate(item.view)"
           >
@@ -168,9 +169,9 @@ function openPluginApp(key: string) {
           <NButton
             quaternary
             class="nav-button"
-            :class="{ 'nav-button--active': ui.activeView === 'settings' }"
+            :class="{ 'nav-button--active': !effectivePluginAppKey && ui.activeView === 'settings' }"
             :aria-label="t('nav.settings')"
-            :aria-current="ui.activeView === 'settings' ? 'page' : undefined"
+            :aria-current="!effectivePluginAppKey && ui.activeView === 'settings' ? 'page' : undefined"
             data-testid="nav-settings"
             @click="navigate('settings')"
           >
@@ -257,11 +258,11 @@ function openPluginApp(key: string) {
   color: var(--vt-fg);
   background: var(--vt-bg-sunken);
 }
-.nav-button--active {
+.nav-button.nav-button--active {
   color: var(--vt-color-primary-500);
   background: var(--vt-color-primary-50);
 }
-:root.dark .nav-button--active {
+:root.dark .nav-button.nav-button--active {
   background: rgba(91, 139, 255, 0.14);
 }
 </style>

@@ -344,6 +344,12 @@ public sealed class WorkspaceDocumentOsAdapter : IWorkspaceDocumentCommands, IDi
             string? visible;
             try
             {
+                string extension = Path.GetExtension(path).ToLowerInvariant();
+                if (extension is ".docx" or ".xlsx")
+                {
+                    return await Task.Run(() => VibeTable.DocumentDiff.OpenXml.OpenXmlDocumentDiffEngine
+                        .ReadLayoutPreview(stream, extension == ".xlsx", timeout.Token), timeout.Token).ConfigureAwait(false);
+                }
                 visible = await VibeTable.DocumentDiff.OpenXml.OpenXmlDocumentDiffEngine.ReadPreviewTextAsync(content, timeout.Token).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (timeout.IsCancellationRequested)

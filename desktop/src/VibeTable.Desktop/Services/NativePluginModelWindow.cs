@@ -219,7 +219,7 @@ internal sealed class NativePluginModelWindow : Window
         {
             var window = new NativePluginModelWindow("确认插件数据模型精确计划");
             bool blocked = preview.GetProperty("diagnostics").GetArrayLength() > 0;
-            window.Line("仅在整个模型完成后授予下列字段权限。已存在的业务值及用户扩展字段会保留。中断后可查询已完成范围。");
+            window.Line("模型配置完成后才会授予权限。展开各表可核对字段映射。已有业务值及用户扩展字段会保留，中断后可查询已完成范围。");
             if (preview.TryGetProperty("changes", out var changes))
             {
                 window.Line("以下绑定会被替换。宿主复核两端表的数据历史和已登记规则；提交仅保存新绑定。");
@@ -236,14 +236,31 @@ internal sealed class NativePluginModelWindow : Window
             {
                 string key = entity.GetProperty("key").GetString()!;
                 string target = bindings.TryGetProperty(key, out var binding) ? binding.GetProperty("tableId").GetString()! : "尚未选择";
-                window.Line($"{entity.GetProperty("label").GetString()} → {target}");
-                window.Line("允许操作：" + string.Join("、", entity.GetProperty("operations").EnumerateArray().Select(op => OperationLabel(op.GetString()!))));
-                foreach (var field in entity.GetProperty("fields").EnumerateArray())
+                string operations = string.Join("、", entity.GetProperty("operations").EnumerateArray()
+                    .Select(op => OperationLabel(op.GetString()!)));
+                var fields = entity.GetProperty("fields");
+                var details = new List<string>();
+                foreach (var field in fields.EnumerateArray())
                 {
                     string fieldKey = field.GetProperty("key").GetString()!;
                     string mapped = binding.ValueKind == JsonValueKind.Object && binding.GetProperty("fields").TryGetProperty(fieldKey, out var id) ? id.GetString()! : "新建";
-                    window.Line($"  {field.GetProperty("label").GetString()} · {TypeLabel(field)} → {mapped}");
+                    details.Add($"{field.GetProperty("label").GetString()} · {TypeLabel(field)} → {mapped}");
                 }
+                window._body.Children.Add(new Expander
+                {
+                    Margin = new Thickness(0, 8, 0, 4),
+                    Header = new TextBlock
+                    {
+                        Text = $"{entity.GetProperty("label").GetString()} → {target} · {details.Count} 个字段\n允许操作：{operations}",
+                        TextWrapping = TextWrapping.Wrap,
+                    },
+                    Content = new TextBlock
+                    {
+                        Text = string.Join(Environment.NewLine, details),
+                        TextWrapping = TextWrapping.Wrap,
+                        Margin = new Thickness(24, 6, 0, 4),
+                    },
+                });
             }
             if (!blocked) window.Button("确认此精确计划", "plugin-model-confirm", () => { window.Mappings = JsonSerializer.SerializeToElement(true); window.DialogResult = true; });
             window.Button(blocked ? "关闭诊断" : "取消", "plugin-model-cancel", () => window.DialogResult = false);
