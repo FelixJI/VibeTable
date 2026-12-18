@@ -5,6 +5,7 @@ import { AlertTriangle, Eye, FileQuestion, History } from "@lucide/vue";
 import type { DocumentEntry, InspectorTab } from "@/stores/documentWorkspaceStore";
 import type { FileRevisionV2 } from "@/contracts/workspaceV2";
 import type { FileRevisionTreeProjection } from "@/stores/workspaceProtectionStore";
+import SystemDocumentPane from "./SystemDocumentPane.vue";
 import InlineDocumentPreview from "./InlineDocumentPreview.vue";
 import FileRevisionTree from "@/components/files/FileRevisionTree.vue";
 import { t } from "@/i18n";
@@ -60,7 +61,6 @@ const emit = defineEmits<{
   locateMaterial: [documentId: string, revisionId: string];
   refreshDocuments: [];
   preview: [entry: DocumentEntry];
-  expand: [entry: DocumentEntry];
   history: [entry: DocumentEntry];
   relink: [entry: DocumentEntry];
   restoreFileRevision: [entry: DocumentEntry, revision: FileRevisionV2];
@@ -152,7 +152,7 @@ async function moveTab(event: KeyboardEvent, currentTab: InspectorTab): Promise<
         <small>{{ entry.versionLabel ?? t("files.authority.workspace") }}</small>
         <div v-if="workspaceScope || entry.capabilities.includes('inlinePreview')" class="inspector-links">
           <NButton v-if="entry.capabilities.includes('inlinePreview') && effectiveTab === 'preview'" size="tiny"
-            @click="emit('expand', entry)">{{ t("files.preview.expand") }}</NButton>
+            @click="emit('preview', entry)">{{ t(entry.capabilities.includes("preview") ? "files.preview.system" : "files.preview.expand") }}</NButton>
           <template v-if="workspaceScope">
           <NButton size="tiny" data-testid="document-references-toggle" :aria-expanded="referencesExpanded"
             @click="referencesExpanded = !referencesExpanded">{{ t("recordLinks.references") }}</NButton>
@@ -181,6 +181,9 @@ async function moveTab(event: KeyboardEvent, currentTab: InspectorTab): Promise<
         </NButton>
       </div>
 
+      <SystemDocumentPane v-else-if="effectiveTab === 'preview' && entry.capabilities.includes('inlinePreview')
+        && entry.capabilities.includes('preview') && /\.(docx?|xlsx?|pptx?|pdf|rtf|png|jpe?g|bmp|tiff?)$/i.test(entry.displayName)"
+        :key="entry.entryHandle" :handle="entry.entryHandle" />
       <InlineDocumentPreview v-else-if="effectiveTab === 'preview' && entry.capabilities.includes('inlinePreview')" :handle="entry.entryHandle" mode="inline" />
       <section v-else-if="effectiveTab === 'preview'" class="preview-stage">
         <span><NIcon :size="25"><Eye /></NIcon></span>

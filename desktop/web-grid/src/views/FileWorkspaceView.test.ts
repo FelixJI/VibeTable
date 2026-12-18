@@ -856,6 +856,8 @@ describe("FileWorkspaceView", () => {
     const store = useDocumentWorkspaceStore();
     const wrapper = mount(FileWorkspaceView);
     const countAfterMount = wrapper.emitted("intent")?.length ?? 0;
+    expect(wrapper.find('[data-testid="file-filter-field"]').exists()).toBe(false);
+    await wrapper.get('[data-testid="file-filter-toggle"]').trigger("click");
     const field = wrapper.getComponent('[data-testid="file-filter-field"]') as VueWrapper;
     const value = wrapper.getComponent('[data-testid="file-filter-value"]') as VueWrapper;
     field.vm.$emit("update:value", "sizeBytes");

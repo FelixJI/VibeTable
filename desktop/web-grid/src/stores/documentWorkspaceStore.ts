@@ -58,6 +58,7 @@ export const useDocumentWorkspaceStore = defineStore("documentWorkspace", () => 
   const selectedHandles = ref<readonly string[]>([]);
   const primaryHandle = ref<string | null>(null);
   const selectionAnchor = ref<number | null>(null);
+  const previewFallback = ref<string | null>(null);
   const inspectorTab = ref<InspectorTab>("preview");
   const lastError = ref<string | null>(null);
   const lastErrorCode = ref<string | null>(null);
@@ -406,6 +407,7 @@ export const useDocumentWorkspaceStore = defineStore("documentWorkspace", () => 
   }
 
   function clear(): void {
+    previewFallback.value = null;
     phase.value = "idle";
     entries.value = [];
     documentLabels.value = {};
@@ -429,6 +431,7 @@ export const useDocumentWorkspaceStore = defineStore("documentWorkspace", () => 
     primaryHandle,
     primaryEntry,
     inspectorTab,
+    previewFallback,
     lastError,
     lastErrorCode,
     retryImport,

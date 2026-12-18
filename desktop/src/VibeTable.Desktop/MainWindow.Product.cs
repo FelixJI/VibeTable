@@ -871,7 +871,8 @@ public partial class MainWindow : Window
             _workspaceSessionFilter,
             new OpenXmlDocumentDiffEngine(),
             Path.Combine(_productDataRoot, "document-diff"),
-            Path.Combine(AppContext.BaseDirectory, "resources", "document-diff", "VibeTable.DocumentDiff.Worker.exe"));
+            Path.Combine(AppContext.BaseDirectory, "resources", "document-diff", "VibeTable.DocumentDiff.Worker.exe"),
+            new DocumentPreviewPane(() => Dispatcher.Invoke(() => AppWebView.IsVisible ? AppWebView.Handle : 0)));
         _tableComposition.Dispatcher.SetDocumentWorkspace(_documentWorkspace);
         _configuredProductBinding = binding;
         _authorityTransition.Transition(
@@ -1124,6 +1125,7 @@ public partial class MainWindow : Window
     /// </summary>
     private void RebuildWebViewControl()
     {
+        _documentWorkspace?.Pane?.Close();
         var old = AppWebView;
         RootGrid.Children.Remove(old);
         _webBridge.AttachControl(null); // detach + retire the renderer generation

@@ -59,6 +59,7 @@ public sealed class WorkspaceDocumentOsAdapter : IWorkspaceDocumentCommands, IDi
 
     private long _sequence;
     private bool _disposed;
+    internal DocumentPreviewPane? Pane { get; }
 
     public WorkspaceDocumentOsAdapter(
         Func<WorkspaceDocumentBinding?> bindingProvider,
@@ -86,13 +87,14 @@ public sealed class WorkspaceDocumentOsAdapter : IWorkspaceDocumentCommands, IDi
         ILocalDocumentFilePicker filePicker,
         IWorkspaceHostEpochLeaseSource? epochLeaseSource,
         IDocumentDiffEngine? diffEngine,
-        string? diffTempRoot, string? diffWorkerExecutablePath = null)
+        string? diffTempRoot, string? diffWorkerExecutablePath = null, DocumentPreviewPane? pane = null)
     {
         _bindingProvider = bindingProvider
             ?? throw new ArgumentNullException(nameof(bindingProvider));
         _capabilities = capabilities
             ?? throw new ArgumentNullException(nameof(capabilities));
         _actions = actions ?? throw new ArgumentNullException(nameof(actions));
+        Pane = pane;
         _preview = preview ?? throw new ArgumentNullException(nameof(preview));
         _filePicker = filePicker
             ?? throw new ArgumentNullException(nameof(filePicker));
@@ -196,6 +198,19 @@ public sealed class WorkspaceDocumentOsAdapter : IWorkspaceDocumentCommands, IDi
 
     public void OpenWith(string handle)
         => _actions.OpenWith(ResolveExisting(handle, "open"));
+
+    internal Task<bool> OpenPaneAsync(string handle, Guid id, VibeTable.PreviewHost.PaneBounds bounds,
+        Action unexpectedExit)
+    {
+        string path = ResolveExisting(handle, "preview");
+        ValidateInlinePreviewHandle(handle);
+        // Active web content remains inert on selection. It requires an explicit system preview.
+        if (Pane is null || Path.GetExtension(path).ToLowerInvariant() is not
+            (".docx" or ".xlsx" or ".pptx" or ".doc" or ".xls" or ".ppt" or ".pdf" or ".rtf"
+             or ".png" or ".jpg" or ".jpeg" or ".bmp" or ".tif" or ".tiff"))
+            return Task.FromResult(false);
+        return Pane.OpenAsync(id, path, bounds, unexpectedExit);
+    }
 
     public void Preview(string handle)
         => _preview.Show(ResolveExisting(handle, "preview"));
@@ -732,6 +747,7 @@ public sealed class WorkspaceDocumentOsAdapter : IWorkspaceDocumentCommands, IDi
 
     public void RotateCapabilityEpoch()
     {
+        Pane?.Close();
         CloseDiffSessions();
         _pluginDiffCoordinator?.CloseAllSessions();
         _capabilities.RotateEpoch();
@@ -753,6 +769,7 @@ public sealed class WorkspaceDocumentOsAdapter : IWorkspaceDocumentCommands, IDi
             return;
         _disposed = true;
         _capabilities.RotateEpoch();
+        Pane?.Dispose();
         _preview.Dispose();
         _diffArtifacts?.Dispose();
     }

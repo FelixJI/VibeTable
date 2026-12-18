@@ -531,8 +531,21 @@ onBeforeUnmount(() => { cancelPluginPreservation(); service.dispose(); });
         </section>
 
         <section class="detail-section package-facts">
-          <header><h3>包与权限</h3></header>
-          <dl><div><dt>包哈希</dt><dd><code>{{ plugin.packageHash }}</code></dd></div><div><dt>权限声明</dt><dd><ul class="permission-overview"><li v-for="(scope, index) in permissionOverview(plugin.manifest.permissions)" :key="index">{{ scope }}</li></ul><details v-if="permissions(plugin).length"><summary>完整权限声明</summary><span v-for="permission in permissions(plugin)" :key="permission" class="permission-chip">{{ permission }}</span></details><em v-if="!permissions(plugin).length">无额外权限</em></dd></div></dl>
+          <details :key="plugin.pluginId" class="package-disclosure">
+            <summary>查看权限与插件包信息</summary>
+            <dl>
+              <div><dt>权限范围</dt><dd>
+                <ul class="permission-overview">
+                  <li v-for="scope in permissionOverview(plugin.manifest.permissions)" :key="scope">{{ scope }}</li>
+                </ul>
+                <details v-if="permissions(plugin).length">
+                  <summary>完整权限声明</summary>
+                  <span v-for="permission in permissions(plugin)" :key="permission" class="permission-chip">{{ permission }}</span>
+                </details>
+              </dd></div>
+              <div><dt>包哈希</dt><dd><code>{{ plugin.packageHash }}</code></dd></div>
+            </dl>
+          </details>
         </section>
 
         <section class="detail-section audit-log">
@@ -623,6 +636,7 @@ onBeforeUnmount(() => { cancelPluginPreservation(); service.dispose(); });
   background: var(--vt-bg-subtle);
 }
 .plan-body details summary, .package-facts summary { cursor: pointer; }
+.package-disclosure > summary { padding: 10px 12px; font-weight: 550; }
 .package-facts details { min-width: 0; overflow-wrap: anywhere; }
 .permission-chip { display: block; margin-top: 5px; }
 .plan-body > * { min-width: 0; }
@@ -637,7 +651,7 @@ onBeforeUnmount(() => { cancelPluginPreservation(); service.dispose(); });
 .plan-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
 .center-grid { display: grid; grid-template-columns: clamp(150px, 22vw, 252px) minmax(0, 1fr); flex: 1 1 auto; min-height: 0; }
 .catalog { overflow: auto; border-right: 1px solid var(--vt-border); background: var(--vt-bg); }
-.catalog-caption { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; height: 37px; padding: 0 13px; border-bottom: 1px solid var(--vt-border); }.catalog-caption b { color: var(--vt-fg-muted); font-size: 11px; font-weight: 600; }
+.catalog-caption { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; min-height: 37px; padding: 0 13px; border-bottom: 1px solid var(--vt-border); }.catalog-caption b { color: var(--vt-fg-muted); font-size: 11px; font-weight: 600; }
 .plugin-row { display: grid; grid-template-columns: 30px 1fr 8px; gap: 8px; width: 100%; align-items: center; padding: 10px 11px; color: var(--vt-fg); text-align: left; border: 0; border-bottom: 1px solid var(--vt-border); background: transparent; cursor: pointer; }.plugin-row:hover { background: var(--vt-bg-subtle); }.plugin-row.active { background: var(--vt-color-primary-50); box-shadow: inset 3px 0 var(--vt-color-primary-500); }.package-glyph { display: grid; width: 28px; height: 28px; place-items: center; color: var(--vt-color-primary-500); border: 1px solid var(--vt-border); border-radius: 5px; background: var(--vt-bg); }.plugin-row-copy { display: grid; min-width: 0; }.plugin-row-copy code { overflow: hidden; color: var(--vt-fg-muted); font-size: 9px; text-overflow: ellipsis; }.plugin-row > i { width: 7px; height: 7px; border-radius: 50%; background: var(--vt-color-success); }.plugin-row > i[data-health="disabled"] { background: var(--vt-color-warning); }.plugin-row > i[data-health="error"] { background: var(--vt-color-danger); }
 .empty-catalog, .no-selection { display: grid; place-items: center; align-content: center; gap: 7px; height: 220px; padding: 20px; color: var(--vt-fg-muted); text-align: center; }.empty-catalog span { font-size: 11px; }
 .plugin-detail { overflow: auto; padding: 18px 22px 30px; }.identity-line { display: flex; align-items: flex-start; justify-content: space-between; }.identity-line h2 { margin: 4px 0 12px; font-size: 21px; }.toggle-button { display: inline-flex; align-items: center; gap: 6px; height: 31px; padding: 0 10px; color: var(--vt-color-danger); border: 1px solid currentColor; border-radius: 4px; background: transparent; cursor: pointer; }.toggle-button.enabled { color: var(--vt-color-success); }

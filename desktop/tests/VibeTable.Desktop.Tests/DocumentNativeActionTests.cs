@@ -119,6 +119,16 @@ public sealed class DocumentNativeActionTests
     }
 
     [TestMethod]
+    public async Task EmbeddedPreviewRejectsInvalidBoundsAndSingleCapabilityGrants()
+    {
+        using var fixture = new ActionFixture("test.docx");
+        Assert.AreEqual("BAD_PAYLOAD", ErrorCode(await fixture.PaneAsync(fixture.Grant("preview"), 1.5)));
+        Assert.AreEqual("DOCUMENT_CAPABILITY_DENIED", ErrorCode(await fixture.PaneAsync(fixture.Grant("preview"), 1)));
+        Assert.AreEqual("DOCUMENT_CAPABILITY_DENIED", ErrorCode(await fixture.PaneAsync(fixture.Grant("inlinePreview"), 1)));
+        Assert.IsEmpty(fixture.Calls);
+    }
+
+    [TestMethod]
     public async Task WordPreviewPreservesHeadingAndTableCells()
     {
         using var fixture = new ActionFixture("sample.docx");
@@ -192,6 +202,18 @@ public sealed class DocumentNativeActionTests
         internal DocumentBrowseRequestController Controller { get; }
         internal string Grant(string action) =>
             _capabilities.Issue(_workspace, 1, Guid.NewGuid(), System.IO.Path.GetFileName(Path), null, [action]);
+
+        internal async Task<FakeWebReplySink.Reply> PaneAsync(string handle, double right)
+        {
+            string id = Guid.NewGuid().ToString();
+            var payload = JsonSerializer.SerializeToElement(new
+            {
+                entryHandle = handle, mode = "pane", paneId = Guid.NewGuid(),
+                bounds = new { left = 0.5, top = 0.2, right, bottom = 1 }
+            });
+            await Controller.DispatchAsync(new RoutedWebRequest("document.previewRequested", id, payload, "{}"));
+            return _sink.Replies.Single(reply => reply.RequestId == id);
+        }
 
         internal async Task<FakeWebReplySink.Reply> DispatchAsync(string action, string handle, string? mode = null)
         {

@@ -80,6 +80,8 @@ public sealed class DocumentBrowseRequestController
             "document.transferRequested" => TransferAsync(request),
             "document.openRequested" => RunActionAsync(request, "open"),
             "document.revealRequested" => RunActionAsync(request, "reveal"),
+            "document.previewRequested" when GetString(request.Payload, "mode") is "pane" or "paneClose"
+                => PreviewPaneAsync(request),
             "document.previewRequested" => RunActionAsync(request, "preview"),
             "document.diffRequested" => DiffAsync(request),
             "document.diffCancelRequested" => CancelDiffAsync(request),
@@ -318,6 +320,54 @@ public sealed class DocumentBrowseRequestController
         {
             if (pastedCount > 0 && ReferenceEquals(documents, CurrentWorkspace()))
                 _reply.PostNotification("document.workspaceChanged", new { reason = "import", affectedCount = pastedCount });
+        }
+    }
+
+    private async Task PreviewPaneAsync(RoutedWebRequest request)
+    {
+        var documents = RequireWorkspace(request);
+        if (documents is null) return;
+        string? handle = GetString(request.Payload, "entryHandle");
+        bool closing = GetString(request.Payload, "mode") == "paneClose";
+        if (string.IsNullOrEmpty(handle) || !Guid.TryParseExact(GetString(request.Payload, "paneId"), "D", out var id)
+            || id == Guid.Empty || !(closing
+                ? HasExactProperties(request.Payload, "mode", "entryHandle", "paneId")
+                : HasExactProperties(request.Payload, "mode", "entryHandle", "paneId", "bounds")))
+        {
+            Reject(request, "预览参数无效。", "BAD_PAYLOAD");
+            return;
+        }
+        try
+        {
+            bool shown = false;
+            if (closing) documents.Pane?.Close(id);
+            else
+            {
+                if (!request.Payload.TryGetProperty("bounds", out var value) ||
+                    !HasExactProperties(value, "left", "top", "right", "bottom") ||
+                    value.EnumerateObject().Any(field => field.Value.ValueKind != JsonValueKind.Number) ||
+                    value.Deserialize<VibeTable.PreviewHost.PaneBounds>(JsonSerializerOptions.Web) is not { Valid: true } bounds)
+                {
+                    Reject(request, "预览位置无效。", "BAD_PAYLOAD");
+                    return;
+                }
+                shown = await documents.OpenPaneAsync(handle, id, bounds, () =>
+                {
+                    if (ReferenceEquals(documents, CurrentWorkspace()))
+                        _reply.PostNotification("document.actionCompleted",
+                            new { entryHandle = handle, action = "preview", paneId = id, paneExited = true });
+                }).ConfigureAwait(false);
+                if (!ReferenceEquals(documents, CurrentWorkspace()))
+                    throw new DocumentFileOperationException("工作区会话已切换。", "DOCUMENT_SESSION_STALE");
+                documents.ValidateInlinePreviewHandle(handle);
+            }
+            _reply.PostResponse("document.actionCompleted", request.RequestId,
+                new { entryHandle = handle, action = "preview", paneId = id, shown });
+        }
+        catch (Exception error)
+        {
+            documents.Pane?.Close(id);
+            PostFailure(request, error, "DOCUMENT_ACTION_FAILED");
         }
     }
 

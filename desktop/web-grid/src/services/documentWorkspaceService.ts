@@ -121,6 +121,7 @@ export function useDocumentWorkspaceService(): {
   let lastScope: DocumentWorkspaceScope = { kind: "global" };
   let lastListQuery: FileDocumentQuery | null = null;
   let listGeneration = 0;
+  let previewGeneration = 0;
   const instanceId = crypto.randomUUID();
   // Advanced only when this instance stops owning the shared store: a
   // workspace epoch rotation or scope disposal. Ordinary list refreshes do
@@ -232,8 +233,22 @@ export function useDocumentWorkspaceService(): {
         case "document.relinkRequested":
           bridge.notify(intent.type, { handle: intent.handle, originId: currentOriginId() });
           return;
+        case "document.previewRequested": {
+          const generation = ++previewGeneration;
+          try {
+            await bridge.request(intent.type, { entryHandle: intent.entryHandle });
+          } catch (error) {
+            if (disposed || epoch !== ownerEpoch) throw error;
+            if (generation !== previewGeneration) return;
+            const handlerFailed = error instanceof BridgeOperationError &&
+              ["PREVIEW_HANDLER_UNAVAILABLE", "PREVIEW_HOST_CREATE_FAILED", "PREVIEW_HANDLER_FAILED"].includes(error.code ?? "");
+            if (!handlerFailed || !store.entries.some(entry =>
+              entry.entryHandle === intent.entryHandle && entry.capabilities.includes("inlinePreview"))) throw error;
+            store.previewFallback = intent.entryHandle;
+          }
+          return;
+        }
         case "document.openRequested":
-        case "document.previewRequested":
         case "document.revealRequested":
           await bridge.request(intent.type, { entryHandle: intent.entryHandle });
           return;
