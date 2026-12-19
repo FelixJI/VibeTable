@@ -9,7 +9,6 @@ function entry(entryHandle: string, capabilities: DocumentEntry["capabilities"] 
   return {
     documentId: `${entryHandle}-document`,
     entryHandle,
-    authority: "workspace",
     availability: "available",
     capabilities,
     displayName: `${entryHandle}.txt`,

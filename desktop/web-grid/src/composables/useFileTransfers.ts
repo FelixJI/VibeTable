@@ -9,14 +9,21 @@ import { useWorkspaceSessionStore } from "@/stores/workspaceSessionStore";
 export type Transfer = "copy" | "cut" | "export" | "paste";
 type CutEntries = WorkspaceV2UiAction<"fileHistory.organize">["params"]["entries"];
 
-function transferError(error: unknown): string {
+function transferError(error: unknown, creatingFolder: boolean): string {
   const code = error instanceof Error && "code" in error ? error.code : "";
+  if (creatingFolder) {
+    if (code === "filehistory.path_conflict") return t("files.folder.nameConflict");
+    if (code === "filehistory.path_invalid") return t("files.folder.invalidName");
+    return t("files.folder.createFailed");
+  }
   switch (code) {
     case "filehistory.path_conflict": return t("files.folder.conflict");
     case "filehistory.move_recovery_required": return t("files.folder.recoverMove");
     case "filehistory.exclusive_move_unavailable": return t("files.folder.cannotMove");
+    case "filehistory.revision_conflict":
+    case "filehistory.document_not_found":
     case "filehistory.path_stale": return t("files.folder.sourceChanged");
-    default: return error instanceof Error && error.message ? error.message : t("files.transfer.failed");
+    default: return t("files.transfer.failed");
   }
 }
 
@@ -36,6 +43,10 @@ export function useFileTransfers(blocked: () => boolean) {
   const folders = shallowRef<readonly string[]>([]);
   const folderReload = ref(0);
   const folderName = ref<string | null>(null);
+  const folderFailure = ref("");
+  const invalidFolderName = computed(() => /[<>:"/\\|?*]|\.$/.test(folderName.value?.trim() ?? ""));
+  const folderFeedback = computed(() => invalidFolderName.value ? t("files.folder.invalidName") : folderFailure.value);
+  watch(folderName, () => { folderFailure.value = ""; }, { flush: "sync" });
   const cutEntries = shallowRef<CutEntries>([]);
   const transferBusy = ref(false);
   const transferMessage = ref("");
@@ -77,15 +88,19 @@ export function useFileTransfers(blocked: () => boolean) {
     }
   }, { immediate: true });
 
-  async function run(operation: (current: () => boolean) => Promise<void>): Promise<void> {
+  async function run(
+    operation: (current: () => boolean) => Promise<void>,
+    context: "transfer" | "createFolder" = "transfer",
+  ): Promise<void> {
     if (transferBusy.value || blocked()) return;
     const epoch = owner;
+    const feedback = context === "createFolder" ? folderFailure : transferMessage;
     transferBusy.value = true;
-    transferMessage.value = "";
+    feedback.value = "";
     try {
       await operation(() => epoch === owner);
     } catch (error) {
-      if (epoch === owner) transferMessage.value = transferError(error);
+      if (epoch === owner) feedback.value = transferError(error, context === "createFolder");
     } finally {
       if (epoch === owner) transferBusy.value = false;
     }
@@ -93,7 +108,7 @@ export function useFileTransfers(blocked: () => boolean) {
 
   function createFolder(): void {
     const name = folderName.value?.trim();
-    if (!name || /[\\/]/.test(name) || !session.writable) return;
+    if (!name || invalidFolderName.value || !session.writable) return;
     const destination = folder.value ? folder.value + "/" + name : name;
     void run(async current => {
       await requestWorkspaceV2UiAction({ method: "fileHistory.organize", params: { folder: destination, entries: [] } });
@@ -103,7 +118,11 @@ export function useFileTransfers(blocked: () => boolean) {
       browsingFolder.value = destination;
       folderName.value = null;
       transferMessage.value = t("files.folder.created");
-    });
+    }, "createFolder");
+  }
+
+  function selectionExpired(): void {
+    transferMessage.value = t("files.folder.selectionExpired");
   }
 
   function transfer(action: Transfer, entry?: DocumentEntry): void {
@@ -115,16 +134,18 @@ export function useFileTransfers(blocked: () => boolean) {
     const destination = folder.value;
     void run(async current => {
       const bridge = useHostBridge();
+      // A failed replacement must never leave an older move armed.
+      if (action === "copy" || action === "cut") cutEntries.value = [];
       if (action === "cut") {
         const selected = new Set(handles);
         const entries = store.entries.flatMap(item =>
           selected.has(item.entryHandle) && item.effectiveRevisionId && item.capabilities.includes("unlink")
             ? [{ documentId: item.documentId, expectedRevisionId: item.effectiveRevisionId, expectedPath: item.relativePath }]
             : []);
-        if (!session.writable || entries.length !== handles.length) throw Error(t("files.folder.selectionExpired"));
+        if (!session.writable || entries.length !== handles.length) return selectionExpired();
         const result = await bridge.request("document.transferRequested", { action, handles });
         if (!current()) return;
-        if (transferCount(result) !== entries.length) throw Error(t("files.folder.selectionExpired"));
+        if (transferCount(result) !== entries.length) return selectionExpired();
         cutEntries.value = entries;
         transferMessage.value = t("files.transfer.cutDone", { count: entries.length });
         return;
@@ -135,7 +156,7 @@ export function useFileTransfers(blocked: () => boolean) {
         if (!current() || pending !== cutEntries.value || blocked() || destination !== folder.value) return;
         const owned = transferCount(result);
         if (owned === 1) {
-          if (!session.writable) throw Error(t("files.folder.selectionExpired"));
+          if (!session.writable) return selectionExpired();
           await requestWorkspaceV2UiAction({ method: "fileHistory.organize", params: { folder: destination, entries: pending } });
           if (!current()) return;
           transferMessage.value = t("files.transfer.moveDone", { count: pending.length });
@@ -148,7 +169,6 @@ export function useFileTransfers(blocked: () => boolean) {
       const result = await bridge.request("document.transferRequested", { action, handles, folder: destination });
       if (!current()) return;
       const count = transferCount(result);
-      if (action === "copy") cutEntries.value = [];
       if (count) transferMessage.value = t(`files.transfer.${action}Done`, { count });
     });
   }
@@ -160,7 +180,8 @@ export function useFileTransfers(blocked: () => boolean) {
   }
 
   return {
-    browsingFolder, folder, folderReload, folderName, folderOptions, folderLoadFailed, createFolder,
+    browsingFolder, folder, folderReload, folderName, folderFeedback, invalidFolderName,
+    folderOptions, folderLoadFailed, createFolder,
     cutEntries, transferBusy, transferMessage, transfer, openWith,
   };
 }

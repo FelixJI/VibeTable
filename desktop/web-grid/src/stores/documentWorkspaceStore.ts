@@ -2,45 +2,9 @@ import { computed, ref, shallowRef } from "vue";
 import { defineStore } from "pinia";
 import type { DocumentDiffCompletedPayload, DocumentDiffChange, DocumentDiffChangePageResult, DocumentDiffExportResult } from "@/contracts";
 import { registerWorkspaceEpochReset } from "@/stores/workspaceSessionStore";
+import type { DocumentEntry } from "@/contracts/documentListPage";
 
-export type DocumentAuthority = "workspace";
-export type DocumentAvailability =
-  | "available"
-  | "missing"
-  | "unmounted"
-  | "unmanaged"
-  | "unsafe"
-  | "remote";
-export type DocumentCapability =
-  | "open"
-  | "preview"
-  | "inlinePreview"
-  | "reveal"
-  | "history"
-  | "relink"
-  | "dragOut"
-  | "unlink"
-  | "diff";
-
-export interface DocumentEntry {
-  /** Stable canonical UUID used only by the workspace FileHistory authority. */
-  readonly documentId: string;
-  /** Opaque, session-bound capability. It is never a local path. */
-  readonly entryHandle: string;
-  readonly displayName: string;
-  readonly relativePath: string;
-  readonly extension: string;
-  readonly authority: DocumentAuthority;
-  readonly availability: DocumentAvailability;
-  readonly mimeType: string;
-  readonly sizeBytes: number;
-  readonly effectiveRevisionCreatedAt: string;
-  readonly formalVersion: number | null;
-  readonly status: "active" | "deleted";
-  readonly versionLabel?: string;
-  readonly effectiveRevisionId?: string;
-  readonly capabilities: readonly DocumentCapability[];
-}
+export type { DocumentCapability, DocumentEntry } from "@/contracts/documentListPage";
 
 export type DocumentWorkspacePhase = "idle" | "loading" | "ready" | "failed";
 export type DocumentDiffPhase = "idle" | "busy" | "ready" | "failed";

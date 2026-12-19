@@ -12,7 +12,7 @@ import type { DocumentEntry } from "@/stores/documentWorkspaceStore";
 const uuid = (n: number) => `11111111-1111-4111-8111-${String(n).padStart(12, "0")}`;
 const entry: DocumentEntry = {
   documentId: uuid(1), entryHandle: "old", displayName: "contract.docx", relativePath: "A/contract.docx", extension: "docx",
-  authority: "workspace", availability: "available", mimeType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  availability: "available", mimeType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
   sizeBytes: 100, effectiveRevisionCreatedAt: "2026-08-12T00:00:00Z", formalVersion: 2, status: "active",
   capabilities: ["history", "diff"], effectiveRevisionId: uuid(12), versionLabel: "V2",
 };

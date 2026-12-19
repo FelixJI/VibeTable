@@ -12,7 +12,7 @@ const entries: readonly DocumentEntry[] = [
 
 function entry(overrides: Partial<DocumentEntry> & Pick<DocumentEntry, "documentId" | "entryHandle" | "displayName">): DocumentEntry {
   return {
-    authority: "workspace", availability: "available", capabilities: [],
+    availability: "available", capabilities: [],
     relativePath: overrides.displayName, extension: "txt", mimeType: "text/plain",
     sizeBytes: 1, effectiveRevisionCreatedAt: "2026-08-12T00:00:00Z",
     formalVersion: 1, status: "active", ...overrides,

@@ -1,5 +1,31 @@
-import { t } from "@/i18n";
-import type { DocumentCapability, DocumentEntry } from "@/stores/documentWorkspaceStore";
+import type { DocumentBridgeEntry, DocumentListLoadedPayload } from "./index";
+
+export type DocumentCapability =
+  | "open"
+  | "preview"
+  | "inlinePreview"
+  | "reveal"
+  | "history"
+  | "relink"
+  | "dragOut"
+  | "unlink"
+  | "diff";
+
+// Keep only the validated subset consumed by the file browser. Session-bound
+// handles are opaque. The stable workspace document UUID is a separate field.
+export type DocumentEntry = Pick<DocumentBridgeEntry,
+  | "documentId" | "entryHandle" | "displayName" | "relativePath" | "extension"
+  | "availability" | "mimeType" | "sizeBytes" | "effectiveRevisionCreatedAt"
+  | "formalVersion" | "status"
+> & {
+  readonly versionLabel?: string;
+  readonly effectiveRevisionId?: string;
+  readonly capabilities: readonly DocumentCapability[];
+};
+
+type DocumentPage = Pick<DocumentListLoadedPayload, "nextCursor" | "topologyRevision"> & {
+  readonly entries: readonly DocumentEntry[];
+};
 
 function object(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -15,33 +41,28 @@ function optionalString(value: unknown): value is string | null | undefined {
 
 // Validate the whole page before publishing any session-bound handles.
 // Neither the host nor the view can choose a different data authority.
-export function parseDocumentPage(value: unknown): {
-  entries: readonly DocumentEntry[];
-  nextCursor: string | null;
-  topologyRevision: number;
-} {
+export function parseDocumentPage(value: unknown): DocumentPage | null {
   if (!object(value) || !Array.isArray(value.entries) || !nonNegativeInteger(value.topologyRevision)
     || !(value.nextCursor === null || (typeof value.nextCursor === "string" && value.nextCursor.trim()))) {
-    throw new Error(t("files.list.invalid"));
+    return null;
   }
   const handles = new Set<string>();
   const ids = new Set<string>();
-  const entries = value.entries.map((raw: unknown) => {
-    const entry = toStoreEntry(raw);
-    if (handles.has(entry.entryHandle) || ids.has(entry.documentId)) {
-      throw new Error(t("files.list.invalid"));
-    }
+  const entries: DocumentEntry[] = [];
+  for (const raw of value.entries) {
+    const entry = parseEntry(raw);
+    if (!entry || handles.has(entry.entryHandle) || ids.has(entry.documentId)) return null;
     handles.add(entry.entryHandle);
     ids.add(entry.documentId);
-    return entry;
-  });
+    entries.push(entry);
+  }
   return { entries, nextCursor: value.nextCursor, topologyRevision: value.topologyRevision };
 }
 
-function toStoreEntry(entry: unknown): DocumentEntry {
+function parseEntry(entry: unknown): DocumentEntry | null {
   if (!object(entry) || typeof entry.documentId !== "string"
     || !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(entry.documentId)) {
-    throw new Error(t("files.list.invalid"));
+    return null;
   }
   const { availability, capabilities } = entry;
   if (typeof entry.entryHandle !== "string" || !entry.entryHandle.trim()
@@ -54,13 +75,12 @@ function toStoreEntry(entry: unknown): DocumentEntry {
     || (availability !== "available" && availability !== "missing" && availability !== "unmounted"
       && availability !== "unmanaged" && availability !== "unsafe" && availability !== "remote")
     || !Array.isArray(capabilities) || !capabilities.every(value => typeof value === "string")) {
-    throw new Error(t("files.list.invalid"));
+    return null;
   }
   return {
     documentId: entry.documentId,
     entryHandle: entry.entryHandle,
     displayName: entry.displayName,
-    authority: "workspace",
     availability,
     relativePath: entry.relativePath,
     extension: entry.extension,

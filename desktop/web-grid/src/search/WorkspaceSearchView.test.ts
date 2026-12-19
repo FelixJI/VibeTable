@@ -71,6 +71,35 @@ describe("WorkspaceSearchView", () => {
     wrapper.unmount();
   });
 
+  it("offers a fresh first page after a stale hit invalidates an unused cursor", async () => {
+    const first = hit("file", "before");
+    const updated = { ...first, hitId: "v2", title: "renamed.pdf", sourceRevision: "v2" };
+    const request = vi.fn()
+      .mockResolvedValueOnce(readyStatus)
+      .mockResolvedValueOnce({ hits: [first], nextCursor: "outdated", generation: 4 })
+      .mockResolvedValueOnce({ hit: updated, status: "stale" })
+      .mockResolvedValueOnce({ hits: [updated], nextCursor: "fresh", generation: 5 });
+    setWorkspaceV2UiPort({ request });
+    const pinia = createPinia();
+    const wrapper = mount(WorkspaceSearchView, { global: { plugins: [pinia] } });
+    const search = useWorkspaceSearchStore(pinia);
+    search.query = "report";
+    await search.search();
+    await search.resolveHit(first);
+    await flushPromises();
+    expect(wrapper.text()).toContain("renamed.pdf");
+    expect(wrapper.find('[data-testid="workspace-search-more"]').exists()).toBe(false);
+    expect(wrapper.text()).toContain("索引已更新");
+    await wrapper.get('[data-testid="workspace-search-retry"]').trigger("click");
+    await flushPromises();
+    expect(request.mock.calls.at(-1)![0]).toMatchObject({
+      method: "workspaceSearch.query", params: { query: "report", cursor: null },
+    });
+    expect(wrapper.find('[data-testid="workspace-search-more"]').exists()).toBe(true);
+    expect(wrapper.text()).not.toContain("索引已更新");
+    wrapper.unmount();
+  });
+
   it("searches, renders all source kinds, opens a result, and appends the next page", async () => {
     let queryCount = 0;
     const request = vi.fn(async (action: { method: string }) => {

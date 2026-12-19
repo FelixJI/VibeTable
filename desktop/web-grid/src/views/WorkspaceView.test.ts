@@ -1750,7 +1750,6 @@ describe("WorkspaceView", () => {
       displayName: "content-reference-a.md",
       relativePath: "content-reference-a.md",
       extension: "md",
-      authority: "workspace",
       availability: "available",
       mimeType: "text/markdown",
       sizeBytes: 71,
@@ -5313,7 +5312,7 @@ describe("WorkspaceView", () => {
     const documentId = "11111111-1111-4111-8111-111111111111";
     documents.setEntries([{
       documentId, displayName: "a.txt", entryHandle: "entry-a", relativePath: "docs/a.txt", extension: ".txt",
-      authority: "workspace", availability: "available", mimeType: "text/plain", sizeBytes: 1,
+      availability: "available", mimeType: "text/plain", sizeBytes: 1,
       effectiveRevisionCreatedAt: "2026-08-12T00:00:00Z", formalVersion: 1, status: "active", capabilities: [],
     }]);
     documents.selectAt(0);

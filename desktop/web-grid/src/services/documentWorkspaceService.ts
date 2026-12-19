@@ -2,7 +2,8 @@ import { getCurrentScope, onScopeDispose, watch } from "vue";
 import { parseDocumentDiffSessionResult, parseDocumentDiffChangePageResult, parseDocumentDiffExportResult } from "@/contracts/documentDiffV2";
 import type { DocumentDiffReportFormat } from "@/contracts/documentDiffV2";
 import { BridgeOperationError, BridgeTimeoutError } from "@/bridge/hostBridge";
-import { parseDocumentPage } from "./documentListPage";
+import { parseDocumentPage } from "@/contracts/documentListPage";
+import { t } from "@/i18n";
 import { useDocumentWorkspaceStore } from "@/stores/documentWorkspaceStore";
 import { registerWorkspaceEpochReset } from "@/stores/workspaceSessionStore";
 import type {
@@ -207,6 +208,10 @@ export function useDocumentWorkspaceService(): {
           }
           if (!isCurrent()) return;
           const payload = parseDocumentPage(raw);
+          if (!payload) {
+            store.setFailed(t("files.list.invalid"));
+            return;
+          }
           const operationError = store.lastErrorCode ? { code: store.lastErrorCode, message: store.lastError, retryImport: store.retryImport } : null;
           store.setPage(
             payload.entries,
@@ -404,7 +409,7 @@ export function defaultDocumentQuery(
   ];
   return {
     ...(options?.folder != null ? { folder: options.folder } : {}),
-    logic: filters.length ? options?.logic ?? "and" : "and",
+    logic: options?.logic ?? "and",
     filters: filters.length ? filters : [{ field: "status", operator: "eq", value: "active" }],
     sort: [{ field: "effectiveRevisionCreatedAt", direction: "desc" }],
     limit: 100,

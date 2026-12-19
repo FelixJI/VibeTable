@@ -4,11 +4,17 @@ import type { Component, HTMLAttributes } from "vue";
 import { NDropdown, NIcon, type DropdownOption } from "naive-ui";
 import { ExternalLink, Eye, FolderSearch, History, LocateFixed, Trash2, FileText, Info } from "@lucide/vue";
 import type { DocumentCapability, DocumentEntry } from "@/stores/documentWorkspaceStore";
+import type { Transfer } from "@/composables/useFileTransfers";
 import { t } from "@/i18n";
+
+export type DocumentMenuAction = Exclude<DocumentCapability, "diff"> | "openWith" | "properties" | Transfer;
+type MenuItem =
+  | (DropdownOption & { key: DocumentMenuAction; type?: never })
+  | { type: "divider"; key: string };
 
 const props = defineProps<{ entry: DocumentEntry; x: number; y: number }>();
 const emit = defineEmits<{
-  action: [action: DocumentCapability | "openWith" | "properties" | "copy" | "cut" | "export" | "paste", entry: DocumentEntry];
+  action: [action: DocumentMenuAction, entry: DocumentEntry];
   close: [];
 }>();
 
@@ -32,9 +38,9 @@ const dangerProps = {
   "data-testid": "document-unlink",
 } as HTMLAttributes;
 
-const options = computed<DropdownOption[]>(() => {
+const options = computed(() => {
   const capabilities = props.entry.capabilities;
-  const items: DropdownOption[] = [];
+  const items: MenuItem[] = [];
   if (capabilities.includes("open")) {
     items.push({ key: "open", label: t("files.action.open"), icon: menuIcon(ExternalLink), props: { role: "menuitem" } });
     items.push({ key: "openWith", label: t("files.action.openWith"), icon: menuIcon(ExternalLink), props: { role: "menuitem" } });
@@ -69,7 +75,8 @@ const options = computed<DropdownOption[]>(() => {
 });
 
 function onSelect(key: string | number): void {
-  emit("action", key as DocumentCapability | "openWith" | "properties" | "copy" | "cut" | "export" | "paste", props.entry);
+  const item = options.value.find(option => option.key === key);
+  if (item && item.type !== "divider") emit("action", item.key, props.entry);
 }
 </script>
 

@@ -17,7 +17,7 @@ import type { FileRevisionV2 } from "@/contracts/workspaceV2";
 
 function entry(overrides: Partial<DocumentEntry> & Pick<DocumentEntry, "documentId" | "entryHandle" | "displayName">): DocumentEntry {
   return {
-    authority: "workspace", availability: "available", capabilities: [],
+    availability: "available", capabilities: [],
     relativePath: overrides.displayName, extension: "txt", mimeType: "text/plain",
     sizeBytes: 1, effectiveRevisionCreatedAt: "2026-08-12T00:00:00Z",
     formalVersion: 1, status: "active", ...overrides,
@@ -187,6 +187,76 @@ describe("FileWorkspaceView", () => {
     wrapper.unmount();
   });
 
+  it("shows a recoverable transfer message for malformed counts and private host errors", async () => {
+    const clipboard = vi.spyOn(useHostBridge(), "request")
+      .mockResolvedValueOnce({ count: -1 })
+      .mockRejectedValueOnce(new Error("internal failure in private-path.txt"))
+      .mockResolvedValueOnce({ count: 1 });
+    const wrapper = mount(FileWorkspaceView);
+    try {
+      for (const attempt of [1, 2]) {
+        await wrapper.trigger("keydown", { ctrlKey: true, key: "v" });
+        await flushPromises();
+        expect(clipboard).toHaveBeenCalledTimes(attempt);
+        expect(wrapper.text()).toContain("文件操作未完成");
+        expect(wrapper.text()).not.toContain("private-path");
+      }
+      await wrapper.trigger("keydown", { ctrlKey: true, key: "v" });
+      await flushPromises();
+      expect(wrapper.text()).toContain("已粘贴 1 个文件");
+      expect(wrapper.text()).not.toContain("文件操作未完成");
+    } finally {
+      wrapper.unmount();
+    }
+  });
+
+  it("keeps folder feedback next to the name and navigates after a corrected retry", async () => {
+    const session = useWorkspaceSessionStore();
+    session.configureCapabilities(["workspace.session.v2", "fileHistory.tree.v2"]);
+    session.activeWorkspaceId = "11111111-1111-4111-8111-111111111111";
+    session.writable = true;
+    const request = vi.fn().mockResolvedValueOnce({ folders: ["资料"] })
+      .mockRejectedValueOnce(Object.assign(Error("private"), { code: "filehistory.path_conflict" }))
+      .mockResolvedValueOnce({ count: 0 });
+    setWorkspaceV2UiPort({ request });
+    const wrapper = mount(FileWorkspaceView);
+    try {
+      await flushPromises();
+      const folders = wrapper.findAllComponents(NSelect).find(item => item.classes().includes("destination-folder"))!;
+      folders.vm.$emit("update:value", "资料");
+      await wrapper.findAll("button").find(button => button.text() === "新建文件夹")!.trigger("click");
+      await flushPromises();
+      const dialog = new DOMWrapper(document.body);
+      const input = dialog.get('input[placeholder="文件夹名称"]');
+      await input.setValue("..");
+      await input.trigger("keydown", { key: "Enter" });
+      expect(request).toHaveBeenCalledTimes(1);
+      expect(input.attributes("aria-invalid")).toBe("true");
+      expect(dialog.get('[role="alert"]').text()).toContain("文件夹名称");
+
+      await input.setValue("报告");
+      await input.trigger("keydown", { key: "Enter" });
+      await flushPromises();
+      expect(dialog.get('[role="alert"]').text()).toContain("换个名称");
+      expect(dialog.text()).not.toContain("所选文件");
+      expect(folders.props("value")).toBe("资料");
+      await input.setValue("  报告 2  ");
+      expect(dialog.find('[role="alert"]').exists()).toBe(false);
+      await input.trigger("keydown", { key: "Enter" });
+      await flushPromises();
+      expect(request.mock.calls.at(-1)?.[0]).toEqual({
+        method: "fileHistory.organize", params: { folder: "资料/报告 2", entries: [] },
+      });
+      expect(folders.props("value")).toBe("资料/报告 2");
+      expect(wrapper.text()).toContain("已创建文件夹");
+      expect(wrapper.emitted("intent")?.at(-1)).toEqual([expect.objectContaining({
+        query: expect.objectContaining({ folder: "资料/报告 2", cursor: null }),
+      })]);
+    } finally {
+      wrapper.unmount();
+    }
+  });
+
   it("does not carry a late folder creation into another workspace", async () => {
     const session = useWorkspaceSessionStore();
     session.configureCapabilities(["workspace.session.v2", "fileHistory.tree.v2"]);
@@ -281,6 +351,37 @@ describe("FileWorkspaceView", () => {
     }] } };
     expect(request.mock.calls.slice(-2)).toEqual([[move], [move]]);
     wrapper.unmount();
+  });
+
+  it("does not move an earlier selection after a subsequent cut loses its revision", async () => {
+    const session = useWorkspaceSessionStore();
+    session.configureCapabilities(["workspace.session.v2", "fileHistory.tree.v2"]);
+    session.activeWorkspaceId = "11111111-1111-4111-8111-111111111111";
+    session.writable = true;
+    const clipboard = vi.spyOn(useHostBridge(), "request").mockResolvedValue({ count: 1 });
+    const request = vi.fn().mockResolvedValue({ folders: [] });
+    setWorkspaceV2UiPort({ request });
+    useDocumentWorkspaceStore().setEntries([
+      entry({ documentId: "first", entryHandle: "a", displayName: "a.txt", capabilities: ["unlink"], effectiveRevisionId: "r1" }),
+      entry({ documentId: "second", entryHandle: "b", displayName: "b.txt", capabilities: ["unlink"] }),
+    ]);
+    const wrapper = mount(FileWorkspaceView);
+    try {
+      await flushPromises();
+      for (const handle of ["a", "b"]) {
+        await wrapper.get(`[data-testid="document-row-${handle}"]`).trigger("click");
+        await wrapper.trigger("keydown", { ctrlKey: true, key: "x" });
+        await flushPromises();
+      }
+      expect(wrapper.text()).toContain("所选文件已变化");
+      expect(clipboard).toHaveBeenCalledTimes(1);
+      await wrapper.trigger("keydown", { ctrlKey: true, key: "v" });
+      await flushPromises();
+      expect(request.mock.calls.some(([action]) => action.method === "fileHistory.organize")).toBe(false);
+      expect(clipboard.mock.calls.at(-1)?.[1]).toMatchObject({ action: "paste" });
+    } finally {
+      wrapper.unmount();
+    }
   });
 
   it("retires a pending cut check without moving files across workspace epochs", async () => {
@@ -1089,6 +1190,42 @@ describe("FileWorkspaceView", () => {
     await wrapper.vm.$nextTick();
     expect(wrapper.find('[data-testid="drop-feedback"]').exists()).toBe(false);
     wrapper.unmount();
+  });
+
+  it("dismisses an open menu when the host replaces the list grants", async () => {
+    const store = useDocumentWorkspaceStore();
+    const selected = entry({ documentId: "d", entryHandle: "old", displayName: "report.txt", capabilities: ["open"] });
+    store.setEntries([selected]);
+    const wrapper = mount(FileWorkspaceView);
+    try {
+      await wrapper.get('[data-testid="document-row-old"]').trigger("contextmenu", { clientX: 1, clientY: 2 });
+      await flushPromises();
+      expect(contextMenuItem("选择应用打开").exists()).toBe(true);
+      store.setEntries([{ ...selected, entryHandle: "new", capabilities: [] }]);
+      await flushPromises();
+      expect(wrapper.findComponent(DocumentContextMenu).exists()).toBe(false);
+    } finally {
+      wrapper.unmount();
+    }
+  });
+
+  it("opens the application chooser with only the selected file grant", async () => {
+    const bridge = vi.spyOn(useHostBridge(), "request").mockResolvedValue({});
+    useDocumentWorkspaceStore().setEntries([
+      entry({ documentId: "d", entryHandle: "approved", displayName: "report.txt", capabilities: ["open"] }),
+    ]);
+    const wrapper = mount(FileWorkspaceView);
+    try {
+      await wrapper.get('[data-testid="document-row-approved"]').trigger("contextmenu", { clientX: 1, clientY: 2 });
+      await flushPromises();
+      await contextMenuItem("选择应用打开").trigger("click");
+      await flushPromises();
+      expect(bridge).toHaveBeenCalledWith("document.openRequested", {
+        entryHandle: "approved", mode: "chooseApplication",
+      });
+    } finally {
+      wrapper.unmount();
+    }
   });
 
   it("routes context actions and revision operations through closed intents", async () => {

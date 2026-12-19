@@ -4,10 +4,10 @@ import { NAlert, NButton, NIcon, NInput, NModal, NSelect } from "naive-ui";
 import { FileQuestion, FilePlus2, Files, ListFilter, RefreshCw, Search } from "@lucide/vue";
 import DocumentList from "@/components/files/DocumentList.vue";
 import InlineDocumentPreview from "@/components/files/InlineDocumentPreview.vue";
-import DocumentContextMenu from "@/components/files/DocumentContextMenu.vue";
+import DocumentContextMenu, { type DocumentMenuAction } from "@/components/files/DocumentContextMenu.vue";
 import DocumentInspector from "@/components/files/DocumentInspector.vue";
 import { createDocumentWorkspaceService, defaultDocumentQuery, type DocumentWorkspaceIntent, type DocumentWorkspaceScope } from "@/services/documentWorkspaceService";
-import { useDocumentWorkspaceStore, type DocumentCapability, type DocumentEntry } from "@/stores/documentWorkspaceStore";
+import { useDocumentWorkspaceStore, type DocumentEntry } from "@/stores/documentWorkspaceStore";
 import type { FileRevisionV2 } from "@/contracts/workspaceV2";
 import { useWorkspaceProtectionStore } from "@/stores/workspaceProtectionStore";
 import { t } from "@/i18n";
@@ -59,6 +59,7 @@ const service = createDocumentWorkspaceService((intent) => emit("intent", intent
 // Created on demand so mounting without a host bridge (unit tests) stays side-effect free.
 const copyDiffLocation = (text: string): Promise<void> => createClipboardService(useHostBridge()).writeText(text);
 const menu = ref<{ entry: DocumentEntry; x: number; y: number } | null>(null);
+watch(() => store.entries, () => { menu.value = null; }, { flush: "sync" });
 const detailTarget = ref<{ entryHandle: string; mode: "inline" | "text" | "properties" } | null>(null);
 watch(() => store.previewFallback, handle => {
   if (!handle) return;
@@ -269,7 +270,8 @@ function history(entry: DocumentEntry): void {
 
 const session = useWorkspaceSessionStore();
 const {
-  browsingFolder, folder, folderReload, folderName, folderOptions, folderLoadFailed, createFolder,
+  browsingFolder, folder, folderReload, folderName, folderFeedback, invalidFolderName,
+  folderOptions, folderLoadFailed, createFolder,
   cutEntries, transferBusy, transferMessage, transfer, openWith,
 } = useFileTransfers(() => locatingMaterial.value || renewingGrants.value);
 
@@ -304,7 +306,7 @@ function fileShortcut(event: KeyboardEvent): void {
   transfer(action);
 }
 
-function onAction(action: DocumentCapability | "openWith" | "properties" | Transfer, entry: DocumentEntry): void {
+function onAction(action: DocumentMenuAction, entry: DocumentEntry): void {
   menu.value = null;
   if (action === "copy" || action === "cut" || action === "paste" || action === "export") {
     transfer(action, entry);
@@ -674,14 +676,28 @@ watch(
       />
     </div>
 
-    <DocumentContextMenu v-if="menu" :entry="menu.entry" :x="menu.x" :y="menu.y" @action="onAction" @close="menu = null" />
+    <DocumentContextMenu v-if="menu" :entry="menu.entry" :x="menu.x" :y="menu.y"
+      @action="(action, entry) => menu && onAction(action, entry)" @close="menu = null" />
     <NModal :show="folderName !== null" preset="card" class="unlink-modal" :title="t('files.folder.create')"
+      :closable="!transferBusy" :mask-closable="!transferBusy" :close-on-esc="!transferBusy"
       @update:show="value => { if (!value) folderName = null; }">
-      <NInput :value="folderName ?? ''" :placeholder="t('files.folder.name')" @update:value="folderName = $event" :disabled="transferBusy" @keydown.enter="!$event.isComposing && createFolder()" />
-      <template #footer><div class="modal-actions">
-        <NButton :disabled="transferBusy" @click="folderName = null">{{ t("common.cancel") }}</NButton>
-        <NButton type="primary" :disabled="!folderName?.trim() || /[\\/]/.test(folderName)" :loading="transferBusy" @click="createFolder">{{ t("files.folder.create") }}</NButton>
-      </div><p v-if="transferMessage" role="status">{{ transferMessage }}</p></template>
+      <NInput
+        v-model:value="folderName" autofocus :disabled="transferBusy"
+        :placeholder="t('files.folder.name')" :status="folderFeedback ? 'error' : undefined"
+        :input-props="{
+          'aria-label': t('files.folder.name'), 'aria-invalid': !!folderFeedback,
+          'aria-describedby': folderFeedback ? 'folder-feedback' : undefined,
+        }"
+        @keydown.enter="!$event.isComposing && createFolder()"
+      />
+      <p v-if="folderFeedback" id="folder-feedback" class="folder-feedback" role="alert">{{ folderFeedback }}</p>
+      <template #footer>
+        <div class="modal-actions">
+          <NButton :disabled="transferBusy" @click="folderName = null">{{ t("common.cancel") }}</NButton>
+          <NButton type="primary" :disabled="!folderName?.trim() || invalidFolderName || !session.writable"
+            :loading="transferBusy" @click="createFolder">{{ t("files.folder.create") }}</NButton>
+        </div>
+      </template>
     </NModal>
     <NModal :show="!!detailEntry" preset="card" class="file-detail-modal" :title="detailEntry?.displayName"
       @update:show="value => { if (!value) detailTarget = null; }">
@@ -856,6 +872,7 @@ watch(
 .file-skeleton { padding: 33px 12px 0; }
 .file-skeleton i { display: block; height: 40px; border-bottom: 1px solid var(--vt-border); background: linear-gradient(90deg, transparent 0%, var(--vt-bg-subtle) 30%, var(--vt-bg-sunken) 50%, var(--vt-bg-subtle) 70%, transparent 100%); background-size: 240% 100%; animation: shimmer 1.4s infinite; }
 .modal-actions { display: flex; justify-content: flex-end; gap: 8px; }
+.folder-feedback { margin: 8px 0 0; color: var(--vt-color-danger-600); font-size: var(--vt-font-caption); }
 :global(.file-detail-modal) { width: min(1120px, 92vw); max-height: 88vh; overflow: auto; }
 .document-properties { display: grid; grid-template-columns: auto 1fr; gap: 8px 12px; }
 .document-properties dd { margin: 0; overflow-wrap: anywhere; }

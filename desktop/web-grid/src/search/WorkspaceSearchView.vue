@@ -319,14 +319,14 @@ onMounted(() => void search.refreshStatus());
         </p>
       </form>
 
-      <div v-if="error" class="search-error" role="alert">
+      <div v-if="error || search.pageExpired" class="search-error" :role="error ? 'alert' : 'status'">
         <CircleAlert :size="16" aria-hidden="true" />
         <div>
-          {{ error }}
+          {{ error || t("workspaceSearch.error.cursor") }}
           <small v-if="publicCode">{{ publicCode }}</small>
         </div>
         <NButton
-          v-if="search.requestFailure && search.canSearch && !search.status.errorCode"
+          v-if="(search.requestFailure || search.pageExpired) && search.canSearch && !search.status.errorCode"
           size="small"
           data-testid="workspace-search-retry"
           @click="search.search()"

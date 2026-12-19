@@ -44,7 +44,6 @@ function document(effectiveRevisionId = "revision-current"): DocumentEntry {
     displayName: "plan.md",
     relativePath: "docs/plan.md",
     extension: ".md",
-    authority: "workspace",
     availability: "available",
     mimeType: "text/markdown",
     sizeBytes: 42,

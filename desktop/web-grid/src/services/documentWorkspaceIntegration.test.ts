@@ -107,7 +107,6 @@ describe("document workspace bridge integration", () => {
     const store = useDocumentWorkspaceStore();
     expect(store.entries[0]).toMatchObject({
       displayName: "报告.pdf",
-      authority: "workspace",
       versionLabel: "r2",
       capabilities: ["open", "preview", "history", "relink"],
     });
@@ -391,7 +390,7 @@ describe("document workspace bridge integration", () => {
     setHostBridgeForTesting({ request, on: () => () => undefined } as unknown as HostBridge);
     const service = useDocumentWorkspaceService();
     const store = useDocumentWorkspaceStore();
-    store.setEntries([{ ...entry(), authority: "workspace", availability: "available", status: "active",
+    store.setEntries([{ ...entry(), availability: "available", status: "active",
       capabilities: ["preview", "inlinePreview"] }]);
     service.dispatch({ type: "document.previewRequested", entryHandle: "entry-1" });
     await flushPromises();

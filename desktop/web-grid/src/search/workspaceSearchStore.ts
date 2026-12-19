@@ -60,6 +60,7 @@ export const useWorkspaceSearchStore = defineStore("workspace-search", () => {
   const sorts = shallowRef<readonly SearchSort[]>(DEFAULT_SORT);
   const hits = shallowRef<readonly SearchHit[]>([]);
   const nextCursor = ref<string | null>(null);
+  const pageExpired = ref(false);
   const generation = ref(0);
   const status = ref<SearchStatus>({ ...EMPTY_STATUS });
   const searching = ref(false);
@@ -123,8 +124,14 @@ export const useWorkspaceSearchStore = defineStore("workspace-search", () => {
     nextCursor.value = null;
   }
 
+  function expirePage(): void {
+    if (nextCursor.value !== null) pageExpired.value = true;
+    retirePage();
+  }
+
   function invalidateResults(): void {
     retirePage();
+    pageExpired.value = false;
     retireResolution();
     completed.value = false;
     requestFailure.value = null;
@@ -159,7 +166,7 @@ export const useWorkspaceSearchStore = defineStore("workspace-search", () => {
       if (epoch !== requestEpoch) return;
       if (append && result.generation !== generation.value) {
         requestFailure.value = "workspace_search.cursor_stale";
-        nextCursor.value = null;
+        expirePage();
         return;
       }
       hits.value = append ? appendHits(hits.value, result.hits) : result.hits;
@@ -169,7 +176,7 @@ export const useWorkspaceSearchStore = defineStore("workspace-search", () => {
     } catch (error) {
       if (epoch !== requestEpoch) return;
       requestFailure.value = requestErrorCode(error);
-      if (requestFailure.value === "workspace_search.cursor_stale") nextCursor.value = null;
+      if (requestFailure.value === "workspace_search.cursor_stale") expirePage();
     } finally {
       if (epoch === requestEpoch) searching.value = false;
     }
@@ -267,7 +274,7 @@ export const useWorkspaceSearchStore = defineStore("workspace-search", () => {
         hits.value = hits.value.map((candidate) => (
           candidate.hitId === hit.hitId ? result.hit : candidate
         ));
-        retirePage();
+        expirePage();
       }
       return result;
     } catch (error) {
@@ -276,7 +283,7 @@ export const useWorkspaceSearchStore = defineStore("workspace-search", () => {
       requestFailure.value = code;
       if (code === "workspace_search.hit_missing") {
         hits.value = hits.value.filter((candidate) => candidate.hitId !== hit.hitId);
-        retirePage();
+        expirePage();
       }
       return null;
     } finally {
@@ -304,6 +311,7 @@ export const useWorkspaceSearchStore = defineStore("workspace-search", () => {
     sorts,
     hits,
     nextCursor,
+    pageExpired,
     generation,
     status,
     searching,
