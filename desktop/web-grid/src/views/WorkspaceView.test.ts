@@ -5528,7 +5528,12 @@ describe("WorkspaceView", () => {
     wrapper.unmount();
   });
 
-  it.each(["orders", "customers"])("opens revalidated search content from %s without reselecting the target table", async initial => {
+  it.each([
+    { initial: "orders", next: "stay" },
+    { initial: "customers", next: "stay" },
+    { initial: "customers", next: "search" },
+    { initial: "customers", next: "switch before schema" },
+  ])("opens revalidated search content from $initial only for the active navigation ($next)", async ({ initial, next }) => {
     const { bridge, posted } = makeRecordingBridge();
     setHostBridgeForTesting(bridge);
     const workspace = useWorkspaceStore();
@@ -5562,17 +5567,38 @@ describe("WorkspaceView", () => {
     expect(workspace.currentTable).toBe("orders");
     expect(useUiStore().activeView).toBe("tables");
     expect(posted.filter(item => item.type === "table.selected")).toHaveLength(initial === "orders" ? 0 : 1);
+    if (next === "switch before schema") {
+      for (const collection of ["customers", "orders"]) {
+        wrapper.getComponent(AppToolbar).vm.$emit("selectTable", collection);
+        await flushPromises();
+        expect(workspace.currentTable).toBe(collection);
+      }
+    }
     if (initial !== "orders") useRelationLookupStore().schema = schema;
     await flushPromises();
-    expect(posted).toContainEqual({ type: "table.queryRequested", payload: { table: "orders", query: {
+    const lookupRequest = { type: "table.queryRequested", payload: { table: "orders", query: {
       filters: [{ field: "id", operator: "eq", value: "current-row" }], sorts: [], offset: 0, limit: 1,
-    } } });
+    } } };
+    if (next === "switch before schema") {
+      expect(posted).not.toContainEqual(lookupRequest);
+      return;
+    }
+    expect(posted).toContainEqual(lookupRequest);
+    if (next === "search") useUiStore().navigate("search");
     useTableStore().setDatasetReady({ table: "orders",
       columns: [{ name: "name", title: "名称", editable: false, nullable: false, dataType: "text" }],
       rows: [{ rowKey: "current-row", name: "订单" }], offset: 0, limit: 1, totalRows: 1, mode: "remote" });
     await flushPromises();
     expect(selected).not.toHaveBeenCalled();
+    if (next === "search") {
+      expect(useUiStore().activeView).toBe("search");
+      expect(row.matches(".vt-row-selected")).toBe(false);
+      expect(document.body.textContent).not.toContain("定位记录");
+      return;
+    }
     expect(row.matches('.vt-row-selected[aria-selected="true"]')).toBe(true);
+    expect(document.body.textContent).toContain("已在「订单」中定位记录");
+    expect(document.body.textContent).not.toContain("orders · current-row");
     expect(wrapper.getComponent(ContentRecordPanel).props()).toMatchObject({ show: true, row: { rowKey: "current-row" } });
   });
 

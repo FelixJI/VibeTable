@@ -3,6 +3,7 @@ import { computed } from "vue";
 import { ChevronRight, FileText, LoaderCircle, Paperclip, Table2, TriangleAlert } from "@lucide/vue";
 import type { SearchHit } from "@/contracts/generated/workbench";
 import { t } from "@/i18n";
+import { formatRevisionTime } from "@/i18n/formatRevision";
 
 const props = defineProps<{
   hit: SearchHit;
@@ -34,10 +35,7 @@ const extraction = computed(() => {
 });
 const partial = computed(() => metadata.value.get("extractionStatus") === "indexed"
   && !!metadata.value.get("extractionErrorCode"));
-const revisionTime = computed(() => {
-  const timestamp = Date.parse(props.hit.revisionTime);
-  return Number.isFinite(timestamp) ? props.timeFormat.format(timestamp) : null;
-});
+const revisionTime = computed(() => formatRevisionTime(props.hit.revisionTime, props.timeFormat));
 
 // The index supplies plain text. Only mark a literal span in the original display string.
 function highlight(text: string) {

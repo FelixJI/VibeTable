@@ -250,6 +250,17 @@ describe("FileRevisionTree", () => {
     expect(wrapper.text()).not.toContain("r2");
   });
 
+  it("keeps history usable when an older revision has an unreadable timestamp", () => {
+    const wrapper = mount(FileRevisionTree, { props: {
+      tree: { documentId: "opaque-document", effectiveRevisionId: revisions[2]!.revisionId,
+        revisions: [{ ...revisions[0]!, createdAt: "unknown" }, ...revisions.slice(1)] },
+      busy: false,
+    } });
+    expect(wrapper.get('[role="treeitem"] small').text()).toContain("—");
+    expect(wrapper.find('[role="treeitem"][aria-current="true"]').exists()).toBe(true);
+    wrapper.unmount();
+  });
+
   it("keeps branch origins visible and reveals a collapsed current path", async () => {
     const sibling = { ...revisions[2]!, revisionId: "other", parentRevisionId: revisions[0]!.revisionId, formalVersion: 3 };
     const wrapper = mount(FileRevisionTree, { props: {

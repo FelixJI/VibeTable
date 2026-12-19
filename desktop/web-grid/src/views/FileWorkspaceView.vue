@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeMount, onBeforeUnmount, ref, watch } from "vue";
 import { NAlert, NButton, NIcon, NInput, NModal, NSelect } from "naive-ui";
-import { FileQuestion, FilePlus2, Files, ListFilter, RefreshCw, Search } from "@lucide/vue";
+import { FileQuestion, FilePlus2, Files, ListFilter, Pin, RefreshCw, Search } from "@lucide/vue";
 import DocumentList from "@/components/files/DocumentList.vue";
 import InlineDocumentPreview from "@/components/files/InlineDocumentPreview.vue";
 import DocumentContextMenu, { type DocumentMenuAction } from "@/components/files/DocumentContextMenu.vue";
@@ -14,6 +14,8 @@ import { t } from "@/i18n";
 import FileListFilters from "@/components/files/FileListFilters.vue";
 import { useFileTransfers, type Transfer } from "@/composables/useFileTransfers";
 import { formatBytes } from "@/i18n/formatBytes";
+import { formatRevisionTime, revisionLabel } from "@/i18n/formatRevision";
+import { useRevisionTimeFormat } from "@/composables/useSystemTimeZone";
 import { useWorkspaceSessionStore } from "@/stores/workspaceSessionStore";
 import { useHostBridge } from "@/services/bridgeContext";
 import { createClipboardService } from "@/services/clipboardService";
@@ -145,10 +147,18 @@ const currentRevisionTree = computed(() =>
 // state so a mounted tree survives refresh reads with expansion and focus.
 const mountedHistoryDocumentId = ref<string | null>(null);
 const historyTreeLoading = computed(() => {
-  if (store.inspectorTab !== "history") return false;
+  if (!locatingMaterial.value && store.inspectorTab !== "history") return false;
   if (protection.busyOperation !== "fileHistory.readTree") return false;
   const documentId = store.primaryEntry?.documentId;
   return documentId !== undefined && documentId !== mountedHistoryDocumentId.value;
+});
+const revisionTimeFormat = useRevisionTimeFormat();
+const pinnedRevision = computed(() => {
+  const target = materialTarget.value;
+  if (!target || !locatedEntry.value || historyTreeLoading.value) return null;
+  const tree = currentRevisionTree.value;
+  if (tree?.documentId !== target.documentId) return null;
+  return tree.revisions.find(revision => revision.revisionId === target.revisionId) ?? null;
 });
 watch(() => {
   if (store.inspectorTab !== "history" || historyTreeLoading.value) return null;
@@ -605,9 +615,23 @@ watch(
           <NButton v-if="hasQuery && !locatingMaterial" size="small" @click="resetQuery">{{ t("files.search.reset") }}</NButton>
           <NButton v-else-if="!locatingMaterial" size="small" type="primary" @click="service.importFiles(scope, undefined, folder)">{{ t("files.import") }}</NButton>
         </div>
-        <div v-else-if="locatingMaterial" class="file-empty">
-          <strong>{{ t("materials.fixedTarget") }}</strong>
-          <p>{{ t("materials.fixedHint") }}</p>
+        <div v-else-if="locatingMaterial" class="file-empty material-pin">
+          <span aria-hidden="true"><NIcon :size="22"><Pin /></NIcon></span>
+          <template v-if="pinnedRevision">
+            <strong data-testid="material-summary">
+              {{ t("materials.fixedTarget", { version: revisionLabel(pinnedRevision) }) }}
+              <small>
+                <time :datetime="pinnedRevision.createdAt">{{ formatRevisionTime(pinnedRevision.createdAt, revisionTimeFormat) ?? "—" }}</time>
+                · {{ formatBytes(pinnedRevision.size) }}
+              </small>
+            </strong>
+            <p>{{ t("materials.fixedHint") }}</p>
+          </template>
+          <strong v-else-if="historyTreeLoading">{{ t("history.loading") }}</strong>
+          <template v-else>
+            <p>{{ t("recordLinks.revisionUnavailable") }}</p>
+            <NButton size="small" @click="retryFailed">{{ t("files.retry") }}</NButton>
+          </template>
         </div>
         <DocumentList
           v-else
@@ -869,6 +893,9 @@ watch(
 :root.dark .file-empty > span { background: rgba(91, 139, 255, 0.14); }
 .file-empty strong { color: var(--vt-fg-secondary); font-weight: 550; }
 .file-empty p { max-width: 380px; margin: 4px 0 14px; font-size: var(--vt-font-caption); }
+.material-pin strong { color: var(--vt-fg); overflow-wrap: anywhere; }
+.material-pin small { display: block; margin: 6px 0 12px; font-size: var(--vt-font-caption); line-height: 1.5; font-weight: 400; color: var(--vt-fg-secondary); }
+.material-pin p { max-width: 32em; line-height: 1.65; text-wrap: balance; }
 .file-skeleton { padding: 33px 12px 0; }
 .file-skeleton i { display: block; height: 40px; border-bottom: 1px solid var(--vt-border); background: linear-gradient(90deg, transparent 0%, var(--vt-bg-subtle) 30%, var(--vt-bg-sunken) 50%, var(--vt-bg-subtle) 70%, transparent 100%); background-size: 240% 100%; animation: shimmer 1.4s infinite; }
 .modal-actions { display: flex; justify-content: flex-end; gap: 8px; }

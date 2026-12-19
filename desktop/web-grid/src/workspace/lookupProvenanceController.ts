@@ -201,8 +201,10 @@ export function createLookupProvenanceController(
     });
   }
 
-  watch(dependencies.getCurrentTable, collection => {
-    if (navigation?.rowsAtQuery && collection !== navigation.source.collection) navigation = null;
+  watch(dependencies.getCurrentTable, (_collection, previous) => {
+    // Leaving the destination also retires a lookup still waiting for its schema.
+    // Selecting the destination as part of locate() must keep the new lookup alive.
+    if (navigation?.source.collection === previous) navigation = null;
   }, { flush: "sync" });
 
   watch([dependencies.getCurrentTable, dependencies.getSchemaContext, dependencies.referenceQuery?.ready ?? (() => true)], () => {

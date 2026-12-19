@@ -12,6 +12,7 @@ import {
 import { computed, nextTick, ref, watch, type Component } from "vue";
 import type { DocumentEntry } from "@/stores/documentWorkspaceStore";
 import { currentLocale, t } from "@/i18n";
+import { formatRevisionTime } from "@/i18n/formatRevision";
 import { formatBytes } from "@/i18n/formatBytes";
 import { useRevisionTimeFormat } from "@/composables/useSystemTimeZone";
 
@@ -84,10 +85,6 @@ function rowDetail(entry: DocumentEntry): string {
   const status = statusLabel(entry);
   const path = entry.relativePath !== entry.displayName ? entry.relativePath : "";
   return status && path ? `${status} · ${path}` : status || path;
-}
-
-function formatRevisionTime(value: string): string {
-  return revisionTimeFormat.value.format(new Date(value));
 }
 
 function onKeydown(event: KeyboardEvent, entry: DocumentEntry, index: number): void {
@@ -183,7 +180,9 @@ function onDragStart(event: DragEvent, entry: DocumentEntry, index: number): voi
       </span>
       <span class="file-size" role="gridcell">{{ formatBytes(entry.sizeBytes) }}</span>
       <span class="file-time" role="gridcell">
-        <time :datetime="entry.effectiveRevisionCreatedAt" :title="entry.effectiveRevisionCreatedAt">{{ formatRevisionTime(entry.effectiveRevisionCreatedAt) }}</time>
+        <time :datetime="entry.effectiveRevisionCreatedAt" :title="entry.effectiveRevisionCreatedAt">
+          {{ formatRevisionTime(entry.effectiveRevisionCreatedAt, revisionTimeFormat) ?? "—" }}
+        </time>
       </span>
       <span class="file-version" role="gridcell" :title="entry.versionLabel">{{ entry.versionLabel ?? "—" }}</span>
     </button>

@@ -12,6 +12,7 @@ import { useUiStore } from "@/stores/uiStore";
 import type { FileRevisionTreeProjection } from "@/stores/workspaceProtectionStore";
 import type { FileRevisionV2 } from "@/contracts/workspaceV2";
 import { t } from "@/i18n";
+import { formatRevisionTime, revisionNumber } from "@/i18n/formatRevision";
 import type { DocumentDiffCompletedPayload, DocumentDiffChange, DocumentDiffChangeKind, DocumentDiffReportFormat, DocumentDiffRichRun, DocumentDiffRichSnippet } from "@/contracts";
 import type { DocumentDiffExportOutcome, DocumentDiffPhase } from "@/stores/documentWorkspaceStore";
 
@@ -256,7 +257,7 @@ const rows = computed<TreeRow[]>(() => {
       const split = children.length > 1;
       pending.push({ revision: children[index]!, level: childLevel,
         lane: lane + (split ? 1 : 0),
-        fork: split ? revisionLabel(revision) : childFork });
+        fork: split ? revisionNumber(revision) : childFork });
     }
   }
   return result;
@@ -342,18 +343,8 @@ function onKeydown(event: KeyboardEvent, row: TreeRow, index: number): void {
   event.preventDefault();
 }
 
-function formatDate(value: string): string {
-  return revisionTimeFormat.value.format(new Date(value));
-}
-
 function isProvisional(revision: FileRevisionV2): boolean {
   return revision.revisionOrdinal === 0;
-}
-
-function revisionLabel(revision: FileRevisionV2): string {
-  if (revision.formalVersion !== null) return `V${revision.formalVersion}`;
-  if (isProvisional(revision)) return `p${revision.localSequence}`;
-  return `r${revision.revisionOrdinal}`;
 }
 
 function revisionAuthor(author: string): string {
@@ -691,7 +682,7 @@ const diffExportMessage = computed(() => {
         <div class="tree-copy">
           <span>
             <strong>
-              {{ revisionLabel(row.revision) }}
+              {{ revisionNumber(row.revision) }}
             </strong>
             <small v-if="row.fork && !pathOnly" class="fork-origin"><GitBranch :size="12" />{{ t("workspaceV2.fileTree.from", { version: row.fork }) }}</small>
             <NTag v-if="row.effective" size="small" type="success">{{ t("workspaceV2.fileTree.effective") }}</NTag>
@@ -699,7 +690,7 @@ const diffExportMessage = computed(() => {
             <NTag v-else-if="row.revision.kind === 'restore'" size="small" type="warning">{{ t("workspaceV2.fileTree.restored") }}</NTag>
             <NTag v-else-if="row.revision.kind === 'autosave'" size="small">{{ t("workspaceV2.fileTree.autosave") }}</NTag>
           </span>
-          <small>{{ formatDate(row.revision.createdAt) }} · {{ revisionAuthor(row.revision.createdBy) }}</small>
+          <small>{{ formatRevisionTime(row.revision.createdAt, revisionTimeFormat) ?? "—" }} · {{ revisionAuthor(row.revision.createdBy) }}</small>
           <p v-if="row.revision.comment">{{ revisionComment(row.revision.comment) }}</p>
         </div>
         <div class="tree-actions">

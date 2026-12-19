@@ -1,7 +1,8 @@
 import type { DocumentBridgeEntry, FileRevisionV2 } from "@/contracts";
 import type { MaterialMember } from "@/contracts/generated/workbench";
 import { t } from "@/i18n";
-import { effectiveLabel, hasRevisionGrant, revisionLabel, supportsPinnedContent } from "./linkVersions";
+import { revisionLabel } from "@/i18n/formatRevision";
+import { effectiveLabel, hasRevisionGrant, supportsPinnedContent } from "./linkVersions";
 
 export function materialPurposes() {
   return (["draft", "publication", "signed", "supporting"] as const).map(value => ({

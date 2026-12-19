@@ -147,10 +147,24 @@ describe("FileWorkspaceView", () => {
     await wrapper.get('[data-testid="material-retry"]').trigger("click");
     expect(wrapper.emitted("locateMaterial")).toEqual([["target", "revision"], ["target", "revision"]]);
     store.setEntries([entry({ entryHandle: "result", documentId: "target", capabilities: ["history"],
-      displayName: "signed.pdf", relativePath: "B/signed.pdf" })]);
+      effectiveRevisionId: "live", displayName: "signed.pdf", relativePath: "B/signed.pdf" })]);
     store.selectAt(0);
     await flushPromises();
     expect(wrapper.get('[data-testid="material-location"]').text()).toContain("B/signed.pdf");
+    expect(wrapper.find('[data-testid="material-summary"]').exists()).toBe(false);
+    useWorkspaceProtectionStore().setFileTree({
+      documentId: "target", effectiveRevisionId: "live",
+      revisions: [
+        fileRevision("target", "revision", { formalVersion: 2, size: 2048 }),
+        fileRevision("target", "live", { formalVersion: 3, revisionOrdinal: 2, size: 8192 }),
+      ],
+    });
+    await flushPromises();
+    const summary = wrapper.get('[data-testid="material-summary"]');
+    expect(summary.text()).toContain("V2");
+    expect(summary.text()).toContain("2.0 KB");
+    expect(summary.text()).not.toContain("V3");
+    expect(summary.text()).not.toContain("正在定位");
     expect(wrapper.find('[data-testid="document-import"]').exists()).toBe(false);
     expect(wrapper.find('[data-testid="document-row-result"]').exists()).toBe(false);
     expect(wrapper.find(".inspector-tabs").exists()).toBe(false);
