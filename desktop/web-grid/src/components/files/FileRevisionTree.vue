@@ -1,17 +1,11 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch, type CSSProperties } from "vue";
-import { NAlert, NButton, NIcon, NTag } from "naive-ui";
-import {
-  ChevronDown,
-  ChevronRight,
-  GitBranch,
-  RotateCcw,
-  Sparkles,
-} from "@lucide/vue";
-import { useUiStore } from "@/stores/uiStore";
+import { NAlert, NButton, NTag } from "naive-ui";
+import { GitBranch } from "@lucide/vue";
 import type { FileRevisionTreeProjection } from "@/stores/workspaceProtectionStore";
 import type { FileRevisionV2 } from "@/contracts/workspaceV2";
-import { t } from "@/i18n";
+import { currentLocale, t } from "@/i18n";
+import { useRevisionTimeFormat } from "@/composables/useSystemTimeZone";
 import { formatRevisionTime, revisionNumber } from "@/i18n/formatRevision";
 import type { DocumentDiffCompletedPayload, DocumentDiffChange, DocumentDiffChangeKind, DocumentDiffReportFormat, DocumentDiffRichRun, DocumentDiffRichSnippet } from "@/contracts";
 import type { DocumentDiffExportOutcome, DocumentDiffPhase } from "@/stores/documentWorkspaceStore";
@@ -133,7 +127,6 @@ const emit = defineEmits<{
   exportCompare: [format: DocumentDiffReportFormat];
 }>();
 
-const ui = useUiStore();
 const expanded = ref<ReadonlySet<string>>(new Set());
 const collapsed = ref<ReadonlySet<string>>(new Set());
 const pathOnly = ref(false);
@@ -145,25 +138,33 @@ function treeItem(revisionId: string) {
   return treeRows.value?.querySelector<HTMLElement>(`[role="treeitem"][data-revision-id="${revisionId}"]`);
 }
 
-// Deep trees format thousands of timestamps per render; constructing one
-// formatter per row is pure overhead. A single computed instance keeps the
-// exact same output while rebuilding only when the UI locale changes.
-const revisionTimeFormat = computed(() => new Intl.DateTimeFormat(ui.locale, {
-  month: "short",
-  day: "numeric",
-  hour: "2-digit",
-  minute: "2-digit",
-}));
+const revisionTimeFormat = useRevisionTimeFormat();
 
-const childMap = computed(() => {
-  const map = new Map<string | null, FileRevisionV2[]>();
+// A wider translation can wrap actions and shift the active revision out of view.
+watch(revisionTimeFormat, async () => {
+  const active = document.activeElement;
+  if (!active || !treeRows.value?.contains(active)) return;
+  await nextTick();
+  if (document.activeElement === active) active.scrollIntoView?.({ block: "nearest" });
+});
+
+const revisionIndex = computed(() => {
+  const parents = new Map<string, string | null>();
+  const children = new Map<string | null, FileRevisionV2[]>();
+  let hasBranch = false;
   for (const revision of props.tree?.revisions ?? []) {
-    const siblings = map.get(revision.parentRevisionId) ?? [];
-    siblings.push(revision);
-    map.set(revision.parentRevisionId, siblings);
+    parents.set(revision.revisionId, revision.parentRevisionId);
+    const siblings = children.get(revision.parentRevisionId);
+    if (siblings) {
+      siblings.push(revision);
+      hasBranch = true;
+    } else {
+      children.set(revision.parentRevisionId, [revision]);
+    }
   }
-  for (const children of map.values()) {
-    children.sort((left, right) => {
+  for (const siblings of children.values()) {
+    if (siblings.length < 2) continue;
+    siblings.sort((left, right) => {
       const leftOrdinal = left.revisionOrdinal || Number.MAX_SAFE_INTEGER;
       const rightOrdinal = right.revisionOrdinal || Number.MAX_SAFE_INTEGER;
       return leftOrdinal - rightOrdinal
@@ -172,51 +173,37 @@ const childMap = computed(() => {
         || left.revisionId.localeCompare(right.revisionId);
     });
   }
-  return map;
+  return { parents, children, hasBranch };
 });
 
-const effectivePath = computed(() => {
+const childMap = computed(() => revisionIndex.value.children);
+const hasBranch = computed(() => revisionIndex.value.hasBranch);
+
+function ancestorPath(id: string | null): ReadonlySet<string> {
   const path = new Set<string>();
-  const revisions = new Map((props.tree?.revisions ?? []).map((revision) => [revision.revisionId, revision]));
-  let cursor = props.tree?.effectiveRevisionId ?? null;
-  while (cursor && !path.has(cursor)) {
-    path.add(cursor);
-    cursor = revisions.get(cursor)?.parentRevisionId ?? null;
+  const parents = revisionIndex.value.parents;
+  while (id && !path.has(id)) {
+    const parent = parents.get(id);
+    if (parent === undefined) break;
+    path.add(id);
+    id = parent;
   }
   return path;
-});
+}
 
-const requestedPath = computed(() => {
-  const path = new Set<string>();
-  const revisions = new Map((props.tree?.revisions ?? []).map((revision) => [revision.revisionId, revision]));
-  let cursor = props.requestedRevisionId;
-  while (cursor && revisions.has(cursor) && !path.has(cursor)) {
-    path.add(cursor);
-    cursor = revisions.get(cursor)?.parentRevisionId ?? null;
-  }
-  return path;
-});
-
-// Reveal only the requested ancestors on a new navigation or delayed tree
-// arrival. A later manual collapse remains effective until the next request.
-watch([() => props.requestedRevisionId, () => requestedPath.value.size > 0], ([requested, available]) => {
-  if (!requested || !available) return;
-  pathOnly.value = false;
-  if (!collapsed.value.size) return;
-  const next = new Set(collapsed.value);
-  for (const id of requestedPath.value) if (id !== requested) next.delete(id);
-  if (next.size !== collapsed.value.size) collapsed.value = next;
-}, { immediate: true });
+const effectivePath = computed(() => ancestorPath(props.tree?.effectiveRevisionId ?? null));
+const requestedPath = computed(() => ancestorPath(props.requestedRevisionId));
 
 const collapsibleAutosaves = computed(() => (props.tree?.revisions ?? []).filter(revision =>
   revision.kind === "autosave" && !isProvisional(revision) &&
   revision.revisionId !== props.tree?.effectiveRevisionId && !requestedPath.value.has(revision.revisionId) &&
   (childMap.value.get(revision.revisionId)?.length ?? 0) <= 1).length);
 
-const hasBranch = computed(() =>
-  [...childMap.value.values()].some((children) => children.length > 1));
-
-watch(() => props.tree?.documentId, () => { pathOnly.value = false; });
+watch(() => props.tree?.documentId, () => {
+  pathOnly.value = false;
+  expanded.value = new Set();
+  collapsed.value = new Set();
+});
 watch(hasBranch, available => { if (!available) pathOnly.value = false; });
 
 const rows = computed<TreeRow[]>(() => {
@@ -272,27 +259,41 @@ watch(rows, (next) => {
   }
 }, { immediate: true });
 
+// Navigate once, including when the requested revision arrives after the
+// document. Expanding another branch must not pull focus back to this result.
 watch(
-  [() => props.requestedRevisionId, rows],
-  async ([requestedRevisionId, next]) => {
-    if (!requestedRevisionId || !next.some((row) => row.revision.revisionId === requestedRevisionId)) return;
-    focusedRevisionId.value = requestedRevisionId;
+  [() => props.requestedRevisionId, () => requestedPath.value.size > 0],
+  async ([requested, available]) => {
+    if (!requested || !available) return;
+    pathOnly.value = false;
+    if (collapsed.value.size) {
+      const next = new Set(collapsed.value);
+      for (const id of requestedPath.value) if (id !== requested) next.delete(id);
+      if (next.size !== collapsed.value.size) collapsed.value = next;
+    }
+    focusedRevisionId.value = requested;
     await nextTick();
-    const target = treeItem(requestedRevisionId);
-    target?.focus();
-    target?.scrollIntoView?.({ block: "nearest" });
+    if (props.requestedRevisionId === requested && focusedRevisionId.value === requested) {
+      revealRevision(requested);
+    }
   },
   { immediate: true },
 );
 
-async function locateCurrent() {
-  const id = props.tree?.effectiveRevisionId;
-  if (!id) return;
-  collapsed.value = new Set([...collapsed.value].filter(key => !effectivePath.value.has(key)));
-  await nextTick();
+function revealRevision(id: string): void {
   const target = treeItem(id);
   target?.focus();
   target?.scrollIntoView?.({ block: "nearest" });
+}
+
+async function locateCurrent() {
+  const id = props.tree?.effectiveRevisionId;
+  if (!id) return;
+  if (collapsed.value.size) {
+    collapsed.value = new Set([...collapsed.value].filter(key => !effectivePath.value.has(key)));
+    await nextTick();
+  }
+  if (props.tree?.effectiveRevisionId === id) revealRevision(id);
 }
 
 function toggle(revisionId: string): void {
@@ -308,6 +309,11 @@ function toggle(revisionId: string): void {
   }
   expanded.value = nextExpanded;
   collapsed.value = nextCollapsed;
+}
+
+// Only the active revision and its actions belong in the tab order.
+function rowTabIndex(row: TreeRow): 0 | -1 {
+  return focusedRevisionId.value === row.revision.revisionId ? 0 : -1;
 }
 
 function focusRow(index: number): void {
@@ -370,21 +376,55 @@ function revisionComment(comment: string): string {
 }
 
 const diffFeedback = ref<HTMLElement | null>(null);
-const pairCopyFeedback = ref<{ key: string; succeeded: boolean } | null>(null);
-function revisionPair(historicalRevisionId: string): string {
-  const { documentId, effectiveRevisionId } = props.tree!;
-  return JSON.stringify({ documentId, historicalRevisionId, effectiveRevisionId });
+type CopyKind = "pair" | "location";
+const copyFeedback = ref<{ kind: CopyKind; id: string; succeeded: boolean } | null>(null);
+let copyRequest = 0;
+
+function clearCopyFeedback(): void {
+  copyRequest += 1;
+  copyFeedback.value = null;
 }
 
-async function copyRevisionPair(historicalRevisionId: string): Promise<void> {
-  if (!props.tree?.effectiveRevisionId || !props.copyText) return;
-  const key = revisionPair(historicalRevisionId);
+watch([
+  () => props.tree?.documentId,
+  () => props.tree?.effectiveRevisionId,
+  () => props.canCompare,
+  () => props.copyText,
+  () => props.diffResult?.session?.sessionId,
+], clearCopyFeedback);
+
+function copyStatus(kind: CopyKind, id: string): boolean | undefined {
+  const result = copyFeedback.value;
+  return result?.kind === kind && result.id === id ? result.succeeded : undefined;
+}
+
+function copyLabel(kind: CopyKind, id: string): string {
+  const status = copyStatus(kind, id);
+  if (status === false) return t("workspace.clipboard.copy.failed");
+  if (kind === "pair") return t(status ? "workspaceV2.fileTree.diff.pairCopied" : "workspaceV2.fileTree.diff.copyPair");
+  return t(status ? "workspaceV2.fileTree.diff.locationCopied" : "workspaceV2.fileTree.diff.copyLocation");
+}
+
+// Only the latest clipboard action can post feedback or expand a failed location.
+async function copyValue(kind: CopyKind, id: string, text: string): Promise<boolean | undefined> {
+  if (!props.copyText) return;
+  clearCopyFeedback();
+  const request = copyRequest;
+  let succeeded = true;
   try {
-    await props.copyText(key);
-    pairCopyFeedback.value = { key, succeeded: true };
+    await props.copyText(text);
   } catch {
-    pairCopyFeedback.value = { key, succeeded: false };
+    succeeded = false;
   }
+  if (request !== copyRequest) return;
+  copyFeedback.value = { kind, id, succeeded };
+  return succeeded;
+}
+
+function copyRevisionPair(historicalRevisionId: string): void {
+  if (!props.tree?.effectiveRevisionId) return;
+  const { documentId, effectiveRevisionId } = props.tree;
+  void copyValue("pair", historicalRevisionId, JSON.stringify({ documentId, historicalRevisionId, effectiveRevisionId }));
 }
 
 async function compareRevision(revision: FileRevisionV2): Promise<void> {
@@ -418,7 +458,6 @@ const kindOrder: Record<DocumentDiffChangeKind, number> = {
 const diffKindFilter = ref<"all" | DocumentDiffChangeKind>("all");
 const expandedChanges = ref<ReadonlySet<string>>(new Set());
 const diffPosition = ref(-1);
-const copyFeedback = ref<{ changeId: string; succeeded: boolean } | null>(null);
 
 const diffKindCounts = computed(() => {
   const counts = new Map<DocumentDiffChangeKind, number>();
@@ -445,7 +484,6 @@ watch(() => props.diffResult?.session?.sessionId, () => {
   diffKindFilter.value = "all";
   expandedChanges.value = new Set();
   diffPosition.value = -1;
-  copyFeedback.value = null;
 });
 watch(diffKindFilter, () => { diffPosition.value = -1; });
 
@@ -478,16 +516,8 @@ function stepDiff(delta: -1 | 1): void {
 async function copyLocation(change: DocumentDiffChange): Promise<void> {
   if (!props.copyText) return;
   const text = [props.diffDocumentPath, diffLocation(change), diffRawLocation(change)].filter(Boolean).join(" · ");
-  const sessionId = props.diffResult?.session?.sessionId;
-  let succeeded = false;
-  try {
-    await props.copyText(text);
-    succeeded = true;
-  } catch {
-    // Keep the raw location available for selection if the native clipboard fails.
-    if (props.diffResult?.session?.sessionId === sessionId && !isExpanded(change)) toggleExpanded(change);
-  }
-  if (props.diffResult?.session?.sessionId === sessionId) copyFeedback.value = { changeId: change.changeId, succeeded };
+  // Keep the raw location available for manual selection when the host fails.
+  if (await copyValue("location", change.changeId, text) === false && !isExpanded(change)) toggleExpanded(change);
 }
 
 const diffExportMessage = computed(() => {
@@ -524,234 +554,233 @@ const diffExportMessage = computed(() => {
       </NButton>
     </header>
 
-    <div ref="diffFeedback" aria-live="polite">
-      <NAlert
-        v-if="diffPhase === 'busy'"
-        type="info"
-        :show-icon="true"
-        data-testid="diff-busy"
-      >
-        <div class="diff-busy-content">
-          <span>{{ t("workspaceV2.fileTree.diff.busy") }}</span>
-          <NButton size="tiny" data-testid="diff-cancel" @click="emit('cancelCompare')">
-            {{ t("common.cancel") }}
-          </NButton>
-        </div>
-      </NAlert>
-      <NAlert
-        v-else-if="diffMessage"
-        :type="diffPhase === 'failed' || diffResult?.session?.warnings.length ? 'warning' : 'success'"
-        :show-icon="true"
-        data-testid="diff-result"
-      >
-        {{ diffMessage }}
-      </NAlert>
-    </div>
-    <section v-if="diffResult?.outcome === 'ready'" class="diff-details" data-testid="diff-details">
-      <div class="diff-toolbar">
-        <label class="diff-filter">
-          <span>{{ t('workspaceV2.fileTree.diff.filter.label') }}</span>
-          <select :value="diffKindFilter" data-testid="diff-kind-filter" @change="setDiffKindFilter(($event.target as HTMLSelectElement).value)">
-            <option value="all">{{ t('workspaceV2.fileTree.diff.filter.all') }}</option>
-            <option v-for="entry in diffKindCounts" :key="entry.kind" :value="entry.kind">
-              {{ t(`workspaceV2.fileTree.diff.kind.${entry.kind}`) }} ({{ entry.count }})
-            </option>
-          </select>
-        </label>
-        <span class="diff-position" data-testid="diff-position">
-          {{ t('workspaceV2.fileTree.diff.filter.count', { shown: filteredDiffChanges.length, total: diffChanges?.length ?? 0 }) }}
-        </span>
-        <NButton size="tiny" quaternary :disabled="diffPosition <= 0" data-testid="diff-previous" @click="stepDiff(-1)">
-          {{ t('workspaceV2.fileTree.diff.previous') }}
-        </NButton>
-        <NButton size="tiny" quaternary :disabled="diffPosition >= filteredDiffChanges.length - 1" data-testid="diff-next" @click="stepDiff(1)">
-          {{ t('workspaceV2.fileTree.diff.next') }}
-        </NButton>
-        <template v-if="diffResult.session.canExportComparisonArtifact">
-          <NButton size="tiny" :loading="diffExportBusy" :disabled="diffExportBusy" data-testid="diff-export-html" @click="emit('exportCompare', 'html')">
-            {{ t('workspaceV2.fileTree.diff.export.html') }}
-          </NButton>
-          <NButton size="tiny" :loading="diffExportBusy" :disabled="diffExportBusy" data-testid="diff-export-json" @click="emit('exportCompare', 'json')">
-            {{ t('workspaceV2.fileTree.diff.export.json') }}
-          </NButton>
-        </template>
-      </div>
-      <p v-if="diffExportBusy" role="status" data-testid="diff-export-busy">{{ t('workspaceV2.fileTree.diff.export.busy') }}</p>
-      <p v-else-if="diffExportOutcome?.outcome === 'saved'" role="status" data-testid="diff-export-saved">
-        {{ t('workspaceV2.fileTree.diff.export.saved', { fileName: diffExportOutcome.fileName, pages: diffExportOutcome.pagesRead, count: diffExportOutcome.changeCount }) }}
-      </p>
-      <p v-else-if="diffExportOutcome?.outcome === 'cancelled'" role="status" data-testid="diff-export-cancelled">{{ t('workspaceV2.fileTree.diff.export.cancelled') }}</p>
-      <p v-if="diffExportError" role="alert" data-testid="diff-export-error">{{ diffExportMessage }}</p>
-      <p v-if="diffResult.session.format === 'xlsx' && diffResult.session.summary.totalChangeGroups === 0">
-        {{ t('workspaceV2.fileTree.diff.spreadsheetEqual') }}
-      </p>
-      <p v-else-if="diffResult.session.summary.totalChangeGroups === 0 && !coverageLimited && !diffResult.session.warnings.length">
-        {{ t(diffResult.session.format === 'binary' ? 'workspaceV2.fileTree.diff.identical' : 'workspaceV2.fileTree.diff.semanticEqual') }}
-      </p>
-      <p v-if="diffResult.session.summary.totalChangeGroups === 0 && coverageLimited" class="diff-coverage-warning" data-testid="diff-zero-limited">
-        {{ t('workspaceV2.fileTree.diff.coverage.limitedZero', { partial: coveragePartial, missing: coverageMissing }) }}
-      </p>
-      <p v-for="warning in diffResult.session.warnings" :key="warning" role="status">
-        {{ t(`workspaceV2.fileTree.diff.warning.${warning}`) }}
-      </p>
-      <details class="diff-coverage-details" :open="coverageLimited" data-testid="diff-coverage">
-        <summary>
-          {{ t('workspaceV2.fileTree.diff.coverage.title') }}
-          <span v-if="coverageLimited" class="diff-coverage-warning">{{ t('workspaceV2.fileTree.diff.coverage.limited', { partial: coveragePartial, missing: coverageMissing }) }}</span>
-        </summary>
-        <ul class="diff-coverage" aria-label="覆盖度">
-          <li v-for="area in diffResult.session.coverage.areas" :key="area.area" :data-coverage-area="area.area" :data-coverage-status="area.status">
-            {{ t(`workspaceV2.fileTree.diff.coverage.area.${area.area}`) }}: {{ t(`workspaceV2.fileTree.diff.coverage.status.${area.status}`) }}
-          </li>
-        </ul>
-      </details>
-      <p v-if="diffChanges?.length && !filteredDiffChanges.length" data-testid="diff-filter-empty">{{ t('workspaceV2.fileTree.diff.filter.empty') }}</p>
-      <article v-for="(change, index) in filteredDiffChanges" :id="`diff-change-${change.changeId}`" :key="change.changeId"
-        :data-change-id="change.changeId" :class="{ 'diff-current': index === diffPosition }" :aria-current="index === diffPosition ? 'true' : undefined">
-        <header class="diff-change-header">
-          <strong>{{ changeLabel(change) }} · {{ diffLocation(change) }}</strong>
-          <NButton size="tiny" quaternary :aria-expanded="isExpanded(change)" data-testid="diff-expand" @click="toggleExpanded(change)">
-            {{ t(isExpanded(change) ? 'workspaceV2.fileTree.diff.collapse' : 'workspaceV2.fileTree.diff.expand') }}
-          </NButton>
-          <NButton v-if="copyText" size="tiny" quaternary data-testid="diff-copy-location" aria-live="polite" @click="copyLocation(change)">
-            {{ t(copyFeedback?.changeId !== change.changeId ? 'workspaceV2.fileTree.diff.copyLocation'
-              : copyFeedback.succeeded ? 'workspaceV2.fileTree.diff.locationCopied' : 'workspace.clipboard.copy.failed') }}
-          </NButton>
-        </header>
-        <div class="diff-columns" :class="{ 'diff-collapsed': !isExpanded(change) }">
-          <div><small>{{ t('workspaceV2.fileTree.diff.before') }}</small><pre v-if="change.before"><span v-for="(run, runIndex) in change.before.runs" :key="runIndex" :style="diffRunStyle(run)" :data-diff-role="run.role">{{ run.text }}</span></pre></div>
-          <div><small>{{ t('workspaceV2.fileTree.diff.after') }}</small><pre v-if="change.after"><span v-for="(run, runIndex) in change.after.runs" :key="runIndex" :style="diffRunStyle(run)" :data-diff-role="run.role">{{ run.text }}</span></pre></div>
-        </div>
-        <dl v-if="isExpanded(change)" class="diff-meta" data-testid="diff-change-meta">
-          <dt>{{ t('workspaceV2.fileTree.diff.location.raw') }}</dt><dd><code>{{ diffRawLocation(change) }}</code></dd>
-          <template v-if="diffStyleSummary(change.before)"><dt>{{ t('workspaceV2.fileTree.diff.before') }}</dt><dd>{{ diffStyleSummary(change.before) }}</dd></template>
-          <template v-if="diffStyleSummary(change.after)"><dt>{{ t('workspaceV2.fileTree.diff.after') }}</dt><dd>{{ diffStyleSummary(change.after) }}</dd></template>
-          <dt>{{ t('workspaceV2.fileTree.diff.confidence') }}</dt><dd>{{ t(`workspaceV2.fileTree.diff.confidence.${change.confidence}`) }}</dd>
-        </dl>
-      </article>
-      <NButton v-if="diffNextCursor" size="tiny" :loading="diffPageBusy" data-testid="diff-next-page" @click="emit('nextPage')">{{ t('files.loadMore') }}</NButton>
-      <NButton size="tiny" data-testid="diff-close" @click="emit('closeCompare')">{{ t('common.close') }}</NButton>
-    </section>
-
-    <div v-if="!tree?.revisions.length" class="tree-empty">
-      <GitBranch :size="23" />
-      <strong>{{ t("workspaceV2.fileTree.empty") }}</strong>
-      <p>{{ t("workspaceV2.fileTree.emptyHint") }}</p>
-    </div>
-
-    <div
-      v-else
-      ref="treeRows"
-      class="tree-rows"
-      role="tree"
-      :aria-label="t('workspaceV2.fileTree.title')"
-      :data-has-branch="hasBranch"
-    >
-      <div
-        v-for="(row, index) in rows"
-        :key="row.revision.revisionId"
-        class="tree-row"
-        :class="{
-          effective: row.effective,
-          requested: row.revision.revisionId === requestedRevisionId,
-          provisional: isProvisional(row.revision),
-          'effective-path': row.onEffectivePath,
-        }"
-        role="treeitem"
-        :aria-level="row.level"
-        :aria-expanded="row.hasChildren ? row.expanded : undefined"
-        :aria-current="row.effective ? 'true' : undefined"
-        :tabindex="focusedRevisionId === row.revision.revisionId ? 0 : -1"
-        :data-revision-id="row.revision.revisionId"
-        :style="{ '--tree-lane': pathOnly ? 0 : row.lane }"
-        @focus="focusedRevisionId = row.revision.revisionId"
-        @keydown="onKeydown($event, row, index)"
-      >
-        <button
-          class="tree-toggle"
-          :class="{ hidden: !row.hasChildren }"
-          :aria-label="row.expanded ? t('workspaceV2.fileTree.collapse') : t('workspaceV2.fileTree.expand')"
-          :tabindex="-1"
-          @click="toggle(row.revision.revisionId)"
-          @keydown.stop
+    <!-- A locale change must not announce thousands of copy buttons. -->
+    <span role="status" class="copy-status">
+      {{ copyFeedback ? copyLabel(copyFeedback.kind, copyFeedback.id) : "" }}
+    </span>
+    <div class="history-content">
+      <div ref="diffFeedback" aria-live="polite">
+        <NAlert
+          v-if="diffPhase === 'busy'"
+          type="info"
+          :show-icon="true"
+          data-testid="diff-busy"
         >
-          <ChevronDown v-if="row.expanded" :size="13" />
-          <ChevronRight v-else :size="13" />
-        </button>
-        <span class="tree-node" aria-hidden="true"></span>
-        <div class="tree-copy">
-          <span>
-            <strong>
-              {{ revisionNumber(row.revision) }}
-            </strong>
-            <small v-if="row.fork && !pathOnly" class="fork-origin"><GitBranch :size="12" />{{ t("workspaceV2.fileTree.from", { version: row.fork }) }}</small>
-            <NTag v-if="row.effective" size="small" type="success">{{ t("workspaceV2.fileTree.effective") }}</NTag>
-            <NTag v-if="isProvisional(row.revision)" size="small" type="warning">{{ t("workspaceV2.fileTree.provisional") }}</NTag>
-            <NTag v-else-if="row.revision.kind === 'restore'" size="small" type="warning">{{ t("workspaceV2.fileTree.restored") }}</NTag>
-            <NTag v-else-if="row.revision.kind === 'autosave'" size="small">{{ t("workspaceV2.fileTree.autosave") }}</NTag>
+          <div class="diff-busy-content">
+            <span>{{ t("workspaceV2.fileTree.diff.busy") }}</span>
+            <NButton size="tiny" data-testid="diff-cancel" @click="emit('cancelCompare')">
+              {{ t("common.cancel") }}
+            </NButton>
+          </div>
+        </NAlert>
+        <NAlert
+          v-else-if="diffMessage"
+          :type="diffPhase === 'failed' || diffResult?.session?.warnings.length ? 'warning' : 'success'"
+          :show-icon="true"
+          data-testid="diff-result"
+        >
+          {{ diffMessage }}
+        </NAlert>
+      </div>
+      <section v-if="diffResult?.outcome === 'ready'" class="diff-details" data-testid="diff-details">
+        <div class="diff-toolbar">
+          <label class="diff-filter">
+            <span>{{ t('workspaceV2.fileTree.diff.filter.label') }}</span>
+            <select :value="diffKindFilter" data-testid="diff-kind-filter" @change="setDiffKindFilter(($event.target as HTMLSelectElement).value)">
+              <option value="all">{{ t('workspaceV2.fileTree.diff.filter.all') }}</option>
+              <option v-for="entry in diffKindCounts" :key="entry.kind" :value="entry.kind">
+                {{ t(`workspaceV2.fileTree.diff.kind.${entry.kind}`) }} ({{ entry.count }})
+              </option>
+            </select>
+          </label>
+          <span class="diff-position" data-testid="diff-position">
+            {{ t('workspaceV2.fileTree.diff.filter.count', { shown: filteredDiffChanges.length, total: diffChanges?.length ?? 0 }) }}
           </span>
-          <small>{{ formatRevisionTime(row.revision.createdAt, revisionTimeFormat) ?? "—" }} · {{ revisionAuthor(row.revision.createdBy) }}</small>
-          <p v-if="row.revision.comment">{{ revisionComment(row.revision.comment) }}</p>
+          <NButton size="tiny" quaternary :disabled="diffPosition <= 0" data-testid="diff-previous" @click="stepDiff(-1)">
+            {{ t('workspaceV2.fileTree.diff.previous') }}
+          </NButton>
+          <NButton size="tiny" quaternary :disabled="diffPosition >= filteredDiffChanges.length - 1" data-testid="diff-next" @click="stepDiff(1)">
+            {{ t('workspaceV2.fileTree.diff.next') }}
+          </NButton>
+          <template v-if="diffResult.session.canExportComparisonArtifact">
+            <NButton size="tiny" :loading="diffExportBusy" :disabled="diffExportBusy" data-testid="diff-export-html" @click="emit('exportCompare', 'html')">
+              {{ t('workspaceV2.fileTree.diff.export.html') }}
+            </NButton>
+            <NButton size="tiny" :loading="diffExportBusy" :disabled="diffExportBusy" data-testid="diff-export-json" @click="emit('exportCompare', 'json')">
+              {{ t('workspaceV2.fileTree.diff.export.json') }}
+            </NButton>
+          </template>
         </div>
-        <div class="tree-actions">
-          <NButton
-            v-if="canCompare && !isProvisional(row.revision) && !row.effective"
-            size="tiny"
-            quaternary
-            :loading="diffPhase === 'busy'"
-            :disabled="busy || diffPhase === 'busy'"
-            data-testid="compare-revision"
-            @click="compareRevision(row.revision)"
+        <p v-if="diffExportBusy" role="status" data-testid="diff-export-busy">{{ t('workspaceV2.fileTree.diff.export.busy') }}</p>
+        <p v-else-if="diffExportOutcome?.outcome === 'saved'" role="status" data-testid="diff-export-saved">
+          {{ t('workspaceV2.fileTree.diff.export.saved', { fileName: diffExportOutcome.fileName, pages: diffExportOutcome.pagesRead, count: diffExportOutcome.changeCount }) }}
+        </p>
+        <p v-else-if="diffExportOutcome?.outcome === 'cancelled'" role="status" data-testid="diff-export-cancelled">{{ t('workspaceV2.fileTree.diff.export.cancelled') }}</p>
+        <p v-if="diffExportError" role="alert" data-testid="diff-export-error">{{ diffExportMessage }}</p>
+        <p v-if="diffResult.session.format === 'xlsx' && diffResult.session.summary.totalChangeGroups === 0">
+          {{ t('workspaceV2.fileTree.diff.spreadsheetEqual') }}
+        </p>
+        <p v-else-if="diffResult.session.summary.totalChangeGroups === 0 && !coverageLimited && !diffResult.session.warnings.length">
+          {{ t(diffResult.session.format === 'binary' ? 'workspaceV2.fileTree.diff.identical' : 'workspaceV2.fileTree.diff.semanticEqual') }}
+        </p>
+        <p v-if="diffResult.session.summary.totalChangeGroups === 0 && coverageLimited" class="diff-coverage-warning" data-testid="diff-zero-limited">
+          {{ t('workspaceV2.fileTree.diff.coverage.limitedZero', { partial: coveragePartial, missing: coverageMissing }) }}
+        </p>
+        <p v-for="warning in diffResult.session.warnings" :key="warning" role="status">
+          {{ t(`workspaceV2.fileTree.diff.warning.${warning}`) }}
+        </p>
+        <details class="diff-coverage-details" :open="coverageLimited" data-testid="diff-coverage">
+          <summary>
+            {{ t('workspaceV2.fileTree.diff.coverage.title') }}
+            <span v-if="coverageLimited" class="diff-coverage-warning">{{ t('workspaceV2.fileTree.diff.coverage.limited', { partial: coveragePartial, missing: coverageMissing }) }}</span>
+          </summary>
+          <ul class="diff-coverage" :aria-label="t('workspaceV2.fileTree.diff.coverage.title')">
+            <li v-for="area in diffResult.session.coverage.areas" :key="area.area" :data-coverage-area="area.area" :data-coverage-status="area.status">
+              {{ t(`workspaceV2.fileTree.diff.coverage.area.${area.area}`) }}: {{ t(`workspaceV2.fileTree.diff.coverage.status.${area.status}`) }}
+            </li>
+          </ul>
+        </details>
+        <p v-if="diffChanges?.length && !filteredDiffChanges.length" data-testid="diff-filter-empty">{{ t('workspaceV2.fileTree.diff.filter.empty') }}</p>
+        <article v-for="(change, index) in filteredDiffChanges" :id="`diff-change-${change.changeId}`" :key="change.changeId"
+          :data-change-id="change.changeId" :class="{ 'diff-current': index === diffPosition }" :aria-current="index === diffPosition ? 'true' : undefined">
+          <header class="diff-change-header">
+            <strong>{{ changeLabel(change) }} · {{ diffLocation(change) }}</strong>
+            <NButton size="tiny" quaternary :aria-expanded="isExpanded(change)" data-testid="diff-expand" @click="toggleExpanded(change)">
+              {{ t(isExpanded(change) ? 'workspaceV2.fileTree.diff.collapse' : 'workspaceV2.fileTree.diff.expand') }}
+            </NButton>
+            <NButton v-if="copyText" size="tiny" quaternary data-testid="diff-copy-location" @click="copyLocation(change)">
+              {{ copyLabel("location", change.changeId) }}
+            </NButton>
+          </header>
+          <div class="diff-columns" :class="{ 'diff-collapsed': !isExpanded(change) }">
+            <div><small>{{ t('workspaceV2.fileTree.diff.before') }}</small><pre v-if="change.before"><span v-for="(run, runIndex) in change.before.runs" :key="runIndex" :style="diffRunStyle(run)" :data-diff-role="run.role">{{ run.text }}</span></pre></div>
+            <div><small>{{ t('workspaceV2.fileTree.diff.after') }}</small><pre v-if="change.after"><span v-for="(run, runIndex) in change.after.runs" :key="runIndex" :style="diffRunStyle(run)" :data-diff-role="run.role">{{ run.text }}</span></pre></div>
+          </div>
+          <dl v-if="isExpanded(change)" class="diff-meta" data-testid="diff-change-meta">
+            <dt>{{ t('workspaceV2.fileTree.diff.location.raw') }}</dt><dd><code>{{ diffRawLocation(change) }}</code></dd>
+            <template v-if="diffStyleSummary(change.before)"><dt>{{ t('workspaceV2.fileTree.diff.before') }}</dt><dd>{{ diffStyleSummary(change.before) }}</dd></template>
+            <template v-if="diffStyleSummary(change.after)"><dt>{{ t('workspaceV2.fileTree.diff.after') }}</dt><dd>{{ diffStyleSummary(change.after) }}</dd></template>
+            <dt>{{ t('workspaceV2.fileTree.diff.confidence') }}</dt><dd>{{ t(`workspaceV2.fileTree.diff.confidence.${change.confidence}`) }}</dd>
+          </dl>
+        </article>
+        <NButton v-if="diffNextCursor" size="tiny" :loading="diffPageBusy" data-testid="diff-next-page" @click="emit('nextPage')">{{ t('files.loadMore') }}</NButton>
+        <NButton size="tiny" data-testid="diff-close" @click="emit('closeCompare')">{{ t('common.close') }}</NButton>
+      </section>
+
+      <div v-if="!tree?.revisions.length" class="tree-empty">
+        <GitBranch :size="23" />
+        <strong>{{ t("workspaceV2.fileTree.empty") }}</strong>
+        <p>{{ t("workspaceV2.fileTree.emptyHint") }}</p>
+      </div>
+
+      <div
+        v-else
+        ref="treeRows"
+        class="tree-rows"
+        role="tree"
+        :aria-label="t('workspaceV2.fileTree.title')"
+        :aria-description="t('workspaceV2.fileTree.keyboard')"
+        :data-has-branch="hasBranch"
+      >
+        <div
+          v-for="(row, index) in rows"
+          :key="row.revision.revisionId"
+          v-memo="[
+            row, index, pathOnly, currentLocale, revisionTimeFormat, busy, canCompare, copyText, diffPhase === 'busy',
+            requestedRevisionId === row.revision.revisionId, rowTabIndex(row),
+            copyStatus('pair', row.revision.revisionId),
+          ]"
+          class="tree-row"
+          :class="{
+            effective: row.effective,
+            requested: row.revision.revisionId === requestedRevisionId,
+            provisional: isProvisional(row.revision),
+            'effective-path': row.onEffectivePath,
+          }"
+          role="treeitem"
+          :aria-level="row.level"
+          :aria-expanded="row.hasChildren ? row.expanded : undefined"
+          :aria-current="row.effective ? 'true' : undefined"
+          :tabindex="rowTabIndex(row)"
+          :data-revision-id="row.revision.revisionId"
+          :style="{ '--tree-lane': pathOnly ? 0 : row.lane }"
+          @focusin="focusedRevisionId = row.revision.revisionId"
+          @keydown="onKeydown($event, row, index)"
+        >
+          <button
+            v-if="row.hasChildren"
+            type="button"
+            class="tree-toggle"
+            :aria-label="row.expanded ? t('workspaceV2.fileTree.collapse') : t('workspaceV2.fileTree.expand')"
+            tabindex="-1"
+            @click="toggle(row.revision.revisionId)"
             @keydown.stop
-          >
-            {{ t("workspaceV2.fileTree.diff.compare") }}
-          </NButton>
-          <NButton
-            v-if="canCompare && copyText && tree?.effectiveRevisionId && !isProvisional(row.revision) && !row.effective"
-            size="tiny"
-            quaternary
-            :disabled="busy"
-            data-testid="file-history-copy-version-pair"
-            aria-live="polite"
-            @click="copyRevisionPair(row.revision.revisionId)"
+          ></button>
+          <span v-else aria-hidden="true"></span>
+          <span class="tree-node" aria-hidden="true"></span>
+          <div class="tree-copy">
+            <span>
+              <strong>
+                {{ revisionNumber(row.revision) }}
+              </strong>
+              <small v-if="row.fork && !pathOnly" class="fork-origin"><GitBranch :size="12" />{{ t("workspaceV2.fileTree.from", { version: row.fork }) }}</small>
+              <NTag v-if="row.effective" size="small" type="success">{{ t("workspaceV2.fileTree.effective") }}</NTag>
+              <NTag v-if="isProvisional(row.revision)" size="small" type="warning">{{ t("workspaceV2.fileTree.provisional") }}</NTag>
+              <NTag v-else-if="row.revision.kind === 'restore'" size="small" type="warning">{{ t("workspaceV2.fileTree.restored") }}</NTag>
+              <NTag v-else-if="row.revision.kind === 'autosave'" size="small">{{ t("workspaceV2.fileTree.autosave") }}</NTag>
+            </span>
+            <small :title="row.revision.createdAt">
+              {{ formatRevisionTime(row.revision.createdAt, revisionTimeFormat) ?? "—" }} · {{ revisionAuthor(row.revision.createdBy) }}
+            </small>
+            <p v-if="row.revision.comment">{{ revisionComment(row.revision.comment) }}</p>
+          </div>
+          <div
+            class="tree-actions"
             @keydown.stop
+            @keydown.esc.prevent="focusRow(index)"
           >
-            {{ t(pairCopyFeedback?.key !== revisionPair(row.revision.revisionId) ? 'workspaceV2.fileTree.diff.copyPair'
-              : pairCopyFeedback.succeeded ? 'workspaceV2.fileTree.diff.pairCopied' : 'workspace.clipboard.copy.failed') }}
-          </NButton>
-          <NButton
-            v-if="!isProvisional(row.revision)"
-            size="tiny"
-            quaternary
-            :disabled="busy"
-            @click="emit('upgrade', row.revision)"
-            @keydown.stop
-          >
-            <template #icon><NIcon><Sparkles /></NIcon></template>
-            {{ t(childMap.has(row.revision.revisionId) ? "workspaceV2.fileTree.branch" : "workspaceV2.fileTree.upgrade") }}
-          </NButton>
-          <NButton
-            v-if="!isProvisional(row.revision) && (!row.effective || row.revision.formalVersion === null)"
-            size="tiny"
-            quaternary
-            type="warning"
-            :disabled="busy"
-            @click="emit('restore', row.revision)"
-            @keydown.stop
-          >
-            <template #icon><NIcon><RotateCcw /></NIcon></template>
-            {{ t(row.revision.formalVersion === null ? "workspaceV2.fileTree.promote" : "workspaceV2.fileTree.restore") }}
-          </NButton>
-          <NButton
-            v-if="!isProvisional(row.revision) && !childMap.has(row.revision.revisionId) && !row.effective"
-            size="tiny"
-            quaternary
-            :disabled="busy"
-            @click="emit('activate', row.revision)"
-            @keydown.stop
-          >
-            {{ t("workspaceV2.fileTree.activate") }}
-          </NButton>
+            <template v-if="!isProvisional(row.revision)">
+              <template v-if="canCompare && !row.effective">
+                <button
+                  type="button"
+                  class="compare"
+                  :tabindex="rowTabIndex(row)"
+                  :disabled="busy || diffPhase === 'busy'"
+                  data-testid="compare-revision"
+                  @click="compareRevision(row.revision)"
+                >{{ t("workspaceV2.fileTree.diff.compare") }}</button>
+                <button
+                  v-if="copyText && tree?.effectiveRevisionId"
+                  type="button"
+                  :tabindex="rowTabIndex(row)"
+                  :disabled="busy"
+                  data-testid="file-history-copy-version-pair"
+                  @click="copyRevisionPair(row.revision.revisionId)"
+                >{{ copyLabel("pair", row.revision.revisionId) }}</button>
+              </template>
+              <button
+                type="button"
+                :tabindex="rowTabIndex(row)"
+                :disabled="busy"
+                @click="emit('upgrade', row.revision)"
+              >{{ t(childMap.has(row.revision.revisionId) ? "workspaceV2.fileTree.branch" : "workspaceV2.fileTree.upgrade") }}</button>
+              <button
+                v-if="!row.effective || row.revision.formalVersion === null"
+                type="button"
+                class="restore"
+                :tabindex="rowTabIndex(row)"
+                :disabled="busy"
+                @click="emit('restore', row.revision)"
+              >{{ t(row.revision.formalVersion === null ? "workspaceV2.fileTree.promote" : "workspaceV2.fileTree.restore") }}</button>
+              <button
+                v-if="!childMap.has(row.revision.revisionId) && !row.effective"
+                type="button"
+                :tabindex="rowTabIndex(row)"
+                :disabled="busy"
+                @click="emit('activate', row.revision)"
+              >{{ t("workspaceV2.fileTree.activate") }}</button>
+            </template>
+          </div>
         </div>
       </div>
     </div>
@@ -759,7 +788,9 @@ const diffExportMessage = computed(() => {
 </template>
 
 <style scoped>
-.file-revision-tree { min-height: 0; }
+.file-revision-tree { display: flex; flex: 1; flex-direction: column; min-height: 0; }
+.history-content { flex: 1; min-height: 0; overflow: auto; }
+.copy-status { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 .diff-details { padding: 12px; }
 .diff-details article { margin: 10px 0; }
 .diff-details article.diff-current { outline: 2px solid var(--vt-focus-ring); outline-offset: 4px; border-radius: 4px; }
@@ -785,6 +816,7 @@ const diffExportMessage = computed(() => {
 .diff-details > p[role="alert"] { color: var(--vt-color-danger); }
 .file-revision-tree > header {
   display: flex;
+  flex-shrink: 0;
   align-items: center;
   flex-wrap: wrap;
   gap: 6px;
@@ -792,33 +824,38 @@ const diffExportMessage = computed(() => {
   border-bottom: 1px solid var(--vt-border);
   background: var(--vt-bg-subtle);
 }
-.file-revision-tree > div[aria-live] > .n-alert { margin: 10px 12px 0; }
+.history-content > div[aria-live] > .n-alert { margin: 10px 12px 0; }
 .diff-busy-content { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 .file-revision-tree > header > div { display: flex; min-width: 0; flex-direction: column; }
 .file-revision-tree header strong { font-weight: 580; }
-.file-revision-tree header small { color: var(--vt-fg-muted); font-size: var(--vt-font-caption); }
 .tree-empty { display: flex; min-height: 240px; align-items: center; justify-content: center; flex-direction: column; color: var(--vt-fg-muted); text-align: center; }
 .tree-empty strong { margin-top: 8px; color: var(--vt-fg-secondary); }
 .tree-empty p { max-width: 280px; margin: 4px 0; font-size: var(--vt-font-caption); }
 .tree-rows { padding: 4px 0 18px; }
 .fork-origin { display: inline-flex; align-items: center; gap: 3px; }
-.tree-row:not(:last-child)::before {
+.tree-row::before {
   content: "";
   position: absolute;
-  inset-block: 17px -17px;
-  left: calc(37px + min(4, var(--tree-lane)) * 12px);
+  inset-block: 0;
+  left: calc(var(--tree-indent) + 27px);
   border-left: 1px solid var(--vt-border-strong);
 }
+.tree-row:first-child::before { top: 17px; }
+.tree-row:last-child::before { bottom: calc(100% - 17px); }
 .tree-row.effective-path::before { border-color: var(--vt-color-primary-200); }
 .tree-row.effective .tree-node { background: var(--vt-color-primary-500); }
 .tree-row {
+  --tree-indent: calc(10px + min(4, var(--tree-lane)) * 12px);
+  /* Keep all revisions navigable without laying out every off-screen action. */
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto 110px;
   position: relative;
   display: grid;
-  grid-template-columns: 18px 14px minmax(100px, 1fr);
+  grid-template-columns: 18px 14px minmax(0, 1fr);
   align-items: start;
   gap: 5px;
   min-height: 62px;
-  padding: 8px 10px 8px calc(10px + min(4, var(--tree-lane)) * 12px);
+  padding: 8px 10px 8px var(--tree-indent);
   outline: none;
 }
 .tree-row.requested {
@@ -827,7 +864,6 @@ const diffExportMessage = computed(() => {
 }
 .tree-row:focus-visible { box-shadow: inset 0 0 0 2px var(--vt-focus-ring); }
 .tree-row.effective { background: var(--vt-color-primary-50); }
-:root.dark .tree-row.effective { background: rgba(91, 139, 255, .12); }
 .tree-toggle {
   display: grid;
   place-items: center;
@@ -841,8 +877,17 @@ const diffExportMessage = computed(() => {
   cursor: pointer;
 }
 .tree-toggle:hover { background: var(--vt-bg-sunken); }
-.tree-toggle.hidden { visibility: hidden; }
+.tree-toggle::before {
+  content: "";
+  width: 5px;
+  height: 5px;
+  border-right: 1.5px solid currentColor;
+  border-bottom: 1.5px solid currentColor;
+  transform: translateX(-1px) rotate(-45deg);
+}
+.tree-row[aria-expanded="true"] .tree-toggle::before { transform: translateY(-1px) rotate(45deg); }
 .tree-node {
+  box-sizing: border-box;
   position: relative;
   width: 9px;
   height: 9px;
@@ -858,9 +903,28 @@ const diffExportMessage = computed(() => {
 .tree-copy small,
 .tree-copy p { color: var(--vt-fg-muted); font-size: var(--vt-font-caption); }
 .tree-copy p { margin: 1px 0 0; overflow-wrap: anywhere; }
-.tree-actions { grid-column: 3; display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-start; gap: 2px; }
-@media (max-width: 480px) {
-  .tree-row { grid-template-columns: 16px 12px minmax(80px, 1fr); }
-  .tree-actions { grid-column: 3; justify-content: flex-start; }
+.tree-actions { grid-column: 3; display: flex; flex-wrap: wrap; gap: 2px 4px; margin-inline-start: -5px; }
+.tree-actions button {
+  padding: 3px 5px;
+  min-height: 24px;
+  border: 0;
+  border-radius: var(--vt-radius-sm);
+  background: transparent;
+  color: var(--vt-fg-secondary);
+  font: inherit;
+  font-size: var(--vt-font-caption);
+  line-height: var(--vt-line-base);
+  text-align: start;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.tree-actions .compare { color: var(--vt-fg-accent); }
+.tree-actions .restore { color: var(--vt-color-warning); }
+.tree-actions button:hover:enabled { background: var(--vt-bg-sunken); }
+.tree-actions .restore:hover:enabled { background: var(--vt-color-warning-50); }
+.tree-actions button:disabled { opacity: .55; cursor: not-allowed; }
+.tree-actions button:focus-visible, .tree-toggle:focus-visible {
+  outline: 2px solid var(--vt-focus-ring);
+  outline-offset: -1px;
 }
 </style>

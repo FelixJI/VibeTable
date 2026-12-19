@@ -614,6 +614,25 @@ describe("FileWorkspaceView", () => {
     expect(wrapper.find(`[data-revision-id="${secondRevision.revisionId}"]`).exists()).toBe(true);
   });
 
+  it("uses the same timestamp in file properties and the list when a revision has no valid clock", async () => {
+    const store = useDocumentWorkspaceStore();
+    store.setEntries([entry({ documentId: "11111111-1111-4111-8111-111111111111",
+      entryHandle: "old", displayName: "旧档案.txt", effectiveRevisionCreatedAt: "unknown" })]);
+    const wrapper = mount(FileWorkspaceView);
+    try {
+      const row = wrapper.get('[data-testid="document-row-old"]');
+      await row.trigger("contextmenu", { clientX: 20, clientY: 30 });
+      await flushPromises();
+      await contextMenuItem("属性").trigger("click");
+      await flushPromises();
+      const properties = document.body.querySelector(".document-properties");
+      expect(row.get(".file-time").text()).toBe("—");
+      expect(properties?.querySelector("dd:last-child")?.textContent).toBe(row.get(".file-time").text());
+    } finally {
+      wrapper.unmount();
+    }
+  });
+
   it("offers relink instead of reveal for a missing workspace document", async () => {
     const store = useDocumentWorkspaceStore();
     store.setEntries([

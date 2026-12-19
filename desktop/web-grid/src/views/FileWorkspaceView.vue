@@ -731,7 +731,8 @@ watch(
           <dt>{{ t("files.filter.relativePath") }}</dt><dd>{{ detailEntry.relativePath }}</dd>
           <dt>{{ t("files.filter.mimeType") }}</dt><dd>{{ detailEntry.mimeType }}</dd>
           <dt>{{ t("files.column.size") }}</dt><dd>{{ formatBytes(detailEntry.sizeBytes) }}</dd>
-          <dt>{{ t("files.column.revisionTime") }}</dt><dd>{{ new Date(detailEntry.effectiveRevisionCreatedAt).toLocaleString() }}</dd>
+          <dt>{{ t("files.column.revisionTime") }}</dt>
+          <dd :title="detailEntry.effectiveRevisionCreatedAt">{{ formatRevisionTime(detailEntry.effectiveRevisionCreatedAt, revisionTimeFormat) ?? "—" }}</dd>
         </dl>
       </template>
     </NModal>

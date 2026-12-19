@@ -7,6 +7,7 @@ import { useDocumentWorkspaceStore } from "@/stores/documentWorkspaceStore";
 import { setHostBridgeForTesting } from "@/services/bridgeContext";
 import type { HostBridge } from "@/bridge/hostBridge";
 import FileRevisionTree from "./FileRevisionTree.vue";
+import { useUiStore } from "@/stores/uiStore";
 import { parseDocumentDiffSessionResult, type DocumentDiffChange } from "@/contracts/documentDiffV2";
 import type { FileRevisionV2 } from "@/contracts/workspaceV2";
 
@@ -174,6 +175,13 @@ describe("FileRevisionTree", () => {
     expect(copyText).toHaveBeenCalledWith("docs/报价表.docx · 工作表 · 报价表 · D2 · part=worksheet sheetName=报价表 cellAddress=D2");
     expect(wrapper.get('[data-testid="diff-copy-location"]').text()).toBe("已复制位置");
 
+    // Keep the raw coordinates selectable if writing to the clipboard fails.
+    copyText.mockRejectedValueOnce(new Error("Clipboard is busy"));
+    await wrapper.get('[data-testid="diff-copy-location"]').trigger("click");
+    await flushPromises();
+    expect(wrapper.get('[data-testid="diff-copy-location"]').text()).toBe("复制失败，请重试");
+    expect(wrapper.get('[data-testid="diff-change-meta"]').text()).toContain("sheetName=报价表 cellAddress=D2");
+
     // A filter that matches nothing says so instead of showing an empty list.
     await wrapper.setProps({ diffChanges: [replaced] });
     expect(wrapper.get('[data-testid="diff-filter-empty"]').text()).toContain("当前筛选下没有变化");
@@ -307,6 +315,96 @@ describe("FileRevisionTree", () => {
     wrapper.unmount();
   });
 
+  it("keeps focus on the user's row when expanding autosaves after a search", async () => {
+    const wrapper = mount(FileRevisionTree, {
+      attachTo: document.body,
+      props: { tree: null, requestedRevisionId: revisions[0]!.revisionId, busy: false },
+    });
+    try {
+      await wrapper.setProps({ tree: { documentId, effectiveRevisionId: revisions[2]!.revisionId, revisions } });
+      await wrapper.vm.$nextTick();
+      const first = wrapper.get('[role="treeitem"]');
+      expect(document.activeElement).toBe(first.element);
+      await first.trigger("keydown", { key: "End" });
+      const current = wrapper.get('[aria-current="true"]');
+      expect(document.activeElement).toBe(current.element);
+      await wrapper.get('[data-testid="toggle-autosaves"]').trigger("click");
+      await wrapper.vm.$nextTick();
+      expect(wrapper.findAll('[role="treeitem"]')).toHaveLength(3);
+      expect(document.activeElement).toBe(current.element);
+      expect(first.classes()).toContain("requested");
+      expect(current.attributes("tabindex")).toBe("0");
+    } finally {
+      wrapper.unmount();
+    }
+  });
+
+  it("limits Tab to the focused revision's actions and returns from them with Escape", async () => {
+    const wrapper = mount(FileRevisionTree, {
+      attachTo: document.body,
+      props: { tree: { documentId, effectiveRevisionId: revisions[2]!.revisionId, revisions },
+        canCompare: true, busy: false },
+    });
+    try {
+      const [first, current] = wrapper.findAll<HTMLElement>('[role="treeitem"]');
+      const tabStops = () => wrapper.findAll<HTMLButtonElement>(".tree-actions button")
+        .filter(button => button.element.tabIndex >= 0 && !button.element.disabled);
+      expect(tabStops().map(button => button.text())).toEqual(["选择文件建立新版"]);
+      await current!.trigger("keydown", { key: "Home" });
+      expect(tabStops().map(button => button.text())).toEqual(["查看变化摘要", "选择文件建立分支", "用此内容创建新版"]);
+      const compare = tabStops()[0]!;
+      compare.element.focus();
+      await compare.trigger("keydown", { key: "Escape" });
+      expect(document.activeElement).toBe(first!.element);
+      await wrapper.setProps({ diffPhase: "busy" });
+      expect(compare.element.disabled).toBe(true);
+      expect(tabStops()).toHaveLength(2);
+      await wrapper.setProps({ busy: true, diffPhase: "idle" });
+      expect(tabStops()).toHaveLength(0);
+      await wrapper.setProps({ busy: false, canCompare: false });
+      expect(wrapper.find('[data-testid="compare-revision"]').exists()).toBe(false);
+      useUiStore().setLanguage("en-US");
+      await wrapper.vm.$nextTick();
+      expect(tabStops().map(button => button.text())).toEqual(["Branch from file", "Create version with this content"]);
+    } finally {
+      useUiStore().setLanguage("zh-CN");
+      wrapper.unmount();
+    }
+  });
+
+  it("keeps the newest copy result when an earlier version pair fails late", async () => {
+    let rejectFirst!: (error: Error) => void;
+    const firstWrite = new Promise<void>((_, reject) => { rejectFirst = reject; });
+    const copyText = vi.fn(async (_text: string): Promise<void> => undefined).mockReturnValueOnce(firstWrite);
+    const wrapper = mount(FileRevisionTree, {
+      props: { tree: { documentId, effectiveRevisionId: revisions[2]!.revisionId, revisions },
+        busy: false, canCompare: true, copyText },
+    });
+    try {
+      await wrapper.get('[data-testid="toggle-autosaves"]').trigger("click");
+      const [first, next] = wrapper.findAll('[data-testid="file-history-copy-version-pair"]');
+      await first!.trigger("click");
+      await next!.trigger("click");
+      await flushPromises();
+      expect(next!.text()).toBe("已复制版本对");
+      rejectFirst(new Error("Clipboard request failed"));
+      await flushPromises();
+      expect(first!.text()).toBe("复制版本对");
+      expect(next!.text()).toBe("已复制版本对");
+      expect(wrapper.get('[role="status"]').text()).toBe("已复制版本对");
+      await wrapper.setProps({ canCompare: false });
+      await wrapper.setProps({ canCompare: true });
+      expect(wrapper.text()).not.toContain("已复制版本对");
+      copyText.mockRejectedValueOnce(new Error("Clipboard is busy"));
+      await wrapper.get('[data-testid="file-history-copy-version-pair"]').trigger("click");
+      await flushPromises();
+      expect(wrapper.get('[data-testid="file-history-copy-version-pair"]').text()).toBe("复制失败，请重试");
+      expect(wrapper.get('[role="status"]').text()).toBe("复制失败，请重试");
+    } finally {
+      wrapper.unmount();
+    }
+  });
+
   it("keeps requested and keyboard focus inside this tree when references share revision IDs", async () => {
     const references = document.createElement("ul");
     for (const { revisionId } of revisions) {
@@ -356,7 +454,6 @@ describe("FileRevisionTree", () => {
 
   it("reveals and focuses the exact historical revision requested by search", async () => {
     const scrollIntoView = vi.fn();
-    Element.prototype.scrollIntoView = scrollIntoView;
     const wrapper = mount(FileRevisionTree, {
       attachTo: document.body,
       props: {
@@ -369,9 +466,9 @@ describe("FileRevisionTree", () => {
         requestedRevisionId: revisions[1]!.revisionId,
       },
     });
-    await wrapper.vm.$nextTick();
-
     const requested = wrapper.get(`[data-revision-id="${revisions[1]!.revisionId}"]`);
+    Object.defineProperty(requested.element, "scrollIntoView", { value: scrollIntoView });
+    await wrapper.vm.$nextTick();
     expect(requested.classes()).toContain("requested");
     expect(document.activeElement).toBe(requested.element);
     expect(scrollIntoView).toHaveBeenCalledWith({ block: "nearest" });

@@ -35,7 +35,7 @@ const value = ref("");
 const invalid = ref(false);
 const atLimit = computed(() => props.filters.length + Number(props.hasName) >= 20);
 const fieldLabel = (key: FileDocumentFilterField) =>
-  t(`files.filter.${key === "effectiveRevisionCreatedAt" ? "revisionTime" : key}`);
+  t(key === "effectiveRevisionCreatedAt" ? "files.column.revisionTime" : `files.filter.${key}`);
 const operatorLabel = (key: Operator) => t(`files.filter.operator.${key}`);
 const fieldOptions = computed(() => (Object.keys(fields) as Field[]).map(key => ({ value: key, label: fieldLabel(key) })));
 const operatorOptions = computed(() => fields[field.value].map(key => ({ value: key, label: operatorLabel(key) })));
