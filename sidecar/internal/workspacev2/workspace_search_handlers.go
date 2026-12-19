@@ -47,25 +47,38 @@ func (runtime *Runtime) resolveWorkspaceSearchHit(
 	if err != nil || !validSearchResolveRequest(params) {
 		return nil, errors.New("workspace_search.request_invalid")
 	}
-	base, err := runtime.search.ProjectionSnapshot(ctx)
-	if err != nil {
-		return nil, publicSearchError(err)
+	// Two clicks can repair unrelated rows of the same generation. Re-read
+	// authority once on a lost publication, never replay the old changes over
+	// a newer checkpoint or keep extracting files under sustained contention.
+	for range 2 {
+		base, err := runtime.search.ProjectionSnapshot(ctx)
+		if err != nil {
+			return nil, publicSearchError(err)
+		}
+		if base.RebuildRequired {
+			return nil, errors.New(workspacesearch.RestoreRebuildRequiredCode)
+		}
+		changes, err := runtime.authoritativeSearchSourcesForHit(ctx, params)
+		if err != nil {
+			return nil, publicSearchError(err)
+		}
+		if changes == nil {
+			return contracts.SearchResolveResult{Status: "current", Hit: params.Hit}, nil
+		}
+		err = runtime.search.ApplyProjectionChanges(ctx, base.Generation, *changes, base.Checkpoint)
+		if errors.Is(err, workspacesearch.ErrProjectionSuperseded) {
+			continue
+		}
+		if err != nil {
+			return nil, publicSearchError(err)
+		}
+		candidate, found := resolveSourceCandidate(params, changes.Sources)
+		if !found {
+			return nil, errors.New("workspace_search.hit_missing")
+		}
+		return contracts.SearchResolveResult{Status: "stale", Hit: workspacesearch.HitFromSource(candidate)}, nil
 	}
-	changes, err := runtime.authoritativeSearchSourcesForHit(ctx, params)
-	if err != nil {
-		return nil, publicSearchError(err)
-	}
-	if changes == nil {
-		return contracts.SearchResolveResult{Status: "current", Hit: params.Hit}, nil
-	}
-	if err := runtime.refreshResolvedSearchProjection(ctx, base, *changes); err != nil {
-		return nil, publicSearchError(err)
-	}
-	candidate, found := resolveSourceCandidate(params, changes.Sources)
-	if !found {
-		return nil, errors.New("workspace_search.hit_missing")
-	}
-	return contracts.SearchResolveResult{Status: "stale", Hit: workspacesearch.HitFromSource(candidate)}, nil
+	return nil, errors.New("workspace_search.busy")
 }
 
 func validSearchResolveRequest(params contracts.SearchResolveRequest) bool {
@@ -186,19 +199,6 @@ func authoritativeHitEqual(indexed contracts.SearchHit, authority contracts.Sear
 		indexed.RevisionTime == authority.RevisionTime &&
 		reflect.DeepEqual(indexed.Metadata, authority.Metadata) &&
 		reflect.DeepEqual(indexed.OpenTarget, authority.OpenTarget)
-}
-
-func (runtime *Runtime) refreshResolvedSearchProjection(
-	ctx context.Context,
-	base workspacesearch.ProjectionSnapshot,
-	changes workspacesearch.ProjectionChanges,
-) error {
-	err := runtime.search.ApplyProjectionChanges(ctx, base.Generation, changes, base.Checkpoint)
-	if errors.Is(err, workspacesearch.ErrProjectionSuperseded) {
-		// The authority read still answers this click. Only the derived update expired.
-		return nil
-	}
-	return err
 }
 
 func (runtime *Runtime) queryWorkspaceSearch(
@@ -353,7 +353,11 @@ func (runtime *Runtime) runWorkspaceSearchRebuild(
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 			runtime.searchStatus.State = "degraded"
 		}
-		runtime.searchProjectionPaused = true
+		// A busy database can recover on the next worker poll. Cancellation
+		// and persistent failures require an explicit rebuild.
+		if code != "workspace_search.busy" {
+			runtime.searchProjectionPaused = true
+		}
 	}
 	runtime.searchStatus.ErrorCode = &code
 	runtime.searchStatus.Checkpoint = nil
@@ -490,7 +494,8 @@ func (runtime *Runtime) ensureSearchProjection(ctx context.Context) error {
 		// A temporary read failure must not block queries until the next write.
 		// Manual cancellation stays paused until the user explicitly rebuilds.
 		runtime.searchMu.Lock()
-		if runtime.searchStatus.State == "degraded" && runtime.searchTaskCancel == nil && !runtime.searchProjectionPaused {
+		state := runtime.searchStatus.State
+		if (state == "degraded" || state == "failed") && runtime.searchTaskCancel == nil && !runtime.searchProjectionPaused {
 			runtime.searchStatus = contracts.SearchStatus{}
 		}
 		runtime.searchMu.Unlock()

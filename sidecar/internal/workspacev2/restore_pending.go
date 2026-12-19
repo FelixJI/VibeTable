@@ -22,6 +22,7 @@ import (
 	"github.com/vibetable/vibetable/sidecar/internal/objectrepo"
 	"github.com/vibetable/vibetable/sidecar/internal/protocolv2"
 	"github.com/vibetable/vibetable/sidecar/internal/snapshot"
+	"github.com/vibetable/vibetable/sidecar/internal/workspacesearch"
 	"github.com/vibetable/vibetable/sidecar/internal/writecoordinator"
 	_ "modernc.org/sqlite"
 )
@@ -1183,7 +1184,7 @@ func (runtime *Runtime) CompletePendingSnapshotRestore(
 	// Search is derived and deliberately excluded from snapshots. Invalidate
 	// its generation before committing completion, so a failure keeps the
 	// installed journal recoverable and no restored job resumes on a stale hit.
-	searchCode := "workspace_search.restore_rebuild_required"
+	searchCode := workspacesearch.RestoreRebuildRequiredCode
 	if invalidateErr := runtime.search.Invalidate(ctx); invalidateErr != nil {
 		return publicSearchError(invalidateErr)
 	}
@@ -1322,7 +1323,7 @@ func (runtime *Runtime) CompletePendingSnapshotRestore(
 		return err
 	}
 	if err := runtime.startRestoreSearchRebuild(context.Background()); err != nil {
-		return errors.New("workspace_search.restore_rebuild_required")
+		return errors.New(workspacesearch.RestoreRebuildRequiredCode)
 	}
 	return nil
 }

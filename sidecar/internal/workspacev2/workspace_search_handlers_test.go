@@ -125,15 +125,8 @@ func TestSearchProjectionRecoversFromTransientFailureWithoutAnotherWrite(t *test
 	if err != nil {
 		t.Fatal(err)
 	}
-	base, err := runtime.search.ProjectionSnapshot(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
 	if err := runtime.search.RebuildProjection(ctx, nil, target, nil); err != nil {
 		t.Fatal(err)
-	}
-	if err := runtime.refreshResolvedSearchProjection(ctx, base, workspacesearch.ProjectionChanges{}); err != nil {
-		t.Fatalf("late click failed after promotion: %v", err)
 	}
 	code := "workspace_search.busy"
 	runtime.searchStatus = contracts.SearchStatus{State: "degraded", ErrorCode: &code}
@@ -148,6 +141,14 @@ func TestSearchProjectionRecoversFromTransientFailureWithoutAnotherWrite(t *test
 	status, err := runtime.workspaceSearchStatus(ctx, nil, json.RawMessage(`{}`))
 	if err != nil || status.(contracts.SearchStatus).State != "ready" {
 		t.Fatalf("search did not recover: %#v, %v", status, err)
+	}
+	// The initial read of the committed count can also fail after a successful rebuild.
+	runtime.searchStatus = contracts.SearchStatus{State: "failed", ErrorCode: &code}
+	if err := runtime.ensureSearchProjection(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if status, err := runtime.currentSearchStatus(ctx); err != nil || status.State != "ready" {
+		t.Errorf("failed status stuck after a successful health check: %#v, %v", status, err)
 	}
 	cancelled, cancel := context.WithCancel(ctx)
 	cancel()
@@ -311,6 +312,15 @@ func TestResolveFileSearchOpensOnlyTheRequestedRevisionAndRespectsDeletion(t *te
 	if _, err := runtime.history.Delete(ctx, token, documentID, &second.Revision.RevisionID); err != nil {
 		t.Fatal(err)
 	}
+	// A concurrent publication can win while this click is extracting an old
+	// revision. The repair must converge without rolling back its checkpoint.
+	newer := workspacesearch.ProjectionCheckpoint{BusinessOutboxRowID: 42}
+	repository.onOpen = func() {
+		repository.onOpen = nil
+		if err := runtime.search.RebuildProjection(ctx, sources, newer, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
 	raw, err := json.Marshal(contracts.SearchResolveRequest{ContractVersion: "1.0", Scope: "current", Hit: current})
 	if err != nil {
 		t.Fatal(err)
@@ -321,11 +331,30 @@ func TestResolveFileSearchOpensOnlyTheRequestedRevisionAndRespectsDeletion(t *te
 	if hits := querySearch(t, runtime.search, "present"); len(hits) != 0 {
 		t.Fatalf("deleted file stayed in current results: %#v", hits)
 	}
+	if state, err := runtime.search.ProjectionSnapshot(ctx); err != nil || state.Checkpoint != newer {
+		t.Fatalf("replaced the newer publication's checkpoint: %#v, %v", state, err)
+	}
 	history, err = runtime.search.Query(ctx, historyRequest)
 	if err != nil || len(history.Hits) != 1 || history.Hits[0].SourceRevision != first.Revision.RevisionID {
 		t.Fatalf("refresh lost the historical revision: %#v, %v", history, err)
 	}
 	assertSearchMetadata(t, history.Hits[0].Metadata, map[string]any{"documentStatus": "deleted"})
+	repository.onOpen = func() {
+		if err := runtime.search.RebuildProjection(ctx, sources, newer, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := runtime.resolveWorkspaceSearchHit(ctx, nil, raw); err == nil || err.Error() != "workspace_search.busy" {
+		t.Fatalf("unbounded contention did not surface as busy: %v", err)
+	}
+	repository.onOpen = nil
+	if err := runtime.search.Invalidate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runtime.resolveWorkspaceSearchHit(ctx, nil, raw); err == nil ||
+		err.Error() != "workspace_search.restore_rebuild_required" {
+		t.Fatalf("resolved across a restore boundary: %v", err)
+	}
 }
 
 func TestFileExtractionErrorCodeRoundTripsWithoutIndexingFailedContent(t *testing.T) {
@@ -454,12 +483,16 @@ type unavailableOpenRepository struct {
 	objectrepo.Repository
 	unavailable bool
 	opened      []objectrepo.ObjectID
+	onOpen      func()
 }
 
 func (repository *unavailableOpenRepository) Open(
 	ctx context.Context, id objectrepo.ObjectID,
 ) (io.ReadCloser, error) {
 	repository.opened = append(repository.opened, id)
+	if repository.onOpen != nil {
+		repository.onOpen()
+	}
 	if repository.unavailable {
 		return nil, objectrepo.ErrNotFound
 	}

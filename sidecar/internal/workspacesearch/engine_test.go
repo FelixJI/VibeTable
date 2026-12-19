@@ -827,12 +827,12 @@ func TestOpenMigratesV1ExtractionCorpusToRebuildRequired(t *testing.T) {
 		t.Fatal(err)
 	}
 	if status.State != "degraded" || status.ErrorCode == nil ||
-		*status.ErrorCode != restoreRebuildRequiredCode {
+		*status.ErrorCode != RestoreRebuildRequiredCode {
 		t.Fatalf("migrated status = %#v", status)
 	}
 	if _, err := migrated.Query(
 		context.Background(), request("合同"),
-	); err == nil || !strings.Contains(err.Error(), restoreRebuildRequiredCode) {
+	); err == nil || !strings.Contains(err.Error(), RestoreRebuildRequiredCode) {
 		t.Fatalf("stale v1 body stayed queryable: %v", err)
 	}
 

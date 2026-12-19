@@ -26,7 +26,7 @@ import (
 
 const ContractVersion = "1.0"
 
-const restoreRebuildRequiredCode = "workspace_search.restore_rebuild_required"
+const RestoreRebuildRequiredCode = "workspace_search.restore_rebuild_required"
 
 type SourceDocument struct {
 	Kind           string
@@ -631,7 +631,7 @@ func (engine *Engine) Status(ctx context.Context) (contracts.SearchStatus, error
 		return contracts.SearchStatus{}, err
 	}
 	if rebuildRequired {
-		code := restoreRebuildRequiredCode
+		code := RestoreRebuildRequiredCode
 		return contracts.SearchStatus{
 			State: "degraded", Generation: generation, Processed: total,
 			Total: &total, ErrorCode: &code,
@@ -703,7 +703,7 @@ func (engine *Engine) Query(
 		return Result{}, err
 	}
 	if rebuildRequired {
-		return Result{}, &Error{Code: restoreRebuildRequiredCode}
+		return Result{}, &Error{Code: RestoreRebuildRequiredCode}
 	}
 	offset := 0
 	var fingerprint string
