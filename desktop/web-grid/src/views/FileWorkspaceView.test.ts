@@ -187,6 +187,40 @@ describe("FileWorkspaceView", () => {
     wrapper.unmount();
   });
 
+  it("does not carry a late folder creation into another workspace", async () => {
+    const session = useWorkspaceSessionStore();
+    session.configureCapabilities(["workspace.session.v2", "fileHistory.tree.v2"]);
+    session.activeWorkspaceId = "11111111-1111-4111-8111-111111111111";
+    session.writable = true;
+    let finish!: () => void;
+    const pending = new Promise<void>(resolve => { finish = resolve; });
+    const request = vi.fn().mockResolvedValueOnce({ folders: [] })
+      .mockReturnValueOnce(pending).mockResolvedValue({ folders: ["current"] });
+    setWorkspaceV2UiPort({ request });
+    const wrapper = mount(FileWorkspaceView);
+    try {
+      await flushPromises();
+      await wrapper.findAll("button").find(button => button.text() === "新建文件夹")!.trigger("click");
+      await flushPromises();
+      const modal = new DOMWrapper(document.body);
+      await modal.get('input[placeholder="文件夹名称"]').setValue("prior");
+      await modal.findAll("button").find(button => button.text() === "新建文件夹")!.trigger("click");
+      expect(request.mock.calls.at(-1)?.[0]).toEqual({
+        method: "fileHistory.organize", params: { folder: "prior", entries: [] },
+      });
+      session.activeWorkspaceId = "22222222-2222-4222-8222-222222222222";
+      await flushPromises();
+      finish();
+      await flushPromises();
+      const folders = wrapper.findAllComponents(NSelect).find(select => select.classes().includes("destination-folder"))!;
+      expect(folders.props("value")).toBe("/");
+      expect(folders.props("options")).not.toContainEqual({ label: "prior", value: "prior" });
+      expect(wrapper.text()).not.toContain("已创建文件夹");
+    } finally {
+      wrapper.unmount();
+    }
+  });
+
   it("keeps the last valid folders after a malformed refresh", async () => {
     const session = useWorkspaceSessionStore();
     session.configureCapabilities(["workspace.session.v2", "fileHistory.tree.v2"]);
@@ -246,6 +280,41 @@ describe("FileWorkspaceView", () => {
       documentId: selected.documentId, expectedPath: selected.relativePath, expectedRevisionId: selected.effectiveRevisionId,
     }] } };
     expect(request.mock.calls.slice(-2)).toEqual([[move], [move]]);
+    wrapper.unmount();
+  });
+
+  it("retires a pending cut check without moving files across workspace epochs", async () => {
+    let finish!: (value: { count: number }) => void;
+    const check = new Promise<{ count: number }>(resolve => { finish = resolve; });
+    const clipboard = vi.spyOn(useHostBridge(), "request")
+      .mockResolvedValueOnce({ count: 1 }).mockReturnValueOnce(check).mockResolvedValue({ count: 1 });
+    const session = useWorkspaceSessionStore();
+    session.configureCapabilities(["workspace.session.v2", "fileHistory.tree.v2"]);
+    session.activeWorkspaceId = "11111111-1111-4111-8111-111111111111";
+    session.writable = true;
+    const request = vi.fn().mockResolvedValue({ folders: [] });
+    setWorkspaceV2UiPort({ request });
+    const wrapper = mount(FileWorkspaceView);
+    const store = useDocumentWorkspaceStore();
+    store.setEntries([entry({
+      documentId: session.activeWorkspaceId, entryHandle: "selected", displayName: "draft.txt",
+      capabilities: ["unlink"], effectiveRevisionId: "22222222-2222-4222-8222-222222222222",
+    })]);
+    store.selectAt(0);
+    await flushPromises();
+    await wrapper.trigger("keydown", { ctrlKey: true, key: "x" });
+    await flushPromises();
+    await wrapper.trigger("keydown", { ctrlKey: true, key: "v" });
+    expect(clipboard.mock.calls.at(-1)?.[1]).toEqual({ action: "checkCut", handles: [] });
+    session.sessionEpoch++;
+    await wrapper.trigger("keydown", { ctrlKey: true, key: "v" });
+    await flushPromises();
+    expect(wrapper.text()).toContain("已粘贴 1 个文件");
+    finish({ count: 1 });
+    await flushPromises();
+    expect(clipboard).toHaveBeenCalledTimes(3);
+    expect(request.mock.calls.some(([message]) => message.method === "fileHistory.organize")).toBe(false);
+    expect(wrapper.text()).toContain("已粘贴 1 个文件");
     wrapper.unmount();
   });
 
@@ -849,6 +918,88 @@ describe("FileWorkspaceView", () => {
         expectedEffectiveRevisionId: "22222222-2222-4222-8222-222222222222",
       },
     }]);
+  });
+
+  it("submits a pending file search once on Enter or refresh, ignoring IME confirmation", async () => {
+    vi.useFakeTimers();
+    const store = useDocumentWorkspaceStore();
+    const wrapper = mount(FileWorkspaceView);
+    store.setPage([], "previous", 1, false);
+    const input = wrapper.get(".file-search input");
+    await input.setValue("发票");
+    await input.trigger("keydown", { key: "Enter", isComposing: true });
+    expect(wrapper.emitted("intent")).toHaveLength(1);
+    expect(wrapper.find('[data-testid="document-load-more"]').exists()).toBe(false);
+    await input.trigger("keydown", { key: "Enter" });
+    expect(wrapper.emitted("intent")).toHaveLength(2);
+    vi.advanceTimersByTime(300);
+    await input.setValue("收据");
+    await wrapper.get('[data-testid="document-refresh"]').trigger("click");
+    vi.advanceTimersByTime(300);
+    expect(wrapper.emitted("intent")).toHaveLength(3);
+    expect(wrapper.emitted("intent")?.at(-1)?.[0]).toMatchObject({
+      query: { cursor: null, filters: expect.arrayContaining([{ field: "displayName", operator: "contains", value: "收据" }]) },
+    });
+    wrapper.unmount();
+  });
+
+  it("shows invalid byte values, normalizes extensions and offers recovery for empty filters", async () => {
+    const wrapper = mount(FileWorkspaceView);
+    await wrapper.get('[data-testid="file-filter-toggle"]').trigger("click");
+    const field = wrapper.getComponent('[data-testid="file-filter-field"]') as VueWrapper;
+    field.vm.$emit("update:value", "sizeBytes");
+    await wrapper.vm.$nextTick();
+    const input = wrapper.get('[data-testid="file-filter-value"] input');
+    for (const bad of ["-1", "0.5", "1e4", "9007199254740992"]) {
+      await input.setValue(bad);
+      await wrapper.get('[data-testid="file-filter-add"]').trigger("click");
+      expect(wrapper.get('[role="alert"]').text()).toContain("整数");
+      expect(wrapper.emitted("intent")).toHaveLength(1);
+    }
+    field.vm.$emit("update:value", "extension");
+    await wrapper.vm.$nextTick();
+    await input.setValue(" .PDF ");
+    await wrapper.get('[data-testid="file-filter-add"]').trigger("click");
+    expect(wrapper.emitted("intent")?.at(-1)?.[0]).toMatchObject({
+      query: { filters: [{ field: "extension", operator: "eq", value: "pdf" }] },
+    });
+    useDocumentWorkspaceStore().setEntries([]);
+    await wrapper.vm.$nextTick();
+    expect(wrapper.get(".file-empty").text()).toContain("没有匹配的文件");
+    await wrapper.get(".file-empty button").trigger("click");
+    expect(wrapper.find('[data-testid="file-filter-chip-0"]').exists()).toBe(false);
+    expect(wrapper.emitted("intent")?.at(-1)?.[0]).toMatchObject({
+      query: { filters: [{ field: "status", operator: "eq", value: "active" }] },
+    });
+    wrapper.unmount();
+  });
+
+  it("constrains status and revision filters and labels the selected UTC instant", async () => {
+    const wrapper = mount(FileWorkspaceView);
+    await wrapper.get('[data-testid="file-filter-toggle"]').trigger("click");
+    const field = wrapper.getComponent('[data-testid="file-filter-field"]') as VueWrapper;
+    const add = wrapper.get('[data-testid="file-filter-add"]');
+    field.vm.$emit("update:value", "status");
+    await wrapper.vm.$nextTick();
+    const status = wrapper.getComponent('[data-testid="file-filter-value"]') as VueWrapper;
+    status.vm.$emit("update:value", "deleted");
+    await add.trigger("click");
+    expect(wrapper.get('[data-testid="file-filter-chip-0"]').text()).toContain("已删除");
+    field.vm.$emit("update:value", "effectiveRevisionCreatedAt");
+    await wrapper.vm.$nextTick();
+    await add.trigger("click");
+    expect(wrapper.get('[role="alert"]').text()).toContain("UTC");
+    (wrapper.getComponent('[data-testid="file-filter-operator"]') as VueWrapper).vm.$emit("update:value", "before");
+    await wrapper.get('input[type="datetime-local"]').setValue("2026-08-12T11:27:45");
+    await add.trigger("click");
+    expect(wrapper.get('[data-testid="file-filter-chip-1"]').text()).toContain("2026-08-12 11:27:45 UTC");
+    expect(wrapper.emitted("intent")?.at(-1)?.[0]).toMatchObject({
+      query: { filters: [
+        { field: "status", operator: "eq", value: "deleted" },
+        { field: "effectiveRevisionCreatedAt", operator: "before", value: "2026-08-12T11:27:45.000Z" },
+      ] },
+    });
+    wrapper.unmount();
   });
 
   it("builds typed metadata queries, debounces search, and preserves pagination cursors", async () => {

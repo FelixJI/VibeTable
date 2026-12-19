@@ -10617,7 +10617,13 @@ async function scenario18(page, recorder, _network, runtime) {
   const openedWord = page.locator('[data-testid^="document-row-"]').filter({ hasText: "search-visible.docx" });
   await openedWord.waitFor({ state: "visible", timeout: 30_000 });
   recorder.check("OOXML SearchHit opens the same authority file identity through the real UI",
-    await openedWord.count() === 1);
+    await openedWord.count() === 1 && await page.getByTestId("file-location").isVisible());
+  await page.getByTestId("file-location-return").click();
+  const otherFile = page.locator('[data-testid^="document-row-"]').filter({ hasText: "search-visible.xlsx" });
+  await otherFile.waitFor({ state: "visible", timeout: 30_000 });
+  recorder.check("returning from a located file restores the file browser",
+    await page.getByTestId("file-query-builder").isVisible()
+      && await openedWord.isVisible() && !await page.getByTestId("file-location").isVisible());
   await page.getByTestId("nav-search").click();
   await workspace.waitFor({ state: "visible", timeout: 30_000 });
   await page.getByTestId("workspace-search-input").locator("input").fill("SENTINEL-UNREFERENCED-STRING");

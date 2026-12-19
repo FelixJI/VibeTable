@@ -52,6 +52,25 @@ describe("WorkspaceSearchView", () => {
     setWorkspaceV2UiPort(null);
   });
 
+  it("does not announce zero results before a successful submission or after clearing", async () => {
+    const request = vi.fn(async (action: { method: string }) =>
+      action.method === "workspaceSearch.status" ? readyStatus :
+        { hits: [], nextCursor: null, generation: 4 });
+    setWorkspaceV2UiPort({ request: request as WorkspaceV2UiPort["request"] });
+    const wrapper = mount(WorkspaceSearchView, { global: { plugins: [createPinia()] } });
+    const input = wrapper.get('[data-testid="workspace-search-input"] input');
+    await input.setValue("order");
+    expect(wrapper.text()).not.toContain("没有匹配结果");
+    expect(request).toHaveBeenCalledOnce();
+    await wrapper.get("form").trigger("submit");
+    await flushPromises();
+    expect(wrapper.text()).toContain("没有匹配结果");
+    await input.setValue("   ");
+    expect(wrapper.find(".empty-state--initial").exists()).toBe(true);
+    expect(wrapper.text()).not.toContain("没有匹配结果");
+    wrapper.unmount();
+  });
+
   it("searches, renders all source kinds, opens a result, and appends the next page", async () => {
     let queryCount = 0;
     const request = vi.fn(async (action: { method: string }) => {
@@ -104,7 +123,9 @@ describe("WorkspaceSearchView", () => {
 
   it("distinguishes limited extraction from complete indexing without rendering source markup", async () => {
     setWorkspaceV2UiPort({
-      request: vi.fn(async () => readyStatus) as WorkspaceV2UiPort["request"],
+      request: vi.fn(async (action: { method: string }) =>
+        action.method === "workspaceSearch.status" ? readyStatus :
+          { hits: [], nextCursor: null, generation: 4 }) as WorkspaceV2UiPort["request"],
     });
     const wrapper = mount(WorkspaceSearchView, { global: { plugins: [createPinia()] } });
     const store = useWorkspaceSearchStore();
@@ -124,10 +145,10 @@ describe("WorkspaceSearchView", () => {
     expect(wrapper.findAll('[data-testid="workspace-search-coverage-warning"]')).toHaveLength(1);
     expect(wrapper.text()).toContain("正文提取范围受限");
     expect(wrapper.find("script").exists()).toBe(false);
-    store.hits = [];
     store.query = "no match";
+    await store.search();
     await wrapper.vm.$nextTick();
-    expect(wrapper.get(".empty-state").text()).toContain("没有命中不代表受限文件没有文字");
+    expect(wrapper.get(".empty-state").text()).toContain("未能提取的正文");
     wrapper.unmount();
   });
   it("re-resolves an Enter-opened stale hit when authority replaces the focused result", async () => {
@@ -154,7 +175,7 @@ describe("WorkspaceSearchView", () => {
       props: {
         onOpen: async (indexedHit: SearchHit) => {
           const store = useWorkspaceSearchStore();
-          if (await store.resolveHit(indexedHit) === null) notifyStale();
+          if ((await store.resolveHit(indexedHit))?.status === "stale") notifyStale();
         },
       },
     });
@@ -223,7 +244,149 @@ describe("WorkspaceSearchView", () => {
     wrapper.unmount();
   });
 
-  it("shows progress, stable errors, empty results, and switches rebuild to cancel", async () => {
+  it("keeps highlights as text, distinguishes deleted revisions and avoids repeating the title", async () => {
+    setWorkspaceV2UiPort({ request: vi.fn(async () => readyStatus) as WorkspaceV2UiPort["request"] });
+    const wrapper = mount(WorkspaceSearchView, { global: { plugins: [createPinia()] } });
+    const store = useWorkspaceSearchStore();
+    store.scope = "history";
+    store.hits = [
+      {
+        ...hit("file", "old"),
+        title: "Quarterly [Q1].pdf", highlights: ["[q1]"],
+        snippet: "Quarterly [Q1].pdf",
+        metadata: [{ key: "documentStatus", value: "deleted" }, { key: "formalVersion", value: 2 }],
+      },
+      {
+        ...hit("file", "markup"), highlights: ["<script>"], snippet: "prefix <script> body",
+        revisionTime: "invalid", metadata: [{ key: "extractionStatus", value: "future" }],
+      },
+    ];
+    await flushPromises();
+    const [first, second] = wrapper.findAll(".result-card");
+    expect(first!.get("mark").text()).toBe("[Q1]");
+    expect(first!.find(".result-snippet").exists()).toBe(false);
+    expect(first!.text()).toContain("已删除");
+    expect(first!.text()).toContain("版本 2");
+    expect(second!.get("mark").text()).toBe("<script>");
+    expect(second!.find("script").exists()).toBe(false);
+    expect(second!.text()).not.toContain("workspaceSearch.");
+    expect(second!.find("time").exists()).toBe(false);
+    expect(second!.text()).toContain("修订版本");
+    setLocale("en-US");
+    await wrapper.vm.$nextTick();
+    expect(first!.text()).toContain("Deleted");
+    expect(first!.text()).toContain("Version 2");
+    wrapper.unmount();
+  });
+
+  it("navigates between the input and results without stealing IME keys or repeating an open", async () => {
+    setWorkspaceV2UiPort({ request: vi.fn(async () => readyStatus) as WorkspaceV2UiPort["request"] });
+    const wrapper = mount(WorkspaceSearchView, { attachTo: document.body, global: { plugins: [createPinia()] } });
+    const store = useWorkspaceSearchStore();
+    store.hits = [hit("record", "one"), hit("file", "two")];
+    await flushPromises();
+    const input = wrapper.get<HTMLInputElement>('[data-testid="workspace-search-input"] input');
+    const [first, second] = wrapper.findAll(".result-card");
+    input.element.focus();
+    await input.trigger("keydown", { key: "ArrowDown", isComposing: true });
+    expect(document.activeElement).toBe(input.element);
+    await input.trigger("keydown", { key: "ArrowDown" });
+    expect(document.activeElement).toBe(first!.element);
+    await first!.trigger("keydown", { key: "ArrowDown" });
+    expect(document.activeElement).toBe(second!.element);
+    await second!.trigger("keydown", { key: "Enter", repeat: true });
+    store.resolvingHitId = "two";
+    await wrapper.vm.$nextTick();
+    expect(second!.text()).toContain("正在打开");
+    await second!.trigger("click");
+    expect(wrapper.emitted("open")).toBeUndefined();
+    await second!.trigger("keydown", { key: "ArrowUp" });
+    await first!.trigger("keydown", { key: "ArrowUp" });
+    expect(document.activeElement).toBe(input.element);
+    wrapper.unmount();
+  });
+
+  it("validates impossible AND ranges, allows OR and clears filters without losing the search", async () => {
+    const request = vi.fn(async () => readyStatus);
+    setWorkspaceV2UiPort({ request: request as WorkspaceV2UiPort["request"] });
+    const wrapper = mount(WorkspaceSearchView, { global: { plugins: [createPinia()] } });
+    const store = useWorkspaceSearchStore();
+    store.query = "发票";
+    store.scope = "history";
+    store.setFilter("sizeBytes", "gte", 100);
+    store.setFilter("sizeBytes", "lte", 0);
+    await wrapper.vm.$nextTick();
+    expect(wrapper.get('[role="alert"]').text()).toContain("最小字节数");
+    await wrapper.get("form").trigger("submit");
+    expect(request).toHaveBeenCalledOnce();
+    store.logic = "or";
+    expect(store.canSearch).toBe(true);
+    store.logic = "and";
+    store.setFilter("sizeBytes", "gte", null);
+    const dates = wrapper.findAll<HTMLInputElement>('input[type="datetime-local"]');
+    await dates[0]!.setValue("2026-10-02T02:00");
+    await dates[1]!.setValue("2026-10-02T02:00");
+    expect(wrapper.get('[role="alert"]').text()).toContain("结束时间");
+    await dates[1]!.setValue("");
+    expect(store.canSearch).toBe(true);
+    expect(wrapper.get(".filter-count").text()).toBe("2");
+    await wrapper.get('[data-testid="workspace-search-clear-filters"]').trigger("click");
+    expect(store.filters).toEqual([]);
+    expect(store.scope).toBe("history");
+    expect(store.query).toBe("发票");
+    expect(wrapper.find(".filter-count").exists()).toBe(false);
+    wrapper.unmount();
+  });
+
+  it("recovers a stale cursor from the first page without losing the terms", async () => {
+    const request = vi.fn().mockResolvedValueOnce(readyStatus)
+      .mockResolvedValueOnce({ hits: [hit("file", "old")], nextCursor: "old", generation: 4 })
+      .mockRejectedValueOnce(new Error("workspace_search.cursor_stale"))
+      .mockResolvedValueOnce({ hits: [hit("file", "fresh")], nextCursor: null, generation: 5 });
+    setWorkspaceV2UiPort({ request: request as WorkspaceV2UiPort["request"] });
+    const wrapper = mount(WorkspaceSearchView, { global: { plugins: [createPinia()] } });
+    const store = useWorkspaceSearchStore();
+    store.query = "orders";
+    await store.search();
+    await wrapper.get('[data-testid="workspace-search-more"]').trigger("click");
+    await flushPromises();
+    expect(wrapper.get('[role="alert"]').text()).toContain("索引已更新");
+    expect(wrapper.find('[data-testid="workspace-search-more"]').exists()).toBe(false);
+    await wrapper.get('[data-testid="workspace-search-retry"]').trigger("click");
+    await flushPromises();
+    expect(request).toHaveBeenLastCalledWith(expect.objectContaining({
+      params: expect.objectContaining({ query: "orders", cursor: null }),
+    }));
+    expect(wrapper.find('[role="alert"]').exists()).toBe(false);
+    expect(wrapper.get(".result-card").text()).toContain("file-fresh");
+    wrapper.unmount();
+  });
+
+  it("separates pending indexing from empty results and hides raw bridge errors", async () => {
+    const request = vi.fn().mockResolvedValueOnce(readyStatus).mockRejectedValueOnce(Error("private/path/details"));
+    setWorkspaceV2UiPort({ request });
+    const wrapper = mount(WorkspaceSearchView, { global: { plugins: [createPinia()] } });
+    const store = useWorkspaceSearchStore();
+    await flushPromises();
+    store.query = "合同";
+    store.scope = "history";
+    await wrapper.vm.$nextTick();
+    expect(wrapper.text()).toContain("按 Enter 应用当前搜索条件");
+    expect(wrapper.text()).toContain("保留的历史版本");
+    store.status = { ...readyStatus, state: "building", total: null };
+    store.completed = true;
+    await wrapper.vm.$nextTick();
+    expect(wrapper.text()).toContain("索引完成后");
+    expect(wrapper.text()).not.toContain("没有匹配结果");
+    expect(wrapper.find(".n-progress").exists()).toBe(false);
+    store.status = readyStatus;
+    await store.search();
+    expect(wrapper.get('[role="alert"]').text()).toContain("请稍后重试");
+    expect(wrapper.text()).not.toContain("private/path/details");
+    wrapper.unmount();
+  });
+
+  it("reflects background indexing, handles cancellation and exposes useful recovery messages", async () => {
     setWorkspaceV2UiPort({
       request: vi.fn(async () => readyStatus) as WorkspaceV2UiPort["request"],
     });
@@ -234,25 +397,26 @@ describe("WorkspaceSearchView", () => {
     const rebuild = vi.spyOn(store, "rebuild").mockResolvedValue();
     const cancel = vi.spyOn(store, "cancelRebuild").mockResolvedValue();
 
+    await wrapper.get('[data-testid="workspace-search-rebuild"]').trigger("click");
+    expect(rebuild).toHaveBeenCalledOnce();
     store.status = { ...readyStatus, state: "building", processed: 3, total: 4 };
-    store.errorCode = "workspace_search.busy";
+    store.requestFailure = "workspace_search.busy";
     await wrapper.vm.$nextTick();
     expect(wrapper.get('[role="alert"]').text()).toContain("workspace_search.busy");
     expect(wrapper.find(".n-progress").exists()).toBe(true);
 
-    await wrapper.get('[data-testid="workspace-search-rebuild"]').trigger("click");
-    expect(rebuild).toHaveBeenCalledOnce();
-    store.rebuilding = true;
-    await wrapper.vm.$nextTick();
-    await wrapper.get('[data-testid="workspace-search-rebuild"]').trigger("click");
+    await wrapper.get('[data-testid="workspace-search-cancel"]').trigger("click");
     expect(cancel).toHaveBeenCalledOnce();
 
-    store.rebuilding = false;
-    store.status = { ...readyStatus, state: "ready", total: null };
-    store.errorCode = null;
-    store.query = "no match";
-    await wrapper.vm.$nextTick();
-    expect(wrapper.get(".empty-state").text()).toContain("没有匹配结果");
+    store.requestFailure = null;
+    for (const [code, hint] of [
+      ["cancelled", "已取消"], ["corrupt", "重建本地索引"], ["disk_full", "磁盘空间不足"],
+      ["hit_missing", "已失效"], ["target_mismatch", "无法确认"], ["other", "稍后重试"],
+    ] as const) {
+      store.status = { ...readyStatus, state: "degraded", errorCode: `workspace_search.${code}` };
+      await wrapper.vm.$nextTick();
+      expect(wrapper.get('[role="alert"]').text()).toContain(hint);
+    }
     wrapper.unmount();
   });
 });

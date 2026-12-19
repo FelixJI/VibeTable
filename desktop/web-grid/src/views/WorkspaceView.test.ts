@@ -5438,6 +5438,97 @@ describe("WorkspaceView", () => {
     }
   });
 
+  it("opens only the requested file, retries that identity and restores the browser query on return", async () => {
+    const { bridge, posted, emit } = makeRecordingBridge();
+    setHostBridgeForTesting(bridge);
+    const documents = useDocumentWorkspaceStore();
+    documents.setQuery("previous");
+    useUiStore().navigate("search");
+    const wrapper = mountView();
+    await flushPromises();
+    const documentId = "11111111-1111-4111-8111-111111111111";
+    const indexed = {
+      contractVersion: "1.0", hitId: "file", kind: "file", canonicalId: documentId, title: "notes.txt",
+      snippet: null, highlights: [], sourceRevision: "revision", revisionTime: "2026-08-12T00:00:00Z",
+      score: 1, metadata: [],
+      openTarget: { kind: "file", tableId: null, recordId: null, fieldId: null, documentId },
+    };
+    setWorkspaceV2UiPort({ request: vi.fn().mockResolvedValue({ status: "current", hit: indexed }) });
+    wrapper.getComponent({ name: "WorkspaceSearchView" }).vm.$emit("open", indexed);
+    await flushPromises();
+    const reads = () => posted.filter(item => item.type === "document.listRequested");
+    expect(reads()).toHaveLength(1);
+    const initial = reads()[0]!;
+    expect(initial.payload).toMatchObject({
+      query: { filters: [{ field: "documentId", operator: "eq", value: documentId }], limit: 1 },
+    });
+    emit({ type: "document.listLoaded", requestId: initial.requestId, payload: { entries: null } });
+    await flushPromises();
+    expect(documents.phase).toBe("failed");
+    await wrapper.get('[data-testid="file-location-retry"]').trigger("click");
+    await flushPromises();
+    expect(reads()).toHaveLength(2);
+    expect(reads()[1]!.payload).toEqual(initial.payload);
+    const entry = {
+      documentId, entryHandle: "selected", displayName: "notes.txt", relativePath: "notes.txt", extension: "txt",
+      mimeType: "text/plain", sizeBytes: 1, status: "active", availability: "available",
+      effectiveRevisionId: indexed.sourceRevision, effectiveRevisionCreatedAt: indexed.revisionTime,
+      formalVersion: 1, capabilities: ["history"],
+    };
+    emit({ type: "document.listLoaded", requestId: reads()[1]!.requestId,
+      payload: { entries: [entry], nextCursor: null, topologyRevision: 4 } });
+    await flushPromises();
+    expect(documents.primaryHandle).toBe("selected");
+    expect(wrapper.get('[data-testid="file-location"]').text()).toContain("notes.txt");
+    await wrapper.get('[data-testid="file-location-return"]').trigger("click");
+    await flushPromises();
+    expect(reads()).toHaveLength(3);
+    expect(reads()[2]!.payload).toMatchObject({
+      query: { filters: [{ field: "displayName", operator: "contains", value: "previous" }] },
+    });
+    expect(wrapper.find('[data-testid="file-location"]').exists()).toBe(false);
+    emit({ type: "document.listLoaded", requestId: reads()[2]!.requestId,
+      payload: { entries: [], nextCursor: null, topologyRevision: 5 } });
+    await flushPromises();
+    expect(documents.entries).toEqual([]);
+    expect(documents.primaryHandle).toBeNull();
+    expect(wrapper.find(".file-body[inert]").exists()).toBe(false);
+  });
+
+  it("does not redirect after leaving and reopening search during an authority check", async () => {
+    const { bridge, posted } = makeRecordingBridge();
+    setHostBridgeForTesting(bridge);
+    const ui = useUiStore();
+    const workspace = useWorkspaceStore();
+    workspace.setOpened([{ collection: "orders" }, { collection: "customers" }], { orders: "订单", customers: "客户" });
+    workspace.selectTable("customers");
+    ui.navigate("search");
+    const wrapper = mountView();
+    await flushPromises();
+    let answer!: (value: unknown) => void;
+    const pending = new Promise(resolve => { answer = resolve; });
+    const request = vi.fn().mockReturnValueOnce(pending).mockResolvedValue({
+      state: "ready", generation: 1, checkpoint: null, processed: 0, total: 0, errorCode: null,
+    });
+    setWorkspaceV2UiPort({ request });
+    const indexed = {
+      contractVersion: "1.0", hitId: "order", kind: "record", canonicalId: "order-1", title: "订单",
+      snippet: null, highlights: [], sourceRevision: "v1", revisionTime: "2026-08-12T00:00:00Z", score: 1, metadata: [],
+      openTarget: { kind: "record", tableId: "orders", recordId: "row", fieldId: null, documentId: null },
+    };
+    wrapper.getComponent({ name: "WorkspaceSearchView" }).vm.$emit("open", indexed);
+    expect(request).toHaveBeenCalledWith(expect.objectContaining({ method: "workspaceSearch.resolveHit" }));
+    ui.navigate("settings");
+    ui.navigate("search");
+    posted.length = 0;
+    answer({ status: "current", hit: indexed });
+    await flushPromises();
+    expect(ui.activeView).toBe("search");
+    expect(workspace.currentTable).toBe("customers");
+    expect(posted.filter(item => item.type === "table.selected")).toEqual([]);
+    wrapper.unmount();
+  });
+
   it.each(["orders", "customers"])("opens revalidated search content from %s without reselecting the target table", async initial => {
     const { bridge, posted } = makeRecordingBridge();
     setHostBridgeForTesting(bridge);

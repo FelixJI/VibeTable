@@ -1,4 +1,4 @@
-import { computed, ref } from "vue";
+import { computed, ref, shallowRef } from "vue";
 import { defineStore } from "pinia";
 import type { DocumentDiffCompletedPayload, DocumentDiffChange, DocumentDiffChangePageResult, DocumentDiffExportResult } from "@/contracts";
 import { registerWorkspaceEpochReset } from "@/stores/workspaceSessionStore";
@@ -51,8 +51,8 @@ export type DocumentDiffExportOutcome = Exclude<DocumentDiffExportResult, { outc
 
 export const useDocumentWorkspaceStore = defineStore("documentWorkspace", () => {
   const phase = ref<DocumentWorkspacePhase>("idle");
-  const entries = ref<readonly DocumentEntry[]>([]);
-  const documentLabels = ref<Readonly<Record<string, string>>>({});
+  const entries = shallowRef<readonly DocumentEntry[]>([]);
+  const documentLabels = shallowRef<Readonly<Record<string, string>>>({});
   const nextCursor = ref<string | null>(null);
   const topologyRevision = ref<number | null>(null);
   const selectedHandles = ref<readonly string[]>([]);
@@ -64,7 +64,6 @@ export const useDocumentWorkspaceStore = defineStore("documentWorkspace", () => 
   const lastErrorCode = ref<string | null>(null);
   const retryImport = ref(false);
   const query = ref("");
-  const authorityFilter = ref<DocumentAuthority>("workspace");
   const diffPhase = ref<DocumentDiffPhase>("idle");
   const diffResult = ref<DocumentDiffCompletedPayload | null>(null);
   const diffChanges = ref<readonly DocumentDiffChange[]>([]);
@@ -96,28 +95,7 @@ export const useDocumentWorkspaceStore = defineStore("documentWorkspace", () => 
     diffExportError.value = null;
   }
 
-  registerWorkspaceEpochReset("document-workspace", () => {
-    phase.value = "idle";
-    entries.value = [];
-    documentLabels.value = {};
-    nextCursor.value = null;
-    topologyRevision.value = null;
-    query.value = "";
-    lastError.value = null;
-    lastErrorCode.value = null;
-    retryImport.value = false;
-    selectedHandles.value = [];
-    primaryHandle.value = null;
-    selectionAnchor.value = null;
-    inspectorTab.value = "preview";
-    resetDiff();
-  });
-
-  const visibleEntries = computed(() => {
-    return entries.value.filter(
-      (entry) => entry.authority === authorityFilter.value,
-    );
-  });
+  registerWorkspaceEpochReset("document-workspace", clear);
 
   const primaryEntry = computed(
     () => entries.value.find((entry) => entry.entryHandle === primaryHandle.value) ?? null,
@@ -132,9 +110,15 @@ export const useDocumentWorkspaceStore = defineStore("documentWorkspace", () => 
     }
   }
 
-  function beginLoad(): void {
+  function beginLoad(options: { clearPage?: boolean } = {}): void {
     resetDiff();
     phase.value = "loading";
+    if (options.clearPage) {
+      clearSelection();
+      entries.value = [];
+      nextCursor.value = null;
+      topologyRevision.value = null;
+    }
     lastError.value = null;
     lastErrorCode.value = null;
     retryImport.value = false;
@@ -172,12 +156,12 @@ export const useDocumentWorkspaceStore = defineStore("documentWorkspace", () => 
         const previous = previousByHandle.get(handle);
         if (!previous) return null;
         const current = currentById.get(previous.documentId);
-        return current?.authority === previous.authority ? current.entryHandle : null;
+        return current?.entryHandle ?? null;
       };
       selected = selected.map(rebind).filter((handle): handle is string => handle !== null);
       primary = rebind(primary);
       if (selectionAnchor.value !== null) {
-        anchor = rebind(visibleEntries.value[selectionAnchor.value]?.entryHandle ?? null);
+        anchor = rebind(entries.value[selectionAnchor.value]?.entryHandle ?? null);
       }
     }
     const target = diffTarget.value;
@@ -198,7 +182,7 @@ export const useDocumentWorkspaceStore = defineStore("documentWorkspace", () => 
     selectedHandles.value = selected.filter((handle) => handles.has(handle));
     primaryHandle.value = primary;
     if (preserveSelection) {
-      const index = visibleEntries.value.findIndex((entry) => entry.entryHandle === anchor);
+      const index = entries.value.findIndex((entry) => entry.entryHandle === anchor);
       selectionAnchor.value = index < 0 ? null : index;
     }
     if (!primaryHandle.value || !handles.has(primaryHandle.value)) {
@@ -231,16 +215,12 @@ export const useDocumentWorkspaceStore = defineStore("documentWorkspace", () => 
   }
 
   function setQuery(next: string): void {
+    if (query.value.trim() !== next.trim()) nextCursor.value = null;
     query.value = next;
   }
 
-  function setAuthorityFilter(next: DocumentAuthority): void {
-    authorityFilter.value = next;
-    clearSelection();
-  }
-
   function selectAt(index: number, options: { toggle?: boolean; range?: boolean } = {}): void {
-    const list = visibleEntries.value;
+    const list = entries.value;
     const entry = list[index];
     if (!entry) return;
 
@@ -265,9 +245,9 @@ export const useDocumentWorkspaceStore = defineStore("documentWorkspace", () => 
   }
 
   function selectAllVisible(): void {
-    selectedHandles.value = visibleEntries.value.map((entry) => entry.entryHandle);
-    primaryHandle.value = visibleEntries.value.at(-1)?.entryHandle ?? null;
-    selectionAnchor.value = visibleEntries.value.length ? 0 : null;
+    selectedHandles.value = entries.value.map((entry) => entry.entryHandle);
+    primaryHandle.value = entries.value.at(-1)?.entryHandle ?? null;
+    selectionAnchor.value = entries.value.length ? 0 : null;
     inspectorTab.value = "preview";
   }
 
@@ -436,7 +416,6 @@ export const useDocumentWorkspaceStore = defineStore("documentWorkspace", () => 
     lastErrorCode,
     retryImport,
     query,
-    authorityFilter,
     diffPhase,
     diffResult,
     diffChanges,
@@ -447,14 +426,12 @@ export const useDocumentWorkspaceStore = defineStore("documentWorkspace", () => 
     diffExportBusy,
     diffExportOutcome,
     diffExportError,
-    visibleEntries,
     beginLoad,
     setEntries,
     setPage,
     setFailed,
     removeActiveDocument,
     setQuery,
-    setAuthorityFilter,
     selectAt,
     selectAllVisible,
     clearSelection,

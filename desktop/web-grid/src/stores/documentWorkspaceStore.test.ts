@@ -48,10 +48,15 @@ describe("documentWorkspaceStore", () => {
     expect(store.primaryHandle).toBe("a");
   });
 
-  it("keeps the workspace list provider-neutral", () => {
+  it("keeps the cursor for whitespace changes but discards it when the file name changes", () => {
     const store = useDocumentWorkspaceStore();
-    store.setEntries(entries);
-    expect(store.visibleEntries.map((entry) => entry.entryHandle)).toEqual(["a", "b", "c"]);
+    store.setQuery("report");
+    store.setPage(entries, "next-page", 3, false);
+    store.setQuery(" report ");
+    expect(store.nextCursor).toBe("next-page");
+    store.setQuery("receipt");
+    expect(store.nextCursor).toBeNull();
+    expect(store.entries.map((entry) => entry.entryHandle)).toEqual(["a", "b", "c"]);
   });
 
   it("keeps history closed when the current primary document lacks capability", () => {
@@ -108,8 +113,10 @@ describe("documentWorkspaceStore", () => {
     store.showInspector("history");
     expect(store.inspectorTab).toBe("history");
 
+    store.previewFallback = "retired-document";
     workspaceSession.applySession(session("workspace-b", 2));
 
+    expect(store.previewFallback).toBeNull();
     expect(store.inspectorTab).toBe("preview");
     expect(store.primaryHandle).toBeNull();
     expect(store.entries).toEqual([]);

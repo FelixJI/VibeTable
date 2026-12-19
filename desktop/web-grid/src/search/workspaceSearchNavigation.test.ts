@@ -1,12 +1,12 @@
-import { defineComponent, h, nextTick, onMounted, ref } from "vue";
-import { flushPromises, mount } from "@vue/test-utils";
+import { nextTick, ref } from "vue";
+import { flushPromises } from "@vue/test-utils";
 import { createPinia, setActivePinia } from "pinia";
 import type { HostBridge } from "@/bridge/hostBridge";
 import { setHostBridgeForTesting } from "@/services/bridgeContext";
 import { defaultDocumentQuery, useDocumentWorkspaceService } from "@/services/documentWorkspaceService";
 import { useDocumentWorkspaceStore } from "@/stores/documentWorkspaceStore";
 import { describe, expect, it, vi } from "vitest";
-import type { SearchHit } from "@/contracts/generated/workbench";
+import type { SearchHit, SearchResolveResult } from "@/contracts/generated/workbench";
 import type {
   DocumentEntry,
   DocumentWorkspacePhase,
@@ -60,7 +60,8 @@ function harness(resolved: SearchHit | null) {
   const documents = ref<readonly DocumentEntry[]>([]);
   const phase = ref<DocumentWorkspacePhase>("loading");
   const ports = {
-    resolveHit: vi.fn(async () => resolved),
+    resolveHit: vi.fn(async (): Promise<SearchResolveResult | null> =>
+      resolved ? { status: "current", hit: resolved } : null),
     getDocuments: () => documents.value,
     getDocumentPhase: () => phase.value,
     dispatchDocument: vi.fn(),
@@ -81,7 +82,7 @@ function harness(resolved: SearchHit | null) {
 }
 
 describe("workspace search navigation", () => {
-  it("dispatches the target after the files mount query and selects only its ready handles", async () => {
+  it("keeps only the targeted handles when an earlier list request completes late", async () => {
     setActivePinia(createPinia());
     const store = useDocumentWorkspaceStore();
     const documentId = "11111111-1111-4111-8111-111111111111";
@@ -92,7 +93,6 @@ describe("workspace search navigation", () => {
     setHostBridgeForTesting({ request, on: vi.fn(() => () => undefined) } as unknown as HostBridge);
     const service = useDocumentWorkspaceService();
     const base = harness(null);
-    const showFiles = ref(false);
     const selectDocument = vi.fn((index: number) => store.selectAt(index));
     const navigation = createWorkspaceSearchNavigation({
       ...base.ports,
@@ -101,26 +101,14 @@ describe("workspace search navigation", () => {
       dispatchDocument: service.dispatch,
       selectDocument,
       showDocumentHistory: () => store.showInspector("history"),
-      navigate: () => { showFiles.value = true; },
     });
-    const FilePane = defineComponent({
-      setup() {
-        onMounted(() => {
-          store.setAuthorityFilter("workspace");
-          service.dispatch({
-            type: "document.listRequested", scope: { kind: "global" },
-            authority: "workspace", query: defaultDocumentQuery(),
-          });
-        });
-        return () => null;
-      },
-    });
-    const wrapper = mount(defineComponent({
-      setup: () => () => showFiles.value ? h(FilePane) : null,
-    }));
     try {
+      service.dispatch({
+        type: "document.listRequested", scope: { kind: "global" },
+        authority: "workspace", query: defaultDocumentQuery(),
+      });
       navigation.openDocument(documentId);
-      expect(request).not.toHaveBeenCalled();
+      expect(request).toHaveBeenCalledOnce();
       await nextTick();
       expect(request).toHaveBeenCalledTimes(2);
       expect(request.mock.calls[0]).toEqual([
@@ -147,7 +135,6 @@ describe("workspace search navigation", () => {
       expect(store.entries).toHaveLength(1);
       expect(selectDocument).toHaveBeenCalledOnce();
     } finally {
-      wrapper.unmount();
       setHostBridgeForTesting(null);
     }
   });
@@ -168,7 +155,7 @@ describe("workspace search navigation", () => {
   });
 
   it("retires a file selection while the next search authority read is still pending", async () => {
-    let resolveSearch!: (value: SearchHit | null) => void;
+    let resolveSearch!: (value: SearchResolveResult) => void;
     const h = harness(null);
     h.ports.resolveHit.mockImplementationOnce(() => new Promise((resolve) => {
       resolveSearch = resolve;
@@ -180,7 +167,7 @@ describe("workspace search navigation", () => {
     h.phase.value = "ready";
     await nextTick();
     expect(h.ports.selectDocument).not.toHaveBeenCalled();
-    resolveSearch(hit("record"));
+    resolveSearch({ status: "current", hit: hit("record") });
     await nextSearch;
     expect(h.ports.setLookupNavigation).toHaveBeenCalledOnce();
   });
@@ -305,6 +292,29 @@ describe("workspace search navigation", () => {
     expect(h.ports.readDocumentHistory).not.toHaveBeenCalled();
   });
 
+  it("does not misreport a document read failure as a stale hit or hijack the next list", async () => {
+    const h = harness(hit("file"));
+    await h.navigation.open(hit("file"));
+    h.phase.value = "failed";
+    await nextTick();
+    expect(h.ports.warnStale).not.toHaveBeenCalled();
+    h.documents.value = [document()];
+    h.phase.value = "ready";
+    await nextTick();
+    expect(h.ports.selectDocument).not.toHaveBeenCalled();
+  });
+
+  it("opens the retained history for a deleted file even when the last revision matches", async () => {
+    const last = { ...hit("file"), sourceRevision: "revision-current" };
+    const h = harness(last);
+    await h.navigation.open(last);
+    h.documents.value = [{ ...document(), status: "deleted" }];
+    h.phase.value = "ready";
+    await nextTick();
+    expect(h.ports.readDocumentHistory).toHaveBeenCalledWith("document-1");
+    expect(h.navigation.requestedRevisionId.value).toBe("revision-current");
+  });
+
   it("removes pending file state after an authoritative miss", async () => {
     const h = harness(hit("file"));
     await h.navigation.open(hit("file"));
@@ -325,7 +335,7 @@ describe("workspace search navigation", () => {
     const h = harness(resolved);
     await h.navigation.open(hit(resolved?.kind ?? "record"));
     if (resolved === null) {
-      expect(h.ports.warnStale).toHaveBeenCalledOnce();
+      expect(h.ports.warnStale).not.toHaveBeenCalled();
     } else {
       expect(h.ports.reportInvalid).toHaveBeenCalledOnce();
     }
@@ -333,17 +343,26 @@ describe("workspace search navigation", () => {
     expect(h.ports.dispatchDocument).not.toHaveBeenCalled();
   });
 
+  it("warns only for an actual stale resolution and stays in search", async () => {
+    const h = harness(null);
+    h.ports.resolveHit.mockResolvedValueOnce({ status: "stale", hit: hit("attachment") });
+    await h.navigation.open(hit("attachment"));
+    expect(h.ports.warnStale).toHaveBeenCalledOnce();
+    expect(h.ports.setLookupNavigation).not.toHaveBeenCalled();
+    expect(h.ports.navigate).not.toHaveBeenCalled();
+  });
+
   it("suppresses an older authority response after a newer click", async () => {
-    let resolveFirst!: (value: SearchHit | null) => void;
-    const first = new Promise<SearchHit | null>((resolve) => { resolveFirst = resolve; });
+    let resolveFirst!: (value: SearchResolveResult) => void;
+    const first = new Promise<SearchResolveResult>((resolve) => { resolveFirst = resolve; });
     const h = harness(hit("record", { recordId: "record-2" }));
     h.ports.resolveHit
       .mockImplementationOnce(() => first)
-      .mockResolvedValueOnce(hit("record", { recordId: "record-2" }));
+      .mockResolvedValueOnce({ status: "current", hit: hit("record", { recordId: "record-2" }) });
 
     const older = h.navigation.open(hit("record", { recordId: "record-1" }));
     await h.navigation.open(hit("record", { recordId: "record-2" }));
-    resolveFirst(hit("record", { recordId: "record-1" }));
+    resolveFirst({ status: "current", hit: hit("record", { recordId: "record-1" }) });
     await older;
 
     expect(h.ports.setLookupNavigation).toHaveBeenCalledTimes(1);

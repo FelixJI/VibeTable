@@ -304,6 +304,45 @@ describe("document workspace bridge integration", () => {
     expect(handlers.size).toBe(0);
     expect(useDocumentWorkspaceStore().entries).toEqual([]);
   });
+  it.each(["success", "error"])("ignores a list %s during the next name's debounce window", async (outcome) => {
+    const pending = lateDeferred<unknown>();
+    setHostBridgeForTesting({
+      request: vi.fn(() => pending.promise),
+      on: vi.fn(() => () => undefined),
+    } as unknown as HostBridge);
+    const store = useDocumentWorkspaceStore();
+    useDocumentWorkspaceService().dispatch({
+      type: "document.listRequested", scope: { kind: "global" },
+      authority: "workspace", query: defaultDocumentQuery(),
+    });
+    store.setQuery("a different name");
+    if (outcome === "success") pending.resolve({ entries: [entry()], nextCursor: "old", topologyRevision: 1 });
+    else pending.reject(Error("old failure"));
+    await flushPromises();
+    expect(store.entries).toEqual([]);
+    expect(store.lastError).toBeNull();
+    expect(store.nextCursor).toBeNull();
+  });
+
+  it.each([
+    { nextCursor: 1 },
+    { topologyRevision: -1 },
+    { entries: [entry({ sizeBytes: -1 })] },
+    { entries: [entry({ entryHandle: "" })] },
+    { entries: [entry(), entry({ documentId: "22222222-2222-4222-8222-222222222222" })] },
+  ])("rejects a malformed document page atomically %j", async patch => {
+    setHostBridgeForTesting({
+      request: vi.fn(async () => ({ entries: [entry()], nextCursor: null, topologyRevision: 1, ...patch })),
+      on: vi.fn(() => () => undefined),
+    } as unknown as HostBridge);
+    useDocumentWorkspaceService().dispatch({
+      type: "document.listRequested", scope: { kind: "global" },
+      authority: "workspace", query: defaultDocumentQuery(),
+    });
+    await flushPromises();
+    expect(useDocumentWorkspaceStore()).toMatchObject({ phase: "failed", entries: [], nextCursor: null });
+  });
+
   it("ignores an older file-list response that completes after a newer query", async () => {
     let resolveOlder!: (value: unknown) => void;
     const older = new Promise((resolve) => { resolveOlder = resolve; });
@@ -595,7 +634,7 @@ describe("document workspace bridge integration", () => {
     await flushPromises();
     expect(useDocumentWorkspaceStore()).toMatchObject({
       phase: "failed",
-      lastError: "document.listLoaded returned a non-canonical documentId",
+      lastError: "文件列表数据不完整，请刷新后重试。",
     });
   });
 

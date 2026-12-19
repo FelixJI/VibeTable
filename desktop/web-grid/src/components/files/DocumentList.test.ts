@@ -65,6 +65,30 @@ describe("DocumentList", () => {
     expect(select).toHaveBeenCalledTimes(2);
   });
 
+  it("extends the selection to the end, returns Home and suppresses repeated native opens", async () => {
+    const wrapper = mount(DocumentList, {
+      attachTo: document.body,
+      props: {
+        entries: [entry("a", ["open", "preview"]), entry("b"), entry("c")],
+        selectedHandles: [], primaryHandle: null,
+      },
+    });
+    const first = wrapper.get('[data-testid="document-row-a"]');
+    const last = wrapper.get('[data-testid="document-row-c"]');
+    await first.trigger("keydown", { key: "End", shiftKey: true });
+    expect(wrapper.emitted("select")).toEqual([[2, { toggle: false, range: true }]]);
+    expect(document.activeElement).toBe(last.element);
+    await last.trigger("keydown", { key: "Home" });
+    expect(document.activeElement).toBe(first.element);
+    await first.trigger("keydown", { key: "Enter", isComposing: true });
+    await first.trigger("keydown", { key: "Enter" });
+    await first.trigger("keydown", { key: "Enter", repeat: true });
+    await first.trigger("keydown", { key: " ", repeat: true });
+    expect(wrapper.emitted("open")).toHaveLength(1);
+    expect(wrapper.emitted("preview")).toBeUndefined();
+    wrapper.unmount();
+  });
+
   it("updates translated status, selection and keyboard index on reused file rows", async () => {
     const previousLocale = getLocale();
     const first = { ...entry("a"), availability: "missing" as const };

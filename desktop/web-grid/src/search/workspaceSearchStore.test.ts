@@ -90,6 +90,170 @@ describe("workspaceSearchStore", () => {
     expect(store.nextCursor).toBeNull();
   });
 
+  it("retires an in-flight query immediately, even if the user returns to the original text", async () => {
+    const pending = deferred<{ hits: SearchHit[]; nextCursor: string; generation: number }>();
+    const request = vi.fn().mockReturnValueOnce(pending.promise)
+      .mockResolvedValueOnce({ hits: [hit("new")], nextCursor: null, generation: 8 });
+    setWorkspaceV2UiPort({ request: request as WorkspaceV2UiPort["request"] });
+    const store = useWorkspaceSearchStore();
+    store.query = "old";
+    const first = store.search();
+    store.query = "other";
+    store.query = "old";
+    expect(store.canSearch).toBe(true);
+    await store.search();
+    pending.resolve({ hits: [hit("old")], nextCursor: "wrong", generation: 7 });
+    await first;
+    expect(store.hits).toEqual([hit("new")]);
+    expect(store.nextCursor).toBeNull();
+    expect(store.generation).toBe(8);
+  });
+
+  it.each(["query", "scope", "logic", "sort", "filter"] as const)(
+    "invalidates results, cursors and pending navigation when %s changes",
+    async (criterion) => {
+      const pending = deferred<{ status: "current"; hit: SearchHit }>();
+      const request = vi.fn()
+        .mockResolvedValueOnce({ hits: [hit("old")], nextCursor: "page-2", generation: 5 })
+        .mockReturnValueOnce(pending.promise);
+      setWorkspaceV2UiPort({ request: request as WorkspaceV2UiPort["request"] });
+      const store = useWorkspaceSearchStore();
+      store.query = "order";
+      await store.search();
+      const opening = store.resolveHit(hit("old"));
+      if (criterion === "query") store.query = "";
+      if (criterion === "scope") store.scope = "history";
+      if (criterion === "logic") store.logic = "or";
+      if (criterion === "sort") store.sorts = [{ field: "title", direction: "asc" }];
+      if (criterion === "filter") store.setFilter("kind", "eq", "attachment");
+      await store.search({ append: true });
+      expect(request).toHaveBeenCalledTimes(2);
+      expect(store.hits).toEqual([]);
+      expect(store.nextCursor).toBeNull();
+      expect(store.resolvingHitId).toBeNull();
+      pending.resolve({ status: "current", hit: hit("old") });
+      expect(await opening).toBeNull();
+    },
+  );
+
+  it("does not let a rejected old page overwrite a newer request or end its busy state", async () => {
+    const newer = deferred<{ hits: SearchHit[]; nextCursor: null; generation: number }>();
+    const request = vi.fn()
+      .mockResolvedValueOnce({ hits: [hit("first")], nextCursor: "page", generation: 5 })
+      .mockRejectedValueOnce(new Error("workspace_search.busy"))
+      .mockReturnValueOnce(newer.promise);
+    setWorkspaceV2UiPort({ request: request as WorkspaceV2UiPort["request"] });
+    const store = useWorkspaceSearchStore();
+    store.query = "old";
+    await store.search();
+    const page = store.search({ append: true });
+    store.query = "new";
+    const next = store.search();
+    await page;
+    expect(store.searching).toBe(true);
+    expect(store.errorCode).toBeNull();
+    newer.resolve({ hits: [hit("new")], nextCursor: null, generation: 6 });
+    await next;
+    expect(store.hits).toEqual([hit("new")]);
+  });
+
+  it.each(["cursor_stale", "generation_change"] as const)(
+    "keeps the first page but retires an unusable cursor on %s",
+    async (reason) => {
+      const request = vi.fn().mockResolvedValueOnce({
+        hits: [hit("kept")], nextCursor: "page", generation: 8,
+      });
+      if (reason === "cursor_stale") request.mockRejectedValueOnce(new Error("workspace_search.cursor_stale"));
+      else request.mockResolvedValueOnce({ hits: [hit("other")], nextCursor: "another", generation: 9 });
+      setWorkspaceV2UiPort({ request: request as WorkspaceV2UiPort["request"] });
+      const store = useWorkspaceSearchStore();
+      store.query = "old";
+      await store.search();
+      await store.search({ append: true });
+      await store.search({ append: true });
+      expect(request).toHaveBeenCalledTimes(2);
+      expect(store.nextCursor).toBeNull();
+      expect(store.hits).toEqual([hit("kept")]);
+      expect(store.generation).toBe(8);
+      expect(store.errorCode).toBe("workspace_search.cursor_stale");
+      request.mockResolvedValueOnce({ hits: [hit("fresh")], nextCursor: null, generation: 9 });
+      await store.search();
+      expect(store.hits).toEqual([hit("fresh")]);
+      expect(store.errorCode).toBeNull();
+    },
+  );
+
+  it("keeps the latest status when an older read fails and ignores reads during cancellation", async () => {
+    const cancel = deferred<SearchStatus>();
+    const older = deferred<void>();
+    const request = vi.fn()
+      .mockImplementationOnce(async () => {
+        await older.promise;
+        throw new Error("workspace_search.offline");
+      })
+      .mockResolvedValueOnce(searchStatus("ready", 12))
+      .mockReturnValueOnce(cancel.promise);
+    setWorkspaceV2UiPort({ request: request as WorkspaceV2UiPort["request"] });
+    const store = useWorkspaceSearchStore();
+    const first = store.refreshStatus();
+    await store.refreshStatus();
+    older.resolve();
+    await first;
+    expect(store.status.state).toBe("ready");
+    store.status = searchStatus("building", 12);
+    const cancelling = store.cancelRebuild();
+    await store.refreshStatus();
+    await store.rebuild();
+    expect(request).toHaveBeenCalledTimes(3);
+    cancel.resolve(searchStatus("degraded", 12));
+    await cancelling;
+    expect(store.cancelling).toBe(false);
+  });
+
+  it("clears a recovered index error, without clearing an unrelated query error", async () => {
+    const request = vi.fn()
+      .mockRejectedValueOnce(Error("workspace_search.disk_full"))
+      .mockResolvedValueOnce(searchStatus("ready", 2))
+      .mockRejectedValueOnce(Error("workspace_search.busy"))
+      .mockResolvedValueOnce(searchStatus("ready", 2));
+    setWorkspaceV2UiPort({ request });
+    const store = useWorkspaceSearchStore();
+    await store.rebuild();
+    expect(store.errorCode).toBe("workspace_search.disk_full");
+    await store.refreshStatus();
+    expect(store.errorCode).toBeNull();
+    store.query = "report";
+    await store.search();
+    await store.refreshStatus();
+    expect(store.errorCode).toBe("workspace_search.busy");
+  });
+
+  it.each([false, true])("follows a background promotion without submitting an edited draft (edited %s)", async edited => {
+    vi.useFakeTimers();
+    try {
+      const request = vi.fn()
+        .mockResolvedValueOnce({ hits: [hit("initial")], nextCursor: null, generation: 3 })
+        .mockResolvedValueOnce(searchStatus("building", 3))
+        .mockResolvedValueOnce(searchStatus("ready", 4))
+        .mockResolvedValueOnce({ hits: [hit("fresh")], nextCursor: null, generation: 4 });
+      setWorkspaceV2UiPort({ request });
+      const store = useWorkspaceSearchStore();
+      store.query = "submitted";
+      await store.search();
+      const following = store.refreshStatus();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(store.status.state).toBe("building");
+      if (edited) store.query = "draft";
+      await vi.advanceTimersByTimeAsync(250);
+      await following;
+      expect(store.status.generation).toBe(4);
+      expect(store.hits).toEqual(edited ? [] : [hit("fresh")]);
+      expect(request).toHaveBeenCalledTimes(edited ? 3 : 4);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("exposes rebuild lifecycle and retains a stable failure code", async () => {
     const request = vi.fn(async (action: { method: string }) => {
       if (action.method === "workspaceSearch.rebuild") throw new Error("workspace_search.disk_full");
@@ -144,9 +308,11 @@ describe("workspaceSearchStore", () => {
     await store.search({ append: true });
     expect(store.hits).toHaveLength(1);
     expect(store.errorCode).toBe("workspace_search.busy");
+    expect(store.nextCursor).toBe("cursor");
 
     await store.search();
     expect(store.hits).toEqual([]);
+    expect(store.nextCursor).toBeNull();
   });
 
   it("loads status, degrades on failure, and resets every request-owned field", async () => {
@@ -179,9 +345,9 @@ describe("workspaceSearchStore", () => {
     store.generation = 7;
     store.searching = true;
     store.rebuilding = true;
-    store.errorCode = "failed";
+    store.requestFailure = "failed";
     store.reset();
-    expect(store.$state).toMatchObject({
+    expect(store).toMatchObject({
       query: "",
       logic: "and",
       scope: "current",
@@ -477,9 +643,46 @@ describe("workspaceSearchStore", () => {
       method: "workspaceSearch.resolveHit",
       params: { contractVersion: "1.0", scope: "current", hit: stale },
     });
-    expect(resolved).toBeNull();
+    expect(resolved).toEqual({ status: "stale", hit: refreshed });
     expect(store.hits).toEqual([refreshed]);
     expect(store.resolvingHitId).toBeNull();
+  });
+
+  it.each(["stale", "missing"])("retires an outstanding page after a %s resolution", async state => {
+    const pending = deferred<unknown>();
+    const original = hit("first");
+    const updated = { ...original, hitId: "updated", sourceRevision: "v2" };
+    const request = vi.fn()
+      .mockResolvedValueOnce({ hits: [original], nextCursor: "next", generation: 7 })
+      .mockReturnValueOnce(pending.promise);
+    if (state === "stale") request.mockResolvedValueOnce({ status: "stale", hit: updated });
+    else request.mockRejectedValueOnce(Error("workspace_search.hit_missing"));
+    setWorkspaceV2UiPort({ request });
+    const store = useWorkspaceSearchStore();
+    store.query = "report";
+    await store.search();
+    const appending = store.search({ append: true });
+    await store.resolveHit(original);
+    expect(store.searching).toBe(false);
+    pending.resolve({ hits: [original, hit("other")], nextCursor: "outdated", generation: 7 });
+    await appending;
+    expect(store.hits).toEqual(state === "stale" ? [updated] : []);
+    expect(store.nextCursor).toBeNull();
+    expect(store.errorCode).toBe(state === "stale" ? null : "workspace_search.hit_missing");
+  });
+
+  it.each([
+    hit("other"),
+    { ...hit("selected"), openTarget: hit("other").openTarget },
+  ])("rejects a revalidated target belonging to a different document %#", async other => {
+    const request = vi.fn().mockResolvedValue({ status: "current", hit: other });
+    setWorkspaceV2UiPort({ request });
+    const store = useWorkspaceSearchStore();
+    const target = hit("selected");
+    store.hits = [target];
+    expect(await store.resolveHit(target)).toBeNull();
+    expect(store.hits).toEqual([target]);
+    expect(store.errorCode).toBe("workspace_search.target_mismatch");
   });
 
   it("removes an authority-missing hit and suppresses navigation", async () => {
@@ -632,7 +835,7 @@ describe("workspaceSearchStore", () => {
     store.hits = [older, newer];
 
     const first = store.resolveHit(older);
-    expect(await store.resolveHit(newer)).toEqual(newer);
+    expect(await store.resolveHit(newer)).toEqual({ status: "current", hit: newer });
     finishOlder({ status: "stale", hit: { ...older, title: "outdated refresh" } });
     expect(await first).toBeNull();
     expect(store.hits[0]?.title).not.toBe("outdated refresh");
