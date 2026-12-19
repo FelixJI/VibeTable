@@ -89,7 +89,6 @@ type Runtime struct {
 	searchStatus             workbenchcontracts.SearchStatus
 	searchTaskCancel         context.CancelFunc
 	searchTaskWG             sync.WaitGroup
-	searchTargetCheckpoint   workspacesearch.ProjectionCheckpoint
 	searchProjectionCancel   context.CancelFunc
 	searchProjectionWG       sync.WaitGroup
 	searchProjectionPaused   bool

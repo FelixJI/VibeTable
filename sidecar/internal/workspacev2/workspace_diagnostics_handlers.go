@@ -45,15 +45,9 @@ func (runtime *Runtime) getWorkspaceDiagnostics(
 	`).WithContext(ctx).Bind(dbx.Params{}).Row(&jobs); err != nil {
 		return nil, errors.New("diagnostics.storage_failed")
 	}
-	runtime.searchMu.Lock()
-	index := runtime.searchStatus
-	runtime.searchMu.Unlock()
-	if index.State == "" {
-		var err error
-		index, err = runtime.search.Status(ctx)
-		if err != nil {
-			return nil, errors.New("diagnostics.index_status_failed")
-		}
+	index, err := runtime.currentSearchStatus(ctx)
+	if err != nil {
+		return nil, errors.New("diagnostics.index_status_failed")
 	}
 	recovery := runtime.coordinator.RecoveryState()
 	return map[string]any{

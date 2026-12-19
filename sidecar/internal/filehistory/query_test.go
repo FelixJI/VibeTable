@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"testing"
 	"time"
 )
@@ -92,6 +93,29 @@ func TestQueryDocumentsProjectsEffectiveRevisionAndBooleanMetadata(t *testing.T)
 	if err != nil || len(identityResult.Documents) != 1 ||
 		identityResult.Documents[0].DocumentID != testDocumentTwo {
 		t.Fatalf("identity result = %#v, %v", identityResult, err)
+	}
+}
+
+func TestQueryDocumentsDoesNotExposeLocalSequenceForMutation(t *testing.T) {
+	fixture := newHistoryFixture(t)
+	_, err := fixture.save(context.Background(), SaveRequest{
+		Token: fixture.token, DocumentID: testDocumentOne, Path: "draft.txt",
+		Kind: RevisionFormal, Content: []byte("draft"), Provisional: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := DocumentQueryRequest{Logic: "and", Limit: 1}
+	first, err := fixture.service.QueryDocuments(request)
+	if err != nil || len(first.Documents) != 1 || first.Documents[0].LocalSequence == nil {
+		t.Fatalf("provisional page = %#v, %v", first, err)
+	}
+	original := *first.Documents[0].LocalSequence
+	*first.Documents[0].LocalSequence = original + 1
+	second, err := fixture.service.QueryDocuments(request)
+	if err != nil || len(second.Documents) != 1 || second.Documents[0].LocalSequence == nil ||
+		*second.Documents[0].LocalSequence != original {
+		t.Fatalf("changing the result mutated the authoritative local sequence: %#v, %v", second, err)
 	}
 }
 
@@ -226,31 +250,7 @@ func TestQueryDocumentsKeepsPageAllocationsBoundedAcrossTenThousandRevisionTrees
 		revisionsPerDocument = 8
 		maximumAllocations   = 2_000
 	)
-	fixture.service.documents = make(map[string]Document, documentCount)
-	for documentIndex := range documentCount {
-		documentID := fmt.Sprintf("document-%05d", documentIndex)
-		revisions := make([]Revision, revisionsPerDocument)
-		for revisionIndex := range revisionsPerDocument {
-			formalVersion := uint64(revisionIndex + 1)
-			revisions[revisionIndex] = Revision{
-				RevisionID:    fmt.Sprintf("%s-revision-%d", documentID, revisionIndex),
-				DocumentID:    documentID,
-				FormalVersion: &formalVersion,
-				MimeType:      "text/plain",
-				Size:          int64(documentIndex + revisionIndex),
-				CreatedAt: time.Date(
-					2026, time.August, 12, 0, 0, revisionIndex, 0, time.UTC,
-				),
-			}
-		}
-		fixture.service.documents[documentID] = Document{
-			DocumentID:          documentID,
-			RelativePath:        fmt.Sprintf("documents/%s.txt", documentID),
-			Status:              DocumentActive,
-			EffectiveRevisionID: revisions[len(revisions)-1].RevisionID,
-			Revisions:           revisions,
-		}
-	}
+	fixture.service.documents = revisionTrees(documentCount, revisionsPerDocument)
 	fixture.service.headMutationRevision = 42
 	request := DocumentQueryRequest{
 		Logic: "and",
@@ -276,4 +276,100 @@ func TestQueryDocumentsKeepsPageAllocationsBoundedAcrossTenThousandRevisionTrees
 		)
 	}
 	t.Logf("QueryDocuments allocations for 10k x 8 revisions: %.0f", allocations)
+}
+
+func revisionTrees(documentCount, revisionsPerDocument int) map[string]Document {
+	documents := make(map[string]Document, documentCount)
+	for documentIndex := range documentCount {
+		documentID := fmt.Sprintf("document-%05d", documentIndex)
+		revisions := make([]Revision, revisionsPerDocument)
+		for revisionIndex := range revisionsPerDocument {
+			formalVersion := uint64(revisionIndex + 1)
+			revisions[revisionIndex] = Revision{
+				RevisionID:    fmt.Sprintf("%s-revision-%d", documentID, revisionIndex),
+				DocumentID:    documentID,
+				FormalVersion: &formalVersion,
+				MimeType:      "text/plain",
+				Size:          int64(documentIndex + revisionIndex),
+				CreatedAt: time.Date(
+					2026, time.August, 12, 0, 0, revisionIndex, 0, time.UTC,
+				),
+			}
+		}
+		documents[documentID] = Document{
+			DocumentID:          documentID,
+			RelativePath:        fmt.Sprintf("documents/%s.txt", documentID),
+			Status:              DocumentActive,
+			EffectiveRevisionID: revisions[len(revisions)-1].RevisionID,
+			Revisions:           revisions,
+		}
+	}
+	return documents
+}
+
+func pagedSummaries(tb testing.TB, service *Service) []FileDocumentSummary {
+	tb.Helper()
+	var result []FileDocumentSummary
+	request := DocumentQueryRequest{Logic: "and", Limit: 500}
+	for {
+		page, err := service.QueryDocuments(request)
+		if err != nil {
+			tb.Fatal(err)
+		}
+		result = append(result, page.Documents...)
+		if page.NextCursor == nil {
+			return result
+		}
+		request.Cursor = page.NextCursor
+	}
+}
+
+func TestSnapshotSummariesMatchesAllPagesWithDetachedMetadata(t *testing.T) {
+	const count = 501
+	service := &Service{documents: revisionTrees(count, 2)}
+	first := service.documents["document-00000"]
+	first.Status = DocumentDeleted
+	service.documents[first.DocumentID] = first
+	snapshot, err := service.SnapshotSummaries(t.Context(), count)
+	if err != nil || !reflect.DeepEqual(snapshot, pagedSummaries(t, service)) {
+		t.Fatalf("snapshot and paginated projection differ: %d summaries, %v", len(snapshot), err)
+	}
+	*snapshot[0].FormalVersion = 99
+	if version := *service.documents[first.DocumentID].Revisions[1].FormalVersion; version != 2 {
+		t.Fatalf("snapshot mutated the authoritative version to %d", version)
+	}
+	if _, err := service.SnapshotSummaries(t.Context(), count-1); !errors.Is(err, ErrResourceLimit) {
+		t.Fatalf("oversized snapshot: %v", err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := service.SnapshotSummaries(ctx, count); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled snapshot: %v", err)
+	}
+	if _, err := (&Service{}).SnapshotSummaries(ctx, count); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled empty snapshot: %v", err)
+	}
+	service.documents[first.DocumentID] = Document{DocumentID: first.DocumentID}
+	if _, err := service.SnapshotSummaries(t.Context(), count); !errors.Is(err, ErrStateCorrupt) {
+		t.Fatalf("corrupt effective revision: %v", err)
+	}
+}
+
+func BenchmarkDocumentSummaries(b *testing.B) {
+	const count = 10_000
+	service := &Service{documents: revisionTrees(count, 8)}
+	b.Run("paged", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			pagedSummaries(b, service)
+		}
+	})
+	b.Run("snapshot", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			if _, err := service.SnapshotSummaries(b.Context(), count); err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
 }

@@ -12,6 +12,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	contracts "github.com/vibetable/vibetable/sidecar/internal/contracts/workbench"
 )
@@ -299,7 +300,8 @@ func TestSearchHandlesLongSnippetsHistoricalRowsAndClosedStorage(t *testing.T) {
 	search.Scope = "history"
 	result := query(t, engine, search)
 	if len(result.Hits) != 1 || result.Hits[0].Snippet == nil ||
-		!strings.HasSuffix(*result.Hits[0].Snippet, "…") {
+		!strings.HasPrefix(*result.Hits[0].Snippet, "…") ||
+		!strings.HasSuffix(*result.Hits[0].Snippet, "needle") {
 		t.Fatalf("long snippet result = %#v", result)
 	}
 
@@ -320,6 +322,94 @@ func TestSearchHandlesLongSnippetsHistoricalRowsAndClosedStorage(t *testing.T) {
 	}
 	if _, err := engine.Query(context.Background(), search); err == nil {
 		t.Fatal("query on closed storage unexpectedly succeeded")
+	}
+}
+
+func TestSearchSnippetKeepsOriginalMatchAndBoundsContext(t *testing.T) {
+	prefix := strings.Repeat("背景材料 ", 100)
+	suffix := strings.Repeat(" 后续说明", 100)
+	for _, tc := range []struct{ body, term, match string }{
+		{prefix + "实际命中" + suffix, "实际命中", "实际命中"},
+		{prefix + "Quarterly Report" + suffix, "quarterly report", "Quarterly Report"},
+		{prefix + "Ｆｕß" + suffix, "fuss", "Ｆｕß"},
+		{prefix + "👩🏽‍💻" + suffix, "👩🏽‍💻", "👩🏽‍💻"},
+		{prefix + "first\r\n  second" + suffix, "first second", "first second"},
+	} {
+		t.Run(tc.term, func(t *testing.T) {
+			got := makeSnippet("Document", tc.body, tc.term)
+			if !strings.Contains(got, tc.match) || !strings.HasPrefix(got, "…") ||
+				!strings.HasSuffix(got, "…") || !utf8.ValidString(got) || utf8.RuneCountInString(got) > 242 {
+				t.Fatalf("snippet lost its original match or context: %q", got)
+			}
+		})
+	}
+}
+
+func TestSearchSnippetShowsOriginalContextForAlternativeFTSMatches(t *testing.T) {
+	short := strings.Repeat("前", 60) + " Report\t summary "
+	if got := makeSnippet("Cover", short, "report summary"); got != strings.TrimSpace(strings.Replace(short, "\t ", " ", 1)) {
+		t.Fatalf("unexpected short snippet %q", got)
+	}
+	// The FTS tokenizer ignores punctuation. Fall back to a bounded readable
+	// excerpt if the original phrase cannot be located in the source text.
+	body := "Annual-report " + strings.Repeat("负", 600)
+	if got := makeSnippet("Cover", body, "annual report"); got != string([]rune(body)[:240])+"…" {
+		t.Fatalf("unexpected punctuation fallback %q", got)
+	}
+	if got := makeSnippet("Cover", strings.Repeat("a", 362)+" FOO", "foo"); !strings.HasSuffix(got, " FOO") {
+		t.Fatalf("last partial window lost match %q", got)
+	}
+}
+
+func BenchmarkSearchSnippet(b *testing.B) {
+	body := strings.Repeat("项目说明 annual report ", 32000) + "needle"
+	b.ReportAllocs()
+	for b.Loop() {
+		makeSnippet("Report", body, "needle")
+	}
+}
+
+func TestSearchExtensionFiltersIncludeManagedAttachments(t *testing.T) {
+	engine := testEngine(t)
+	upsert(t, engine, source("attachment", "receipt", "v1", "invoice.V2.PDF", "receipt", true))
+	upsert(t, engine, source("attachment", "note", "v1", "invoice.txt", "note", true))
+	for _, operator := range []string{"eq", "contains"} {
+		search := request("invoice")
+		search.Filters = []contracts.SearchFilter{{Field: "extension", Operator: operator, Value: ".PDF"}}
+		if hits := query(t, engine, search).Hits; len(hits) != 1 || hits[0].CanonicalId != "receipt" {
+			t.Fatalf("%s extension hits = %#v", operator, hits)
+		}
+	}
+}
+
+func TestSearchRevisionFiltersAndSortUseInstants(t *testing.T) {
+	engine := testEngine(t)
+	for id, timestamp := range map[string]string{
+		"first":  "2026-08-12T00:00:00Z",
+		"second": "2026-08-12T00:00:00.000000001Z",
+		"third":  "2026-08-12T00:00:00.12Z",
+	} {
+		doc := source("file", id, "rev-1", "Quarterly", "report", true)
+		doc.RevisionTime = timestamp
+		upsert(t, engine, doc)
+	}
+	search := request("report")
+	search.Sorts = []contracts.SearchSort{{Field: "revisionTime", Direction: "asc"}}
+	hits := query(t, engine, search).Hits
+	if len(hits) != 3 || hits[0].CanonicalId != "first" || hits[1].CanonicalId != "second" ||
+		hits[2].CanonicalId != "third" {
+		t.Fatalf("revision order = %#v", hits)
+	}
+	for _, tc := range []struct{ operator, value, want string }{
+		{"after", "2026-08-12T00:00:00.000000001Z", "third"},
+		{"before", "2026-08-12T08:00:00.000000001+08:00", "first"},
+		{"eq", "2026-08-12T00:00:00.000Z", "first"},
+	} {
+		search.Filters = []contracts.SearchFilter{{Field: "revisionTime", Operator: tc.operator, Value: tc.value}}
+		hits := query(t, engine, search).Hits
+		if len(hits) != 1 || hits[0].CanonicalId != tc.want {
+			t.Fatalf("%s %s returned %#v", tc.operator, tc.value, hits)
+		}
 	}
 }
 
@@ -666,6 +756,47 @@ func TestOpenRollsBackFailedLegacySearchProjectionMigration(t *testing.T) {
 	}
 }
 
+func TestOpenMigratesV2OnlyWhenAttachmentExtensionsAreMissing(t *testing.T) {
+	for _, kind := range []string{"file", "attachment"} {
+		t.Run(kind, func(t *testing.T) {
+			dbPath := filepath.Join(t.TempDir(), "v2.db")
+			engine, err := Open(dbPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			doc := source(kind, "receipt", "rev1", "receipt.PDF", "payment", true)
+			upsert(t, engine, doc)
+			if err := engine.Close(); err != nil {
+				t.Fatal(err)
+			}
+			execSearchDatabaseStatements(t, dbPath,
+				`UPDATE search_meta SET value='2' WHERE key='projection_schema_version'`,
+				`UPDATE search_documents SET extension=NULL`,
+			)
+			migrated, err := Open(dbPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer migrated.Close()
+			ctx := context.Background()
+			state, err := migrated.ProjectionSnapshot(ctx)
+			if err != nil || state.Generation != 1 || state.RebuildRequired != (kind == "attachment") {
+				t.Fatalf("upgraded index state = %#v, %v", state, err)
+			}
+			if state.RebuildRequired {
+				if err := migrated.Rebuild(ctx, []SourceDocument{doc}); err != nil {
+					t.Fatal(err)
+				}
+				search := request("payment")
+				search.Filters = []contracts.SearchFilter{{Field: "extension", Operator: "eq", Value: "pdf"}}
+				if hits := query(t, migrated, search).Hits; len(hits) != 1 {
+					t.Fatalf("attachment missing after migration: %#v", hits)
+				}
+			}
+		})
+	}
+}
+
 func TestOpenMigratesV1ExtractionCorpusToRebuildRequired(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "v1-extraction.db")
 	engine, err := Open(path)
@@ -946,8 +1077,13 @@ func TestIncrementalMutationsDoNotOptimizeFullTextIndexes(t *testing.T) {
 			name: "projection changes",
 			mutate: func(t *testing.T, engine *Engine) {
 				t.Helper()
+				base, err := engine.ProjectionSnapshot(context.Background())
+				if err != nil {
+					t.Fatal(err)
+				}
 				if err := engine.ApplyProjectionChanges(
 					context.Background(),
+					base.Generation,
 					ProjectionChanges{Sources: []SourceDocument{
 						source("record", "projection", "rev-projection", "Projection", "projection-token", true),
 					}},
@@ -1106,7 +1242,7 @@ func TestApplyProjectionChangesUpsertsAndTombstonesAffectedSourcesAtomically(t *
 	checkpoint := ProjectionCheckpoint{
 		BusinessOutboxRowID: 2, MutationRevision: 2,
 	}
-	if err := engine.ApplyProjectionChanges(ctx, ProjectionChanges{
+	if err := engine.ApplyProjectionChanges(ctx, 1, ProjectionChanges{
 		Records: []RecordProjectionKey{
 			{TableID: table, RecordID: firstRecord},
 			{TableID: table, RecordID: secondRecord},
@@ -1136,6 +1272,10 @@ func TestApplyProjectionChangesUpsertsAndTombstonesAffectedSourcesAtomically(t *
 func TestProjectionRefreshWaitsForInFlightProjectionWrite(t *testing.T) {
 	engine := testEngine(t)
 	ctx := context.Background()
+	base, err := engine.ProjectionSnapshot(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
 	corpus := make([]SourceDocument, 0, 4000)
 	for index := 0; index < 4000; index++ {
 		corpus = append(corpus, source(
@@ -1172,14 +1312,22 @@ func TestProjectionRefreshWaitsForInFlightProjectionWrite(t *testing.T) {
 	refreshCheckpoint := ProjectionCheckpoint{
 		BusinessOutboxRowID: 2, MutationRevision: 7,
 	}
-	if err := engine.ApplyProjectionChanges(ctx, ProjectionChanges{
+	changes := ProjectionChanges{
 		Records: []RecordProjectionKey{{TableID: table, RecordID: record}},
 		Sources: []SourceDocument{refreshed},
-	}, refreshCheckpoint); err != nil {
+	}
+	if err := engine.ApplyProjectionChanges(ctx, base.Generation, changes, base.Checkpoint); !errors.Is(err, ErrProjectionSuperseded) {
 		t.Fatalf("refresh during in-flight projection write: %v", err)
 	}
 	if err := <-rebuildDone; err != nil {
 		t.Fatalf("projection write: %v", err)
+	}
+	current, err := engine.ProjectionSnapshot(ctx)
+	if err != nil || current.Checkpoint.BusinessOutboxRowID != 1 {
+		t.Fatalf("rebuild checkpoint = %#v, %v", current, err)
+	}
+	if err := engine.ApplyProjectionChanges(ctx, current.Generation, changes, refreshCheckpoint); err != nil {
+		t.Fatal(err)
 	}
 	if hits := query(t, engine, request("refreshed")).Hits; len(hits) != 1 {
 		t.Fatalf("refreshed hits = %#v", hits)
@@ -1287,7 +1435,7 @@ func TestProjectionMutationRejectsInvalidKeysAndCheckpoint(t *testing.T) {
 		err.Error() != "workspace_search.checkpoint_invalid" {
 		t.Fatalf("rebuild checkpoint error = %v", err)
 	}
-	if err := engine.ApplyProjectionChanges(ctx, ProjectionChanges{}, invalidCheckpoint); err == nil ||
+	if err := engine.ApplyProjectionChanges(ctx, 0, ProjectionChanges{}, invalidCheckpoint); err == nil ||
 		err.Error() != "workspace_search.checkpoint_invalid" {
 		t.Fatalf("incremental checkpoint error = %v", err)
 	}
@@ -1296,10 +1444,52 @@ func TestProjectionMutationRejectsInvalidKeysAndCheckpoint(t *testing.T) {
 		{Records: []RecordProjectionKey{{TableID: "table-1", RecordID: " "}}},
 		{Documents: []string{" "}},
 	} {
-		if err := engine.ApplyProjectionChanges(ctx, changes, ProjectionCheckpoint{}); err == nil ||
+		if err := engine.ApplyProjectionChanges(ctx, 0, changes, ProjectionCheckpoint{}); err == nil ||
 			err.Error() != "workspace_search.projection_key_invalid" {
 			t.Fatalf("invalid projection key error = %v", err)
 		}
+	}
+}
+
+func TestLateSearchRefreshCannotOverwritePromotedOrInvalidatedData(t *testing.T) {
+	engine := testEngine(t)
+	ctx := context.Background()
+	stale := source("file", "document", "old", "Old", "stale", true)
+	stale.DocumentID = &stale.CanonicalID
+	upsert(t, engine, stale)
+	base, err := engine.ProjectionSnapshot(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fresh := source("file", "document", "new", "Fresh", "promoted", true)
+	fresh.DocumentID = &fresh.CanonicalID
+	target := ProjectionCheckpoint{BusinessOutboxRowID: 14, MutationRevision: 11, FileHeadRevision: 7}
+	if err := engine.RebuildProjection(ctx, []SourceDocument{fresh}, target, nil); err != nil {
+		t.Fatal(err)
+	}
+	changes := ProjectionChanges{Documents: []string{"document"}, Sources: []SourceDocument{stale}}
+	err = engine.ApplyProjectionChanges(ctx, base.Generation, changes, base.Checkpoint)
+	if !errors.Is(err, ErrProjectionSuperseded) {
+		t.Fatalf("late refresh = %v", err)
+	}
+	current, err := engine.ProjectionSnapshot(ctx)
+	if err != nil || current.Checkpoint != target || current.Generation != base.Generation+1 ||
+		len(query(t, engine, request("promoted")).Hits) != 1 || len(query(t, engine, request("stale")).Hits) != 0 {
+		t.Fatalf("late refresh changed promoted corpus: %#v, %v", current, err)
+	}
+	if err = engine.Invalidate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	invalidated, err := engine.ProjectionSnapshot(ctx)
+	if err != nil || !invalidated.RebuildRequired {
+		t.Fatalf("invalidated state = %#v, %v", invalidated, err)
+	}
+	err = engine.ApplyProjectionChanges(ctx, invalidated.Generation, changes, target)
+	if !errors.Is(err, ErrProjectionSuperseded) {
+		t.Fatalf("partial repair after restore = %v", err)
+	}
+	if after, err := engine.ProjectionSnapshot(ctx); err != nil || after != invalidated {
+		t.Fatalf("partial repair changed invalidated corpus: %#v, %v", after, err)
 	}
 }
 
@@ -1313,6 +1503,9 @@ func TestProjectionCheckpointRejectsMissingAndCorruptMetadata(t *testing.T) {
 		{"negative business tail", "business_outbox_rowid", "-1", false},
 		{"invalid file tail", "file_head_revision", "bad", false},
 		{"invalid mutation tail", "mutation_revision", "bad", false},
+		{"trailing garbage", "mutation_revision", "123 junk", false},
+		{"invalid generation", "generation", "unknown", false},
+		{"negative generation", "generation", "-1", false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			engine := testEngine(t)
@@ -1441,7 +1634,7 @@ func TestRebuildCancellationRollsBackThePreviousGeneration(t *testing.T) {
 	); err != nil {
 		t.Fatal(err)
 	}
-	previousGeneration, err := engine.generation(context.Background())
+	previousStatus, err := engine.Status(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1466,8 +1659,8 @@ func TestRebuildCancellationRollsBackThePreviousGeneration(t *testing.T) {
 	if actual, checkpointErr := engine.ProjectionCheckpoint(context.Background()); checkpointErr != nil || actual != previous {
 		t.Fatalf("rolled back checkpoint = %#v, %v", actual, checkpointErr)
 	}
-	if actual, generationErr := engine.generation(context.Background()); generationErr != nil || actual != previousGeneration {
-		t.Fatalf("rolled back generation = %d, %v", actual, generationErr)
+	if actual, generationErr := engine.Status(context.Background()); generationErr != nil || actual.Generation != previousStatus.Generation {
+		t.Fatalf("rolled back generation = %d, %v", actual.Generation, generationErr)
 	}
 }
 

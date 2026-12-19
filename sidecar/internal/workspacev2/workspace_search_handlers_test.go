@@ -3,6 +3,7 @@ package workspacev2
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"path/filepath"
 	"testing"
@@ -118,6 +119,77 @@ func TestEnsureSearchProjectionReplaysChangedRecordWithoutFullRebuild(t *testing
 	}
 }
 
+func TestSearchProjectionRecoversFromTransientFailureWithoutAnotherWrite(t *testing.T) {
+	ctx, _, runtime := openSearchTestRuntime(t, nil)
+	target, _, err := runtime.searchProjectionSourceTail(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	base, err := runtime.search.ProjectionSnapshot(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := runtime.search.RebuildProjection(ctx, nil, target, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := runtime.refreshResolvedSearchProjection(ctx, base, workspacesearch.ProjectionChanges{}); err != nil {
+		t.Fatalf("late click failed after promotion: %v", err)
+	}
+	code := "workspace_search.busy"
+	runtime.searchStatus = contracts.SearchStatus{State: "degraded", ErrorCode: &code}
+	runtime.searchProjectionPaused = true
+	if err := runtime.ensureSearchProjection(ctx); err != nil || runtime.searchStatus.State != "degraded" {
+		t.Fatalf("manual pause lost: %#v, %v", runtime.searchStatus, err)
+	}
+	runtime.searchProjectionPaused = false
+	if err := runtime.ensureSearchProjection(ctx); err != nil {
+		t.Fatal(err)
+	}
+	status, err := runtime.workspaceSearchStatus(ctx, nil, json.RawMessage(`{}`))
+	if err != nil || status.(contracts.SearchStatus).State != "ready" {
+		t.Fatalf("search did not recover: %#v, %v", status, err)
+	}
+	cancelled, cancel := context.WithCancel(ctx)
+	cancel()
+	if _, err := runtime.startWorkspaceSearchRebuild(cancelled, target, "test"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled worker started another rebuild: %v", err)
+	}
+}
+
+func TestSearchRebuildHonorsLatePauseAndReturnsPublishedStatusOnLateCancel(t *testing.T) {
+	ctx, _, runtime := openSearchTestRuntime(t, nil)
+	target, _, err := runtime.searchProjectionSourceTail(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The worker finished reading the tail just as the user paused indexing.
+	runtime.searchProjectionPaused = true
+	runtime.searchStatus = contracts.SearchStatus{State: "degraded"}
+	status, err := runtime.startWorkspaceSearchRebuild(ctx, target, "full-rebuild")
+	if err != nil || status.State != "degraded" {
+		t.Fatalf("late worker restarted a paused projection: %#v, %v", status, err)
+	}
+	if _, err := runtime.rebuildWorkspaceSearch(ctx, nil, json.RawMessage(`{}`)); err != nil {
+		t.Fatal(err)
+	}
+	runtime.searchTaskWG.Wait()
+	if runtime.searchProjectionPaused || runtime.searchStatus.State != "ready" {
+		t.Fatalf("manual rebuild did not resume indexing: %#v", runtime.searchStatus)
+	}
+	// A newer generation can be published between the last poll and the click.
+	if err := runtime.search.RebuildProjection(ctx, nil, target, nil); err != nil {
+		t.Fatal(err)
+	}
+	published, err := runtime.search.Status(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	actual, err := runtime.cancelWorkspaceSearch(ctx, nil, json.RawMessage(`{}`))
+	if err != nil || actual.(contracts.SearchStatus).Generation != published.Generation || runtime.searchProjectionPaused {
+		t.Fatalf("late cancel returned stale status: %#v, want %#v, %v", actual, published, err)
+	}
+}
+
 func TestResolveWorkspaceSearchHitRefreshesFromAuthorityAndRemovesMissingSource(t *testing.T) {
 	tableID, recordID := "table-search", "record000000001"
 	ctx, app, runtime := openSearchTestRuntime(t, func(app *pocketbase.PocketBase) {
@@ -179,6 +251,81 @@ func TestResolveWorkspaceSearchHitRefreshesFromAuthorityAndRemovesMissingSource(
 	if hits := querySearch(t, runtime.search, "beta"); len(hits) != 0 {
 		t.Fatalf("missing authority left a searchable hit: %#v", hits)
 	}
+}
+
+func TestResolveFileSearchOpensOnlyTheRequestedRevisionAndRespectsDeletion(t *testing.T) {
+	ctx, _, runtime := openSearchTestRuntime(t, nil)
+	token, _ := runtime.coordinator.Current()
+	const documentID = "22222222-2222-4222-8222-222222222222"
+	first, err := runtime.history.Save(ctx, filehistory.SaveRequest{
+		Token: token, DocumentID: documentID, Path: "notes.txt", Kind: filehistory.RevisionFormal,
+		Content: []byte("archive"), MimeType: "text/plain", CreatedBy: "test", DeviceID: testClaimID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := runtime.history.Save(ctx, filehistory.SaveRequest{
+		Token: token, DocumentID: documentID, ParentRevisionID: first.Revision.RevisionID,
+		Kind: filehistory.RevisionFormal, Content: []byte("present"), MimeType: "text/plain",
+		CreatedBy: "test", DeviceID: testClaimID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	repository := &unavailableOpenRepository{Repository: runtime.repository}
+	runtime.history, err = filehistory.OpenCurrent(ctx, repository, runtime.coordinator, runtime.headStore)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sources, err := runtime.collectFileSearchSources(ctx)
+	if err != nil || len(sources) != 2 {
+		t.Fatalf("file sources = %#v, %v", sources, err)
+	}
+	if err := runtime.search.Rebuild(ctx, sources); err != nil {
+		t.Fatal(err)
+	}
+	current := querySearch(t, runtime.search, "present")[0]
+	historyRequest := contracts.SearchRequest{
+		ContractVersion: "1.0", Scope: "history", Query: "archive", Logic: "and", Limit: 10,
+	}
+	history, err := runtime.search.Query(ctx, historyRequest)
+	if err != nil || len(history.Hits) != 1 {
+		t.Fatalf("historical search = %#v, %v", history, err)
+	}
+	for _, tc := range []struct {
+		scope string
+		hit   contracts.SearchHit
+		want  objectrepo.ObjectID
+	}{
+		{"current", current, second.Revision.ObjectID},
+		{"history", history.Hits[0], first.Revision.ObjectID},
+	} {
+		repository.opened = nil
+		result := resolveSearchHit(t, runtime, contracts.SearchResolveRequest{
+			ContractVersion: "1.0", Scope: tc.scope, Hit: tc.hit,
+		})
+		if result.Status != "current" || len(repository.opened) != 1 || repository.opened[0] != tc.want {
+			t.Errorf("%s resolution = %s, opened %v, want only %v", tc.scope, result.Status, repository.opened, tc.want)
+		}
+	}
+	if _, err := runtime.history.Delete(ctx, token, documentID, &second.Revision.RevisionID); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(contracts.SearchResolveRequest{ContractVersion: "1.0", Scope: "current", Hit: current})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runtime.resolveWorkspaceSearchHit(ctx, nil, raw); err == nil || err.Error() != "workspace_search.hit_missing" {
+		t.Fatalf("deleted file resolved in current scope: %v", err)
+	}
+	if hits := querySearch(t, runtime.search, "present"); len(hits) != 0 {
+		t.Fatalf("deleted file stayed in current results: %#v", hits)
+	}
+	history, err = runtime.search.Query(ctx, historyRequest)
+	if err != nil || len(history.Hits) != 1 || history.Hits[0].SourceRevision != first.Revision.RevisionID {
+		t.Fatalf("refresh lost the historical revision: %#v, %v", history, err)
+	}
+	assertSearchMetadata(t, history.Hits[0].Metadata, map[string]any{"documentStatus": "deleted"})
 }
 
 func TestFileExtractionErrorCodeRoundTripsWithoutIndexingFailedContent(t *testing.T) {
@@ -306,11 +453,13 @@ func openSearchTestRuntime(
 type unavailableOpenRepository struct {
 	objectrepo.Repository
 	unavailable bool
+	opened      []objectrepo.ObjectID
 }
 
 func (repository *unavailableOpenRepository) Open(
 	ctx context.Context, id objectrepo.ObjectID,
 ) (io.ReadCloser, error) {
+	repository.opened = append(repository.opened, id)
 	if repository.unavailable {
 		return nil, objectrepo.ErrNotFound
 	}
@@ -372,26 +521,26 @@ func TestRecordProjectionKeysRequiresFullForSourceContractChange(t *testing.T) {
 }
 
 func TestRequiresFullSearchProjectionDistinguishesRetentionGapFromNaturalRowIDGap(t *testing.T) {
-	ready := contracts.SearchStatus{State: "ready", Generation: 3}
 	current := workspacesearch.ProjectionCheckpoint{
 		BusinessOutboxRowID: 10, FileHeadRevision: 4, MutationRevision: 7,
 	}
+	ready := workspacesearch.ProjectionSnapshot{Generation: 3, Checkpoint: current}
 	target := workspacesearch.ProjectionCheckpoint{
 		BusinessOutboxRowID: 12, FileHeadRevision: 4, MutationRevision: 8,
 	}
-	if requiresFullSearchProjection(ready, current, target, businessOutboxBounds{
+	if requiresFullSearchProjection(ready, target, businessOutboxBounds{
 		Minimum: 10, Maximum: 12, Count: 2,
 	}) {
 		t.Fatal("natural rowid gap was treated as retained-event loss")
 	}
-	if !requiresFullSearchProjection(ready, current, target, businessOutboxBounds{
+	if !requiresFullSearchProjection(ready, target, businessOutboxBounds{
 		Minimum: 12, Maximum: 12, Count: 1,
 	}) {
 		t.Fatal("retention gap did not force a full rebuild")
 	}
 	degraded := ready
-	degraded.State = "degraded"
-	if !requiresFullSearchProjection(degraded, current, current, businessOutboxBounds{}) {
+	degraded.RebuildRequired = true
+	if !requiresFullSearchProjection(degraded, current, businessOutboxBounds{}) {
 		t.Fatal("persisted degraded state did not force a full rebuild")
 	}
 }

@@ -2,6 +2,7 @@ package filehistory
 
 import (
 	"container/heap"
+	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -68,6 +69,36 @@ type documentCursor struct {
 	Checksum         string              `json:"checksum"`
 }
 
+// SnapshotSummaries captures the complete, bounded metadata set for derived
+// consumers in one pass. Paging QueryDocuments would rescan every revision tree
+// for each page and could straddle a change to the published head.
+func (service *Service) SnapshotSummaries(ctx context.Context, limit int) ([]FileDocumentSummary, error) {
+	service.mu.RLock()
+	if len(service.documents) > limit {
+		service.mu.RUnlock()
+		return nil, ErrResourceLimit
+	}
+	summaries := make([]FileDocumentSummary, 0, len(service.documents))
+	for _, document := range service.documents {
+		if err := ctx.Err(); err != nil {
+			service.mu.RUnlock()
+			return nil, err
+		}
+		summary, err := document.Summary()
+		if err != nil {
+			service.mu.RUnlock()
+			return nil, err
+		}
+		summaries = append(summaries, summary.detached())
+	}
+	service.mu.RUnlock()
+	sortDocumentSummaries(summaries, nil)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return summaries, nil
+}
+
 // QueryDocuments returns a bounded, revision-bound projection of FileHistory.
 // The immutable revision tree remains private to this module; callers receive
 // only fields whose semantics are defined by the effective revision.
@@ -103,7 +134,7 @@ func (service *Service) QueryDocuments(request DocumentQueryRequest) (DocumentQu
 		return DocumentQueryResult{}, ErrDocumentCursorStale
 	}
 	for _, document := range service.documents {
-		summary, projectionErr := summarizeDocument(document)
+		summary, projectionErr := document.Summary()
 		if projectionErr != nil {
 			service.mu.RUnlock()
 			return DocumentQueryResult{}, projectionErr
@@ -144,7 +175,10 @@ func (service *Service) QueryDocuments(request DocumentQueryRequest) (DocumentQu
 		}
 		next = &encoded
 	}
-	page := cloneDocumentSummaries(summaries)
+	page := make([]FileDocumentSummary, len(summaries))
+	for i, summary := range summaries {
+		page[i] = summary.detached()
+	}
 	return DocumentQueryResult{
 		Documents:        page,
 		NextCursor:       next,
@@ -279,7 +313,8 @@ func timePredicate(operator string, value any) bool {
 	}
 }
 
-func summarizeDocument(document Document) (FileDocumentSummary, error) {
+// Summary derives the effective revision metadata from this document snapshot.
+func (document Document) Summary() (FileDocumentSummary, error) {
 	var effective *Revision
 	for index := range document.Revisions {
 		if document.Revisions[index].RevisionID == document.EffectiveRevisionID {
@@ -443,16 +478,14 @@ func compareDocumentSummaries(
 	return strings.Compare(left.DocumentID, right.DocumentID)
 }
 
-func cloneDocumentSummaries(source []FileDocumentSummary) []FileDocumentSummary {
-	result := make([]FileDocumentSummary, len(source))
-	for index := range source {
-		result[index] = source[index]
-		if source[index].FormalVersion != nil {
-			value := *source[index].FormalVersion
-			result[index].FormalVersion = &value
-		}
+func (summary FileDocumentSummary) detached() FileDocumentSummary {
+	if summary.FormalVersion != nil {
+		summary.FormalVersion = uint64Pointer(*summary.FormalVersion)
 	}
-	return result
+	if summary.LocalSequence != nil {
+		summary.LocalSequence = uint64Pointer(*summary.LocalSequence)
+	}
+	return summary
 }
 
 func compareDocumentField(left, right FileDocumentSummary, field string) int {

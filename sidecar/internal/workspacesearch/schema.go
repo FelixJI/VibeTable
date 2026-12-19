@@ -10,9 +10,8 @@ import (
 
 // searchProjectionSchemaVersion owns the derived text columns, their FTS
 // tables, and the triggers that keep those indexes synchronized. Version 2
-// additionally invalidates file/attachment rows written with the version-1
-// generic XML extraction so they are re-derived from their sources.
-const searchProjectionSchemaVersion = 2
+// changed XML extraction. Version 3 also projects attachment extensions.
+const searchProjectionSchemaVersion = 3
 
 func initializeSearchSchema(ctx context.Context, tx *sql.Tx) error {
 	statements := []string{
@@ -62,7 +61,10 @@ func initializeSearchSchema(ctx context.Context, tx *sql.Tx) error {
 		return err
 	}
 	if exists {
-		if version == searchProjectionSchemaVersion {
+		if version > searchProjectionSchemaVersion {
+			return errors.New("workspace_search.projection_schema_unsupported")
+		}
+		if version >= 2 {
 			columns, err := searchDocumentColumns(ctx, tx)
 			if err != nil {
 				return err
@@ -70,10 +72,18 @@ func initializeSearchSchema(ctx context.Context, tx *sql.Tx) error {
 			if !columns["display_text"] || !columns["projected_title"] {
 				return errors.New("workspace_search.projection_schema_corrupt")
 			}
+			if version == 2 {
+				// No schema or tokenizer changes. Only incomplete attachments need
+				// a background rebuild. Preserve any outstanding restore marker.
+				if _, err := tx.ExecContext(ctx, `UPDATE search_meta SET value='1'
+					WHERE key='rebuild_required' AND EXISTS (
+						SELECT 1 FROM search_documents WHERE kind='attachment' AND extension IS NULL
+					)`); err != nil {
+					return err
+				}
+				return storeProjectionVersion(ctx, tx)
+			}
 			return nil
-		}
-		if version > searchProjectionSchemaVersion {
-			return errors.New("workspace_search.projection_schema_unsupported")
 		}
 	}
 	return migrateSearchProjection(ctx, tx)
@@ -159,7 +169,7 @@ func migrateSearchProjection(ctx context.Context, tx *sql.Tx) error {
 			return err
 		}
 	}
-	// File and attachment rows written before this schema version used the
+	// File and attachment rows written before version 2 used the
 	// generic XML extraction: their bodies no longer match the extractor, so
 	// the derived corpus must be rebuilt from its sources before queries are
 	// served again.
@@ -174,7 +184,11 @@ func migrateSearchProjection(ctx context.Context, tx *sql.Tx) error {
 			return err
 		}
 	}
-	_, err = tx.ExecContext(ctx,
+	return storeProjectionVersion(ctx, tx)
+}
+
+func storeProjectionVersion(ctx context.Context, tx *sql.Tx) error {
+	_, err := tx.ExecContext(ctx,
 		`INSERT INTO search_meta(key,value) VALUES('projection_schema_version',?)
 		 ON CONFLICT(key) DO UPDATE SET value=excluded.value`,
 		strconv.Itoa(searchProjectionSchemaVersion),
