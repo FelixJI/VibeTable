@@ -84,7 +84,6 @@ const activeDocument: DocumentEntry = {
   displayName: "需求.pdf",
   relativePath: "docs/需求.pdf",
   extension: ".pdf",
-  authority: "workspace",
   availability: "available",
   mimeType: "application/pdf",
   sizeBytes: 20,

@@ -268,7 +268,7 @@ async function moveTab(event: KeyboardEvent, currentTab: InspectorTab): Promise<
 .missing-card { display: grid; grid-template-columns: 22px 1fr auto; align-items: start; gap: 8px; margin: 14px; padding: 12px; color: #9a6700; border: 1px solid color-mix(in srgb, var(--vt-color-warning) 34%, var(--vt-border)); border-radius: var(--vt-radius-lg); background: color-mix(in srgb, var(--vt-color-warning) 8%, var(--vt-bg)); }
 .missing-card p { margin: 2px 0 0; color: var(--vt-fg-muted); font-size: var(--vt-font-caption); }
 .stale-revision { margin: 8px 14px; color: var(--vt-fg-secondary); }
-.history-panel { flex: 1; min-height: 0; overflow: auto; }
+.history-panel { display: flex; flex: 1; flex-direction: column; min-height: 0; overflow: auto; }
 .history-loading { display: flex; flex: 1; flex-direction: column; align-items: center; justify-content: center; min-height: 240px; padding: 28px; color: var(--vt-fg-muted); text-align: center; }
 .history-loading strong { color: var(--vt-fg-secondary); font-weight: 500; }
 @media (max-width: 680px) {

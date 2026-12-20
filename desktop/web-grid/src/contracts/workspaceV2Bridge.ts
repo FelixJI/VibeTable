@@ -1126,6 +1126,16 @@ function parseSearchHit(value: unknown): SearchHit {
     "search open target kind",
   );
   if (targetKind !== kind) throw new Error("workspace search target kind does not match hit kind");
+  const tableId = nullableText(openTarget.tableId, "search tableId");
+  const recordId = nullableText(openTarget.recordId, "search recordId");
+  const fieldId = nullableText(openTarget.fieldId, "search fieldId");
+  const documentId = nullableText(openTarget.documentId, "search documentId");
+  if (kind === "file"
+    ? !documentId?.trim() || tableId !== null || recordId !== null || fieldId !== null
+    : !tableId?.trim() || !recordId?.trim() || documentId !== null ||
+      (kind === "attachment" ? !fieldId?.trim() : fieldId !== null)) {
+    throw new Error("workspace search open target does not match its source");
+  }
   return {
     contractVersion: "1.0",
     hitId: text(source.hitId, "search hitId"),
@@ -1138,13 +1148,7 @@ function parseSearchHit(value: unknown): SearchHit {
     score: finiteNumber(source.score, "search score"),
     revisionTime: text(source.revisionTime, "search revisionTime"),
     metadata,
-    openTarget: {
-      kind: targetKind,
-      tableId: nullableText(openTarget.tableId, "search tableId"),
-      recordId: nullableText(openTarget.recordId, "search recordId"),
-      fieldId: nullableText(openTarget.fieldId, "search fieldId"),
-      documentId: nullableText(openTarget.documentId, "search documentId"),
-    },
+    openTarget: { kind, tableId, recordId, fieldId, documentId },
   };
 }
 

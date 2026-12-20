@@ -47,25 +47,38 @@ func (runtime *Runtime) resolveWorkspaceSearchHit(
 	if err != nil || !validSearchResolveRequest(params) {
 		return nil, errors.New("workspace_search.request_invalid")
 	}
-	sources, changes, err := runtime.authoritativeSearchSourcesForHit(ctx, params.Hit)
-	if err != nil {
-		return nil, publicSearchError(err)
-	}
-	candidate, found := resolveSourceCandidate(params, sources)
-	if !found {
-		if err := runtime.refreshResolvedSearchProjection(ctx, changes); err != nil {
+	// Two clicks can repair unrelated rows of the same generation. Re-read
+	// authority once on a lost publication, never replay the old changes over
+	// a newer checkpoint or keep extracting files under sustained contention.
+	for range 2 {
+		base, err := runtime.search.ProjectionSnapshot(ctx)
+		if err != nil {
 			return nil, publicSearchError(err)
 		}
-		return nil, errors.New("workspace_search.hit_missing")
+		if base.RebuildRequired {
+			return nil, errors.New(workspacesearch.RestoreRebuildRequiredCode)
+		}
+		changes, err := runtime.authoritativeSearchSourcesForHit(ctx, params)
+		if err != nil {
+			return nil, publicSearchError(err)
+		}
+		if changes == nil {
+			return contracts.SearchResolveResult{Status: "current", Hit: params.Hit}, nil
+		}
+		err = runtime.search.ApplyProjectionChanges(ctx, base.Generation, *changes, base.Checkpoint)
+		if errors.Is(err, workspacesearch.ErrProjectionSuperseded) {
+			continue
+		}
+		if err != nil {
+			return nil, publicSearchError(err)
+		}
+		candidate, found := resolveSourceCandidate(params, changes.Sources)
+		if !found {
+			return nil, errors.New("workspace_search.hit_missing")
+		}
+		return contracts.SearchResolveResult{Status: "stale", Hit: workspacesearch.HitFromSource(candidate)}, nil
 	}
-	resolved := workspacesearch.HitFromSource(candidate)
-	if authoritativeHitEqual(params.Hit, resolved) {
-		return contracts.SearchResolveResult{Status: "current", Hit: params.Hit}, nil
-	}
-	if err := runtime.refreshResolvedSearchProjection(ctx, changes); err != nil {
-		return nil, publicSearchError(err)
-	}
-	return contracts.SearchResolveResult{Status: "stale", Hit: resolved}, nil
+	return nil, errors.New("workspace_search.busy")
 }
 
 func validSearchResolveRequest(params contracts.SearchResolveRequest) bool {
@@ -95,39 +108,65 @@ func validSearchResolveRequest(params contracts.SearchResolveRequest) bool {
 	}
 }
 
+// A nil change set means the indexed hit was verified against its authority.
+// An expired hit always returns a complete replacement for the affected key.
 func (runtime *Runtime) authoritativeSearchSourcesForHit(
 	ctx context.Context,
-	hit contracts.SearchHit,
-) ([]workspacesearch.SourceDocument, workspacesearch.ProjectionChanges, error) {
+	params contracts.SearchResolveRequest,
+) (*workspacesearch.ProjectionChanges, error) {
+	hit := params.Hit
 	target := hit.OpenTarget
-	if hit.Kind == "record" || hit.Kind == "attachment" {
+	if hit.Kind != "file" {
 		tableID, recordID := *target.TableId, *target.RecordId
 		sources, err := runtime.collectRecordSearchSources(ctx, tableID, recordID)
-		return sources, workspacesearch.ProjectionChanges{
+		if err != nil {
+			return nil, err
+		}
+		candidate, found := resolveSourceCandidate(params, sources)
+		if found && authoritativeHitEqual(hit, workspacesearch.HitFromSource(candidate)) {
+			return nil, nil
+		}
+		return &workspacesearch.ProjectionChanges{
 			Records: []workspacesearch.RecordProjectionKey{{TableID: tableID, RecordID: recordID}},
 			Sources: sources,
-		}, err
+		}, nil
 	}
+
 	documentID := *target.DocumentId
-	result, err := runtime.history.QueryDocuments(filehistory.DocumentQueryRequest{
-		Logic: "and",
-		Filters: []filehistory.DocumentFilter{{
-			Field: "documentId", Operator: "eq", Value: documentID,
-		}},
-		Sort:  []filehistory.DocumentSort{{Field: "relativePath", Direction: "asc"}},
-		Limit: 1,
-	})
-	if err != nil {
-		return nil, workspacesearch.ProjectionChanges{}, err
+	changes := &workspacesearch.ProjectionChanges{Documents: []string{documentID}}
+	document, err := runtime.history.Inspect(documentID)
+	if errors.Is(err, filehistory.ErrDocumentNotFound) {
+		return changes, nil
 	}
-	sources, err := runtime.collectFileSearchSourcesFor(
-		ctx,
-		result.Documents,
-		map[string]struct{}{documentID: {}},
-	)
-	return sources, workspacesearch.ProjectionChanges{
-		Documents: []string{documentID}, Sources: sources,
-	}, err
+	if err != nil {
+		return nil, err
+	}
+	summary, err := document.Summary()
+	if err != nil {
+		return nil, err
+	}
+	// Rechecking one click needs only the requested revision. If it changed,
+	// replace all versions together, retaining the extraction we already did.
+	var extracted *workspacesearch.SourceDocument
+	if params.Scope == "history" ||
+		(document.Status == filehistory.DocumentActive && hit.SourceRevision == document.EffectiveRevisionID) {
+		for _, revision := range document.Revisions {
+			if revision.RevisionID != hit.SourceRevision {
+				continue
+			}
+			selected := runtime.fileSearchSource(ctx, summary, revision)
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			if authoritativeHitEqual(hit, workspacesearch.HitFromSource(selected)) {
+				return nil, nil
+			}
+			extracted = &selected
+			break
+		}
+	}
+	changes.Sources, err = runtime.appendFileSearchSources(ctx, nil, summary, document.Revisions, extracted)
+	return changes, err
 }
 
 func resolveSourceCandidate(
@@ -144,7 +183,7 @@ func resolveSourceCandidate(
 			}
 			continue
 		}
-		if source.Current {
+		if source.Current && source.Status != "deleted" {
 			return source, true
 		}
 	}
@@ -160,17 +199,6 @@ func authoritativeHitEqual(indexed contracts.SearchHit, authority contracts.Sear
 		indexed.RevisionTime == authority.RevisionTime &&
 		reflect.DeepEqual(indexed.Metadata, authority.Metadata) &&
 		reflect.DeepEqual(indexed.OpenTarget, authority.OpenTarget)
-}
-
-func (runtime *Runtime) refreshResolvedSearchProjection(
-	ctx context.Context,
-	changes workspacesearch.ProjectionChanges,
-) error {
-	checkpoint, err := runtime.search.ProjectionCheckpoint(ctx)
-	if err != nil {
-		return err
-	}
-	return runtime.search.ApplyProjectionChanges(ctx, changes, checkpoint)
 }
 
 func (runtime *Runtime) queryWorkspaceSearch(
@@ -202,6 +230,10 @@ func (runtime *Runtime) workspaceSearchStatus(
 	if _, err := decodeStrict[struct{}](paramsRaw); err != nil {
 		return nil, errors.New("workspace_search.request_invalid")
 	}
+	return runtime.currentSearchStatus(ctx)
+}
+
+func (runtime *Runtime) currentSearchStatus(ctx context.Context) (contracts.SearchStatus, error) {
 	runtime.searchMu.Lock()
 	status := runtime.searchStatus
 	runtime.searchMu.Unlock()
@@ -221,9 +253,6 @@ func (runtime *Runtime) rebuildWorkspaceSearch(
 	if err != nil {
 		return nil, publicSearchError(err)
 	}
-	runtime.searchMu.Lock()
-	runtime.searchProjectionPaused = false
-	runtime.searchMu.Unlock()
 	return runtime.startWorkspaceSearchRebuild(ctx, target, "manual")
 }
 
@@ -233,7 +262,13 @@ func (runtime *Runtime) startWorkspaceSearchRebuild(
 	reason string,
 ) (contracts.SearchStatus, error) {
 	runtime.searchMu.Lock()
-	if runtime.searchTaskCancel != nil {
+	if err := ctx.Err(); err != nil {
+		runtime.searchMu.Unlock()
+		return contracts.SearchStatus{}, err
+	}
+	// Quiescing or a user cancellation can race the worker's source read.
+	// Only a new manual request may resume indexing after that boundary.
+	if runtime.searchTaskCancel != nil || (runtime.searchProjectionPaused && reason != "manual") {
 		status := runtime.searchStatus
 		runtime.searchMu.Unlock()
 		return status, nil
@@ -248,42 +283,37 @@ func (runtime *Runtime) startWorkspaceSearchRebuild(
 	runtime.searchStatus = contracts.SearchStatus{
 		State: "building", Generation: current.Generation, Checkpoint: &checkpoint,
 	}
-	runtime.searchTargetCheckpoint = target
+	runtime.searchProjectionPaused = false
 	runtime.searchTaskCancel = cancel
 	status := runtime.searchStatus
 	runtime.searchTaskWG.Add(1)
 	runtime.searchMu.Unlock()
-	go runtime.runWorkspaceSearchRebuild(taskContext)
+	go runtime.runWorkspaceSearchRebuild(taskContext, target)
 	return status, nil
 }
 
 func (runtime *Runtime) cancelWorkspaceSearch(
-	_ context.Context, _ json.RawMessage, paramsRaw json.RawMessage,
+	ctx context.Context, _ json.RawMessage, paramsRaw json.RawMessage,
 ) (any, error) {
 	if _, err := decodeStrict[struct{}](paramsRaw); err != nil {
 		return nil, errors.New("workspace_search.request_invalid")
 	}
 	runtime.searchMu.Lock()
-	defer runtime.searchMu.Unlock()
-	if runtime.searchTaskCancel != nil {
-		checkpoint := "cancelling"
-		runtime.searchStatus.Checkpoint = &checkpoint
-		runtime.searchProjectionPaused = true
-		runtime.searchTaskCancel()
+	if runtime.searchTaskCancel == nil {
+		runtime.searchMu.Unlock()
+		return runtime.currentSearchStatus(ctx)
 	}
+	defer runtime.searchMu.Unlock()
+	checkpoint := "cancelling"
+	runtime.searchStatus.Checkpoint = &checkpoint
+	runtime.searchTaskCancel()
 	return runtime.searchStatus, nil
 }
 
-func (runtime *Runtime) runWorkspaceSearchRebuild(ctx context.Context) {
+func (runtime *Runtime) runWorkspaceSearchRebuild(
+	ctx context.Context, target workspacesearch.ProjectionCheckpoint,
+) {
 	defer runtime.searchTaskWG.Done()
-	defer func() {
-		runtime.searchMu.Lock()
-		runtime.searchTaskCancel = nil
-		runtime.searchMu.Unlock()
-	}()
-	runtime.searchMu.Lock()
-	target := runtime.searchTargetCheckpoint
-	runtime.searchMu.Unlock()
 	sources, err := runtime.collectSearchSources(ctx)
 	if err == nil {
 		total := int64(len(sources))
@@ -300,33 +330,37 @@ func (runtime *Runtime) runWorkspaceSearchRebuild(ctx context.Context) {
 			runtime.searchMu.Unlock()
 		})
 	}
-	if err != nil {
-		code := publicSearchError(err).Error()
-		state := "failed"
-		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-			state = "degraded"
-		}
-		runtime.searchMu.Lock()
-		runtime.searchStatus.State = state
-		runtime.searchStatus.ErrorCode = &code
-		runtime.searchStatus.Checkpoint = nil
-		runtime.searchProjectionPaused = true
-		runtime.searchMu.Unlock()
-		return
+	var ready contracts.SearchStatus
+	var statusErr error
+	if err == nil {
+		ready, statusErr = runtime.search.Status(context.Background())
 	}
-	ready, err := runtime.search.Status(context.Background())
-	if err != nil {
-		code := "workspace_search.status_failed"
-		runtime.searchMu.Lock()
-		runtime.searchStatus.State = "failed"
-		runtime.searchStatus.ErrorCode = &code
-		runtime.searchStatus.Checkpoint = nil
-		runtime.searchMu.Unlock()
-		return
-	}
+
+	// Publish the terminal state and retire the cancellation handle together.
+	// A cancel arriving after commit must not pause the newly ready index.
 	runtime.searchMu.Lock()
-	runtime.searchStatus = ready
-	runtime.searchMu.Unlock()
+	defer runtime.searchMu.Unlock()
+	runtime.searchTaskCancel()
+	runtime.searchTaskCancel = nil
+	if err == nil && statusErr == nil {
+		runtime.searchStatus = ready
+		return
+	}
+	code := "workspace_search.status_failed"
+	runtime.searchStatus.State = "failed"
+	if err != nil {
+		code = publicSearchError(err).Error()
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			runtime.searchStatus.State = "degraded"
+		}
+		// A busy database can recover on the next worker poll. Cancellation
+		// and persistent failures require an explicit rebuild.
+		if code != "workspace_search.busy" {
+			runtime.searchProjectionPaused = true
+		}
+	}
+	runtime.searchStatus.ErrorCode = &code
+	runtime.searchStatus.Checkpoint = nil
 }
 
 type businessOutboxBounds struct {
@@ -421,7 +455,7 @@ func (runtime *Runtime) runSearchProjectionWorker(ctx context.Context) {
 		if err := runtime.ensureSearchProjection(ctx); err != nil {
 			code := publicSearchError(err).Error()
 			runtime.searchMu.Lock()
-			if runtime.searchTaskCancel == nil {
+			if ctx.Err() == nil && runtime.searchTaskCancel == nil && !runtime.searchProjectionPaused {
 				runtime.searchStatus = contracts.SearchStatus{
 					State: "degraded", ErrorCode: &code,
 				}
@@ -447,22 +481,27 @@ func (runtime *Runtime) ensureSearchProjection(ctx context.Context) error {
 	if active || paused {
 		return nil
 	}
-	status, err := runtime.search.Status(ctx)
+	base, err := runtime.search.ProjectionSnapshot(ctx)
 	if err != nil {
 		return err
 	}
-	current, err := runtime.search.ProjectionCheckpoint(ctx)
-	if err != nil {
-		return err
-	}
+	current := base.Checkpoint
 	target, bounds, err := runtime.searchProjectionSourceTail(ctx)
 	if err != nil {
 		return err
 	}
-	if status.Generation != 0 && current == target {
+	if base.Generation != 0 && !base.RebuildRequired && current == target {
+		// A temporary read failure must not block queries until the next write.
+		// Manual cancellation stays paused until the user explicitly rebuilds.
+		runtime.searchMu.Lock()
+		state := runtime.searchStatus.State
+		if (state == "degraded" || state == "failed") && runtime.searchTaskCancel == nil && !runtime.searchProjectionPaused {
+			runtime.searchStatus = contracts.SearchStatus{}
+		}
+		runtime.searchMu.Unlock()
 		return nil
 	}
-	if requiresFullSearchProjection(status, current, target, bounds) {
+	if requiresFullSearchProjection(base, target, bounds) {
 		_, err = runtime.startWorkspaceSearchRebuild(ctx, target, "full-rebuild")
 		return err
 	}
@@ -474,7 +513,12 @@ func (runtime *Runtime) ensureSearchProjection(ctx context.Context) error {
 		_, err = runtime.startWorkspaceSearchRebuild(ctx, target, "source-contract-change")
 		return err
 	}
-	if err := runtime.search.ApplyProjectionChanges(ctx, changes, target); err != nil {
+	err = runtime.search.ApplyProjectionChanges(ctx, base.Generation, changes, target)
+	if errors.Is(err, workspacesearch.ErrProjectionSuperseded) {
+		// Recollect from the promoted checkpoint on the next worker tick.
+		return nil
+	}
+	if err != nil {
 		return err
 	}
 	ready, err := runtime.search.Status(ctx)
@@ -482,19 +526,20 @@ func (runtime *Runtime) ensureSearchProjection(ctx context.Context) error {
 		return err
 	}
 	runtime.searchMu.Lock()
-	runtime.searchStatus = ready
+	if runtime.searchTaskCancel == nil && !runtime.searchProjectionPaused {
+		runtime.searchStatus = ready
+	}
 	runtime.searchMu.Unlock()
 	return nil
 }
 
 func requiresFullSearchProjection(
-	status contracts.SearchStatus,
-	current workspacesearch.ProjectionCheckpoint,
+	base workspacesearch.ProjectionSnapshot,
 	target workspacesearch.ProjectionCheckpoint,
 	bounds businessOutboxBounds,
 ) bool {
-	return status.State == "degraded" || status.State == "failed" ||
-		status.Generation == 0 ||
+	current := base.Checkpoint
+	return base.RebuildRequired || base.Generation == 0 ||
 		(bounds.Count > 0 && current.BusinessOutboxRowID < bounds.Minimum) ||
 		target.BusinessOutboxRowID < current.BusinessOutboxRowID ||
 		target.FileHeadRevision < current.FileHeadRevision ||
@@ -845,32 +890,11 @@ func (runtime *Runtime) collectFileSearchSources(ctx context.Context) ([]workspa
 func (runtime *Runtime) queryAllFileSummaries(
 	ctx context.Context,
 ) ([]filehistory.FileDocumentSummary, error) {
-	result, err := runtime.history.QueryDocuments(filehistory.DocumentQueryRequest{
-		Logic: "and", Filters: []filehistory.DocumentFilter{},
-		Sort: []filehistory.DocumentSort{{Field: "relativePath", Direction: "asc"}}, Limit: 500,
-	})
-	if err != nil {
-		return nil, err
+	summaries, err := runtime.history.SnapshotSummaries(ctx, 10_000)
+	if errors.Is(err, filehistory.ErrResourceLimit) {
+		return nil, errors.New("workspace_search.file_capacity_exceeded")
 	}
-	summaries := result.Documents
-	for result.NextCursor != nil {
-		if len(summaries) >= 10_000 {
-			return nil, errors.New("workspace_search.file_capacity_exceeded")
-		}
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		result, err = runtime.history.QueryDocuments(filehistory.DocumentQueryRequest{
-			Logic: "and", Filters: []filehistory.DocumentFilter{},
-			Sort: []filehistory.DocumentSort{{Field: "relativePath", Direction: "asc"}}, Limit: 500,
-			Cursor: result.NextCursor,
-		})
-		if err != nil {
-			return nil, err
-		}
-		summaries = append(summaries, result.Documents...)
-	}
-	return summaries, nil
+	return summaries, err
 }
 
 func (runtime *Runtime) collectFileSearchSourcesFor(
@@ -888,63 +912,88 @@ func (runtime *Runtime) collectFileSearchSourcesFor(
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		documentID := summary.DocumentID
-		document, inspectErr := runtime.history.Inspect(summary.DocumentID)
-		if inspectErr != nil {
-			return nil, inspectErr
+		document, err := runtime.history.Inspect(summary.DocumentID)
+		if err != nil {
+			return nil, err
 		}
-		for _, revision := range document.Revisions {
-			if err := ctx.Err(); err != nil {
-				return nil, err
-			}
-			mimeType, size := revision.MimeType, revision.Size
-			status := "failed"
-			extractionStatus := status
-			body := ""
-			var extractionErrorCode *string
-			_, content, openErr := runtime.history.OpenRevision(ctx, summary.DocumentID, revision.RevisionID)
-			if openErr == nil {
-				extraction := workspacesearch.Extract(
-					ctx, summary.RelativePath, mimeType, content,
-					workspacesearch.DefaultExtractionLimits,
-				)
-				_ = content.Close()
-				status = string(extraction.Status)
-				extractionStatus = status
-				extractionErrorCode = extraction.ErrorCode
-				if extraction.Status == workspacesearch.ExtractionIndexed ||
-					extraction.Status == workspacesearch.ExtractionTruncated {
-					body = extraction.Text
-				}
-			} else {
-				status, extractionErrorCode = extractionOpenFailure(openErr)
-				extractionStatus = status
-			}
-			if summary.Status == filehistory.DocumentDeleted {
-				status = "deleted"
-			}
-			metadata := extractionMetadata([]contracts.SearchMetadataItem{
-				{Key: "relativePath", Value: summary.RelativePath},
-				{Key: "documentStatus", Value: string(summary.Status)},
-			}, extractionStatus, extractionErrorCode)
-			if revision.FormalVersion != nil {
-				metadata = append(metadata, contracts.SearchMetadataItem{
-					Key: "formalVersion", Value: float64(*revision.FormalVersion),
-				})
-			}
-			sources = append(sources, workspacesearch.SourceDocument{
-				Kind: "file", CanonicalID: summary.DocumentID, Title: summary.DisplayName,
-				Body: body, SourceRevision: revision.RevisionID,
-				RevisionTime: revision.CreatedAt.UTC().Format(time.RFC3339Nano),
-				DocumentID:   &documentID, MIMEType: &mimeType,
-				Extension: &summary.Extension, SizeBytes: &size,
-				Status: status, Current: revision.RevisionID == summary.EffectiveRevisionID,
-				Metadata:   metadata,
-				OpenTarget: contracts.SearchOpenTarget{Kind: "file", DocumentId: &documentID},
-			})
+		// Use metadata and revisions from one snapshot, even if a rename or a
+		// restore happened since the list was read.
+		current, err := document.Summary()
+		if err != nil {
+			return nil, err
+		}
+		sources, err = runtime.appendFileSearchSources(ctx, sources, current, document.Revisions, nil)
+		if err != nil {
+			return nil, err
 		}
 	}
 	return sources, nil
+}
+
+func (runtime *Runtime) appendFileSearchSources(
+	ctx context.Context, sources []workspacesearch.SourceDocument,
+	summary filehistory.FileDocumentSummary, revisions []filehistory.Revision,
+	extracted *workspacesearch.SourceDocument,
+) ([]workspacesearch.SourceDocument, error) {
+	for _, revision := range revisions {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if extracted != nil && revision.RevisionID == extracted.SourceRevision {
+			sources = append(sources, *extracted)
+		} else {
+			sources = append(sources, runtime.fileSearchSource(ctx, summary, revision))
+		}
+	}
+	return sources, ctx.Err()
+}
+
+func (runtime *Runtime) fileSearchSource(
+	ctx context.Context, summary filehistory.FileDocumentSummary, revision filehistory.Revision,
+) workspacesearch.SourceDocument {
+	mimeType, size := revision.MimeType, revision.Size
+	status := "failed"
+	body := ""
+	var extractionErrorCode *string
+	_, content, openErr := runtime.history.OpenRevision(ctx, summary.DocumentID, revision.RevisionID)
+	if openErr == nil {
+		extraction := workspacesearch.Extract(
+			ctx, summary.RelativePath, mimeType, content,
+			workspacesearch.DefaultExtractionLimits,
+		)
+		_ = content.Close()
+		status = string(extraction.Status)
+		extractionErrorCode = extraction.ErrorCode
+		if extraction.Status == workspacesearch.ExtractionIndexed ||
+			extraction.Status == workspacesearch.ExtractionTruncated {
+			body = extraction.Text
+		}
+	} else {
+		status, extractionErrorCode = extractionOpenFailure(openErr)
+	}
+	extractionStatus := status
+	if summary.Status == filehistory.DocumentDeleted {
+		status = "deleted"
+	}
+	metadata := extractionMetadata([]contracts.SearchMetadataItem{
+		{Key: "relativePath", Value: summary.RelativePath},
+		{Key: "documentStatus", Value: string(summary.Status)},
+	}, extractionStatus, extractionErrorCode)
+	if revision.FormalVersion != nil {
+		metadata = append(metadata, contracts.SearchMetadataItem{
+			Key: "formalVersion", Value: float64(*revision.FormalVersion),
+		})
+	}
+	return workspacesearch.SourceDocument{
+		Kind: "file", CanonicalID: summary.DocumentID, Title: summary.DisplayName,
+		Body: body, SourceRevision: revision.RevisionID,
+		RevisionTime: revision.CreatedAt.UTC().Format(time.RFC3339Nano),
+		DocumentID:   &summary.DocumentID, MIMEType: &mimeType,
+		Extension: &summary.Extension, SizeBytes: &size,
+		Status: status, Current: revision.RevisionID == summary.EffectiveRevisionID,
+		Metadata:   metadata,
+		OpenTarget: contracts.SearchOpenTarget{Kind: "file", DocumentId: &summary.DocumentID},
+	}
 }
 
 func extractionMetadata(

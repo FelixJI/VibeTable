@@ -27,6 +27,45 @@ describe("observeWorkspaceSearchTerminal", () => {
     vi.useRealTimers();
   });
 
+  it("rejects an invalid starting generation without publishing a misleading state", async () => {
+    const publish = vi.fn();
+    await expect(observeWorkspaceSearchTerminal({
+      acceptedGeneration: 4.5, initial: searchStatus("building", 4), budgetMs: 1_000,
+      timeoutCode: "timeout", ownsLifecycle: () => true, readStatus: vi.fn(), publishObservation: publish,
+    })).rejects.toThrow("workspace_search.generation_mismatch");
+    expect(publish).not.toHaveBeenCalled();
+  });
+
+  it("retains the bridge rejection and releases its pending deadline timer", async () => {
+    vi.useFakeTimers({ now: 0 });
+    const failure = new Error("workspace_search.storage_failed");
+    const publish = vi.fn();
+    const observation = observeWorkspaceSearchTerminal({
+      acceptedGeneration: 4, initial: searchStatus("building", 4), budgetMs: 1_000,
+      timeoutCode: "timeout", ownsLifecycle: () => true,
+      readStatus: vi.fn().mockRejectedValue(failure), publishObservation: publish,
+    });
+    const rejected = expect(observation).rejects.toBe(failure);
+    await vi.advanceTimersByTimeAsync(250);
+    await rejected;
+    expect(vi.getTimerCount()).toBe(0);
+    expect(publish).toHaveBeenCalledOnce();
+  });
+
+  it("stops before the first poll when the workspace is replaced", async () => {
+    vi.useFakeTimers({ now: 0 });
+    let active = true;
+    const readStatus = vi.fn();
+    const observation = observeWorkspaceSearchTerminal({
+      acceptedGeneration: 4, initial: searchStatus("building", 4), budgetMs: 1_000,
+      timeoutCode: "timeout", ownsLifecycle: () => active, readStatus, publishObservation: vi.fn(),
+    });
+    active = false;
+    await vi.advanceTimersByTimeAsync(250);
+    expect(await observation).toBeNull();
+    expect(readStatus).not.toHaveBeenCalled();
+  });
+
   it("fails at the lifecycle deadline when a status request never settles", async () => {
     vi.useFakeTimers({ now: 0 });
     const pendingStatus = deferred<SearchStatus>();

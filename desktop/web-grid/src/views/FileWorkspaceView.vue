@@ -1,25 +1,27 @@
 <script setup lang="ts">
 import { computed, onBeforeMount, onBeforeUnmount, ref, watch } from "vue";
 import { NAlert, NButton, NIcon, NInput, NModal, NSelect } from "naive-ui";
-import { FileQuestion, FilePlus2, Files, ListFilter, RefreshCw, Search } from "@lucide/vue";
+import { FileQuestion, FilePlus2, Files, ListFilter, Pin, RefreshCw, Search } from "@lucide/vue";
 import DocumentList from "@/components/files/DocumentList.vue";
 import InlineDocumentPreview from "@/components/files/InlineDocumentPreview.vue";
-import DocumentContextMenu from "@/components/files/DocumentContextMenu.vue";
+import DocumentContextMenu, { type DocumentMenuAction } from "@/components/files/DocumentContextMenu.vue";
 import DocumentInspector from "@/components/files/DocumentInspector.vue";
 import { createDocumentWorkspaceService, defaultDocumentQuery, type DocumentWorkspaceIntent, type DocumentWorkspaceScope } from "@/services/documentWorkspaceService";
-import { useDocumentWorkspaceStore, type DocumentCapability, type DocumentEntry } from "@/stores/documentWorkspaceStore";
+import { useDocumentWorkspaceStore, type DocumentEntry } from "@/stores/documentWorkspaceStore";
 import type { FileRevisionV2 } from "@/contracts/workspaceV2";
 import { useWorkspaceProtectionStore } from "@/stores/workspaceProtectionStore";
 import { t } from "@/i18n";
-import { parseFileFolders } from "@/contracts/workspaceV2Bridge";
-import { requestWorkspaceV2UiAction } from "@/services/workspaceV2UiPort";
+import FileListFilters from "@/components/files/FileListFilters.vue";
+import { useFileTransfers, type Transfer } from "@/composables/useFileTransfers";
+import { formatBytes } from "@/i18n/formatBytes";
+import { formatRevisionTime, revisionLabel } from "@/i18n/formatRevision";
+import { useRevisionTimeFormat } from "@/composables/useSystemTimeZone";
 import { useWorkspaceSessionStore } from "@/stores/workspaceSessionStore";
 import { useHostBridge } from "@/services/bridgeContext";
 import { createClipboardService } from "@/services/clipboardService";
 import type { DocumentDiffReportFormat } from "@/contracts";
 import type {
   FileDocumentFilter,
-  FileDocumentFilterField,
   FileDocumentQuery,
   PendingFileChange,
   WorkspaceV2UiAction,
@@ -28,6 +30,7 @@ import { HOST_FILE_UPGRADE_GRANT } from "@/services/workspaceV2HostAdapter";
 
 const props = withDefaults(defineProps<{
   scope?: DocumentWorkspaceScope;
+  locatingFile?: boolean;
   requestedRevisionId?: string | null;
   workspaceScope?: string | null;
 }>(), {
@@ -47,7 +50,8 @@ const emit = defineEmits<{
   intent: [intent: DocumentWorkspaceIntent];
   locateRecord: [tableId: string, recordId: string];
   locateMaterial: [documentId: string, revisionId: string];
-  exitMaterial: [];
+  exitLocation: [];
+  retryLocation: [];
   refreshDocuments: [];
   workspaceV2Action: [action: WorkspaceFileHistoryAction];
 }>();
@@ -57,6 +61,7 @@ const service = createDocumentWorkspaceService((intent) => emit("intent", intent
 // Created on demand so mounting without a host bridge (unit tests) stays side-effect free.
 const copyDiffLocation = (text: string): Promise<void> => createClipboardService(useHostBridge()).writeText(text);
 const menu = ref<{ entry: DocumentEntry; x: number; y: number } | null>(null);
+watch(() => store.entries, () => { menu.value = null; }, { flush: "sync" });
 const detailTarget = ref<{ entryHandle: string; mode: "inline" | "text" | "properties" } | null>(null);
 watch(() => store.previewFallback, handle => {
   if (!handle) return;
@@ -74,10 +79,8 @@ const dropActive = ref(false);
 const dropFeedback = ref(false);
 const filtersOpen = ref(false);
 const filterLogic = ref<"and" | "or">("and");
-const filterField = ref<FileDocumentFilterField>("extension");
-const filterOperator = ref<FileDocumentFilter["operator"]>("eq");
-const filterValue = ref("");
 const metadataFilters = ref<readonly FileDocumentFilter[]>([]);
+const hasQuery = computed(() => !!store.query.trim() || metadataFilters.value.length > 0);
 let dropFeedbackTimer: ReturnType<typeof setTimeout> | null = null;
 let queryTimer: ReturnType<typeof setTimeout> | null = null;
 const compactView = ref(false);
@@ -108,17 +111,17 @@ const locatedEntry = computed(() => {
   return entry;
 });
 const locatingPending = computed(() => store.phase !== "failed" && (renewingGrants.value || store.phase === "loading"));
-function exitMaterial(): void {
+function exitLocation(): void {
+  emit("exitLocation");
   materialTarget.value = null;
-  emit("exitMaterial");
   renewingGrants.value = true;
-  requestList();
+  loadBrowserPage();
 }
 function renewGrants(documentId?: string, revisionId?: string): void {
   menu.value = null;
   renewingGrants.value = true;
   if (documentId && revisionId) {
-    if (queryTimer) clearTimeout(queryTimer);
+    cancelPendingQuery();
     materialTarget.value = { documentId, revisionId };
     store.beginLoad();
     emit("locateMaterial", documentId, revisionId);
@@ -144,10 +147,18 @@ const currentRevisionTree = computed(() =>
 // state so a mounted tree survives refresh reads with expansion and focus.
 const mountedHistoryDocumentId = ref<string | null>(null);
 const historyTreeLoading = computed(() => {
-  if (store.inspectorTab !== "history") return false;
+  if (!locatingMaterial.value && store.inspectorTab !== "history") return false;
   if (protection.busyOperation !== "fileHistory.readTree") return false;
   const documentId = store.primaryEntry?.documentId;
   return documentId !== undefined && documentId !== mountedHistoryDocumentId.value;
+});
+const revisionTimeFormat = useRevisionTimeFormat();
+const pinnedRevision = computed(() => {
+  const target = materialTarget.value;
+  if (!target || !locatedEntry.value || historyTreeLoading.value) return null;
+  const tree = currentRevisionTree.value;
+  if (tree?.documentId !== target.documentId) return null;
+  return tree.revisions.find(revision => revision.revisionId === target.revisionId) ?? null;
 });
 watch(() => {
   if (store.inspectorTab !== "history" || historyTreeLoading.value) return null;
@@ -198,82 +209,54 @@ function applyPendingChange(
   });
 }
 
-function formatPendingSize(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+function cancelPendingQuery(): void {
+  if (queryTimer !== null) clearTimeout(queryTimer);
+  queryTimer = null;
+}
+
+function currentQuery(cursor: string | null = null): FileDocumentQuery {
+  return defaultDocumentQuery(store.query, cursor, {
+    folder: browsingFolder.value === "/" ? null : browsingFolder.value,
+    logic: filterLogic.value,
+    filters: metadataFilters.value,
+  });
 }
 
 function requestList(): void {
   if (locatingMaterial.value) return;
-  store.setAuthorityFilter("workspace");
-  store.beginLoad();
-  service.list(props.scope, "workspace", currentQuery());
+  if (props.locatingFile) return exitLocation();
+  loadBrowserPage();
 }
 
-const fieldOptions: { value: FileDocumentFilterField; label: string }[] = [
-  { value: "displayName", label: t("files.filter.displayName") },
-  { value: "relativePath", label: t("files.filter.relativePath") },
-  { value: "extension", label: t("files.filter.extension") },
-  { value: "mimeType", label: t("files.filter.mimeType") },
-  { value: "sizeBytes", label: t("files.filter.sizeBytes") },
-  { value: "effectiveRevisionCreatedAt", label: t("files.filter.revisionTime") },
-  { value: "status", label: t("files.filter.status") },
-];
-const operatorOptions = computed<readonly FileDocumentFilter["operator"][]>(() => {
-  if (filterField.value === "sizeBytes") return ["eq", "gt", "gte", "lt", "lte"];
-  if (filterField.value === "effectiveRevisionCreatedAt") return ["eq", "before", "after"];
-  if (filterField.value === "status") return ["eq"];
-  return ["eq", "contains"];
-});
-const operatorSelectOptions = computed(() =>
-  operatorOptions.value.map((value) => ({ value, label: t(`files.filter.operator.${value}`) })));
-const operatorLabel = (operator: FileDocumentFilter["operator"]): string =>
-  t(`files.filter.operator.${operator}`);
-const fieldLabel = (field: FileDocumentFilterField): string =>
-  fieldOptions.find((option) => option.value === field)?.label ?? field;
+function loadBrowserPage(): void {
+  cancelPendingQuery();
+  store.clearSelection();
+  store.nextCursor = null;
+  store.beginLoad();
+  service.list(props.scope, currentQuery());
+}
 
-function currentQuery(cursor: string | null = null): FileDocumentQuery {
-  const search = store.query.trim();
-  const filters: FileDocumentFilter[] = [
-    ...(search ? [{ field: "displayName" as const, operator: "contains" as const, value: search }] : []),
-    ...metadataFilters.value,
-  ];
-  const directory = browsingFolder.value === "/" ? {} : { folder: browsingFolder.value };
-  if (filters.length === 0) return { ...defaultDocumentQuery("", cursor), ...directory };
-  return {
-    ...directory,
-    logic: filterLogic.value,
-    filters,
-    sort: [{ field: "effectiveRevisionCreatedAt", direction: "desc" }],
-    limit: 100,
-    cursor,
-  };
+function submitName(event: KeyboardEvent): void {
+  if (event.isComposing || event.keyCode === 229) return;
+  event.preventDefault();
+  if (queryTimer !== null || store.phase !== "loading") requestList();
 }
 
 function requestNextPage(): void {
-  if (!store.nextCursor || store.phase === "loading") return;
+  if (!store.nextCursor || store.phase === "loading" || queryTimer !== null || locatingMaterial.value) return;
   store.beginLoad();
-  service.list(props.scope, "workspace", currentQuery(store.nextCursor));
+  service.list(props.scope, currentQuery(store.nextCursor));
 }
 
-function addMetadataFilter(): void {
-  const raw = filterValue.value.trim();
-  if (!raw) return;
-  const value: unknown = filterField.value === "sizeBytes" ? Number(raw) : raw;
-  if (filterField.value === "sizeBytes" && !Number.isFinite(value)) return;
-  metadataFilters.value = [...metadataFilters.value, {
-    field: filterField.value,
-    operator: filterOperator.value,
-    value,
-  }];
-  filterValue.value = "";
+function changeFilters(next: readonly FileDocumentFilter[]): void {
+  metadataFilters.value = next;
   requestList();
 }
 
-function removeMetadataFilter(index: number): void {
-  metadataFilters.value = metadataFilters.value.filter((_, current) => current !== index);
-  requestList();
+function resetQuery(): void {
+  store.setQuery("");
+  filterLogic.value = "and";
+  changeFilters([]);
 }
 
 function select(index: number, options: { toggle: boolean; range: boolean }): void {
@@ -282,10 +265,10 @@ function select(index: number, options: { toggle: boolean; range: boolean }): vo
 }
 
 function history(entry: DocumentEntry): void {
-  const index = store.visibleEntries.findIndex(
+  const index = store.entries.findIndex(
     (candidate) => candidate.entryHandle === entry.entryHandle,
   );
-  const currentEntry = store.visibleEntries[index];
+  const currentEntry = store.entries[index];
   if (!currentEntry?.capabilities.includes("history")) return;
   if (store.primaryHandle !== currentEntry.entryHandle) store.selectAt(index);
   store.showInspector("history");
@@ -296,119 +279,53 @@ function history(entry: DocumentEntry): void {
 }
 
 const session = useWorkspaceSessionStore();
-const browsingFolder = ref("/");
-const folder = computed(() => browsingFolder.value === "/" ? "" : browsingFolder.value);
-watch(browsingFolder, requestList);
-const folders = ref<readonly string[]>([]);
-const folderReload = ref(0);
-const folderName = ref<string | null>(null);
-const cutEntries = ref<{ documentId: string; expectedRevisionId: string; expectedPath: string }[]>([]);
-const folderOptions = computed(() => [{ label: t("files.folder.all"), value: "/" }, { label: t("files.folder.root"), value: "" },
-  ...folders.value.map(value => ({ label: value, value }))]);
-watch(() => [session.activeWorkspaceId, session.sessionEpoch], () => {
+const {
+  browsingFolder, folder, folderReload, folderName, folderFeedback, invalidFolderName,
+  folderOptions, folderLoadFailed, createFolder,
+  cutEntries, transferBusy, transferMessage, transfer, openWith,
+} = useFileTransfers(() => locatingMaterial.value || renewingGrants.value);
+
+watch([browsingFolder, () => session.activeWorkspaceId, () => session.sessionEpoch],
+  ([next, id, epoch], [previous, oldId, oldEpoch]) => {
+    if (next !== previous && id === oldId && epoch === oldEpoch) requestList();
+  });
+watch([() => session.activeWorkspaceId, () => session.sessionEpoch], () => {
+  cancelPendingQuery();
   materialTarget.value = null;
-  browsingFolder.value = "/";
-  folders.value = [];
-  folderName.value = null;
-  cutEntries.value = [];
+  renewingGrants.value = false;
+  filtersOpen.value = false;
+  metadataFilters.value = [];
+  filterLogic.value = "and";
+  menu.value = null;
+  unlinkTarget.value = null;
+  detailTarget.value = null;
+  pendingChangesOpen.value = false;
+  pendingCandidates.value = {};
+  dropActive.value = false;
+  dropDepth.value = 0;
+  dropFeedback.value = false;
 }, { flush: "sync" });
-watch(() => [session.fileHistoryEnabled, session.activeWorkspaceId, session.sessionEpoch, store.topologyRevision, folderReload.value], async (_, __, onCleanup) => {
-  let active = true;
-  onCleanup(() => { active = false; });
-  if (!session.fileHistoryEnabled || !session.activeWorkspaceId) return;
-  try {
-    const result = await requestWorkspaceV2UiAction({ method: "fileHistory.folders", params: {} });
-    if (active) folders.value = parseFileFolders(result);
-  } catch {
-    if (active) transferMessage.value = t("files.folder.loadFailed");
-  }
-}, { immediate: true });
-async function createFolder(): Promise<void> {
-  const name = folderName.value?.trim();
-  if (!name || /[\\/]/.test(name) || transferBusy.value) return;
-  const destination = folder.value ? folder.value + "/" + name : name;
-  transferBusy.value = true;
-  try {
-    await requestWorkspaceV2UiAction({ method: "fileHistory.organize", params: { folder: destination, entries: [] } });
-    folders.value = [...new Set([...folders.value, destination])].sort();
-    browsingFolder.value = destination;
-    folderName.value = null;
-    transferMessage.value = t("files.folder.created");
-  } catch (error) {
-    transferMessage.value = error instanceof Error ? error.message : t("files.failed");
-  } finally { transferBusy.value = false; }
-}
-type Transfer = "copy" | "cut" | "export" | "paste";
-const transferBusy = ref(false);
-const transferMessage = ref("");
-async function transfer(action: Transfer, entry?: DocumentEntry): Promise<void> {
-  if (transferBusy.value || locatingMaterial.value) return;
-  const handles = action === "paste" ? [] : entry && !store.selectedHandles.includes(entry.entryHandle)
-    ? [entry.entryHandle] : [...store.selectedHandles];
-  if (action !== "paste" && !handles.length) return;
-  transferBusy.value = true;
-  transferMessage.value = "";
-  try {
-    if (action === "cut") {
-      const selected = new Set(handles);
-      const entries = store.entries.filter(item => selected.has(item.entryHandle));
-      if (entries.length !== handles.length || !session.writable || entries.some(item => !item.effectiveRevisionId || !item.capabilities.includes("unlink")))
-        throw Error(t("files.folder.selectionExpired"));
-      const epoch = session.sessionEpoch;
-      const workspaceId = session.activeWorkspaceId;
-      await useHostBridge().request("document.transferRequested", { action, handles });
-      if (session.sessionEpoch !== epoch || session.activeWorkspaceId !== workspaceId) return;
-      cutEntries.value = entries.map(item => ({ documentId: item.documentId, expectedRevisionId: item.effectiveRevisionId!, expectedPath: item.relativePath }));
-      transferMessage.value = t("files.transfer.cutDone", { count: entries.length });
-      return;
-    }
-    if (action === "paste" && cutEntries.value.length) {
-      const pending = cutEntries.value;
-      const result = await useHostBridge().request("document.transferRequested", { action: "checkCut", handles: [] });
-      if (pending !== cutEntries.value) return;
-      if (!(result && typeof result === "object" && "count" in result && result.count === 1)) cutEntries.value = [];
-    }
-    if (action === "paste" && cutEntries.value.length) {
-      await requestWorkspaceV2UiAction({ method: "fileHistory.organize", params: { folder: folder.value, entries: cutEntries.value } });
-      transferMessage.value = t("files.transfer.moveDone", { count: cutEntries.value.length });
-      cutEntries.value = [];
-      return;
-    }
-    const result = await useHostBridge().request("document.transferRequested", { action, handles, folder: folder.value });
-    if (action === "copy") cutEntries.value = [];
-    if (result && typeof result === "object" && "count" in result && typeof result.count === "number" && result.count > 0)
-      transferMessage.value = t(`files.transfer.${action}Done`, { count: result.count });
-  } catch (error) {
-    const code = error instanceof Error && "code" in error ? error.code : "";
-    transferMessage.value = code === "filehistory.path_conflict" ? t("files.folder.conflict")
-      : code === "filehistory.move_recovery_required" ? t("files.folder.recoverMove")
-      : code === "filehistory.exclusive_move_unavailable" ? t("files.folder.cannotMove")
-      : code === "filehistory.path_stale" ? t("files.folder.sourceChanged")
-      : error instanceof Error ? error.message : t("files.failed");
-  } finally {
-    transferBusy.value = false;
-  }
-}
+
 function fileShortcut(event: KeyboardEvent): void {
   if (locatingMaterial.value || renewingGrants.value || (!event.ctrlKey && !event.metaKey) || event.altKey || event.shiftKey ||
     (event.target instanceof Element && event.target.closest("input, textarea, [contenteditable=true], [role=textbox]"))) return;
-  const action = { c: "copy", x: "cut", v: "paste" }[event.key.toLowerCase()] as Transfer | undefined;
+  const actions: Readonly<Record<string, Transfer>> = { c: "copy", x: "cut", v: "paste" };
+  const action = actions[event.key.toLowerCase()];
   if (!action) return;
   event.preventDefault();
-  void transfer(action);
+  transfer(action);
 }
 
-function onAction(action: DocumentCapability | "openWith" | "properties" | Transfer, entry: DocumentEntry): void {
+function onAction(action: DocumentMenuAction, entry: DocumentEntry): void {
   menu.value = null;
   if (action === "copy" || action === "cut" || action === "paste" || action === "export") {
-    void transfer(action, entry);
+    transfer(action, entry);
   } else if (action === "preview" && !entry.capabilities.includes("preview") && entry.capabilities.includes("inlinePreview")) {
     detailTarget.value = { entryHandle: entry.entryHandle, mode: "inline" };
   } else if (action === "inlinePreview" || action === "properties") {
     detailTarget.value = { entryHandle: entry.entryHandle, mode: action === "inlinePreview" ? "text" : "properties" };
   } else if (action === "openWith") {
-    void useHostBridge().request("document.openRequested", { entryHandle: entry.entryHandle, mode: "chooseApplication" })
-      .catch(error => { transferMessage.value = error instanceof Error ? error.message : t("files.failed"); });
+    openWith(entry.entryHandle);
   } else if (action === "history") history(entry);
   else if (action === "unlink") unlinkTarget.value = entry;
   else if (
@@ -544,20 +461,21 @@ function onExternalDrop(event: DragEvent): void {
 }
 
 // Clear the previous list selection before a child can preview its retired host grant.
-onBeforeMount(requestList);
+onBeforeMount(() => {
+  if (props.locatingFile) store.beginLoad({ clearPage: true });
+  else requestList();
+});
 onBeforeUnmount(() => {
   cancelFileDiff();
   if (dropFeedbackTimer) clearTimeout(dropFeedbackTimer);
-  if (queryTimer) clearTimeout(queryTimer);
+  cancelPendingQuery();
 });
-watch(() => store.query, () => {
-  if (queryTimer) clearTimeout(queryTimer);
-  queryTimer = setTimeout(requestList, 220);
-});
-watch(filterField, () => {
-  filterOperator.value = operatorOptions.value[0] ?? "eq";
-});
-watch(filterLogic, requestList);
+watch(() => store.query.trim(), (name) => {
+  cancelPendingQuery();
+  if (!locatingMaterial.value && (name || store.phase !== "idle")) {
+    queryTimer = setTimeout(requestList, 220);
+  }
+}, { flush: "sync" });
 watch(() => [store.primaryHandle, store.inspectorTab, currentRevisionTree.value?.effectiveRevisionId],
   () => {
     const target = store.diffTarget;
@@ -583,16 +501,21 @@ watch(
     @dragleave="onDragLeave"
     @drop="onExternalDrop"
   >
-    <header v-if="locatingMaterial" class="file-toolbar" data-testid="material-location">
-      <NButton size="small" data-testid="material-return" @click="exitMaterial">{{ t("materials.return") }}</NButton>
-      <strong>{{ t("materials.location") }}</strong>
+    <header v-if="locatingMaterial || locatingFile" class="file-toolbar"
+      :data-testid="locatingMaterial ? 'material-location' : 'file-location'">
+      <NButton size="small" :data-testid="locatingMaterial ? 'material-return' : 'file-location-return'" @click="exitLocation">
+        {{ t(locatingMaterial ? "materials.return" : "files.location.return") }}
+      </NButton>
+      <strong>{{ t(locatingMaterial ? "materials.location" : "files.location") }}</strong>
       <span v-if="locatedEntry" class="material-path" :title="locatedEntry.relativePath">
         {{ locatedEntry.relativePath }}
       </span>
     </header>
     <header v-else class="file-toolbar">
       <div class="file-query-builder" data-testid="file-query-builder">
-        <NInput :value="store.query" clearable size="small" class="file-search" :input-props="{ 'aria-label': t('files.search') }" :placeholder="t('files.search')" @update:value="store.setQuery">
+        <NInput :value="store.query" clearable size="small" class="file-search"
+          :disabled="metadataFilters.length >= 20" :input-props="{ 'aria-label': t('files.search') }"
+          :placeholder="t('files.search')" @update:value="store.setQuery" @keydown.enter="submitName">
           <template #prefix><NIcon :size="15"><Search /></NIcon></template>
         </NInput>
         <NButton size="small" data-testid="file-filter-toggle" :aria-expanded="filtersOpen"
@@ -607,22 +530,16 @@ watch(
         <NButton size="small" @click="service.importFiles(scope, 'folder', folder)">{{ t("files.importFolder") }}</NButton>
         <NButton type="primary" size="small" data-testid="document-import" @click="service.importFiles(scope, undefined, folder)"><template #icon><NIcon :size="16"><FilePlus2 /></NIcon></template>{{ t("files.import") }}</NButton>
       </div>
-      <div v-if="filtersOpen" class="filter-editor" @keydown.esc="filtersOpen = false">
-        <NSelect v-model:value="filterLogic" size="small" class="logic-select" data-testid="file-filter-logic" :options="[
-          { value: 'and', label: t('files.filter.and') }, { value: 'or', label: t('files.filter.or') },
-        ]" />
-        <NSelect v-model:value="filterField" size="small" data-testid="file-filter-field" :options="fieldOptions" />
-        <NSelect v-model:value="filterOperator" size="small" data-testid="file-filter-operator" :options="operatorSelectOptions" />
-        <NInput v-model:value="filterValue" size="small" data-testid="file-filter-value" :placeholder="t('files.filter.value')" @keyup.enter="addMetadataFilter" />
-        <NButton size="small" data-testid="file-filter-add" @click="addMetadataFilter">{{ t("files.filter.add") }}</NButton>
-      </div>
-      <div v-if="metadataFilters.length" class="filter-summary">
-        <span>{{ t(filterLogic === "and" ? "files.filter.and" : "files.filter.or") }}</span>
-        <button v-for="(filter, index) in metadataFilters" :key="`${filter.field}-${index}`" type="button" class="filter-chip" :data-testid="`file-filter-chip-${index}`" @click="removeMetadataFilter(index)">
-          {{ fieldLabel(filter.field) }} {{ operatorLabel(filter.operator) }} {{ String(filter.value) }} ×
-        </button>
-        <NButton text size="tiny" @click="metadataFilters = []; requestList()">{{ t("files.filter.clear") }}</NButton>
-      </div>
+      <FileListFilters
+        :key="session.sessionEpoch"
+        :open="filtersOpen"
+        :logic="filterLogic"
+        :filters="metadataFilters"
+        :has-name="!!store.query.trim()"
+        @close="filtersOpen = false"
+        @logic="filterLogic = $event; requestList()"
+        @change="changeFilters"
+      />
     </header>
 
     <div v-if="locatingMaterial && !locatedEntry" class="file-empty">
@@ -638,7 +555,7 @@ watch(
     <div v-if="!locatingMaterial" class="file-selection-actions" :inert="renewingGrants || undefined">
       <template v-if="session.fileHistoryEnabled">
         <label>{{ t("files.folder.destination") }}</label>
-        <NSelect v-model:value="browsingFolder" size="small" class="destination-folder" :aria-label="t('files.folder.destination')" :options="folderOptions" />
+        <NSelect v-model:value="browsingFolder" size="small" class="destination-folder" :disabled="transferBusy" :aria-label="t('files.folder.destination')" :options="folderOptions" />
         <NButton size="tiny" :disabled="!session.writable || transferBusy" @click="folderName = ''">{{ t("files.folder.create") }}</NButton>
       </template>
       <span v-if="selectedCount" class="selection-count">{{ t("files.selected", { count: selectedCount }) }}</span>
@@ -646,8 +563,9 @@ watch(
       <NButton size="tiny" :disabled="transferBusy || !selectedCount" @click="transfer('copy')">{{ t("files.transfer.copy") }}</NButton>
       <NButton size="tiny" :disabled="transferBusy" @click="transfer('paste')">{{ t("files.transfer.paste") }}</NButton>
       <NButton size="tiny" :disabled="transferBusy || !selectedCount" @click="transfer('export')">{{ t("files.transfer.export") }}</NButton>
+      <span v-if="folderLoadFailed" role="alert">{{ t("files.folder.loadFailed") }}</span>
       <span role="status">{{ transferMessage }}</span>
-      <NButton v-if="cutEntries.length" size="tiny" text @click="cutEntries = []; transferMessage = ''">{{ t("common.cancel") }}</NButton>
+      <NButton v-if="cutEntries.length" size="tiny" text :disabled="transferBusy" @click="cutEntries = []; transferMessage = ''">{{ t("common.cancel") }}</NButton>
     </div>
     <div v-if="dropFeedback" class="drop-feedback" role="status" data-testid="drop-feedback">
       {{ t("files.drop.forwarded") }}
@@ -671,7 +589,8 @@ watch(
       </div>
     </NAlert>
 
-    <div v-show="!locatingMaterial || locatedEntry" ref="fileBody" class="file-body" :inert="renewingGrants || undefined" :style="{ '--inspector-width': inspectorWidth + 'px' }">
+    <div v-show="!locatingMaterial || locatedEntry" ref="fileBody" class="file-body"
+      :inert="(renewingGrants && store.entries.length > 0) || undefined" :style="{ '--inspector-width': inspectorWidth + 'px' }">
       <div v-if="dropActive" class="external-drop-zone" data-testid="external-drop-zone">
         <span><NIcon :size="24"><FilePlus2 /></NIcon></span>
         <strong>{{ t("files.drop.title") }}</strong>
@@ -681,23 +600,43 @@ watch(
         <div v-if="store.phase === 'loading' && store.entries.length === 0" class="file-skeleton" aria-busy="true">
           <i v-for="index in 8" :key="index"></i>
         </div>
+        <div v-else-if="locatingFile && !store.entries.length" class="file-empty">
+          <span><NIcon :size="22"><FileQuestion /></NIcon></span>
+          <strong role="alert">{{ store.lastError || t("files.location.missing") }}</strong>
+          <NButton size="small" data-testid="file-location-retry" @click="emit('retryLocation')">{{ t("files.retry") }}</NButton>
+        </div>
         <div v-else-if="store.phase === 'failed' && store.entries.length === 0" class="file-empty">
           <span><NIcon :size="22"><Files /></NIcon></span><strong>{{ t("files.failed") }}</strong><p>{{ store.lastError }}</p><NButton size="small" @click="retryFailed">{{ t("files.retry") }}</NButton>
         </div>
-        <div v-else-if="store.visibleEntries.length === 0" class="file-empty">
+        <div v-else-if="store.entries.length === 0" class="file-empty">
           <span><NIcon :size="22"><Files /></NIcon></span>
-          <strong>{{ store.query ? t("files.search.empty") : t("files.empty") }}</strong>
-          <p>{{ store.query ? t("files.search.emptyHint") : t("files.emptyHint") }}</p>
-          <NButton v-if="!locatingMaterial && !store.query" size="small" type="primary" @click="service.importFiles(scope, undefined, folder)">{{ t("files.import") }}</NButton>
+          <strong>{{ hasQuery ? t("files.search.empty") : t("files.empty") }}</strong>
+          <p>{{ hasQuery ? t("files.search.emptyHint") : t("files.emptyHint") }}</p>
+          <NButton v-if="hasQuery && !locatingMaterial" size="small" @click="resetQuery">{{ t("files.search.reset") }}</NButton>
+          <NButton v-else-if="!locatingMaterial" size="small" type="primary" @click="service.importFiles(scope, undefined, folder)">{{ t("files.import") }}</NButton>
         </div>
-        <div v-else-if="locatingMaterial" class="file-empty">
-          <strong>{{ t("materials.fixedTarget") }}</strong>
-          <p>{{ t("materials.fixedHint") }}</p>
+        <div v-else-if="locatingMaterial" class="file-empty material-pin">
+          <span aria-hidden="true"><NIcon :size="22"><Pin /></NIcon></span>
+          <template v-if="pinnedRevision">
+            <strong data-testid="material-summary">
+              {{ t("materials.fixedTarget", { version: revisionLabel(pinnedRevision) }) }}
+              <small>
+                <time :datetime="pinnedRevision.createdAt">{{ formatRevisionTime(pinnedRevision.createdAt, revisionTimeFormat) ?? "—" }}</time>
+                · {{ formatBytes(pinnedRevision.size) }}
+              </small>
+            </strong>
+            <p>{{ t("materials.fixedHint") }}</p>
+          </template>
+          <strong v-else-if="historyTreeLoading">{{ t("history.loading") }}</strong>
+          <template v-else>
+            <p>{{ t("recordLinks.revisionUnavailable") }}</p>
+            <NButton size="small" @click="retryFailed">{{ t("files.retry") }}</NButton>
+          </template>
         </div>
         <DocumentList
           v-else
           :class="{ compact: compactView }"
-          :entries="store.visibleEntries"
+          :entries="store.entries"
           :selected-handles="store.selectedHandles"
           :primary-handle="store.primaryHandle"
           @select="select"
@@ -761,14 +700,28 @@ watch(
       />
     </div>
 
-    <DocumentContextMenu v-if="menu" :entry="menu.entry" :x="menu.x" :y="menu.y" @action="onAction" @close="menu = null" />
+    <DocumentContextMenu v-if="menu" :entry="menu.entry" :x="menu.x" :y="menu.y"
+      @action="(action, entry) => menu && onAction(action, entry)" @close="menu = null" />
     <NModal :show="folderName !== null" preset="card" class="unlink-modal" :title="t('files.folder.create')"
+      :closable="!transferBusy" :mask-closable="!transferBusy" :close-on-esc="!transferBusy"
       @update:show="value => { if (!value) folderName = null; }">
-      <NInput :value="folderName ?? ''" :placeholder="t('files.folder.name')" @update:value="folderName = $event" @keyup.enter="createFolder" />
-      <template #footer><div class="modal-actions">
-        <NButton @click="folderName = null">{{ t("common.cancel") }}</NButton>
-        <NButton type="primary" :disabled="!folderName?.trim() || /[\\/]/.test(folderName)" :loading="transferBusy" @click="createFolder">{{ t("files.folder.create") }}</NButton>
-      </div><p v-if="transferMessage" role="status">{{ transferMessage }}</p></template>
+      <NInput
+        v-model:value="folderName" autofocus :disabled="transferBusy"
+        :placeholder="t('files.folder.name')" :status="folderFeedback ? 'error' : undefined"
+        :input-props="{
+          'aria-label': t('files.folder.name'), 'aria-invalid': !!folderFeedback,
+          'aria-describedby': folderFeedback ? 'folder-feedback' : undefined,
+        }"
+        @keydown.enter="!$event.isComposing && createFolder()"
+      />
+      <p v-if="folderFeedback" id="folder-feedback" class="folder-feedback" role="alert">{{ folderFeedback }}</p>
+      <template #footer>
+        <div class="modal-actions">
+          <NButton :disabled="transferBusy" @click="folderName = null">{{ t("common.cancel") }}</NButton>
+          <NButton type="primary" :disabled="!folderName?.trim() || invalidFolderName || !session.writable"
+            :loading="transferBusy" @click="createFolder">{{ t("files.folder.create") }}</NButton>
+        </div>
+      </template>
     </NModal>
     <NModal :show="!!detailEntry" preset="card" class="file-detail-modal" :title="detailEntry?.displayName"
       @update:show="value => { if (!value) detailTarget = null; }">
@@ -777,8 +730,9 @@ watch(
         <dl v-else class="document-properties">
           <dt>{{ t("files.filter.relativePath") }}</dt><dd>{{ detailEntry.relativePath }}</dd>
           <dt>{{ t("files.filter.mimeType") }}</dt><dd>{{ detailEntry.mimeType }}</dd>
-          <dt>{{ t("files.column.size") }}</dt><dd>{{ formatPendingSize(detailEntry.sizeBytes) }}</dd>
-          <dt>{{ t("files.column.revisionTime") }}</dt><dd>{{ new Date(detailEntry.effectiveRevisionCreatedAt).toLocaleString() }}</dd>
+          <dt>{{ t("files.column.size") }}</dt><dd>{{ formatBytes(detailEntry.sizeBytes) }}</dd>
+          <dt>{{ t("files.column.revisionTime") }}</dt>
+          <dd :title="detailEntry.effectiveRevisionCreatedAt">{{ formatRevisionTime(detailEntry.effectiveRevisionCreatedAt, revisionTimeFormat) ?? "—" }}</dd>
         </dl>
       </template>
     </NModal>
@@ -833,7 +787,7 @@ watch(
             <small>
               {{ change.missing
                 ? t("files.pending.missing")
-                : t("files.pending.observed", { size: formatPendingSize(change.observedSize) }) }}
+                : t("files.pending.observed", { size: formatBytes(change.observedSize) }) }}
             </small>
             <NSelect
               v-if="pendingCandidateEntries(change).length"
@@ -918,14 +872,8 @@ watch(
 .file-search { flex: 1; min-width: 0; }
 .file-toolbar-actions { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 6px; margin-left: auto; }
 .file-query-builder { display: flex; align-items: center; gap: 8px; flex: 1 1 280px; max-width: 540px; min-width: 0; }
-.filter-editor { display: grid; grid-template-columns: 1fr 1.2fr 1fr 2fr auto; flex: 1 0 100%; min-width: 0; gap: 8px; }
-.filter-editor > * { min-width: 0; }
-.filter-summary { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; flex-basis: 100%; color: var(--vt-fg-muted); font-size: var(--vt-font-caption); }
-.logic-select { min-width: 0; }
-.filter-chip { grid-column: span 1; overflow: hidden; padding: 3px 8px; color: var(--vt-fg-secondary); font-size: var(--vt-font-caption); text-overflow: ellipsis; white-space: nowrap; border: 1px solid var(--vt-border); border-radius: 999px; background: var(--vt-bg); cursor: pointer; }
-.filter-chip:hover { color: var(--vt-color-danger-600); border-color: color-mix(in srgb, var(--vt-color-danger-500) 45%, var(--vt-border)); }
 .selection-count { margin-left: auto; color: var(--vt-fg-muted); font-size: var(--vt-font-caption); }
-.destination-folder { max-width: 200px; }
+.destination-folder { max-width: min(240px, 100%); }
 .file-selection-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 7px 16px; background: var(--vt-bg-subtle); border-bottom: 1px solid var(--vt-border); }
 .file-selection-actions span { color: var(--vt-fg-secondary); }
 .file-divider { flex: 0 0 6px; background: var(--vt-bg-subtle); cursor: col-resize; touch-action: none; }
@@ -946,9 +894,13 @@ watch(
 :root.dark .file-empty > span { background: rgba(91, 139, 255, 0.14); }
 .file-empty strong { color: var(--vt-fg-secondary); font-weight: 550; }
 .file-empty p { max-width: 380px; margin: 4px 0 14px; font-size: var(--vt-font-caption); }
+.material-pin strong { color: var(--vt-fg); overflow-wrap: anywhere; }
+.material-pin small { display: block; margin: 6px 0 12px; font-size: var(--vt-font-caption); line-height: 1.5; font-weight: 400; color: var(--vt-fg-secondary); }
+.material-pin p { max-width: 32em; line-height: 1.65; text-wrap: balance; }
 .file-skeleton { padding: 33px 12px 0; }
 .file-skeleton i { display: block; height: 40px; border-bottom: 1px solid var(--vt-border); background: linear-gradient(90deg, transparent 0%, var(--vt-bg-subtle) 30%, var(--vt-bg-sunken) 50%, var(--vt-bg-subtle) 70%, transparent 100%); background-size: 240% 100%; animation: shimmer 1.4s infinite; }
 .modal-actions { display: flex; justify-content: flex-end; gap: 8px; }
+.folder-feedback { margin: 8px 0 0; color: var(--vt-color-danger-600); font-size: var(--vt-font-caption); }
 :global(.file-detail-modal) { width: min(1120px, 92vw); max-height: 88vh; overflow: auto; }
 .document-properties { display: grid; grid-template-columns: auto 1fr; gap: 8px 12px; }
 .document-properties dd { margin: 0; overflow-wrap: anywhere; }
@@ -968,7 +920,6 @@ watch(
   .file-toolbar { min-height: 46px; height: auto; flex-wrap: wrap; padding-block: 7px; }
   .file-toolbar-actions { margin-left: 0; justify-content: flex-start; }
   .selection-count { margin-left: 0; }
-  .filter-editor { grid-template-columns: 1fr 1fr; }
   .file-divider { display: none; }
   .file-body { flex-direction: column; overflow: auto; }
   .file-list-pane { min-height: 260px; }

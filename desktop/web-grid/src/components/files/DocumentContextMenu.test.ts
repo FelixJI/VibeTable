@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { DOMWrapper, flushPromises, mount } from "@vue/test-utils";
+import { NDropdown } from "naive-ui";
 import DocumentContextMenu from "./DocumentContextMenu.vue";
 import { setLocale } from "@/i18n";
 import type { DocumentEntry } from "@/stores/documentWorkspaceStore";
@@ -16,7 +17,6 @@ function entry(overrides: Partial<DocumentEntry> = {}): DocumentEntry {
     displayName: "方案.docx",
     relativePath: "方案.docx",
     extension: "docx",
-    authority: "workspace",
     availability: "available",
     mimeType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
     sizeBytes: 1,
@@ -103,6 +103,17 @@ describe("DocumentContextMenu", () => {
     expect(wrapper.emitted("action")).toHaveLength(1);
     expect(wrapper.emitted("action")![0]![0]).toBe("relink");
     wrapper.unmount();
+  });
+
+  it("rejects a late selection if the refreshed menu no longer offers that action", async () => {
+    const wrapper = mountMenu(entry());
+    try {
+      await wrapper.setProps({ entry: entry({ capabilities: ["preview"] }) });
+      wrapper.getComponent(NDropdown).vm.$emit("select", "unlink");
+      expect(wrapper.emitted("action")).toBeUndefined();
+    } finally {
+      wrapper.unmount();
+    }
   });
 
   it("emits action and close when an item is chosen", async () => {

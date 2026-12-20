@@ -1750,7 +1750,6 @@ describe("WorkspaceView", () => {
       displayName: "content-reference-a.md",
       relativePath: "content-reference-a.md",
       extension: "md",
-      authority: "workspace",
       availability: "available",
       mimeType: "text/markdown",
       sizeBytes: 71,
@@ -5313,7 +5312,7 @@ describe("WorkspaceView", () => {
     const documentId = "11111111-1111-4111-8111-111111111111";
     documents.setEntries([{
       documentId, displayName: "a.txt", entryHandle: "entry-a", relativePath: "docs/a.txt", extension: ".txt",
-      authority: "workspace", availability: "available", mimeType: "text/plain", sizeBytes: 1,
+      availability: "available", mimeType: "text/plain", sizeBytes: 1,
       effectiveRevisionCreatedAt: "2026-08-12T00:00:00Z", formalVersion: 1, status: "active", capabilities: [],
     }]);
     documents.selectAt(0);
@@ -5438,7 +5437,103 @@ describe("WorkspaceView", () => {
     }
   });
 
-  it.each(["orders", "customers"])("opens revalidated search content from %s without reselecting the target table", async initial => {
+  it("opens only the requested file, retries that identity and restores the browser query on return", async () => {
+    const { bridge, posted, emit } = makeRecordingBridge();
+    setHostBridgeForTesting(bridge);
+    const documents = useDocumentWorkspaceStore();
+    documents.setQuery("previous");
+    useUiStore().navigate("search");
+    const wrapper = mountView();
+    await flushPromises();
+    const documentId = "11111111-1111-4111-8111-111111111111";
+    const indexed = {
+      contractVersion: "1.0", hitId: "file", kind: "file", canonicalId: documentId, title: "notes.txt",
+      snippet: null, highlights: [], sourceRevision: "revision", revisionTime: "2026-08-12T00:00:00Z",
+      score: 1, metadata: [],
+      openTarget: { kind: "file", tableId: null, recordId: null, fieldId: null, documentId },
+    };
+    setWorkspaceV2UiPort({ request: vi.fn().mockResolvedValue({ status: "current", hit: indexed }) });
+    wrapper.getComponent({ name: "WorkspaceSearchView" }).vm.$emit("open", indexed);
+    await flushPromises();
+    const reads = () => posted.filter(item => item.type === "document.listRequested");
+    expect(reads()).toHaveLength(1);
+    const initial = reads()[0]!;
+    expect(initial.payload).toMatchObject({
+      query: { filters: [{ field: "documentId", operator: "eq", value: documentId }], limit: 1 },
+    });
+    emit({ type: "document.listLoaded", requestId: initial.requestId, payload: { entries: null } });
+    await flushPromises();
+    expect(documents.phase).toBe("failed");
+    await wrapper.get('[data-testid="file-location-retry"]').trigger("click");
+    await flushPromises();
+    expect(reads()).toHaveLength(2);
+    expect(reads()[1]!.payload).toEqual(initial.payload);
+    const entry = {
+      documentId, entryHandle: "selected", displayName: "notes.txt", relativePath: "notes.txt", extension: "txt",
+      mimeType: "text/plain", sizeBytes: 1, status: "active", availability: "available",
+      effectiveRevisionId: indexed.sourceRevision, effectiveRevisionCreatedAt: indexed.revisionTime,
+      formalVersion: 1, capabilities: ["history"],
+    };
+    emit({ type: "document.listLoaded", requestId: reads()[1]!.requestId,
+      payload: { entries: [entry], nextCursor: null, topologyRevision: 4 } });
+    await flushPromises();
+    expect(documents.primaryHandle).toBe("selected");
+    expect(wrapper.get('[data-testid="file-location"]').text()).toContain("notes.txt");
+    await wrapper.get('[data-testid="file-location-return"]').trigger("click");
+    await flushPromises();
+    expect(reads()).toHaveLength(3);
+    expect(reads()[2]!.payload).toMatchObject({
+      query: { filters: [{ field: "displayName", operator: "contains", value: "previous" }] },
+    });
+    expect(wrapper.find('[data-testid="file-location"]').exists()).toBe(false);
+    emit({ type: "document.listLoaded", requestId: reads()[2]!.requestId,
+      payload: { entries: [], nextCursor: null, topologyRevision: 5 } });
+    await flushPromises();
+    expect(documents.entries).toEqual([]);
+    expect(documents.primaryHandle).toBeNull();
+    expect(wrapper.find(".file-body[inert]").exists()).toBe(false);
+  });
+
+  it("does not redirect after leaving and reopening search during an authority check", async () => {
+    const { bridge, posted } = makeRecordingBridge();
+    setHostBridgeForTesting(bridge);
+    const ui = useUiStore();
+    const workspace = useWorkspaceStore();
+    workspace.setOpened([{ collection: "orders" }, { collection: "customers" }], { orders: "订单", customers: "客户" });
+    workspace.selectTable("customers");
+    ui.navigate("search");
+    const wrapper = mountView();
+    await flushPromises();
+    let answer!: (value: unknown) => void;
+    const pending = new Promise(resolve => { answer = resolve; });
+    const request = vi.fn().mockReturnValueOnce(pending).mockResolvedValue({
+      state: "ready", generation: 1, checkpoint: null, processed: 0, total: 0, errorCode: null,
+    });
+    setWorkspaceV2UiPort({ request });
+    const indexed = {
+      contractVersion: "1.0", hitId: "order", kind: "record", canonicalId: "order-1", title: "订单",
+      snippet: null, highlights: [], sourceRevision: "v1", revisionTime: "2026-08-12T00:00:00Z", score: 1, metadata: [],
+      openTarget: { kind: "record", tableId: "orders", recordId: "row", fieldId: null, documentId: null },
+    };
+    wrapper.getComponent({ name: "WorkspaceSearchView" }).vm.$emit("open", indexed);
+    expect(request).toHaveBeenCalledWith(expect.objectContaining({ method: "workspaceSearch.resolveHit" }));
+    ui.navigate("settings");
+    ui.navigate("search");
+    posted.length = 0;
+    answer({ status: "current", hit: indexed });
+    await flushPromises();
+    expect(ui.activeView).toBe("search");
+    expect(workspace.currentTable).toBe("customers");
+    expect(posted.filter(item => item.type === "table.selected")).toEqual([]);
+    wrapper.unmount();
+  });
+
+  it.each([
+    { initial: "orders", next: "stay" },
+    { initial: "customers", next: "stay" },
+    { initial: "customers", next: "search" },
+    { initial: "customers", next: "switch before schema" },
+  ])("opens revalidated search content from $initial only for the active navigation ($next)", async ({ initial, next }) => {
     const { bridge, posted } = makeRecordingBridge();
     setHostBridgeForTesting(bridge);
     const workspace = useWorkspaceStore();
@@ -5472,17 +5567,38 @@ describe("WorkspaceView", () => {
     expect(workspace.currentTable).toBe("orders");
     expect(useUiStore().activeView).toBe("tables");
     expect(posted.filter(item => item.type === "table.selected")).toHaveLength(initial === "orders" ? 0 : 1);
+    if (next === "switch before schema") {
+      for (const collection of ["customers", "orders"]) {
+        wrapper.getComponent(AppToolbar).vm.$emit("selectTable", collection);
+        await flushPromises();
+        expect(workspace.currentTable).toBe(collection);
+      }
+    }
     if (initial !== "orders") useRelationLookupStore().schema = schema;
     await flushPromises();
-    expect(posted).toContainEqual({ type: "table.queryRequested", payload: { table: "orders", query: {
+    const lookupRequest = { type: "table.queryRequested", payload: { table: "orders", query: {
       filters: [{ field: "id", operator: "eq", value: "current-row" }], sorts: [], offset: 0, limit: 1,
-    } } });
+    } } };
+    if (next === "switch before schema") {
+      expect(posted).not.toContainEqual(lookupRequest);
+      return;
+    }
+    expect(posted).toContainEqual(lookupRequest);
+    if (next === "search") useUiStore().navigate("search");
     useTableStore().setDatasetReady({ table: "orders",
       columns: [{ name: "name", title: "名称", editable: false, nullable: false, dataType: "text" }],
       rows: [{ rowKey: "current-row", name: "订单" }], offset: 0, limit: 1, totalRows: 1, mode: "remote" });
     await flushPromises();
     expect(selected).not.toHaveBeenCalled();
+    if (next === "search") {
+      expect(useUiStore().activeView).toBe("search");
+      expect(row.matches(".vt-row-selected")).toBe(false);
+      expect(document.body.textContent).not.toContain("定位记录");
+      return;
+    }
     expect(row.matches('.vt-row-selected[aria-selected="true"]')).toBe(true);
+    expect(document.body.textContent).toContain("已在「订单」中定位记录");
+    expect(document.body.textContent).not.toContain("orders · current-row");
     expect(wrapper.getComponent(ContentRecordPanel).props()).toMatchObject({ show: true, row: { rowKey: "current-row" } });
   });
 

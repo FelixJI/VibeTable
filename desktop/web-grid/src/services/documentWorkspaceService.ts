@@ -1,31 +1,26 @@
 import { getCurrentScope, onScopeDispose, watch } from "vue";
-import type { DocumentAuthority } from "@/stores/documentWorkspaceStore";
 import { parseDocumentDiffSessionResult, parseDocumentDiffChangePageResult, parseDocumentDiffExportResult } from "@/contracts/documentDiffV2";
 import type { DocumentDiffReportFormat } from "@/contracts/documentDiffV2";
 import { BridgeOperationError, BridgeTimeoutError } from "@/bridge/hostBridge";
-import type { DocumentCapability, DocumentEntry } from "@/stores/documentWorkspaceStore";
+import { parseDocumentPage } from "@/contracts/documentListPage";
+import { t } from "@/i18n";
 import { useDocumentWorkspaceStore } from "@/stores/documentWorkspaceStore";
 import { registerWorkspaceEpochReset } from "@/stores/workspaceSessionStore";
 import type {
-  DocumentListLoadedPayload,
+  DocumentBridgeScope as DocumentWorkspaceScope,
+  DocumentListRequestedPayload,
   FileDocumentQuery,
 } from "@/contracts";
 import { useWorkspaceProtectionStore } from "@/stores/workspaceProtectionStore";
 import { useHostBridge } from "./bridgeContext";
 
-export type DocumentWorkspaceScope =
-  | { readonly kind: "global" }
-  | {
-      readonly kind: "record";
-      readonly collection: string;
-      readonly itemId: string | number;
-    };
+export type { DocumentWorkspaceScope };
 
 export type DocumentWorkspaceIntent =
   | { readonly type: "document.diffPageRequested"; readonly sessionId: string; readonly cursor: string | null; readonly limit: number }
   | { readonly type: "document.diffCloseRequested"; readonly sessionId: string }
   | { readonly type: "document.diffExportRequested"; readonly sessionId: string; readonly format: DocumentDiffReportFormat }
-  | { readonly type: "document.listRequested"; readonly scope: DocumentWorkspaceScope; readonly authority: DocumentAuthority; readonly query: FileDocumentQuery }
+  | ({ readonly type: "document.listRequested" } & DocumentListRequestedPayload)
   | { readonly type: "document.importRequested"; readonly scope: DocumentWorkspaceScope; readonly mode?: "folder"; readonly folder?: string }
   | { readonly type: "document.externalDropRequested"; readonly scope: DocumentWorkspaceScope; readonly files: readonly File[]; readonly folder?: string }
   | { readonly type: "document.dragOutRequested"; readonly handle: string }
@@ -47,7 +42,7 @@ export type DocumentWorkspaceIntent =
   | { readonly type: "document.relinkRequested"; readonly handle: string };
 
 export interface DocumentWorkspaceService {
-  list(scope: DocumentWorkspaceScope, authority: DocumentAuthority, query?: FileDocumentQuery): void;
+  list(scope: DocumentWorkspaceScope, query?: FileDocumentQuery): void;
   importFiles(scope: DocumentWorkspaceScope, mode?: "folder", folder?: string): void;
   externalDrop(scope: DocumentWorkspaceScope, files: readonly File[], folder?: string): void;
   dragOut(handle: string): void;
@@ -67,7 +62,7 @@ export interface DocumentWorkspaceService {
 }
 
 /**
- * Intent-only adapter for the future typed host bridge integration.
+ * Translate view actions into host bridge intents.
  * The caller owns dispatch, so this layer cannot imply that a host operation succeeded.
  */
 export function createDocumentWorkspaceService(
@@ -78,8 +73,8 @@ export function createDocumentWorkspaceService(
     diffPage: (sessionId, cursor) => dispatch({ type: "document.diffPageRequested", sessionId, cursor, limit: 50 }),
     closeDiff: (sessionId) => dispatch({ type: "document.diffCloseRequested", sessionId }),
     exportDiff: (sessionId, format) => dispatch({ type: "document.diffExportRequested", sessionId, format }),
-    list: (scope, authority, query = defaultDocumentQuery()) => dispatch({
-      type: "document.listRequested", scope, authority, query,
+    list: (scope, query = defaultDocumentQuery()) => dispatch({
+      type: "document.listRequested", scope, authority: "workspace", query,
     }),
     importFiles: (scope, mode, folder) => dispatch({ type: "document.importRequested", scope, ...(mode ? { mode } : {}), ...(folder ? { folder } : {}) }),
     externalDrop: (scope, files, folder) => dispatch({ type: "document.externalDropRequested", scope, files, ...(folder ? { folder } : {}) }),
@@ -121,6 +116,7 @@ export function useDocumentWorkspaceService(): {
   let lastScope: DocumentWorkspaceScope = { kind: "global" };
   let lastListQuery: FileDocumentQuery | null = null;
   let listGeneration = 0;
+  let lastListTerm = "";
   let previewGeneration = 0;
   const instanceId = crypto.randomUUID();
   // Advanced only when this instance stops owning the shared store: a
@@ -144,6 +140,7 @@ export function useDocumentWorkspaceService(): {
     retire();
     lastScope = { kind: "global" };
     lastListQuery = null;
+    lastListTerm = "";
   });
   const stopWatchingDiff = watch(() => store.diffResult?.session?.sessionId, (next, old) => {
     if (old && old !== next && old === ownedDiffSessionId) {
@@ -193,24 +190,31 @@ export function useDocumentWorkspaceService(): {
           const generation = ++listGeneration;
           lastScope = intent.scope;
           lastListQuery = intent.query;
-          store.beginLoad();
-          let payload: DocumentListLoadedPayload;
+          const term = store.query.trim();
+          lastListTerm = term;
+          const isCurrent = () => generation === listGeneration && term === store.query.trim();
+          if (store.phase !== "loading") store.beginLoad();
+          if (intent.query.cursor === null) store.nextCursor = null;
+          let raw: unknown;
           try {
-            payload = await bridge.request(intent.type, {
+            raw = await bridge.request(intent.type, {
               scope: intent.scope,
-              authority: intent.authority,
+              authority: "workspace",
               query: intent.query,
-            }) as DocumentListLoadedPayload;
+            });
           } catch (error) {
-            if (generation === listGeneration) {
-              store.setFailed(error instanceof Error ? error.message : String(error));
-            }
+            if (isCurrent()) store.setFailed(error instanceof Error ? error.message : String(error));
             return;
           }
-          if (generation !== listGeneration) return;
+          if (!isCurrent()) return;
+          const payload = parseDocumentPage(raw);
+          if (!payload) {
+            store.setFailed(t("files.list.invalid"));
+            return;
+          }
           const operationError = store.lastErrorCode ? { code: store.lastErrorCode, message: store.lastError, retryImport: store.retryImport } : null;
           store.setPage(
-            payload.entries.map((entry) => toStoreEntry(entry, intent.authority)),
+            payload.entries,
             payload.nextCursor,
             payload.topologyRevision,
             intent.query.cursor !== null,
@@ -339,10 +343,13 @@ export function useDocumentWorkspaceService(): {
   }
 
   function refreshChangedDocuments(): void {
+    // During the debounce the view owns the next complete query. A host
+    // notification must not resubmit the previous name with its old filters.
+    if (lastListQuery && lastListTerm !== store.query.trim()) return;
     void execute({
       type: "document.listRequested",
       scope: lastScope,
-      authority: store.authorityFilter,
+      authority: "workspace",
       // A change notice only resets pagination to the first page. It reuses
       // the last real list intent's complete query so a successful change
       // never silently drops the user's active filters, and it creates no
@@ -390,58 +397,22 @@ export function useDocumentWorkspaceService(): {
   };
 }
 
-function toStoreEntry(
-  entry: DocumentListLoadedPayload["entries"][number],
-  authority: DocumentAuthority,
-): DocumentEntry {
-  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(entry.documentId)) {
-    throw new Error("document.listLoaded returned a non-canonical documentId");
-  }
-  return {
-    documentId: entry.documentId,
-    entryHandle: entry.entryHandle,
-    displayName: entry.displayName,
-    authority,
-    availability: entry.availability,
-    relativePath: entry.relativePath,
-    extension: entry.extension,
-    mimeType: entry.mimeType,
-    sizeBytes: entry.sizeBytes,
-    effectiveRevisionCreatedAt: entry.effectiveRevisionCreatedAt,
-    formalVersion: entry.formalVersion,
-    status: entry.status,
-    versionLabel: entry.currentRevision ?? undefined,
-    effectiveRevisionId: entry.effectiveRevisionId ?? undefined,
-    capabilities: normalizeCapabilities(entry.capabilities),
-  };
-}
-
-export function defaultDocumentQuery(search = "", cursor: string | null = null): FileDocumentQuery {
+export function defaultDocumentQuery(
+  search = "",
+  cursor: string | null = null,
+  options?: Pick<FileDocumentQuery, "logic" | "filters" | "folder">,
+): FileDocumentQuery {
   const needle = search.trim();
+  const filters: FileDocumentQuery["filters"] = [
+    ...(needle ? [{ field: "displayName" as const, operator: "contains" as const, value: needle }] : []),
+    ...(options?.filters ?? []),
+  ];
   return {
-    logic: "and",
-    filters: [
-      { field: "status", operator: "eq", value: "active" },
-      ...(needle ? [{ field: "displayName" as const, operator: "contains" as const, value: needle }] : []),
-    ],
+    ...(options?.folder != null ? { folder: options.folder } : {}),
+    logic: options?.logic ?? "and",
+    filters: filters.length ? filters : [{ field: "status", operator: "eq", value: "active" }],
     sort: [{ field: "effectiveRevisionCreatedAt", direction: "desc" }],
     limit: 100,
     cursor,
   };
-}
-
-function normalizeCapabilities(values: readonly string[]): readonly DocumentCapability[] {
-  const result = new Set<DocumentCapability>();
-  for (const value of values) {
-    if (
-      value === "open" || value === "preview" || value === "inlinePreview" || value === "reveal" ||
-      value === "history" || value === "relink" || value === "dragOut" ||
-      value === "unlink" || value === "diff"
-    ) {
-      result.add(value);
-    } else if (value === "relocate") {
-      result.add("relink");
-    }
-  }
-  return [...result];
 }

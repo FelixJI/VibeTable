@@ -9426,64 +9426,43 @@ async function scenario39Seed(page, recorder, runtime) {
   // requested revision -> real 3/11-group diff -> UI ancestor restore -> the
   // XLSX live session is invalidated by that restore -> 0-group re-diff.
   const fileWorkspace = page.getByTestId("file-workspace");
-  const openHistoryHitThroughUi = async (file, query) => {
+  const openFileHitThroughUi = async (file, query, mode) => {
     await page.getByTestId("nav-search").click();
     await searchView.waitFor({ state: "visible", timeout: 30_000 });
-    await page.getByTestId("workspace-search-scope-history").check();
-    await page.getByTestId("workspace-search-input").locator("input").fill(query);
-    const result = await submitWorkspaceSearch(page, { keyboard: true });
-    const hit = result.hits.find(item => item.kind === "file"
-      && item.canonicalId === file.documentId
-      && item.sourceRevision === file.historicalRevisionId);
+    await scope(mode);
+    const revisionId = mode === "history" ? file.historicalRevisionId : file.effectiveRevisionId;
+    const hits = await searchFileHits(query);
+    const hit = hits.find(item => item.canonicalId === file.documentId && item.sourceRevision === revisionId);
     if (!hit || hit.openTarget?.documentId !== file.documentId) {
-      throw new Error(`history hit missing for ${file.name}: ${JSON.stringify(result)}`);
+      throw new Error(`${mode} hit missing for ${file.name}: ${JSON.stringify(hits)}`);
     }
-    // History result cards render the sourceRevision; filter by it so the
-    // click targets the exact immutable revision hit, never a namesake.
+    // The visible label is a friendly version number. Its title identifies
+    // the immutable revision even when names, snippets and timestamps coincide.
     const card = page.getByTestId("workspace-search-result").filter({ hasText: file.name })
-      .filter({ hasText: file.historicalRevisionId });
-    await card.first().waitFor({ state: "visible", timeout: 30_000 });
-    await card.first().click();
+      .filter({ has: page.getByTitle(revisionId, { exact: true }) });
+    await card.waitFor({ state: "visible", timeout: 30_000 });
+    await card.click();
     await fileWorkspace.waitFor({ state: "visible", timeout: 30_000 });
     const rows = page.locator('[data-testid^="document-row-"]');
     await page.locator('[data-testid^="document-row-"][aria-selected="true"]')
       .filter({ hasText: file.name }).waitFor({ state: "visible", timeout: 30_000 });
-    recorder.check(`${file.name}: the history SearchHit opens exactly the requested document row`,
-      await rows.count() === 1 && (await rows.first().innerText()).includes(file.name),
-      { rowCount: await rows.count(), hit });
+    const rowCount = await rows.count();
+    const check = mode === "history"
+      ? `${file.name}: the history SearchHit opens exactly the requested document row`
+      : `${file.name}: the current SearchHit opens the effective revision's own document row`;
+    recorder.check(check,
+      rowCount === 1 && (await rows.innerText()).includes(file.name) && hit.sourceRevision === revisionId,
+      { rowCount, hit });
+    return hit;
+  };
+  const openHistoryHitThroughUi = async (file, query) => {
+    const hit = await openFileHitThroughUi(file, query, "history");
     const requested = page.locator(
       `.tree-row.requested[data-revision-id="${file.historicalRevisionId}"]`);
     await requested.waitFor({ state: "visible", timeout: 30_000 });
     recorder.check(`${file.name}: the hit focuses its exact source revision in the history tree`,
       (await requested.getAttribute("data-revision-id")) === hit.sourceRevision, { hit });
     return requested;
-  };
-  const openCurrentHitThroughUi = async (file, query) => {
-    await page.getByTestId("nav-search").click();
-    await searchView.waitFor({ state: "visible", timeout: 30_000 });
-    await page.getByTestId("workspace-search-scope-current").check();
-    await page.getByTestId("workspace-search-input").locator("input").fill(query);
-    const result = await submitWorkspaceSearch(page, { keyboard: true });
-    const hit = result.hits.find(item => item.kind === "file"
-      && item.canonicalId === file.documentId
-      && item.sourceRevision === file.effectiveRevisionId);
-    if (!hit || hit.openTarget?.documentId !== file.documentId) {
-      throw new Error(`current hit missing for ${file.name}: ${JSON.stringify(result)}`);
-    }
-    // Current cards do not render sourceRevision; the file name is unique in
-    // this workspace, and the hit binding itself is pinned above.
-    const card = page.getByTestId("workspace-search-result").filter({ hasText: file.name });
-    await card.first().waitFor({ state: "visible", timeout: 30_000 });
-    await card.first().click();
-    await fileWorkspace.waitFor({ state: "visible", timeout: 30_000 });
-    const rows = page.locator('[data-testid^="document-row-"]');
-    await page.locator('[data-testid^="document-row-"][aria-selected="true"]')
-      .filter({ hasText: file.name }).waitFor({ state: "visible", timeout: 30_000 });
-    recorder.check(`${file.name}: the current SearchHit opens the effective revision's own document row`,
-      await rows.count() === 1 && (await rows.first().innerText()).includes(file.name)
-        && hit.sourceRevision === file.effectiveRevisionId,
-      { rowCount: await rows.count(), hit });
-    return hit;
   };
   const compareThroughUi = async (file, expectedGroups, historicalRow) => {
     await beginBridgeMessageCapture(page, ["document.diffCompleted"]);
@@ -9638,8 +9617,8 @@ async function scenario39Seed(page, recorder, runtime) {
 
   // Frozen current/history hit contract: both files' current bindings are
   // opened through their real result cards before the history chain runs.
-  await openCurrentHitThroughUi(docx, "仅格式变化的相同正文");
-  await openCurrentHitThroughUi(xlsx, "新增");
+  await openFileHitThroughUi(docx, "仅格式变化的相同正文", "current");
+  await openFileHitThroughUi(xlsx, "新增", "current");
 
   // DOCX: hit -> 3-group diff -> close -> restore -> 0-group re-diff -> close.
   const docxRequested = await openHistoryHitThroughUi(docx, "仅格式变化的相同正文");
@@ -10617,7 +10596,13 @@ async function scenario18(page, recorder, _network, runtime) {
   const openedWord = page.locator('[data-testid^="document-row-"]').filter({ hasText: "search-visible.docx" });
   await openedWord.waitFor({ state: "visible", timeout: 30_000 });
   recorder.check("OOXML SearchHit opens the same authority file identity through the real UI",
-    await openedWord.count() === 1);
+    await openedWord.count() === 1 && await page.getByTestId("file-location").isVisible());
+  await page.getByTestId("file-location-return").click();
+  const otherFile = page.locator('[data-testid^="document-row-"]').filter({ hasText: "search-visible.xlsx" });
+  await otherFile.waitFor({ state: "visible", timeout: 30_000 });
+  recorder.check("returning from a located file restores the file browser",
+    await page.getByTestId("file-query-builder").isVisible()
+      && await openedWord.isVisible() && !await page.getByTestId("file-location").isVisible());
   await page.getByTestId("nav-search").click();
   await workspace.waitFor({ state: "visible", timeout: 30_000 });
   await page.getByTestId("workspace-search-input").locator("input").fill("SENTINEL-UNREFERENCED-STRING");

@@ -5,7 +5,7 @@ describe("documentWorkspaceService", () => {
   it("maps UI operations to opaque-handle intents without paths", () => {
     const intents: DocumentWorkspaceIntent[] = [];
     const service = createDocumentWorkspaceService((intent) => intents.push(intent));
-    service.list({ kind: "record", collection: "orders", itemId: 42 }, "workspace");
+    service.list({ kind: "record", collection: "orders", itemId: 42 });
     service.importFiles({ kind: "record", collection: "orders", itemId: 42 });
     service.open("entry-capability-1");
     service.relink("entry-capability-2");

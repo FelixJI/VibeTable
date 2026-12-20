@@ -829,6 +829,25 @@ describe("workspace v2 closed result catalog", () => {
     })).toThrow("finite number");
   });
 
+  it.each([
+    { kind: "file", documentId: "doc", tableId: "orders", recordId: null, fieldId: null },
+    { kind: "file", documentId: "  ", tableId: null, recordId: null, fieldId: null },
+    { kind: "record", documentId: null, tableId: null, recordId: "r", fieldId: null },
+    { kind: "record", documentId: null, tableId: "orders", recordId: "r", fieldId: "invoice" },
+    { kind: "attachment", documentId: null, tableId: "orders", recordId: "r", fieldId: null },
+  ])("rejects incomplete or mixed search navigation targets for $kind", (openTarget) => {
+    const hit = {
+      contractVersion: "1.0", hitId: "h", kind: openTarget.kind, canonicalId: "c", title: "title",
+      snippet: null, highlights: [], sourceRevision: "revision", score: 1,
+      revisionTime: "2026-08-13T00:00:00Z", metadata: [], openTarget,
+    };
+    expect(() => parseWorkspaceV2Reply({
+      ...reply,
+      method: "workspaceSearch.resolveHit",
+      result: { status: "current", hit },
+    })).toThrow("workspace search open target does not match its source");
+  });
+
   it("strictly parses failed replies and rejects mixed success/failure envelopes", () => {
     const failed = parseWorkspaceV2Reply({
       ...reply,

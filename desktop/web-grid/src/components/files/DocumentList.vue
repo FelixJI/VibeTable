@@ -12,7 +12,9 @@ import {
 import { computed, nextTick, ref, watch, type Component } from "vue";
 import type { DocumentEntry } from "@/stores/documentWorkspaceStore";
 import { currentLocale, t } from "@/i18n";
-import { useSystemTimeZone } from "@/composables/useSystemTimeZone";
+import { formatRevisionTime } from "@/i18n/formatRevision";
+import { formatBytes } from "@/i18n/formatBytes";
+import { useRevisionTimeFormat } from "@/composables/useSystemTimeZone";
 
 const props = defineProps<{
   entries: readonly DocumentEntry[];
@@ -31,10 +33,7 @@ const emit = defineEmits<{
 
 const listElement = ref<HTMLElement | null>(null);
 const selected = computed(() => new Set(props.selectedHandles));
-const timeZone = useSystemTimeZone();
-const revisionTimeFormat = computed(() => new Intl.DateTimeFormat(undefined, {
-  dateStyle: "medium", timeStyle: "short", timeZone: timeZone.value,
-}));
+const revisionTimeFormat = useRevisionTimeFormat();
 const focusedHandle = ref<string | null>(null);
 const rovingHandle = computed(() => {
   if (focusedHandle.value && props.entries.some(
@@ -83,29 +82,16 @@ function statusLabel(entry: DocumentEntry): string | null {
 
 /** 仅当路径与显示名完全相同（根目录同名文件）时省略；其余非空路径都保留。 */
 function rowDetail(entry: DocumentEntry): string {
-  const parts: string[] = [];
-  const path = entry.relativePath;
-  if (path && path !== entry.displayName) parts.push(path);
   const status = statusLabel(entry);
-  if (status) parts.push(status);
-  return parts.join(" · ");
-}
-
-function formatSize(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-  return `${(bytes / (1024 * 1024 * 1024)).toFixed(1)} GB`;
-}
-
-function formatRevisionTime(value: string): string {
-  return revisionTimeFormat.value.format(new Date(value));
+  const path = entry.relativePath !== entry.displayName ? entry.relativePath : "";
+  return status && path ? `${status} · ${path}` : status || path;
 }
 
 function onKeydown(event: KeyboardEvent, entry: DocumentEntry, index: number): void {
-  if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+  if (event.isComposing) return;
+  if (event.key === "ArrowDown" || event.key === "ArrowUp" || event.key === "Home" || event.key === "End") {
     event.preventDefault();
-    const nextIndex = event.key === "ArrowDown"
+    const nextIndex = event.key === "Home" ? 0 : event.key === "End" ? props.entries.length - 1 : event.key === "ArrowDown"
       ? Math.min(props.entries.length - 1, index + 1)
       : Math.max(0, index - 1);
     if (nextIndex === index) return;
@@ -114,16 +100,17 @@ function onKeydown(event: KeyboardEvent, entry: DocumentEntry, index: number): v
     focusedHandle.value = nextEntry.entryHandle;
     emit("select", nextIndex, { toggle: false, range: event.shiftKey });
     void nextTick(() => {
-      listElement.value?.querySelectorAll<HTMLElement>(".document-row")[nextIndex]?.focus();
+      listElement.value?.querySelector<HTMLElement>('.document-row[tabindex="0"]')?.focus();
     });
   } else if ((event.ctrlKey || event.metaKey) && event.key.toLocaleLowerCase() === "a") {
     event.preventDefault();
     emit("selectAll");
   } else if (event.key === "Enter" && entry.capabilities.includes("open")) {
     event.preventDefault();
-    emit("open", entry);
+    if (!event.repeat) emit("open", entry);
   } else if (event.key === " ") {
     event.preventDefault();
+    if (event.repeat) return;
     emit("select", index, { toggle: false, range: false });
     if (entry.capabilities.includes("preview") || entry.capabilities.includes("inlinePreview")) emit("preview", entry);
   } else if (event.key === "F10" && event.shiftKey) {
@@ -150,7 +137,7 @@ function onDragStart(event: DragEvent, entry: DocumentEntry, index: number): voi
 </script>
 
 <template>
-  <div ref="listElement" class="document-list" role="grid" :aria-label="t('files.listLabel')">
+  <div ref="listElement" class="document-list" role="grid" aria-multiselectable="true" :aria-label="t('files.listLabel')">
     <div class="document-head" role="row">
       <span role="columnheader">{{ t("files.column.name") }}</span>
       <span role="columnheader">{{ t("files.column.size") }}</span>
@@ -184,24 +171,29 @@ function onDragStart(event: DragEvent, entry: DocumentEntry, index: number): voi
       <span class="document-name" role="gridcell">
         <NIcon :size="18" class="file-icon"><component :is="iconFor(entry)" /></NIcon>
         <span class="name-copy">
-          <strong>{{ entry.displayName }}</strong>
-          <small v-if="rowDetail(entry)">
-            <NIcon v-if="!['available', 'remote'].includes(entry.availability)" :size="12"><AlertTriangle /></NIcon>{{ rowDetail(entry) }}
+          <strong :title="entry.displayName">{{ entry.displayName }}</strong>
+          <small v-if="rowDetail(entry)" :title="entry.relativePath">
+            <NIcon v-if="!['available', 'remote'].includes(entry.availability)" :size="12"><AlertTriangle /></NIcon>
+            <span>{{ rowDetail(entry) }}</span>
           </small>
         </span>
       </span>
-      <span role="gridcell">{{ formatSize(entry.sizeBytes) }}</span>
-      <span role="gridcell">{{ formatRevisionTime(entry.effectiveRevisionCreatedAt) }}</span>
-      <span role="gridcell">{{ entry.versionLabel ?? "—" }}</span>
+      <span class="file-size" role="gridcell">{{ formatBytes(entry.sizeBytes) }}</span>
+      <span class="file-time" role="gridcell">
+        <time :datetime="entry.effectiveRevisionCreatedAt" :title="entry.effectiveRevisionCreatedAt">
+          {{ formatRevisionTime(entry.effectiveRevisionCreatedAt, revisionTimeFormat) ?? "—" }}
+        </time>
+      </span>
+      <span class="file-version" role="gridcell" :title="entry.versionLabel">{{ entry.versionLabel ?? "—" }}</span>
     </button>
   </div>
 </template>
 
 <style scoped>
-.document-list { min-width: 480px; color: var(--vt-fg); }
+.document-list { min-width: 0; color: var(--vt-fg); container: documents / inline-size; }
 .document-head, .document-row {
   display: grid;
-  grid-template-columns: minmax(260px, 1fr) 90px 170px 80px;
+  grid-template-columns: minmax(0, 1fr) 86px 165px 70px;
   align-items: center;
 }
 .document-head {
@@ -214,7 +206,13 @@ function onDragStart(event: DragEvent, entry: DocumentEntry, index: number): voi
   border-bottom: 1px solid var(--vt-border);
   background: var(--vt-bg-subtle);
 }
-.document-head > span, .document-row > span { padding: 0 10px; }
+.document-head > span, .document-row > span { min-width: 0; padding: 0 10px; }
+.document-head > span, .file-size, .file-time, .file-version, .name-copy small span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.file-size, .file-time { font-variant-numeric: tabular-nums; }
 .document-row {
   content-visibility: auto;
   contain-intrinsic-block-size: auto 40px;
@@ -241,4 +239,24 @@ function onDragStart(event: DragEvent, entry: DocumentEntry, index: number): voi
 .name-copy strong { overflow: hidden; color: var(--vt-fg); font-size: var(--vt-font-body); font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
 .name-copy small { display: flex; align-items: center; gap: 3px; color: var(--vt-fg-muted); line-height: 1.2; }
 .document-row--missing .file-icon, .document-row--missing .name-copy small { color: var(--vt-color-warning); }
+@container documents (max-width: 520px) {
+  .document-head { position: absolute; width: 1px; height: 1px; min-height: 0; overflow: hidden; clip-path: inset(50%); }
+  .document-row {
+    grid-template-columns: auto minmax(0, 1fr) minmax(0, auto);
+    padding: 4px 0 8px;
+    contain-intrinsic-block-size: auto 66px;
+  }
+  .document-name { grid-column: 1 / -1; }
+  .document-row .file-size { padding-left: 37px; }
+  .file-time, .file-version { border-left: 1px solid var(--vt-border); }
+  .file-version { max-width: 100px; }
+  .compact .document-row { grid-template-columns: minmax(0, 1fr) auto; padding: 0; }
+  .compact .document-name { grid-column: 1; }
+  .compact .document-row .file-size { padding-left: 4px; }
+  .compact .file-time, .compact .file-version { display: none; }
+}
+@container documents (max-width: 315px) {
+  .document-row .file-size { padding-left: 10px; }
+  .document-row .file-time, .document-row .file-version { padding-inline: 6px; }
+}
 </style>

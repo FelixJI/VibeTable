@@ -1476,6 +1476,10 @@ def _handle_restore_crash_request(
         return {"status": "failed", "code": "RESTORE_CRASH_PROOF_FAILED", "message": str(exc)}
 
 
+def _native_document_text(relative: str) -> str:
+    return f"VibeTable Task 415 native FileDocument\n{relative}\n"
+
+
 def _document_native_source(request: Mapping[str, Any], local_data: Path, controls: Path) -> Path:
     action = request.get("action")
     fields = {"requestId", "operationId", "action", "workspaceId", "relativePath"}
@@ -1504,7 +1508,7 @@ def _document_native_source(request: Mapping[str, Any], local_data: Path, contro
         if not re.fullmatch(r"document-native-[0-9a-f-]{36}\.txt", relative):
             raise ValueError("native observation only accepts its action's unique synthetic file")
         fixture_id = relative[16:-4]
-        expected = f"VibeTable Task 415 native FileDocument\n{relative}\n"
+        expected = _native_document_text(relative)
     if str(uuid.UUID(fixture_id)) != fixture_id:
         raise ValueError("native observation fixture UUID must be canonical")
     workspace = local_data / "shell" / "workspaces" / request["workspaceId"]
@@ -2144,11 +2148,14 @@ def _handle_document_native_request(
         started_at_utc = datetime.now(UTC).isoformat()
         started_at = time.monotonic()
         documents = native.document_text(window["hwnd"])
-        expected = source.read_text(encoding="utf-8").rstrip("\n")
-        if (
-            len(documents) != 1
-            or documents[0].get("text", "").replace("\r\n", "\n").rstrip("\n") != expected
-        ):
+        # The editor and file could both have changed while Shell was opening.
+        expected = _native_document_text(source.name)
+        if len(documents) != 1 or source.read_bytes() != expected.encode("utf-8"):
+            raise OSError("Shell Open no longer has a single verified synthetic source")
+        # UIA TextPattern can expose paragraph boundaries as CR even for an LF file.
+        # Allow the editor to omit the final line ending, never extra blank lines.
+        observed = documents[0].get("text", "").replace("\r\n", "\n").replace("\r", "\n")
+        if observed not in (expected, expected.removesuffix("\n")):
             raise OSError("new Shell window does not expose the exact sole synthetic document")
         if not native.close_new_document(window["hwnd"], window["pid"]):
             raise OSError("verified new synthetic editor window did not close after WM_CLOSE")

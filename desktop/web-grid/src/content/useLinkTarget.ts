@@ -1,7 +1,8 @@
 import { computed, ref, shallowRef, watch } from "vue";
 import type { DocumentBridgeEntry, FileRevisionV2 } from "@/contracts";
 import { t } from "@/i18n";
-import { hasRevisionGrant, revisionLabel, supportsLinkContent } from "./linkVersions";
+import { revisionLabel } from "@/i18n/formatRevision";
+import { hasRevisionGrant, supportsLinkContent } from "./linkVersions";
 
 export function useLinkTarget(
   listRevisions: (document: DocumentBridgeEntry) => Promise<readonly FileRevisionV2[]>,

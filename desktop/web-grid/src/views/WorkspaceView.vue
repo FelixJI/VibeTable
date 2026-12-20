@@ -722,6 +722,12 @@ const referenceQueryReady = ref(false);
 const referenceGridTable = ref<string | null>(null);
 let referenceRead: { itemId: string } | null = null;
 let referenceRestore: { itemId: string } | null = null;
+let locationNotice: ReturnType<typeof message.success> | null = null;
+function dismissLocationNotice(): void {
+  locationNotice?.destroy();
+  locationNotice = null;
+}
+
 const lookupProvenance = createLookupProvenanceController({
   readPage: request => relationLookupService.readLookupValuePage(request),
   selectTable: collection => tableService.selectTable(collection),
@@ -764,14 +770,17 @@ const lookupProvenance = createLookupProvenanceController({
   openAttachment: (rowKey, column) => {
     void structuredCellDialogs.dispatch({ type: "attachment.open", rowKey, column });
   },
-  reportLocated: source => message.success(t("workspace.lookup.sourceLocated", {
-    collection: source.collection,
-    itemId: source.itemId,
-  })),
-  reportFiltered: source => message.warning(t("workspace.lookup.sourceFiltered", {
-    collection: source.collection,
-    itemId: source.itemId,
-  })),
+  reportLocated: source => {
+    dismissLocationNotice();
+    const table = collectionLabelOf(source.collection);
+    locationNotice = message.success(table && table !== source.collection
+      ? t("workspace.lookup.sourceLocatedIn", { table })
+      : t("workspace.lookup.sourceLocated"));
+  },
+  reportFiltered: () => {
+    dismissLocationNotice();
+    locationNotice = message.warning(t("workspace.lookup.sourceFiltered"));
+  },
   errorMessage: relationLookupErrorMessage,
 });
 const lookupSources = lookupProvenance.state;
@@ -1321,6 +1330,10 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   viewMounted = false;
+  dismissLocationNotice();
+  void lookupProvenance.dispatch({ type: "scope.retire" });
+  workspaceSearchNavigation.retire();
+  workspaceSearch.reset();
   clipboardCommandsAlive = false;
   clipboardGeneration += 1;
   if (importHistoryPollHandle !== null) {
@@ -1530,8 +1543,17 @@ function clearReferenceGrid(restore = true): void {
   });
 }
 
-watch(() => ui.activeView, view => { if (view !== "tables" && referenceGridTable.value !== null) clearReferenceGrid(); }, { flush: "sync" });
-watch(() => workspace.currentTable, table => { if (table !== referenceGridTable.value) clearReferenceGrid(false); }, { flush: "sync" });
+watch(() => ui.activeView, (view, previous) => {
+  if (previous === "tables") {
+    dismissLocationNotice();
+    void lookupProvenance.dispatch({ type: "scope.retire" });
+  }
+  if (view !== "tables" && referenceGridTable.value !== null) clearReferenceGrid();
+}, { flush: "sync" });
+watch(() => workspace.currentTable, table => {
+  dismissLocationNotice();
+  if (table !== referenceGridTable.value) clearReferenceGrid(false);
+}, { flush: "sync" });
 watch(recordLinkScope, () => {
   workspaceSearchNavigation.retire();
   clearReferenceGrid(false);
@@ -1661,7 +1683,6 @@ const unregisterWorkspaceEpochReset = registerWorkspaceEpochReset(
     workspace.clear();
     tableStore.reset();
     history.clear();
-    documentWorkspace.clear();
     workspaceSearch.reset();
     workspaceSearchNavigation.retire();
     relationLookup.reset();
@@ -1733,6 +1754,16 @@ watch(() => [activePluginAppEntry.value?.surfaceToken, showWorkspaceCenterScreen
   isForegroundOverlayOpen(), workspaceSession.sessionEpoch, workspaceSession.isTransitioning],
 () => pluginPrintScope.clear(), { flush: "sync" });
 onBeforeUnmount(() => pluginPrintScope.dispose());
+
+// Leaving either end of a search navigation also invalidates same-tick, late replies.
+watch([() => ui.activeView, platformViewsHidden], ([view, hidden], [previous]) => {
+  if (previous === "search" && (hidden || view !== "search")) {
+    workspaceSearch.retireResolution();
+    workspaceSearchNavigation.retire();
+  } else if (previous === "files" && (hidden || view !== "files")) {
+    workspaceSearchNavigation.retire();
+  }
+}, { flush: "sync" });
 </script>
 
 <template>
@@ -2075,11 +2106,13 @@ onBeforeUnmount(() => pluginPrintScope.dispose());
         />
         <FileWorkspaceView
           v-if="!platformViewsHidden && ui.activeView === 'files'"
+          :locating-file="workspaceSearchNavigation.locatingFile.value"
           :requested-revision-id="workspaceSearchNavigation.requestedRevisionId.value"
           :workspace-scope="recordLinkScope"
           @locate-record="locateDocumentReference"
           @locate-material="locateMaterial"
-          @exit-material="workspaceSearchNavigation.retire()"
+          @exit-location="workspaceSearchNavigation.retire()"
+          @retry-location="workspaceSearchNavigation.retryLocation"
           @refresh-documents="documentWorkspaceService.refreshChangedDocuments"
           @intent="documentWorkspaceService.dispatch"
           @workspace-v2-action="workspaceSessionUi.execute"

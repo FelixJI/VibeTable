@@ -9,6 +9,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -24,7 +26,7 @@ import (
 
 const ContractVersion = "1.0"
 
-const restoreRebuildRequiredCode = "workspace_search.restore_rebuild_required"
+const RestoreRebuildRequiredCode = "workspace_search.restore_rebuild_required"
 
 type SourceDocument struct {
 	Kind           string
@@ -101,6 +103,15 @@ type ProjectionCheckpoint struct {
 	FileHeadRevision    uint64
 	MutationRevision    uint64
 }
+
+// ProjectionSnapshot binds a worker's input to the generation it may replace.
+type ProjectionSnapshot struct {
+	Generation      int64
+	RebuildRequired bool
+	Checkpoint      ProjectionCheckpoint
+}
+
+var ErrProjectionSuperseded = errors.New("workspace_search.projection_superseded")
 
 type RecordProjectionKey struct {
 	TableID  string
@@ -244,6 +255,10 @@ func insertSource(ctx context.Context, tx *sql.Tx, source SourceDocument) error 
 	if err := validateSource(source); err != nil {
 		return err
 	}
+	if source.Kind == "attachment" && source.Extension == nil {
+		extension := strings.TrimPrefix(strings.ToLower(path.Ext(source.Title)), ".")
+		source.Extension = &extension
+	}
 	metadata, err := json.Marshal(source.Metadata)
 	if err != nil {
 		return err
@@ -356,18 +371,8 @@ func (engine *Engine) rebuildWithProgress(
 			return fmt.Errorf("optimize %s: %w", table, err)
 		}
 	}
-	for _, table := range []string{"search_terms", "search_cjk3"} {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO `+table+`(`+table+`) VALUES('integrity-check')`); err != nil {
-			return fmt.Errorf("verify %s: %w", table, err)
-		}
-	}
-	if err := bumpGeneration(ctx, tx); err != nil {
+	if err := verifyAndPromote(ctx, tx, checkpoint); err != nil {
 		return err
-	}
-	if checkpoint != nil {
-		if err := setProjectionCheckpoint(ctx, tx, *checkpoint); err != nil {
-			return err
-		}
 	}
 	if err := setRebuildRequired(ctx, tx, false); err != nil {
 		return err
@@ -381,6 +386,7 @@ func (engine *Engine) rebuildWithProgress(
 // replacement document.
 func (engine *Engine) ApplyProjectionChanges(
 	ctx context.Context,
+	baseGeneration int64,
 	changes ProjectionChanges,
 	checkpoint ProjectionCheckpoint,
 ) error {
@@ -396,6 +402,15 @@ func (engine *Engine) ApplyProjectionChanges(
 		return err
 	}
 	defer tx.Rollback()
+	// Another publisher could commit while files were being extracted. Do not
+	// replace its rows or move its checkpoint backwards with a late resolution.
+	generation, rebuildRequired, err := readIndexState(ctx, tx)
+	if err != nil {
+		return err
+	}
+	if generation != baseGeneration || rebuildRequired {
+		return ErrProjectionSuperseded
+	}
 	for _, key := range changes.Records {
 		if strings.TrimSpace(key.TableID) == "" || strings.TrimSpace(key.RecordID) == "" {
 			return errors.New("workspace_search.projection_key_invalid")
@@ -424,6 +439,13 @@ func (engine *Engine) ApplyProjectionChanges(
 			return err
 		}
 	}
+	if err := verifyAndPromote(ctx, tx, &checkpoint); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func verifyAndPromote(ctx context.Context, tx *sql.Tx, checkpoint *ProjectionCheckpoint) error {
 	for _, table := range []string{"search_terms", "search_cjk3"} {
 		if _, err := tx.ExecContext(ctx,
 			`INSERT INTO `+table+`(`+table+`) VALUES('integrity-check')`,
@@ -434,10 +456,10 @@ func (engine *Engine) ApplyProjectionChanges(
 	if err := bumpGeneration(ctx, tx); err != nil {
 		return err
 	}
-	if err := setProjectionCheckpoint(ctx, tx, checkpoint); err != nil {
-		return err
+	if checkpoint != nil {
+		return setProjectionCheckpoint(ctx, tx, *checkpoint)
 	}
-	return tx.Commit()
+	return nil
 }
 
 func (engine *Engine) CurrentFileProjectionStates(
@@ -491,41 +513,37 @@ func (engine *Engine) CurrentFileProjectionStates(
 func (engine *Engine) ProjectionCheckpoint(
 	ctx context.Context,
 ) (ProjectionCheckpoint, error) {
+	snapshot, err := engine.ProjectionSnapshot(ctx)
+	return snapshot.Checkpoint, err
+}
+
+// The idle worker only needs the markers. Avoid counting every document and
+// mixing tails from multiple generations across separate reads.
+func (engine *Engine) ProjectionSnapshot(ctx context.Context) (ProjectionSnapshot, error) {
 	engine.operations.RLock()
 	defer engine.operations.RUnlock()
-	var businessRaw, fileRaw, mutationRaw string
-	if err := engine.db.QueryRowContext(
-		ctx,
-		`SELECT value FROM search_meta WHERE key='business_outbox_rowid'`,
-	).Scan(&businessRaw); err != nil {
-		return ProjectionCheckpoint{}, err
+	var state ProjectionSnapshot
+	var marker, business, file, mutation string
+	err := engine.db.QueryRowContext(ctx, indexStateSQL+`,
+		(SELECT value FROM search_meta WHERE key='business_outbox_rowid'),
+		(SELECT value FROM search_meta WHERE key='file_head_revision'),
+		(SELECT value FROM search_meta WHERE key='mutation_revision')`).Scan(
+		&state.Generation, &marker, &business, &file, &mutation,
+	)
+	if err != nil {
+		return ProjectionSnapshot{}, err
 	}
-	if err := engine.db.QueryRowContext(
-		ctx,
-		`SELECT value FROM search_meta WHERE key='mutation_revision'`,
-	).Scan(&mutationRaw); err != nil {
-		return ProjectionCheckpoint{}, err
+	rowID, rowErr := strconv.ParseInt(business, 10, 64)
+	fileHead, fileErr := strconv.ParseUint(file, 10, 64)
+	mutationRevision, mutationErr := strconv.ParseUint(mutation, 10, 64)
+	if rowErr != nil || rowID < 0 || fileErr != nil || mutationErr != nil {
+		return ProjectionSnapshot{}, errors.New("workspace_search.checkpoint_corrupt")
 	}
-	if err := engine.db.QueryRowContext(
-		ctx,
-		`SELECT value FROM search_meta WHERE key='file_head_revision'`,
-	).Scan(&fileRaw); err != nil {
-		return ProjectionCheckpoint{}, err
+	state.Checkpoint = ProjectionCheckpoint{
+		BusinessOutboxRowID: rowID, FileHeadRevision: fileHead, MutationRevision: mutationRevision,
 	}
-	var checkpoint ProjectionCheckpoint
-	if _, err := fmt.Sscan(businessRaw, &checkpoint.BusinessOutboxRowID); err != nil {
-		return ProjectionCheckpoint{}, errors.New("workspace_search.checkpoint_corrupt")
-	}
-	if _, err := fmt.Sscan(fileRaw, &checkpoint.FileHeadRevision); err != nil {
-		return ProjectionCheckpoint{}, errors.New("workspace_search.checkpoint_corrupt")
-	}
-	if _, err := fmt.Sscan(mutationRaw, &checkpoint.MutationRevision); err != nil {
-		return ProjectionCheckpoint{}, errors.New("workspace_search.checkpoint_corrupt")
-	}
-	if checkpoint.BusinessOutboxRowID < 0 {
-		return ProjectionCheckpoint{}, errors.New("workspace_search.checkpoint_corrupt")
-	}
-	return checkpoint, nil
+	state.RebuildRequired, err = parseIndexState(state.Generation, marker)
+	return state, err
 }
 
 func setProjectionCheckpoint(
@@ -555,22 +573,31 @@ func setProjectionCheckpoint(
 	return nil
 }
 
-func (engine *Engine) rebuildRequired(ctx context.Context) (bool, error) {
-	var raw string
-	if err := engine.db.QueryRowContext(
-		ctx,
-		`SELECT value FROM search_meta WHERE key='rebuild_required'`,
-	).Scan(&raw); err != nil {
-		return false, err
+const indexStateSQL = `SELECT
+	(SELECT value FROM search_meta WHERE key='generation'),
+	(SELECT value FROM search_meta WHERE key='rebuild_required')`
+
+// Read both markers in the same WAL snapshot as the documents they describe.
+// A concurrent promotion must never give a new page an old cursor generation.
+func readIndexState(ctx context.Context, tx *sql.Tx) (int64, bool, error) {
+	var generation int64
+	var marker string
+	err := tx.QueryRowContext(ctx, indexStateSQL).Scan(&generation, &marker)
+	if err != nil {
+		return 0, false, err
 	}
-	switch raw {
-	case "0":
-		return false, nil
-	case "1":
-		return true, nil
-	default:
+	required, err := parseIndexState(generation, marker)
+	return generation, required, err
+}
+
+func parseIndexState(generation int64, marker string) (bool, error) {
+	if generation < 0 {
+		return false, errors.New("workspace_search.generation_corrupt")
+	}
+	if marker != "0" && marker != "1" {
 		return false, errors.New("workspace_search.rebuild_state_corrupt")
 	}
+	return marker == "1", nil
 }
 
 func setRebuildRequired(ctx context.Context, tx *sql.Tx, required bool) error {
@@ -590,20 +617,21 @@ func setRebuildRequired(ctx context.Context, tx *sql.Tx, required bool) error {
 func (engine *Engine) Status(ctx context.Context) (contracts.SearchStatus, error) {
 	engine.operations.RLock()
 	defer engine.operations.RUnlock()
-	generation, err := engine.generation(ctx)
+	tx, err := engine.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return contracts.SearchStatus{}, err
+	}
+	defer tx.Rollback()
+	generation, rebuildRequired, err := readIndexState(ctx, tx)
 	if err != nil {
 		return contracts.SearchStatus{}, err
 	}
 	var total int64
-	if err := engine.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM search_documents`).Scan(&total); err != nil {
-		return contracts.SearchStatus{}, err
-	}
-	rebuildRequired, err := engine.rebuildRequired(ctx)
-	if err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM search_documents`).Scan(&total); err != nil {
 		return contracts.SearchStatus{}, err
 	}
 	if rebuildRequired {
-		code := restoreRebuildRequiredCode
+		code := RestoreRebuildRequiredCode
 		return contracts.SearchStatus{
 			State: "degraded", Generation: generation, Processed: total,
 			Total: &total, ErrorCode: &code,
@@ -665,28 +693,31 @@ func (engine *Engine) Query(
 	}
 	engine.operations.RLock()
 	defer engine.operations.RUnlock()
-	rebuildRequired, err := engine.rebuildRequired(ctx)
+	tx, err := engine.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return Result{}, err
+	}
+	defer tx.Rollback()
+	generation, rebuildRequired, err := readIndexState(ctx, tx)
 	if err != nil {
 		return Result{}, err
 	}
 	if rebuildRequired {
-		return Result{}, &Error{Code: restoreRebuildRequiredCode}
+		return Result{}, &Error{Code: RestoreRebuildRequiredCode}
 	}
-	generation, err := engine.generation(ctx)
-	if err != nil {
-		return Result{}, err
-	}
-	fingerprint := requestFingerprint(request)
 	offset := 0
+	var fingerprint string
 	if request.Cursor != nil {
 		cursor, err := decodeCursor(*request.Cursor)
+		fingerprint = requestFingerprint(request)
 		if err != nil || cursor.Generation != generation || cursor.Fingerprint != fingerprint {
 			return Result{}, &Error{Code: "workspace_search.cursor_stale", Path: "cursor"}
 		}
 		offset = cursor.Offset
 	}
-	normalized := Normalize(strings.TrimSpace(request.Query))
-	projected := projectSearchText(strings.TrimSpace(request.Query))
+	term := strings.TrimSpace(request.Query)
+	normalized := Normalize(term)
+	projected := projectSearchText(term)
 	from, scoreExpression, matchWhere, args := searchPlan(projected, normalized)
 	where := []string{matchWhere}
 	if request.Scope == "current" {
@@ -706,13 +737,25 @@ func (engine *Engine) Query(
 		FROM ` + from + ` JOIN search_documents d ON d.rowid=f.rowid
 		WHERE ` + strings.Join(where, " AND ") + ` ORDER BY ` + order + ` LIMIT ? OFFSET ?`
 	args = append(args, request.Limit+1, offset)
-	rows, err := engine.db.QueryContext(ctx, query, args...)
+	rows, err := tx.QueryContext(ctx, query, args...)
 	if err != nil {
 		return Result{}, fmt.Errorf("query workspace search: %w", err)
 	}
 	defer rows.Close()
-	hits := make([]contracts.SearchHit, 0, request.Limit+1)
+	hits := make([]contracts.SearchHit, 0, request.Limit)
+	var next *string
 	for rows.Next() {
+		if int64(len(hits)) == request.Limit {
+			if fingerprint == "" {
+				fingerprint = requestFingerprint(request)
+			}
+			value := encodeCursor(searchCursor{
+				Generation: generation, Fingerprint: fingerprint,
+				Offset: offset + len(hits),
+			})
+			next = &value
+			break
+		}
 		var hit contracts.SearchHit
 		var displayText, metadataRaw, openTargetRaw string
 		if err := rows.Scan(
@@ -729,32 +772,24 @@ func (engine *Engine) Query(
 		if err := json.Unmarshal([]byte(openTargetRaw), &hit.OpenTarget); err != nil {
 			return Result{}, err
 		}
-		snippet := makeSnippet(hit.Title, displayText, normalized)
-		hit.Snippet = &snippet
+		if snippet := makeSnippet(hit.Title, displayText, normalized); snippet != "" {
+			hit.Snippet = &snippet
+		}
 		hit.Highlights = []string{normalized}
 		hits = append(hits, hit)
 	}
 	if err := rows.Err(); err != nil {
 		return Result{}, err
 	}
-	var next *string
-	if int64(len(hits)) > request.Limit {
-		hits = hits[:request.Limit]
-		value := encodeCursor(searchCursor{
-			Generation: generation, Fingerprint: fingerprint,
-			Offset: offset + int(request.Limit),
-		})
-		next = &value
-	}
 	return Result{Hits: hits, NextCursor: next, Generation: generation}, nil
 }
 
 func searchPlan(projected, normalized string) (string, string, string, []any) {
-	if hasCJK(normalized) && utf8.RuneCountInString(normalized) >= 3 {
-		return "search_cjk3 f", "-bm25(search_cjk3)",
-			"search_cjk3 MATCH ?", []any{quoteFTS(projected)}
-	}
 	if hasCJK(normalized) {
+		if utf8.RuneCountInString(normalized) >= 3 {
+			return "search_cjk3 f", "-bm25(search_cjk3)",
+				"search_cjk3 MATCH ?", []any{quoteFTS(projected)}
+		}
 		return "search_terms f", "0.0", "d.normalized_text LIKE ? ESCAPE '\\'",
 			[]any{"%" + escapeLike(projected) + "%"}
 	}
@@ -762,11 +797,16 @@ func searchPlan(projected, normalized string) (string, string, string, []any) {
 		"search_terms MATCH ?", []any{quoteFTS(projected)}
 }
 
+// The projection writes UTC RFC3339Nano. Its optional fractional part sorts
+// correctly only without the trailing Z (which sorts after a decimal point).
+const revisionTimeColumn = "rtrim(d.revision_time, 'Z')"
+
 func compileFilters(request contracts.SearchRequest) (string, []any, error) {
 	parts := make([]string, 0, len(request.Filters))
 	args := make([]any, 0, len(request.Filters))
 	for index, filter := range request.Filters {
-		if !validSearchFilter(filter) {
+		value, valid := searchFilterValue(filter)
+		if !valid {
 			return "", nil, &Error{
 				Code: "workspace_search.filter_invalid",
 				Path: fmt.Sprintf("filters.%d", index),
@@ -775,7 +815,7 @@ func compileFilters(request contracts.SearchRequest) (string, []any, error) {
 		column := map[string]string{
 			"kind": "d.kind", "tableId": "d.table_id", "fieldId": "d.field_id",
 			"mimeType": "d.mime_type", "extension": "d.extension",
-			"sizeBytes": "d.size_bytes", "revisionTime": "d.revision_time",
+			"sizeBytes": "d.size_bytes", "revisionTime": revisionTimeColumn,
 			"status": "d.status",
 		}[filter.Field]
 		if column == "" {
@@ -786,19 +826,19 @@ func compileFilters(request contracts.SearchRequest) (string, []any, error) {
 			"lte": "<=", "before": "<", "after": ">",
 		}[filter.Operator]
 		if filter.Operator == "contains" {
-			value, ok := filter.Value.(string)
-			if !ok || filter.Field == "sizeBytes" {
+			text, ok := value.(string)
+			if !ok {
 				return "", nil, &Error{Code: "workspace_search.filter_invalid", Path: fmt.Sprintf("filters.%d.value", index)}
 			}
 			parts = append(parts, column+" LIKE ? ESCAPE '\\'")
-			args = append(args, "%"+escapeLike(value)+"%")
+			args = append(args, "%"+escapeLike(text)+"%")
 			continue
 		}
 		if op == "" {
 			return "", nil, &Error{Code: "workspace_search.filter_invalid", Path: fmt.Sprintf("filters.%d.operator", index)}
 		}
 		parts = append(parts, column+" "+op+" ?")
-		args = append(args, filter.Value)
+		args = append(args, value)
 	}
 	if len(parts) == 0 {
 		return "", nil, nil
@@ -810,35 +850,37 @@ func compileFilters(request contracts.SearchRequest) (string, []any, error) {
 	return "(" + strings.Join(parts, joiner) + ")", args, nil
 }
 
-func validSearchFilter(filter contracts.SearchFilter) bool {
+func searchFilterValue(filter contracts.SearchFilter) (any, bool) {
 	switch filter.Field {
 	case "kind":
 		value, ok := filter.Value.(string)
-		return ok && (filter.Operator == "eq" || filter.Operator == "ne") &&
+		return value, ok && (filter.Operator == "eq" || filter.Operator == "ne") &&
 			(value == "record" || value == "attachment" || value == "file")
 	case "tableId", "fieldId", "mimeType", "extension", "status":
 		value, ok := filter.Value.(string)
-		return ok && strings.TrimSpace(value) != "" &&
+		if filter.Field == "extension" {
+			value = strings.ToLower(strings.TrimLeft(strings.TrimSpace(value), "."))
+		}
+		return value, ok && strings.TrimSpace(value) != "" &&
 			(filter.Operator == "eq" || filter.Operator == "ne" || filter.Operator == "contains")
 	case "sizeBytes":
 		value, ok := numericFilterValue(filter.Value)
-		return ok && value >= 0 && (filter.Operator == "eq" || filter.Operator == "ne" ||
+		return filter.Value, ok && value >= 0 && (filter.Operator == "eq" || filter.Operator == "ne" ||
 			filter.Operator == "gt" || filter.Operator == "gte" ||
 			filter.Operator == "lt" || filter.Operator == "lte")
 	case "revisionTime":
-		value, ok := filter.Value.(string)
-		if !ok || strings.TrimSpace(value) == "" {
-			return false
+		value, _ := filter.Value.(string)
+		instant, err := time.Parse(time.RFC3339Nano, value)
+		if err != nil {
+			return nil, false
 		}
-		if _, err := time.Parse(time.RFC3339Nano, value); err != nil {
-			return false
-		}
-		return filter.Operator == "eq" || filter.Operator == "ne" ||
-			filter.Operator == "gt" || filter.Operator == "gte" ||
-			filter.Operator == "lt" || filter.Operator == "lte" ||
-			filter.Operator == "before" || filter.Operator == "after"
+		return strings.TrimSuffix(instant.UTC().Format(time.RFC3339Nano), "Z"),
+			filter.Operator == "eq" || filter.Operator == "ne" ||
+				filter.Operator == "gt" || filter.Operator == "gte" ||
+				filter.Operator == "lt" || filter.Operator == "lte" ||
+				filter.Operator == "before" || filter.Operator == "after"
 	default:
-		return false
+		return nil, false
 	}
 }
 
@@ -861,7 +903,7 @@ func compileSort(sorts []contracts.SearchSort, score string) string {
 	parts := make([]string, 0, len(sorts)+1)
 	for _, sort := range sorts {
 		column := map[string]string{
-			"score": score, "revisionTime": "d.revision_time",
+			"score": score, "revisionTime": revisionTimeColumn,
 			"title": "d.title", "sizeBytes": "d.size_bytes",
 		}[sort.Field]
 		direction := "ASC"
@@ -917,14 +959,6 @@ func bumpGeneration(ctx context.Context, tx *sql.Tx) error {
 	return err
 }
 
-func (engine *Engine) generation(ctx context.Context) (int64, error) {
-	var generation int64
-	err := engine.db.QueryRowContext(ctx,
-		`SELECT CAST(value AS INTEGER) FROM search_meta WHERE key='generation'`,
-	).Scan(&generation)
-	return generation, err
-}
-
 type searchCursor struct {
 	Generation  int64  `json:"generation"`
 	Fingerprint string `json:"fingerprint"`
@@ -974,16 +1008,6 @@ func hasCJK(value string) bool {
 		}
 	}
 	return false
-}
-func makeSnippet(title, body, query string) string {
-	if strings.Contains(Normalize(title), query) {
-		return title
-	}
-	compact := strings.Join(strings.Fields(body), " ")
-	if utf8.RuneCountInString(compact) <= 240 {
-		return compact
-	}
-	return string([]rune(compact)[:240]) + "…"
 }
 func boolInt(value bool) int {
 	if value {

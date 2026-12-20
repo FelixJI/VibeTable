@@ -2,6 +2,7 @@ import type { DocumentBridgeEntry, FileRevisionV2 } from "@/contracts";
 import type { RecordDocumentLinkSnapshot } from "@/contracts/generated/workbench";
 import type { FileRevisionTreeProjection } from "@/contracts/workspaceV2Bridge";
 import { t } from "@/i18n";
+import { revisionLabel } from "@/i18n/formatRevision";
 import type { DocumentEntry } from "@/stores/documentWorkspaceStore";
 
 // Mirror WorkspaceDocumentOsAdapter.MimeTypeFor and its revision-only Markdown/JSON cases.
@@ -48,15 +49,6 @@ export function supportsLinkContent(
 // opened by UUID; only its own revision metadata can describe its format.
 export function hasFollowMimeMismatch(document: LinkDocument | null | undefined, revisionId?: string | null): boolean {
   return revisionId == null && !!document && supportsLinkContent(document) && !supportsLinkContent(document, document);
-}
-
-export function revisionLabel(revision: FileRevisionV2): string {
-  const version = revision.formalVersion != null ? `V${revision.formalVersion}`
-    : revision.revisionOrdinal ? `r${revision.revisionOrdinal}` : `p${revision.localSequence}`;
-  if (!revision.revisionOrdinal) return `${version} · ${t("workspaceV2.fileTree.provisional")}`;
-  if (revision.kind === "restore") return `${version} · ${t("workspaceV2.fileTree.restored")}`;
-  if (revision.kind === "autosave") return `${version} · ${t("workspaceV2.fileTree.autosave")}`;
-  return version;
 }
 
 export function effectiveLabel(entry: DocumentBridgeEntry | DocumentEntry): string {

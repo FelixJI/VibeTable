@@ -37,6 +37,26 @@ internal enum PreviewHostStage
     PreviewWindowFailed,
 }
 
+// A nested dispatcher failure can occur before the handler returns to its
+// caller. The failure remains terminal for this launch, even after DoPreview.
+internal sealed class PreviewStartup(PreviewHostArguments arguments)
+{
+    private bool _failed;
+
+    internal void Started(IntPtr hwnd)
+    {
+        if (!_failed) PreviewHostEntry.WriteEvidence(arguments, "do-preview-returned", hwnd);
+    }
+
+    internal bool TryFail(bool missingFile = false)
+    {
+        if (_failed) return false;
+        _failed = true;
+        PreviewHostEntry.WriteEvidence(arguments, missingFile ? "missing" : "failed");
+        return true;
+    }
+}
+
 public static class PreviewHostEntry
 {
     internal static void TraceStage(PreviewHostStage stage, Exception? exception = null,
@@ -133,14 +153,10 @@ public static class PreviewHostEntry
             return EmbeddedPreview.Start(application, arguments, pane);
         }
 
-        void WriteEvidence(string outcome, IntPtr hwnd = default)
-            => PreviewHostEntry.WriteEvidence(arguments, outcome, hwnd);
-
-        bool showingFailure = false;
-        void ShowSafeFailure(string message)
+        var startup = new PreviewStartup(arguments);
+        void ShowSafeFailure(string message, bool missingFile = false)
         {
-            if (showingFailure) return;
-            showingFailure = true;
+            if (!startup.TryFail(missingFile)) return;
             MessageBox.Show(
                 message,
                 "VibeTable 预览",
@@ -152,15 +168,13 @@ public static class PreviewHostEntry
         {
             eventArgs.Handled = true;
             TraceStage(PreviewHostStage.PreviewWindowFailed, eventArgs.Exception);
-            WriteEvidence("failed");
             ShowSafeFailure("系统预览器运行失败，请使用默认应用打开。");
             application.Shutdown(4);
         };
 
         if (!File.Exists(arguments.FilePath))
         {
-            WriteEvidence("missing");
-            ShowSafeFailure("文件不存在，无法预览。");
+            ShowSafeFailure("文件不存在，无法预览。", missingFile: true);
             return 3;
         }
 
@@ -169,7 +183,7 @@ public static class PreviewHostEntry
             var window = new ShellPreviewWindow(
                 arguments.FilePath,
                 arguments.HandlerClsid,
-                hwnd => WriteEvidence("do-preview-returned", hwnd));
+                startup.Started);
             application.MainWindow = window;
             application.ShutdownMode = ShutdownMode.OnMainWindowClose;
             TraceStage(PreviewHostStage.WindowShowStarted);
@@ -181,7 +195,6 @@ public static class PreviewHostEntry
         catch (Exception exception)
         {
             TraceStage(PreviewHostStage.PreviewWindowFailed, exception);
-            WriteEvidence("failed");
             ShowSafeFailure("系统预览器无法加载此文件，请使用默认应用打开。");
             return 4;
         }

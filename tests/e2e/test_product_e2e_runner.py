@@ -865,6 +865,12 @@ def test_native_document_boundary_rejects_invalid_requests_before_windows(
     "observation",
     [
         "exact-new",
+        "exact-cr",
+        "exact-crlf",
+        "extra-line",
+        "changed-tail",
+        "source-changed",
+        "unicode-separator",
         "existing",
         "wrong-text",
         "multiple-documents",
@@ -923,7 +929,22 @@ def test_native_shell_open_closes_only_a_verified_new_single_synthetic_document(
                     ["NativeUiaObserver.exe", "7"],
                     stderr="UIA_TAB_COUNT maximum=1 actual=2\n" + "x" * 5000,
                 )
-            text = source.read_text() if observation != "wrong-text" else "unrelated user text"
+            text = source.read_text(encoding="utf-8")
+            if observation == "wrong-text":
+                text = "unrelated user text"
+            elif observation == "exact-cr":
+                text = text.replace("\n", "\r")
+            elif observation == "exact-crlf":
+                text = text.replace("\n", "\r\n")
+            elif observation == "extra-line":
+                text += "\n"
+            elif observation == "changed-tail":
+                text = text.replace("\n", "\r") + "unsaved edit"
+            elif observation == "source-changed":
+                text += "changed while the editor was opening"
+                source.write_bytes(text.encode("utf-8"))
+            elif observation == "unicode-separator":
+                text = text.replace("\n", "\u2028", 1)
             documents = [{"name": source.name, "text": text}]
             return documents * 2 if observation == "multiple-documents" else documents
 
@@ -952,8 +973,11 @@ def test_native_shell_open_closes_only_a_verified_new_single_synthetic_document(
         local_data=data,
         controls=controls,
     )
-    assert result["status"] == ("observed" if observation == "exact-new" else "unverified")
-    assert closed == ([(30, 40)] if observation == "exact-new" else [])
+    verified = observation in {"exact-new", "exact-cr", "exact-crlf"}
+    assert result["status"] == ("observed" if verified else "unverified")
+    assert closed == ([(30, 40)] if verified else [])
+    if not verified:
+        assert "document" not in result
     if observation == "multiple-tabs":
         assert result["window"] == windows[-1]
         assert result["uiaFailure"]["returnCode"] == 1

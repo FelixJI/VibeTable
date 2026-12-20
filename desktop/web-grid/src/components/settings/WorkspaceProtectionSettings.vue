@@ -27,6 +27,7 @@ import {
   ShieldCheck,
 } from "@lucide/vue";
 import { t } from "@/i18n";
+import { formatBytes } from "@/i18n/formatBytes";
 import { useUiStore } from "@/stores/uiStore";
 import { useWorkspaceProtectionStore, type SnapshotTimelineItem } from "@/stores/workspaceProtectionStore";
 import { useWorkspaceSessionStore } from "@/stores/workspaceSessionStore";
@@ -229,13 +230,6 @@ const dateFormatter = computed(() => new Intl.DateTimeFormat(ui.locale, {
 
 function formatDate(value: string): string {
   return dateFormatter.value.format(new Date(value));
-}
-
-function formatBytes(value: number): string {
-  if (value < 1024) return `${value} B`;
-  if (value < 1024 ** 2) return `${(value / 1024).toFixed(1)} KB`;
-  if (value < 1024 ** 3) return `${(value / 1024 ** 2).toFixed(1)} MB`;
-  return `${(value / 1024 ** 3).toFixed(1)} GB`;
 }
 
 function triggerLabel(trigger: SnapshotTimelineItem["trigger"]): string {
