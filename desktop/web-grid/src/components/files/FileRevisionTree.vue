@@ -140,13 +140,16 @@ function treeItem(revisionId: string) {
 
 const revisionTimeFormat = useRevisionTimeFormat();
 
-// A wider translation can wrap actions and shift the active revision out of view.
-watch(revisionTimeFormat, async () => {
+// Coalesce language changes before paint. Scroll only if the same row or
+// action is still focused once the new labels can be measured.
+watch(revisionTimeFormat, (_format, _previous, onCleanup) => {
   const active = document.activeElement;
   if (!active || !treeRows.value?.contains(active)) return;
-  await nextTick();
-  if (document.activeElement === active) active.scrollIntoView?.({ block: "nearest" });
-});
+  const frame = requestAnimationFrame(() => {
+    if (document.activeElement === active) active.scrollIntoView?.({ block: "nearest" });
+  });
+  onCleanup(() => cancelAnimationFrame(frame));
+}, { flush: "post" });
 
 const revisionIndex = computed(() => {
   const parents = new Map<string, string | null>();
@@ -832,6 +835,9 @@ const diffExportMessage = computed(() => {
 .tree-empty strong { margin-top: 8px; color: var(--vt-fg-secondary); }
 .tree-empty p { max-width: 280px; margin: 4px 0; font-size: var(--vt-font-caption); }
 .tree-rows { padding: 4px 0 18px; }
+/* As deferred rows wrap, let the browser anchor the focused revision
+   instead of the first visible row. Leave unfocused lists alone. */
+.tree-rows:focus-within .tree-row:not(:focus-within) { overflow-anchor: none; }
 .fork-origin { display: inline-flex; align-items: center; gap: 3px; }
 .tree-row::before {
   content: "";

@@ -339,6 +339,42 @@ describe("FileRevisionTree", () => {
     }
   });
 
+  it("keeps only the latest translation's still-focused revision visible after layout", async () => {
+    vi.useFakeTimers({ toFake: ["requestAnimationFrame", "cancelAnimationFrame"] });
+    const wrapper = mount(FileRevisionTree, {
+      attachTo: document.body,
+      props: { tree: { documentId, effectiveRevisionId: revisions[2]!.revisionId, revisions }, busy: false },
+    });
+    const ui = useUiStore();
+    const current = wrapper.get<HTMLElement>('[aria-current="true"]');
+    const scroll = vi.fn();
+    Object.defineProperty(current.element, "scrollIntoView", { value: scroll });
+    try {
+      current.element.focus();
+      ui.setLanguage("en-US");
+      await wrapper.vm.$nextTick();
+      // Coalesce changes that arrive before layout.
+      ui.setLanguage("zh-CN");
+      await wrapper.vm.$nextTick();
+      expect(scroll).not.toHaveBeenCalled();
+      vi.advanceTimersToNextFrame();
+      expect(scroll).toHaveBeenCalledExactlyOnceWith({ block: "nearest" });
+      expect(document.activeElement).toBe(current.element);
+
+      ui.setLanguage("en-US");
+      await wrapper.vm.$nextTick();
+      const locate = wrapper.get<HTMLElement>('[data-testid="locate-current"]');
+      locate.element.focus();
+      vi.advanceTimersToNextFrame();
+      expect(scroll).toHaveBeenCalledTimes(1);
+      expect(document.activeElement).toBe(locate.element);
+    } finally {
+      wrapper.unmount();
+      ui.setLanguage("zh-CN");
+      vi.useRealTimers();
+    }
+  });
+
   it("limits Tab to the focused revision's actions and returns from them with Escape", async () => {
     const wrapper = mount(FileRevisionTree, {
       attachTo: document.body,
