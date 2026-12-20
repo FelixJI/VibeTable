@@ -4,6 +4,8 @@ using VibeTable.Desktop.Services;
 using VibeTable.PreviewHost;
 using VibeTable.Infrastructure.Diagnostics;
 using System.Windows;
+using System.Windows.Interop;
+using System.Windows.Threading;
 
 namespace VibeTable.PreviewHost.Tests;
 
@@ -752,6 +754,23 @@ public sealed class ShellPreviewHandlerResolverTests
     }
 
     [TestMethod]
+    public void PreviewStartup_NestedFailureCannotBeReplacedByALateHandlerReturn()
+    {
+        var fixture = CreatePreviewEvidenceFixture();
+        var startup = new PreviewStartup(new PreviewHostArguments(
+            fixture.Source, PreviewClsid, fixture.Controls));
+
+        Assert.IsTrue(startup.TryFail());
+        startup.Started(new IntPtr(123));
+        Assert.IsFalse(startup.TryFail(missingFile: true));
+
+        string result = Path.Combine(fixture.Controls, "document-native-preview-result.json");
+        using var record = JsonDocument.Parse(File.ReadAllText(result));
+        Assert.AreEqual("failed", record.RootElement.GetProperty("outcome").GetString());
+        Assert.AreEqual(0L, record.RootElement.GetProperty("hwnd").GetInt64());
+    }
+
+    [TestMethod]
     public void PreviewEvidence_ReplacesACompleteBoundRecordWithoutLeavingTemporaryFile()
     {
         var fixture = CreatePreviewEvidenceFixture();
@@ -990,6 +1009,47 @@ public sealed class ShellPreviewHandlerResolverTests
         Assert.AreEqual(ShutdownMode.OnExplicitShutdown, application.ShutdownMode);
         Assert.IsNull(application.MainWindow);
         application.Shutdown();
+    }
+
+    [STATestMethod]
+    [DataRow(true)]
+    [DataRow(false)]
+    public void ShellPreviewHost_ActivatesOnlyAfterLayoutWhileStillOpen(bool closeImmediately)
+    {
+        // A private, non-visible source exercises the real HwndHost layout
+        // independently of other tests shutting down the process Application.
+        using var trace = new PreviewTraceCaptureListener();
+        using var source = new HwndSource(
+            new HwndSourceParameters("Synthetic preview", 320, 200) { WindowStyle = 0 });
+        // This unregistered class fails deterministically at the first COM call.
+        using var host = new ShellPreviewHost(
+            @"C:\synthetic\document.html", Guid.Parse("11111111-1111-4111-8111-111111111111"));
+        int failures = 0;
+        void Observe(object sender, DispatcherUnhandledExceptionEventArgs args)
+        {
+            if (args.Exception is not PreviewHostLoadException) return;
+            failures++;
+            args.Handled = true;
+        }
+
+        Trace.Listeners.Add(trace);
+        host.Dispatcher.UnhandledException += Observe;
+        try
+        {
+            source.RootVisual = host;
+            Assert.AreNotEqual(IntPtr.Zero, host.Handle);
+            Assert.IsFalse(trace.Lines.Any(line => line.Contains("ComActivationStarted", StringComparison.Ordinal)));
+            if (closeImmediately) host.Dispose();
+            source.Dispatcher.Invoke(DispatcherPriority.ApplicationIdle, new Action(() => { }));
+            Assert.AreEqual(closeImmediately ? 0 : 1, failures);
+            Assert.AreEqual(closeImmediately ? 0 : 1, trace.Lines.Count(line =>
+                line.Contains("preview.host.phase.ComActivationStarted", StringComparison.Ordinal)));
+        }
+        finally
+        {
+            source.Dispatcher.UnhandledException -= Observe;
+            Trace.Listeners.Remove(trace);
+        }
     }
 
     [STATestMethod]

@@ -4,6 +4,7 @@ using System.Runtime.InteropServices.ComTypes;
 using System.Windows;
 using System.Windows.Interop;
 using System.Windows.Media;
+using System.Windows.Threading;
 
 namespace VibeTable.PreviewHost;
 
@@ -17,29 +18,23 @@ internal sealed class ShellPreviewWindow : Window
         MinWidth = 520;
         MinHeight = 360;
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
-        Content = new ShellPreviewHost(fullPath, handlerClsid, onPreviewStarted);
+        var host = new ShellPreviewHost(fullPath, handlerClsid, onPreviewStarted);
+        Content = host;
+        Closed += (_, _) => host.Dispose();
     }
 }
 
-internal sealed class ShellPreviewHost : HwndHost
+internal sealed class ShellPreviewHost(
+    string fullPath, Guid handlerClsid, Action<IntPtr>? onPreviewStarted = null) : HwndHost
 {
     private const int WsChild = 0x40000000;
     private const int WsVisible = 0x10000000;
     private const int WsClipChildren = 0x02000000;
     private const int WsClipSiblings = 0x04000000;
 
-    private readonly string _fullPath;
-    private readonly Guid _handlerClsid;
-    private readonly Action<IntPtr>? _onPreviewStarted;
     private IntPtr _hostHandle;
+    private DispatcherOperation? _startup;
     private ShellPreviewSession? _session;
-
-    public ShellPreviewHost(string fullPath, Guid handlerClsid, Action<IntPtr>? onPreviewStarted = null)
-    {
-        _fullPath = fullPath;
-        _handlerClsid = handlerClsid;
-        _onPreviewStarted = onPreviewStarted;
-    }
 
     protected override HandleRef BuildWindowCore(HandleRef hwndParent)
     {
@@ -59,18 +54,42 @@ internal sealed class ShellPreviewHost : HwndHost
         if (_hostHandle == IntPtr.Zero)
             throw new PreviewHostLoadException();
 
-        _session = new ShellPreviewSession(_fullPath, _handlerClsid);
-        _session.Start(_hostHandle, WidthPixels, HeightPixels);
-        _onPreviewStarted?.Invoke(_hostHandle);
+        // A shell handler can pump messages during DoPreview. BuildWindowCore
+        // runs inside WPF layout, where dispatcher re-entry is unsafe.
+        _startup = Dispatcher.BeginInvoke(DispatcherPriority.Loaded, StartPreview);
         return new HandleRef(this, _hostHandle);
+    }
+
+    private void StartPreview()
+    {
+        _startup = null;
+        IntPtr handle = _hostHandle;
+        if (handle == IntPtr.Zero) return;
+        int width = WidthPixels, height = HeightPixels;
+        var session = new ShellPreviewSession(fullPath, handlerClsid);
+        session.Start(handle, width, height);
+        // Close or resize may have run inside the COM call. Only publish a
+        // fully initialized session to the host that actually started it.
+        if (handle != _hostHandle)
+        {
+            session.Dispose();
+            return;
+        }
+        _session = session;
+        if (width != WidthPixels || height != HeightPixels)
+            session.Resize(WidthPixels, HeightPixels);
+        if (handle == _hostHandle) onPreviewStarted?.Invoke(handle);
     }
 
     protected override void DestroyWindowCore(HandleRef hwnd)
     {
-        _session?.Dispose();
-        _session = null;
-        if (hwnd.Handle != IntPtr.Zero) DestroyWindow(hwnd.Handle);
+        _startup?.Abort();
+        _startup = null;
         _hostHandle = IntPtr.Zero;
+        var session = _session;
+        _session = null;
+        try { session?.Dispose(); }
+        finally { if (hwnd.Handle != IntPtr.Zero) DestroyWindow(hwnd.Handle); }
     }
 
     protected override void OnWindowPositionChanged(Rect rcBoundingBox)
