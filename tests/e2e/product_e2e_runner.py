@@ -2420,6 +2420,7 @@ def _run_node_runner_guarded(
         file_dialog_path = scenario_dir / "plugin-file-dialog-request.json"
         file_dialog_request = _read_json(file_dialog_path)
         if file_dialog_request is not None:
+            request_age = time.time() - file_dialog_path.stat().st_mtime
             file_dialog_path.unlink()
             if "--scenario" not in command or command[command.index("--scenario") + 1] not in {
                 "17-interface-lifecycle",
@@ -2443,6 +2444,7 @@ def _run_node_runner_guarded(
                     host_scope=host_scope,
                     controls=controls,
                     evidence=scenario_dir,
+                    request_age=request_age,
                 )
             _write_json_atomic(scenario_dir / "plugin-file-dialog-result.json", file_result)
         source_import_path = scenario_dir / "source-import-native-request.json"
