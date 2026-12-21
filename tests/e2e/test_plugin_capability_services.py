@@ -363,7 +363,10 @@ def test_picker_observer_failure_keeps_bounded_stage_evidence_without_input(
             return SimpleNamespace(stdout=json.dumps(observation).encode())
         if failure == "timeout":
             raise subprocess.TimeoutExpired(
-                command, 5, output=b'{"secret": "PRIVATE_DIALOG_STDOUT"}', stderr=payload
+                command,
+                kwargs["timeout"],
+                output=b'{"secret": "PRIVATE_DIALOG_STDOUT"}',
+                stderr=payload,
             )
         return run([sys.executable, str(child)], **kwargs)
 
@@ -398,8 +401,8 @@ def test_picker_observer_failure_keeps_bounded_stage_evidence_without_input(
         observer_error = result["error"]
     if failure == "timeout":
         assert uia_failure["returnCode"] is None
-        assert uia_failure["timeoutSeconds"] == 5
-        assert "timed out after 5 seconds" in observer_error
+        assert uia_failure["timeoutSeconds"] == 10
+        assert "timed out after 10 seconds" in observer_error
     else:
         assert uia_failure["returnCode"] == 1
         assert "timeoutSeconds" not in uia_failure
@@ -412,19 +415,16 @@ def test_picker_observer_failure_keeps_bounded_stage_evidence_without_input(
     assert "PRIVATE_DIALOG_STDOUT" not in json.dumps(result)
 
 
-@pytest.mark.parametrize(
-    ("action", "retire_observation", "fail_initial_input"),
-    [
-        ("cancel", 2, False),
-        ("select", 2, False),
-        ("select", 3, False),
-        ("select", 4, False),
-        ("cancel", 3, True),
-    ],
-)
-def test_picker_never_inputs_after_job_retires_during_observer(
-    monkeypatch, tmp_path: Path, action: str, retire_observation: int, fail_initial_input: bool
-) -> None:
+def _simulate_picker(
+    monkeypatch,
+    tmp_path: Path,
+    action: str,
+    *,
+    retire_observation: int | None = None,
+    fail_initial_input: bool = False,
+    durations: tuple[float, ...] = (),
+    request_age: float = 0.0,
+):
     from types import SimpleNamespace
 
     from tests.e2e import plugin_file_dialog as picker
@@ -433,6 +433,8 @@ def test_picker_never_inputs_after_job_retires_during_observer(
     monkeypatch.setenv("GITHUB_ACTIONS", "true")
     monkeypatch.setenv("CI", "true")
     (tmp_path / "52-input.csv").write_text("synthetic", encoding="utf-8")
+    elapsed = 0.0
+    monkeypatch.setattr(picker, "time", SimpleNamespace(monotonic=lambda: elapsed))
     state = {"owned": True, "observations": 0, "visible": True}
     inputs = []
     scope = SimpleNamespace(
@@ -466,7 +468,14 @@ def test_picker_never_inputs_after_job_retires_during_observer(
     ]
 
     def observe(*args, **kwargs):
+        nonlocal elapsed
+        index = state["observations"]
         state["observations"] += 1
+        if index < len(durations):
+            duration = durations[index]
+            if duration > kwargs["timeout"]:
+                raise subprocess.TimeoutExpired(args[0], kwargs["timeout"])
+            elapsed += duration
         if state["observations"] == retire_observation:
             state["owned"] = False
         return SimpleNamespace(
@@ -486,17 +495,61 @@ def test_picker_never_inputs_after_job_retires_during_observer(
     monkeypatch.setattr(picker.subprocess, "run", observe)
     monkeypatch.setattr(picker, "_send_input", send)
     result = picker.handle_file_dialog(
-        {"requestId": "retire-during-observer", "kind": "read", "action": action},
+        {"requestId": "synthetic-picker", "kind": "read", "action": action},
+        request_age=request_age,
         host_scope=scope,
         controls=tmp_path,
         evidence=tmp_path,
+    )
+    return result, inputs, state["observations"]
+
+
+def test_picker_allows_slow_uia_initialization_without_replaying_input(monkeypatch, tmp_path: Path):
+    result, inputs, observations = _simulate_picker(
+        monkeypatch, tmp_path, "select", durations=(7, 1, 1, 1)
+    )
+    assert result["status"] == "completed", result
+    assert observations == 4
+    assert [item["input"].get("x") for item in inputs] == [65, None, 105]
+    assert inputs[1]["input"]["text"] == str(tmp_path / "52-input.csv")
+
+
+def test_picker_stops_before_late_accept_when_observations_accumulate(monkeypatch, tmp_path: Path):
+    result, inputs, observations = _simulate_picker(
+        monkeypatch, tmp_path, "select", request_age=4, durations=(7, 6, 1, 9)
+    )
+    assert result["status"] == "failed"
+    assert observations == 4
+    assert 0 < result["uiaFailure"]["timeoutSeconds"] < 7
+    assert [item["input"].get("x") for item in inputs] == [65, None]
+
+
+@pytest.mark.parametrize(
+    ("action", "retire_observation", "fail_initial_input"),
+    [
+        ("cancel", 2, False),
+        ("select", 2, False),
+        ("select", 3, False),
+        ("select", 4, False),
+        ("cancel", 3, True),
+    ],
+)
+def test_picker_never_inputs_after_job_retires_during_observer(
+    monkeypatch, tmp_path: Path, action: str, retire_observation: int, fail_initial_input: bool
+) -> None:
+    result, inputs, _ = _simulate_picker(
+        monkeypatch,
+        tmp_path,
+        action,
+        retire_observation=retire_observation,
+        fail_initial_input=fail_initial_input,
     )
     assert all(item["jobOwnedAtSend"] for item in inputs), inputs
     assert result["status"] == "failed"
     assert "Job-owned" in str(result)
 
 
-@pytest.mark.parametrize("change", ["job", "owner", "foreground", "title", "none"])
+@pytest.mark.parametrize("change", ["job", "owner", "foreground", "title", "expired", "none"])
 def test_picker_revalidates_input_owner_after_hit_testing(
     monkeypatch, tmp_path: Path, change: str
 ) -> None:
@@ -523,8 +576,14 @@ def test_picker_revalidates_input_owner_after_hit_testing(
         ),
     )
 
+    elapsed = 0.0
+    monkeypatch.setattr(picker, "time", SimpleNamespace(monotonic=lambda: elapsed))
+
     def hit_test(*args):
-        if change == "job":
+        nonlocal elapsed
+        if change == "expired":
+            elapsed = 25.0
+        elif change == "job":
             state["owned"] = False
         elif change == "owner":
             state["owner"] = 8
@@ -586,6 +645,8 @@ def test_picker_revalidates_input_owner_after_hit_testing(
         controls=tmp_path,
         evidence=tmp_path,
     )
+    if change == "expired":
+        assert "deadline" in result["error"]
     if change == "none":
         assert result["status"] == "completed"
         assert inputs == [

@@ -128,9 +128,23 @@ def select_control(observation: dict[str, Any], role: str, host_pid: int) -> dic
 
 
 def handle_file_dialog(
-    request: dict[str, Any], *, host_scope: Any, controls: Path, evidence: Path
+    request: dict[str, Any],
+    *,
+    host_scope: Any,
+    controls: Path,
+    evidence: Path,
+    request_age: float = 0.0,
 ) -> dict[str, Any]:
     from tests.e2e import product_e2e_runner as runner
+
+    # picker() waits 25s from request publication. Reserve 2s for result delivery.
+    request_deadline = time.monotonic() + 23 - max(0.0, request_age)
+
+    def remaining() -> float:
+        seconds = request_deadline - time.monotonic()
+        if seconds <= 0:
+            raise TimeoutError("picker request deadline exceeded")
+        return seconds
 
     native = None
     cleanup = None
@@ -146,7 +160,7 @@ def handle_file_dialog(
 
         job_owned()
         native = runner._DocumentNativeWindows()
-        until = time.monotonic() + 12
+        until = min(request_deadline, time.monotonic() + 12)
         matches = []
         while time.monotonic() < until:
             matches = [
@@ -183,7 +197,9 @@ def handle_file_dialog(
                         str(screenshot.resolve()),
                     ],
                     capture_output=True,
-                    timeout=5,
+                    # Each observation starts a fresh .NET process. Cold startup
+                    # and AutomationElement.FromHandle alone can exceed 5s.
+                    timeout=min(10, remaining()),
                     check=True,
                     creationflags=subprocess.CREATE_NO_WINDOW,
                 )
@@ -235,6 +251,7 @@ def handle_file_dialog(
             ):
                 raise ValueError("picker input identity/foreground changed")
             job_owned()
+            remaining()
 
         def click(role: str) -> None:
             box = select_control(observe(), role, pid)
@@ -256,7 +273,7 @@ def handle_file_dialog(
             input_owned()
             _send_input(native, text=str(target))
             click("accept")
-        deadline = time.monotonic() + 5
+        deadline = min(request_deadline, time.monotonic() + 5)
         while time.monotonic() < deadline:
             if not any(item["hwnd"] == hwnd and item["visible"] for item in native.windows()):
                 break
