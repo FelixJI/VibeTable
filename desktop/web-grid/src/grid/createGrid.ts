@@ -282,7 +282,7 @@ export function buildColumns(
     // underlying storage as text, but that must never replace the attachment
     // formatter/double-click action with Tabulator's scalar text editor.
     if (col.kind === "attachment") return { ...def, editable: false };
-    if (col.kind === "lookup") return { ...def, editable: false };
+    if (col.kind === "lookup" || col.kind === "formula") return { ...def, editable: false };
     if (col.kind === "relation") {
       const relation = col.relationId ? relationLookup?.relations.get(col.relationId) : undefined;
       const editable = !!(
@@ -327,6 +327,11 @@ export function buildColumns(
     }
     const editable = !!edit?.editable && edit.editor.kind !== "json";
     if (editable && edit) {
+      if (col.dataType === "boolean" && edit.editor.kind === "boolean"
+        && (!col.display || (col.display.kind === "bool" && ["default", "checkbox"].includes(col.display.mode)))) {
+        if (!col.editable) return def;
+        return { ...def, editable: true, formatter: checkboxFormatter(col) };
+      }
       const ed = tabulatorEditor(edit.editor, () => { const calendar = useWorkCalendarStore(); return calendar.available ? calendar.overrides : null; });
       return {
         ...def,
@@ -530,6 +535,26 @@ function toColumnDef(
     default:
       return { ...def, formatter: commonFieldFormatter(col) };
   }
+}
+
+function checkboxFormatter(column: ColumnSchema): GridCellFormatter {
+  return cell => {
+    const raw = cell.getValue();
+    const input = document.createElement("input");
+    input.type = "checkbox";
+    input.className = "vt-cell-checkbox";
+    input.indeterminate = raw == null || raw === "";
+    input.checked = raw === true;
+    input.setAttribute("aria-label", column.title);
+    input.title = input.indeterminate ? "未填写"
+      : (input.checked ? column.display?.trueLabel : column.display?.falseLabel) || column.title;
+    input.addEventListener("change", () => {
+      // setValue emits cellEdited without entering Tabulator's double-click editor.
+      captureBeforeEdit(cell);
+      cell.setValue(input.checked);
+    });
+    return input;
+  };
 }
 
 /** Render the shared display text and safe enum/progress decorations without writing values. */
@@ -784,6 +809,17 @@ function attachmentFormatter(cell: { getValue(): unknown }): HTMLElement {
 const editingOldValues = new Map<string, unknown>();
 const editingExpectedDigests = new Map<string, string | null>();
 
+function captureBeforeEdit(cell: TabulatorCellLike): void {
+  const row = cell.getRow().getData();
+  const key = `${row[ROW_KEY_FIELD]}:${cell.getField()}`;
+  const digest = row.__vibetableDigest;
+  editingOldValues.set(key, cell.getValue());
+  editingExpectedDigests.set(
+    key,
+    typeof digest === "string" && /^sha256:[0-9a-f]{64}$/u.test(digest) ? digest : null,
+  );
+}
+
 export function buildEditEventHandlers(
   editSchema: readonly ColumnEditSchema[] | null | undefined,
   onCellEdited?: CellEditedHandler,
@@ -797,19 +833,7 @@ export function buildEditEventHandlers(
     (editSchema ?? []).map((column) => [column.name, column] as const),
   );
   return {
-    cellEditing: (cell) => {
-      const row = cell.getRow().getData();
-      const rowKey = row[ROW_KEY_FIELD] as number | string;
-      const key = `${rowKey}:${cell.getField()}`;
-      const digest = row.__vibetableDigest;
-      editingOldValues.set(key, cell.getValue());
-      editingExpectedDigests.set(
-        key,
-        typeof digest === "string" && /^sha256:[0-9a-f]{64}$/u.test(digest)
-          ? digest
-          : null,
-      );
-    },
+    cellEditing: captureBeforeEdit,
     cellEdited: (cell) => {
       const row = cell.getRow().getData();
       const rowKey = row[ROW_KEY_FIELD] as number | string;

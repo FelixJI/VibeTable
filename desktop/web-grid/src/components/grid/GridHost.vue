@@ -308,7 +308,10 @@ onBeforeUnmount(() => {
 });
 let locatedRowKey: string | number | null = null;
 const { tabulator: activeGrid, dataApplying, renderedGrid, clearHeaderFilterForMenu } = useTabulator(gridEl, {
-  onRowsRendered: paintLocatedRow,
+  onRowsRendered: grid => {
+    paintLocatedRow(grid);
+    presentation?.rowsRendered?.(grid);
+  },
   onPresentationRestore: async () => {
     await presentation?.restoreGrid();
     syncEmptyStateTop();
@@ -1051,6 +1054,15 @@ function onGridKeyDown(event: KeyboardEvent): void {
   font-weight: 700;
   letter-spacing: .02em;
 }
+.grid-host :deep(.vt-cell-checkbox) {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  vertical-align: middle;
+  accent-color: var(--vt-color-primary-600);
+  cursor: pointer;
+}
+
 .grid-host :deep(.vt-relation-more),
 .grid-host :deep(.vt-cell-empty),
 .grid-host :deep(.vt-lookup-mark) { color: var(--vt-fg-muted); }

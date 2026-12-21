@@ -1,7 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { mount } from "@vue/test-utils";
 import type { ColumnSchema, TablePage } from "@/contracts";
-import { buildColumns } from "./createGrid";
+import { buildColumns, createGrid } from "./createGrid";
 import { displayValue } from "@/components/grid/recordViewUtils";
 import RecordFieldValue from "@/components/grid/RecordFieldValue.vue";
 import type { DisplaySpec } from "@/contracts/generated/schemaV2";
@@ -54,6 +54,38 @@ describe("common field display stays separate from stored values", () => {
     expect(format("a<style>x</style>b", "text", { kind: "editor" })).toBe("a b");
     expect(format("a<script>outer<script>inner</script>tail</script>b", "text", { kind: "editor" })).toBe("a tail b");
   });
+  it("toggles a nullable checkbox in one click through real Tabulator with the original digest", async () => {
+    const host = document.createElement("div");
+    document.body.append(host);
+    const digest = "sha256:" + "a".repeat(64);
+    const onCellEdited = vi.fn();
+    const column = { name: "done", title: "完成", dataType: "boolean" as const, editable: true, nullable: true,
+      display: { ...display, kind: "bool" as const, mode: "checkbox" } };
+    const table = createGrid(host, {
+      table: "t", columns: [column], offset: 0, limit: 1, totalRows: 1, mode: "remote",
+      rows: [{ rowKey: "r", done: null, __vibetableDigest: digest }],
+    }, {
+      editSchema: [{ ...column, storageName: "done", primaryKey: false, editor: { kind: "boolean" }, validation: [] }],
+      onCellEdited,
+    });
+    try {
+      await vi.waitFor(() => expect(table.getRows()).toHaveLength(1));
+      // jsdom has no layout, so the virtual renderer does not mount this row.
+      const row = table.getRows()[0] as unknown as { getCell(field: string): { getElement(): HTMLElement } };
+      const cell = row.getCell("done").getElement();
+      host.append(cell);
+      const box = () => cell.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+      expect(box()?.indeterminate).toBe(true);
+      box().click();
+      expect(box().checked).toBe(true);
+      box().click();
+      expect(box().checked).toBe(false);
+      expect(onCellEdited.mock.calls).toEqual([
+        ["r", "done", null, true, digest], ["r", "done", true, false, digest],
+      ]);
+    } finally { table.destroy?.(); host.remove(); }
+  });
+
   it("grid and cards share text, colors and safe values; only http/https become links", () => {
     const render = (value: unknown, column: ColumnSchema): HTMLElement => {
       const page: TablePage = { table: "t", columns: [column], rows: [], offset: 0, limit: 1, totalRows: 0, mode: "remote" };

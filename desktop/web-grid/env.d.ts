@@ -31,7 +31,11 @@ declare module "tabulator-tables" {
   export class Tabulator {
     constructor(element: string | HTMLElement, options: TabulatorOptions);
     getColumns(): unknown[];
-    getColumn(field: string): TabulatorColumnComponent | false;
+    getColumn(field: string): (TabulatorColumnComponent & {
+      isVisible(): boolean;
+      show(): void;
+      scrollTo(position: "center", ifVisible: boolean): Promise<void>;
+    }) | false;
     getHeaderFilterValue(field: string): unknown;
     setHeaderFilterValue(field: string, value: string): void;
     moveColumn(field: string, target: string, after: boolean): void;

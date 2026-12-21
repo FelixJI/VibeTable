@@ -114,9 +114,17 @@ export function createTabulatorDataSourceViewSource(
   return { current: computed(() => createTabulatorDataSourceViewAdapter(grid.value)) };
 }
 
-export function placeCreatedColumn(grid: Pick<TabulatorFull, "getColumn" | "moveColumn">, field: string, anchor: string, side: "left" | "right"): boolean {
-  if (!grid.getColumn(field) || !grid.getColumn(anchor)) return false;
-  grid.moveColumn(field, anchor, side === "right");
+export function placeCreatedColumn(
+  grid: Pick<TabulatorFull, "getColumn" | "moveColumn">,
+  field: string,
+  anchor?: string,
+  side?: "left" | "right",
+): boolean {
+  const column = grid.getColumn(field);
+  if (!column) return false;
+  if (anchor && side && grid.getColumn(anchor)) grid.moveColumn(field, anchor, side === "right");
+  if (!column.isVisible()) column.show();
+  void column.scrollTo("center", true);
   return true;
 }
 

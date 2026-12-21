@@ -17,5 +17,6 @@ export const TABULATOR_INJECTION_KEY: InjectionKey<Ref<TabulatorFull | null>> =
 
 export const GRID_PRESENTATION_KEY: InjectionKey<{
   restoreGrid(): Promise<void>;
+  rowsRendered?(grid: TabulatorFull): void;
   changed(): void;
 }> = Symbol("grid-presentation");

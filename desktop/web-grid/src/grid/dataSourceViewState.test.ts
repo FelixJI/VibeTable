@@ -14,6 +14,31 @@ import {
 } from "./dataSourceViewState";
 
 describe("dataSourceViewState", () => {
+  it("reveals a newly appended formula after restoring a narrower view without showing hidden siblings", async () => {
+    const element = document.createElement("div");
+    document.body.append(element);
+    const table = new TabulatorFull(element, {
+      columns: [{ field: "title" }, { field: "hidden" }, { field: "formula" }],
+      data: [{ title: "A", formula: 2 }], sortMode: "remote", filterMode: "remote",
+    });
+    try {
+      const grid = createTabulatorDataSourceViewAdapter(table)!;
+      await vi.waitFor(() => expect(grid.initialized).toBe(true));
+      await applyDataSourceView(grid, {
+        columns: [{ name: "title", visible: true, order: 0 }, { name: "hidden", visible: false, order: 1 }],
+        sorts: [], filters: [], search: "", layout: "table",
+      });
+      // Supply only the geometry missing in jsdom. Tabulator performs the scroll.
+      const holder = element.querySelector<HTMLElement>(".tabulator-tableholder")!;
+      Object.defineProperties(holder, { clientWidth: { value: 300 }, scrollWidth: { value: 720 } });
+      const header = element.querySelector('.tabulator-col[tabulator-field="formula"]')!;
+      Object.defineProperty(header, "offsetLeft", { value: 600 });
+      expect(placeCreatedColumn(table, "formula")).toBe(true);
+      expect(holder.scrollLeft).toBe(420);
+      expect(grid.getColumns().map(column => column.isVisible?.())).toEqual([true, false, true]);
+    } finally { table.destroy?.(); element.remove(); }
+  });
+
   it("places the committed column on either side of its anchor without losing existing rows", async () => {
     const element = document.createElement("div");
     document.body.append(element);
