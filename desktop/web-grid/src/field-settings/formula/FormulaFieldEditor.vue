@@ -572,7 +572,7 @@ function formatPreviewValue(value: unknown): string {
     <template v-if="!editing">
       <div class="editor-summary">
         <span class="editor-mark"><Braces :size="18" /></span>
-        <div>
+        <div class="summary-copy">
           <strong>可视化公式</strong>
           <small data-testid="formula-summary-source">
             {{ summarySource || (value.source ? "正在恢复公式文本…" : "尚未配置公式") }}
@@ -581,7 +581,8 @@ function formatPreviewValue(value: unknown): string {
         <NTag size="small" :bordered="false">{{ inferredType }} · 自动</NTag>
       </div>
       <NButton secondary data-testid="formula-editor-entry" @click="beginEditing">
-        <PencilLine :size="15" />进入公式工作台
+        <template #icon><PencilLine :size="15" /></template>
+        进入公式工作台
       </NButton>
     </template>
 
@@ -833,7 +834,7 @@ function formatPreviewValue(value: unknown): string {
   align-items: center;
   gap: 10px;
 }
-.editor-summary>div { display: flex; flex: 1; min-width: 0; flex-direction: column; gap: 3px; }
+.summary-copy { display: flex; flex: 1; min-width: 0; flex-direction: column; gap: 3px; }
 .editor-summary small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .editor-mark {
   display: grid; width: 38px; height: 38px; place-items: center;

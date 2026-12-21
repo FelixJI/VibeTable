@@ -290,7 +290,8 @@ describe("FieldSettingsDrawer", () => {
     store.beginOpen();
     store.load({ ...result, definition: numberField, capabilities: [capability("autoNumber")] });
     const wrapper = mountDrawer();
-    await openTab(wrapper, "高级");
+    await flushPromises();
+    expect(wrapper.find('[data-testid="common-display-preview"]').exists()).toBe(false);
     expect(wrapper.get('[data-testid="auto-number-settings"]').text()).toContain("只读");
     // 只有起始值（序列）固定；前缀/宽度可改，通过迁移计划重格式化既有编号。
     expect(wrapper.get('[data-testid="auto-number-start"] input').attributes("disabled")).toBeDefined();
@@ -1359,6 +1360,32 @@ describe("FieldSettingsDrawer", () => {
     select("number-display-scale-mode").vm.$emit("update:value", "max");
     await flushPromises();
     expect(store.draft?.display.trimTrailingZeros).toBe(true);
+  });
+
+  it("数值公式没有显示预设时展示默认数字选项，保留原草稿", async () => {
+    const store = useFieldSettingsStore();
+    const current = described("formula", [{ ...capability("formula"), displayPresets: [] }]);
+    store.beginOpen();
+    store.load({ ...current, definition: {
+      ...current.definition!, display: { ...current.definition!.display, preset: "" },
+    } });
+    const wrapper = mountDrawer();
+    await flushPromises();
+    const preset = wrapper.findAllComponents(NSelect)
+      .find(item => item.attributes("data-testid") === "number-display-preset")!;
+    expect(preset.props("value")).toBe("number");
+    expect(preset.props("options")).toContainEqual({ value: "number", label: "数字" });
+    expect(store.draft?.display.preset).toBe("");
+  });
+
+  it.each(["formula", "lookup"] as const)("新建 %s 时高级页说明配置入口", async type => {
+    const store = useFieldSettingsStore();
+    store.beginOpen();
+    store.load({ ...described(type), definition: null, fieldId: "" }, type);
+    const wrapper = mountDrawer();
+    await openTab(wrapper, "高级");
+    expect(wrapper.text()).toContain("暂无高级设置");
+    expect(wrapper.text()).toContain("常规");
   });
 
   it("Formula 数值列表按已提交或Go验证的元素类型开放数字设置", async () => {
