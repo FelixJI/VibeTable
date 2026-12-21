@@ -23,6 +23,13 @@ export class DataTaskCancelledError extends Error {
   }
 }
 
+function handlePickerFailure(error: unknown): never {
+  if (error instanceof BridgeOperationError && error.code === "CANCELLED") {
+    throw new DataTaskCancelledError();
+  }
+  throw error;
+}
+
 export type DataTaskSessionState = "active" | "draining" | "retired";
 
 export interface ImportPreviewSession {
@@ -207,7 +214,7 @@ export function useDataIoService() {
   async function pickImportSource(): Promise<SessionPathGrant> {
     return await bridge.request("data.importSourceRequested", {
       accept: [".xlsx", ".xlsm", ".csv"],
-    }) as SessionPathGrant;
+    }).catch(handlePickerFailure) as SessionPathGrant;
   }
 
   async function previewImport(
@@ -345,7 +352,7 @@ export function useDataIoService() {
     const grant = await bridge.request("data.exportTargetRequested", {
       defaultName: `${collection}-export.${format}`,
       format,
-    }) as SessionPathGrant;
+    }).catch(handlePickerFailure) as SessionPathGrant;
     assertCurrent();
     const lookupIds = lookup ? [...lookup.lookupIds] : [];
     return await runTask("data.export", {

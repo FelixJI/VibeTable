@@ -79,7 +79,7 @@ import { useHostBridge } from "@/services/bridgeContext";
 import { useWorkspaceService } from "@/services/workspaceService";
 import { useTableService } from "@/services/tableService";
 import { usePasteService } from "@/services/pasteService";
-import { useDataIoService } from "@/services/dataIoService";
+import { DataTaskCancelledError, useDataIoService } from "@/services/dataIoService";
 import { useImportManagementService } from "@/services/importManagementService";
 import { useMutationService } from "@/services/mutationService";
 import {
@@ -369,7 +369,8 @@ async function startManagedImport(): Promise<void> {
     const grant = await dataIoService.pickImportSource();
     if (importScopeRetired(scope)) return;
     importSourceGrant.value = grant;
-  } catch {
+  } catch (error) {
+    if (error instanceof DataTaskCancelledError || importScopeRetired(scope)) return;
     // The raw failure may embed transport details (e.g. token URLs); surface a
     // fixed, localized message instead of echoing arbitrary text.
     message.error(t("importManagement.pickFailed"));
@@ -2764,8 +2765,8 @@ watch([() => ui.activeView, platformViewsHidden], ([view, hidden], [previous]) =
   text-align: right;
 }
 .table-view-tools { display: flex; flex-wrap: wrap; align-items: stretch; }
-.table-view-tools > :deep(.data-source-view-shell) { flex: 1 1 450px; }
-.table-view-tools > :deep(.view-controls) { flex: 1 1 auto; }
+.table-view-tools > :deep(.data-source-view-shell) { flex: 1 1 600px; }
+.table-view-tools > :deep(.view-controls) { flex: 1 1 auto; min-width: 0; flex-wrap: wrap; }
 .imports-page { display: flex; min-width: 0; flex-direction: column; }
 .imports-page > :deep(.import-management) { flex: 1 1 auto; min-height: 0; }
 .imports-context-strip {

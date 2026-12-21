@@ -234,34 +234,33 @@ function confirm(): void {
     <NButton size="tiny" quaternary :disabled="loading || !collection" data-testid="view-create" @click="open('create')">
       <template #icon><NIcon><Plus /></NIcon></template>{{ t("views.create") }}
     </NButton>
-    <!-- 导入功能整体调制到表内：一次性导入 + 导入管理（现有 imports 页）。
-         导入不依赖视图预设列表：不受视图 loading 门控，仅数据任务/能力门控。 -->
-    <NButton
-      size="tiny"
-      quaternary
-      class="view-bar-import"
-      :disabled="importDisabled"
-      :aria-label="t('views.importLabel')"
-      data-testid="table-import-data"
-      @click="emit('importData')"
-    >
-      <template #icon><NIcon><FileInput /></NIcon></template>{{ t("views.importData") }}
-    </NButton>
+    <div class="view-import-group" role="group" :aria-label="t('views.importData')">
+      <NButton
+        size="tiny"
+        quaternary
+        :disabled="importDisabled"
+        :aria-label="t('views.importLabel')"
+        data-testid="table-import-data"
+        @click="emit('importData')"
+      >
+        <template #icon><NIcon><FileInput /></NIcon></template>{{ t("views.importData") }}
+      </NButton>
+      <NButton
+        size="tiny"
+        quaternary
+        :title="t('toolbar.importManagement')"
+        :aria-label="t('views.importManagementLabel')"
+        data-testid="table-import-management"
+        @click="emit('openImportManagement')"
+      >
+        <template #icon><NIcon><ListChecks /></NIcon></template>
+      </NButton>
+    </div>
     <NDropdown trigger="click" :disabled="exportDisabled" :options="exportOptions" @select="selectExport">
       <NButton size="tiny" quaternary :disabled="exportDisabled" data-testid="table-export-data">
         <template #icon><NIcon><Download /></NIcon></template>{{ t("views.exportData") }}
       </NButton>
     </NDropdown>
-    <NButton
-      size="tiny"
-      quaternary
-      class="view-bar-import"
-      :aria-label="t('views.importManagementLabel')"
-      data-testid="table-import-management"
-      @click="emit('openImportManagement')"
-    >
-      <template #icon><NIcon><ListChecks /></NIcon></template>{{ t("toolbar.importManagement") }}
-    </NButton>
     <NModal :show="dialog !== null" preset="card" class="view-dialog" :title="dialog ? t(`views.dialog.${dialog}`) : ''" @update:show="show => { if (!show) dialog = null }">
       <p v-if="dialog === 'delete'">{{ t("views.deleteConfirm", { name: target?.name ?? '' }) }}</p>
       <div v-else class="view-dialog-fields">
@@ -299,7 +298,7 @@ function confirm(): void {
 </template>
 
 <style scoped>
-.data-source-view-shell { display: flex; min-width: 0; flex-direction: column; }
+.data-source-view-shell { container-type: inline-size; display: flex; min-width: 0; flex-direction: column; }
 .view-error-content { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .data-source-view-bar { display: flex; min-width: 0; min-height: 40px; align-items: center; gap: 8px; padding: 5px 10px; border-bottom: 1px solid var(--vt-border); background: color-mix(in srgb, var(--vt-bg-subtle) 76%, var(--vt-bg)); }
 .view-context { display: flex; flex: 0 0 auto; align-items: center; gap: 5px; padding-right: 8px; color: var(--vt-fg-muted); border-right: 1px solid var(--vt-border); font-size: var(--vt-font-caption); }
@@ -314,7 +313,9 @@ function confirm(): void {
 .dialog-actions { display: flex; justify-content: flex-end; gap: 8px; }
 .view-dialog-fields { display: grid; gap: 14px; }
 .view-name-conflict { color: var(--vt-color-danger); }
-.view-bar-import { flex: 0 0 auto; margin-left: 2px; color: var(--vt-fg-muted); }
+.view-import-group { display: flex; flex: none; align-items: center; gap: 2px; border: 1px solid var(--vt-border); border-radius: var(--vt-radius-md); background: var(--vt-bg); }
+.view-import-group::before { content: ""; order: 1; height: 14px; border-left: 1px solid var(--vt-border); }
+.view-import-group > :last-child { order: 2; }
 .view-kind-options { display: grid; grid-template-columns: repeat(5, minmax(76px, 1fr)); gap: 8px; }
 .view-kind-options button { display: flex; min-height: 64px; flex-direction: column; align-items: center; justify-content: center; gap: 6px; color: var(--vt-fg-muted); border: 1px solid var(--vt-border); border-radius: var(--vt-radius-md); background: var(--vt-bg); cursor: pointer; }
 .view-kind-options button.active { color: var(--vt-fg-accent-strong); border-color: var(--vt-color-primary-500); background: var(--vt-color-primary-50); }
@@ -323,10 +324,12 @@ function confirm(): void {
 .view-field-options label { display: grid; gap: 5px; color: var(--vt-fg-muted); font-size: var(--vt-font-caption); }
 .view-kind-hint { color: var(--vt-fg-muted); }
 :global(.view-dialog) { width: min(560px, calc(100vw - 28px)); }
-@media (max-width: 720px) {
+@container (max-width: 590px) {
   .data-source-view-bar { flex-wrap: wrap; }
   .view-context { border-right: 0; }
   .view-scroll { order: 3; flex-basis: 100%; padding-bottom: 2px; }
+}
+@media (max-width: 720px) {
   .view-kind-options { grid-template-columns: repeat(2, 1fr); }
 }
 </style>
