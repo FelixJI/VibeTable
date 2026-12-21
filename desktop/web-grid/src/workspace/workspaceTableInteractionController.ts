@@ -50,7 +50,7 @@ interface TabulatorRangeLike {
       getCell(field: string): unknown;
     }>;
     getColumns(): Array<{ getField(): string }>;
-    getCells(): Array<Array<{ edit(): void }>>;
+    getCells(): Array<Array<{ edit(): void; getElement?(): HTMLElement }>>;
     remove(): void;
   }>;
 }
@@ -117,7 +117,10 @@ export function createTabulatorInteractionAdapter(
       );
     },
     editActiveCell() {
-      rangeGrid()?.getRanges().at(-1)?.getCells()[0]?.[0]?.edit();
+      const cell = rangeGrid()?.getRanges().at(-1)?.getCells()[0]?.[0];
+      const checkbox = cell?.getElement?.().querySelector<HTMLInputElement>("input.vt-cell-checkbox");
+      if (checkbox) checkbox.click();
+      else cell?.edit();
     },
   };
 }
