@@ -1,7 +1,9 @@
 import { describe, it, expect, beforeEach } from "vitest";
-import { mount } from "@vue/test-utils";
+import { DOMWrapper, mount } from "@vue/test-utils";
 import { createPinia, setActivePinia } from "pinia";
 
+import { NDropdown } from "naive-ui";
+import { useWorkspaceSessionStore } from "@/stores/workspaceSessionStore";
 import AppSidebar from "./AppSidebar.vue";
 import { useWorkspaceStore } from "@/stores/workspaceStore";
 import { useUiStore } from "@/stores/uiStore";
@@ -21,6 +23,69 @@ function mountSidebar() {
 
 describe("AppSidebar", () => {
   beforeEach(() => setActivePinia(createPinia()));
+
+  it("moves tables by physical id, searches collapsed groups and isolates workspaces", async () => {
+    const session = useWorkspaceSessionStore();
+    session.activeWorkspaceId = "first";
+    const storageKey = "vt:first:table-groups";
+    localStorage.setItem(storageKey, JSON.stringify([
+      { name: "销售", tables: ["missing"], collapsed: true },
+      { name: "存档", tables: [] },
+    ]));
+    useWorkspaceStore().setOpened([
+      { collection: "a", metadata: {} }, { collection: "b", metadata: {} },
+    ], { a: "客户", b: "库存" });
+    const wrapper = mountSidebar();
+    try {
+      wrapper.getComponent(NDropdown).vm.$emit("select", "销售");
+      await wrapper.vm.$nextTick();
+      expect(wrapper.get("section").text()).toContain("客户");
+      await wrapper.get(".group-label").trigger("click");
+      expect(wrapper.find('[data-table-id="a"]').exists()).toBe(false);
+      await wrapper.get(".sidebar-search input").setValue("客户");
+      await wrapper.get(".table-select").trigger("click");
+      expect(wrapper.emitted("select")).toEqual([["a"]]);
+      await wrapper.get(".sidebar-search input").setValue("");
+      expect(wrapper.find('[data-table-id="a"]').exists()).toBe(false);
+      session.activeWorkspaceId = "second";
+      await wrapper.vm.$nextTick();
+      expect(wrapper.find(".group-label").exists()).toBe(false);
+      expect(wrapper.findAll(".table-row")).toHaveLength(2);
+      session.activeWorkspaceId = "first";
+      await wrapper.vm.$nextTick();
+      expect(wrapper.get(".group-label").attributes("aria-expanded")).toBe("false");
+      await wrapper.get(".group-label").trigger("click");
+      expect(wrapper.get("section").text()).toContain("客户");
+      wrapper.getComponent(NDropdown).vm.$emit("select", "");
+      await wrapper.vm.$nextTick();
+      expect(wrapper.get("section").text()).not.toContain("客户");
+      expect(wrapper.findAll(".table-row")).toHaveLength(2);
+    } finally {
+      wrapper.unmount();
+      localStorage.removeItem(storageKey);
+    }
+  });
+
+  it("creates, renames and dissolves a group without deleting tables", async () => {
+    useWorkspaceStore().setOpened([{ collection: "a", metadata: {} }], { a: "客户" });
+    const wrapper = mountSidebar();
+    const body = new DOMWrapper(document.body);
+    await wrapper.get('[data-testid="sidebar-new-group"]').trigger("click");
+    await body.get('input[aria-label="分组名称"]').setValue("  项目  ");
+    await body.get('input[aria-label="分组名称"]').trigger("keyup.enter");
+    expect(wrapper.get(".group-label").text()).toContain("项目");
+    await wrapper.get('[aria-label="编辑表分组"]').trigger("click");
+    await body.get('input[aria-label="分组名称"]').setValue("客户资料");
+    await body.get('input[aria-label="分组名称"]').trigger("keyup.enter");
+    expect(wrapper.get(".group-label").text()).toContain("客户资料");
+    wrapper.getComponent(NDropdown).vm.$emit("select", "客户资料");
+    await wrapper.get('[aria-label="编辑表分组"]').trigger("click");
+    await body.get(".dialog-actions button").trigger("click");
+    expect(wrapper.find(".group-label").exists()).toBe(false);
+    expect(wrapper.get(".table-name").text()).toBe("客户");
+    expect(wrapper.emitted("requestDelete")).toBeUndefined();
+    wrapper.unmount();
+  });
 
   it("renders every collection name from the workspace store", () => {
     const workspace = useWorkspaceStore();
