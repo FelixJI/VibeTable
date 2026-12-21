@@ -1,69 +1,14 @@
 {
-  "version": "0.5.10",
+  "version": "0.5.11",
   "entries": [
     {
-      "subject": "fix(desktop): 修复文档审阅并发校验乱序和插件版本契约误判 (#666)",
-      "commit": "e0aa8039",
+      "subject": "fix(workspace): 修复搜索与文件操作竞态，优化版本历史和系统预览 (#682)",
+      "commit": "7dedc4b2",
       "category": "changes"
     },
     {
-      "subject": "feat(archive): 关联同版材料并指定检索代表 (#675)",
-      "commit": "555a64d1",
-      "category": "changes"
-    },
-    {
-      "subject": "feat(archive): 支持固定历史修订与跟随有效版本的文件引用 (#674)",
-      "commit": "97328567",
-      "category": "changes"
-    },
-    {
-      "subject": "feat(archive): 支持从文件反查业务记录和管理多角色引用 (#673)",
-      "commit": "272c82bc",
-      "category": "changes"
-    },
-    {
-      "subject": "fix(update): 限制更新检查等待时间并支持多镜像下载回退 (#668)",
-      "commit": "4a5f9543",
-      "category": "changes"
-    },
-    {
-      "subject": "fix(ci): 保留 Go 测试进程的早期失败日志 (#667)",
-      "commit": "35b192c7",
-      "category": "changes"
-    },
-    {
-      "subject": "feat(plugin): 新增可追溯的文档变更审阅应用 (#664)",
-      "commit": "583656cb",
-      "category": "changes"
-    },
-    {
-      "subject": "feat(plugin): 提供通用外部服务传输与凭据引用 (#663)",
-      "commit": "856d13ca",
-      "category": "changes"
-    },
-    {
-      "subject": "feat(plugin): 提供独立文档比较会话与修订上下文 (#662)",
-      "commit": "9d8fcf28",
-      "category": "changes"
-    },
-    {
-      "subject": "perf(diff): 为长文本稀疏编辑保留定位明细 (#661)",
-      "commit": "761fcb6e",
-      "category": "changes"
-    },
-    {
-      "subject": "feat(diff): 支持差异定位与完整报告导出 (#660)",
-      "commit": "7e22f738",
-      "category": "changes"
-    },
-    {
-      "subject": "feat(plugins): 落实安装信任并简化附件读取 (#653)",
-      "commit": "f596533b",
-      "category": "changes"
-    },
-    {
-      "subject": "feat(workspace): 改善表格字段、插件和文件工作区体验",
-      "commit": "dd4dd284",
+      "subject": "fix(desktop): 修复插件导航与通知，嵌入系统文件预览并优化版本树和退出流程 (#680)",
+      "commit": "653165f2",
       "category": "changes"
     }
   ]
