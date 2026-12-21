@@ -28,6 +28,11 @@ describe("dataSourceViewState", () => {
         columns: [{ name: "title", visible: true, order: 0 }, { name: "hidden", visible: false, order: 1 }],
         sorts: [], filters: [], search: "", layout: "table",
       });
+      const warning = vi.spyOn(console, "warn");
+      try {
+        expect(placeCreatedColumn(table, "notMounted")).toBe(false);
+        expect(warning).not.toHaveBeenCalled();
+      } finally { warning.mockRestore(); }
       // Supply only the geometry missing in jsdom. Tabulator performs the scroll.
       const holder = element.querySelector<HTMLElement>(".tabulator-tableholder")!;
       Object.defineProperties(holder, { clientWidth: { value: 300 }, scrollWidth: { value: 720 } });

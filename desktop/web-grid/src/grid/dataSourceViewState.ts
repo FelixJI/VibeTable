@@ -115,14 +115,18 @@ export function createTabulatorDataSourceViewSource(
 }
 
 export function placeCreatedColumn(
-  grid: Pick<TabulatorFull, "getColumn" | "moveColumn">,
+  grid: Pick<TabulatorFull, "getColumns" | "moveColumn">,
   field: string,
   anchor?: string,
   side?: "left" | "right",
 ): boolean {
-  const column = grid.getColumn(field);
+  // The schema can arrive before the new column is mounted. getColumn warns on misses.
+  const columns = grid.getColumns();
+  const column = columns.find(item => item.getField() === field);
   if (!column) return false;
-  if (anchor && side && grid.getColumn(anchor)) grid.moveColumn(field, anchor, side === "right");
+  if (anchor && side && columns.some(item => item.getField() === anchor)) {
+    grid.moveColumn(field, anchor, side === "right");
+  }
   if (!column.isVisible()) column.show();
   void column.scrollTo("center", true);
   return true;

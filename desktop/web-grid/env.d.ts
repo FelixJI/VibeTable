@@ -15,6 +15,11 @@ declare module "tabulator-tables" {
   export interface TabulatorColumnComponent {
     getField(): string;
   }
+  export interface GridColumnComponent extends TabulatorColumnComponent {
+    isVisible(): boolean;
+    show(): void;
+    scrollTo(position: "center", ifVisible: boolean): Promise<void>;
+  }
   export interface TabulatorRangeComponent {
     getRows(): TabulatorRowComponent[];
     getColumns(): TabulatorColumnComponent[];
@@ -30,12 +35,8 @@ declare module "tabulator-tables" {
   };
   export class Tabulator {
     constructor(element: string | HTMLElement, options: TabulatorOptions);
-    getColumns(): unknown[];
-    getColumn(field: string): (TabulatorColumnComponent & {
-      isVisible(): boolean;
-      show(): void;
-      scrollTo(position: "center", ifVisible: boolean): Promise<void>;
-    }) | false;
+    getColumns(): GridColumnComponent[];
+    getColumn(field: string): GridColumnComponent | false;
     getHeaderFilterValue(field: string): unknown;
     setHeaderFilterValue(field: string, value: string): void;
     moveColumn(field: string, target: string, after: boolean): void;
