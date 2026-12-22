@@ -167,10 +167,13 @@ const revisionHistoryService = useRevisionHistoryService();
 const relationLookupService = useRelationLookupService();
 type FieldPlacement = { tableId: string; anchor: string; side: "left" | "right" };
 let draftPlacement: FieldPlacement | null = null;
-let committedPlacement: (FieldPlacement & { fieldId: string }) | null = null;
+let committedPlacement: { tableId: string; fieldId: string; placement: FieldPlacement | null } | null = null;
 const fieldSettingsService = useFieldSettingsService({ onCommitted(receipt) {
-  if (receipt.action === "create" && draftPlacement?.tableId === receipt.tableId) {
-    committedPlacement = { ...draftPlacement, fieldId: receipt.fieldId };
+  if (receipt.action === "create" && workspace.currentTable === receipt.tableId) {
+    committedPlacement = {
+      tableId: receipt.tableId, fieldId: receipt.fieldId,
+      placement: draftPlacement?.tableId === receipt.tableId ? draftPlacement : null,
+    };
   }
   draftPlacement = null;
   refreshTable();
@@ -937,13 +940,16 @@ const presetViewController = createPresetViewController({
 provide(GRID_PRESENTATION_KEY, {
   async restoreGrid() {
     await presetViewController.restoreGrid();
-    const placement = committedPlacement;
-    if (!placement || placement.tableId !== workspace.currentTable) return;
-    const field = tableStore.schema?.find(column => column.fieldId === placement.fieldId);
-    const grid = tabulator.value;
-    if (!field || !grid || !placeCreatedColumn(grid, field.name, placement.anchor, placement.side)) return;
+  },
+  rowsRendered(grid) {
+    // Wait until schema, saved layout and range restoration have all finished.
+    const pending = committedPlacement;
+    if (!pending || pending.tableId !== workspace.currentTable) return;
+    const field = tableStore.schema?.find(column => column.fieldId === pending.fieldId);
+    const placement = pending.placement;
+    if (!field || !placeCreatedColumn(grid, field.name, placement?.anchor, placement?.side)) return;
     committedPlacement = null;
-    await presetViewController.dispatch({ type: "presentation.changed" });
+    void presetViewController.dispatch({ type: "presentation.changed" });
   },
   changed: () => { void presetViewController.dispatch({ type: "presentation.changed" }); },
 });

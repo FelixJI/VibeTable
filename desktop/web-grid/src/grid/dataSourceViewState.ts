@@ -114,9 +114,21 @@ export function createTabulatorDataSourceViewSource(
   return { current: computed(() => createTabulatorDataSourceViewAdapter(grid.value)) };
 }
 
-export function placeCreatedColumn(grid: Pick<TabulatorFull, "getColumn" | "moveColumn">, field: string, anchor: string, side: "left" | "right"): boolean {
-  if (!grid.getColumn(field) || !grid.getColumn(anchor)) return false;
-  grid.moveColumn(field, anchor, side === "right");
+export function placeCreatedColumn(
+  grid: Pick<TabulatorFull, "getColumns" | "moveColumn">,
+  field: string,
+  anchor?: string,
+  side?: "left" | "right",
+): boolean {
+  // The schema can arrive before the new column is mounted. getColumn warns on misses.
+  const columns = grid.getColumns();
+  const column = columns.find(item => item.getField() === field);
+  if (!column) return false;
+  if (anchor && side && columns.some(item => item.getField() === anchor)) {
+    grid.moveColumn(field, anchor, side === "right");
+  }
+  if (!column.isVisible()) column.show();
+  void column.scrollTo("center", true);
   return true;
 }
 

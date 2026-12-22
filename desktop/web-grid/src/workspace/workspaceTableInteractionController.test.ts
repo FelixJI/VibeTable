@@ -1,3 +1,5 @@
+import { shallowRef } from "vue";
+import type { TabulatorFull } from "tabulator-tables";
 import { createPinia, setActivePinia } from "pinia";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -10,6 +12,7 @@ import { useTableStore } from "@/stores/tableStore";
 import { useUiStore } from "@/stores/uiStore";
 import { useWorkspaceStore } from "@/stores/workspaceStore";
 import {
+  createTabulatorInteractionAdapter,
   createWorkspaceTableInteractionController,
   type ClipboardCommandScope,
   type TableInteractionGridPort,
@@ -442,4 +445,21 @@ describe("workspaceTableInteractionController", () => {
     expect(duplicateTable).toHaveBeenCalledTimes(1);
     expect(duplicateTable).toHaveBeenCalledWith("orders", "订单 副本");
   });
+});
+
+it("F2 toggles the active checkbox and keeps the regular editor for other cells", () => {
+  const element = document.createElement("div");
+  const checkbox = document.createElement("input");
+  checkbox.type = "checkbox";
+  checkbox.className = "vt-cell-checkbox";
+  element.append(checkbox);
+  const cell = { getElement: () => element, edit: vi.fn() };
+  const grid = { getRanges: () => [{ getCells: () => [[cell]] }] };
+  const adapter = createTabulatorInteractionAdapter(shallowRef(grid as unknown as TabulatorFull));
+  adapter.editActiveCell();
+  expect(checkbox.checked).toBe(true);
+  expect(cell.edit).not.toHaveBeenCalled();
+  checkbox.remove();
+  adapter.editActiveCell();
+  expect(cell.edit).toHaveBeenCalledOnce();
 });
