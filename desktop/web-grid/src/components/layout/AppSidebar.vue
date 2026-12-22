@@ -1,14 +1,17 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
-import { NButton, NCheckbox, NIcon, NInput, NModal, NTooltip } from "naive-ui";
+import { NButton, NDropdown, NCheckbox, NIcon, NInput, NModal, NTooltip } from "naive-ui";
 import type { TableCopyScope } from "@/contracts";
-import { Copy, Plus, Search, Table2, Trash2 } from "@lucide/vue";
+import { ChevronRight, Copy, FolderInput, FolderPlus, Pencil, Plus, Search, Table2, Trash2 } from "@lucide/vue";
 import { useWorkspaceStore } from "@/stores/workspaceStore";
 import { useUiStore } from "@/stores/uiStore";
 import { collectionLabel } from "./collectionLabel";
 import { localModifiedLabel } from "./tableDescription";
 import { t } from "@/i18n";
 
+import { useTableGroups } from "./useTableGroups";
+
+const { groups, editing, draft, conflict, edit, save, dissolve, toggle, move } = useTableGroups();
 const workspace = useWorkspaceStore();
 const ui = useUiStore();
 const query = ref("");
@@ -80,6 +83,28 @@ const collections = computed(() => {
       .includes(needle),
   );
 });
+
+const searching = computed(() => !!query.value.trim());
+const destinations = computed(() => [
+  ...groups.value.map(group => ({ label: group.name, key: group.name })),
+  { label: t("sidebar.group.none"), key: "" },
+]);
+
+const sections = computed(() => {
+  const assigned = new Map(groups.value.flatMap(group =>
+    group.tables.map(id => [id, group] as const)));
+  const rows = new Map<string, typeof collections.value[number][]>();
+  for (const col of collections.value) {
+    const name = assigned.get(col.collection)?.name ?? "";
+    const bucket = rows.get(name) ?? [];
+    bucket.push(col);
+    rows.set(name, bucket);
+  }
+  return [...groups.value, null].map(group => ({
+    group,
+    items: rows.get(group?.name ?? "") ?? [],
+  })).filter(section => section.items.length || (section.group && !searching.value));
+});
 </script>
 
 <template>
@@ -89,6 +114,10 @@ const collections = computed(() => {
         <span class="sidebar-title">{{ t("sidebar.tables") }}</span>
         <small>{{ workspace.collections.length }}</small>
       </div>
+      <NButton size="small" quaternary :aria-label="t('sidebar.group.new')"
+        :title="t('sidebar.group.new')" data-testid="sidebar-new-group" @click="edit()">
+        <template #icon><NIcon><FolderPlus /></NIcon></template>
+      </NButton>
       <NTooltip placement="bottom" :delay="450">
         <template #trigger>
           <NButton
@@ -110,65 +139,110 @@ const collections = computed(() => {
       </NInput>
     </div>
     <div class="table-list" data-testid="sidebar-table-list">
-      <!-- 物理 id 以稳定 data 属性暴露给 E2E；可见说明行只承载备注或本机修改时间。 -->
-      <div
-        v-for="col in collections"
-        :key="col.collection"
-        class="table-row"
-        :class="{ 'table-item--active': col.collection === workspace.currentTable }"
-        :data-table-id="col.collection"
-      >
-        <button
-          type="button"
-          class="table-select"
-          :aria-current="col.collection === workspace.currentTable ? 'page' : undefined"
-          @click="emit('select', col.collection)"
-        >
-          <span class="table-icon"><NIcon :size="15"><Table2 /></NIcon></span>
-          <span class="table-copy">
-            <span class="table-name" data-testid="sidebar-table-name">{{ collectionLabel(col, displayNames) }}</span>
-            <!-- 表说明：备注或本地最后修改时间；物理 id 不再作为说明展示。 -->
-            <small
-              v-if="describe(col)"
-              data-testid="sidebar-table-description"
-            >{{ describe(col) }}</small>
-          </span>
-        </button>
-        <NTooltip placement="right" :delay="450">
-          <template #trigger>
-          <NButton
-            size="tiny"
-            quaternary
-            class="delete-button"
-            :aria-label="duplicateTitle"
-            data-testid="sidebar-request-duplicate"
-            @click="openDuplicate(col.collection)"
-          >
-            <template #icon><NIcon :size="14"><Copy /></NIcon></template>
+      <section v-for="{ group, items } in sections" :key="group?.name ?? ''">
+        <div v-if="group" class="group-head">
+          <button type="button" class="group-label" :title="group.name"
+            :aria-expanded="searching || !group.collapsed" :disabled="searching"
+            @click="toggle(group)">
+            <ChevronRight :size="14" />
+            <span>{{ group.name }}</span>
+            <small>{{ items.length }}</small>
+          </button>
+          <NButton size="tiny" quaternary :aria-label="t('sidebar.group.edit')"
+            :title="t('sidebar.group.edit')" @click="edit(group.name)">
+            <template #icon><NIcon :size="13"><Pencil /></NIcon></template>
           </NButton>
-          </template>
-          {{ duplicateTitle }}
-        </NTooltip>
-        <NTooltip placement="right" :delay="450">
-          <template #trigger>
-          <NButton
-            size="tiny"
-            quaternary
-            class="delete-button"
-            :aria-label="t('sidebar.delete')"
-            data-testid="sidebar-request-delete"
-            @click="emit('requestDelete', col.collection)"
+        </div>
+        <div v-else-if="groups.length" class="group-head">{{ t("sidebar.group.none") }}</div>
+        <template v-if="!group?.collapsed || searching">
+          <div v-if="!items.length" class="group-empty">{{ t("sidebar.group.empty") }}</div>
+          <!-- 物理 id 以稳定 data 属性暴露给 E2E；可见说明行只承载备注或本机修改时间。 -->
+          <div
+            v-for="col in items"
+            :key="col.collection"
+            class="table-row"
+            :class="{ 'table-item--active': col.collection === workspace.currentTable }"
+            :data-table-id="col.collection"
           >
-            <template #icon><NIcon :size="14"><Trash2 /></NIcon></template>
-          </NButton>
-          </template>
-          {{ t("sidebar.delete") }}
-        </NTooltip>
-      </div>
+            <button
+              type="button"
+              class="table-select"
+              :aria-current="col.collection === workspace.currentTable ? 'page' : undefined"
+              @click="emit('select', col.collection)"
+            >
+              <span class="table-icon"><NIcon :size="15"><Table2 /></NIcon></span>
+              <span class="table-copy">
+                <span class="table-name" data-testid="sidebar-table-name">{{ collectionLabel(col, displayNames) }}</span>
+                <!-- 表说明：备注或本地最后修改时间；物理 id 不再作为说明展示。 -->
+                <small
+                  v-if="describe(col)"
+                  data-testid="sidebar-table-description"
+                >{{ describe(col) }}</small>
+              </span>
+            </button>
+            <NDropdown v-if="groups.length" trigger="click" :options="destinations"
+              @select="key => move(col.collection, String(key))">
+              <NButton size="tiny" quaternary class="delete-button"
+                :aria-label="t('sidebar.group.move')" :title="t('sidebar.group.move')">
+                <template #icon><NIcon :size="14"><FolderInput /></NIcon></template>
+              </NButton>
+            </NDropdown>
+            <NTooltip placement="right" :delay="450">
+              <template #trigger>
+              <NButton
+                size="tiny"
+                quaternary
+                class="delete-button"
+                :aria-label="duplicateTitle"
+                data-testid="sidebar-request-duplicate"
+                @click="openDuplicate(col.collection)"
+              >
+                <template #icon><NIcon :size="14"><Copy /></NIcon></template>
+              </NButton>
+              </template>
+              {{ duplicateTitle }}
+            </NTooltip>
+            <NTooltip placement="right" :delay="450">
+              <template #trigger>
+              <NButton
+                size="tiny"
+                quaternary
+                class="delete-button"
+                :aria-label="t('sidebar.delete')"
+                data-testid="sidebar-request-delete"
+                @click="emit('requestDelete', col.collection)"
+              >
+                <template #icon><NIcon :size="14"><Trash2 /></NIcon></template>
+              </NButton>
+              </template>
+              {{ t("sidebar.delete") }}
+            </NTooltip>
+          </div>
+        </template>
+      </section>
       <div v-if="collections.length === 0" class="sidebar-empty">
         {{ query ? t("sidebar.search.empty") : t("sidebar.empty") }}
       </div>
     </div>
+    <NModal :show="editing !== null" preset="card" class="table-duplicate-dialog"
+      :title="t(editing ? 'sidebar.group.edit' : 'sidebar.group.new')"
+      @update:show="show => { if (!show) editing = null }">
+      <div class="duplicate-dialog-fields">
+        <NInput v-model:value="draft" :maxlength="50" :placeholder="t('sidebar.group.name')"
+          :input-props="{ 'aria-label': t('sidebar.group.name') }" @keyup.enter="save" />
+        <small v-if="conflict" class="duplicate-name-conflict">{{ t("sidebar.group.conflict") }}</small>
+        <small>{{ t("sidebar.group.hint") }}</small>
+      </div>
+      <template #footer>
+        <div class="dialog-actions">
+          <NButton v-if="editing" type="error" text style="margin-right: auto" @click="dissolve">
+            {{ t("sidebar.group.dissolve") }}
+          </NButton>
+          <NButton @click="editing = null">{{ t("common.cancel") }}</NButton>
+          <NButton type="primary" :disabled="!draft.trim() || conflict" @click="save">{{ t("common.save") }}</NButton>
+        </div>
+      </template>
+    </NModal>
     <NModal
       :show="duplicateDialog"
       preset="card"
@@ -224,7 +298,15 @@ const collections = computed(() => {
   height: 46px;
   padding: 6px 10px 4px 14px;
 }
-.sidebar-head > div { display: flex; align-items: baseline; gap: 7px; }
+.group-head, .group-label { display: flex; align-items: center; gap: 5px; color: var(--vt-fg-secondary); }
+.group-head { min-height: 32px; padding: 0 5px; font-size: var(--vt-font-caption); font-weight: 600; }
+.group-label { min-width: 0; flex: 1; border: 0; background: transparent; padding: 5px 0; font: inherit; cursor: pointer; }
+.group-label:disabled { cursor: default; }
+.group-label[aria-expanded="true"] svg { transform: rotate(90deg); }
+.group-label span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.group-label small, .group-empty { color: var(--vt-fg-muted); font-weight: 400; }
+.group-empty { padding: 4px 10px 10px 24px; font-size: var(--vt-font-caption); }
+.sidebar-head > div { margin-right: auto; display: flex; align-items: baseline; gap: 7px; }
 .sidebar-head small { color: var(--vt-fg-muted); font-size: var(--vt-font-caption); }
 .sidebar-title {
   font-weight: 600;
@@ -239,7 +321,9 @@ const collections = computed(() => {
 }
 .table-row {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 26px 26px;
+  grid-template-columns: minmax(0, 1fr);
+  grid-auto-flow: column;
+  grid-auto-columns: 25px;
   align-items: center;
   width: 100%;
   min-height: 36px;
