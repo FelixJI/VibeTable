@@ -243,6 +243,8 @@ describe("DataSourceViewBar", () => {
 
     const management = wrapper.get('[data-testid="table-import-management"]');
     expect(management.attributes("aria-label")).toBe("打开当前表的导入管理");
+    expect(management.attributes("title")).toBe("导入管理");
+    expect(wrapper.get('[role="group"][aria-label="导入数据"]').findAll("button")).toHaveLength(2);
     await management.trigger("click");
     expect(wrapper.emitted("openImportManagement")).toHaveLength(1);
 

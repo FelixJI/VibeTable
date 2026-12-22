@@ -4,6 +4,20 @@ import { setHostBridgeForTesting } from "./bridgeContext";
 import { DataTaskCancelledError, useDataIoService } from "./dataIoService";
 
 describe("dataIoService", () => {
+  it.each(["import", "export"])("treats native %s picker cancellation as normal cancellation only", async (kind) => {
+    const failure = new BridgeOperationError({ code: "PRODUCT_DATA_FAILED", message: "Failed." });
+    const request = vi.fn()
+      .mockRejectedValueOnce(new BridgeOperationError({ code: "CANCELLED", message: "Import cancelled." }))
+      .mockRejectedValueOnce(failure);
+    setHostBridgeForTesting({ request } as unknown as HostBridge);
+    const service = useDataIoService();
+    const run = () => kind === "import" ? service.previewImport("orders", "schema") : service.exportData("orders", {});
+    await expect(run()).rejects.toBeInstanceOf(DataTaskCancelledError);
+    await expect(run()).rejects.toBe(failure);
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(service.busy.value).toBe(false);
+  });
+
   it.each(["draining", "active", "retired"] as const)("retains an admitted task after an in-flight status lease is cancelled with session %s", async (afterRejection) => {
     vi.useFakeTimers();
     let session: "active" | "draining" | "retired" = "active";
