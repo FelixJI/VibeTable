@@ -560,7 +560,7 @@ function formatPreviewValue(value: unknown): string {
     <template v-if="!editing">
       <div v-if="working.mode === 'path'" class="editor-summary">
         <span class="editor-mark"><GitBranch :size="18" /></span>
-        <div>
+        <div class="summary-copy">
           <strong>引用路径</strong>
           <small class="path-summary">
             <template v-for="(step, index) in value.path" :key="index">
@@ -574,7 +574,7 @@ function formatPreviewValue(value: unknown): string {
       </div>
       <div v-else class="editor-summary">
         <span class="editor-mark"><Funnel :size="18" /></span>
-        <div>
+        <div class="summary-copy">
           <strong>条件筛选</strong>
           <small class="path-summary">
             <code>{{ sourceTableLabel }}</code>
@@ -894,7 +894,7 @@ function formatPreviewValue(value: unknown): string {
   align-items: center;
   gap: 12px;
 }
-.editor-summary>div {
+.summary-copy {
   display: flex;
   flex: 1;
   min-width: 0;

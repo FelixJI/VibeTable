@@ -18,7 +18,7 @@ import {
   NTabs,
   NTag,
 } from "naive-ui";
-import { ArchiveRestore, Plus, RefreshCw, Trash2 } from "@lucide/vue";
+import { ArchiveRestore, Info, Plus, RefreshCw, Trash2 } from "@lucide/vue";
 import type {
   ColumnSchema,
   FieldDefinitionV2,
@@ -367,6 +367,13 @@ const displayPresetOptions = computed(() => {
     progress: "进度", rating: "评分",
   };
   return presets.map((value) => ({ label: labels[value] ?? value, value }));
+});
+
+// 缺省和 plain 使用普通数字格式，仅补齐选中项，不改写草稿。
+const numericPreset = computed(() => {
+  const preset = store.draft?.display.preset;
+  if (preset && preset !== "plain") return preset;
+  return displayPresetOptions.value.some(option => option.value === "number") ? "number" : preset;
 });
 
 const currencyOptions = computed(() => {
@@ -1020,10 +1027,10 @@ function isTextual(type: LogicalTypeV2): boolean {
 
             <NTabs v-model:value="settingsTab" type="line" animated>
               <NTabPane name="general" tab="常规">
-                <section v-if="!isComputedField" class="settings-section">
-                  <div class="section-title">
-                    <div><strong>值与空白</strong><small>0、false、空文本与未填写会被明确区分</small></div>
-                  </div>
+                <section
+                  v-if="!isComputedField && (store.capability?.supportsRequired || store.capability?.supportsDefault)"
+                  class="settings-section"
+                >
                   <div class="switch-row" v-if="store.capability?.supportsRequired">
                     <div><strong>必填</strong><small>现有数据不兼容时，计划会阻止应用</small></div>
                     <NSwitch
@@ -1126,6 +1133,38 @@ function isTextual(type: LogicalTypeV2): boolean {
                       @update:value="patchDefault({ value: $event })"
                     />
                   </div>
+                  <small class="value-note" role="note">
+                    <Info :size="15" aria-hidden="true" />
+                    数字 0、布尔值 false 和空文本都算已填写。
+                  </small>
+                </section>
+
+                <section v-if="store.draft.autoNumber" class="settings-section" data-testid="auto-number-settings">
+                  <div class="section-title"><div><strong>业务自动编号</strong><small>由本地服务生成，只读；序列（起始值）创建后固定，删除记录不回收号码</small></div></div>
+                  <div class="two-column">
+                    <label><span>前缀</span><NInput data-testid="auto-number-prefix" :value="store.draft.autoNumber.prefix" @update:value="patchAutoNumber({ prefix: $event })" /></label>
+                    <label><span>起始值（步长固定为 1）</span><NInputNumber data-testid="auto-number-start" :value="store.draft.autoNumber.start" :min="1" :max="Number.MAX_SAFE_INTEGER" :precision="0" :disabled="!!store.result?.definition" @update:value="patchAutoNumber({ start: $event ?? 1 })" /></label>
+                    <label><span>最小补零宽度</span><NInputNumber data-testid="auto-number-width" :value="store.draft.autoNumber.width" :min="1" :max="16" :precision="0" @update:value="patchAutoNumber({ width: $event ?? 6 })" /></label>
+                    <label v-for="(token, index) in autoNumberOrder" :key="index"><span>编号第 {{ index + 1 }} 段</span><NSelect
+                      :data-testid="'auto-number-token-' + index" :value="token" :options="autoNumberTokens"
+                      @update:value="value => moveNumberToken(index, value)"
+                    /></label>
+                    <label><span>创建日期（UTC，yyyyMMdd）</span><NSwitch
+                      data-testid="auto-number-date"
+                      :value="autoNumberDateEnabled"
+                      @update:value="enabled => patchAutoNumberSpec({ dateFormat: enabled ? 'yyyyMMdd' : null })"
+                    /></label>
+                    <label v-for="index in [0, 1]" :key="index"><span>第 {{ index + 1 }} 个连接符</span>
+                      <NInput :value="store.draft.autoNumber.separators?.[index] ?? ''" :maxlength="8" placeholder="留空直接拼接"
+                        @update:value="value => {
+                          const separators = [...(store.draft!.autoNumber!.separators ?? ['', ''])];
+                          separators[index] = value;
+                          patchAutoNumberSpec({ separators });
+                        }" />
+                    </label>
+                    <label><span>首个编号预览</span><code class="auto-number-sample" data-testid="auto-number-sample">{{ autoNumberSample }}</code></label>
+                  </div>
+                  <small>空前缀和关闭的日期段会跳过。连接符依次插在实际显示的段之间。修改格式后已有编号保留原序号。</small>
                 </section>
 
                 <section v-if="numericDisplayApplicable" class="settings-section">
@@ -1136,7 +1175,7 @@ function isTextual(type: LogicalTypeV2): boolean {
                   <div class="two-column">
                     <label><span>预设</span><NSelect
                       data-testid="number-display-preset"
-                      :value="store.draft.display.preset"
+                      :value="numericPreset"
                       :options="displayPresetOptions"
                       @update:value="applyDisplayPreset"
                     /></label>
@@ -1315,7 +1354,7 @@ function isTextual(type: LogicalTypeV2): boolean {
                   </div>
                 </section>
 
-                <section v-if="!numericDisplayApplicable" class="settings-section">
+                <section v-if="!numericDisplayApplicable && !store.draft.autoNumber && !isComputedField" class="settings-section">
                   <div class="display-preview" data-testid="common-display-preview"><strong>显示预览</strong><code>{{ commonPreview }}</code><small>预览与网格、记录卡片共用显示规则；原值保持不变。</small></div>
                 </section>
                 <section v-if="store.draft.logicalType === 'text'" class="settings-section"><label><span>文本预设</span><NSelect data-testid="text-display-preset" :value="store.draft.display.preset || 'plain'" :options="[{label:'单行文本',value:'plain'},{label:'电话号码',value:'phone'}]" @update:value="patchDisplay({ preset: $event })" /></label></section>
@@ -1396,7 +1435,7 @@ function isTextual(type: LogicalTypeV2): boolean {
                   <div class="section-title">
                     <div>
                       <strong>计算字段</strong>
-                      <small>结构化公式由专用模块维护，保存仍通过同一冻结 FieldChangePlan</small>
+                      <small>在公式工作台中编辑并验证公式，确认后保存字段变更。</small>
                     </div>
                   </div>
                   <FormulaFieldEditor
@@ -1457,35 +1496,13 @@ function isTextual(type: LogicalTypeV2): boolean {
               </NTabPane>
 
               <NTabPane name="advanced" tab="高级">
-                <section v-if="store.draft.autoNumber" class="settings-section" data-testid="auto-number-settings">
-                  <div class="section-title"><div><strong>业务自动编号</strong><small>由本地服务生成，只读；序列（起始值）创建后固定，删除记录不回收号码</small></div></div>
-                  <div class="two-column">
-                    <label><span>前缀</span><NInput data-testid="auto-number-prefix" :value="store.draft.autoNumber.prefix" @update:value="patchAutoNumber({ prefix: $event })" /></label>
-                    <label><span>起始值（步长固定为 1）</span><NInputNumber data-testid="auto-number-start" :value="store.draft.autoNumber.start" :min="1" :max="Number.MAX_SAFE_INTEGER" :precision="0" :disabled="!!store.result?.definition" @update:value="patchAutoNumber({ start: $event ?? 1 })" /></label>
-                    <label><span>最小补零宽度</span><NInputNumber data-testid="auto-number-width" :value="store.draft.autoNumber.width" :min="1" :max="16" :precision="0" @update:value="patchAutoNumber({ width: $event ?? 6 })" /></label>
-                    <label v-for="(token, index) in autoNumberOrder" :key="index"><span>编号第 {{ index + 1 }} 段</span><NSelect
-                      :data-testid="'auto-number-token-' + index" :value="token" :options="autoNumberTokens"
-                      @update:value="value => moveNumberToken(index, value)"
-                    /></label>
-                    <label><span>创建日期（UTC，yyyyMMdd）</span><NSwitch
-                      data-testid="auto-number-date"
-                      :value="autoNumberDateEnabled"
-                      @update:value="enabled => patchAutoNumberSpec({ dateFormat: enabled ? 'yyyyMMdd' : null })"
-                    /></label>
-                    <label v-for="index in [0, 1]" :key="index"><span>第 {{ index + 1 }} 个连接符</span>
-                      <NInput :value="store.draft.autoNumber.separators?.[index] ?? ''" :maxlength="8" placeholder="留空直接拼接"
-                        @update:value="value => {
-                          const separators = [...(store.draft!.autoNumber!.separators ?? ['', ''])];
-                          separators[index] = value;
-                          patchAutoNumberSpec({ separators });
-                        }" />
-                    </label>
-                    <label><span>首个编号预览</span><code class="auto-number-sample" data-testid="auto-number-sample">{{ autoNumberSample }}</code></label>
-                  </div>
-                  <small>空前缀和关闭的日期段会跳过。连接符依次插在实际显示的段之间。修改格式后已有编号保留原序号。</small>
-                </section>
-
-
+                <NEmpty
+                  v-if="isComputedField && !store.result?.definition && store.action !== 'convert'"
+                  class="advanced-empty"
+                  description="暂无高级设置"
+                >
+                  <template #extra><small>请在「常规」中配置计算方式和结果显示。</small></template>
+                </NEmpty>
                 <section v-if="store.result?.definition" class="settings-section">
                   <div class="section-title"><div><strong>只读身份诊断</strong><small>重命名、迁移和恢复不会改变产品字段身份</small></div></div>
                   <div class="two-column">
@@ -1498,7 +1515,11 @@ function isTextual(type: LogicalTypeV2): boolean {
                     </label>
                   </div>
                 </section>
-                <section v-if="!isComputedField" class="settings-section">
+                <section
+                  v-if="!isComputedField && (store.capability?.supportsUnique || isTextual(store.draft.logicalType)
+                    || ['number', 'date', 'dateTime', 'time', 'select', 'multiSelect', 'relation', 'geoPoint'].includes(store.draft.logicalType))"
+                  class="settings-section"
+                >
                   <div class="section-title"><div><strong>约束</strong><small>保存前会扫描现有数据</small></div></div>
                   <div v-if="store.capability?.supportsUnique" class="switch-row">
                     <div><strong>唯一</strong><small>产品空白值不参与唯一比较</small></div>
@@ -1928,6 +1949,9 @@ label{display:flex;flex-direction:column;gap:7px;font-size:12px;font-weight:650}
 .settings-section,.plan-card,.migration-card{padding:16px;margin:12px 0;display:grid;gap:14px}
 .two-column{display:grid;grid-template-columns:1fr 1fr;gap:12px}.default-editor{padding:12px;border-radius:10px;background:var(--vt-bg-subtle)}
 .temporal-input{box-sizing:border-box;width:100%;height:34px;padding:0 10px;background:var(--vt-bg);color:var(--vt-fg);border:1px solid var(--vt-border);border-radius:var(--vt-radius-md)}
+.value-note{display:flex;align-items:center;gap:7px;padding:9px 12px;border-radius:8px;background:var(--vt-bg-subtle)}
+.value-note svg{color:var(--vt-fg-accent);flex:none}
+.advanced-empty{margin:16px 0;padding:32px 12px;border:1px dashed var(--vt-border);border-radius:12px;background:var(--vt-bg-subtle)}
 .display-preview{display:grid;gap:4px;padding:10px 12px;border:1px dashed var(--vt-border);border-radius:10px;background:var(--vt-bg-subtle)}
 .display-preview>code{font-size:15px}
 .display-preview>.preview-hint{color:var(--vt-fg-muted)}

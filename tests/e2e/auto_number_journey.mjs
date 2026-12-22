@@ -47,7 +47,6 @@ export async function runAutoNumberJourney(page, recorder, runtime, ports) {
   const configure = async () => {
     await page.getByTestId("field-display-name").locator("input").fill("合同编号");
     await selectVisibleNOption(page, "field-logical-type", "自动编号");
-    await page.locator('.field-settings-drawer [data-name="advanced"]').click();
     await page.getByTestId("auto-number-prefix").locator("input").fill("HT-");
     await page.getByTestId("field-plan-button").click();
     await page.getByTestId("auto-number-backfill-preview").waitFor();
@@ -168,7 +167,6 @@ export async function runAutoNumberJourney(page, recorder, runtime, ports) {
   const reformatWidth = 4;
   const number = seq => `${reformatPrefix}${String(seq).padStart(reformatWidth, "0")}`;
   await openFieldSettingsFromHeader(page, field.identity.physicalName);
-  await page.locator('.field-settings-drawer [data-name="advanced"]').click();
   await page.getByTestId("auto-number-start").locator("input:disabled").waitFor();
   recorder.check("an existing autoNumber keeps its start frozen while prefix and width stay editable",
     await page.getByTestId("auto-number-start").locator("input").isDisabled()
