@@ -26,6 +26,7 @@ const props = defineProps<{
   revisionTree?: FileRevisionTreeProjection | null;
   referencePage?: ReferencePageAnchor | null;
   historyLoading?: boolean;
+  historyReadFailed?: boolean;
   diffPhase?: DocumentDiffPhase;
   diffResult?: DocumentDiffCompletedPayload | null;
   diffChanges?: readonly DocumentDiffChange[];
@@ -236,7 +237,11 @@ async function moveTab(event: KeyboardEvent, currentTab: InspectorTab): Promise<
       </section>
 
       <section v-else-if="effectiveTab === 'history'" class="history-panel">
-        <p v-if="!historyLoading && requestedRevisionId && !revisionTree?.revisions.some(item => item.revisionId === requestedRevisionId)"
+        <p v-if="historyReadFailed" data-testid="file-history-read-failed" role="alert" class="stale-revision">
+          {{ t("recordLinks.historyFailed") }} {{ revisionTree ? t("recordLinks.cachedHistory") : "" }}
+          <NButton size="tiny" :disabled="busy" @click="emit('history', entry)">{{ t("files.retry") }}</NButton>
+        </p>
+        <p v-else-if="!historyLoading && requestedRevisionId && !revisionTree?.revisions.some(item => item.revisionId === requestedRevisionId)"
           role="alert" class="stale-revision">{{ t("recordLinks.revisionUnavailable") }}</p>
         <p v-if="revisionTree && revisionTree.effectiveRevisionId !== entry.effectiveRevisionId" role="status" class="stale-revision">{{ t("files.history.syncing") }}</p>
         <!-- First entry into history defers the cached tree behind the fresh
@@ -251,9 +256,9 @@ async function moveTab(event: KeyboardEvent, currentTab: InspectorTab): Promise<
           <strong>{{ t("history.loading") }}</strong>
         </div>
         <FileRevisionTree
-          v-else
+          v-else-if="!historyReadFailed || revisionTree"
           :tree="revisionTree ?? null"
-          :busy="busy || !!historyOnly"
+          :busy="busy || !!historyOnly || !!historyReadFailed"
           :requested-revision-id="requestedRevisionId"
           :can-compare="entry.capabilities.includes('diff') && entry.effectiveRevisionId === revisionTree?.effectiveRevisionId"
           :diff-phase="diffPhase"

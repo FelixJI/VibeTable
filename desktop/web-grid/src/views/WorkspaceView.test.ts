@@ -13,6 +13,7 @@ import ContentRecordPanel from "@/content/ContentRecordPanel.vue";
 import RecordDetailsDrawer from "@/components/grid/RecordDetailsDrawer.vue";
 import InsertRowDialog from "@/components/grid/InsertRowDialog.vue";
 import FileWorkspaceView from "./FileWorkspaceView.vue";
+import { useWorkspaceProtectionStore } from "@/stores/workspaceProtectionStore";
 import ManagedAttachmentCell from "@/components/attachments/ManagedAttachmentCell.vue";
 import AppToolbar from "@/components/layout/AppToolbar.vue";
 import WorkspaceSwitcher from "@/components/workspace/WorkspaceSwitcher.vue";
@@ -1838,6 +1839,62 @@ describe("WorkspaceView", () => {
     expect(lastList().requestId).not.toBe(previousList.requestId);
     expect(lastList().payload).toEqual(initial.payload);
     await deliver(file(first, "after-import"), file(target, "imported"));
+  });
+
+  it.each(["empty", "cached", "left", "busy"])("reports a failed browser history read only for the active file (%s)", async mode => {
+    const { bridge } = makeRecordingBridge();
+    setHostBridgeForTesting(bridge);
+    configureWorkspaceEpochPair();
+    let fail!: (cause: Error) => void;
+    const request = vi.fn(async (action: { method: string }) => action.method === "fileHistory.readTree"
+      ? new Promise<never>((_, reject) => { fail = reject; }) : { folders: [] });
+    setWorkspaceV2UiPort({ request } as unknown as WorkspaceV2UiPort);
+    useUiStore().navigate("files");
+    const wrapper = mountView();
+    await flushPromises();
+    const documents = useDocumentWorkspaceStore();
+    const protection = useWorkspaceProtectionStore();
+    const documentId = "11111111-1111-4111-8111-111111111111";
+    const effectiveRevisionId = "33333333-3333-4333-8333-333333333333";
+    documents.setEntries([{
+      documentId, entryHandle: "source", displayName: "复核.txt", relativePath: "复核.txt", extension: "txt",
+      mimeType: "text/plain", sizeBytes: 1, status: "active", availability: "available", effectiveRevisionId,
+      effectiveRevisionCreatedAt: "2026-08-12T00:00:00Z", formalVersion: 1, capabilities: ["history"],
+    }]);
+    documents.selectAt(0);
+    if (mode === "cached") protection.setFileTree({ documentId, effectiveRevisionId, revisions: [] });
+    if (mode === "busy") protection.beginOperation("fileHistory.listPendingChanges");
+    documents.showInspector("history");
+    await flushPromises();
+    const view = wrapper.getComponent(FileWorkspaceView);
+    const action = { method: "fileHistory.readTree" as const, params: { documentId } };
+    view.vm.$emit("workspaceV2Action", action);
+    await flushPromises();
+    if (mode === "left") {
+      documents.showInspector("preview");
+      await flushPromises();
+      documents.showInspector("history");
+    }
+    if (mode !== "busy") {
+      expect(request).toHaveBeenCalledWith(action);
+      fail(new Error("read.failed"));
+    } else expect(request).not.toHaveBeenCalledWith(action);
+    await flushPromises();
+    const selector = '[data-testid="file-history-read-failed"]';
+    if (mode === "left") {
+      expect(view.find(selector).exists()).toBe(false);
+      return;
+    }
+    expect(view.get(selector).text()).toContain("无法读取修订历史");
+    if (mode === "cached") expect(view.get(selector).text()).toContain("上次读取");
+    else expect(view.text()).not.toContain("暂无版本记录");
+    if (mode !== "busy") {
+      request.mockResolvedValueOnce({ folders: [] });
+      await view.get(selector + " button").trigger("click");
+      await flushPromises();
+      expect(request.mock.calls.filter(([item]) => item.method === "fileHistory.readTree")).toHaveLength(2);
+      expect(view.find(selector).exists()).toBe(false);
+    }
   });
 
   it("projects a successful unlink out of the active Content document set", async () => {

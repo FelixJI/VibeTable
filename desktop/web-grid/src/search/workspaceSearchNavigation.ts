@@ -57,32 +57,44 @@ export function createWorkspaceSearchNavigation(
   const locatingFile = computed(() => location.value !== null && !location.value.showPinnedHistory);
   const requestedRevisionId = ref<string | null>(null);
   let awaitingPage = false;
+  let confirmed: { revision: DocumentEntry["effectiveRevisionId"] } | null = null;
   let openEpoch = 0;
 
   watch(
     () => [ports.getDocuments(), ports.getDocumentPhase()] as const,
     ([entries, phase]) => {
       const pending = location.value;
-      if (!awaitingPage || !pending || (phase !== "ready" && phase !== "failed")) return;
+      if (!pending || (phase !== "ready" && phase !== "failed")) return;
+      const firstPage = awaitingPage;
+      if (!firstPage && (!confirmed || pending.sourceRevision === null)) return;
       awaitingPage = false;
       // The file pane owns load errors and its retry. A failed read is not
       // evidence that the target disappeared.
       if (phase === "failed") return;
       const index = entries.findIndex((entry) => entry.documentId === pending.documentId);
       const entry = entries[index];
+      // Renewals preserve the selection. Recheck only a changed effective
+      // revision of the same confirmed document; never reselect a stale hit.
+      if (!firstPage && (!entry || entry.effectiveRevisionId === confirmed?.revision)) return;
       if (!entry || (pending.showPinnedHistory && (entry.status !== "active" || !entry.capabilities.includes("history")))) {
         ports.warnStale();
         return;
       }
-      ports.selectDocument(index);
+      if (firstPage) ports.selectDocument(index);
+      const grant = { revision: entry.effectiveRevisionId };
+      confirmed = grant;
       // A newer revision takes precedence over the originating preview tab.
       const historical = pending.sourceRevision !== null && pending.sourceRevision !== entry.effectiveRevisionId;
       const preferHistory = pending.returnTab ? pending.returnTab === "history" : pending.sourceRevision === null;
       if (pending.showPinnedHistory || entry.status === "deleted" || historical || preferHistory) {
         requestedRevisionId.value = pending.sourceRevision;
+        if (historical && !entry.capabilities.includes("history")) {
+          ports.warnStale();
+          return;
+        }
         ports.showDocumentHistory();
         void ports.readDocumentHistory(pending.documentId).then(loaded => {
-          if (!loaded && location.value === pending) ports.warnHistoryFailed();
+          if (!loaded && location.value === pending && confirmed === grant) ports.warnHistoryFailed();
         });
       }
     },
@@ -165,6 +177,7 @@ export function createWorkspaceSearchNavigation(
   function retire(): void {
     openEpoch += 1;
     awaitingPage = false;
+    confirmed = null;
     location.value = null;
     requestedRevisionId.value = null;
   }

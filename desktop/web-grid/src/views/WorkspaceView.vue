@@ -121,6 +121,7 @@ import {
 import { useWorkspaceProtectionStore } from "@/stores/workspaceProtectionStore";
 import {
   requestWorkspaceV2UiAction,
+  type WorkspaceV2UiAction,
 } from "@/services/workspaceV2UiPort";
 import { decideWorkspaceStartup } from "@/services/workspaceStartupPolicy";
 import { createStructuredCellDialogController } from "@/workspace/structuredCellDialogController";
@@ -1465,6 +1466,27 @@ function onSelect(name: string) {
   ui.navigate("tables");
 }
 
+// Returning to a browser page and locating a specific revision both read
+// history through the same protected operation, which can also decline as busy.
+const historyReadFailed = ref(false);
+let historyReadEpoch = 0;
+watch([recordLinkScope, () => ui.activeView, platformViewsHidden, () => documentWorkspace.primaryEntry?.documentId,
+  () => documentWorkspace.inspectorTab], () => {
+  historyReadEpoch += 1;
+  historyReadFailed.value = false;
+}, { flush: "sync" });
+
+async function executeFileAction(action: WorkspaceV2UiAction): Promise<boolean> {
+  if (action.method !== "fileHistory.readTree") return workspaceSessionUi.execute(action);
+  const epoch = ++historyReadEpoch;
+  historyReadFailed.value = false;
+  const loaded = await workspaceSessionUi.execute(action);
+  if (epoch === historyReadEpoch && documentWorkspace.primaryEntry?.documentId === action.params.documentId) {
+    historyReadFailed.value = !loaded;
+  }
+  return loaded;
+}
+
 const workspaceSearchNavigation = createWorkspaceSearchNavigation({
   resolveHit: (hit) => workspaceSearch.resolveHit(hit),
   getDocuments: () => documentWorkspace.entries,
@@ -1472,7 +1494,7 @@ const workspaceSearchNavigation = createWorkspaceSearchNavigation({
   dispatchDocument: (intent) => documentWorkspaceService.dispatch(intent),
   selectDocument: (index) => documentWorkspace.selectAt(index),
   showDocumentHistory: () => documentWorkspace.showInspector("history"),
-  readDocumentHistory: documentId => workspaceSessionUi.execute({
+  readDocumentHistory: documentId => executeFileAction({
     method: "fileHistory.readTree",
     params: { documentId },
   }),
@@ -2215,7 +2237,8 @@ watch([() => ui.activeView, platformViewsHidden], ([view, hidden], [previous]) =
           @retry-location="workspaceSearchNavigation.retryLocation"
           @refresh-documents="documentWorkspaceService.refreshChangedDocuments"
           @intent="documentWorkspaceService.dispatch"
-          @workspace-v2-action="workspaceSessionUi.execute"
+          :history-read-failed="historyReadFailed"
+          @workspace-v2-action="executeFileAction"
         />
         <WorkspaceSearchView
           v-if="!platformViewsHidden && ui.activeView === 'search'"

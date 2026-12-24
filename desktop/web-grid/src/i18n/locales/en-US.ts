@@ -298,6 +298,7 @@ export const messages: Record<string, string> = {
   "recordLinks.updated": "Update available · current {version}",
   "recordLinks.showVersion": "Show version number",
   "recordLinks.unknownVersion": "Unknown version",
+  "recordLinks.cachedHistory": "The history below is from the last read and may be out of date.",
   "recordLinks.historyFailed": "Could not load revision history.",
   "recordLinks.historyStale": "The file changed or its history does not match. Refresh links and select again.",
   "recordLinks.historyUnavailable": "No revision history is available for this file.",

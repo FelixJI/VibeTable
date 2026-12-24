@@ -298,6 +298,7 @@ export const messages: Record<string, string> = {
   "recordLinks.updated": "已有更新 · 当前有效 {version}",
   "recordLinks.showVersion": "查看版本号",
   "recordLinks.unknownVersion": "版本未知",
+  "recordLinks.cachedHistory": "下方是上次读取的历史，可能已过期。",
   "recordLinks.historyFailed": "无法读取修订历史。",
   "recordLinks.historyStale": "文件版本已变化或历史不匹配，请刷新关联后重新选择。",
   "recordLinks.historyUnavailable": "该文件没有可用的修订历史。",

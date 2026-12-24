@@ -33,6 +33,7 @@ import { HOST_FILE_UPGRADE_GRANT } from "@/services/workspaceV2HostAdapter";
 const props = withDefaults(defineProps<{
   scope?: DocumentWorkspaceScope;
   locatingFile?: boolean;
+  historyReadFailed?: boolean;
   resume?: FileReferenceOrigin | null;
   sourceRevisionId?: string | null;
   requestedRevisionId?: string | null;
@@ -735,6 +736,7 @@ watch(
         :read-only="session.enabled && (session.isTransitioning || !(session.writable || session.provisional))"
         :revision-tree="locatedEntry ? currentRevisionTree : null"
         :history-loading="historyTreeLoading"
+        :history-read-failed="historyReadFailed"
         :requested-revision-id="materialTarget?.revisionId ?? props.requestedRevisionId"
         :diff-phase="store.diffPhase"
         :diff-result="store.diffResult"

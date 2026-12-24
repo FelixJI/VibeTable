@@ -317,6 +317,31 @@ describe("workspace search navigation", () => {
     expect(h.ports.readDocumentHistory).not.toHaveBeenCalled();
   });
 
+  it.each(["pinned", "following", "retired"])("checks the original revision after grant renewal (%s)", async mode => {
+    const h = harness(null);
+    h.navigation.openDocument("document-1", mode === "following" ? null : "V1", false, "preview");
+    await nextTick();
+    h.documents.value = [document("V1")];
+    h.phase.value = "ready";
+    await nextTick();
+    expect(h.ports.readDocumentHistory).not.toHaveBeenCalled();
+    if (mode === "retired") h.navigation.retire();
+    h.documents.value = [{ ...document("V1"), entryHandle: "same-revision" }];
+    await nextTick();
+    expect(h.ports.showDocumentHistory).not.toHaveBeenCalled();
+    h.phase.value = "loading";
+    await nextTick();
+    h.documents.value = [{ ...document("V2"), entryHandle: "revised" }];
+    h.phase.value = "ready";
+    await nextTick();
+    expect(h.navigation.requestedRevisionId.value).toBe(mode === "pinned" ? "V1" : null);
+    h.documents.value = [{ ...document("V2"), entryHandle: "renewed" }];
+    await nextTick();
+    expect(h.ports.selectDocument).toHaveBeenCalledOnce();
+    expect(h.ports.showDocumentHistory).toHaveBeenCalledTimes(mode === "pinned" ? 1 : 0);
+    expect(h.ports.readDocumentHistory.mock.calls).toEqual(mode === "pinned" ? [["document-1"]] : []);
+  });
+
   it("keeps a current file on the effective revision", async () => {
     const current = { ...hit("file"), sourceRevision: "revision-current" };
     const h = harness(current);
