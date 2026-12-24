@@ -5665,6 +5665,78 @@ describe("WorkspaceView", () => {
     },
   );
 
+  it.each(["success", "failure", "leave"])(
+    "settles a submitted file link through a background formula refresh (%s)", async outcome => {
+      const { wrapper, posted, emit, documentId } = await showFileReferences("customers", true, true);
+      const original = useDocumentWorkspaceStore().primaryEntry!;
+      const calls = (type: string) => posted.filter(item => item.type === type);
+      const respond = (type: string, payload: unknown, reply = type) => {
+        const call = calls(type).at(-1)!;
+        expect(call?.requestId, type).toBeTruthy();
+        emit({ type: reply, requestId: call.requestId, payload });
+      };
+      await wrapper.get('[data-testid="document-reference-add"]').trigger("click");
+      await flushPromises();
+      wrapper.getComponent(GridHost).vm.$emit("selectionChange", { scope: "cell", rowKey: "ordinary-row", field: "name" });
+      await flushPromises();
+      await wrapper.get('[data-testid="file-record-confirm"]').trigger("click");
+      await flushPromises();
+      respond("schema.getTable", { tableId: "customers", fields: [] });
+      respond("contentProfile.load", { error: { code: "content_profile.not_found", message: "missing" } });
+      await flushPromises();
+      const documents = { entries: [original], nextCursor: null, topologyRevision: 1 };
+      respond("document.listRequested", documents, "document.listLoaded");
+      respond("recordDocumentLink.list", { items: [] });
+      await flushPromises();
+      const create = () => document.querySelector<HTMLButtonElement>('[data-testid="content-link-create"]');
+      expect(create()?.disabled).toBe(false);
+      create()!.click();
+      await flushPromises();
+      respond("document.listRequested", documents, "document.listLoaded");
+      await flushPromises();
+      const commit = "recordDocumentLink.commit";
+      expect(calls(commit)).toHaveLength(1);
+      const { link } = calls(commit)[0]!.payload as { link: { linkId: string } };
+      expect(link).toMatchObject({ documentId, tableId: "customers", recordId: "ordinary-row" });
+      const refreshes = calls("table.selected").length;
+      for (const sequence of [12, 13]) {
+        emit({ type: "task.changed", payload: { contractVersion: "2.0", topic: "task.changed",
+          eventId: "backfill-" + sequence, sequence, occurredAt: "2026-07-24T08:30:00Z", taskId: "formula-" + sequence,
+          taskType: "formulaBackfill", state: "succeeded", progress: 1, cursor: "100", error: null } });
+        await flushPromises();
+      }
+      expect(calls("table.selected")).toHaveLength(refreshes);
+      expect(wrapper.getComponent(ContentRecordPanel).props("show")).toBe(true);
+      expect(create()?.disabled).toBe(true);
+      create()!.click();
+      await flushPromises();
+      expect(calls(commit)).toHaveLength(1);
+      if (outcome === "leave") {
+        useUiStore().navigate("home");
+        await flushPromises();
+      }
+      respond(commit, outcome === "failure"
+        ? { error: { code: "record_document_link.write_failed", message: "关联写入失败" } }
+        : { link, revision: "created" });
+      await flushPromises();
+      expect(calls(commit)).toHaveLength(1);
+      expect(calls("table.selected")).toHaveLength(refreshes + 1);
+      if (outcome === "leave") {
+        expect(useUiStore().activeView).toBe("home");
+      } else if (outcome === "failure") {
+        expect(useUiStore().activeView).toBe("tables");
+        expect(document.body.textContent).toContain("关联写入失败");
+      } else {
+        expect(useUiStore().activeView).toBe("files");
+        respond("document.listRequested", documents, "document.listLoaded");
+        await flushPromises();
+        respond("recordDocumentLink.listByDocument", { total: 1, items: [{ link, revision: "created", recordAvailable: true }] });
+        await flushPromises();
+        expect(wrapper.get('[data-testid="document-reference"][aria-current="true"]').attributes("data-link-id")).toBe(link.linkId);
+      }
+    },
+  );
+
   async function startFileReference(initialTable: string, restoreView = false, range?: "prior" | "new") {
     const { wrapper, posted, emit, columns, revision, viewQuery, filters, sorts, schema, present, workspace } =
       await showFileReferences(initialTable, restoreView);

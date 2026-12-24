@@ -49,7 +49,7 @@ const saving = ref(false);
 // Closing can still cancel the preflight read. Once sent, the write must
 // return its receipt or error before the user can dismiss this drawer.
 const sourceWritePending = ref(false);
-defineExpose({ sourceWritePending });
+defineExpose({ sourceWritePending, operationError });
 const opening = ref<string | null>(null);
 const openError = ref<{ linkId: string; message: string } | null>(null);
 const versions = computed(() => linkVersions(

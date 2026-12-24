@@ -49,6 +49,10 @@ const saving = ref(false);
 const fieldSelectOpen = ref(false);
 const linkMenuOpen = ref(false);
 const linkEditor = ref<InstanceType<typeof RecordLinkEditor> | null>(null);
+defineExpose({
+  sourceWritePending: computed(() => !!linkEditor.value?.sourceWritePending),
+  sourceWriteError: computed(() => linkEditor.value?.operationError),
+});
 const error = ref<string | null>(null);
 const schema = shallowRef<SchemaSnapshotV2 | null>(null);
 const snapshot = ref<ContentProfileSnapshot | null>(null);

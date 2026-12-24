@@ -205,6 +205,7 @@ const presetViews = usePresetVersionStore();
 const viewQuery = useViewQueryStore();
 const documentWorkspace = useDocumentWorkspaceStore();
 const workspaceSearch = useWorkspaceSearchStore();
+const recordPanel = ref<InstanceType<typeof ContentRecordPanel> | null>(null);
 const contentPanel = ref<"content" | "documents" | null>(null);
 const workspaceSession = useWorkspaceSessionStore();
 const recordLinkScope = computed(() => !workspaceSession.enabled ? "legacy"
@@ -1663,7 +1664,28 @@ function resumeFile(origin: FileReferenceOrigin): void {
   } else ui.navigate("files");
 }
 
+// Data-only refreshes clear the grid and close its record drawer. Coalesce
+// them only while a confirmed write is waiting for its receipt.
+let afterLinkWrite: { table: string; scope: string } | null = null;
+watch(() => recordPanel.value?.sourceWritePending, pending => {
+  if (pending || !afterLinkWrite) return;
+  const { table, scope } = afterLinkWrite;
+  afterLinkWrite = null;
+  if (!viewMounted || workspace.currentTable !== table || recordLinkScope.value !== scope) return;
+  // A failed write normally reports inline. Keep the reason visible when
+  // the deferred refresh removes the selection and closes that drawer.
+  const failure = recordPanel.value?.sourceWriteError;
+  if (failure && fileLink.value && contentPanel.value === "documents") message.error(failure);
+  tableService.refresh({ preserveHistory: true });
+});
+
 function refreshReferencePage(dataOnly: boolean): boolean {
+  if (dataOnly && fileLink.value && contentPanel.value === "documents" && recordPanel.value?.sourceWritePending
+    && workspace.currentTable && recordLinkScope.value) {
+    afterLinkWrite = { table: workspace.currentTable, scope: recordLinkScope.value };
+    return true;
+  }
+  afterLinkWrite = null;
   const table = referenceGridTable.value;
   if (table === null || table !== workspace.currentTable) return false;
   if (!dataOnly) {
@@ -2454,6 +2476,7 @@ watch([() => ui.activeView, platformViewsHidden], ([view, hidden], [previous]) =
       @close="detailRowKey = null"
     />
     <ContentRecordPanel
+      ref="recordPanel"
       :show="contentPanel !== null"
       :documents-only="contentPanel === 'documents'"
       :source-document="contentPanel === 'documents' ? fileLink?.source : undefined"
