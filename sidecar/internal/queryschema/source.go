@@ -74,12 +74,47 @@ func (source *Source) DescribeProjectionTable(ctx context.Context, app core.App,
 			selected[field.Identity.PhysicalName] = true
 		}
 	}
-	if table.ArchivePolicy.FieldID != nil {
-		if field, ok := table.Field(*table.ArchivePolicy.FieldID); ok {
-			selected[field.Identity.PhysicalName] = true
-		}
-	}
 	return source.describeSelectionTable(ctx, app, tableID, &table, selected)
+}
+
+// DescribeRowLabels resolves stable field IDs against the same schema as the
+// archive predicate. Never expand an unrelated relation or a stale profile.
+func (source *Source) DescribeRowLabels(ctx context.Context, app core.App, tableID string, fields query.RowLabelFields) (query.TableDescriptor, query.RowLabelProjection, error) {
+	table, err := schemaexecution.Describe(ctx, app, tableID)
+	if err != nil {
+		return query.TableDescriptor{}, query.RowLabelProjection{}, mapSchemaError(err)
+	}
+	selected := map[string]bool{}
+	resolve := func(id string, primary bool) v2.FieldDefinition {
+		field, ok := table.Field(id)
+		if !ok || id == "" || field.Identity.FieldID != id {
+			return v2.FieldDefinition{}
+		}
+		switch field.LogicalType {
+		case v2.LogicalText, v2.LogicalEmail, v2.LogicalURL, v2.LogicalSelect:
+		case v2.LogicalEditor:
+			if primary {
+				return v2.FieldDefinition{}
+			}
+		case v2.LogicalAutoNumber, v2.LogicalNumber, v2.LogicalDate, v2.LogicalDateTime, v2.LogicalTime, v2.LogicalBool:
+			if !primary {
+				return v2.FieldDefinition{}
+			}
+		default:
+			return v2.FieldDefinition{}
+		}
+		selected[field.Identity.PhysicalName] = true
+		return field
+	}
+	labels := query.RowLabelProjection{TableName: table.Snapshot.DisplayName}
+	if fields.TitleID == "" {
+		labels.Title = resolve(table.PrimaryDisplayFieldID, true)
+	} else {
+		labels.Title = resolve(fields.TitleID, false)
+	}
+	labels.Summary = resolve(fields.SummaryID, false)
+	descriptor, _, err := source.describeSelectionTable(ctx, app, tableID, &table, selected)
+	return descriptor, labels, err
 }
 
 // DescribeResolvedMatchTable describes only predicate and archive fields for
@@ -96,11 +131,6 @@ func (source *Source) DescribeResolvedMatchTable(ctx context.Context, app core.A
 		}
 	}
 	selectFilters(filters)
-	if table.ArchivePolicy.FieldID != nil {
-		if field, ok := table.Field(*table.ArchivePolicy.FieldID); ok {
-			selected[field.Identity.PhysicalName] = true
-		}
-	}
 	return source.describeSelectionTable(ctx, app, table.Snapshot.TableID, &table, selected)
 }
 
@@ -133,6 +163,11 @@ func (source *Source) describeSelectionTable(
 		table, err = schemaexecution.Describe(ctx, app, tableID)
 		if err != nil {
 			return query.TableDescriptor{}, v2.SchemaSnapshot{}, mapSchemaError(err)
+		}
+	}
+	if selected != nil && table.ArchivePolicy.FieldID != nil {
+		if field, ok := table.Field(*table.ArchivePolicy.FieldID); ok {
+			selected[field.Identity.PhysicalName] = true
 		}
 	}
 	fields, err := source.describeFields(ctx, app, table, selected)

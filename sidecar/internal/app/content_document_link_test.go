@@ -11,6 +11,10 @@ import (
 	"github.com/pocketbase/pocketbase/core"
 	"github.com/vibetable/vibetable/sidecar/internal/contracts/workbench"
 	"github.com/vibetable/vibetable/sidecar/internal/productrpc"
+	"github.com/vibetable/vibetable/sidecar/internal/query"
+	"github.com/vibetable/vibetable/sidecar/internal/queryschema"
+	v2 "github.com/vibetable/vibetable/sidecar/internal/schema/v2"
+	"github.com/vibetable/vibetable/sidecar/internal/schemacore"
 )
 
 func TestContentProductRuntimeDocumentLinksKeepPinAcrossSaveRestoreAndDelete(t *testing.T) {
@@ -122,5 +126,161 @@ func TestContentProductRuntimeDocumentLinksKeepPinAcrossSaveRestoreAndDelete(t *
 	call("repair", repair, &repaired)
 	if repaired.Link.DocumentId != replacement.DocumentID || !reflect.DeepEqual(repaired.Link.RevisionId, replacement.EffectiveRevisionID) || repaired.Revision == a.Revision {
 		t.Fatalf("repair failed to bind replacement revision: %+v", repaired)
+	}
+}
+
+func TestDocumentReferenceLabelsFollowTheLiveProfileAndArchive(t *testing.T) {
+	f := newContentRuntimeFixture(t)
+	table := f.request.TableID
+	doc := f.importDocument(1, "protocol.txt")
+	title := createSchemaProductField(t, f.pb, table, v2.LogicalText, "Project", "label-title")
+	body := createSchemaProductField(t, f.pb, table, v2.LogicalEditor, "Body", "label-body")
+	summary := createSchemaProductField(t, f.pb, table, v2.LogicalText, "Area", "label-summary")
+	deleted := createSchemaProductField(t, f.pb, table, v2.LogicalDateTime, "Archived", "label-archive")
+	record, err := f.pb.FindRecordById(f.definition.PhysicalName, f.record.Id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, field := range []v2.FieldDefinition{f.definition.Snapshot.Fields[0], *title.Definition, *body.Definition, *summary.Definition} {
+		if flag := field.Value.Presence.PhysicalName; flag != "" {
+			record.Set(flag, true)
+		}
+	}
+	save := func(name, area string) {
+		t.Helper()
+		record.Set(f.field, "工单 101")
+		record.Set(title.Definition.Identity.PhysicalName, name)
+		record.Set(summary.Definition.Identity.PhysicalName, area)
+		record.Set(body.Definition.Identity.PhysicalName, "不应带出的未选正文")
+		if err := f.pb.Save(record); err != nil {
+			t.Fatal(err)
+		}
+	}
+	save("清河项目", "西区")
+	link := map[string]any{"contractVersion": "1.0", "linkId": "handover", "tableId": table,
+		"recordId": record.Id, "documentId": doc.DocumentID, "revisionId": doc.EffectiveRevisionID, "role": "source", "order": 0}
+	created := f.call("recordDocumentLink.commit", map[string]any{"link": link, "expectedRevision": nil, "idempotencyKey": "link-project"}, schemaListWire)
+	var saved workbench.RecordDocumentLinkSnapshot
+	if created.Error != nil || json.Unmarshal(created.Result, &saved) != nil {
+		t.Fatalf("create link: %+v", created)
+	}
+	lookup := func() workbench.RecordDocumentReference {
+		t.Helper()
+		res := f.call("recordDocumentLink.listByDocument", map[string]any{"documentId": doc.DocumentID, "offset": 0, "limit": 20}, schemaListWire)
+		var page workbench.RecordDocumentLinkByDocumentResult
+		if res.Error != nil || json.Unmarshal(res.Result, &page) != nil || len(page.Items) != 1 ||
+			strings.Contains(string(res.Result), "不应带出") {
+			t.Fatalf("reference: %s, %+v", res.Result, res.Error)
+		}
+		ref := page.Items[0]
+		if !reflect.DeepEqual(ref.Link, saved.Link) || ref.Revision != saved.Revision {
+			t.Fatalf("label lookup changed the link: %+v", ref)
+		}
+		return ref
+	}
+	ref := lookup()
+	if !ref.RecordAvailable || ref.TableDisplayName == nil || *ref.TableDisplayName != "Mutation HTTP" ||
+		ref.RecordTitle == nil || *ref.RecordTitle != "工单 101" || ref.RecordSummary != nil {
+		t.Fatalf("missing primary display before profile: %s", previewJSON(t, ref))
+	}
+
+	profile := map[string]any{"contractVersion": "1.0", "tableId": table, "titleFieldId": title.FieldID,
+		"bodyFieldId": body.FieldID, "summaryFieldId": summary.FieldID, "searchableFieldIds": []string{title.FieldID}}
+	if res := f.call("contentProfile.commit", map[string]any{"profile": profile, "expectedRevision": nil, "idempotencyKey": "profile-project"}, schemaListWire); res.Error != nil {
+		t.Fatal(res.Error)
+	}
+	ref = lookup()
+	if ref.RecordTitle == nil || *ref.RecordTitle != "清河项目" || ref.RecordSummary == nil || *ref.RecordSummary != "西区" {
+		t.Fatalf("wrong configured labels: %s", previewJSON(t, ref))
+	}
+	save("  清河\n 项目二期  ", strings.Repeat("验", 170))
+	tableRecord, err := f.pb.FindFirstRecordByData("vibetable_tables", "table_id", table)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tableRecord.Set("display_name", "施工合同")
+	if err := f.pb.Save(tableRecord); err != nil {
+		t.Fatal(err)
+	}
+	ref = lookup()
+	if ref.TableDisplayName == nil || *ref.TableDisplayName != "施工合同" || ref.RecordTitle == nil || *ref.RecordTitle != "清河 项目二期" ||
+		ref.RecordSummary == nil || *ref.RecordSummary != strings.Repeat("验", 159)+"…" {
+		t.Fatalf("stale or unbounded labels: %s", previewJSON(t, ref))
+	}
+
+	lifecycle, err := schemacore.NewTableLifecycle(f.pb)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = lifecycle.Configure(t.Context(), v2.TableSettingsIntent{
+		TableID: table, ExpectedSchemaRev: deleted.SchemaRevision, OperationID: "archive-project", Actor: v2.Actor{ID: "local-user", Kind: "user"},
+		ArchivePolicy: v2.ArchivePolicy{Mode: "deletedAt", FieldID: &deleted.FieldID},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if flag := deleted.Definition.Value.Presence.PhysicalName; flag != "" {
+		record.Set(flag, true)
+	}
+	record.Set(deleted.Definition.Identity.PhysicalName, "2026-01-01 00:00:00.000Z")
+	save("归档后不可见", "西区")
+	ref = lookup()
+	if ref.RecordAvailable || ref.RecordTitle != nil || ref.RecordSummary != nil {
+		t.Fatalf("archived record exposed: %s", previewJSON(t, ref))
+	}
+}
+
+func TestDocumentReferenceSelectAndStaleLabelFields(t *testing.T) {
+	f := newContentRuntimeFixture(t)
+	table := f.request.TableID
+	defaults, err := v2.RecommendedDefaults(v2.LogicalSelect)
+	if err != nil {
+		t.Fatal(err)
+	}
+	area := applySchemaProductField(t, f.pb, v2.FieldChangeIntent{
+		Action: v2.ActionCreate, TableID: table, Draft: &v2.FieldDraft{
+			DisplayName: "地区", LogicalType: v2.LogicalSelect,
+			Value: defaults.Value, Constraints: defaults.Constraints, Storage: defaults.Storage, Display: defaults.Display,
+			Select: &v2.SelectSpec{Options: []v2.SelectOption{
+				{Label: "西区", Color: "#16a34a", Order: 10, State: v2.OptionActive},
+			}},
+		},
+	}, "label-select")
+	record, err := f.pb.FindRecordById(f.definition.PhysicalName, f.record.Id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	field := area.Definition
+	record.Set(field.Identity.PhysicalName, field.Select.Options[0].OptionID)
+	if flag := field.Value.Presence.PhysicalName; flag != "" {
+		record.Set(flag, true)
+	}
+	if err := f.pb.Save(record); err != nil {
+		t.Fatal(err)
+	}
+	source, err := queryschema.New(f.pb.DataDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := query.NewPort(f.pb, source)
+	read := func(title, summary string) query.RowLabel {
+		t.Helper()
+		result, err := port.ReadRowLabels(t.Context(), table, []string{record.Id, "missing"}, &query.RowLabelFields{
+			TitleID: title, SummaryID: summary,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		row, ok := result.ByID[record.Id]
+		if !ok || len(result.ByID) != 1 {
+			t.Fatalf("availability changed: %+v", result)
+		}
+		return row
+	}
+	if row := read(area.FieldID, area.FieldID); row.Title != "西区" || row.Summary != "西区" {
+		t.Fatalf("select label should not be a storage ID: %+v", row)
+	}
+	if row := read("fld_missing", field.Identity.PhysicalName); row.Title != "" || row.Summary != "" {
+		t.Fatalf("unresolved ID or physical name widened the projection: %+v", row)
 	}
 }

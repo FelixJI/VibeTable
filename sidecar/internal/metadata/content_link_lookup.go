@@ -3,6 +3,7 @@ package metadata
 import (
 	"context"
 	"errors"
+	"strings"
 
 	"github.com/pocketbase/dbx"
 	"github.com/pocketbase/pocketbase/core"
@@ -57,21 +58,41 @@ func (service *ContentService) ListLinksByDocument(ctx context.Context, request 
 			}
 			recordIDs[snapshot.Link.TableId][snapshot.Link.RecordId] = true
 		}
-		available := make(map[string]map[string]bool, len(recordIDs))
+		labels := make(map[string]query.RowLabels, len(recordIDs))
 		for tableID, recordSet := range recordIDs {
 			ids := make([]string, 0, len(recordSet))
 			for id := range recordSet {
 				ids = append(ids, id)
 			}
-			found, err := service.linkRecordAvailability(ctx, tx, tableID, ids)
+			fields := query.RowLabelFields{}
+			profile, err := service.current(tx, NamespaceContentProfiles, tableID)
 			if err != nil {
+				return linkReadError(ctx)
+			}
+			if profile != nil {
+				snapshot, err := profileSnapshot(*profile)
+				if err != nil || snapshot.Profile.TableId != tableID {
+					return linkReadError(ctx)
+				}
+				fields.TitleID = snapshot.Profile.TitleFieldId
+				if id := snapshot.Profile.SummaryFieldId; id != nil {
+					fields.SummaryID = *id
+				}
+			}
+			found, err := query.NewPort(tx, service.source).ReadRowLabels(ctx, tableID, ids, &fields)
+			if err := linkRecordLookupError(ctx, err); err != nil {
 				return err
 			}
-			available[tableID] = found
+			labels[tableID] = found
 		}
 		for i := range result.Items {
-			link := result.Items[i].Link
-			result.Items[i].RecordAvailable = available[link.TableId][link.RecordId]
+			item := &result.Items[i]
+			table := labels[item.Link.TableId]
+			item.TableDisplayName = referenceLabel(table.TableName, 256)
+			row, ok := table.ByID[item.Link.RecordId]
+			item.RecordAvailable = ok
+			item.RecordTitle = referenceLabel(row.Title, query.RowLabelLimit)
+			item.RecordSummary = referenceLabel(row.Summary, query.RowLabelLimit)
 		}
 		return ctx.Err()
 	})
@@ -92,27 +113,44 @@ func linkReadError(ctx context.Context) error {
 	return contentError("record_document_link.read_failed", "Document links could not be read.")
 }
 
-func (service *ContentService) linkRecordAvailability(ctx context.Context, tx core.App, tableID string, ids []string) (map[string]bool, error) {
-	found, err := query.NewPort(tx, service.source).ExistingRowIDs(ctx, tableID, ids)
+func referenceLabel(value string, limit int) *string {
+	// SQL includes one look-ahead character. Do not hide truncation when
+	// folding whitespace shortens a prefix that was already clipped.
+	runes := []rune(value)
+	truncated := len(runes) > limit
+	if truncated {
+		runes = runes[:limit-1]
+	}
+	value = strings.Join(strings.Fields(string(runes)), " ")
+	if value == "" {
+		return nil
+	}
+	if truncated {
+		value += "…"
+	}
+	return &value
+}
+
+func linkRecordLookupError(ctx context.Context, err error) error {
 	if err == nil {
-		return found, nil
+		return nil
 	}
 	if ctx.Err() != nil {
-		return nil, ctx.Err()
+		return ctx.Err()
 	}
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-		return nil, err
+		return err
 	}
 	var lookup *query.ProductError
 	if errors.As(err, &lookup) && lookup.Code == "query.table.not_found" {
-		return nil, nil
+		return nil
 	}
-	return nil, contentError("record_document_link.record_lookup_failed", "Record could not be validated.")
+	return contentError("record_document_link.record_lookup_failed", "Record could not be validated.")
 }
 
 func (service *ContentService) validateLinkTarget(ctx context.Context, tx core.App, link workbench.RecordDocumentLink, previous *workbench.RecordDocumentLink) error {
-	found, err := service.linkRecordAvailability(ctx, tx, link.TableId, []string{link.RecordId})
-	if err != nil {
+	found, err := query.NewPort(tx, service.source).ExistingRowIDs(ctx, link.TableId, []string{link.RecordId})
+	if err := linkRecordLookupError(ctx, err); err != nil {
 		return err
 	}
 	if !found[link.RecordId] {

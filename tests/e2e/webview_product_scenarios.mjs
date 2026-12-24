@@ -10317,6 +10317,7 @@ async function scenario18(page, recorder, _network, runtime) {
   const titleField = await createV2Field(page, tableId, "Title", "text");
   const bodyField = await createV2Field(page, tableId, "Body", "editor");
   const attachmentField = await createV2Field(page, tableId, "Attachment", "file");
+  const summaryField = await createV2Field(page, tableId, "Summary", "text");
   await closeFieldSettingsDrawer(page);
   const seeded = { tableId, field: titleField };
   const recordSeed = await applyProductMutation(page, seeded.tableId, [{
@@ -10341,6 +10342,7 @@ async function scenario18(page, recorder, _network, runtime) {
   await profileConfig.waitFor({ state: "visible", timeout: 30_000 });
   await selectVisibleNOption(page, "content-profile-title", "Title");
   await selectVisibleNOption(page, "content-profile-body", "Body");
+  await selectVisibleNOption(page, "content-profile-summary", "Summary");
   await selectVisibleNOptions(page, "content-profile-searchable", ["Title", "Body"]);
   await page.getByTestId("content-profile-save").click();
   const contentPanel = page.getByTestId("content-record-panel");
@@ -10348,7 +10350,8 @@ async function scenario18(page, recorder, _network, runtime) {
   await page.getByTestId("content-edit").click();
   const contentInputs = contentPanel.locator(".content-main .n-input input, .content-main .n-input textarea");
   await contentInputs.nth(0).fill("E2E content record edited");
-  await contentInputs.nth(1).fill("Durable violet body saved through the content reading layout.");
+  await contentInputs.nth(1).fill("清河项目 · 西区交接");
+  await contentInputs.nth(2).fill("Durable violet body saved through the content reading layout.");
   const contentSaveDeadline = Date.now() + 30_000;
   await page.getByTestId("content-record-save").click();
   // Persisted rows can become readable before the save receipt leaves edit mode.
@@ -10365,6 +10368,7 @@ async function scenario18(page, recorder, _network, runtime) {
     query: { filters: [], sorts: [], offset: 0, limit: 10 },
   }, (payload) => payload?.rows?.[0]?.[titleField.physicalName]
       === "E2E content record edited"
+    && payload.rows[0]?.[summaryField.physicalName] === "清河项目 · 西区交接"
     && payload.rows[0]?.[bodyField.physicalName]
       === "Durable violet body saved through the content reading layout.",
   contentSaveRemainingMs);
@@ -10542,15 +10546,22 @@ async function scenario18(page, recorder, _network, runtime) {
   await contentPanel.waitFor({ state: "hidden", timeout: 30_000 });
   await page.getByTestId("document-references-toggle").click();
   const references = page.getByTestId("document-reference");
-  const original = page.locator(`[data-testid="document-reference"][data-link-id="${reference.link.linkId}"]`);
-  await original.waitFor({ state: "visible", timeout: 30_000 });
+  // Pick by visible business context, then independently verify the stable target.
+  await references.nth(1).waitFor({ state: "visible", timeout: 30_000 });
+  const identified = references.filter({ hasText: "E2E Search Records" })
+    .filter({ hasText: "E2E content record edited" }).filter({ hasText: "清河项目 · 西区交接" });
+  recorder.check("both roles show the live table, title and configured summary without the body",
+    await identified.count() === 2 && await references.filter({ hasText: "Durable violet body" }).count() === 0);
+  const original = identified.filter({ hasText: "跟随当前" });
   recorder.check("the file inspector lists distinct roles for the same record after repair",
     await references.count() === 2
+      && await original.getAttribute("data-link-id") === reference.link.linkId
       && await original.getAttribute("data-table-id") === tableId
       && await original.getAttribute("data-record-id") === seededRecordId
       && await original.getAttribute("data-role") === "reference"
       && await page.locator('[data-testid="document-reference"][data-role="source"]').count() === 1,
     { reference, seededRecordId });
+  await page.screenshot({ path: path.join(runtime.evidenceDir, "18-record-references.png") });
   await original.getByTestId("document-reference-locate").click();
   const located = page.locator('.tabulator-row.vt-row-selected[aria-selected="true"]')
     .filter({ hasText: "E2E content record edited" });

@@ -139,6 +139,15 @@ class RecordDocumentReference(V2Model):
     link: RecordDocumentLink
     revision: Annotated[str, Field(min_length=1)]
     record_available: bool
+    table_display_name: Annotated[str | None, Field(max_length=256)] = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    record_title: Annotated[str | None, Field(max_length=160)] = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    record_summary: Annotated[str | None, Field(max_length=160)] = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
 
 class RecordDocumentLinkByDocumentRequest(V2Model):
