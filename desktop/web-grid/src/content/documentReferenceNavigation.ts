@@ -2,13 +2,21 @@ import type { FileDocumentFilter } from "@/contracts/workspaceV2Bridge";
 import type { InspectorTab } from "@/stores/documentWorkspaceStore";
 
 // A return trip must acquire new file grants and reread links for the same workspace.
-export interface ReferencePageAnchor {
+export type ReferencePageAnchor = {
   readonly workspaceScope: string;
   readonly documentId: string;
+  readonly offset: number;
+} & ({
   readonly linkId: string;
   readonly tableId: string;
   readonly recordId: string;
-  readonly offset: number;
+  // Existing links return to the original page. A new link has no known page.
+  readonly locateCreated?: boolean;
+} | { readonly linkId: null });
+
+export interface SourceDocument {
+  readonly documentId: string;
+  readonly revisionId: string | null;
 }
 
 // This is a one-trip view snapshot, never a file grant or a copy of the listed records.

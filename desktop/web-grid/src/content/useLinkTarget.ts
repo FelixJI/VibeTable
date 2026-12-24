@@ -7,9 +7,10 @@ import { hasRevisionGrant, supportsLinkContent } from "./linkVersions";
 export function useLinkTarget(
   listRevisions: (document: DocumentBridgeEntry) => Promise<readonly FileRevisionV2[]>,
   rememberHistory: (document: DocumentBridgeEntry, revisions: readonly FileRevisionV2[]) => void,
+  sourceRevision?: string | null,
 ) {
   const selectedDocument = shallowRef<DocumentBridgeEntry | null>(null);
-  const mode = ref<"follow" | "revision">("follow");
+  const mode = ref<"follow" | "revision">(sourceRevision ? "revision" : "follow");
   const modeOptions = computed(() => [
     { label: t("recordLinks.follow"), value: "follow" },
     { label: t("recordLinks.pin"), value: "revision" },
@@ -36,8 +37,11 @@ export function useLinkTarget(
     },
   });
 
-  watch([selectedDocument, mode], async ([document, nextMode], _previous, onCleanup) => {
-    // Retire even an A → B → A selection; a pin always requires an explicit fresh choice.
+  watch([selectedDocument, mode], async ([document, nextMode], [previous], onCleanup) => {
+    // A moved source needs a fresh grant and history. Revalidate the pin the
+    // user chose, without borrowing a selection from a different document.
+    const pin = sourceRevision !== undefined && document && previous?.documentId === document.documentId
+      ? revisionId.value ?? sourceRevision : sourceRevision;
     let retired = false;
     onCleanup(() => { retired = true; });
     revisionId.value = null;
@@ -59,6 +63,11 @@ export function useLinkTarget(
       if (retired) return;
       revisions.value = result;
       rememberHistory(document, result);
+      // Opening from a specific historical file must never silently select the live revision.
+      if (pin) {
+        selectedRevision.value = pin;
+        if (!selectedRevision.value) historyError.value = t("recordLinks.revisionUnavailable");
+      }
     } catch (error) {
       if (!retired) historyError.value = error instanceof Error ? error.message : String(error);
     } finally {

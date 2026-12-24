@@ -5510,7 +5510,7 @@ describe("WorkspaceView", () => {
     mockTabulatorRef.current.getRanges = () => [range];
   }
 
-  async function startFileReference(initialTable: string, restoreView = false, range?: "prior" | "new") {
+  async function showFileReferences(initialTable: string, restoreView = false, empty = false) {
     if (restoreView) {
       configureWorkspaceEpochPair();
       enableGridPresentation();
@@ -5567,12 +5567,84 @@ describe("WorkspaceView", () => {
     await wrapper.get('[data-testid="document-references-toggle"]').trigger("click");
     const references = posted.find(message => message.type === "recordDocumentLink.listByDocument")!;
     expect(references.payload).toEqual({ documentId, offset: 0, limit: 20 });
-    emit({ type: references.type, requestId: references.requestId, payload: { total: 1, items: [{
+    emit({ type: references.type, requestId: references.requestId, payload: empty ? { total: 0, items: [] } : { total: 1, items: [{
       link: { contractVersion: "1.0", linkId: "linked-customer", tableId: "customers", recordId: "target-row", documentId, role: "source", order: 0 },
       revision: "link-rev", recordAvailable: true,
     }] } });
     await flushPromises();
 
+    return { wrapper, posted, emit, columns, revision, viewQuery, filters, sorts, schema, present, workspace, documentId };
+  }
+
+  it.each(["cancel", "switch", "leave", "invalidate", "confirm"])(
+    "requires a fresh single selection when linking from the file (%s)", async action => {
+      const { wrapper, posted, documentId } = await showFileReferences("customers", true, action !== "switch");
+      const grid = wrapper.getComponent(GridHost);
+      const panel = wrapper.getComponent(ContentRecordPanel);
+      const files = useDocumentWorkspaceStore();
+      const source = files.primaryEntry!;
+      const confirm = '[data-testid="file-record-confirm"]';
+      const cancel = '[data-testid="file-record-cancel"]';
+      const removeEarlierSelection = vi.fn();
+      mockTabulatorRef.current.getRanges = () => [{ remove: removeEarlierSelection }];
+      await wrapper.get('[data-testid="document-reference-add"]').trigger("click");
+      await flushPromises();
+      expect(useUiStore().activeView).toBe("tables");
+      expect(wrapper.get(confirm).attributes("disabled")).toBeDefined();
+      expect(panel.props("row")).toBeNull();
+      expect(removeEarlierSelection).toHaveBeenCalled();
+      const select = () => grid.vm.$emit("selectionChange", { scope: "cell", rowKey: "ordinary-row", field: "name" });
+      select();
+      await flushPromises();
+      expect(wrapper.get(confirm).attributes("disabled")).toBeUndefined();
+      grid.vm.$emit("selectionChange", { scope: "multiple" });
+      await flushPromises();
+      expect(wrapper.get(confirm).attributes("disabled")).toBeDefined();
+      select();
+      await flushPromises();
+      if (action === "cancel") {
+        await wrapper.get(cancel).trigger("click");
+        await flushPromises();
+        expect(useUiStore().activeView).toBe("files");
+        // The remounted file page consumes its return anchor immediately, then waits for fresh grants.
+        expect(files.primaryEntry).toBeNull();
+        files.setEntries([
+          { ...source, entryHandle: "lookalike", documentId: "22222222-2222-4222-8222-222222222222" },
+          { ...source, entryHandle: "fresh" },
+        ]);
+        await flushPromises();
+        expect(files.primaryEntry).toMatchObject({ entryHandle: "fresh", documentId });
+        expect(wrapper.get('[data-testid="document-references-toggle"]').attributes("aria-expanded")).toBe("true");
+      } else if (action === "switch") {
+        wrapper.getComponent(AppToolbar).vm.$emit("selectTable", "orders");
+        await flushPromises();
+        expect(wrapper.get(confirm).attributes("disabled")).toBeDefined();
+        expect(panel.props("row")).toBeNull();
+      } else {
+        await wrapper.get(confirm).trigger("click");
+        await flushPromises();
+        expect(panel.props()).toMatchObject({ show: true, documentsOnly: true, sourceDocument: { documentId, revisionId: null },
+          row: { rowKey: "ordinary-row" } });
+        if (action === "leave") useUiStore().navigate("home");
+        if (action === "invalidate") grid.vm.$emit("selectionChange", { scope: "table" });
+        await flushPromises();
+        const link = { contractVersion: "1.0", linkId: "new-link", tableId: "customers", recordId: "ordinary-row",
+          documentId, role: "reference", order: 0 };
+        panel.vm.$emit("linked", { link: { ...link, documentId: "another" }, revision: "other" });
+        await flushPromises();
+        expect(useUiStore().activeView).not.toBe("files");
+        panel.vm.$emit("linked", { link, revision: "created" });
+        await flushPromises();
+        expect(useUiStore().activeView).toBe(action === "leave" ? "home" : action === "confirm" ? "files" : "tables");
+        if (action !== "confirm") expect(panel.props("show")).toBe(false);
+      }
+      expect(posted.filter(item => item.type === "recordDocumentLink.commit")).toEqual([]);
+    },
+  );
+
+  async function startFileReference(initialTable: string, restoreView = false, range?: "prior" | "new") {
+    const { wrapper, posted, emit, columns, revision, viewQuery, filters, sorts, schema, present, workspace } =
+      await showFileReferences(initialTable, restoreView);
     if (range === "prior") {
       installOrdinaryRange();
       useRevisionHistoryStore().setSelection({ scope: "multiple" });

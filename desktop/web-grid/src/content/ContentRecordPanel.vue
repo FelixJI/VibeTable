@@ -13,7 +13,9 @@ import type { ColumnSchema, FieldDefinitionV2, SchemaSnapshotV2 } from "@/contra
 import type {
   ContentProfile,
   ContentProfileSnapshot,
+  RecordDocumentLinkSnapshot,
 } from "@/contracts/generated/workbench";
+import type { SourceDocument } from "./documentReferenceNavigation";
 import type { DocumentEntry } from "@/stores/documentWorkspaceStore";
 import type { FileRevisionTreeProjection } from "@/contracts/workspaceV2Bridge";
 import { useHostBridge } from "@/services/bridgeContext";
@@ -24,6 +26,7 @@ import { t } from "@/i18n";
 const props = defineProps<{
   show: boolean;
   documentsOnly?: boolean;
+  sourceDocument?: SourceDocument;
   primaryDisplayFieldId?: string;
   tableId: string;
   row: Readonly<Record<string, unknown>> | null;
@@ -36,6 +39,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   close: [];
   saved: [];
+  linked: [snapshot: RecordDocumentLinkSnapshot];
   openDocument: [documentId: string, revisionId?: string];
 }>();
 const bridge = useHostBridge();
@@ -44,6 +48,7 @@ const loading = ref(false);
 const saving = ref(false);
 const fieldSelectOpen = ref(false);
 const linkMenuOpen = ref(false);
+const linkEditor = ref<InstanceType<typeof RecordLinkEditor> | null>(null);
 const error = ref<string | null>(null);
 const schema = shallowRef<SchemaSnapshotV2 | null>(null);
 const snapshot = ref<ContentProfileSnapshot | null>(null);
@@ -90,7 +95,9 @@ const bodyOptions = computed(() => bodyFields.value.map((field) => ({
 })));
 const canLoad = computed(() => props.show && !!props.tableId && props.workspaceScope !== null);
 const linkRecordId = computed(() => rowIdentity(props.row));
-const linkScope = computed(() => JSON.stringify([props.workspaceScope, props.tableId, linkRecordId.value]));
+const linkScope = computed(() => JSON.stringify([
+  props.workspaceScope, props.tableId, linkRecordId.value, props.sourceDocument?.documentId, props.sourceDocument?.revisionId,
+]));
 const profile = computed(() => snapshot.value?.profile ?? null);
 const visibleRow = computed(() => committedRow.value ?? props.row);
 const recordId = computed(() => rowIdentity(visibleRow.value));
@@ -283,6 +290,12 @@ async function saveRecord(): Promise<void> {
   }
 }
 
+// Mask, Escape and the close button all go through this controlled event.
+// Keep the drawer mounted while the editor awaits the write receipt.
+function onDrawerVisibility(show: boolean): void {
+  if (!show && !linkEditor.value?.sourceWritePending) emit("close");
+}
+
 watch(() => [canLoad.value, props.workspaceScope, props.tableId], () => {
   generation += 1;
   fieldSelectOpen.value = false;
@@ -325,7 +338,7 @@ watch(() => props.row, (row) => {
     :width="760"
     :close-on-esc="!fieldSelectOpen && !linkMenuOpen"
     placement="right"
-    @update:show="value => { if (!value) emit('close'); }"
+    @update:show="onDrawerVisibility"
   >
     <NDrawerContent closable :title="documentsOnly ? t('recordLinks.title') : profile ? '内容记录' : '配置内容记录'">
       <NSpin v-if="loading" class="content-loading" />
@@ -405,7 +418,9 @@ watch(() => props.row, (row) => {
         </main>
       </section>
       <NAlert v-if="canLoad && visibleRow && !linkRecordId && !editing" type="info">{{ t("recordLinks.recordUnavailable") }}</NAlert>
-      <RecordLinkEditor v-if="canLoad && linkRecordId" :key="linkScope"
+      <RecordLinkEditor v-if="canLoad && linkRecordId && (!sourceDocument || (schema && !loading && !error))"
+        ref="linkEditor" :key="linkScope"
+        :source-document="sourceDocument" @linked="emit('linked', $event)"
         :table-id="tableId" :record-id="linkRecordId" :document-labels="documentLabels" :file-projection="documents"
         :revision-trees="revisionTrees" @open-document="(...args) => emit('openDocument', ...args)"
         @menu="linkMenuOpen = $event" />

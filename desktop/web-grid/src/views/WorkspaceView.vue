@@ -20,7 +20,8 @@
  * PastePanel component stays free of service knowledge.
  */
 import { computed, onBeforeUnmount, onMounted, provide, ref, shallowRef, watch } from "vue";
-import type { FileReferenceOrigin } from "@/content/documentReferenceNavigation";
+import type { FileReferenceOrigin, SourceDocument } from "@/content/documentReferenceNavigation";
+import type { RecordDocumentLinkSnapshot } from "@/contracts/generated/workbench";
 import { useMessage } from "naive-ui";
 import { NButton, NDropdown, NIcon, NModal } from "naive-ui";
 import { FilePlus2 } from "@lucide/vue";
@@ -738,6 +739,13 @@ const referenceQueryReady = ref(false);
 const referenceGridTable = ref<string | null>(null);
 const sourceFile = shallowRef<{ recordId: string; origin: FileReferenceOrigin } | null>(null);
 const fileResume = shallowRef<FileReferenceOrigin | null>(null);
+const fileLink = shallowRef<{
+  readonly origin: FileReferenceOrigin;
+  readonly source: SourceDocument;
+  readonly label: string;
+} | null>(null);
+const canLinkFromFile = computed(() => !workspaceSession.enabled
+  || (!workspaceSession.isTransitioning && (workspaceSession.writable || workspaceSession.provisional)));
 // The requested record can differ from the temporary page still on screen.
 type DisplacedPage = { rowKey: string } | { unconfirmedPage: number };
 const referenceRead = shallowRef<{ itemId: string; displaced?: DisplacedPage; withdrawing: boolean } | null>(null);
@@ -1600,6 +1608,40 @@ function locateDocumentReference(tableId: string, recordId: string, origin?: Fil
   requestReferenceRow(tableId, recordId);
 }
 
+function chooseRecordForFile(origin: FileReferenceOrigin): void {
+  const entry = documentWorkspace.primaryEntry;
+  if (!canLinkFromFile.value || !recordLinkScope.value || ui.activeView !== "files" || platformViewsHidden.value
+    || origin.page.workspaceScope !== recordLinkScope.value || origin.page.documentId !== entry?.documentId
+    || documentWorkspace.selectedHandles.length !== 1 || entry.status !== "active") return;
+  // Only a new selection made in this trip may become the target.
+  contentPanel.value = null;
+  gridHost.value?.clearCellSelection();
+  clearRecordSelection();
+  fieldManagementOpen.value = false;
+  fileLink.value = {
+    origin, label: entry.relativePath,
+    source: { documentId: entry.documentId, revisionId: origin.location?.revisionId ?? null },
+  };
+  ui.navigate("tables");
+}
+
+function finishFileLink(saved?: RecordDocumentLinkSnapshot): void {
+  const pending = fileLink.value;
+  if (!pending || pending.origin.page.workspaceScope !== recordLinkScope.value || ui.activeView !== "tables") return;
+  const { origin } = pending;
+  if (saved && (contentPanel.value !== "documents" || !recordDocumentsEnabled.value
+    || saved.link.tableId !== workspace.currentTable || saved.link.recordId !== String(contentRowKey.value)
+    || saved.link.documentId !== origin.page.documentId)) return;
+  contentPanel.value = null;
+  fileLink.value = null;
+  resumeFile(saved
+    ? { ...origin, page: {
+      ...origin.page, linkId: saved.link.linkId, tableId: saved.link.tableId,
+      recordId: saved.link.recordId, locateCreated: true,
+    } }
+    : origin);
+}
+
 function locateSourceFile(origin: FileReferenceOrigin): void {
   workspaceSearchNavigation.openDocument(
     origin.page.documentId, origin.location?.revisionId, origin.location?.material, origin.tab,
@@ -1611,6 +1653,10 @@ function returnToSourceFile(): void {
   if (!origin || origin.page.workspaceScope !== recordLinkScope.value
     || !referenceGridTable.value || workspace.currentTable !== referenceGridTable.value) return;
   // Leaving Tables restores the original query and keeps its export guard until it succeeds.
+  resumeFile(origin);
+}
+
+function resumeFile(origin: FileReferenceOrigin): void {
   fileResume.value = origin;
   if (origin.location) {
     locateSourceFile(origin);
@@ -1919,6 +1965,13 @@ watch(() => [activePluginAppEntry.value?.surfaceToken, showWorkspaceCenterScreen
 () => pluginPrintScope.clear(), { flush: "sync" });
 onBeforeUnmount(() => pluginPrintScope.dispose());
 
+watch([() => ui.activeView, platformViewsHidden, recordLinkScope, canLinkFromFile], ([view, hidden, scope, writable]) => {
+  if (fileLink.value && (view !== "tables" || hidden || !writable || fileLink.value.origin.page.workspaceScope !== scope)) {
+    contentPanel.value = null;
+    fileLink.value = null;
+  }
+}, { flush: "sync" });
+
 // Leaving either end of a search navigation also invalidates same-tick, late replies.
 watch([() => ui.activeView, platformViewsHidden], ([view, hidden], [previous]) => {
   if (previous === "search" && (hidden || view !== "search")) {
@@ -1996,6 +2049,17 @@ watch([() => ui.activeView, platformViewsHidden], ([view, hidden], [previous]) =
             @duplicate="onDuplicateTable"
           />
           <main class="main">
+            <div v-if="fileLink" class="reference-actions file-link" data-testid="file-record-choice">
+              <strong :title="fileLink.label">{{ fileLink.label }}</strong>
+              <span>{{ t("recordLinks.chooseRow") }}</span>
+              <NButton size="small" type="primary" data-testid="file-record-confirm"
+                :disabled="!recordDocumentsEnabled" @click="recordDocumentsEnabled && (contentPanel = 'documents')">
+                {{ t("recordLinks.reviewLink") }}
+              </NButton>
+              <NButton size="small" data-testid="file-record-cancel" @click="finishFileLink()">
+                {{ t("recordLinks.cancelChoice") }}
+              </NButton>
+            </div>
             <AppToolbar
               :plugin-actions="toolbarPluginActions"
               :history-scope-label="historyScopeLabel"
@@ -2296,6 +2360,7 @@ watch([() => ui.activeView, platformViewsHidden], ([view, hidden], [previous]) =
           @locate-source-file="locateSourceFile"
           :workspace-scope="recordLinkScope"
           @locate-record="locateDocumentReference"
+          @choose-record="chooseRecordForFile"
           @locate-material="locateMaterial"
           @exit-location="workspaceSearchNavigation.retire()"
           @retry-location="workspaceSearchNavigation.retryLocation"
@@ -2391,6 +2456,8 @@ watch([() => ui.activeView, platformViewsHidden], ([view, hidden], [previous]) =
     <ContentRecordPanel
       :show="contentPanel !== null"
       :documents-only="contentPanel === 'documents'"
+      :source-document="contentPanel === 'documents' ? fileLink?.source : undefined"
+      @linked="finishFileLink"
       :primary-display-field-id="relationLookup.schema?.collection === workspace.currentTable ? relationLookup.schema?.primaryDisplayFieldId : undefined"
       :table-id="workspace.currentTable ?? ''"
       :row="tableGridVisible ? contentRow : null"
@@ -2960,6 +3027,15 @@ watch([() => ui.activeView, platformViewsHidden], ([view, hidden], [previous]) =
   padding: 6px 12px;
   color: var(--vt-fg-muted);
   border-bottom: 1px solid var(--vt-border);
+}
+.file-link { background: var(--vt-color-primary-50); }
+.file-link strong {
+  flex: 1 1 130px;
+  min-width: 0;
+  color: var(--vt-fg);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .table-view-tools { display: flex; flex-wrap: wrap; align-items: stretch; }
 .table-view-tools > :deep(.data-source-view-shell) { flex: 1 1 600px; }
