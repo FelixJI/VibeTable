@@ -6590,7 +6590,7 @@ describe("WorkspaceView", () => {
     }
     if (origin === "visible") await deliver("rebound", first);
     else expect(list().payload).toMatchObject({ query: { filters: [{ field: "documentId", value: documentId }], limit: 1 } });
-    return { wrapper, emit, list, links, anchor, first, request, failHistory: () => failHistory(new Error("read.failed")),
+    return { wrapper, posted, emit, list, links, anchor, first, request, failHistory: () => failHistory(new Error("read.failed")),
       deliverNext: () => deliver("new", next) };
   }
 
@@ -6641,6 +6641,59 @@ describe("WorkspaceView", () => {
     expect(marked.attributes("data-link-id")).toBe(anchor.linkId);
     expect(marked.element.closest("[inert]")).toBeNull();
     expect(wrapper.find('[data-link-id="stale"]').exists()).toBe(false);
+  });
+
+  it.each(["folder", "drop", "lookup-failed", "leave"])("preserves an unfinished import across automatic location (%s)", async mode => {
+    const { wrapper, posted, emit, list, anchor, deliverNext } = await returnToFileReference("visible");
+    const dropped = mode === "drop";
+    const imports = () => posted.filter(item => item.type === "document.importRequested");
+    emit({ type: "document.workspaceChanged", payload: { reason: "import", affectedCount: 1 } });
+    await flushPromises();
+    const refresh = list();
+    emit({ type: "document.operationFailed", payload: {
+      message: "已导入 1 项，另有一项未完成", retryImport: dropped,
+      code: dropped ? "filehistory.path_conflict" : "DOCUMENT_FOLDER_IMPORT_FAILED",
+    } });
+    await flushPromises();
+    expect(wrapper.get(".file-error").text()).toContain("已导入 1 项");
+    emit({ type: "document.listLoaded", requestId: refresh.requestId, payload: {
+      entries: [], nextCursor: null, topologyRevision: 4,
+    } });
+    await flushPromises();
+    const directed = list();
+    expect(directed.payload).toMatchObject({ query: { filters: [{ field: "documentId", value: anchor.documentId }] } });
+    const retryImport = () => wrapper.get<HTMLButtonElement>(".file-error button");
+    expect(retryImport().element.disabled).toBe(true);
+    if (mode === "lookup-failed") {
+      emit({ type: "document.listLoaded", requestId: directed.requestId, payload: { entries: null } });
+      await flushPromises();
+      expect(wrapper.get(".file-error").text()).toContain("已导入 1 项");
+      expect(retryImport().text()).toBe("重试导入");
+      const retryLocation = wrapper.get('[data-testid="file-location-retry"]');
+      expect(retryLocation.text()).toBe("重试定位");
+      await retryLocation.trigger("click");
+      await flushPromises();
+      expect(list().requestId).not.toBe(directed.requestId);
+      expect(imports()).toHaveLength(0);
+    }
+    await deliverNext();
+    expect(useDocumentWorkspaceStore().primaryHandle).toBe("new");
+    expect(wrapper.get(".file-error").text()).toContain("已导入 1 项");
+    expect(wrapper.find('[data-testid="file-location-retry"]').exists()).toBe(false);
+    if (mode === "leave") {
+      await wrapper.get('[data-testid="file-location-return"]').trigger("click");
+      await flushPromises();
+      expect(wrapper.text()).not.toContain("已导入 1 项");
+      expect(imports()).toHaveLength(0);
+      return;
+    }
+    const page = list().requestId;
+    expect(retryImport().element.disabled).toBe(false);
+    await retryImport().trigger("click");
+    expect(imports()).toHaveLength(1);
+    if (dropped) expect(imports()[0]!.payload).not.toHaveProperty("mode", "folder");
+    else expect(imports()[0]!.payload).toMatchObject({ mode: "folder" });
+    expect(list().requestId).toBe(page);
   });
 
   it("retries the confirmed exact query after a renewal failure without exiting to the browser", async () => {

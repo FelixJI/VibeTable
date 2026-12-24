@@ -160,6 +160,8 @@ export const messages: Record<string, string> = {
   "files.emptyHint": "添加文件时会复制到受管工作区，原文件保持不变。",
   "files.failed": "无法读取文件列表",
   "files.retry": "重试",
+  "files.retryImport": "重试导入",
+  "files.retryLocation": "重试定位",
   "files.loadMore": "加载更多",
   "files.listLabel": "文件列表",
   "files.column.name": "名称",

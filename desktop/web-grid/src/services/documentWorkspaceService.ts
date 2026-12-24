@@ -228,7 +228,7 @@ export function useDocumentWorkspaceService(): {
           const term = store.query.trim();
           lastListTerm = term;
           const isCurrent = () => generation === listGeneration && term === store.query.trim();
-          if (store.phase !== "loading") store.beginLoad();
+          if (store.listPhase !== "loading") store.beginLoad();
           if (intent.query.cursor === null) {
             store.nextCursor = null;
             if (intent.scope.kind === "global" && store.entries.length > 0) store.renewingGrants = true;
@@ -249,7 +249,6 @@ export function useDocumentWorkspaceService(): {
             if (generation === listGeneration) store.listPending = false;
           }
           if (!payload || !isCurrent()) return;
-          const operationError = store.lastErrorCode ? { code: store.lastErrorCode, message: store.lastError, retryImport: store.retryImport } : null;
           store.setPage(
             payload.entries,
             payload.nextCursor,
@@ -257,7 +256,6 @@ export function useDocumentWorkspaceService(): {
             intent.query.cursor !== null,
             preserveSelection,
           );
-          if (operationError?.message) store.setOperationFailed(operationError.message, operationError.code, operationError.retryImport);
           return;
         }
         case "document.importRequested":

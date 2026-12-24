@@ -160,6 +160,8 @@ export const messages: Record<string, string> = {
   "files.emptyHint": "Added files are copied into the managed workspace; originals stay unchanged.",
   "files.failed": "Could not load files",
   "files.retry": "Retry",
+  "files.retryImport": "Retry import",
+  "files.retryLocation": "Locate again",
   "files.loadMore": "Load more",
   "files.listLabel": "File list",
   "files.column.name": "Name",

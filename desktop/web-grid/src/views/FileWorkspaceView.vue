@@ -187,6 +187,17 @@ function renewGrants(documentId?: string, revisionId?: string): void {
   } else emit("refreshDocuments");
 }
 
+function retryImport(): void {
+  const error = store.importFailure;
+  if (!error || store.listPending) return;
+  service.importFiles(props.scope, error.code === "DOCUMENT_FOLDER_IMPORT_FAILED" ? "folder" : undefined, folder.value);
+}
+
+function retryLocation(): void {
+  if (store.importFailure) store.beginLoad({ continueLookup: true });
+  emit("retryLocation");
+}
+
 function retryFailed(): void {
   // Retrying an interrupted renewal keeps the confirmed exact query and selection.
   // An initial lookup failure still requires a new, explicit location request.
@@ -195,10 +206,8 @@ function retryFailed(): void {
     return renewGrants();
   }
   if (materialTarget.value) return renewGrants(materialTarget.value.documentId, materialTarget.value.revisionId);
-  if (store.lastErrorCode === "DOCUMENT_FOLDER_IMPORT_FAILED") service.importFiles(props.scope, "folder", folder.value);
-  else if (store.retryImport || ["DOCUMENT_SOURCE_TOO_LARGE", "DOCUMENT_IMPORT_FAILED", "DOCUMENT_DROP_OBJECTS_MISSING"].includes(store.lastErrorCode ?? "")) {
-    service.importFiles(props.scope, undefined, folder.value);
-  } else requestList();
+  if (store.importFailure && !store.failure) return retryImport();
+  requestList();
 }
 const selectedCount = computed(() => store.selectedHandles.length);
 const currentRevisionTree = computed(() =>
@@ -374,7 +383,7 @@ function locateOutsidePage(origin: FileReferenceOrigin): void {
   // A displaced file may have started reading its references on the first
   // grant. A new anchor lets the confirmed exact result restart that read.
   returnPage.value = { ...origin.page };
-  store.beginLoad({ clearPage: true });
+  store.beginLoad({ clearPage: true, continueLookup: true });
   emit("locateSourceFile", origin);
 }
 
@@ -685,8 +694,12 @@ watch(
         <NButton size="small" data-testid="material-retry" @click="retryFailed">{{ t("files.retry") }}</NButton>
       </template>
     </div>
-    <div v-else-if="store.phase === 'failed' && store.entries.length" class="file-error" role="alert">
-      <span>{{ store.lastError }}</span><NButton text size="tiny" @click="retryFailed">{{ t("files.retry") }}</NButton>
+    <div v-else-if="store.failure && store.entries.length" class="file-error" role="alert">
+      <span>{{ store.failure.message }}</span><NButton text size="tiny" @click="retryFailed">{{ t("files.retry") }}</NButton>
+    </div>
+    <div v-if="store.importFailure && (store.entries.length || locatingFile)" class="file-error" role="alert">
+      <span>{{ store.importFailure.message }}</span>
+      <NButton text size="tiny" :disabled="store.listPending" @click="retryImport">{{ t("files.retryImport") }}</NButton>
     </div>
     <div v-if="!locatingMaterial" class="file-selection-actions" :inert="store.renewingGrants || undefined">
       <template v-if="session.fileHistoryEnabled">
@@ -733,13 +746,13 @@ watch(
         <p>{{ t("files.drop.hint") }}</p>
       </div>
       <main class="file-list-pane">
-        <div v-if="store.phase === 'loading' && store.entries.length === 0" class="file-skeleton" aria-busy="true">
+        <div v-if="store.listPhase === 'loading' && store.entries.length === 0" class="file-skeleton" aria-busy="true">
           <i v-for="index in 8" :key="index"></i>
         </div>
         <div v-else-if="locatingFile && !store.entries.length" class="file-empty">
           <span><NIcon :size="22"><FileQuestion /></NIcon></span>
-          <strong role="alert">{{ store.lastError || t("files.location.missing") }}</strong>
-          <NButton size="small" data-testid="file-location-retry" @click="emit('retryLocation')">{{ t("files.retry") }}</NButton>
+          <strong role="alert">{{ store.failure?.message || t("files.location.missing") }}</strong>
+          <NButton size="small" data-testid="file-location-retry" @click="retryLocation">{{ t("files.retryLocation") }}</NButton>
         </div>
         <div v-else-if="store.phase === 'failed' && store.entries.length === 0" class="file-empty">
           <span><NIcon :size="22"><Files /></NIcon></span><strong>{{ t("files.failed") }}</strong><p>{{ store.lastError }}</p><NButton size="small" @click="retryFailed">{{ t("files.retry") }}</NButton>

@@ -10,6 +10,12 @@ export type DocumentWorkspacePhase = "idle" | "loading" | "ready" | "failed";
 export type DocumentDiffPhase = "idle" | "busy" | "ready" | "failed";
 export type InspectorTab = "preview" | "history";
 
+interface DocumentFailure {
+  readonly message: string;
+  readonly code: string | null;
+  readonly retryImport: boolean;
+}
+
 /** Last settled host-side report export for the current comparison session. */
 export type DocumentDiffExportOutcome = Exclude<DocumentDiffExportResult, { outcome: "failed" }>;
 
@@ -29,11 +35,16 @@ export const useDocumentWorkspaceStore = defineStore("documentWorkspace", () => 
   const selectionAnchor = ref<number | null>(null);
   const previewFallback = ref<string | null>(null);
   const inspectorTab = ref<InspectorTab>("preview");
-  const lastError = ref<string | null>(null);
+  // A partial import has a separate recovery action, even when locating a
+  // displaced file also fails. Only that lookup continues the original read.
+  const importFailure = shallowRef<DocumentFailure | null>(null);
+  const failure = shallowRef<DocumentFailure | null>(null);
+  const currentFailure = computed(() => failure.value ?? importFailure.value);
+  const lastError = computed(() => currentFailure.value?.message ?? null);
   // Keep operation errors visible without turning an accepted page into a failed lookup.
   const phase = computed<DocumentWorkspacePhase>(() => lastError.value === null ? listPhase.value : "failed");
-  const lastErrorCode = ref<string | null>(null);
-  const retryImport = ref(false);
+  const lastErrorCode = computed(() => currentFailure.value?.code ?? null);
+  const retryImport = computed(() => currentFailure.value?.retryImport ?? false);
   const query = ref("");
   const diffPhase = ref<DocumentDiffPhase>("idle");
   const diffResult = ref<DocumentDiffCompletedPayload | null>(null);
@@ -81,7 +92,7 @@ export const useDocumentWorkspaceStore = defineStore("documentWorkspace", () => 
     }
   }
 
-  function beginLoad(options: { clearPage?: boolean } = {}): void {
+  function beginLoad(options: { clearPage?: boolean; continueLookup?: boolean } = {}): void {
     resetDiff();
     listPhase.value = "loading";
     if (options.clearPage) {
@@ -90,9 +101,8 @@ export const useDocumentWorkspaceStore = defineStore("documentWorkspace", () => 
       nextCursor.value = null;
       topologyRevision.value = null;
     }
-    lastError.value = null;
-    lastErrorCode.value = null;
-    retryImport.value = false;
+    failure.value = null;
+    if (!options.continueLookup) importFailure.value = null;
   }
 
   function setEntries(next: readonly DocumentEntry[]): void {
@@ -145,10 +155,9 @@ export const useDocumentWorkspaceStore = defineStore("documentWorkspace", () => 
     entries.value = merged;
     nextCursor.value = cursor;
     topologyRevision.value = revision;
+    // A typed host failure can arrive while the new page is in flight.
+    if (listPhase.value === "failed" || !failure.value?.code) failure.value = null;
     listPhase.value = "ready";
-    lastError.value = null;
-    lastErrorCode.value = null;
-    retryImport.value = false;
     const handles = new Set(merged.map((entry) => entry.entryHandle));
     selectedHandles.value = selected.filter((handle) => handles.has(handle));
     primaryHandle.value = primary;
@@ -166,13 +175,17 @@ export const useDocumentWorkspaceStore = defineStore("documentWorkspace", () => 
 
   function setFailed(message: string, code: string | null = null, retry = false): void {
     listPhase.value = "failed";
-    setOperationFailed(message, code, retry);
+    failure.value = { message, code, retryImport: retry };
   }
 
   function setOperationFailed(message: string, code: string | null = null, retry = false): void {
-    retryImport.value = retry;
-    lastError.value = message;
-    lastErrorCode.value = code;
+    const error = { message, code, retryImport: retry };
+    if (retry || code === "DOCUMENT_FOLDER_IMPORT_FAILED" || code === "DOCUMENT_SOURCE_TOO_LARGE"
+      || code === "DOCUMENT_IMPORT_FAILED" || code === "DOCUMENT_DROP_OBJECTS_MISSING") {
+      importFailure.value = error;
+    } else {
+      failure.value = error;
+    }
   }
 
   function removeActiveDocument(documentId: string): void {
@@ -372,9 +385,8 @@ export const useDocumentWorkspaceStore = defineStore("documentWorkspace", () => 
     nextCursor.value = null;
     topologyRevision.value = null;
     query.value = "";
-    lastError.value = null;
-    lastErrorCode.value = null;
-    retryImport.value = false;
+    failure.value = null;
+    importFailure.value = null;
     clearSelection();
     resetDiff();
   }
@@ -393,6 +405,8 @@ export const useDocumentWorkspaceStore = defineStore("documentWorkspace", () => 
     primaryEntry,
     inspectorTab,
     previewFallback,
+    failure,
+    importFailure,
     lastError,
     lastErrorCode,
     retryImport,
