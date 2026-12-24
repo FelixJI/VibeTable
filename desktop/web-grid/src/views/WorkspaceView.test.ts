@@ -5665,8 +5665,11 @@ describe("WorkspaceView", () => {
     },
   );
 
-  it.each(["success", "failure", "leave"])(
-    "settles a submitted file link through a background formula refresh (%s)", async outcome => {
+  it.each([
+    ["success", false], ["failure", false], ["leave", false],
+    ["success", true], ["failure", true], ["leave", true],
+  ] as const)(
+    "settles a submitted file link through background refreshes (%s, schema reload %s)", async (outcome, reload) => {
       const { wrapper, posted, emit, documentId } = await showFileReferences("customers", true, true);
       const original = useDocumentWorkspaceStore().primaryEntry!;
       const calls = (type: string) => posted.filter(item => item.type === type);
@@ -5699,6 +5702,17 @@ describe("WorkspaceView", () => {
       const { link } = calls(commit)[0]!.payload as { link: { linkId: string } };
       expect(link).toMatchObject({ documentId, tableId: "customers", recordId: "ordinary-row" });
       const refreshes = calls("table.selected").length;
+      const clearHistory = vi.spyOn(useHistoryStore(), "clear");
+      if (reload) {
+        emit({ type: "data.changed", payload: {
+          contractVersion: "2.0", topic: "data.changed", eventId: "external", sequence: 1,
+          occurredAt: "2026-09-09T01:00:00Z", schemaRevision: "s", dataRevision: "data_0002",
+          changeSetId: "external", tableId: "customers", recordIds: ["ordinary-row"], operation: "update",
+        } });
+        await flushPromises();
+        respond("events.reconcile", { action: "reload-schema" });
+        await flushPromises();
+      }
       for (const sequence of [12, 13]) {
         emit({ type: "task.changed", payload: { contractVersion: "2.0", topic: "task.changed",
           eventId: "backfill-" + sequence, sequence, occurredAt: "2026-07-24T08:30:00Z", taskId: "formula-" + sequence,
@@ -5721,6 +5735,7 @@ describe("WorkspaceView", () => {
       await flushPromises();
       expect(calls(commit)).toHaveLength(1);
       expect(calls("table.selected")).toHaveLength(refreshes + 1);
+      expect(clearHistory).toHaveBeenCalledTimes(reload ? 1 : 0);
       if (outcome === "leave") {
         expect(useUiStore().activeView).toBe("home");
       } else if (outcome === "failure") {

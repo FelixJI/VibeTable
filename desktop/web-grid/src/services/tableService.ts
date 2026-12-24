@@ -43,7 +43,7 @@ import {
  *
  * Call `init()` once at app boot to subscribe to inbound events.
  */
-export function useTableService(refreshProjection?: (dataOnly: boolean) => boolean): {
+export function useTableService(refreshProjection?: (reason: ProjectionRefresh) => boolean): {
   init: (onRealtimeRecovered?: TableRealtimeRecoveredHandler) => void;
   dispose: () => void;
   selectTable: (name: string) => void;
@@ -347,7 +347,7 @@ export function useTableService(refreshProjection?: (dataOnly: boolean) => boole
   }
 
   function refresh(options: TableRefreshOptions = {}): void {
-    if (refreshProjection?.(options.preserveHistory === true)) return;
+    if (refreshProjection?.(options.preserveHistory === true ? "refresh-data" : "reload-schema")) return;
     retireQueryReloads();
     const current = workspaceStore.currentTable;
     if (!current) return;
@@ -424,7 +424,7 @@ export function useTableService(refreshProjection?: (dataOnly: boolean) => boole
       completeLoad();
       if (!stillCurrent() || !tableStore.datasetReady) return "retired";
       // A failed or superseded recovery leaves the located page visible and export guarded.
-      if (!override) refreshProjection?.(false);
+      if (!override) refreshProjection?.("page-applied");
       if (!override && page.revision.databaseSessionId) confirmWriteRefresh();
       return "applied";
     } catch (error) {
@@ -482,6 +482,9 @@ export function useTableService(refreshProjection?: (dataOnly: boolean) => boole
 
   return { init, dispose, selectTable, refresh, loadNextWindow, reloadCurrentQuery };
 }
+
+/** Only the first two can be deferred. A correlated page is already in the store. */
+export type ProjectionRefresh = "refresh-data" | "reload-schema" | "page-applied";
 
 /** Outcome of a correlated reload of the currently active table query. */
 export type TableQueryReloadResult = "applied" | "retired" | "failed";

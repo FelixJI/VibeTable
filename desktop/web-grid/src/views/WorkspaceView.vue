@@ -79,7 +79,7 @@ import { useDocumentWorkspaceService } from "@/services/documentWorkspaceService
 import { usePresetVersionService } from "@/services/presetVersionService";
 import { useHostBridge } from "@/services/bridgeContext";
 import { useWorkspaceService } from "@/services/workspaceService";
-import { useTableService } from "@/services/tableService";
+import { mergeDeferredRefreshOptions, useTableService, type ProjectionRefresh, type TableRefreshOptions } from "@/services/tableService";
 import { usePasteService } from "@/services/pasteService";
 import { DataTaskCancelledError, useDataIoService } from "@/services/dataIoService";
 import { useImportManagementService } from "@/services/importManagementService";
@@ -1664,28 +1664,33 @@ function resumeFile(origin: FileReferenceOrigin): void {
   } else ui.navigate("files");
 }
 
-// Data-only refreshes clear the grid and close its record drawer. Coalesce
-// them only while a confirmed write is waiting for its receipt.
-let afterLinkWrite: { table: string; scope: string } | null = null;
+// Resetting the grid closes the drawer that owns the write receipt.
+// A later data refresh must not weaken an earlier schema invalidation.
+let afterLinkWrite: { table: string; scope: string; options: TableRefreshOptions } | null = null;
 watch(() => recordPanel.value?.sourceWritePending, pending => {
   if (pending || !afterLinkWrite) return;
-  const { table, scope } = afterLinkWrite;
+  const { table, scope, options } = afterLinkWrite;
   afterLinkWrite = null;
   if (!viewMounted || workspace.currentTable !== table || recordLinkScope.value !== scope) return;
   // A failed write normally reports inline. Keep the reason visible when
   // the deferred refresh removes the selection and closes that drawer.
   const failure = recordPanel.value?.sourceWriteError;
   if (failure && fileLink.value && contentPanel.value === "documents") message.error(failure);
-  tableService.refresh({ preserveHistory: true });
+  tableService.refresh(options);
 });
 
-function refreshReferencePage(dataOnly: boolean): boolean {
-  if (dataOnly && fileLink.value && contentPanel.value === "documents" && recordPanel.value?.sourceWritePending
-    && workspace.currentTable && recordLinkScope.value) {
-    afterLinkWrite = { table: workspace.currentTable, scope: recordLinkScope.value };
-    return true;
+function refreshReferencePage(reason: ProjectionRefresh): boolean {
+  const dataOnly = reason === "refresh-data";
+  if (reason !== "page-applied") {
+    const table = workspace.currentTable;
+    const scope = recordLinkScope.value;
+    if (table && scope && fileLink.value && contentPanel.value === "documents" && recordPanel.value?.sourceWritePending) {
+      const previous = afterLinkWrite?.table === table && afterLinkWrite.scope === scope ? afterLinkWrite.options : null;
+      afterLinkWrite = { table, scope, options: mergeDeferredRefreshOptions(previous, { preserveHistory: dataOnly }) };
+      return true;
+    }
+    afterLinkWrite = null;
   }
-  afterLinkWrite = null;
   const table = referenceGridTable.value;
   if (table === null || table !== workspace.currentTable) return false;
   if (!dataOnly) {
@@ -1801,7 +1806,7 @@ watch(recordLinkScope, () => {
 }, { flush: "sync" });
 
 function refreshContentRow(): void {
-  if (!refreshReferencePage(true)) refreshTable();
+  if (!refreshReferencePage("refresh-data")) refreshTable();
 }
 
 function refreshTable(): void {
