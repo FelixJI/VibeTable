@@ -118,6 +118,8 @@ func TestPreviewMovesPreservesBatchSourceChecks(t *testing.T) {
 		want    error
 	}{
 		{"out", nil, ErrPathInvalid},
+		// A previously chosen destination may now contain a file in its path.
+		{"intake/report.txt/sub", []MoveEntry{source}, ErrPathConflict},
 		{"../out", []MoveEntry{source}, ErrPathInvalid},
 		{"out", make([]MoveEntry, 501), ErrResourceLimit},
 		{"out", []MoveEntry{source, source}, ErrRevisionConflict},
