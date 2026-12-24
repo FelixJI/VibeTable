@@ -15,6 +15,12 @@ export interface MovePlan {
   readonly entries: readonly FileMoveEntry[];
 }
 
+export function isMoveSourceInvalid(error: unknown): boolean {
+  if (!(error instanceof Error) || !("code" in error)) return false;
+  return error.code === "filehistory.revision_conflict" || error.code === "filehistory.document_not_found"
+    || error.code === "filehistory.path_stale";
+}
+
 function transferError(error: unknown, context: Operation): string {
   const code = error instanceof Error && "code" in error ? error.code : "";
   if (context === "createFolder") {
@@ -22,14 +28,12 @@ function transferError(error: unknown, context: Operation): string {
     if (code === "filehistory.path_invalid") return t("files.folder.invalidName");
     return t("files.folder.createFailed");
   }
+  if (isMoveSourceInvalid(error)) return t("files.folder.sourceChanged");
   switch (code) {
     case "filehistory.path_conflict": return t(context === "rename" ? "files.rename.conflict" : "files.folder.conflict");
     case "filehistory.path_invalid": return t(context === "rename" ? "files.rename.invalid" : "files.transfer.failed");
     case "filehistory.move_recovery_required": return t("files.folder.recoverMove");
     case "filehistory.exclusive_move_unavailable": return t("files.folder.cannotMove");
-    case "filehistory.revision_conflict":
-    case "filehistory.document_not_found":
-    case "filehistory.path_stale": return t("files.folder.sourceChanged");
     default: return t(context === "rename" ? "files.rename.failed" : "files.transfer.failed");
   }
 }
@@ -196,8 +200,15 @@ export function useFileTransfers(blocked: () => boolean) {
   }, { flush: "sync" });
   watch(browsingFolder, () => { movePlan.value = null; }, { flush: "sync" });
 
+  function invalidateMove(plan?: MovePlan): void {
+    // A late preview from a dismissed dialog must not retire the current cut.
+    if (plan && movePlan.value !== plan) return;
+    clearCut();
+    transferMessage.value = t("files.move.sourceChanged");
+  }
+
   function reviewMove(): void {
-    if (!cutEntries.value.length || transferBusy.value || blocked() || !session.writable) return;
+    if (movePlan.value || !cutEntries.value.length || transferBusy.value || blocked() || !session.writable) return;
     moveError.value = "";
     movePlan.value = { entries: cutEntries.value, folder: folder.value };
   }
@@ -221,8 +232,12 @@ export function useFileTransfers(blocked: () => boolean) {
       clearCut();
       transferMessage.value = t("files.transfer.moveDone", { count: moved.length });
     } catch (error) {
-      if (current() && cutEntries.value === entries && error instanceof Error
-        && "code" in error && error.code === "filehistory.path_conflict") {
+      if (!current() || cutEntries.value !== entries) return;
+      if (isMoveSourceInvalid(error)) {
+        invalidateMove();
+        return;
+      }
+      if (error instanceof Error && "code" in error && error.code === "filehistory.path_conflict") {
         if (movePlan.value === plan) {
           moveError.value = t("files.move.changed");
           recheck.value++;
@@ -320,6 +335,6 @@ export function useFileTransfers(blocked: () => boolean) {
     folderOptions, folderLoadFailed, createFolder,
     renameTarget, renameError, canRename, startRename, renameFile,
     cutEntries, transferBusy, transferMessage, transfer, openWith,
-    movePlan, moveError, recheck, reviewMove, confirmMove, clearCut,
+    movePlan, moveError, recheck, reviewMove, confirmMove, invalidateMove, clearCut,
   };
 }

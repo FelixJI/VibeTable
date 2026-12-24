@@ -6,6 +6,8 @@ import (
 	"path"
 	"sort"
 	"strings"
+	"unicode"
+	"unicode/utf16"
 
 	"github.com/vibetable/vibetable/sidecar/internal/writecoordinator"
 )
@@ -100,7 +102,9 @@ func (service *Service) RenameWorkingFile(ctx context.Context, token writecoordi
 func validateMoveName(source, name string) error {
 	base := path.Base(source)
 	suffix := path.Ext(base)
-	if !validWindowsPathComponent(name) || strings.ContainsAny(name, `/\`) ||
+	// Apply the Windows component limit to the proposed name including
+	// its extension, without changing the validation of stored paths.
+	if len(utf16.Encode([]rune(name))) > 255 || !validWindowsPathComponent(name) || strings.ContainsAny(name, `/\`) ||
 		strings.TrimSpace(strings.TrimSuffix(name, suffix)) == "" || name == base || path.Ext(name) != suffix {
 		return ErrPathInvalid
 	}
@@ -118,6 +122,21 @@ type MoveTarget struct {
 	Occupied   bool   `json:"occupied"`
 }
 
+// The materializer compares disk entries with strings.EqualFold, which is
+// distinct from the uppercase key used for stored paths (e.g. K and K).
+// Map each fold cycle to its smallest rune for a single directory scan.
+func diskMoveKey(name string) string {
+	return strings.Map(func(r rune) rune {
+		for {
+			next := unicode.SimpleFold(r)
+			if next <= r {
+				return next
+			}
+			r = next
+		}
+	}, name)
+}
+
 // PreviewMoves uses a single inventory for the whole batch. Organize still
 // validates the sources under its write lock and stages exclusive moves.
 func (service *Service) PreviewMoves(folder string, entries []MoveEntry) ([]MoveTarget, error) {
@@ -131,11 +150,16 @@ func (service *Service) PreviewMoves(folder string, entries []MoveEntry) ([]Move
 	defer service.mu.RUnlock()
 	seen := make(map[string]bool, len(entries))
 	names := make(map[string]int, len(entries))
+	diskNames := make(map[string]int, len(entries))
 	for _, entry := range entries {
 		if _, err := checkedMoveSource(service.documents, seen, entry); err != nil {
 			return nil, err
 		}
-		names[strings.ToUpper(entry.destinationName())]++
+		name := entry.destinationName()
+		names[strings.ToUpper(name)]++
+		if service.materializer != nil {
+			diskNames[diskMoveKey(name)]++
+		}
 	}
 	// Only keep names in this request. A working file may not have reached
 	// the repository yet, while a deleted document can still reserve a path.
@@ -160,24 +184,27 @@ func (service *Service) PreviewMoves(folder string, entries []MoveEntry) ([]Move
 	for _, stored := range service.folders {
 		reserve(stored, true)
 	}
+	onDisk := make(map[string]bool, len(diskNames))
 	if service.materializer != nil {
 		children, err := service.materializer.moveDestinationEntries(folder)
 		if err != nil {
 			return nil, err
 		}
 		for _, child := range children {
-			key := strings.ToUpper(child.Name())
-			if names[key] != 0 {
-				busy[key] = true
+			key := diskMoveKey(child.Name())
+			if diskNames[key] != 0 {
+				onDisk[key] = true
 			}
 		}
 	}
 	targets := make([]MoveTarget, len(entries))
 	for i, entry := range entries {
-		key := strings.ToUpper(entry.destinationName())
+		name := entry.destinationName()
+		key, diskKey := strings.ToUpper(name), diskMoveKey(name)
 		targets[i] = MoveTarget{
-			DocumentID: entry.DocumentID, Duplicate: names[key] > 1,
-			Occupied: busy[key] && path.Join(folder, entry.destinationName()) != entry.ExpectedPath,
+			DocumentID: entry.DocumentID,
+			Duplicate:  names[key] > 1 || diskNames[diskKey] > 1,
+			Occupied:   (busy[key] || onDisk[diskKey]) && path.Join(folder, name) != entry.ExpectedPath,
 		}
 	}
 	return targets, nil

@@ -9,11 +9,20 @@ export function suffixOf(name: string): string {
   return dot >= 0 ? name.slice(dot) : "";
 }
 
-export function validWindowsName(name: string): boolean {
-  if (!name || /[. ]$/.test(name) || INVALID_CHARACTERS.test(name)) return false;
+/** 仅校验用户编辑的新名称。普通移动保留原文件名，不追溯限制旧名称。 */
+export function renameIssue(stem: string, suffix: string, original: string): string | null {
+  const name = stem + suffix;
+  if (!stem.trim()) return "files.rename.empty";
+  if (name === original) return "files.rename.unchanged";
+  // JS 字符串的 length 按 UTF-16 代码单元计数，包含固定后缀。
+  if (name.length > 255) return "files.rename.tooLong";
+  if (/[. ]$/.test(name) || INVALID_CHARACTERS.test(name)) return "files.rename.invalid";
   const separator = name.indexOf(".");
   const device = (separator < 0 ? name : name.slice(0, separator)).replace(/ +$/, "").toUpperCase();
-  return !RESERVED_DEVICE.test(device);
+  if (RESERVED_DEVICE.test(device)) return "files.rename.invalid";
+  if (suffixOf(name) !== suffix) return "files.rename.noNewExtension";
+  if (name.toLowerCase() === original.toLowerCase()) return "files.rename.caseOnly";
+  return null;
 }
 
 export function targetPath(folder: string, name: string): string {

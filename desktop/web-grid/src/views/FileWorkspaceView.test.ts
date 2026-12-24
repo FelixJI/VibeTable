@@ -845,19 +845,19 @@ describe("FileWorkspaceView", () => {
     wrapper.unmount();
   });
 
-  async function cutBatch(firstFolder = "东") {
+  async function cutBatch(paths = ["东/说明.TXT", "西/说明.txt", "北/报告.txt"], destination = "归档") {
     const session = useWorkspaceSessionStore();
     session.configureCapabilities(["workspace.session.v2", "fileHistory.tree.v2"]);
     session.activeWorkspaceId = "11111111-1111-4111-8111-111111111111";
     session.writable = true;
-    const files = [firstFolder + "/说明.TXT", "西/说明.txt", "北/报告.txt"].map((relativePath, n) => entry({
+    const files = paths.map((relativePath, n) => entry({
       documentId: "id-" + n, entryHandle: "file-" + n, effectiveRevisionId: "rev-" + n,
       displayName: relativePath.split("/")[1]!, relativePath, capabilities: ["unlink"],
     }));
     const clipboard = vi.spyOn(useHostBridge(), "request")
       .mockResolvedValueOnce({ count: 3 }).mockResolvedValue({ count: 1 });
     const request = vi.fn().mockImplementation(async ({ method, params }) => {
-      if (method === "fileHistory.folders") return { folders: ["归档"] };
+      if (method === "fileHistory.folders") return { folders: [destination] };
       if (method === "fileHistory.previewMoves") {
         const targets = files.map(({ documentId }, i) => ({
           documentId, duplicate: i < 2 && !params.entries[1].targetName,
@@ -882,7 +882,7 @@ describe("FileWorkspaceView", () => {
     const shortcut = (key: string) => wrapper.trigger("keydown", { key, ctrlKey: true });
     await shortcut("x");
     await flushPromises();
-    wrapper.findAllComponents(NSelect).find(s => s.classes().includes("destination-folder"))!.vm.$emit("update:value", "归档");
+    wrapper.findAllComponents(NSelect).find(s => s.classes().includes("destination-folder"))!.vm.$emit("update:value", destination);
     await flushPromises();
     // The source rows are gone. A later selection must not join the batch.
     store.setEntries([entry({ documentId: "other", entryHandle: "another", displayName: "说明.txt" })]);
@@ -930,6 +930,116 @@ describe("FileWorkspaceView", () => {
         { documentId: "id-2", expectedRevisionId: "rev-2", expectedPath: "北/报告.txt", targetName: "入库报告.txt" },
       ] } }]]);
       expect(wrapper.find('[data-testid="file-move-review"]').exists()).toBe(false);
+    } finally { wrapper.unmount(); }
+  });
+
+  it("counts UTF-16 units in edited move names and keeps the suffix at the limit", async () => {
+    const original = "档".repeat(252) + ".txt";
+    const { wrapper, shortcut, dialog, moves, submit, correct } = await cutBatch([
+      "东/" + original, "西/" + original, "北/报告.txt",
+    ]);
+    try {
+      await shortcut("v");
+      await flushPromises();
+      await correct();
+      const row = dialog().get('[data-document-id="id-1"]');
+      const stem = "报".repeat(249) + "📄";
+      await row.get("input").setValue(stem + "甲");
+      expect(row.get(".move-note").text()).toContain("255");
+      expect(row.get("input").attributes("aria-invalid")).toBe("true");
+      expect(submit().element.disabled).toBe(true);
+      await row.get("input").setValue(stem);
+      await vi.waitFor(() => expect(submit().element.disabled).toBe(false));
+      await submit().trigger("click");
+      await flushPromises();
+      const entries = moves()[0]?.[0].params.entries;
+      expect(entries[0].expectedPath).toBe("东/" + original);
+      expect(entries[0]).not.toHaveProperty("targetName");
+      expect(entries[1].targetName).toBe(stem + ".txt");
+    } finally { wrapper.unmount(); }
+  });
+
+  it("preserves repeated spaces in source, destination and occupied paths", async () => {
+    const paths = ["甲  组/报告.txt", "甲 组/报告.txt", "乙/合同  书.txt"];
+    const { wrapper, shortcut, dialog, moves, submit, correct } = await cutBatch(paths, "新  归档");
+    try {
+      await shortcut("v");
+      await flushPromises();
+      const sources = dialog().findAll(".move-path");
+      const destination = dialog().get(".move-destination strong");
+      const occupied = dialog().get('[data-document-id="id-2"] .move-note');
+      expect(sources.map(source => source.text())).toEqual(paths);
+      expect(destination.text()).toBe("新  归档");
+      expect(occupied.text()).toContain("新  归档/合同  书.txt");
+      await correct();
+      await submit().trigger("click");
+      await flushPromises();
+      expect(moves()[0]?.[0].params.entries.map((item: { expectedPath: string }) => item.expectedPath)).toEqual(paths);
+    } finally { wrapper.unmount(); }
+  });
+
+  it.each([
+    ["preview", "filehistory.document_not_found"],
+    ["confirm", "filehistory.path_stale"],
+    ["paste", "filehistory.revision_conflict"],
+  ])("retires an invalid cut after %s rejects its source", async (stage, code) => {
+    const { wrapper, shortcut, request, clipboard, moves, submit, correct } = await cutBatch(
+      stage === "paste" ? ["东/甲.txt", "西/乙.txt", "北/丙.txt"] : undefined,
+    );
+    try {
+      if (stage === "confirm") {
+        await shortcut("v");
+        await flushPromises();
+        await correct();
+      }
+      request.mockRejectedValueOnce(Object.assign(Error("private-path"), { code }));
+      if (stage === "confirm") await submit().trigger("click");
+      else await shortcut("v");
+      await flushPromises();
+      expect(wrapper.text()).toContain("重新选择并剪切");
+      expect(wrapper.text()).not.toContain("private-path");
+      expect(wrapper.find('[data-testid="file-move-review"]').exists()).toBe(false);
+      expect(document.querySelector('[data-testid="file-move-dialog"]')).toBeNull();
+
+      // A later paste reads the current system clipboard, never the retired entries.
+      await shortcut("v");
+      await flushPromises();
+      expect(clipboard.mock.calls.at(-1)?.[1]).toMatchObject({ action: "paste" });
+      expect(moves()).toHaveLength(stage === "preview" ? 0 : 1);
+    } finally { wrapper.unmount(); }
+  });
+
+  it("ignores a late source rejection after canceling a preview and cutting new files", async () => {
+    const { wrapper, shortcut, request, moves, submit } = await cutBatch();
+    try {
+      let rejectPreview!: (error: Error) => void;
+      request.mockReturnValueOnce(new Promise((_, reject) => { rejectPreview = reject; }));
+      await shortcut("v");
+      await flushPromises();
+      document.querySelector<HTMLButtonElement>('[data-testid="file-move-cancel"]')!.click();
+      await flushPromises();
+
+      const store = useDocumentWorkspaceStore();
+      store.setEntries([entry({ documentId: "fresh", entryHandle: "now", displayName: "新文件.txt",
+        effectiveRevisionId: "revision", capabilities: ["unlink"] })]);
+      store.selectAt(0);
+      await shortcut("x");
+      await flushPromises();
+      request.mockResolvedValueOnce({ targets: [{ documentId: "fresh", duplicate: false, occupied: false }] })
+        .mockResolvedValueOnce({ count: 1 });
+      const review = wrapper.get('[data-testid="file-move-review"]');
+      await review.trigger("click");
+      await review.trigger("click");
+      await flushPromises();
+      rejectPreview(Object.assign(Error("stale"), { code: "filehistory.path_stale" }));
+      await flushPromises();
+      expect(submit().element.disabled).toBe(false);
+      await submit().trigger("click");
+      await flushPromises();
+      expect(moves()).toHaveLength(1);
+      expect(moves()[0]?.[0].params.entries).toEqual([
+        { documentId: "fresh", expectedRevisionId: "revision", expectedPath: "新文件.txt" },
+      ]);
     } finally { wrapper.unmount(); }
   });
 
@@ -991,7 +1101,7 @@ describe("FileWorkspaceView", () => {
   });
 
   it("reports only documents that changed location while checking every member of the cut", async () => {
-    const { wrapper, shortcut, dialog, moves, submit, correct } = await cutBatch("归档");
+    const { wrapper, shortcut, dialog, moves, submit, correct } = await cutBatch(["归档/说明.TXT", "西/说明.txt", "北/报告.txt"]);
     try {
       await shortcut("v");
       await flushPromises();

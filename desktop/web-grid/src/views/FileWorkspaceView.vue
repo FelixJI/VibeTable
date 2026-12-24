@@ -389,7 +389,7 @@ const {
   folderOptions, folderLoadFailed, createFolder,
   renameTarget, renameError, canRename, startRename, renameFile,
   cutEntries, transferBusy, transferMessage, transfer, openWith,
-  movePlan, moveError, recheck, reviewMove, confirmMove, clearCut,
+  movePlan, moveError, recheck, reviewMove, confirmMove, invalidateMove, clearCut,
 } = useFileTransfers(() => locatingMaterial.value || store.renewingGrants);
 if (listSettings) browsingFolder.value = listSettings.folder;
 
@@ -929,7 +929,8 @@ watch(
       :can-rename="!locatingFile && canRename(menu.entry)"
       @action="(action, entry) => menu && onAction(action, entry)" @close="menu = null" />
     <DocumentMoveDialog v-if="movePlan" :plan="movePlan" :busy="transferBusy" :blocked="store.renewingGrants"
-      :error="moveError" :recheck="recheck" @edit="moveError = ''" @cancel="movePlan = null" @confirm="confirmMove" />
+      :error="moveError" :recheck="recheck" @edit="moveError = ''" @cancel="movePlan = null"
+      @source-changed="invalidateMove" @confirm="confirmMove" />
     <DocumentRenameDialog v-if="renameTarget" :relative-path="renameTarget.expectedPath"
       :busy="transferBusy" :error="renameError" @cancel="renameTarget = null" @rename="renameFile" />
     <NModal :show="folderName !== null" preset="card" class="unlink-modal" :title="t('files.folder.create')"
