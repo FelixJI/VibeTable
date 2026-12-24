@@ -161,9 +161,12 @@ function retireReturn(): void {
   browserReturn = null;
   returnPage.value = null;
 }
-function referenceSettled(anchor: ReferencePageAnchor): void {
-  if (returnPage.value === anchor) browserReturn = null;
-}
+// A read that finishes during a refresh is still behind an inert file pane.
+// Finish after rendering a usable page. A displaced selection gets a new anchor first.
+const settledPage = shallowRef<ReferencePageAnchor | null>(null);
+watch([settledPage, () => store.renewingGrants], ([page, renewing]) => {
+  if (!renewing && page && page === returnPage.value) browserReturn = null;
+}, { flush: "post" });
 function exitLocation(): void {
   retireReturn();
   emit("exitLocation");
@@ -581,14 +584,15 @@ onBeforeMount(() => {
   if (props.locatingFile || locatingMaterial.value) store.beginLoad({ clearPage: true });
   else loadBrowserPage();
   // Only a freshly selected grant may consume this trip. Ignore the outgoing stale selection.
-  if (resume) watch([() => store.primaryEntry?.documentId, () => store.renewingGrants],
-    ([current, renewing], [previous, wasRenewing]) => {
+  if (resume) watch([() => store.primaryEntry?.documentId, () => store.renewingGrants, () => store.inspectorTab],
+    ([current, renewing], [previous, wasRenewing, tab]) => {
       if (!previous || previous === current) return;
       // A background import can push the selection beyond the browser page
       // before the requested reference has arrived. Never reselect after user navigation.
       if (browserReturn === "references" && wasRenewing && !renewing && !current &&
           store.listPhase === "ready" && previous === resume.page.documentId) {
-        return locateOutsidePage(resume);
+        // Losing the grant resets inspectorTab. Keep the last tab the user saw.
+        return locateOutsidePage({ ...resume, tab });
       }
       retireReturn();
     });
@@ -819,7 +823,7 @@ watch(
         :diff-document-path="store.primaryEntry?.relativePath ?? null"
         :copy-text="copyDiffLocation"
         @tab="store.showInspector"
-        @reference-settled="referenceSettled"
+        @reference-settled="settledPage = $event"
         @locate-record="openReference"
         @refresh-documents="renewGrants()"
         @locate-material="renewGrants"

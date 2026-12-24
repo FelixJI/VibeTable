@@ -6548,7 +6548,7 @@ describe("WorkspaceView", () => {
     return { wrapper, schema, queries, scrollTo, posted, emit, page, returnB, refreshOrders };
   }
 
-  async function returnToFileReference(origin: "browser" | "pinned" | "visible") {
+  async function returnToFileReference(origin: "browser" | "pinned" | "visible", history = false) {
     const { wrapper, posted, emit, returnB } = await startOrderSearch();
     await returnB();
     const documentId = "11111111-1111-4111-8111-111111111111";
@@ -6574,6 +6574,7 @@ describe("WorkspaceView", () => {
     };
     await deliver("original", first);
     if (origin !== "pinned") await wrapper.get('[data-testid="document-row-original"]').trigger("click");
+    if (history) await wrapper.findAll(".inspector-tabs button")[1]!.trigger("click");
     const inspector = wrapper.getComponent({ name: "DocumentInspector" });
     const anchor = { workspaceScope: inspector.props("workspaceScope"), documentId,
       tableId: "orders", recordId: "B", linkId: "link-23", offset: 20 };
@@ -6593,8 +6594,10 @@ describe("WorkspaceView", () => {
       deliverNext: () => deliver("new", next) };
   }
 
-  it.each(["pending", "settled", "collapsed"])("follows a return displaced by grant renewal only during its read (%s)", async mode => {
-    const { wrapper, emit, list, links, anchor, deliverNext } = await returnToFileReference("visible");
+  it.each([
+    "pending", "links-first", "history", "preview", "settled", "collapsed",
+  ])("follows a displaced return only until its first actionable page (%s)", async mode => {
+    const { wrapper, emit, list, links, anchor, deliverNext } = await returnToFileReference("visible", mode === "preview");
     const firstRead = links()[0]!;
     expect(firstRead.payload).toMatchObject({ documentId: anchor.documentId, offset: 20 });
     const reply = async (requestId: typeof firstRead.requestId, linkId: string) => {
@@ -6606,14 +6609,23 @@ describe("WorkspaceView", () => {
     };
     if (mode === "collapsed") await wrapper.get('[data-testid="document-references-toggle"]').trigger("click");
     if (mode === "settled") await reply(firstRead.requestId, anchor.linkId);
+    if (mode === "preview" || mode === "history") {
+      expect(useDocumentWorkspaceStore().inspectorTab).not.toBe(mode);
+      await wrapper.findAll(".inspector-tabs button")[mode === "history" ? 1 : 0]!.trigger("click");
+      expect(useDocumentWorkspaceStore().inspectorTab).toBe(mode);
+    }
     emit({ type: "document.workspaceChanged", payload: { reason: "import", affectedCount: 1 } });
     await flushPromises();
     const refresh = list();
+    if (mode === "links-first") {
+      await reply(firstRead.requestId, anchor.linkId);
+      expect(wrapper.get('[data-testid="document-reference"][aria-current="true"]').element.closest("[inert]")).not.toBeNull();
+    }
     emit({ type: "document.listLoaded", requestId: refresh.requestId, payload: {
       entries: [], nextCursor: null, topologyRevision: 4,
     } });
     await flushPromises();
-    if (mode !== "pending") {
+    if (mode === "settled" || mode === "collapsed") {
       expect(list().requestId).toBe(refresh.requestId);
       expect(useDocumentWorkspaceStore().primaryEntry).toBeNull();
       return;
@@ -6623,8 +6635,11 @@ describe("WorkspaceView", () => {
     expect(useDocumentWorkspaceStore().primaryHandle).toBe("new");
     expect(links().map(item => item.payload)).toEqual([20, 20].map(offset => expect.objectContaining({ offset })));
     await reply(links()[1]!.requestId, anchor.linkId);
-    await reply(firstRead.requestId, "stale");
-    expect(wrapper.get('[data-testid="document-reference"][aria-current="true"]').attributes("data-link-id")).toBe(anchor.linkId);
+    if (mode !== "links-first") await reply(firstRead.requestId, "stale");
+    expect(useDocumentWorkspaceStore().inspectorTab).toBe(mode === "history" ? "history" : "preview");
+    const marked = wrapper.get('[data-testid="document-reference"][aria-current="true"]');
+    expect(marked.attributes("data-link-id")).toBe(anchor.linkId);
+    expect(marked.element.closest("[inert]")).toBeNull();
     expect(wrapper.find('[data-link-id="stale"]').exists()).toBe(false);
   });
 
