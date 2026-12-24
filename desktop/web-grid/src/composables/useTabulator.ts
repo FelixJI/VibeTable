@@ -4,7 +4,7 @@ import type { TabulatorFull } from "tabulator-tables";
 import { useTableStore } from "@/stores/tableStore";
 import { useWorkspaceStore } from "@/stores/workspaceStore";
 import { useWorkspaceSessionStore } from "@/stores/workspaceSessionStore";
-import { buildTabulatorColumns, createGrid } from "@/grid/createGrid";
+import { buildTabulatorColumns, createGrid, ROW_NUMBER_FIELD } from "@/grid/createGrid";
 import type { CellEditedHandler, CellValidationErrorHandler, RelationLookupGridContext } from "@/grid/createGrid";
 import type { ColumnEditSchema, ColumnSchema, LookupValueProvenance, NormalizedRelationDescriptor, TablePage } from "@/contracts";
 import type { FilterExpression, GroupCondition, SortCondition } from "@/contracts";
@@ -256,6 +256,34 @@ export function useTabulator(
     },
     { flush: "sync" },
   );
+  // Tabulator's cell navigation is bound to the whole table. Let header controls
+  // handle their own keys and let Tab continue through them to the grid body.
+  const keepHeaderNavigation = (event: KeyboardEvent) => {
+    if (event.key.startsWith("Arrow") || ["Home", "End", "Tab"].includes(event.key)) event.stopPropagation();
+  };
+
+  let awaitingKeyMove = false;
+  function prepareKeyboardRange(): boolean {
+    const grid = tabulator.value as unknown as RangeRuntime | null;
+    const range = grid?.getRanges?.().at(-1);
+    if (!grid || !range?.setBounds) return true;
+    // Removing the last range leaves Tabulator with an uninitialized start row.
+    // Anchor only on keyboard intent, before range events can select a record.
+    const row = grid.getRows?.("visible")[0];
+    const column = grid.getColumns?.().find(col => col.getField() !== ROW_NUMBER_FIELD && col.isVisible?.() !== false);
+    const cell = column && row?.getCell?.(column.getField());
+    if (!cell) return false;
+    range.setBounds(cell, cell);
+    // At an edge (e.g. Left in the first column), Tabulator paints the
+    // anchor but emits no rangeChanged. Publish only the final cell.
+    awaitingKeyMove = true;
+    queueMicrotask(() => {
+      if (awaitingKeyMove) rangeChangedHandler?.(range);
+      awaitingKeyMove = false;
+    });
+    return true;
+  }
+
   const invalidatePendingCellRanges = (event: Event) => {
     const target = event.target;
     if (!(target instanceof Element)) return;
@@ -263,7 +291,12 @@ export function useTabulator(
       if (event.isComposing || event.defaultPrevented
         || (target !== gridEl.value && !target.closest(".tabulator-tableholder"))
         || target.closest("input, textarea, select, button, [contenteditable]")
-        || !(event.key.startsWith("Arrow") || ["Home", "End", "Tab"].includes(event.key))) return;
+        || !(event.key.startsWith("Arrow") || event.key === "Tab")) return;
+      if (!hasUserRange && !prepareKeyboardRange()) {
+        // No navigable cell. Leave the browser's default Tab behaviour intact.
+        event.stopPropagation();
+        return;
+      }
     } else if (!target.closest(".tabulator-cell")) return;
     pendingCellRanges = null;
     hasUserRange = true;
@@ -345,6 +378,7 @@ export function useTabulator(
         // emit after a rebuild. Only the currently installed ranges own UI state.
         const ranges = (tabulator.value as unknown as RangeRuntime | null)?.getRanges?.() ?? [];
         if (!hasUserRange || !ranges.includes(rawRange as (typeof ranges)[number])) return;
+        awaitingKeyMove = false;
         const range = rawRange as {
           getRows?: () => Array<{ getData: () => Record<string, unknown> }>;
           getColumns?: () => Array<{ getField: () => string }>;
@@ -373,6 +407,7 @@ export function useTabulator(
       };
       eventGrid.on?.("dataLoading", dataLoadingHandler);
       tableBuiltHandler = () => {
+        gridEl.value?.querySelector<HTMLElement>(".tabulator-header")?.addEventListener("keydown", keepHeaderNavigation);
         gridReady = true;
         gridOperationsReady = true;
         finishingTableBuild = true;
@@ -506,6 +541,7 @@ export function useTabulator(
   );
 
   onBeforeUnmount(() => {
+    gridEl.value?.querySelector<HTMLElement>(".tabulator-header")?.removeEventListener("keydown", keepHeaderNavigation);
     pendingCellRanges = null;
     for (const event of ["pointerdown", "keydown"]) {
       gridEl.value?.removeEventListener(event, invalidatePendingCellRanges, true);
