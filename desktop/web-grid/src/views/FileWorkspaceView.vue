@@ -108,6 +108,7 @@ const locatedEntry = computed(() => {
       entry.status !== "active" || !entry.capabilities.includes("history")) return null;
   return entry;
 });
+const replacingGrants = computed(() => store.renewingGrants && store.phase === "loading");
 const locatingPending = computed(() => store.phase !== "failed" && (store.renewingGrants || store.phase === "loading"));
 function exitLocation(): void {
   emit("exitLocation");
@@ -527,7 +528,7 @@ watch(
       <div class="file-toolbar-actions">
         <NButton size="small" quaternary :aria-pressed="compactView" @click="compactView = !compactView">{{ t(compactView ? "files.view.details" : "files.view.compact") }}</NButton>
         <NButton quaternary size="small" :aria-label="t('files.refresh')" data-testid="document-refresh"
-          :loading="store.renewingGrants && store.phase === 'loading'" @click="requestList(); folderReload++">
+          :loading="replacingGrants" :disabled="replacingGrants" @click="requestList(); folderReload++">
           <template #icon><NIcon :size="16"><RefreshCw /></NIcon></template>
         </NButton>
         <NButton size="small" @click="service.importFiles(scope, 'folder', folder)">{{ t("files.importFolder") }}</NButton>

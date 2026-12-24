@@ -541,6 +541,51 @@ describe("FileWorkspaceView", () => {
     wrapper.unmount();
   });
 
+  it.each(["success", "failure"])("disables manual refresh only while replacing visible grants (%s)", async outcome => {
+    const original = entry({ documentId: "11111111-1111-4111-8111-111111111111",
+      entryHandle: "old", displayName: "交接.txt", capabilities: ["open"] });
+    const page = (handle: string) => ({ topologyRevision: 1, nextCursor: null, entries: [{ ...original, entryHandle: handle }] });
+    let settle!: () => void;
+    const request = vi.fn()
+      .mockResolvedValueOnce(page("old"))
+      .mockReturnValueOnce(new Promise((resolve, reject) => {
+        settle = () => outcome === "failure" ? reject(new Error("读取失败")) : resolve(page("auto"));
+      }))
+      .mockResolvedValueOnce(page("manual"));
+    setHostBridgeForTesting({ request, on: vi.fn(() => () => {}) } as unknown as HostBridge);
+    const scope = effectScope();
+    const service = scope.run(() => useDocumentWorkspaceService())!;
+    useDocumentWorkspaceStore().setQuery("交接");
+    const wrapper = mount(FileWorkspaceView, { attrs: { onIntent: service.dispatch } });
+    try {
+      await flushPromises();
+      const refresh = wrapper.get<HTMLButtonElement>('[data-testid="document-refresh"]');
+      expect(refresh.element.disabled).toBe(false);
+      service.refreshChangedDocuments();
+      await flushPromises();
+      expect(wrapper.get('[data-testid="document-row-old"]').element.closest("[inert]")).not.toBeNull();
+      expect(refresh.element.disabled).toBe(true);
+      refresh.element.click();
+      expect(request).toHaveBeenCalledTimes(2);
+      settle();
+      await flushPromises();
+      expect(refresh.element.disabled).toBe(false);
+      if (outcome === "failure") {
+        expect(wrapper.get('[data-testid="document-row-old"]').element.closest("[inert]")).not.toBeNull();
+      } else expect(wrapper.find('[data-testid="document-row-auto"]').exists()).toBe(true);
+      refresh.element.click();
+      await flushPromises();
+      expect(request).toHaveBeenCalledTimes(3);
+      expect(request.mock.calls[2]).toEqual(request.mock.calls[0]);
+      expect(request.mock.calls[2]?.[1].query.filters).toEqual([{ field: "displayName", operator: "contains", value: "交接" }]);
+      expect(wrapper.get('[data-testid="document-row-manual"]').element.closest("[inert]")).toBeNull();
+    } finally {
+      wrapper.unmount();
+      scope.stop();
+      setHostBridgeForTesting(null);
+    }
+  });
+
   it("keeps a 101-file selection visible but inoperable until all its grants are refreshed", async () => {
     const first = Array.from({ length: 100 }, (_, i) => entry({
       documentId: "11111111-1111-4111-8111-" + String(i).padStart(12, "0"),
