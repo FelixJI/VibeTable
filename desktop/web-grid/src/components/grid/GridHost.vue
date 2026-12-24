@@ -53,6 +53,7 @@ const props = defineProps<{
   onCellEdited?: CellEditedHandler;
   onValidationError?: CellValidationErrorHandler;
   insertRowDisabled?: boolean;
+  suspendRows?: boolean;
 }>();
 const emit = defineEmits<{
   selectionChange: [payload:
@@ -311,6 +312,7 @@ let locatedRowKey: string | number | null = null;
 const {
   tabulator: activeGrid, dataApplying, renderedGrid, clearHeaderFilterForMenu, preserveSelection, syncUserRange, clearUserRange,
 } = useTabulator(gridEl, {
+  suspendRows: () => !!props.suspendRows,
   onRowsRendered: grid => {
     paintLocatedRow(grid);
     presentation?.rowsRendered?.(grid);
