@@ -160,6 +160,7 @@ function host(options: {
   failLink?: string;
   open?: () => Promise<void>;
   failMutation?: string;
+  waitForMutation?: Promise<void>;
   protectTitle?: boolean;
 } = {}) {
   let currentProfile = options.profile === undefined
@@ -222,6 +223,7 @@ function host(options: {
       return { linkId: payload.linkId };
     }
     if (type === "mutation.apply") {
+      if (options.waitForMutation) await options.waitForMutation;
       if (options.failMutation) throw new Error(options.failMutation);
       const operations = payload.operations as { values: Record<string, unknown> }[];
       if (options.protectTitle && operations.some(operation => Object.hasOwn(operation.values, "title"))) {
@@ -1408,6 +1410,58 @@ describe("ContentRecordPanel", () => {
     }));
     wrapper.unmount();
   });
+
+  it.each(["absent", "restored", "newer", "reject", "other-row", "workspace"])(
+    "settles a content save against its original draft across a table reload (%s)", async order => {
+      let release!: () => void;
+      const waitForMutation = new Promise<void>(resolve => { release = resolve; });
+      const request = host({ waitForMutation, ...(order === "reject" ? { failMutation: "write rejected" } : {}) });
+      const wrapper = mountPanel({ workspaceScope: "workspace-a:1" });
+      await flushPromises();
+      const row = wrapper.props("row")!;
+      const draft = "确认过的交接说明";
+      const save = '[data-testid="content-record-save"]';
+      const newer = { ...row, body: "后续修订", __vibetableDigest: "later" };
+      await wrapper.get('[data-testid="content-edit"]').trigger("click");
+      wrapper.findAllComponents(NInput)[2]!.vm.$emit("update:value", draft);
+      await wrapper.get(save).trigger("click");
+      await wrapper.setProps({ row: null });
+      const inputs = () => wrapper.findAll<HTMLInputElement | HTMLTextAreaElement>(".content-main input, .content-main textarea");
+      expect(inputs().map(field => field.element.readOnly)).toEqual([true, true, true]);
+      if (order === "restored") await wrapper.setProps({ row: { ...row } });
+      if (order === "newer") await wrapper.setProps({ row: newer });
+      if (order === "other-row") {
+        await wrapper.setProps({ row: { ...row, rowKey: "r2" } });
+        await wrapper.setProps({ row });
+      }
+      if (order === "workspace") await wrapper.setProps({ workspaceScope: "workspace-b:2", row });
+      release();
+      await flushPromises();
+      expect(request.mock.calls.filter(([type]) => type === "mutation.apply")).toHaveLength(1);
+      if (order === "other-row" || order === "workspace") {
+        expect(wrapper.emitted("saved")).toBeUndefined();
+        expect(wrapper.text()).not.toContain(draft);
+        expect(wrapper.find(save).exists()).toBe(false);
+      } else if (order === "reject") {
+        expect(wrapper.emitted("saved")).toBeUndefined();
+        expect(wrapper.text()).toContain("write rejected");
+        expect(inputs().map(field => field.element.readOnly)).toEqual([false, false, false]);
+        await wrapper.setProps({ row });
+        expect(wrapper.findAllComponents(NInput)[2]!.props("value")).toBe(draft);
+        expect(wrapper.get(save).attributes("disabled")).toBeUndefined();
+      } else {
+        expect(wrapper.emitted("saved")).toHaveLength(1);
+        expect(wrapper.find(save).exists()).toBe(false);
+        if (order !== "newer") {
+          expect(wrapper.text()).toContain(draft);
+          await wrapper.setProps({ row: newer });
+        }
+        expect(wrapper.text()).toContain(newer.body);
+        expect(wrapper.text()).not.toContain(draft);
+      }
+      wrapper.unmount();
+    },
+  );
 
   it("keeps a recoverable draft without an actionable record during a failed or interrupted refresh", async () => {
     const request = host({ profile: { profile, revision: "profile-1" } });

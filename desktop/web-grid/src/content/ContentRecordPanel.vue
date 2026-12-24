@@ -50,14 +50,16 @@ const snapshot = ref<ContentProfileSnapshot | null>(null);
 const titleDraft = ref("");
 const summaryDraft = ref("");
 const bodyDraft = ref("");
-const committedRow = ref<Readonly<Record<string, unknown>> | null>(null);
-const committedValues = ref<Readonly<Record<string, unknown>> | null>(null);
+const committed = shallowRef<{
+  row: Readonly<Record<string, unknown>>;
+  values: Readonly<Record<string, unknown>>;
+  baseDigest: unknown;
+} | null>(null);
 const titleField = ref<string | null>(null);
 const bodyField = ref<string | null>(null);
 const summaryField = ref<string | null>(null);
 const searchableFields = ref<string[]>([]);
 let generation = 0;
-let rowGeneration = 0;
 onBeforeUnmount(() => { generation += 1; });
 
 const fields = computed<readonly FieldDefinitionV2[]>(() => schema.value?.fields ?? []);
@@ -92,7 +94,7 @@ const canLoad = computed(() => props.show && !!props.tableId && props.workspaceS
 const linkRecordId = computed(() => rowIdentity(props.row));
 const linkScope = computed(() => JSON.stringify([props.workspaceScope, props.tableId, linkRecordId.value]));
 const profile = computed(() => snapshot.value?.profile ?? null);
-const visibleRow = computed(() => committedRow.value ?? props.row);
+const visibleRow = computed(() => committed.value?.row ?? props.row);
 const recordId = computed(() => rowIdentity(visibleRow.value));
 const activeTitle = computed(() => fieldValue(profile.value?.titleFieldId));
 const activeSummary = computed(() => fieldValue(profile.value?.summaryFieldId ?? null));
@@ -237,8 +239,10 @@ async function saveRecord(): Promise<void> {
   if (!canLoad.value || saving.value || !current || !definition || !row || !id
     || !draftBase.value || draftStale.value) return;
   const request = generation;
-  const rowRequest = rowGeneration;
-  const stillCurrent = () => request === generation && rowRequest === rowGeneration;
+  // A reload can clear the row between a write and its receipt. The draft
+  // survives that gap, but not a switch to another record (even A → B → A).
+  const draft = draftBase.value;
+  const stillCurrent = () => request === generation && draft === draftBase.value;
   const values: Record<string, unknown> = {};
   for (const [fieldId, next] of [
     [current.titleFieldId, titleDraft.value],
@@ -255,7 +259,7 @@ async function saveRecord(): Promise<void> {
     draftBase.value = null;
     return;
   }
-  const digest = draftBase.value.digest;
+  const digest = draft.digest;
   saving.value = true;
   error.value = null;
   try {
@@ -268,12 +272,12 @@ async function saveRecord(): Promise<void> {
     });
     if (!stillCurrent()) return;
     const affected = receipt.affectedRows.find((row) => row.recordId === id);
-    committedValues.value = values;
-    committedRow.value = {
-      ...row,
-      ...values,
-      ...(affected ? { __vibetableDigest: affected.digest } : {}),
+    committed.value = {
+      row: { ...row, ...values, ...(affected ? { __vibetableDigest: affected.digest } : {}) },
+      values,
+      baseDigest: digest,
     };
+    reconcileCommittedRow(props.row);
     draftBase.value = null;
     emit("saved");
   } catch (cause) {
@@ -292,29 +296,30 @@ watch(() => [canLoad.value, props.workspaceScope, props.tableId], () => {
   draftBase.value = null;
   schema.value = null;
   snapshot.value = null;
-  committedRow.value = null;
-  committedValues.value = null;
+  committed.value = null;
   error.value = null;
   void load();
 }, { immediate: true });
 watch(linkRecordId, id => {
-  rowGeneration += 1;
   // A reload can temporarily remove the row. Keep the draft copyable but
   // never transfer it to another record or save without its original target.
   if (id && id !== draftBase.value?.recordId) draftBase.value = null;
 }, { flush: "sync" });
+// The receipt covers the gap while the grid still shows the pre-save row.
+// A fresh projection can arrive on either side of that receipt and may
+// already include a subsequent edit. Never cover it with our local copy.
+function reconcileCommittedRow(row: Readonly<Record<string, unknown>> | null): void {
+  const saved = committed.value;
+  if (!row || !saved) return;
+  if (rowIdentity(row) !== rowIdentity(saved.row) || row.__vibetableDigest !== saved.baseDigest
+    || Object.entries(saved.values).every(([field, value]) => row[field] === value)) {
+    committed.value = null;
+  }
+}
+
 watch(() => props.row, (row) => {
   if (!row || props.documentsOnly) return;
-  if (committedRow.value && committedValues.value) {
-    const committedId = committedRow.value.rowKey ?? committedRow.value.id;
-    const incomingId = row.rowKey ?? row.id;
-    const reflectsCommit = committedId === incomingId
-      && Object.entries(committedValues.value).every(([field, value]) => row[field] === value);
-    if (committedId !== incomingId || reflectsCommit) {
-      committedRow.value = null;
-      committedValues.value = null;
-    }
-  }
+  reconcileCommittedRow(row);
   if (!editing.value) resetDrafts();
 }, { deep: true });
 </script>
@@ -394,11 +399,11 @@ watch(() => props.row, (row) => {
               <NButton v-if="editing" size="small" type="primary" data-testid="content-record-save" :disabled="draftStale" :loading="saving" @click="saveRecord">保存记录</NButton>
             </div>
             <NAlert v-if="draftStale" type="warning">{{ t(linkRecordId ? "recordLinks.draftStale" : "recordLinks.draftUnavailable") }}</NAlert>
-            <NInput v-if="editing" v-model:value="titleDraft" size="large" />
+            <NInput v-if="editing" v-model:value="titleDraft" :readonly="saving" size="large" />
             <h1 v-else>{{ activeTitle || `记录 ${recordId}` }}</h1>
-            <NInput v-if="editing && profile.summaryFieldId" v-model:value="summaryDraft" type="textarea" :autosize="{ minRows: 2, maxRows: 5 }" />
+            <NInput v-if="editing && profile.summaryFieldId" v-model:value="summaryDraft" :readonly="saving" type="textarea" :autosize="{ minRows: 2, maxRows: 5 }" />
             <p v-else-if="activeSummary" class="content-summary">{{ activeSummary }}</p>
-            <NInput v-if="editing" v-model:value="bodyDraft" type="textarea" :autosize="{ minRows: 14, maxRows: 32 }" />
+            <NInput v-if="editing" v-model:value="bodyDraft" :readonly="saving" type="textarea" :autosize="{ minRows: 14, maxRows: 32 }" />
             <article v-else class="content-body">{{ activeBody }}</article>
 
           </template>
