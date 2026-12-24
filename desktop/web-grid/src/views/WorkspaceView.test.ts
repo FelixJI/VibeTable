@@ -5510,7 +5510,7 @@ describe("WorkspaceView", () => {
     mockTabulatorRef.current.getRanges = () => [range];
   }
 
-  async function showFileReferences(initialTable: string, restoreView = false, empty = false) {
+  async function showFileReferences(initialTable: string, restoreView = false, empty = false, multipleRows = false) {
     if (restoreView) {
       configureWorkspaceEpochPair();
       enableGridPresentation();
@@ -5543,8 +5543,8 @@ describe("WorkspaceView", () => {
     if (initialTable === "customers") {
       useTableStore().setDatasetReady({ table: "customers", columns, revision,
         rows: [{ rowKey: "ordinary-row", name: "普通记录" },
-          ...(range === undefined ? [] : [{ rowKey: "last-row", name: "另一记录" }])],
-        offset: 0, limit: 500, totalRows: range === undefined ? 1 : 2, mode: "remote" });
+          ...(multipleRows ? [{ rowKey: "last-row", name: "另一记录" }] : [])],
+        offset: 0, limit: 500, totalRows: multipleRows ? 2 : 1, mode: "remote" });
       await flushPromises();
       if (restoreView) await present("customers");
       viewQuery.replace("customers", savedView, ["name"]);
@@ -5739,7 +5739,7 @@ describe("WorkspaceView", () => {
 
   async function startFileReference(initialTable: string, restoreView = false, range?: "prior" | "new") {
     const { wrapper, posted, emit, columns, revision, viewQuery, filters, sorts, schema, present, workspace } =
-      await showFileReferences(initialTable, restoreView);
+      await showFileReferences(initialTable, restoreView, false, range !== undefined);
     if (range === "prior") {
       installOrdinaryRange();
       useRevisionHistoryStore().setSelection({ scope: "multiple" });
