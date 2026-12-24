@@ -9,7 +9,7 @@ import {
   NSelect,
   NSpin,
 } from "naive-ui";
-import type { ColumnSchema, FieldDefinitionV2, SchemaSnapshotV2 } from "@/contracts";
+import type { ColumnSchema, FieldDefinitionV2, MutationRevision, SchemaSnapshotV2 } from "@/contracts";
 import type {
   ContentProfile,
   ContentProfileSnapshot,
@@ -17,6 +17,7 @@ import type {
 import type { DocumentEntry } from "@/stores/documentWorkspaceStore";
 import type { FileRevisionTreeProjection } from "@/contracts/workspaceV2Bridge";
 import { useHostBridge } from "@/services/bridgeContext";
+import { formatProductDataRevision } from "@/services/tableService";
 import { useContentModelService } from "./contentModelService";
 import RecordLinkEditor from "./RecordLinkEditor.vue";
 import { t } from "@/i18n";
@@ -27,6 +28,7 @@ const props = defineProps<{
   primaryDisplayFieldId?: string;
   tableId: string;
   row: Readonly<Record<string, unknown>> | null;
+  rowRevision?: MutationRevision | null;
   columns: readonly ColumnSchema[];
   documents: readonly DocumentEntry[];
   documentLabels: Readonly<Record<string, string>>;
@@ -50,11 +52,12 @@ const snapshot = ref<ContentProfileSnapshot | null>(null);
 const titleDraft = ref("");
 const summaryDraft = ref("");
 const bodyDraft = ref("");
-const committed = shallowRef<{
+type ConfirmedRow = {
   row: Readonly<Record<string, unknown>>;
-  values: Readonly<Record<string, unknown>>;
-  baseDigest: unknown;
-} | null>(null);
+  revision: number | null;
+  receipt?: { values: Readonly<Record<string, unknown>>; baseDigest: unknown };
+};
+const committed = shallowRef<ConfirmedRow | null>(null);
 const titleField = ref<string | null>(null);
 const bodyField = ref<string | null>(null);
 const summaryField = ref<string | null>(null);
@@ -94,7 +97,10 @@ const canLoad = computed(() => props.show && !!props.tableId && props.workspaceS
 const linkRecordId = computed(() => rowIdentity(props.row));
 const linkScope = computed(() => JSON.stringify([props.workspaceScope, props.tableId, linkRecordId.value]));
 const profile = computed(() => snapshot.value?.profile ?? null);
-const visibleRow = computed(() => committed.value?.row ?? props.row);
+const visibleRow = computed(() => {
+  if (!props.row && !committed.value?.receipt) return null;
+  return committed.value?.row ?? props.row;
+});
 const recordId = computed(() => rowIdentity(visibleRow.value));
 const activeTitle = computed(() => fieldValue(profile.value?.titleFieldId));
 const activeSummary = computed(() => fieldValue(profile.value?.summaryFieldId ?? null));
@@ -272,12 +278,12 @@ async function saveRecord(): Promise<void> {
     });
     if (!stillCurrent()) return;
     const affected = receipt.affectedRows.find((row) => row.recordId === id);
-    committed.value = {
+    acceptConfirmedRow({
       row: { ...row, ...values, ...(affected ? { __vibetableDigest: affected.digest } : {}) },
-      values,
-      baseDigest: digest,
-    };
-    reconcileCommittedRow(props.row);
+      revision: receiptRevision(receipt.newRevision),
+      receipt: { values, baseDigest: digest },
+    });
+    reconcileCommittedRow();
     draftBase.value = null;
     emit("saved");
   } catch (cause) {
@@ -305,23 +311,43 @@ watch(linkRecordId, id => {
   // never transfer it to another record or save without its original target.
   if (id && id !== draftBase.value?.recordId) draftBase.value = null;
 }, { flush: "sync" });
-// The receipt covers the gap while the grid still shows the pre-save row.
-// A fresh projection can arrive on either side of that receipt and may
-// already include a subsequent edit. Never cover it with our local copy.
-function reconcileCommittedRow(row: Readonly<Record<string, unknown>> | null): void {
-  const saved = committed.value;
-  if (!row || !saved) return;
-  if (rowIdentity(row) !== rowIdentity(saved.row) || row.__vibetableDigest !== saved.baseDigest
-    || Object.entries(saved.values).every(([field, value]) => row[field] === value)) {
-    committed.value = null;
-  }
+
+function receiptRevision(value: string | null): number | null {
+  const revision = Number(value?.slice("data_".length));
+  return Number.isSafeInteger(revision) && revision >= 0 && formatProductDataRevision(revision) === value
+    ? revision : null;
 }
 
-watch(() => props.row, (row) => {
+// A restore can have exactly the pre-save digest. Order the receipt and
+// reads by table revision, including reads that beat the receipt. A later
+// refresh can reset the grid's revision floor, so retain the selected row.
+function acceptConfirmedRow(next: ConfirmedRow): void {
+  const previous = committed.value;
+  if (previous?.revision != null && next.revision !== null) {
+    if (next.revision < previous.revision) return;
+  } else if (previous?.receipt && !next.receipt
+    && next.row.__vibetableDigest === previous.receipt.baseDigest
+    && Object.entries(previous.receipt.values).some(([field, value]) => next.row[field] !== value)) {
+    return;
+  }
+  committed.value = next.receipt || next.revision !== null ? next : null;
+}
+
+function reconcileCommittedRow(): void {
+  const row = props.row;
   if (!row || props.documentsOnly) return;
-  reconcileCommittedRow(row);
+  if (committed.value && rowIdentity(row) !== rowIdentity(committed.value.row)) {
+    committed.value = null;
+  } else if (committed.value || (saving.value && draftBase.value)) {
+    const page = props.rowRevision;
+    const revision = page?.databaseSessionId === "pocketbase" && page.schemaRevision === schema.value?.schemaRevision
+      ? page.dataRevision : null;
+    acceptConfirmedRow({ row, revision });
+  }
   if (!editing.value) resetDrafts();
-}, { deep: true });
+}
+
+watch([() => props.row, () => props.rowRevision], reconcileCommittedRow, { deep: true });
 </script>
 
 <template>

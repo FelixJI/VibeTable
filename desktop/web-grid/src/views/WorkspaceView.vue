@@ -233,8 +233,20 @@ watch([() => workspace.currentTable, recordLinkScope], () => {
   contentRowKey.value = null;
   contentPanel.value = null;
 }, { flush: "sync" });
-const contentRow = computed(() => contentRowKey.value === null ? null
-  : tableStore.allRows.find(row => row.rowKey === contentRowKey.value) ?? null);
+// A different row's mutation can advance tableStore.revision without
+// rereading this row. Keep the record bound to its own query window.
+const contentProjection = computed(() => {
+  const key = contentRowKey.value;
+  if (key !== null) {
+    for (const page of tableStore.pages) {
+      if (page.table !== workspace.currentTable) continue;
+      const row = page.rows.find(item => item.rowKey === key);
+      if (row) return { row, revision: page.revision };
+    }
+  }
+  return null;
+});
+const contentRow = computed(() => contentProjection.value?.row ?? null);
 // A reload can briefly clear the page. Only a completed query can retire a missing selection.
 watch([contentRow, () => tableStore.loading, contentRowKey], ([row, loading]) => {
   if (!loading && !row) contentRowKey.value = null;
@@ -2394,6 +2406,7 @@ watch([() => ui.activeView, platformViewsHidden], ([view, hidden], [previous]) =
       :primary-display-field-id="relationLookup.schema?.collection === workspace.currentTable ? relationLookup.schema?.primaryDisplayFieldId : undefined"
       :table-id="workspace.currentTable ?? ''"
       :row="tableGridVisible ? contentRow : null"
+      :row-revision="tableGridVisible ? contentProjection?.revision : null"
       :columns="visibleRecordColumns"
       :documents="documentWorkspace.entries"
       :document-labels="documentWorkspace.documentLabels"

@@ -161,6 +161,7 @@ function host(options: {
   open?: () => Promise<void>;
   failMutation?: string;
   waitForMutation?: Promise<void>;
+  newRevision?: string;
   protectTitle?: boolean;
 } = {}) {
   let currentProfile = options.profile === undefined
@@ -240,7 +241,7 @@ function host(options: {
           digest: "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
         }],
         computedFields: {},
-        newRevision: "data_0002",
+        newRevision: options.newRevision ?? "data_0002",
         emittedEvents: [],
         warnings: [],
       };
@@ -1462,6 +1463,60 @@ describe("ContentRecordPanel", () => {
       wrapper.unmount();
     },
   );
+
+  it.each([
+    { order: "before", saved: "data_0002", revision: 2, next: "data_0004" },
+    { order: "after", saved: "data_10000", revision: 10000, next: "data_10002" },
+  ])("uses the original content and token restored $order the save receipt", async ({ order, saved, revision, next }) => {
+    let release!: () => void;
+    const waitForMutation = new Promise<void>(resolve => { release = resolve; });
+    const mutation = { waitForMutation, newRevision: saved };
+    const request = host(mutation);
+    const page = (dataRevision: number) => ({
+      databaseSessionId: "pocketbase", schemaRevision: definition.schemaRevision, dataRevision,
+    });
+    const wrapper = mountPanel({ rowRevision: page(revision - 1) });
+    await flushPromises();
+    const row = wrapper.props("row")!;
+    const edit = async (body: string) => {
+      await wrapper.get('[data-testid="content-edit"]').trigger("click");
+      wrapper.findAllComponents(NInput)[2]!.vm.$emit("update:value", body);
+      await wrapper.get('[data-testid="content-record-save"]').trigger("click");
+    };
+    const body = () => wrapper.get(".content-body").text();
+    const restore = () => wrapper.setProps({ row: { ...row }, rowRevision: page(revision + 1) });
+    await edit("已保存的正文");
+    await wrapper.setProps({ row: null, rowRevision: null });
+    if (order === "before") await restore();
+    release();
+    await flushPromises();
+    expect(wrapper.emitted("saved")).toHaveLength(1);
+    if (order === "after") {
+      // An older page can come back with new Lookup labels before the reread.
+      await wrapper.setProps({ row: { ...row, delivery: "新标签" }, rowRevision: page(revision - 1) });
+      expect(body()).toBe("已保存的正文");
+      await restore();
+    }
+    expect(body()).toBe(row.body);
+    // A delayed projection of the saved value cannot undo a newer restore.
+    await wrapper.setProps({
+      row: { ...row, body: "已保存的正文", __vibetableDigest: "saved" }, rowRevision: page(revision),
+    });
+    expect(body()).toBe(row.body);
+    mutation.newRevision = next;
+    const updated = "基于恢复版本的正文";
+    await edit(updated);
+    await flushPromises();
+    const writes = request.mock.calls.filter(([method]) => method === "mutation.apply");
+    expect(writes).toHaveLength(2);
+    expect(writes[1]![1].expectedDigest).toBe(row.__vibetableDigest);
+    expect(body()).toBe(updated);
+    // An inline edit updates the row without replacing its query window.
+    await wrapper.setProps({ row: { ...row, body: updated }, rowRevision: page(revision + 2) });
+    await wrapper.setProps({ row: { ...row, body: "同页单元格编辑", __vibetableDigest: "edited" } });
+    expect(body()).toBe("同页单元格编辑");
+    wrapper.unmount();
+  });
 
   it("keeps a recoverable draft without an actionable record during a failed or interrupted refresh", async () => {
     const request = host({ profile: { profile, revision: "profile-1" } });
