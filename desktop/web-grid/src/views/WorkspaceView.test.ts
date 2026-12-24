@@ -6284,7 +6284,7 @@ describe("WorkspaceView", () => {
     setWorkspaceV2UiPort({ request: vi.fn(async () => ({ status: "current", hit })) } as unknown as WorkspaceV2UiPort);
     useUiStore().navigate("search");
     await flushPromises();
-    const scrollTo = vi.fn(async () => undefined);
+    const scrollTo = vi.fn(async (_position: string, _ifVisible: boolean) => undefined);
     mockTabulatorRef.current.getRows = () => [{
       getIndex: () => "B", getData: () => ({ rowKey: "B" }), scrollTo, getElement: () => document.createElement("div"),
     }];
@@ -6298,13 +6298,58 @@ describe("WorkspaceView", () => {
       expect(exact?.requestId).toBeTruthy();
       expect(exact?.payload).toMatchObject({ query: { filters: [{ field: "id", value: "B" }], limit: 1 } });
     }
-    const returnB = async () => {
-      emit({ type: "table.pageLoaded", requestId: exact!.requestId,
+    const returnB = async (request = exact!) => {
+      emit({ type: "table.pageLoaded", requestId: request.requestId,
         payload: { ...page, rows: [page.rows[1]!], limit: 1, totalRows: 1 } });
       await flushPromises();
     };
-    return { wrapper, schema, queries, scrollTo, posted, emit, page, returnB };
+    const refreshOrders = async () => {
+      emit({ type: "data.changed", payload: {
+        contractVersion: "2.0", topic: "data.changed", eventId: "order-update", sequence: 1,
+        occurredAt: "2026-09-09T01:00:00Z", schemaRevision: "s", dataRevision: "data_0002",
+        changeSetId: "external", tableId: "orders", recordIds: ["A"], operation: "update",
+      } });
+      await flushPromises();
+      const reconcile = posted.filter(item => item.type === "events.reconcile").at(-1)!;
+      emit({ type: "events.reconcile", requestId: reconcile.requestId, payload: { action: "refresh-data" } });
+      await flushPromises();
+      useRelationLookupStore().schema = schema;
+      await flushPromises();
+    };
+    return { wrapper, schema, queries, scrollTo, posted, emit, page, returnB, refreshOrders };
   }
+
+  it("opens the originally requested content once when a data refresh supersedes the first search read", async () => {
+    const { wrapper, queries, scrollTo, emit, returnB, refreshOrders } = await startOrderSearch();
+    await refreshOrders();
+    expect(queries()).toHaveLength(2);
+    expect(queries()[1]?.payload).toEqual(queries()[0]?.payload);
+    emit({ type: "operation.failed", requestId: queries()[0]!.requestId,
+      payload: { operation: "query", code: "QUERY_CANCELLED", message: "查询被接替" } });
+    await returnB(queries()[1]!);
+    expect(wrapper.getComponent(ContentRecordPanel).props()).toMatchObject({ show: true, row: { rowKey: "B" } });
+    expect(scrollTo.mock.calls.filter(([position]) => position === "center")).toEqual([["center", true]]);
+  });
+
+  it("preserves a multi-field selection without repeating navigation after a background read", async () => {
+    const { wrapper, queries, scrollTo, returnB, refreshOrders } = await startOrderSearch();
+    await returnB();
+    const panel = wrapper.getComponent(ContentRecordPanel);
+    panel.vm.$emit("close");
+    await flushPromises();
+    wrapper.getComponent(GridHost).vm.$emit("selectionChange", { scope: "multiple", rowKey: "B" });
+    await flushPromises();
+    const toolbar = wrapper.getComponent(AppToolbar);
+    expect(toolbar.props("historyDisabled")).toBe(true);
+    await refreshOrders();
+    expect(queries()).toHaveLength(2);
+    await returnB(queries()[1]!);
+    expect(useRevisionHistoryStore().selection.scope).toBe("multiple");
+    expect(toolbar.props("historyDisabled")).toBe(true);
+    expect(toolbar.props("recordDocumentsEnabled")).toBe(true);
+    expect(panel.props("show")).toBe(false);
+    expect(scrollTo.mock.calls.filter(([position]) => position === "center")).toEqual([["center", true]]);
+  });
 
   it.each(["field manager", "workspace center"])("retires a search when the user enters the %s", async destination => {
     const { wrapper, returnB, scrollTo, posted } = await startOrderSearch();
@@ -6343,8 +6388,8 @@ describe("WorkspaceView", () => {
     expect(useRevisionHistoryStore().selection).toMatchObject({ scope: "row", itemId: "C" });
   });
 
-  it("guards export until the ordinary page actually replaces a searched record after a keyword change", async () => {
-    const { wrapper, queries, returnB, page, posted, emit } = await startOrderSearch();
+  it.each(["manual", "background"])("guards export until the ordinary keyword page replaces a searched record on %s retry", async retry => {
+    const { wrapper, queries, returnB, page, posted, emit, refreshOrders } = await startOrderSearch();
     await returnB();
     const panel = wrapper.getComponent(ContentRecordPanel);
     expect(panel.props()).toMatchObject({ show: true, row: { rowKey: "B" } });
@@ -6365,8 +6410,10 @@ describe("WorkspaceView", () => {
     await flushPromises();
     expect(useTableStore().allRows.map(row => row.rowKey)).toEqual(["B"]);
     expect(guarded()).toBe(true);
-    await wrapper.get(exit).trigger("click");
+    if (retry === "background") await refreshOrders();
+    else await wrapper.get(exit).trigger("click");
     await flushPromises();
+    expect(wrapper.getComponent(AppToolbar).props("recordDocumentsEnabled")).toBe(false);
     expect(queries()[1]?.requestId).toBeTruthy();
     expect(queries()[1]?.payload).toMatchObject({ query: { keyword: "C", limit: 500 } });
     expect(guarded()).toBe(true);

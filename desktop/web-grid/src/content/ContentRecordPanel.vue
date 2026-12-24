@@ -100,6 +100,7 @@ const activeBody = computed(() => fieldValue(profile.value?.bodyFieldId));
 // A Lookup refresh can project the same row again while the user is typing.
 // Bind the draft to the content and concurrency token seen at edit time.
 const recordContent = computed(() => ({
+  recordId: linkRecordId.value,
   title: activeTitle.value, summary: activeSummary.value, body: activeBody.value,
   digest: visibleRow.value?.__vibetableDigest,
 }));
@@ -108,7 +109,8 @@ const editing = computed(() => draftBase.value !== null);
 const draftStale = computed(() => {
   const base = draftBase.value;
   const current = recordContent.value;
-  return !!base && (base.title !== current.title || base.summary !== current.summary
+  return !!base && (!current.recordId || base.recordId !== current.recordId
+    || base.title !== current.title || base.summary !== current.summary
     || base.body !== current.body || base.digest !== current.digest);
 });
 const documentTitle = computed(() => {
@@ -295,9 +297,11 @@ watch(() => [canLoad.value, props.workspaceScope, props.tableId], () => {
   error.value = null;
   void load();
 }, { immediate: true });
-watch(linkRecordId, () => {
+watch(linkRecordId, id => {
   rowGeneration += 1;
-  draftBase.value = null;
+  // A reload can temporarily remove the row. Keep the draft copyable but
+  // never transfer it to another record or save without its original target.
+  if (id && id !== draftBase.value?.recordId) draftBase.value = null;
 }, { flush: "sync" });
 watch(() => props.row, (row) => {
   if (!row || props.documentsOnly) return;
@@ -326,7 +330,7 @@ watch(() => props.row, (row) => {
     <NDrawerContent closable :title="documentsOnly ? t('recordLinks.title') : profile ? '内容记录' : '配置内容记录'">
       <NSpin v-if="loading" class="content-loading" />
       <NAlert v-if="error" type="error" class="content-alert">{{ error }}</NAlert>
-      <NAlert v-if="canLoad && !visibleRow" type="info" data-testid="content-select-record">{{ t("recordLinks.selectOne") }}</NAlert>
+      <NAlert v-if="canLoad && !visibleRow && !editing" type="info" data-testid="content-select-record">{{ t("recordLinks.selectOne") }}</NAlert>
       <section v-if="documentsOnly && canLoad && linkRecordId" class="document-target" data-testid="record-document-target">
         <span>{{ schema?.displayName || tableId }}</span>
         <strong :title="documentTitle">{{ documentTitle || t("views.recordFallback", { id: linkRecordId }) }}</strong>
@@ -384,12 +388,12 @@ watch(() => props.row, (row) => {
           </a>
         </aside>
         <main class="content-main">
-          <template v-if="visibleRow">
-            <div v-if="linkRecordId" class="content-actions">
+          <template v-if="visibleRow || editing">
+            <div v-if="linkRecordId || editing" class="content-actions">
               <NButton size="small" data-testid="content-edit" :disabled="saving" @click="toggleEditing">{{ editing ? '取消编辑' : '编辑内容' }}</NButton>
               <NButton v-if="editing" size="small" type="primary" data-testid="content-record-save" :disabled="draftStale" :loading="saving" @click="saveRecord">保存记录</NButton>
             </div>
-            <NAlert v-if="draftStale" type="warning">{{ t("recordLinks.draftStale") }}</NAlert>
+            <NAlert v-if="draftStale" type="warning">{{ t(linkRecordId ? "recordLinks.draftStale" : "recordLinks.draftUnavailable") }}</NAlert>
             <NInput v-if="editing" v-model:value="titleDraft" size="large" />
             <h1 v-else>{{ activeTitle || `记录 ${recordId}` }}</h1>
             <NInput v-if="editing && profile.summaryFieldId" v-model:value="summaryDraft" type="textarea" :autosize="{ minRows: 2, maxRows: 5 }" />
@@ -400,7 +404,7 @@ watch(() => props.row, (row) => {
           </template>
         </main>
       </section>
-      <NAlert v-if="canLoad && visibleRow && !linkRecordId" type="info">{{ t("recordLinks.recordUnavailable") }}</NAlert>
+      <NAlert v-if="canLoad && visibleRow && !linkRecordId && !editing" type="info">{{ t("recordLinks.recordUnavailable") }}</NAlert>
       <RecordLinkEditor v-if="canLoad && linkRecordId" :key="linkScope"
         :table-id="tableId" :record-id="linkRecordId" :document-labels="documentLabels" :file-projection="documents"
         :revision-trees="revisionTrees" @open-document="(...args) => emit('openDocument', ...args)"
