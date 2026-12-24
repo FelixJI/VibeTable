@@ -22,9 +22,9 @@ const INVALID_CHARACTERS = /[\u0000-\u001f<>:"|?*]|[/\\]/u;
 const RESERVED_DEVICE = /^(?:CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|COM[1-9¹²³]|LPT[1-9¹²³])$/u;
 
 function suffixOf(name: string): string {
-  // 只把最后一个点且其前有字符的后缀当作扩展名，所以 ".env" 没有扩展名。
+  // 与文件投影和宿主保持一致，".json" 本身也是后缀。
   const dot = name.lastIndexOf(".");
-  return dot > 0 ? name.slice(dot) : "";
+  return dot >= 0 ? name.slice(dot) : "";
 }
 
 function validWindowsName(name: string): boolean {

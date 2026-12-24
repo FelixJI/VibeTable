@@ -321,7 +321,9 @@ function fileShortcut(event: KeyboardEvent): void {
 function onAction(action: DocumentMenuAction, entry: DocumentEntry): void {
   menu.value = null;
   if (action === "rename") {
-    if (!props.locatingFile && canRename(entry)) startRename(entry);
+    if (props.locatingFile || locatingMaterial.value || renewingGrants.value) return;
+    if (!session.writable) transferMessage.value = t("files.rename.readOnly");
+    else if (canRename(entry)) startRename(entry);
   } else if (action === "copy" || action === "cut" || action === "paste" || action === "export") {
     transfer(action, entry);
   } else if (action === "preview" && !entry.capabilities.includes("preview") && entry.capabilities.includes("inlinePreview")) {

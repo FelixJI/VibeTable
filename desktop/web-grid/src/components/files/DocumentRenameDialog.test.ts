@@ -87,25 +87,29 @@ describe("DocumentRenameDialog", () => {
     expect(wrapper.emitted("rename")).toEqual([["index.ts"]]);
   });
 
-  it("treats a single-dot hidden name as extension-less: .local stays legal, env.local adds a suffix", async () => {
-    const wrapper = await mountDialog({ relativePath: "config/.env" });
-    expect(input().value).toBe(".env");
-    expect(find("document-rename-extension")).toBeNull();
-    expect(feedbackText()).toBeNull();
-
-    await type(".local");
-    expect(feedbackText()).toBeNull();
-    expect(isDisabled("document-rename-confirm")).toBe(false);
-
-    await type("env.local");
-    expect(feedbackText()).toContain("没有扩展名");
+  it("locks even a leading dot extension so revision copies keep their file type", async () => {
+    const wrapper = await mountDialog({ relativePath: "config/.json" });
+    expect(input().value).toBe("");
+    expect(el("document-rename-extension").textContent).toBe(".json");
     expect(isDisabled("document-rename-confirm")).toBe(true);
+    await type("开发");
     el("document-rename-confirm").click();
-    expect(wrapper.emitted("rename")).toBeUndefined();
+    expect(wrapper.emitted("rename")).toEqual([["开发.json"]]);
+  });
 
-    await type("envrc");
+  it("does not turn an extensionless file into a dotfile or add a regular suffix", async () => {
+    const wrapper = await mountDialog({ relativePath: "README" });
+    expect(find("document-rename-extension")).toBeNull();
+    for (const name of [".pdf", "env.local"]) {
+      await type(name);
+      expect(feedbackText()).toContain("没有扩展名");
+      expect(isDisabled("document-rename-confirm")).toBe(true);
+      el("document-rename-confirm").click();
+    }
+    expect(wrapper.emitted("rename")).toBeUndefined();
+    await type("说明");
     el("document-rename-confirm").click();
-    expect(wrapper.emitted("rename")).toEqual([["envrc"]]);
+    expect(wrapper.emitted("rename")).toEqual([["说明"]]);
   });
 
   it("rejects separators, traversal, reserved devices and control characters like the server", async () => {

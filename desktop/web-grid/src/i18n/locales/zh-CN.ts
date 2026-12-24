@@ -265,6 +265,7 @@ export const messages: Record<string, string> = {
   "files.unlink.title": "将文件移入回收站？",
   "files.unlink.hint": "当前文件会从工作区移除，但版本历史会按保留策略保存，可通过版本与恢复找回。",
   "files.unlink.confirm": "移入回收站",
+  "files.rename.readOnly": "工作区只读，无法重命名文件。",
   "files.rename.action": "重命名",
   "files.rename.title": "重命名文件",
   "files.rename.path": "原相对路径",

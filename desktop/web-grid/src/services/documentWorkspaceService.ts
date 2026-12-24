@@ -2,7 +2,7 @@ import { getCurrentScope, onScopeDispose, watch } from "vue";
 import { parseDocumentDiffSessionResult, parseDocumentDiffChangePageResult, parseDocumentDiffExportResult } from "@/contracts/documentDiffV2";
 import type { DocumentDiffReportFormat } from "@/contracts/documentDiffV2";
 import { BridgeOperationError, BridgeTimeoutError } from "@/bridge/hostBridge";
-import { parseDocumentPage } from "@/contracts/documentListPage";
+import { parseDocumentPage, type DocumentEntry } from "@/contracts/documentListPage";
 import { t } from "@/i18n";
 import { useDocumentWorkspaceStore } from "@/stores/documentWorkspaceStore";
 import { registerWorkspaceEpochReset } from "@/stores/workspaceSessionStore";
@@ -176,6 +176,37 @@ export function useDocumentWorkspaceService(): {
     }
   }
 
+  // A fresh first page retires every old handle. Reacquire the previously
+  // loaded pages with fresh cursors, then rebind the selection once, by UUID.
+  async function readList(
+    intent: Extract<DocumentWorkspaceIntent, { type: "document.listRequested" }>,
+    pages: number,
+    isCurrent: () => boolean,
+  ) {
+    let query = intent.query;
+    let revision: number | undefined;
+    const entries: DocumentEntry[] = [];
+    for (let page = 1; ; page++) {
+      const raw = await bridge.request(intent.type, { scope: intent.scope, authority: "workspace", query });
+      if (!isCurrent()) return null;
+      const payload = parseDocumentPage(raw);
+      if (!payload || (revision !== undefined && revision !== payload.topologyRevision)) {
+        throw new Error(t("files.list.invalid"));
+      }
+      if (pages === 1) return payload;
+      revision = payload.topologyRevision;
+      entries.push(...payload.entries);
+      if (!payload.nextCursor || page >= pages) {
+        if (new Set(entries.map(item => item.documentId)).size !== entries.length
+          || new Set(entries.map(item => item.entryHandle)).size !== entries.length) {
+          throw new Error(t("files.list.invalid"));
+        }
+        return { ...payload, entries };
+      }
+      query = { ...query, cursor: payload.nextCursor };
+    }
+  }
+
   async function execute(intent: DocumentWorkspaceIntent, preserveSelection = false): Promise<void> {
     // A disposed instance never starts host work again.
     if (disposed) return;
@@ -195,23 +226,19 @@ export function useDocumentWorkspaceService(): {
           const isCurrent = () => generation === listGeneration && term === store.query.trim();
           if (store.phase !== "loading") store.beginLoad();
           if (intent.query.cursor === null) store.nextCursor = null;
-          let raw: unknown;
+          const pages = preserveSelection && intent.scope.kind === "global" && store.selectedHandles.length
+            && intent.query.limit > 0 ? Math.max(1, Math.ceil(store.entries.length / intent.query.limit)) : 1;
+          let payload;
           try {
-            raw = await bridge.request(intent.type, {
-              scope: intent.scope,
-              authority: "workspace",
-              query: intent.query,
-            });
+            payload = await readList(intent, pages, isCurrent);
           } catch (error) {
-            if (isCurrent()) store.setFailed(error instanceof Error ? error.message : String(error));
+            if (isCurrent()) {
+              if (pages > 1) store.beginLoad({ clearPage: true });
+              store.setFailed(error instanceof Error ? error.message : String(error));
+            }
             return;
           }
-          if (!isCurrent()) return;
-          const payload = parseDocumentPage(raw);
-          if (!payload) {
-            store.setFailed(t("files.list.invalid"));
-            return;
-          }
+          if (!payload || !isCurrent()) return;
           const operationError = store.lastErrorCode ? { code: store.lastErrorCode, message: store.lastError, retryImport: store.retryImport } : null;
           store.setPage(
             payload.entries,
@@ -350,10 +377,7 @@ export function useDocumentWorkspaceService(): {
       type: "document.listRequested",
       scope: lastScope,
       authority: "workspace",
-      // A change notice only resets pagination to the first page. It reuses
-      // the last real list intent's complete query so a successful change
-      // never silently drops the user's active filters, and it creates no
-      // second query authority of its own.
+      // Restart with the same filters; cursors from the old topology are stale.
       query: lastListQuery === null
         ? defaultDocumentQuery(store.query)
         : { ...lastListQuery, cursor: null },

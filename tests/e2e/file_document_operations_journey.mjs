@@ -247,6 +247,35 @@ async function confirm(page, recorder, helpers, change, action, sourcePath, docu
   return reply.result.document;
 }
 
+async function renameOnLoadedPage(page, recorder, helpers, entries) {
+  const last = entries.at(-1);
+  const { dir, name, ext } = path.posix.parse(last.relativePath);
+  const renamed = path.posix.join(dir, `已归档.${name}${ext}`);
+  const row = relativePath => page.locator(`.document-row[data-path="${relativePath}"]`);
+  const change = async (from, stem, to) => {
+    const oldHandle = await row(from).getAttribute("data-testid");
+    await row(from).press("F2");
+    const input = page.getByTestId("document-rename-input").locator("input");
+    await input.fill(stem);
+    await input.press("Enter");
+    await page.getByTestId("document-rename-dialog").waitFor({ state: "detached" });
+    await page.getByTestId(oldHandle).waitFor({ state: "detached" });
+    const selected = await page.locator('.document-row[aria-selected="true"]').evaluateAll(
+      rows => rows.map(item => item.getAttribute("data-path")));
+    const heading = await page.locator(".document-inspector .inspector-heading strong").allInnerTexts();
+    const count = await page.locator(".document-row").count();
+    recorder.check("renaming the last loaded file keeps its page and inspector on the same document",
+      count === entries.length && isDeepStrictEqual(selected, [to])
+        && heading.includes(path.posix.basename(to)), { count, selected, heading, to });
+    const current = (await query(page, helpers)).documents.find(item => item.documentId === last.documentId);
+    recorder.check("the renamed page-two document retains its effective revision",
+      current?.relativePath === to && current.effectiveRevisionId === last.effectiveRevisionId);
+  };
+  await row(last.relativePath).click();
+  await change(last.relativePath, `已归档.${name}`, renamed);
+  await change(renamed, name, last.relativePath);
+}
+
 async function renameInPlace(page, recorder, helpers, fixture, left, right) {
   const before = await tree(page, helpers, right.documentId);
   const row = await refreshRow(page, right.relativePath);
@@ -337,6 +366,7 @@ export async function runFileDocumentOperationsJourney(page, recorder, runtime, 
   const right = all.documents.find(item => item.relativePath === "right/same-name.txt");
   recorder.check("same basename with different contents creates separate identities",
     left.documentId !== right.documentId && left.effectiveRevisionId !== right.effectiveRevisionId);
+  await renameOnLoadedPage(page, recorder, helpers, entries);
   for (const item of fixtures) await bytes(recorder, fixture, item.relativePath, item.text);
 
   const at = relativePath => all.documents.find(item => item.relativePath === relativePath);

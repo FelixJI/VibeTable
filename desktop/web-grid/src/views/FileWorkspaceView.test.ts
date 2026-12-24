@@ -289,6 +289,8 @@ describe("FileWorkspaceView", () => {
       session.writable = false;
       await press();
       expect(dialog.find('[data-testid="document-rename-dialog"]').exists()).toBe(false);
+      expect(wrapper.text()).toContain("工作区只读，无法重命名文件");
+      expect(request.mock.calls.some(([action]) => action.method === "fileHistory.organize")).toBe(false);
       session.writable = true;
       store.selectAllVisible();
       await press();

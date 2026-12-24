@@ -265,6 +265,7 @@ export const messages: Record<string, string> = {
   "files.unlink.title": "Move this file to trash?",
   "files.unlink.hint": "The current file will leave the workspace, while its version history remains recoverable under the retention policy.",
   "files.unlink.confirm": "Move to trash",
+  "files.rename.readOnly": "This workspace is read-only. You cannot rename files.",
   "files.rename.action": "Rename",
   "files.rename.title": "Rename file",
   "files.rename.path": "Original relative path",

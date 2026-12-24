@@ -12,7 +12,7 @@ func TestRenameChangesOnlyTheNameOfTheWorkingFile(t *testing.T) {
 	for _, tc := range []struct{ source, name, target string }{
 		{"交接/扫描件 01.txt", "技术协议.盖章件.txt", "交接/技术协议.盖章件.txt"},
 		{"README", "说明", "说明"},
-		{".env", ".local", ".local"},
+		{".env", "开发.env", "开发.env"},
 	} {
 		t.Run(tc.source, func(t *testing.T) {
 			f := newTopologyFixture(t)
@@ -41,8 +41,32 @@ func TestRenameChangesOnlyTheNameOfTheWorkingFile(t *testing.T) {
 			if err != nil || len(page.Documents) != 1 || page.Documents[0].DocumentID != entry.DocumentID || page.Documents[0].DisplayName != tc.name {
 				t.Fatalf("wrong file projection: %+v, %v", page, err)
 			}
-			if err := f.service.RenameWorkingFile(t.Context(), f.token, entry, "旧请求"+fileSuffix(tc.name)); !errors.Is(err, ErrPathStale) {
+			if err := f.service.RenameWorkingFile(t.Context(), f.token, entry, "旧请求"+filepath.Ext(tc.name)); !errors.Is(err, ErrPathStale) {
 				t.Fatalf("old path was not retired: %v", err)
+			}
+		})
+	}
+}
+
+func TestRenamePreservesLeadingDotExtensions(t *testing.T) {
+	for _, tc := range []struct{ source, name string }{
+		{"README", ".pdf"},
+		{".json", ".env"},
+		{".json", "README"},
+	} {
+		t.Run(tc.source+" to "+tc.name, func(t *testing.T) {
+			f := newTopologyFixture(t)
+			first := f.importFile(t, testDocumentOne, tc.source)
+			entry := MoveEntry{DocumentID: testDocumentOne, ExpectedRevisionID: first.Revision.RevisionID, ExpectedPath: tc.source}
+			before, version := f.service.Head()
+			if err := f.service.RenameWorkingFile(t.Context(), f.token, entry, tc.name); !errors.Is(err, ErrPathInvalid) {
+				t.Fatalf("changed extension: %v", err)
+			}
+			if after, current := f.service.Head(); after != before || current != version {
+				t.Fatal("rejected rename published a change")
+			}
+			if _, err := os.Stat(filepath.Join(f.materializer.filesRoot, tc.source)); err != nil {
+				t.Fatal(err)
 			}
 		})
 	}

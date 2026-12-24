@@ -88,9 +88,9 @@ func (service *Service) RenameWorkingFile(ctx context.Context, token writecoordi
 		return err
 	}
 	base := path.Base(entry.ExpectedPath)
-	suffix := fileSuffix(base)
+	suffix := path.Ext(base)
 	if !validWindowsPathComponent(name) || strings.ContainsAny(name, `/\`) ||
-		strings.TrimSpace(strings.TrimSuffix(name, suffix)) == "" || name == base || fileSuffix(name) != suffix {
+		strings.TrimSpace(strings.TrimSuffix(name, suffix)) == "" || name == base || path.Ext(name) != suffix {
 		return ErrPathInvalid
 	}
 	if strings.EqualFold(name, base) {
@@ -101,13 +101,6 @@ func (service *Service) RenameWorkingFile(ctx context.Context, token writecoordi
 		folder = ""
 	}
 	return service.organize(ctx, token, folder, []MoveEntry{entry}, name)
-}
-
-func fileSuffix(name string) string {
-	if dot := strings.LastIndexByte(name, '.'); dot > 0 {
-		return name[dot:]
-	}
-	return ""
 }
 
 func (service *Service) organize(ctx context.Context, token writecoordinator.Token, folder string, entries []MoveEntry, renameTo string) error {
