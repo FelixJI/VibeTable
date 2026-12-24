@@ -77,6 +77,64 @@ it.each(["visible", "pending"])("forgets a %s range for a new record choice with
   await chooseB();
 });
 
+it.each([
+  { rows: leases, key: "ArrowDown", code: 40, field: "title" },
+  { rows: [entry], key: "ArrowRight", code: 39, field: "notes" },
+  { rows: [entry], key: "ArrowLeft", code: 37, field: "title" },
+])("navigates with $key after retiring a range without a data reload", async ({ rows, key, code, field }) => {
+  const { change, host, clearUserRange } = await mountLeases(rows);
+  const last = host.querySelectorAll<HTMLElement>('.tabulator-cell[tabulator-field="title"]')[rows.length - 1]!;
+  last.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true }));
+  last.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+  last.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+  await vi.waitFor(() => expect(change).toHaveBeenLastCalledWith({ rowKeys: [rows.at(-1)!.rowKey], fields: ["title"] }));
+  change.mockClear();
+  clearUserRange();
+  const holder = host.querySelector<HTMLElement>(".tabulator-tableholder")!;
+  holder.focus();
+  await flushPromises();
+  expect(change).not.toHaveBeenCalled();
+  holder.dispatchEvent(new KeyboardEvent("keydown", { key, keyCode: code, bubbles: true, cancelable: true }));
+  holder.dispatchEvent(new KeyboardEvent("keyup", { key, keyCode: code, bubbles: true }));
+  await vi.waitFor(() => expect(change).toHaveBeenLastCalledWith({ rowKeys: ["lease-b"], fields: [field] }));
+});
+
+it("lets Tab leave the header without moving the cell range or converting it to a record", async () => {
+  const { change, host, clearUserRange } = await mountLeases(leases);
+  const header = host.querySelector<HTMLElement>(".tabulator-header")!;
+  for (const cleared of [false, true]) {
+    if (cleared) clearUserRange();
+    header.focus();
+    expect(header.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true }))).toBe(true);
+    header.dispatchEvent(new KeyboardEvent("keyup", { key: "Tab", bubbles: true }));
+  }
+  await flushPromises();
+  expect(change).not.toHaveBeenCalled();
+});
+
+it("skips hidden fields when restarting keyboard navigation and leaves an empty grid alone", async () => {
+  const { change, host, clearUserRange, view, update, grid } = await mountLeases(leases);
+  await applyDataSourceView(view, {
+    columns: [{ name: "title", visible: false }, { name: "notes" }],
+    layout: "table", search: "", sorts: [], filters: [],
+  });
+  const holder = host.querySelector<HTMLElement>(".tabulator-tableholder")!;
+  const down = () => {
+    holder.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }));
+    holder.dispatchEvent(new KeyboardEvent("keyup", { key: "ArrowDown", bubbles: true }));
+  };
+  clearUserRange();
+  down();
+  await vi.waitFor(() => expect(change).toHaveBeenLastCalledWith({ rowKeys: ["lease-b"], fields: ["notes"] }));
+  update([]);
+  await vi.waitFor(() => expect(grid.value?.getRows("active")).toHaveLength(0));
+  clearUserRange();
+  change.mockClear();
+  down();
+  await flushPromises();
+  expect(change).not.toHaveBeenCalled();
+});
+
 it("keeps automatic first cells out of record selection when a filtered row returns", async () => {
   const { change, chooseB, grid, update } = await mountLeases([entry]);
   await chooseB();

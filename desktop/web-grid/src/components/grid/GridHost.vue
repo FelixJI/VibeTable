@@ -611,7 +611,9 @@ function onGridPointerDown(event: PointerEvent): void {
 function onGridKeyDown(event: KeyboardEvent): void {
   if (event.isComposing || event.defaultPrevented || (event.target instanceof Element
     && event.target.closest(".tabulator-header, input, textarea, select, button, [contenteditable]"))) return;
-  if (event.key.startsWith("Arrow") || ["Home", "End", "Tab"].includes(event.key)) clearLocatedRow();
+  // Tabbing through the surrounding region does not change the located record.
+  if ((event.key.startsWith("Arrow") || event.key === "Tab") && event.target instanceof Element
+    && (event.target === gridEl.value || event.target.closest(".tabulator-tableholder"))) clearLocatedRow();
   const located = resolveKeyboardCell(event.target);
   if (!located) return;
 

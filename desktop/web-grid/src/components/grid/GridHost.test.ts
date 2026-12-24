@@ -95,6 +95,8 @@ describe("GridHost history selection", () => {
       const marked = () => wrapper.vm.renderedGrid?.getRows?.()[0]?.getElement?.();
       const original = marked();
       expect(original?.matches('.tabulator-row.vt-row-selected[aria-selected="true"]')).toBe(true);
+      await wrapper.get(".grid-wrapper").trigger("keydown", { key: "Tab" });
+      expect(marked()?.matches('.vt-row-selected[aria-selected="true"]')).toBe(true);
       table.setDatasetReady({ ...page, rows: [{ rowKey: "located", name: "Projected" }] });
       await vi.waitFor(() => {
         expect(marked()).toBeDefined();
