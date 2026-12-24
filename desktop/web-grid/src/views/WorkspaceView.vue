@@ -1150,6 +1150,9 @@ function clearRecordSelection(): void {
 }
 
 function onGridSelection(payload: Parameters<typeof onHistorySelection>[0]): void {
+  // Column rebuilds can replay the retired one-record window after a
+  // failed restore. A replacement row can already be selected meanwhile.
+  if (payload.rowKey !== undefined && referenceRestore?.restoreFrom === String(payload.rowKey)) return;
   // A deferred layout can invalidate a range even while the grid is hidden.
   if (payload.scope === "table" || (tableGridVisible.value && !lookupProvenance.isLocatingRecord())) {
     onHistorySelection(payload);
@@ -1593,6 +1596,7 @@ function restoreOrdinaryPage(restoreFrom: string | undefined, query = viewQuery.
   }
   const restoration = { restoreFrom, pending: true };
   referenceRestore = restoration;
+  gridHost.value?.clearCellSelection();
   authoritativeLookups.setQueryOverride(null);
   const isCurrent = () => referenceRestore === restoration && recordLinkScope.value === scope
     && workspace.currentTable === tableId && referenceGridTable.value === tableId;
