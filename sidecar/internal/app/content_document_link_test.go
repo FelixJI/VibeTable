@@ -1,13 +1,17 @@
 package app
 
 import (
+	"context"
+	"database/sql"
 	"encoding/json"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/pocketbase/dbx"
 	"github.com/pocketbase/pocketbase/core"
 	"github.com/vibetable/vibetable/sidecar/internal/contracts/workbench"
 	"github.com/vibetable/vibetable/sidecar/internal/productrpc"
@@ -282,5 +286,65 @@ func TestDocumentReferenceSelectAndStaleLabelFields(t *testing.T) {
 	}
 	if row := read("fld_missing", field.Identity.PhysicalName); row.Title != "" || row.Summary != "" {
 		t.Fatalf("unresolved ID or physical name widened the projection: %+v", row)
+	}
+}
+
+// Exercise the production schema adapter, including the configured title projection.
+// The large paging fixture deliberately uses a keys-only schema source.
+func TestDocumentReferencesReadConfiguredTitlesInOneBusinessQuery(t *testing.T) {
+	f := newContentRuntimeFixture(t)
+	table := f.request.TableID
+	doc := f.importDocument(1, "shared.txt")
+	title := f.definition.Snapshot.Fields[0]
+	body := createSchemaProductField(t, f.pb, table, v2.LogicalEditor, "Body", "batch-body")
+	profile := map[string]any{
+		"contractVersion": "1.0", "tableId": table, "titleFieldId": title.Identity.FieldID,
+		"bodyFieldId": body.FieldID, "summaryFieldId": nil, "searchableFieldIds": []string{title.Identity.FieldID},
+	}
+	if res := f.call("contentProfile.commit", map[string]any{"profile": profile, "expectedRevision": nil, "idempotencyKey": "batch-profile"}, schemaListWire); res.Error != nil {
+		t.Fatal(res.Error)
+	}
+	collection, err := f.pb.FindCollectionByNameOrId(f.definition.PhysicalName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expected := map[string]string{}
+	for _, name := range []string{"合同", "验收"} {
+		row := core.NewRecord(collection)
+		row.Set(title.Identity.PhysicalName, name)
+		if flag := title.Value.Presence.PhysicalName; flag != "" {
+			row.Set(flag, true)
+		}
+		if err := f.pb.Save(row); err != nil {
+			t.Fatal(err)
+		}
+		expected[row.Id] = name
+		link := map[string]any{"contractVersion": "1.0", "linkId": "usage-" + row.Id, "tableId": table, "recordId": row.Id, "documentId": doc.DocumentID, "role": "reference", "order": 0}
+		if res := f.call("recordDocumentLink.commit", map[string]any{"link": link, "expectedRevision": nil, "idempotencyKey": "link-" + row.Id}, schemaListWire); res.Error != nil {
+			t.Fatal(res.Error)
+		}
+	}
+	db := f.pb.NonconcurrentDB().(*dbx.DB)
+	previous := db.QueryLogFunc
+	defer func() { db.QueryLogFunc = previous }()
+	var reads int
+	db.QueryLogFunc = func(_ context.Context, _ time.Duration, statement string, _ *sql.Rows, _ error) {
+		if strings.Contains(statement, collection.Name) {
+			reads++
+			if strings.Contains(statement, body.Definition.Identity.PhysicalName) {
+				t.Errorf("business query included the unselected body: %s", statement)
+			}
+		}
+	}
+	res := f.call("recordDocumentLink.listByDocument", map[string]any{"documentId": doc.DocumentID, "offset": 0, "limit": 20}, schemaListWire)
+	var page workbench.RecordDocumentLinkByDocumentResult
+	if res.Error != nil || json.Unmarshal(res.Result, &page) != nil || len(page.Items) != len(expected) || reads != 1 {
+		t.Fatalf("expected one business query for both titles, got %d: %s, %+v", reads, res.Result, res.Error)
+	}
+	for _, item := range page.Items {
+		if item.RecordTitle == nil || *item.RecordTitle != expected[item.Link.RecordId] {
+			t.Fatalf("wrong label: %+v", item)
+		}
+		delete(expected, item.Link.RecordId)
 	}
 }
