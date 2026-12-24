@@ -206,13 +206,16 @@ describe("FileWorkspaceView", () => {
     store.setEntries([source("renewed")]);
     store.selectAt(0);
     await flushPromises();
+    expect(wrapper.getComponent(DocumentInspector).props("referencePage")).toBeNull();
+    expect(wrapper.get('[data-testid="file-location"]').text()).not.toContain("无记录引用");
+    await wrapper.setProps({ confirmedDocumentId: "source" });
     expect(wrapper.getComponent(DocumentInspector).props("referencePage")).toEqual(resume.page);
     expect(wrapper.get('[data-testid="file-location"]').text()).toContain("无记录引用");
     await wrapper.get('[data-testid="file-location-return"]').trigger("click");
     expect(wrapper.emitted("intent")!.at(-1)![0]).toMatchObject({
       query: { folder: "A", logic: "or", referenceState: "unlinked" },
     });
-    await wrapper.setProps({ locatingFile: false });
+    await wrapper.setProps({ locatingFile: false, confirmedDocumentId: null });
     store.setEntries([other()]);
     await flushPromises();
     expect(wrapper.emitted("locateSourceFile")).toHaveLength(1);

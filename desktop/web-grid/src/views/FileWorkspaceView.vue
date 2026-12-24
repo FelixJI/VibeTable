@@ -686,8 +686,8 @@ watch(
       <span v-if="locatedEntry" class="material-path" :title="locatedEntry.relativePath">
         {{ locatedEntry.relativePath }}
       </span>
-      <span v-if="!locatingMaterial && referenceScope === 'unlinked' && returnPage?.linkId
-        && returnPage.locateCreated && returnPage.documentId === locatedEntry?.documentId" role="status">
+      <span v-if="!locatingMaterial && referenceScope === 'unlinked' && confirmedReturnPage?.linkId
+        && confirmedReturnPage.locateCreated && confirmedReturnPage.documentId === locatedEntry?.documentId" role="status">
         {{ t("files.references.created") }}
       </span>
     </header>
