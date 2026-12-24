@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.IO;
 using System.Text.Json;
+using System.Windows.Threading;
 using VibeTable.PreviewHost;
 using VibeTable.Infrastructure.Backend;
 
@@ -12,14 +13,15 @@ internal delegate Task<bool> RunPaneProcess(ProcessStartInfo start, Cancellation
     Func<TextReader, TextWriter, Task<bool>> connect);
 
 /// <summary>One pane per workspace. Only the native shell supplies the parent HWND.</summary>
-internal sealed class DocumentPreviewPane(Func<nint> parent, ShellPreviewHandlerResolver? resolver = null,
-    RunPaneProcess? runProcess = null) : IDisposable
+internal sealed class DocumentPreviewPane(Func<PaneBounds, DocumentPreviewFrame?> createFrame,
+    ShellPreviewHandlerResolver? resolver = null, RunPaneProcess? runProcess = null, Dispatcher? owner = null) : IDisposable
 {
     private readonly object _gate = new();
     private sealed class Session(Guid id) : IDisposable
     {
         public Guid Id { get; } = id;
         public CancellationTokenSource Lifetime { get; } = new();
+        public DocumentPreviewFrame? Frame { get; set; }
         public bool Dismissed { get; set; }
         public void Dispose() => Lifetime.Dispose();
     }
@@ -27,45 +29,51 @@ internal sealed class DocumentPreviewPane(Func<nint> parent, ShellPreviewHandler
     private Session? _current;
     private bool _disposed;
 
-    public void Close(Guid? id = null)
+    // Create, reveal, retire and destroy the frame on its owning thread.
+    // Never wait for the dispatcher while holding the session gate.
+    private void OnOwner(Action action)
     {
-        lock (_gate)
-        {
-            if (id != null && id != _current?.Id) return;
-            // Closing a presentation is distinct from revoking a workspace epoch.
-            CancelCurrent(dismissed: id.HasValue);
-        }
+        void Apply() { lock (_gate) action(); }
+        if (owner is null || owner.CheckAccess()) Apply();
+        else owner.Invoke(Apply);
     }
+
+    public void Close(Guid? id = null) => OnOwner(() =>
+    {
+        if (id != null && id != _current?.Id) return;
+        CancelCurrent(dismissed: id.HasValue);
+    });
 
     private void CancelCurrent(bool dismissed)
     {
         if (_current is not { } session) return;
-        session.Dismissed = dismissed;
-        session.Lifetime.Cancel();
         _current = null;
+        session.Dismissed = dismissed;
+        session.Frame?.Hide();
+        session.Lifetime.Cancel();
     }
 
-    public void Dispose()
+    public void Dispose() => OnOwner(() =>
     {
-        lock (_gate)
-        {
-            _disposed = true;
-            Close();
-        }
-    }
+        _disposed = true;
+        CancelCurrent(dismissed: false);
+    });
 
     public Task<PaneOpenResult> OpenAsync(Guid id, string path, PaneBounds bounds,
         Action authorizeDisplay, Action unexpectedExit)
     {
-        Session session;
-        lock (_gate)
-        {
-            if (_disposed) return Task.FromResult(PaneOpenResult.Unavailable);
-            CancelCurrent(dismissed: true);
-            _current = session = new Session(id);
-        }
         var ready = new TaskCompletionSource<PaneOpenResult>(TaskCreationOptions.RunContinuationsAsynchronously);
-        _ = Task.Run(() => RunAsync(path, bounds, session, ready, authorizeDisplay, unexpectedExit));
+        OnOwner(() =>
+        {
+            if (_disposed)
+            {
+                ready.TrySetResult(PaneOpenResult.Unavailable);
+                return;
+            }
+            CancelCurrent(dismissed: true);
+            var session = _current = new Session(id);
+            _ = Task.Run(() => RunAsync(path, bounds, session, ready, authorizeDisplay, unexpectedExit));
+        });
         return ready.Task;
     }
 
@@ -79,8 +87,11 @@ internal sealed class DocumentPreviewPane(Func<nint> parent, ShellPreviewHandler
             token.ThrowIfCancellationRequested();
             Guid? handler = (resolver ?? new ShellPreviewHandlerResolver()).Resolve(path);
             if (handler is null) return;
-            nint hwnd = parent();
-            if (hwnd == 0) return;
+            OnOwner(() =>
+            {
+                if (_current == session) session.Frame = createFrame(bounds);
+            });
+            if (session.Frame is not { } frame) return;
             var spec = PreviewHostLaunchSpec.Create(AppContext.BaseDirectory, path, handler.Value);
             var start = spec.CreateStartInfo();
             // Source builds use the desktop apphost directly, packaged builds use VibeTable.Next.
@@ -89,8 +100,22 @@ internal sealed class DocumentPreviewPane(Func<nint> parent, ShellPreviewHandler
             start.RedirectStandardInput = true;
             start.RedirectStandardOutput = true;
             start.Environment[EmbeddedPreview.EnvironmentKey] = JsonSerializer.Serialize(
-                new EmbeddedPreview(Environment.ProcessId, hwnd.ToInt64(), bounds));
+                new EmbeddedPreview(Environment.ProcessId, frame.Handle.ToInt64()));
             token.ThrowIfCancellationRequested();
+            bool Authorized(CancellationToken deadline)
+            {
+                deadline.ThrowIfCancellationRequested();
+                if (_current != session) return false;
+                try { authorizeDisplay(); }
+                catch (Exception error)
+                {
+                    // Resolving an expired handle removes it. Preserve the original denial.
+                    ready.TrySetException(error);
+                    return false;
+                }
+                return true;
+            }
+
             async Task<bool> ConnectAsync(TextReader output, TextWriter input)
             {
                 // The same deadline covers preparation and native display.
@@ -100,26 +125,21 @@ internal sealed class DocumentPreviewPane(Func<nint> parent, ShellPreviewHandler
                     return false;
                 lock (_gate)
                 {
-                    timeout.Token.ThrowIfCancellationRequested();
-                    try { authorizeDisplay(); }
-                    catch (Exception error)
-                    {
-                        // Preserve the original denial (in particular, resolving an expired
-                        // handle removes it, so a second lookup would lose the reason).
-                        ready.TrySetException(error);
-                        return false;
-                    }
+                    if (!Authorized(timeout.Token)) return false;
                     input.WriteLine("show");
                     input.Flush();
                 }
                 if (await output.ReadLineAsync().WaitAsync(timeout.Token).ConfigureAwait(false) != "ready")
                     return false;
-                lock (_gate)
+                // A buffered "show" may reach an old child after Close. It can
+                // only draw inside its own hidden frame, never the replacement.
+                bool shown = false;
+                OnOwner(() =>
                 {
-                    timeout.Token.ThrowIfCancellationRequested();
-                    ready.TrySetResult(PaneOpenResult.Shown);
-                }
-                return true;
+                    if (!Authorized(timeout.Token) || !frame.Show()) return;
+                    shown = ready.TrySetResult(PaneOpenResult.Shown);
+                });
+                return shown;
             }
             if (await (runProcess ?? RunProcessAsync)(start, token, ConnectAsync).ConfigureAwait(false)
                 && !token.IsCancellationRequested) unexpectedExit();
@@ -131,9 +151,20 @@ internal sealed class DocumentPreviewPane(Func<nint> parent, ShellPreviewHandler
         }
         finally
         {
-            lock (_gate)
+            try
             {
-                if (ReferenceEquals(_current, session)) _current = null;
+                OnOwner(() =>
+                {
+                    if (_current == session) _current = null;
+                    session.Frame?.Dispose();
+                });
+            }
+            catch (OperationCanceledException) when (owner?.HasShutdownStarted == true)
+            {
+                // The owning thread is shutting down with its entire window tree.
+            }
+            finally
+            {
                 session.Dispose();
                 ready.TrySetResult(session.Dismissed ? PaneOpenResult.Dismissed : PaneOpenResult.Unavailable);
             }

@@ -346,7 +346,7 @@ public sealed class DocumentBrowseRequestController
                 if (!request.Payload.TryGetProperty("bounds", out var value) ||
                     !HasExactProperties(value, "left", "top", "right", "bottom") ||
                     value.EnumerateObject().Any(field => field.Value.ValueKind != JsonValueKind.Number) ||
-                    value.Deserialize<VibeTable.PreviewHost.PaneBounds>(JsonSerializerOptions.Web) is not { Valid: true } bounds)
+                    value.Deserialize<PaneBounds>(JsonSerializerOptions.Web) is not { Valid: true } bounds)
                 {
                     Reject(request, "预览位置无效。", "BAD_PAYLOAD");
                     return;

@@ -199,7 +199,7 @@ public sealed class WorkspaceDocumentOsAdapter : IWorkspaceDocumentCommands, IDi
     public void OpenWith(string handle)
         => _actions.OpenWith(ResolveExisting(handle, "open"));
 
-    internal async Task<PaneOpenResult> OpenPaneAsync(string handle, Guid id, VibeTable.PreviewHost.PaneBounds bounds,
+    internal async Task<PaneOpenResult> OpenPaneAsync(string handle, Guid id, PaneBounds bounds,
         Action authorizeDisplay, Action unexpectedExit)
     {
         string path = ResolveExisting(handle, "preview");

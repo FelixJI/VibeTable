@@ -164,6 +164,86 @@ public sealed class DocumentNativeActionTests
         Assert.IsEmpty(fixture.Calls);
     }
 
+    private sealed class PausedPaneOutput : TextReader
+    {
+        private bool _started;
+        public TaskCompletionSource Granted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource<string?> Ready { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public override Task<string?> ReadLineAsync()
+        {
+            if (!_started)
+            {
+                _started = true;
+                return Task.FromResult<string?>("prepared");
+            }
+            Granted.TrySetResult();
+            return Ready.Task;
+        }
+    }
+
+    [TestMethod]
+    [DataRow("close")]
+    [DataRow("replace")]
+    [DataRow("revoke")]
+    public async Task QueuedDisplayPermissionCannotRevealRetiredFrame(string transition)
+    {
+        using var paused = new PausedPaneOutput();
+        using var commands = new StringWriter();
+        var reveals = new List<int>();
+        var visible = new HashSet<int>();
+        int count = 0;
+        DocumentPreviewFrame Create()
+        {
+            int id = ++count;
+            return new DocumentPreviewFrame(id, show =>
+            {
+                if (show) { reveals.Add(id); visible.Add(id); }
+                else visible.Remove(id);
+                return true;
+            }, () => visible.Remove(id));
+        }
+
+        var pane = new DocumentPreviewPane(_ => Create(), new ShellPreviewHandlerResolver(_ => Guid.NewGuid().ToString()),
+            async (_, token, connect) =>
+            {
+                using var replacement = new StringReader("prepared\nready\n");
+                if (!await connect(count == 1 ? paused : replacement, commands)) return false;
+                await Task.Delay(Timeout.Infinite, token);
+                return true;
+            });
+        using var fixture = new ActionFixture("order.docx", pane);
+        string handle = fixture.Grant("preview", "inlinePreview");
+        var id = Guid.NewGuid();
+        var pending = fixture.PaneAsync(handle, 1, id);
+        await paused.Granted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.AreEqual("show" + Environment.NewLine, commands.ToString());
+        Assert.IsEmpty(reveals);
+        var replacementId = Guid.NewGuid();
+        if (transition == "replace")
+        {
+            var next = await fixture.PaneAsync(handle, 1, replacementId).WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.IsTrue(JsonSerializer.SerializeToElement(next.Payload).GetProperty("shown").GetBoolean());
+        }
+        else if (transition == "close")
+            Assert.AreEqual("document.actionCompleted", (await fixture.ClosePaneAsync(handle, id)).Type);
+        else fixture.RevokePage();
+
+        // Even if the helper reads the queued permit after close, only its
+        // hidden child can now be ready. The parent must never become visible.
+        paused.Ready.TrySetResult("ready");
+        var reply = await pending.WaitAsync(TimeSpan.FromSeconds(5));
+        if (transition == "revoke") Assert.AreEqual("DOCUMENT_HANDLE_INVALID", ErrorCode(reply));
+        else Assert.IsFalse(JsonSerializer.SerializeToElement(reply.Payload).GetProperty("shown").GetBoolean());
+        Assert.IsFalse(reveals.Contains(1));
+        if (transition == "replace")
+        {
+            Assert.IsTrue(visible.SetEquals([2]));
+            await fixture.ClosePaneAsync(handle, replacementId);
+        }
+        Assert.IsEmpty(visible);
+    }
+
     [TestMethod]
     [DataRow("replaced")]
     [DataRow("revoked")]
@@ -176,7 +256,7 @@ public sealed class DocumentNativeActionTests
         using var firstInput = new StringWriter();
         using var nextInput = new StringWriter();
         var resolver = new ShellPreviewHandlerResolver(_ => Guid.NewGuid().ToString("B"));
-        var pane = new DocumentPreviewPane(() => 1, resolver, async (_, token, connect) =>
+        var pane = new DocumentPreviewPane(_ => new DocumentPreviewFrame(1, _ => true, () => { }), resolver, async (_, token, connect) =>
         {
             bool first = firstStarted.TrySetResult();
             if (first) await prepared.Task;
@@ -245,7 +325,7 @@ public sealed class DocumentNativeActionTests
             return null;
         });
         var now = DateTimeOffset.UtcNow;
-        using var fixture = new ActionFixture("protocol.pdf", new DocumentPreviewPane(() => 0, resolver), () => now);
+        using var fixture = new ActionFixture("protocol.pdf", new DocumentPreviewPane(_ => null, resolver), () => now);
         using var next = new ActionFixture();
         var handle = fixture.Grant("preview", "inlinePreview");
         var id = Guid.NewGuid();
