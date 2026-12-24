@@ -67,6 +67,30 @@ func (m *Materializer) checkMoveDestination(relative string, directory bool) err
 	return nil
 }
 
+// Read directories only, without creating the destination or following
+// aliases. Late arrivals are checked again by stageMove and applyMove.
+func (m *Materializer) moveDestinationEntries(folder string) ([]os.DirEntry, error) {
+	dir := m.filesRoot
+	if pathHasReparsePoint(dir) {
+		return nil, ErrUnsafeFilePath
+	}
+	if folder != "" {
+		if err := m.checkMoveDestination(folder, true); err != nil {
+			return nil, err
+		}
+		target, err := m.targetPath(folder)
+		if err != nil {
+			return nil, err
+		}
+		dir = target
+	}
+	children, err := os.ReadDir(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	return children, err
+}
+
 func moveSlot(transaction string, index int, name string) string {
 	return filepath.Join(transaction, fmt.Sprintf("move-%06d-%s", index, name))
 }

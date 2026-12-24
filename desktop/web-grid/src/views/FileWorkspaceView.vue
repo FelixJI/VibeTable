@@ -6,6 +6,7 @@ import { FileQuestion, FilePlus2, Files, ListFilter, Pin, RefreshCw, Search } fr
 import DocumentList from "@/components/files/DocumentList.vue";
 import InlineDocumentPreview from "@/components/files/InlineDocumentPreview.vue";
 import DocumentRenameDialog from "@/components/files/DocumentRenameDialog.vue";
+import DocumentMoveDialog from "@/components/files/DocumentMoveDialog.vue";
 import DocumentContextMenu, { type DocumentMenuAction } from "@/components/files/DocumentContextMenu.vue";
 import DocumentInspector from "@/components/files/DocumentInspector.vue";
 import { createDocumentWorkspaceService, defaultDocumentQuery, type DocumentWorkspaceIntent, type DocumentWorkspaceScope } from "@/services/documentWorkspaceService";
@@ -388,6 +389,7 @@ const {
   folderOptions, folderLoadFailed, createFolder,
   renameTarget, renameError, canRename, startRename, renameFile,
   cutEntries, transferBusy, transferMessage, transfer, openWith,
+  movePlan, moveError, recheck, reviewMove, confirmMove, clearCut,
 } = useFileTransfers(() => locatingMaterial.value || store.renewingGrants);
 if (listSettings) browsingFolder.value = listSettings.folder;
 
@@ -779,7 +781,9 @@ watch(
       <NButton size="tiny" :disabled="transferBusy || !selectedCount" @click="transfer('export')">{{ t("files.transfer.export") }}</NButton>
       <span v-if="folderLoadFailed" role="alert">{{ t("files.folder.loadFailed") }}</span>
       <span role="status">{{ transferMessage }}</span>
-      <NButton v-if="cutEntries.length" size="tiny" text :disabled="transferBusy" @click="cutEntries = []; transferMessage = ''">{{ t("common.cancel") }}</NButton>
+      <NButton v-if="cutEntries.length" size="tiny" secondary type="primary" :disabled="transferBusy || !session.writable"
+        data-testid="file-move-review" @click="reviewMove">{{ t("files.move.review", { count: cutEntries.length }) }}</NButton>
+      <NButton v-if="cutEntries.length" size="tiny" text :disabled="transferBusy" @click="clearCut(); transferMessage = ''">{{ t("common.cancel") }}</NButton>
     </div>
     <div v-if="dropFeedback" class="drop-feedback" role="status" data-testid="drop-feedback">
       {{ t("files.drop.forwarded") }}
@@ -924,6 +928,8 @@ watch(
     <DocumentContextMenu v-if="menu" :entry="menu.entry" :x="menu.x" :y="menu.y"
       :can-rename="!locatingFile && canRename(menu.entry)"
       @action="(action, entry) => menu && onAction(action, entry)" @close="menu = null" />
+    <DocumentMoveDialog v-if="movePlan" :plan="movePlan" :busy="transferBusy" :blocked="store.renewingGrants"
+      :error="moveError" :recheck="recheck" @edit="moveError = ''" @cancel="movePlan = null" @confirm="confirmMove" />
     <DocumentRenameDialog v-if="renameTarget" :relative-path="renameTarget.expectedPath"
       :busy="transferBusy" :error="renameError" @cancel="renameTarget = null" @rename="renameFile" />
     <NModal :show="folderName !== null" preset="card" class="unlink-modal" :title="t('files.folder.create')"
