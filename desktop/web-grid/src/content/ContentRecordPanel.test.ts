@@ -398,6 +398,50 @@ describe("ContentRecordPanel", () => {
     panel.unmount();
   });
 
+  it.each(["refresh", "new grants", "missing pin", "read failure"])(
+    "keeps the explicitly chosen revision and role through %s", async change => {
+      const request = host({ documents: () => [versioned] });
+      let result = tree;
+      let fail = false;
+      setWorkspaceV2UiPort({ request: vi.fn(async () => {
+        if (fail) throw new Error("读取历史失败");
+        return result;
+      }) as WorkspaceV2UiPort["request"] });
+      const sourceDocument = { documentId: versioned.documentId, revisionId: effectiveId };
+      const panel = mountPanel({ documentsOnly: true, sourceDocument });
+      await flushPromises();
+      const { choose, get, select } = linkControls(panel);
+      expect(select("revision").props("value")).toBe(effectiveId);
+      await choose("revision", pinnedId);
+      await choose("role", "supporting");
+      if (change === "missing pin") result = { ...tree, revisions: tree.revisions.slice(1) };
+      fail = change === "read failure";
+      const refresh = () => panel.get('[data-testid="content-links-refresh"]').trigger("click");
+      if (change === "new grants") await panel.setProps({ documents: [{ ...versioned, entryHandle: "fresh" }] });
+      else await refresh();
+      await flushPromises();
+      if (fail || change === "missing pin") {
+        expect(get("history-error").text()).toContain(fail ? "读取历史失败" : "修订");
+        if (!fail) expect(select("revision").props("disabled")).toBe(false);
+        expect(get("create").attributes("disabled")).toBeDefined();
+        expect(select("revision").props("value")).toBeNull();
+        expect(request).not.toHaveBeenCalledWith("recordDocumentLink.commit", expect.anything());
+        fail = false;
+        result = tree;
+        await refresh();
+        await flushPromises();
+      }
+      expect(select("revision").props("value")).toBe(pinnedId);
+      expect(select("role").props("value")).toBe("supporting");
+      await get("create").trigger("click");
+      await flushPromises();
+      expect(request).toHaveBeenCalledWith("recordDocumentLink.commit", expect.objectContaining({
+        link: expect.objectContaining({ documentId: versioned.documentId, revisionId: pinnedId, role: "supporting" }),
+      }));
+      panel.unmount();
+    },
+  );
+
   it.each(["missing revision", "substitute", "close"])("rejects stale file-origin confirmation on %s", async action => {
     let available = [versioned];
     const request = host({ documents: () => available });

@@ -28,7 +28,7 @@ const emit = defineEmits<{
 const service = useContentModelService();
 const {
   selectedDocument, mode, modeOptions, selectedRevision, revisionOptions, historyLoading, historyError, target,
-} = useLinkTarget(service.listRevisions, rememberHistory, props.sourceDocument?.revisionId);
+} = useLinkTarget(service.listRevisions, rememberHistory, props.sourceDocument);
 const localTrees = shallowRef(new Map<string, FileRevisionTreeProjection>());
 
 function rememberHistory(document: Document, revisions: readonly FileRevisionV2[]): void {
@@ -460,7 +460,7 @@ void refreshLinks();
     </NAlert>
     <template v-else-if="mode === 'revision' && selectedDocument">
       <NSelect :key="selectedDocument.documentId" v-model:value="selectedRevision" filterable data-testid="content-link-revision"
-        :loading="historyLoading" :disabled="saving || historyLoading || !!historyError" :options="revisionOptions"
+        :loading="historyLoading" :disabled="saving || historyLoading || !revisionOptions.length" :options="revisionOptions"
         :node-props="option => ({ 'data-testid': 'content-link-revision-option', 'data-revision-id': option.value })"
         :aria-label="t('recordLinks.pickRevision')" :placeholder="t('recordLinks.pickRevision')"
         @update:show="updateMenu('revision-picker', $event)" />
