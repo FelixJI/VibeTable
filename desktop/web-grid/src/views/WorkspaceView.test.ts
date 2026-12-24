@@ -6548,6 +6548,91 @@ describe("WorkspaceView", () => {
     return { wrapper, schema, queries, scrollTo, posted, emit, page, returnB, refreshOrders };
   }
 
+  async function returnToFileReference(origin: "browser" | "pinned") {
+    const { wrapper, posted, emit, returnB } = await startOrderSearch();
+    await returnB();
+    const documentId = "11111111-1111-4111-8111-111111111111";
+    const first = "33333333-3333-4333-8333-333333333333";
+    const next = "44444444-4444-4444-8444-444444444444";
+    let failHistory!: (error: Error) => void;
+    const request = vi.fn(async (action: { method: string }): Promise<unknown> => action.method === "fileHistory.readTree"
+      ? new Promise<never>((_, reject) => { failHistory = reject; }) : { folders: [] });
+    setWorkspaceV2UiPort({ request } as unknown as WorkspaceV2UiPort);
+    if (origin === "pinned") wrapper.getComponent(ContentRecordPanel).vm.$emit("openDocument", documentId, first);
+    else useUiStore().navigate("files");
+    await flushPromises();
+    const list = () => posted.filter(item => item.type === "document.listRequested").at(-1)!;
+    const links = () => posted.filter(item => item.type === "recordDocumentLink.listByDocument");
+    const deliver = async (handle: string, revision: string) => {
+      emit({ type: "document.listLoaded", requestId: list().requestId, payload: {
+        entries: [{ documentId, entryHandle: handle, displayName: "来源.txt", relativePath: "来源.txt",
+          extension: "txt", mimeType: "text/plain", sizeBytes: 1, status: "active", availability: "available",
+          effectiveRevisionId: revision, effectiveRevisionCreatedAt: "2026-08-12T00:00:00Z",
+          formalVersion: 1, capabilities: ["history", "preview"] }], nextCursor: null, topologyRevision: 3,
+      } });
+      await flushPromises();
+    };
+    await deliver("original", first);
+    if (origin === "browser") await wrapper.get('[data-testid="document-row-original"]').trigger("click");
+    const inspector = wrapper.getComponent({ name: "DocumentInspector" });
+    const anchor = { workspaceScope: inspector.props("workspaceScope"), documentId,
+      tableId: "orders", recordId: "B", linkId: "link-23", offset: 20 };
+    inspector.vm.$emit("locateRecord", "orders", "B", anchor);
+    await flushPromises();
+    await wrapper.get('[data-testid="document-reference-return"]').trigger("click");
+    await flushPromises();
+    if (origin === "browser") {
+      emit({ type: "document.listLoaded", requestId: list().requestId, payload: {
+        entries: [], nextCursor: null, topologyRevision: 4,
+      } });
+      await flushPromises();
+    }
+    expect(list().payload).toMatchObject({ query: { filters: [{ field: "documentId", value: documentId }], limit: 1 } });
+    return { wrapper, emit, list, links, anchor, first, request, failHistory: () => failHistory(new Error("read.failed")),
+      deliverNext: () => deliver("new", next) };
+  }
+
+  it.each(["browser", "pinned"] as const)("drops a failed exact return before an unrelated refresh and manual selection (%s)", async origin => {
+    const { wrapper, emit, list, links, deliverNext, anchor, request } = await returnToFileReference(origin);
+    const failed = list();
+    emit({ type: "document.listLoaded", requestId: failed.requestId, payload: { entries: null } });
+    await flushPromises();
+    expect(wrapper.find('[data-testid="file-location-retry"]').exists()).toBe(true);
+    emit({ type: "document.workspaceChanged", payload: { reason: "import", affectedCount: 1 } });
+    await flushPromises();
+    expect(list().requestId).not.toBe(failed.requestId);
+    await deliverNext();
+    expect(useDocumentWorkspaceStore().primaryHandle).toBeNull();
+    await wrapper.get('[data-testid="document-row-new"]').trigger("click");
+    await flushPromises();
+    expect.soft(links()).toHaveLength(0);
+    expect.soft(wrapper.get('[data-testid="document-references-toggle"]').attributes("aria-expanded")).toBe("false");
+    expect(request.mock.calls.some(([item]) => item.method === "fileHistory.readTree")).toBe(false);
+    const files = wrapper.getComponent(FileWorkspaceView);
+    files.getComponent({ name: "DocumentInspector" }).vm.$emit("locateRecord", "orders", "B", { ...anchor, offset: 0 });
+    expect(files.emitted("locateRecord")?.at(-1)?.[2]).toMatchObject({ location: null, tab: "preview" });
+  });
+
+  it.each(["active", "preview"])("reports only a current history failure after retrying a pinned return (%s)", async mode => {
+    const { wrapper, emit, list, links, deliverNext, first, failHistory, request } = await returnToFileReference("pinned");
+    emit({ type: "document.listLoaded", requestId: list().requestId, payload: { entries: null } });
+    await flushPromises();
+    await wrapper.get('[data-testid="file-location-retry"]').trigger("click");
+    await flushPromises();
+    await deliverNext();
+    expect(links().map(link => link.payload)).toEqual([expect.objectContaining({ offset: 20 })]);
+    const files = wrapper.getComponent(FileWorkspaceView);
+    expect(files.props("requestedRevisionId")).toBe(first);
+    expect(request.mock.calls.filter(([item]) => item.method === "fileHistory.readTree")).toHaveLength(1);
+    if (mode === "preview") await files.get('.inspector-tabs [role="tab"]').trigger("click");
+    failHistory();
+    await flushPromises();
+    expect(files.find('[data-testid="file-history-read-failed"]').exists()).toBe(mode === "active");
+    const warnings = Array.from(document.querySelectorAll(".n-message__content"))
+      .filter(item => item.textContent.includes("无法读取修订历史"));
+    expect(warnings).toHaveLength(mode === "active" ? 1 : 0);
+  });
+
   it.each(["direct", "renewal"])("keeps a pinned file on its original revision despite a concurrent operation error (%s)", async mode => {
     const { wrapper, posted, emit, returnB } = await startOrderSearch();
     await returnB();

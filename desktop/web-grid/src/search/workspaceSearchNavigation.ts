@@ -22,7 +22,7 @@ export interface WorkspaceSearchNavigationPorts {
   dispatchDocument(intent: DocumentWorkspaceIntent): void;
   selectDocument(index: number): void;
   showDocumentHistory(): void;
-  readDocumentHistory(documentId: string): Promise<boolean>;
+  readDocumentHistory(documentId: string): Promise<boolean | null>;
   warnHistoryFailed(): void;
   setLookupNavigation(target: WorkspaceSearchLookupNavigation): void;
   navigate(view: "files"): void;
@@ -39,6 +39,7 @@ export function createWorkspaceSearchNavigation(
   ports: WorkspaceSearchNavigationPorts,
 ): {
   readonly requestedRevisionId: Ref<string | null>;
+  readonly confirmedDocumentId: Readonly<Ref<string | null>>;
   readonly sourceRevisionId: Readonly<Ref<string | null>>;
   readonly locatingFile: Readonly<Ref<boolean>>;
   open(hit: SearchHit): Promise<void>;
@@ -57,7 +58,7 @@ export function createWorkspaceSearchNavigation(
   const locatingFile = computed(() => location.value !== null && !location.value.showPinnedHistory);
   const requestedRevisionId = ref<string | null>(null);
   let awaitingPage = false;
-  let confirmed: { revision: DocumentEntry["effectiveRevisionId"] } | null = null;
+  const confirmed = shallowRef<{ revision: DocumentEntry["effectiveRevisionId"] } | null>(null);
   let openEpoch = 0;
 
   watch(
@@ -66,7 +67,7 @@ export function createWorkspaceSearchNavigation(
       const pending = location.value;
       if (!pending || (phase !== "ready" && phase !== "failed")) return;
       const firstPage = awaitingPage;
-      if (!firstPage && (!confirmed || pending.sourceRevision === null)) return;
+      if (!firstPage && (!confirmed.value || pending.sourceRevision === null)) return;
       awaitingPage = false;
       // The file pane owns load errors and its retry. A failed read is not
       // evidence that the target disappeared.
@@ -75,14 +76,14 @@ export function createWorkspaceSearchNavigation(
       const entry = entries[index];
       // Renewals preserve the selection. Recheck only a changed effective
       // revision of the same confirmed document; never reselect a stale hit.
-      if (!firstPage && (!entry || entry.effectiveRevisionId === confirmed?.revision)) return;
+      if (!firstPage && (!entry || entry.effectiveRevisionId === confirmed.value?.revision)) return;
       if (!entry || (pending.showPinnedHistory && (entry.status !== "active" || !entry.capabilities.includes("history")))) {
         ports.warnStale();
         return;
       }
       if (firstPage) ports.selectDocument(index);
       const grant = { revision: entry.effectiveRevisionId };
-      confirmed = grant;
+      confirmed.value = grant;
       // A newer revision takes precedence over the originating preview tab.
       const historical = pending.sourceRevision !== null && pending.sourceRevision !== entry.effectiveRevisionId;
       const preferHistory = pending.returnTab ? pending.returnTab === "history" : pending.sourceRevision === null;
@@ -94,7 +95,7 @@ export function createWorkspaceSearchNavigation(
         }
         ports.showDocumentHistory();
         void ports.readDocumentHistory(pending.documentId).then(loaded => {
-          if (!loaded && location.value === pending && confirmed === grant) ports.warnHistoryFailed();
+          if (loaded === false && location.value === pending && confirmed.value === grant) ports.warnHistoryFailed();
         });
       }
     },
@@ -177,12 +178,14 @@ export function createWorkspaceSearchNavigation(
   function retire(): void {
     openEpoch += 1;
     awaitingPage = false;
-    confirmed = null;
+    confirmed.value = null;
     location.value = null;
     requestedRevisionId.value = null;
   }
 
-  // A source can equal the current version now and become historical during a round trip.
-  const sourceRevisionId = computed(() => location.value?.sourceRevision ?? null);
-  return { requestedRevisionId, sourceRevisionId, locatingFile, open, openDocument, retryLocation, retire };
+  // A failed target remains available for explicit retry only. A later list
+  // refresh can show the same document without having located its source.
+  const confirmedDocumentId = computed(() => confirmed.value ? location.value?.documentId ?? null : null);
+  const sourceRevisionId = computed(() => confirmed.value ? location.value?.sourceRevision ?? null : null);
+  return { requestedRevisionId, confirmedDocumentId, sourceRevisionId, locatingFile, open, openDocument, retryLocation, retire };
 }

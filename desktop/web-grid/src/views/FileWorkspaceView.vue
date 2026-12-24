@@ -35,6 +35,7 @@ const props = withDefaults(defineProps<{
   locatingFile?: boolean;
   historyReadFailed?: boolean;
   resume?: FileReferenceOrigin | null;
+  confirmedDocumentId?: string | null;
   sourceRevisionId?: string | null;
   requestedRevisionId?: string | null;
   workspaceScope?: string | null;
@@ -110,6 +111,13 @@ function dragDivider(event: PointerEvent): void {
 // controls intact, but never apply their hidden destination to a located file.
 const materialTarget = ref<{ documentId: string; revisionId: string } | null>(null);
 const locatingMaterial = computed(() => materialTarget.value !== null);
+// A pending exact lookup owns the retry, but only its successful selection
+// can restore the reference page, including after a browser-page miss.
+const confirmedReturnPage = computed(() => {
+  const page = returnPage.value;
+  if ((props.locatingFile || locatingMaterial.value) && props.confirmedDocumentId !== page?.documentId) return null;
+  return page;
+});
 const locatedEntry = computed(() => {
   const target = materialTarget.value;
   const entry = store.primaryEntry;
@@ -161,6 +169,7 @@ function renewGrants(documentId?: string, revisionId?: string): void {
   store.renewingGrants = true;
   if (documentId && revisionId) {
     cancelPendingQuery();
+    if (!materialTarget.value) retireReturn();
     materialTarget.value = { documentId, revisionId };
     store.beginLoad();
     emit("locateMaterial", documentId, revisionId);
@@ -327,9 +336,9 @@ if (resume) browsingFolder.value = resume.folder;
 
 function openReference(tableId: string, recordId: string, page: ReferencePageAnchor): void {
   if (page.workspaceScope !== props.workspaceScope || page.documentId !== locatedEntry.value?.documentId) return;
-  const location = materialTarget.value
-    ? { revisionId: materialTarget.value.revisionId, material: true }
-    : props.locatingFile ? { revisionId: props.sourceRevisionId ?? null, material: false } : null;
+  const location = props.confirmedDocumentId === page.documentId
+    ? { revisionId: props.sourceRevisionId ?? null, material: locatingMaterial.value }
+    : null;
   emit("locateRecord", tableId, recordId, {
     page, location, folder: browsingFolder.value, query: store.query, tab: store.inspectorTab,
     filters: metadataFilters.value.map(filter => ({ ...filter })), logic: filterLogic.value,
@@ -758,7 +767,7 @@ watch(
         :history-only="locatingMaterial"
         :busy="protection.busyOperation !== null"
         :workspace-scope="props.workspaceScope"
-        :reference-page="returnPage"
+        :reference-page="confirmedReturnPage"
         :read-only="session.enabled && (session.isTransitioning || !(session.writable || session.provisional))"
         :revision-tree="locatedEntry ? currentRevisionTree : null"
         :history-loading="historyTreeLoading"

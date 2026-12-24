@@ -1523,14 +1523,14 @@ watch(() => documentWorkspace.primaryEntry?.documentId, id => {
   if (historyRead.value?.documentId !== id) historyRead.value = null;
 });
 
-async function executeFileAction(action: WorkspaceV2UiAction): Promise<boolean> {
+async function executeFileAction(action: WorkspaceV2UiAction): Promise<boolean | null> {
   if (action.method !== "fileHistory.readTree") return workspaceSessionUi.execute(action);
   const read = { documentId: action.params.documentId, failed: historyReadFailed.value };
   historyRead.value = read;
   const loaded = await workspaceSessionUi.execute(action);
-  if (historyRead.value === read && documentWorkspace.primaryEntry?.documentId === read.documentId) {
-    historyRead.value = loaded ? null : { documentId: read.documentId, failed: true };
-  }
+  // The panel and the navigation warning belong to the very same read.
+  if (historyRead.value !== read || documentWorkspace.primaryEntry?.documentId !== read.documentId) return null;
+  historyRead.value = loaded ? null : { documentId: read.documentId, failed: true };
   return loaded;
 }
 
@@ -2289,6 +2289,7 @@ watch([() => ui.activeView, platformViewsHidden], ([view, hidden], [previous]) =
           v-if="!platformViewsHidden && ui.activeView === 'files'"
           :locating-file="workspaceSearchNavigation.locatingFile.value"
           :requested-revision-id="workspaceSearchNavigation.requestedRevisionId.value"
+          :confirmed-document-id="workspaceSearchNavigation.confirmedDocumentId.value"
           :source-revision-id="workspaceSearchNavigation.sourceRevisionId.value"
           :resume="fileResume"
           @resume-consumed="fileResume = null"

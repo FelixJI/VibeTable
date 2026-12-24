@@ -192,9 +192,10 @@ describe("FileWorkspaceView", () => {
     expect(store.primaryEntry).toBeNull();
     expect(wrapper.emitted("locateSourceFile")).toEqual([[fromReference]]);
     await wrapper.setProps({ locatingFile: true });
+    expect(wrapper.getComponent(DocumentInspector).props("referencePage")).toBeNull();
     store.setEntries([source("fresh")]);
     store.selectAt(0);
-    await flushPromises();
+    await wrapper.setProps({ confirmedDocumentId: "source" });
     expect(wrapper.getComponent(DocumentInspector).props("referencePage")).toEqual(fromReference.page);
     await wrapper.get('[data-testid="file-location-return"]').trigger("click");
     expect(wrapper.emitted("intent")!.at(-1)![0]).toMatchObject({ query: { folder: "A", logic: "or" } });
