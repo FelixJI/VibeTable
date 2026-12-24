@@ -148,6 +148,7 @@ public sealed record RecordDocumentLinkByDocumentRequest
     [JsonRequired, JsonPropertyName("documentId")] public required string DocumentId { get; init; }
     [JsonRequired, JsonPropertyName("offset")] public required long Offset { get; init; }
     [JsonRequired, JsonPropertyName("limit")] public required long Limit { get; init; }
+    [JsonPropertyName("versionScope"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? VersionScope { get; init; }
 }
 
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
@@ -155,6 +156,11 @@ public sealed record RecordDocumentLinkByDocumentResult
 {
     [JsonRequired, JsonPropertyName("items")] public required IReadOnlyList<RecordDocumentReference> Items { get; init; }
     [JsonRequired, JsonPropertyName("total")] public required long Total { get; init; }
+    [JsonPropertyName("recordCount"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public long? RecordCount { get; init; }
+    [JsonPropertyName("followCount"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public long? FollowCount { get; init; }
+    [JsonPropertyName("pinnedCount"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public long? PinnedCount { get; init; }
+    [JsonPropertyName("followRecordCount"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public long? FollowRecordCount { get; init; }
+    [JsonPropertyName("pinnedRecordCount"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public long? PinnedRecordCount { get; init; }
 }
 
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]

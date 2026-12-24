@@ -154,11 +154,29 @@ class RecordDocumentLinkByDocumentRequest(V2Model):
     document_id: Annotated[str, Field(min_length=1)]
     offset: Annotated[int, Field(ge=0, le=2147483647)]
     limit: Annotated[int, Field(ge=1, le=100)]
+    version_scope: Literal["follow", "pinned", None] = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
 
 class RecordDocumentLinkByDocumentResult(V2Model):
     items: list[RecordDocumentReference]
     total: Annotated[int, Field(ge=0)]
+    record_count: Annotated[int | None, Field(ge=0)] = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    follow_count: Annotated[int | None, Field(ge=0)] = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    pinned_count: Annotated[int | None, Field(ge=0)] = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    follow_record_count: Annotated[int | None, Field(ge=0)] = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    pinned_record_count: Annotated[int | None, Field(ge=0)] = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
 
 class RecordDocumentLinkCommitRequest(V2Model):

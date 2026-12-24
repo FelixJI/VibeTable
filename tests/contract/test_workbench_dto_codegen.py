@@ -122,6 +122,22 @@ def test_computed_cell_envelope_accepts_only_public_states(state: str) -> None:
     assert parsed.state == state
 
 
+def test_version_scope_preserves_old_requests_and_rejects_unknown_scopes() -> None:
+    request = generated_workbench.RecordDocumentLinkByDocumentRequest
+    payload = {"documentId": "file", "offset": 0, "limit": 20}
+    for version in (None, "follow", "pinned"):
+        decoded = request.model_validate({**payload, "versionScope": version})
+        wire = payload if version is None else {**payload, "versionScope": version}
+        assert decoded.model_dump(by_alias=True) == wire
+    assert request.model_validate(payload).version_scope is None
+    with pytest.raises(ValidationError):
+        request.model_validate({**payload, "versionScope": "current"})
+    result = generated_workbench.RecordDocumentLinkByDocumentResult
+    assert result.model_validate({"total": 0, "items": []}).follow_count is None
+    with pytest.raises(ValidationError):
+        result.model_validate({"total": 0, "items": [], "followCount": -1})
+
+
 def test_generator_rejects_open_or_partially_optional_models() -> None:
     schema = json.loads(generate_dtos.SCHEMA_PATH.read_text(encoding="utf-8"))
     schema["$defs"]["ViewQuery"]["additionalProperties"] = True

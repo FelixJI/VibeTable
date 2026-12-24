@@ -107,14 +107,20 @@ type RecordDocumentReference struct {
 }
 
 type RecordDocumentLinkByDocumentRequest struct {
-	DocumentId string `json:"documentId"`
-	Offset     int64  `json:"offset"`
-	Limit      int64  `json:"limit"`
+	DocumentId   string  `json:"documentId"`
+	Offset       int64   `json:"offset"`
+	Limit        int64   `json:"limit"`
+	VersionScope *string `json:"versionScope,omitempty"`
 }
 
 type RecordDocumentLinkByDocumentResult struct {
-	Items []RecordDocumentReference `json:"items"`
-	Total int64                     `json:"total"`
+	Items             []RecordDocumentReference `json:"items"`
+	Total             int64                     `json:"total"`
+	RecordCount       *int64                    `json:"recordCount,omitempty"`
+	FollowCount       *int64                    `json:"followCount,omitempty"`
+	PinnedCount       *int64                    `json:"pinnedCount,omitempty"`
+	FollowRecordCount *int64                    `json:"followRecordCount,omitempty"`
+	PinnedRecordCount *int64                    `json:"pinnedRecordCount,omitempty"`
 }
 
 type RecordDocumentLinkCommitRequest struct {

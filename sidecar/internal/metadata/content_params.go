@@ -93,7 +93,8 @@ func DecodeContentParams(method string, raw json.RawMessage) (any, error) {
 
 func decodeLinksByDocument(values map[string]json.RawMessage) (workbench.RecordDocumentLinkByDocumentRequest, error) {
 	var request workbench.RecordDocumentLinkByDocumentRequest
-	if len(values) != 3 ||
+	scope, scoped := values["versionScope"]
+	if (!scoped && len(values) != 3) || (scoped && (len(values) != 4 || json.Unmarshal(scope, &request.VersionScope) != nil)) ||
 		json.Unmarshal(values["documentId"], &request.DocumentId) != nil ||
 		json.Unmarshal(values["offset"], &request.Offset) != nil || bytes.Equal(bytes.TrimSpace(values["offset"]), []byte("null")) ||
 		json.Unmarshal(values["limit"], &request.Limit) != nil || !validDocumentLinkPage(request) {
@@ -103,7 +104,8 @@ func decodeLinksByDocument(values map[string]json.RawMessage) (workbench.RecordD
 }
 
 func validDocumentLinkPage(request workbench.RecordDocumentLinkByDocumentRequest) bool {
-	return request.DocumentId != "" && request.Offset >= 0 && request.Offset <= maxDocumentLinkOffset &&
+	return (request.VersionScope == nil || *request.VersionScope == "follow" || *request.VersionScope == "pinned") &&
+		request.DocumentId != "" && request.Offset >= 0 && request.Offset <= maxDocumentLinkOffset &&
 		request.Limit >= 1 && request.Limit <= 100
 }
 
