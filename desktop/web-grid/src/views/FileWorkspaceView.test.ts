@@ -565,11 +565,13 @@ describe("FileWorkspaceView", () => {
     const scope = effectScope();
     const service = scope.run(() => useDocumentWorkspaceService())!;
     useDocumentWorkspaceStore().setQuery("交接");
-    const wrapper = mount(FileWorkspaceView, { attrs: { onIntent: service.dispatch } });
+    const wrapper = mount(FileWorkspaceView, { attachTo: document.body, attrs: { onIntent: service.dispatch } });
     try {
       await flushPromises();
       const refresh = wrapper.get<HTMLButtonElement>('[data-testid="document-refresh"]');
       expect(refresh.element.disabled).toBe(false);
+      refresh.element.focus();
+      expect(document.activeElement).toBe(refresh.element);
       service.refreshChangedDocuments();
       if (outcome === "partial import") {
         // The host publishes the successfully imported files before reporting the failure.
@@ -587,9 +589,20 @@ describe("FileWorkspaceView", () => {
       expect(refresh.element.disabled).toBe(true);
       refresh.element.click();
       expect(request).toHaveBeenCalledTimes(reads);
+      // jsdom ignores blur() on a disabled control. Model the browser fallback
+      // to the body without changing either of the button's disabled states.
+      const priorTabIndex = document.body.getAttribute("tabindex");
+      document.body.tabIndex = -1;
+      document.body.focus();
+      if (priorTabIndex === null) document.body.removeAttribute("tabindex");
+      else document.body.setAttribute("tabindex", priorTabIndex);
+      const search = wrapper.get<HTMLInputElement>(".file-search input").element;
+      if (outcome === "partial import") search.focus();
+      expect(document.activeElement).not.toBe(refresh.element);
       settle();
       await flushPromises();
       expect(refresh.element.disabled).toBe(false);
+      expect(document.activeElement).toBe(outcome === "partial import" ? search : refresh.element);
       if (outcome === "failure") {
         expect(wrapper.get('[data-testid="document-row-old"]').element.closest("[inert]")).not.toBeNull();
       } else expect(wrapper.find('[data-testid="document-row-auto"]').exists()).toBe(true);
