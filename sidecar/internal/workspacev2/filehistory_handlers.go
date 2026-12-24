@@ -3,6 +3,7 @@ package workspacev2
 import (
 	"context"
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"os"
 
@@ -536,8 +537,11 @@ func (runtime *Runtime) renameFile(ctx context.Context, wireRaw, paramsRaw json.
 		RenameTo string                `json:"renameTo"`
 		Entry    filehistory.MoveEntry `json:"entry"`
 	}
-	_, params, err := decodeFileHistoryRequest[renameParams](wireRaw, paramsRaw)
-	if err != nil || params.RenameTo == "" || !validUUID(params.Entry.DocumentID) ||
+	_, err := decodeStrict[contractsv2.WorkspaceWireScope](wireRaw)
+	// Reject duplicate or case-folded names before they can redirect a rename.
+	var params renameParams
+	if err != nil || jsonv2.Unmarshal(paramsRaw, &params, jsonv2.RejectUnknownMembers(true)) != nil ||
+		params.RenameTo == "" || !validUUID(params.Entry.DocumentID) ||
 		!validUUID(params.Entry.ExpectedRevisionID) || params.Entry.ExpectedPath == "" {
 		return nil, errors.New("file_history.request_invalid")
 	}

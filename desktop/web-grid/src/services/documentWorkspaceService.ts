@@ -214,6 +214,9 @@ export function useDocumentWorkspaceService(): {
     // epoch keeps awaiting its host request but loses the right to write the
     // shared store, so only the current owner updates the page.
     const epoch = ownerEpoch;
+    const listAtRequest = listGeneration;
+    if (store.renewingGrants && intent.type !== "document.diffCancelRequested" &&
+      ("entryHandle" in intent || "handle" in intent)) return;
     let cancelGeneration: number | null | undefined;
     try {
       switch (intent.type) {
@@ -225,7 +228,10 @@ export function useDocumentWorkspaceService(): {
           lastListTerm = term;
           const isCurrent = () => generation === listGeneration && term === store.query.trim();
           if (store.phase !== "loading") store.beginLoad();
-          if (intent.query.cursor === null) store.nextCursor = null;
+          if (intent.query.cursor === null) {
+            store.nextCursor = null;
+            if (intent.scope.kind === "global" && store.entries.length > 0) store.renewingGrants = true;
+          }
           const pages = preserveSelection && intent.scope.kind === "global" && store.selectedHandles.length
             && intent.query.limit > 0 ? Math.max(1, Math.ceil(store.entries.length / intent.query.limit)) : 1;
           let payload;
@@ -362,6 +368,11 @@ export function useDocumentWorkspaceService(): {
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       if (!disposed && epoch === ownerEpoch && (cancelGeneration === undefined || cancelGeneration === store.currentDiffGeneration())) {
+        // A request sent before the refresh can lose its grant while awaiting
+        // the host. Only that retired handle's expiry belongs to the old page.
+        if (listAtRequest !== listGeneration && "entryHandle" in intent &&
+          error instanceof BridgeOperationError && error.code === "DOCUMENT_HANDLE_INVALID" &&
+          (store.renewingGrants || !store.entries.some(entry => entry.entryHandle === intent.entryHandle))) return;
         store.setFailed(message);
       } else {
         console.warn(`[document-workspace-service] retired ${intent.type} failed: ${message}`);

@@ -62,7 +62,7 @@ const service = createDocumentWorkspaceService((intent) => emit("intent", intent
 // Created on demand so mounting without a host bridge (unit tests) stays side-effect free.
 const copyDiffLocation = (text: string): Promise<void> => createClipboardService(useHostBridge()).writeText(text);
 const menu = ref<{ entry: DocumentEntry; x: number; y: number } | null>(null);
-watch(() => store.entries, () => { menu.value = null; }, { flush: "sync" });
+watch([() => store.entries, () => store.renewingGrants], () => { menu.value = null; }, { flush: "sync" });
 const detailTarget = ref<{ entryHandle: string; mode: "inline" | "text" | "properties" } | null>(null);
 watch(() => store.previewFallback, handle => {
   if (!handle) return;
@@ -96,9 +96,6 @@ function dragDivider(event: PointerEvent): void {
   const bounds = fileBody.value?.getBoundingClientRect();
   if (bounds) resizeInspector(bounds.right - event.clientX);
 }
-// The modal's global queries revoke the list's handles. Keep the old selection
-// visible but inert until the pane publishes fresh grants (also after a failed read).
-const renewingGrants = ref(false);
 // Exact UUID lookup temporarily replaces the browser query. Keep the original
 // controls intact, but never apply their hidden destination to a located file.
 const materialTarget = ref<{ documentId: string; revisionId: string } | null>(null);
@@ -107,20 +104,20 @@ const locatedEntry = computed(() => {
   const target = materialTarget.value;
   const entry = store.primaryEntry;
   if (!target) return entry;
-  if (renewingGrants.value || store.phase !== "ready" || entry?.documentId !== target.documentId ||
+  if (store.renewingGrants || store.phase !== "ready" || entry?.documentId !== target.documentId ||
       entry.status !== "active" || !entry.capabilities.includes("history")) return null;
   return entry;
 });
-const locatingPending = computed(() => store.phase !== "failed" && (renewingGrants.value || store.phase === "loading"));
+const locatingPending = computed(() => store.phase !== "failed" && (store.renewingGrants || store.phase === "loading"));
 function exitLocation(): void {
   emit("exitLocation");
   materialTarget.value = null;
-  renewingGrants.value = true;
+  store.renewingGrants = true;
   loadBrowserPage();
 }
 function renewGrants(documentId?: string, revisionId?: string): void {
   menu.value = null;
-  renewingGrants.value = true;
+  store.renewingGrants = true;
   if (documentId && revisionId) {
     cancelPendingQuery();
     materialTarget.value = { documentId, revisionId };
@@ -128,9 +125,6 @@ function renewGrants(documentId?: string, revisionId?: string): void {
     emit("locateMaterial", documentId, revisionId);
   } else emit("refreshDocuments");
 }
-watch(() => store.phase, phase => {
-  if (phase === "ready") renewingGrants.value = false;
-}, { flush: "sync" });
 
 function retryFailed(): void {
   if (materialTarget.value) return renewGrants(materialTarget.value.documentId, materialTarget.value.revisionId);
@@ -285,7 +279,7 @@ const {
   folderOptions, folderLoadFailed, createFolder,
   renameTarget, renameError, canRename, startRename, renameFile,
   cutEntries, transferBusy, transferMessage, transfer, openWith,
-} = useFileTransfers(() => locatingMaterial.value || renewingGrants.value);
+} = useFileTransfers(() => locatingMaterial.value || store.renewingGrants);
 
 watch([browsingFolder, () => session.activeWorkspaceId, () => session.sessionEpoch],
   ([next, id, epoch], [previous, oldId, oldEpoch]) => {
@@ -294,7 +288,6 @@ watch([browsingFolder, () => session.activeWorkspaceId, () => session.sessionEpo
 watch([() => session.activeWorkspaceId, () => session.sessionEpoch], () => {
   cancelPendingQuery();
   materialTarget.value = null;
-  renewingGrants.value = false;
   filtersOpen.value = false;
   metadataFilters.value = [];
   filterLogic.value = "and";
@@ -309,7 +302,7 @@ watch([() => session.activeWorkspaceId, () => session.sessionEpoch], () => {
 }, { flush: "sync" });
 
 function fileShortcut(event: KeyboardEvent): void {
-  if (locatingMaterial.value || renewingGrants.value || (!event.ctrlKey && !event.metaKey) || event.altKey || event.shiftKey ||
+  if (locatingMaterial.value || store.renewingGrants || (!event.ctrlKey && !event.metaKey) || event.altKey || event.shiftKey ||
     (event.target instanceof Element && event.target.closest("input, textarea, [contenteditable=true], [role=textbox]"))) return;
   const actions: Readonly<Record<string, Transfer>> = { c: "copy", x: "cut", v: "paste" };
   const action = actions[event.key.toLowerCase()];
@@ -320,8 +313,9 @@ function fileShortcut(event: KeyboardEvent): void {
 
 function onAction(action: DocumentMenuAction, entry: DocumentEntry): void {
   menu.value = null;
+  if (store.renewingGrants) return;
   if (action === "rename") {
-    if (props.locatingFile || locatingMaterial.value || renewingGrants.value) return;
+    if (props.locatingFile || locatingMaterial.value) return;
     if (!session.writable) transferMessage.value = t("files.rename.readOnly");
     else if (canRename(entry)) startRename(entry);
   } else if (action === "copy" || action === "cut" || action === "paste" || action === "export") {
@@ -532,7 +526,10 @@ watch(
       </div>
       <div class="file-toolbar-actions">
         <NButton size="small" quaternary :aria-pressed="compactView" @click="compactView = !compactView">{{ t(compactView ? "files.view.details" : "files.view.compact") }}</NButton>
-        <NButton quaternary size="small" :aria-label="t('files.refresh')" data-testid="document-refresh" @click="requestList(); folderReload++"><template #icon><NIcon :size="16"><RefreshCw /></NIcon></template></NButton>
+        <NButton quaternary size="small" :aria-label="t('files.refresh')" data-testid="document-refresh"
+          :loading="store.renewingGrants && store.phase === 'loading'" @click="requestList(); folderReload++">
+          <template #icon><NIcon :size="16"><RefreshCw /></NIcon></template>
+        </NButton>
         <NButton size="small" @click="service.importFiles(scope, 'folder', folder)">{{ t("files.importFolder") }}</NButton>
         <NButton type="primary" size="small" data-testid="document-import" @click="service.importFiles(scope, undefined, folder)"><template #icon><NIcon :size="16"><FilePlus2 /></NIcon></template>{{ t("files.import") }}</NButton>
       </div>
@@ -558,7 +555,7 @@ watch(
     <div v-else-if="store.phase === 'failed' && store.entries.length" class="file-error" role="alert">
       <span>{{ store.lastError }}</span><NButton text size="tiny" @click="retryFailed">{{ t("files.retry") }}</NButton>
     </div>
-    <div v-if="!locatingMaterial" class="file-selection-actions" :inert="renewingGrants || undefined">
+    <div v-if="!locatingMaterial" class="file-selection-actions" :inert="store.renewingGrants || undefined">
       <template v-if="session.fileHistoryEnabled">
         <label>{{ t("files.folder.destination") }}</label>
         <NSelect v-model:value="browsingFolder" size="small" class="destination-folder" :disabled="transferBusy" :aria-label="t('files.folder.destination')" :options="folderOptions" />
@@ -596,7 +593,7 @@ watch(
     </NAlert>
 
     <div v-show="!locatingMaterial || locatedEntry" ref="fileBody" class="file-body"
-      :inert="(renewingGrants && store.entries.length > 0) || undefined" :style="{ '--inspector-width': inspectorWidth + 'px' }">
+      :inert="(store.renewingGrants && store.entries.length > 0) || undefined" :style="{ '--inspector-width': inspectorWidth + 'px' }">
       <div v-if="dropActive" class="external-drop-zone" data-testid="external-drop-zone">
         <span><NIcon :size="24"><FilePlus2 /></NIcon></span>
         <strong>{{ t("files.drop.title") }}</strong>
@@ -647,7 +644,7 @@ watch(
           :primary-handle="store.primaryHandle"
           @select="select"
           @select-all="store.selectAllVisible"
-          @open="service.open($event.entryHandle)"
+          @open="onAction('open', $event)"
           @preview="onAction('preview', $event)"
           @rename="onAction('rename', $event)"
           @context="(entry, point) => menu = { entry, ...point }"

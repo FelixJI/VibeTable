@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DOMWrapper, flushPromises, mount, type VueWrapper } from "@vue/test-utils";
 import { NSelect } from "naive-ui";
+import { effectScope } from "vue";
+import { useDocumentWorkspaceService } from "@/services/documentWorkspaceService";
 import { createPinia, setActivePinia } from "pinia";
 import { useWorkspaceSessionStore } from "@/stores/workspaceSessionStore";
 import { setWorkspaceV2UiPort } from "@/services/workspaceV2UiPort";
@@ -537,6 +539,56 @@ describe("FileWorkspaceView", () => {
     expect(request.mock.calls.some(([message]) => message.method === "fileHistory.organize")).toBe(false);
     expect(wrapper.text()).toContain("已粘贴 1 个文件");
     wrapper.unmount();
+  });
+
+  it("keeps a 101-file selection visible but inoperable until all its grants are refreshed", async () => {
+    const first = Array.from({ length: 100 }, (_, i) => entry({
+      documentId: "11111111-1111-4111-8111-" + String(i).padStart(12, "0"),
+      entryHandle: "old-" + i, displayName: "报告" + i + ".txt", capabilities: ["open"],
+    }));
+    const last = entry({ documentId: "22222222-2222-4222-8222-222222222222", entryHandle: "tail",
+      displayName: "旧名.txt", capabilities: ["open"] });
+    let finish!: (page: unknown) => void;
+    const request = vi.fn()
+      .mockResolvedValueOnce({ topologyRevision: 1, entries: first, nextCursor: "more" })
+      .mockResolvedValueOnce({ topologyRevision: 1, entries: [last], nextCursor: null })
+      .mockResolvedValueOnce({ topologyRevision: 2, nextCursor: "fresh",
+        entries: first.map((item, i) => ({ ...item, entryHandle: "fresh-" + i })) })
+      .mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    setHostBridgeForTesting({ request, on: vi.fn(() => () => {}) } as unknown as HostBridge);
+    const scope = effectScope();
+    const service = scope.run(() => useDocumentWorkspaceService())!;
+    const wrapper = mount(FileWorkspaceView, { attrs: { onIntent: service.dispatch } });
+    const store = useDocumentWorkspaceStore();
+    try {
+      await flushPromises();
+      await wrapper.get('[data-testid="document-load-more"]').trigger("click");
+      await flushPromises();
+      await wrapper.get('[data-testid="document-row-tail"]').trigger("click");
+      service.refreshChangedDocuments();
+      await flushPromises();
+      expect(request).toHaveBeenLastCalledWith("document.listRequested",
+        expect.objectContaining({ query: expect.objectContaining({ cursor: "fresh" }) }));
+      expect(store.primaryHandle).toBe("tail");
+      const row = wrapper.get('[data-testid="document-row-old-0"]');
+      expect(row.element.closest("[inert]")).not.toBeNull();
+      expect(wrapper.get(".file-selection-actions").attributes("inert")).toBeDefined();
+      // Synthetic events bypass inert in jsdom. Guard the action at dispatch too.
+      await row.trigger("dblclick");
+      expect(request.mock.calls.some(([type]) => type === "document.openRequested")).toBe(false);
+      finish({ topologyRevision: 2, nextCursor: null,
+        entries: [{ ...last, entryHandle: "current", displayName: "新名.txt", relativePath: "新名.txt" }] });
+      await flushPromises();
+      expect(store.primaryHandle).toBe("current");
+      const renamed = wrapper.get('[data-testid="document-row-current"]');
+      expect(renamed.element.closest("[inert]")).toBeNull();
+      await renamed.trigger("dblclick");
+      expect(request).toHaveBeenLastCalledWith("document.openRequested", { entryHandle: "current" });
+    } finally {
+      wrapper.unmount();
+      scope.stop();
+      setHostBridgeForTesting(null);
+    }
   });
 
   it("keeps single click for selection and double-click for open", async () => {
