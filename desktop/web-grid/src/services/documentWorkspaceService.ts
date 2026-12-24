@@ -257,7 +257,7 @@ export function useDocumentWorkspaceService(): {
             intent.query.cursor !== null,
             preserveSelection,
           );
-          if (operationError?.message) store.setFailed(operationError.message, operationError.code, operationError.retryImport);
+          if (operationError?.message) store.setOperationFailed(operationError.message, operationError.code, operationError.retryImport);
           return;
         }
         case "document.importRequested":
@@ -377,7 +377,8 @@ export function useDocumentWorkspaceService(): {
         if (listAtRequest !== listGeneration && "entryHandle" in intent &&
           error instanceof BridgeOperationError && error.code === "DOCUMENT_HANDLE_INVALID" &&
           (store.renewingGrants || !store.entries.some(entry => entry.entryHandle === intent.entryHandle))) return;
-        store.setFailed(message);
+        if (intent.type === "document.listRequested") store.setFailed(message);
+        else store.setOperationFailed(message);
       } else {
         console.warn(`[document-workspace-service] retired ${intent.type} failed: ${message}`);
       }
@@ -411,7 +412,7 @@ export function useDocumentWorkspaceService(): {
   });
   const unsubscribeFailed = bridge.on("document.operationFailed", (payload) => {
     if (!ownsNotification(payload.originId)) return;
-    store.setFailed(payload.message, payload.code ?? null, payload.retryImport);
+    store.setOperationFailed(payload.message, payload.code ?? null, payload.retryImport);
   });
 
   if (getCurrentScope()) {

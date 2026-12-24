@@ -114,12 +114,12 @@ const locatedEntry = computed(() => {
   const target = materialTarget.value;
   const entry = store.primaryEntry;
   if (!target) return entry;
-  if (store.renewingGrants || store.phase !== "ready" || entry?.documentId !== target.documentId ||
+  if (store.renewingGrants || store.listPhase !== "ready" || entry?.documentId !== target.documentId ||
       entry.status !== "active" || !entry.capabilities.includes("history")) return null;
   return entry;
 });
 const replacingGrants = computed(() => store.renewingGrants && store.listPending);
-const locatingPending = computed(() => store.phase !== "failed" && (store.renewingGrants || store.phase === "loading"));
+const locatingPending = computed(() => store.listPhase !== "failed" && (store.renewingGrants || store.listPhase === "loading"));
 function retireReturn(): void {
   awaitingBrowser = false;
   returnPage.value = null;
@@ -313,7 +313,7 @@ function openReference(tableId: string, recordId: string, page: ReferencePageAnc
 }
 
 // Restore from the fresh first page. A miss may mean the file moved or is on another page.
-watch(() => store.phase, phase => {
+watch(() => store.listPhase, phase => {
   const page = returnPage.value;
   if (!awaitingBrowser || !page || !resume) return;
   if (phase === "failed") return retireReturn();

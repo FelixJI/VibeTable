@@ -6319,6 +6319,49 @@ describe("WorkspaceView", () => {
     return { wrapper, schema, queries, scrollTo, posted, emit, page, returnB, refreshOrders };
   }
 
+  it.each(["direct", "renewal"])("keeps a pinned file on its original revision despite a concurrent operation error (%s)", async mode => {
+    const { wrapper, posted, emit, returnB } = await startOrderSearch();
+    await returnB();
+    const documents = useDocumentWorkspaceStore();
+    const documentId = "11111111-1111-4111-8111-111111111111";
+    const first = "33333333-3333-4333-8333-333333333333";
+    const next = "44444444-4444-4444-8444-444444444444";
+    const request = vi.fn(async (action: { method: string }) => action.method === "fileHistory.readTree"
+      ? { documentId, effectiveRevisionId: next, revisions: [] } : { folders: [] });
+    setWorkspaceV2UiPort({ request } as unknown as WorkspaceV2UiPort);
+    wrapper.getComponent(ContentRecordPanel).vm.$emit("openDocument", documentId, first);
+    await flushPromises();
+    const list = () => posted.filter(item => item.type === "document.listRequested").at(-1)!;
+    const deliver = async (revision: string) => {
+      expect(list().payload).toMatchObject({ query: { filters: [{ field: "documentId", value: documentId }] } });
+      emit({ type: "document.listLoaded", requestId: list().requestId, payload: {
+        entries: [{ documentId, entryHandle: "handle-" + revision, displayName: "来源.txt", relativePath: "来源.txt",
+          extension: "txt", mimeType: "text/plain", sizeBytes: 1, status: "active", availability: "available",
+          effectiveRevisionId: revision, effectiveRevisionCreatedAt: "2026-08-12T00:00:00Z",
+          formalVersion: 1, capabilities: ["history", "open", "preview"] }], nextCursor: null, topologyRevision: 3,
+      } });
+      await flushPromises();
+    };
+    if (mode === "renewal") {
+      await deliver(first);
+      expect(documents.primaryEntry?.effectiveRevisionId).toBe(first);
+      expect(documents.inspectorTab).toBe("preview");
+    }
+    const old = list();
+    emit({ type: "document.workspaceChanged", payload: { reason: "import", affectedCount: 1 } });
+    await flushPromises();
+    expect(list().requestId).not.toBe(old.requestId);
+    emit({ type: "document.operationFailed", payload: { message: "部分导入失败", code: "DOCUMENT_IMPORT_FAILED", retryImport: true } });
+    await flushPromises();
+    expect(documents.listPending).toBe(true);
+    await deliver(next);
+    expect(documents.lastError).toBe("部分导入失败");
+    expect(documents.primaryEntry?.effectiveRevisionId).toBe(next);
+    expect(documents.inspectorTab).toBe("history");
+    expect(wrapper.getComponent(FileWorkspaceView).props("requestedRevisionId")).toBe(first);
+    expect(request.mock.calls.filter(([item]) => item.method === "fileHistory.readTree")).toHaveLength(1);
+  });
+
   it("opens the originally requested content once when a data refresh supersedes the first search read", async () => {
     const { wrapper, queries, scrollTo, emit, returnB, refreshOrders } = await startOrderSearch();
     await refreshOrders();

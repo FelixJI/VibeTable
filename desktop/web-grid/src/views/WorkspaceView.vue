@@ -1493,7 +1493,7 @@ async function executeFileAction(action: WorkspaceV2UiAction): Promise<boolean> 
 const workspaceSearchNavigation = createWorkspaceSearchNavigation({
   resolveHit: (hit) => workspaceSearch.resolveHit(hit),
   getDocuments: () => documentWorkspace.entries,
-  getDocumentPhase: () => documentWorkspace.phase,
+  getDocumentPhase: () => documentWorkspace.listPhase,
   dispatchDocument: (intent) => documentWorkspaceService.dispatch(intent),
   selectDocument: (index) => documentWorkspace.selectAt(index),
   showDocumentHistory: () => documentWorkspace.showInspector("history"),

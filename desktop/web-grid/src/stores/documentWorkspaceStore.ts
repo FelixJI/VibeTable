@@ -14,7 +14,7 @@ export type InspectorTab = "preview" | "history";
 export type DocumentDiffExportOutcome = Exclude<DocumentDiffExportResult, { outcome: "failed" }>;
 
 export const useDocumentWorkspaceStore = defineStore("documentWorkspace", () => {
-  const phase = ref<DocumentWorkspacePhase>("idle");
+  const listPhase = ref<DocumentWorkspacePhase>("idle");
   // A global first page revokes old handles. Keep them for UUID rebinding
   // only, until the complete replacement page is ready.
   const renewingGrants = ref(false);
@@ -30,6 +30,8 @@ export const useDocumentWorkspaceStore = defineStore("documentWorkspace", () => 
   const previewFallback = ref<string | null>(null);
   const inspectorTab = ref<InspectorTab>("preview");
   const lastError = ref<string | null>(null);
+  // Keep operation errors visible without turning an accepted page into a failed lookup.
+  const phase = computed<DocumentWorkspacePhase>(() => lastError.value === null ? listPhase.value : "failed");
   const lastErrorCode = ref<string | null>(null);
   const retryImport = ref(false);
   const query = ref("");
@@ -81,7 +83,7 @@ export const useDocumentWorkspaceStore = defineStore("documentWorkspace", () => 
 
   function beginLoad(options: { clearPage?: boolean } = {}): void {
     resetDiff();
-    phase.value = "loading";
+    listPhase.value = "loading";
     if (options.clearPage) {
       clearSelection();
       entries.value = [];
@@ -143,7 +145,7 @@ export const useDocumentWorkspaceStore = defineStore("documentWorkspace", () => 
     entries.value = merged;
     nextCursor.value = cursor;
     topologyRevision.value = revision;
-    phase.value = "ready";
+    listPhase.value = "ready";
     lastError.value = null;
     lastErrorCode.value = null;
     retryImport.value = false;
@@ -163,8 +165,12 @@ export const useDocumentWorkspaceStore = defineStore("documentWorkspace", () => 
   }
 
   function setFailed(message: string, code: string | null = null, retry = false): void {
+    listPhase.value = "failed";
+    setOperationFailed(message, code, retry);
+  }
+
+  function setOperationFailed(message: string, code: string | null = null, retry = false): void {
     retryImport.value = retry;
-    phase.value = "failed";
     lastError.value = message;
     lastErrorCode.value = code;
   }
@@ -358,7 +364,7 @@ export const useDocumentWorkspaceStore = defineStore("documentWorkspace", () => 
 
   function clear(): void {
     previewFallback.value = null;
-    phase.value = "idle";
+    listPhase.value = "idle";
     listPending.value = false;
     renewingGrants.value = false;
     entries.value = [];
@@ -375,6 +381,7 @@ export const useDocumentWorkspaceStore = defineStore("documentWorkspace", () => 
 
   return {
     phase,
+    listPhase,
     listPending,
     renewingGrants,
     entries,
@@ -403,6 +410,7 @@ export const useDocumentWorkspaceStore = defineStore("documentWorkspace", () => 
     beginLoad,
     setEntries,
     setPage,
+    setOperationFailed,
     setFailed,
     removeActiveDocument,
     setQuery,
