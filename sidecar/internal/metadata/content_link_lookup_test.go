@@ -109,6 +109,29 @@ func TestReadDocumentReferencesUsesStoredLinksAndAuditRevision(t *testing.T) {
 	}
 }
 
+func TestReadDocumentReferencesRejectsAmbiguousOrInvalidDocumentIDs(t *testing.T) {
+	const id = "77777777-7777-4777-8777-777777777777"
+	for name, fields := range map[string]string{
+		"extra whitespace": fmt.Sprintf(`"document_id":%q`, id+" "),
+		"two identities":   fmt.Sprintf(`"document_id":%q,"documentId":"88888888-8888-4888-8888-888888888888"`, id),
+	} {
+		t.Run(name, func(t *testing.T) {
+			pb, service := contentFixture(t)
+			ctx := t.Context()
+			if _, err := service.CommitLink(ctx, contentLinkRequest()); err != nil {
+				t.Fatal(err)
+			}
+			payload := fmt.Sprintf(`{"contract_version":"1.0","link_id":"old","table_id":"articles","record_id":"removed",%s,"role":"source","order":0}`, fields)
+			seedLegacyLink(t, pb, "old", payload)
+			linked, _, err := ReadDocumentReferences(ctx, pb)
+			assertContentCode(t, err, "record_document_link.read_failed")
+			if linked != nil {
+				t.Fatalf("partial reference results for an ambiguous document: %v", linked)
+			}
+		})
+	}
+}
+
 func TestContentLinkTupleConflictsPreserveLegacyDuplicates(t *testing.T) {
 	pb, service := contentFixture(t)
 	ctx := t.Context()
