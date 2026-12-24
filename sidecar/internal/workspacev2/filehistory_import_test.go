@@ -7,6 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/vibetable/vibetable/sidecar/internal/filehistory"
 )
 
 func TestExplicitImportRejectsUntrackedTargetAndReplaysReceipt(t *testing.T) {
@@ -74,21 +76,44 @@ func TestExplicitImportRejectsUntrackedTargetAndReplaysReceipt(t *testing.T) {
 	}
 }
 
-func TestOrganizeRejectsAmbiguousRenameBeforeChangingFiles(t *testing.T) {
-	runtime, _ := newPendingChangeRuntime(t)
-	for i, params := range []string{
-		`{"folder":"reports","renameTo":"new.txt","entries":[{}]}`,
-		`{"renameTo":"new.txt","entries":[]}`,
-		`{"renameTo":"new.txt","entries":[{},{}]}`,
-		`{"entries":[]}`,
+func TestOrganizeAndRenameRejectMixedTargetsBeforeChangingFiles(t *testing.T) {
+	runtime, root := newPendingChangeRuntime(t)
+	token, _ := runtime.coordinator.Current()
+	saved, err := runtime.history.Save(t.Context(), filehistory.SaveRequest{
+		Token: token, DocumentID: "22222222-2222-4222-8222-222222222222",
+		Path: "original.txt", Kind: filehistory.RevisionFormal, Content: []byte("original"),
+		MimeType: "text/plain", CreatedBy: "test", DeviceID: testClaimID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, topology := runtime.history.Head()
+	entry := `{"documentId":"` + saved.Document.DocumentID + `","expectedRevisionId":"` + saved.Revision.RevisionID + `","expectedPath":"original.txt"}`
+	for i, tc := range []struct{ method, params string }{
+		{"organize", `{"folder":"reports","renameTo":"new.txt","entries":[{}]}`},
+		{"organize", `{"folder":"reports","renameTo":null,"entries":[]}`},
+		{"organize", `{"folder":null,"renameTo":"new.txt","entries":[` + entry + `]}`},
+		{"organize", `{"renameTo":"new.txt","entries":[` + entry + `]}`},
+		{"organize", `{"renameTo":"new.txt","entries":[]}`},
+		{"organize", `{"renameTo":"new.txt","entries":[{},{}]}`},
+		{"organize", `{"entries":[]}`},
+		{"rename", `{"folder":null,"renameTo":"new.txt","entry":` + entry + `}`},
+		{"rename", `{"folder":"reports","renameTo":"new.txt","entry":` + entry + `}`},
+		{"rename", `{"renameTo":null,"entry":` + entry + `}`},
+		{"rename", `{"renameTo":"new.txt","entries":[` + entry + `,` + entry + `]}`},
+		{"rename", `{"renameTo":"new.txt","entry":null}`},
 	} {
-		request := requestJSON(t, uint64(i+1), 7, "fileHistory.organize", params)
+		request := requestJSON(t, uint64(i+1), 7, "fileHistory."+tc.method, tc.params)
 		reply := runtime.Dispatcher().DispatchEnvelope(t.Context(), request)
 		if reply.Error == nil || reply.Error.Code != "file_history.request_invalid" {
-			t.Errorf("accepted ambiguous organization %s: %+v", params, reply)
+			t.Errorf("expected invalid %s %s: %+v", tc.method, tc.params, reply)
 		}
 	}
-	if len(runtime.history.Folders()) != 0 || len(runtime.history.List()) != 0 {
-		t.Fatal("a rejected request changed the workspace")
+	if after, current := runtime.history.Head(); after != before || current != topology || len(runtime.history.Folders()) != 0 {
+		t.Error("a rejected request changed the workspace")
+	}
+	entries, err := os.ReadDir(filepath.Join(root, "files"))
+	if err != nil || len(entries) != 1 || entries[0].Name() != "original.txt" {
+		t.Fatalf("unexpected working files: %v, %v", entries, err)
 	}
 }

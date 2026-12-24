@@ -3,8 +3,6 @@
  * DocumentRenameDialog — 受控的文件改名对话框。父级按目标用 v-if 挂载，并
  * 负责定位标识、事务校验和宿主调用；这里只编辑名称主体并做本地校验，
  * emit("rename") 携带完整新文件名（保留原扩展名大小写，不含目录）。
- * 只把最后一个点且其前有字符的后缀当作扩展名；".env" 这类单点隐藏名按
- * 无扩展名处理，改成 ".local" 仍合法，而 "env.local" 算新增扩展名。
  */
 import { computed, nextTick, ref, watch } from "vue";
 import { NAlert, NButton, NInput, NModal, type InputInst } from "naive-ui";

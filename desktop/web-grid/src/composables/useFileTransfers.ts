@@ -160,7 +160,7 @@ export function useFileTransfers(blocked: () => boolean) {
     }
     void run(async active => {
       const result = await requestWorkspaceV2UiAction({
-        method: "fileHistory.organize", params: { renameTo: name, entries: [target] },
+        method: "fileHistory.rename", params: { renameTo: name, entry: target },
       });
       if (!active()) return;
       if (result.count !== 1) throw Error(t("files.rename.failed"));

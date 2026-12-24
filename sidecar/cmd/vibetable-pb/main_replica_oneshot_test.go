@@ -467,7 +467,7 @@ const replicaRuntimeRegistrations = `
 conflict.apply:workspace conflict.inspect:workspace conflict.list:workspace conflict.preview:workspace
 fileHistory.activateLeaf:workspace fileHistory.applyPendingChange:workspace fileHistory.assertEffectiveRevision:workspace
 fileHistory.folders:workspace fileHistory.import:workspace fileHistory.listPendingChanges:workspace fileHistory.materializeDiffPair:workspace
-fileHistory.organize:workspace fileHistory.queryDocuments:workspace fileHistory.readTree:workspace fileHistory.relink:workspace
+fileHistory.organize:workspace fileHistory.queryDocuments:workspace fileHistory.readTree:workspace fileHistory.relink:workspace fileHistory.rename:workspace
 fileHistory.restore:workspace fileHistory.unlink:workspace fileHistory.upgrade:workspace
 history.applyRestore:workspace history.previewRestore:workspace history.query:workspace
 replica.forceTakeover:workspace replica.status:workspace replica.synchronize:workspace

@@ -267,9 +267,9 @@ describe("FileWorkspaceView", () => {
       await input().trigger("keydown", { key: "Enter" });
       await flushPromises();
       expect(request).toHaveBeenLastCalledWith({
-        method: "fileHistory.organize", params: { renameTo: "协议.签字.txt", entries: [{
+        method: "fileHistory.rename", params: { renameTo: "协议.签字.txt", entry: {
           documentId: source.documentId, expectedPath: source.relativePath, expectedRevisionId: source.effectiveRevisionId,
-        }] },
+        } },
       });
       expect(wrapper.text()).toContain("已重命名为「协议.签字.txt」");
       expect(dialog.find('[data-testid="document-rename-dialog"]').exists()).toBe(false);
@@ -290,7 +290,7 @@ describe("FileWorkspaceView", () => {
       await press();
       expect(dialog.find('[data-testid="document-rename-dialog"]').exists()).toBe(false);
       expect(wrapper.text()).toContain("工作区只读，无法重命名文件");
-      expect(request.mock.calls.some(([action]) => action.method === "fileHistory.organize")).toBe(false);
+      expect(request.mock.calls.some(([action]) => action.method === "fileHistory.rename")).toBe(false);
       session.writable = true;
       store.selectAllVisible();
       await press();
@@ -301,7 +301,7 @@ describe("FileWorkspaceView", () => {
       store.setPage([other, { ...source, entryHandle: "renewed", relativePath: "已移出/扫描件.txt" }], null, 1, false, true);
       await input().trigger("keydown", { key: "Enter" });
       await flushPromises();
-      expect(request.mock.calls.some(([action]) => action.method === "fileHistory.organize")).toBe(false);
+      expect(request.mock.calls.some(([action]) => action.method === "fileHistory.rename")).toBe(false);
       expect(dialog.text()).toContain("重新选择");
     } finally {
       wrapper.unmount();
@@ -319,7 +319,7 @@ describe("FileWorkspaceView", () => {
       await input().setValue("合同");
       await input().trigger("keydown", { key: "Enter" });
       await input().trigger("keydown", { key: "Enter" });
-      expect(request.mock.calls.filter(([action]) => action.method === "fileHistory.organize")).toHaveLength(1);
+      expect(request.mock.calls.filter(([action]) => action.method === "fileHistory.rename")).toHaveLength(1);
       session.sessionEpoch++;
       finish({ count: 1 });
       await flushPromises();

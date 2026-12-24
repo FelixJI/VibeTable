@@ -57,7 +57,8 @@ export const WORKSPACE_V2_PUBLIC_METHOD_SCOPES = {
   "conflict.list": "workspace",
   "conflict.inspect": "workspace",
   "conflict.preview": "workspace",
-  "conflict.apply": "workspace"
+  "conflict.apply": "workspace",
+  "fileHistory.rename": "workspace"
 } as const;
 
 export type WorkspaceV2RpcMethod =

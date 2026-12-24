@@ -202,9 +202,9 @@ func TestContentProductRuntimeGateRestoresResultsAndRejectsChangedReplay(t *test
 	if moved.Error != nil || string(initial.Result) != string(moved.Result) || !reflect.DeepEqual(beforeRead, state()) {
 		t.Fatalf("moved references = %s, %+v", moved.Result, moved.Error)
 	}
-	fileCall(4, "fileHistory.organize", map[string]any{
+	fileCall(4, "fileHistory.rename", map[string]any{
 		"renameTo": "验收依据.一版.txt",
-		"entries":  []filehistory.MoveEntry{{DocumentID: original.DocumentID, ExpectedRevisionID: *original.EffectiveRevisionID, ExpectedPath: "moved/" + original.RelativePath}},
+		"entry":    filehistory.MoveEntry{DocumentID: original.DocumentID, ExpectedRevisionID: *original.EffectiveRevisionID, ExpectedPath: "moved/" + original.RelativePath},
 	}, "")
 	renamed := call("recordDocumentLink.listByDocument", lookup, schemaListWire)
 	if renamed.Error != nil || string(renamed.Result) != string(initial.Result) {
