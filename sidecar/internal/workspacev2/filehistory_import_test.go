@@ -73,3 +73,22 @@ func TestExplicitImportRejectsUntrackedTargetAndReplaysReceipt(t *testing.T) {
 		t.Fatalf("replay %s: %s / %s", code, first, replayed)
 	}
 }
+
+func TestOrganizeRejectsAmbiguousRenameBeforeChangingFiles(t *testing.T) {
+	runtime, _ := newPendingChangeRuntime(t)
+	for i, params := range []string{
+		`{"folder":"reports","renameTo":"new.txt","entries":[{}]}`,
+		`{"renameTo":"new.txt","entries":[]}`,
+		`{"renameTo":"new.txt","entries":[{},{}]}`,
+		`{"entries":[]}`,
+	} {
+		request := requestJSON(t, uint64(i+1), 7, "fileHistory.organize", params)
+		reply := runtime.Dispatcher().DispatchEnvelope(t.Context(), request)
+		if reply.Error == nil || reply.Error.Code != "file_history.request_invalid" {
+			t.Errorf("accepted ambiguous organization %s: %+v", params, reply)
+		}
+	}
+	if len(runtime.history.Folders()) != 0 || len(runtime.history.List()) != 0 {
+		t.Fatal("a rejected request changed the workspace")
+	}
+}

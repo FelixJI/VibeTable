@@ -57,6 +57,12 @@ export const WORKSPACE_V2_RPC_METHODS = Object.freeze(
   Object.keys(WORKSPACE_V2_PUBLIC_METHOD_SCOPES) as WorkspaceV2RpcMethod[],
 );
 
+export interface FileMoveEntry {
+  readonly documentId: string;
+  readonly expectedRevisionId: string;
+  readonly expectedPath: string;
+}
+
 export interface WorkspaceV2RpcParams {
   readonly "workspace.list": Readonly<Record<string, never>>;
   readonly "workspace.create": {
@@ -191,10 +197,9 @@ export interface WorkspaceV2RpcParams {
     readonly expectedEffectiveRevisionId: string | null;
   };
   readonly "fileHistory.folders": Readonly<Record<string, never>>;
-  readonly "fileHistory.organize": {
-    readonly folder: string;
-    readonly entries: readonly { documentId: string; expectedRevisionId: string; expectedPath: string }[];
-  };
+  readonly "fileHistory.organize":
+    | { readonly folder: string; readonly entries: readonly FileMoveEntry[]; readonly renameTo?: never }
+    | { readonly renameTo: string; readonly entries: readonly [FileMoveEntry]; readonly folder?: never };
   readonly "fileHistory.unlink": {
     readonly documentId: string;
     readonly expectedEffectiveRevisionId: string;

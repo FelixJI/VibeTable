@@ -517,11 +517,13 @@ func (runtime *Runtime) listFileFolders(_ context.Context, _ json.RawMessage, pa
 
 func (runtime *Runtime) organizeFiles(ctx context.Context, wireRaw, paramsRaw json.RawMessage) (any, error) {
 	type organizeParams struct {
-		Folder  *string                 `json:"folder"`
-		Entries []filehistory.MoveEntry `json:"entries"`
+		Folder   *string                 `json:"folder"`
+		RenameTo *string                 `json:"renameTo"`
+		Entries  []filehistory.MoveEntry `json:"entries"`
 	}
 	_, params, err := decodeFileHistoryRequest[organizeParams](wireRaw, paramsRaw)
-	if err != nil || params.Folder == nil || params.Entries == nil {
+	if err != nil || (params.Folder == nil) == (params.RenameTo == nil) || params.Entries == nil ||
+		(params.RenameTo != nil && len(params.Entries) != 1) {
 		return nil, errors.New("file_history.request_invalid")
 	}
 	result := map[string]any{"count": len(params.Entries)}
@@ -530,7 +532,12 @@ func (runtime *Runtime) organizeFiles(ctx context.Context, wireRaw, paramsRaw js
 		return nil, err
 	}
 	token, _ := runtime.coordinator.Current()
-	if err := runtime.history.Organize(mutationContext, token, *params.Folder, params.Entries); err != nil {
+	if params.RenameTo != nil {
+		err = runtime.history.RenameWorkingFile(mutationContext, token, params.Entries[0], *params.RenameTo)
+	} else {
+		err = runtime.history.Organize(mutationContext, token, *params.Folder, params.Entries)
+	}
+	if err != nil {
 		for _, code := range []error{filehistory.ErrMoveRecoveryRequired, filehistory.ErrExclusiveMoveUnavailable, filehistory.ErrPathStale, filehistory.ErrPathConflict} {
 			if errors.Is(err, code) {
 				return nil, code

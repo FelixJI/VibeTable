@@ -247,6 +247,50 @@ async function confirm(page, recorder, helpers, change, action, sourcePath, docu
   return reply.result.document;
 }
 
+async function renameInPlace(page, recorder, helpers, fixture, left, right) {
+  const before = await tree(page, helpers, right.documentId);
+  const row = await refreshRow(page, right.relativePath);
+  const dialog = page.getByTestId("document-rename-dialog");
+  const input = page.getByTestId("document-rename-input").locator("input");
+  await row.press("F2");
+  await input.waitFor({ state: "visible" });
+  await page.waitForFunction(() => {
+    const field = document.querySelector('[data-testid="document-rename-input"] input');
+    return field && field === document.activeElement && field.selectionStart === 0
+      && field.selectionEnd === field.value.length;
+  });
+  recorder.check("F2 selects just the stem of the intended same-name file",
+    await input.inputValue() === "same-name"
+      && await page.getByTestId("document-rename-path").innerText() === right.relativePath
+      && await page.getByTestId("document-rename-extension").innerText() === ".txt");
+  await input.fill("签收.same-name");
+  await input.press("Enter");
+  await dialog.waitFor({ state: "detached" });
+  const retained = page.locator('.document-row[data-path="right/签收.same-name.txt"][aria-selected="true"]');
+  await retained.waitFor({ state: "visible" });
+  await assert.rejects(fs.stat(path.join(fixture.files, right.relativePath)), { code: "ENOENT" });
+  await bytes(recorder, fixture, "right/签收.same-name.txt", "S41 right independently owned content\n");
+  await retained.click({ button: "right" });
+  await page.getByTestId("document-rename").click();
+  await input.fill("交接.签收");
+  await page.getByTestId("document-rename-confirm").click();
+  await dialog.waitFor({ state: "detached" });
+  await retained.waitFor({ state: "detached" });
+  await page.locator('.document-row[data-path="left/same-name.txt"][aria-selected="false"]').waitFor();
+  recorder.check("leaving the active filter never transfers selection to the other file",
+    await page.locator('.document-row[aria-selected="true"]').count() === 0
+      && await page.getByTestId("file-workspace").getByRole("textbox").first().inputValue() === "same-name.txt");
+  await assert.rejects(fs.stat(path.join(fixture.files, "right/签收.same-name.txt")), { code: "ENOENT" });
+  const after = (await query(page, helpers)).documents;
+  const current = after.find(item => item.documentId === right.documentId);
+  recorder.check("in-app rename preserves both documents and the original revision tree",
+    current?.relativePath === "right/交接.签收.txt" && current.effectiveRevisionId === right.effectiveRevisionId
+      && isDeepStrictEqual(await tree(page, helpers, right.documentId), before)
+      && isDeepStrictEqual(after.find(item => item.documentId === left.documentId), left));
+  await bytes(recorder, fixture, left.relativePath, "S41 left independently owned content\n");
+  await bytes(recorder, fixture, current.relativePath, "S41 right independently owned content\n");
+}
+
 export async function runFileDocumentOperationsJourney(page, recorder, runtime, helpers) {
   const fixture = await workspace(page, recorder, runtime, helpers);
   const imported = await importFile(page, recorder, runtime, helpers, "identity-source.txt", "S41 original identity\n");
@@ -394,9 +438,10 @@ export async function runFileDocumentOperationsJourney(page, recorder, runtime, 
     await fs.readFile(replacementSource, "utf8") === replacement
       && await fs.readFile(path.join(runtime.controlsDir, "41-missing-source.txt"), "utf8") === fixtures[3].text
       && await fs.readFile(missingMaterializedSource, "utf8") === fixtures[3].text);
+  await page.screenshot({ path: path.join(runtime.evidenceDir, "41-file-identity-confirmations.png") });
+  await renameInPlace(page, recorder, helpers, fixture, left, right);
   const final = await query(page, helpers);
   recorder.check("all confirmed operations preserve the expected document set", final.documents.length === 102);
-  await page.screenshot({ path: path.join(runtime.evidenceDir, "41-file-identity-confirmations.png") });
   return { workspaceId: fixture.workspaceId, documents: final.documents.length };
 }
 

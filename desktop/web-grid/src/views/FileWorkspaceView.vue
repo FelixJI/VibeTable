@@ -4,6 +4,7 @@ import { NAlert, NButton, NIcon, NInput, NModal, NSelect } from "naive-ui";
 import { FileQuestion, FilePlus2, Files, ListFilter, Pin, RefreshCw, Search } from "@lucide/vue";
 import DocumentList from "@/components/files/DocumentList.vue";
 import InlineDocumentPreview from "@/components/files/InlineDocumentPreview.vue";
+import DocumentRenameDialog from "@/components/files/DocumentRenameDialog.vue";
 import DocumentContextMenu, { type DocumentMenuAction } from "@/components/files/DocumentContextMenu.vue";
 import DocumentInspector from "@/components/files/DocumentInspector.vue";
 import { createDocumentWorkspaceService, defaultDocumentQuery, type DocumentWorkspaceIntent, type DocumentWorkspaceScope } from "@/services/documentWorkspaceService";
@@ -282,6 +283,7 @@ const session = useWorkspaceSessionStore();
 const {
   browsingFolder, folder, folderReload, folderName, folderFeedback, invalidFolderName,
   folderOptions, folderLoadFailed, createFolder,
+  renameTarget, renameError, canRename, startRename, renameFile,
   cutEntries, transferBusy, transferMessage, transfer, openWith,
 } = useFileTransfers(() => locatingMaterial.value || renewingGrants.value);
 
@@ -318,7 +320,9 @@ function fileShortcut(event: KeyboardEvent): void {
 
 function onAction(action: DocumentMenuAction, entry: DocumentEntry): void {
   menu.value = null;
-  if (action === "copy" || action === "cut" || action === "paste" || action === "export") {
+  if (action === "rename") {
+    if (!props.locatingFile && canRename(entry)) startRename(entry);
+  } else if (action === "copy" || action === "cut" || action === "paste" || action === "export") {
     transfer(action, entry);
   } else if (action === "preview" && !entry.capabilities.includes("preview") && entry.capabilities.includes("inlinePreview")) {
     detailTarget.value = { entryHandle: entry.entryHandle, mode: "inline" };
@@ -643,6 +647,7 @@ watch(
           @select-all="store.selectAllVisible"
           @open="service.open($event.entryHandle)"
           @preview="onAction('preview', $event)"
+          @rename="onAction('rename', $event)"
           @context="(entry, point) => menu = { entry, ...point }"
           @drag-out="service.dragOut($event.entryHandle)"
         />
@@ -701,7 +706,10 @@ watch(
     </div>
 
     <DocumentContextMenu v-if="menu" :entry="menu.entry" :x="menu.x" :y="menu.y"
+      :can-rename="!locatingFile && canRename(menu.entry)"
       @action="(action, entry) => menu && onAction(action, entry)" @close="menu = null" />
+    <DocumentRenameDialog v-if="renameTarget" :relative-path="renameTarget.expectedPath"
+      :busy="transferBusy" :error="renameError" @cancel="renameTarget = null" @rename="renameFile" />
     <NModal :show="folderName !== null" preset="card" class="unlink-modal" :title="t('files.folder.create')"
       :closable="!transferBusy" :mask-closable="!transferBusy" :close-on-esc="!transferBusy"
       @update:show="value => { if (!value) folderName = null; }">

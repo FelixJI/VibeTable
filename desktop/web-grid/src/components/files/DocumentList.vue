@@ -26,6 +26,7 @@ const emit = defineEmits<{
   select: [index: number, options: { toggle: boolean; range: boolean }];
   open: [entry: DocumentEntry];
   preview: [entry: DocumentEntry];
+  rename: [entry: DocumentEntry];
   context: [entry: DocumentEntry, point: { x: number; y: number }];
   dragOut: [entry: DocumentEntry];
   selectAll: [];
@@ -113,6 +114,10 @@ function onKeydown(event: KeyboardEvent, entry: DocumentEntry, index: number): v
     if (event.repeat) return;
     emit("select", index, { toggle: false, range: false });
     if (entry.capabilities.includes("preview") || entry.capabilities.includes("inlinePreview")) emit("preview", entry);
+  } else if (event.key === "F2" && !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey &&
+      props.selectedHandles.length === 1 && props.selectedHandles[0] === entry.entryHandle) {
+    event.preventDefault();
+    if (!event.repeat) emit("rename", entry);
   } else if (event.key === "F10" && event.shiftKey) {
     event.preventDefault();
     const target = event.currentTarget as HTMLElement;

@@ -1,5 +1,5 @@
 import { computed, onBeforeUnmount, ref, shallowRef, watch } from "vue";
-import { parseFileFolders, type WorkspaceV2UiAction } from "@/contracts/workspaceV2Bridge";
+import { parseFileFolders, type FileMoveEntry } from "@/contracts/workspaceV2Bridge";
 import { t } from "@/i18n";
 import { useHostBridge } from "@/services/bridgeContext";
 import { requestWorkspaceV2UiAction } from "@/services/workspaceV2UiPort";
@@ -7,23 +7,24 @@ import { useDocumentWorkspaceStore, type DocumentEntry } from "@/stores/document
 import { useWorkspaceSessionStore } from "@/stores/workspaceSessionStore";
 
 export type Transfer = "copy" | "cut" | "export" | "paste";
-type CutEntries = WorkspaceV2UiAction<"fileHistory.organize">["params"]["entries"];
+type Operation = "transfer" | "createFolder" | "rename";
 
-function transferError(error: unknown, creatingFolder: boolean): string {
+function transferError(error: unknown, context: Operation): string {
   const code = error instanceof Error && "code" in error ? error.code : "";
-  if (creatingFolder) {
+  if (context === "createFolder") {
     if (code === "filehistory.path_conflict") return t("files.folder.nameConflict");
     if (code === "filehistory.path_invalid") return t("files.folder.invalidName");
     return t("files.folder.createFailed");
   }
   switch (code) {
-    case "filehistory.path_conflict": return t("files.folder.conflict");
+    case "filehistory.path_conflict": return t(context === "rename" ? "files.rename.conflict" : "files.folder.conflict");
+    case "filehistory.path_invalid": return t(context === "rename" ? "files.rename.invalid" : "files.transfer.failed");
     case "filehistory.move_recovery_required": return t("files.folder.recoverMove");
     case "filehistory.exclusive_move_unavailable": return t("files.folder.cannotMove");
     case "filehistory.revision_conflict":
     case "filehistory.document_not_found":
     case "filehistory.path_stale": return t("files.folder.sourceChanged");
-    default: return t("files.transfer.failed");
+    default: return t(context === "rename" ? "files.rename.failed" : "files.transfer.failed");
   }
 }
 
@@ -47,7 +48,9 @@ export function useFileTransfers(blocked: () => boolean) {
   const invalidFolderName = computed(() => /[<>:"/\\|?*]|\.$/.test(folderName.value?.trim() ?? ""));
   const folderFeedback = computed(() => invalidFolderName.value ? t("files.folder.invalidName") : folderFailure.value);
   watch(folderName, () => { folderFailure.value = ""; }, { flush: "sync" });
-  const cutEntries = shallowRef<CutEntries>([]);
+  const renameTarget = shallowRef<FileMoveEntry | null>(null);
+  const renameError = ref("");
+  const cutEntries = shallowRef<readonly FileMoveEntry[]>([]);
   const transferBusy = ref(false);
   const transferMessage = ref("");
   const folderLoadFailed = ref(false);
@@ -65,6 +68,8 @@ export function useFileTransfers(blocked: () => boolean) {
     transferMessage.value = "";
     folderLoadFailed.value = false;
     folderName.value = null;
+    renameTarget.value = null;
+    renameError.value = "";
     cutEntries.value = [];
     folders.value = [];
     browsingFolder.value = "/";
@@ -90,17 +95,17 @@ export function useFileTransfers(blocked: () => boolean) {
 
   async function run(
     operation: (current: () => boolean) => Promise<void>,
-    context: "transfer" | "createFolder" = "transfer",
+    context: Operation = "transfer",
   ): Promise<void> {
     if (transferBusy.value || blocked()) return;
     const epoch = owner;
-    const feedback = context === "createFolder" ? folderFailure : transferMessage;
+    const feedback = { createFolder: folderFailure, rename: renameError, transfer: transferMessage }[context];
     transferBusy.value = true;
     feedback.value = "";
     try {
       await operation(() => epoch === owner);
     } catch (error) {
-      if (epoch === owner) feedback.value = transferError(error, context === "createFolder");
+      if (epoch === owner) feedback.value = transferError(error, context);
     } finally {
       if (epoch === owner) transferBusy.value = false;
     }
@@ -119,6 +124,50 @@ export function useFileTransfers(blocked: () => boolean) {
       folderName.value = null;
       transferMessage.value = t("files.folder.created");
     }, "createFolder");
+  }
+
+  function canRename(entry: DocumentEntry): boolean {
+    return session.writable && session.fileHistoryEnabled && !!session.activeWorkspaceId &&
+      !blocked() && !transferBusy.value && store.phase === "ready" && store.selectedHandles.length <= 1 &&
+      entry.status === "active" && entry.availability === "available" && !!entry.effectiveRevisionId &&
+      entry.capabilities.includes("unlink");
+  }
+
+  function startRename(entry: DocumentEntry): void {
+    if (renameTarget.value) return;
+    const index = store.entries.findIndex(item => item.entryHandle === entry.entryHandle);
+    const current = store.entries[index];
+    if (!current || !canRename(current) || !current.effectiveRevisionId || current.documentId !== entry.documentId ||
+        current.relativePath !== entry.relativePath || current.effectiveRevisionId !== entry.effectiveRevisionId) {
+      return selectionExpired();
+    }
+    if (store.primaryHandle !== current.entryHandle || !store.selectedHandles.includes(current.entryHandle)) store.selectAt(index);
+    renameError.value = "";
+    renameTarget.value = {
+      documentId: current.documentId, expectedPath: current.relativePath, expectedRevisionId: current.effectiveRevisionId,
+    };
+  }
+
+  function renameFile(name: string): void {
+    const target = renameTarget.value;
+    if (!target || transferBusy.value) return;
+    const current = store.primaryEntry;
+    if (!current || !canRename(current) || !store.selectedHandles.includes(current.entryHandle) ||
+        current.documentId !== target.documentId || current.relativePath !== target.expectedPath ||
+        current.effectiveRevisionId !== target.expectedRevisionId) {
+      renameError.value = t("files.folder.selectionExpired");
+      return;
+    }
+    void run(async active => {
+      const result = await requestWorkspaceV2UiAction({
+        method: "fileHistory.organize", params: { renameTo: name, entries: [target] },
+      });
+      if (!active()) return;
+      if (result.count !== 1) throw Error(t("files.rename.failed"));
+      // The host change notification reissues the current query and rebinds selection by document ID.
+      renameTarget.value = null;
+      transferMessage.value = t("files.rename.done", { name });
+    }, "rename");
   }
 
   function selectionExpired(): void {
@@ -182,6 +231,7 @@ export function useFileTransfers(blocked: () => boolean) {
   return {
     browsingFolder, folder, folderReload, folderName, folderFeedback, invalidFolderName,
     folderOptions, folderLoadFailed, createFolder,
+    renameTarget, renameError, canRename, startRename, renameFile,
     cutEntries, transferBusy, transferMessage, transfer, openWith,
   };
 }
