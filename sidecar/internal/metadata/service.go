@@ -497,11 +497,11 @@ func (service *Service) saveTrace(
 	}
 	revisions := make(map[Namespace]int64, len(grouped))
 	for _, namespace := range orderedNamespaces {
-		revision, err := nextMetadataRevision(app, namespace)
+		current, err := currentMetadataRevision(context.Background(), app, namespace)
 		if err != nil {
 			return nil, err
 		}
-		revisions[namespace] = revision
+		revisions[namespace] = current + 1
 	}
 	occurredAt := service.now()
 	sequence := 0
@@ -538,22 +538,25 @@ func (service *Service) saveTrace(
 	return eventIDs, nil
 }
 
-func nextMetadataRevision(
+const metadataRevisionSQL = `
+	SELECT COUNT(DISTINCT change_set_id)
+	FROM vibetable_audit_events
+	WHERE table_id = {:table}
+`
+
+func currentMetadataRevision(
+	ctx context.Context,
 	app core.App,
 	namespace Namespace,
 ) (int64, error) {
 	var current int64
-	if err := app.ConcurrentDB().NewQuery(`
-		SELECT COUNT(DISTINCT change_set_id)
-		FROM vibetable_audit_events
-		WHERE table_id = {:table}
-	`).Bind(dbx.Params{
+	if err := app.ConcurrentDB().NewQuery(metadataRevisionSQL).WithContext(ctx).Bind(dbx.Params{
 		"table": metadataTableID(namespace),
 	}).Row(&current); err != nil || current < 0 ||
 		current >= 1<<53-1 {
 		return 0, storageError()
 	}
-	return current + 1, nil
+	return current, nil
 }
 
 func saveMetadataAudit(

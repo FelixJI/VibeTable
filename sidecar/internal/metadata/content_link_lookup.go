@@ -29,11 +29,11 @@ func ReadDocumentReferences(ctx context.Context, app core.App) (map[string]bool,
 	var linked map[string]bool
 	var revision int64
 	err := app.RunInTransaction(func(tx core.App) error {
-		next, err := nextMetadataRevision(tx, NamespaceRecordDocumentLinks)
+		var err error
+		revision, err = currentMetadataRevision(ctx, tx, NamespaceRecordDocumentLinks)
 		if err != nil {
 			return err
 		}
-		revision = next - 1
 		var rows []struct {
 			ID        string `db:"document_id"`
 			Ambiguous bool   `db:"ambiguous"`

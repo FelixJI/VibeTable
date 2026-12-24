@@ -109,6 +109,21 @@ func TestReadDocumentReferencesUsesStoredLinksAndAuditRevision(t *testing.T) {
 	}
 }
 
+func TestReadDocumentReferencesSkipsOtherTablesAuditHistory(t *testing.T) {
+	pb, _ := contentFixture(t)
+	var plan []struct{ Detail string }
+	if err := pb.DB().NewQuery("EXPLAIN QUERY PLAN " + metadataRevisionSQL).
+		Bind(dbx.Params{"table": metadataTableID(NamespaceRecordDocumentLinks)}).All(&plan); err != nil {
+		t.Fatal(err)
+	}
+	for _, step := range plan {
+		if strings.Contains(step.Detail, "SEARCH vibetable_audit_events") && strings.Contains(step.Detail, "idx_record_link_audit_revision") {
+			return
+		}
+	}
+	t.Fatalf("file reference lookup scans unrelated audit events: %+v", plan)
+}
+
 func TestReadDocumentReferencesRejectsAmbiguousOrInvalidDocumentIDs(t *testing.T) {
 	const id = "77777777-7777-4777-8777-777777777777"
 	for name, fields := range map[string]string{
