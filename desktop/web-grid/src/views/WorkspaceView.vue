@@ -752,9 +752,7 @@ const lookupProvenance = createLookupProvenanceController({
     begin: itemId => {
       // Re-reading the same located record after a save retains its read-only content.
       if (referenceRead?.itemId === itemId && String(contentRowKey.value) === itemId) return;
-      gridHost.value?.clearLocatedRow();
-      contentRowKey.value = null;
-      revisionHistory.setSelection({ scope: "table" });
+      clearRecordSelection();
     },
     active: table => referenceGridTable.value === table,
     ready: () => referenceQueryReady.value,
@@ -976,10 +974,7 @@ const tableGridVisible = computed(() => ui.activeView === "tables" && !ui.active
 const recordDocumentsEnabled = computed(() => !!workspace.currentTable && !!recordLinkScope.value
   && tableGridVisible.value && !tableStore.loading && contentRow.value !== null);
 watch(activeViewKind, kind => {
-  if (kind !== "table") {
-    contentRowKey.value = null;
-    revisionHistory.setSelection({ scope: "table" });
-  }
+  if (kind !== "table") clearRecordSelection();
 }, { flush: "sync" });
 watch([recordDocumentsEnabled, contentRowKey], ([enabled, key], [, previousKey]) => {
   if (contentPanel.value === "documents" && (!enabled || key !== previousKey)) contentPanel.value = null;
@@ -1147,6 +1142,12 @@ async function submitInsertRow(values: Readonly<Record<string, unknown>>): Promi
   if (generation !== insertDialogGeneration) return;
   insertDialogBusy.value = false;
   if (saved) closeInsertDialog();
+}
+
+function clearRecordSelection(): void {
+  gridHost.value?.clearLocatedRow();
+  contentRowKey.value = null;
+  revisionHistory.setSelection({ scope: "table" });
 }
 
 function onHistorySelection(payload: {
@@ -1465,6 +1466,7 @@ const workspaceSearchNavigation = createWorkspaceSearchNavigation({
   },
   setLookupNavigation: (target) => {
     clearReferenceGrid(false);
+    fieldManagementOpen.value = false;
     void lookupProvenance.dispatch({ type: "source.locate", target });
   },
   navigate: (view) => ui.navigate(view),
@@ -1476,7 +1478,7 @@ async function readLocatedRecord(
   primaryKey: string, itemId: string, isCurrent: () => boolean, mode: "reference" | "record",
 ) {
   const query = { filters: [{ field: primaryKey, operator: "eq" as const, value: itemId }], sorts: [], offset: 0, limit: 1 };
-  // Same-table search also installs a temporary one-record window. Use its
+  // Record search also installs a temporary one-record window. Use its
   // primary-key filter for Lookup projections until the user returns to the view.
   if (mode === "record") referenceGridTable.value = workspace.currentTable;
   const read = { itemId, pendingSearch: mode === "record" };
@@ -1562,7 +1564,8 @@ function clearReferenceGrid(restore = true): void {
   const scope = recordLinkScope.value;
   const priorRead = referenceRead;
   if (tableId === null && referenceRestore === null) return;
-  gridHost.value?.clearLocatedRow();
+  // The restored page may contain the hit without any user selection.
+  clearRecordSelection();
   referenceRead = null;
   referenceRestore = null;
   void lookupProvenance.dispatch({ type: "reference.retire" });

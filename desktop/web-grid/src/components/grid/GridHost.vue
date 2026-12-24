@@ -328,13 +328,16 @@ const {
     // and keyboard navigation clear the located row before applying user input.
     if (locatedRowKey !== null) return;
     const dataFields = fields.filter((field) => field !== ROW_NUMBER_FIELD);
-    if (dataFields.length > 0) markRangeAriaByKeys(rowKeys, dataFields);
-    if (rowKeys.length !== 1 || selectionRanges().length > 1) {
+    if (fields.length) markRangeAriaByKeys(rowKeys, dataFields);
+    else clearSelectionIndicators();
+    if (rowKeys.length !== 1 || fields.length === 0 || selectionRanges().length > 1) {
       emit("selectionChange", { scope: "multiple" });
     } else if (dataFields.length > 1) {
       emit("selectionChange", { scope: "multiple", rowKey: rowKeys[0]! });
     } else if (dataFields.length === 1) {
       emit("selectionChange", { scope: "cell", rowKey: rowKeys[0]!, field: dataFields[0] });
+    } else {
+      emit("selectionChange", { scope: "row", rowKey: rowKeys[0]! });
     }
   },
   onValidationError: props.onValidationError,
@@ -353,6 +356,10 @@ const {
 function paintLocatedRow(grid: TabulatorFull): void {
   if (locatedRowKey === null) return;
   const element = grid.getRows?.().find(row => row.getData().rowKey === locatedRowKey)?.getElement?.();
+  markSelectedRow(element);
+}
+
+function markSelectedRow(element?: HTMLElement | null): void {
   element?.classList.add("vt-row-selected");
   element?.setAttribute("aria-selected", "true");
 }
@@ -454,8 +461,7 @@ function markSelection(located: LocatedCell): void {
   clearLocatedRow();
   clearSelectionIndicators();
   if (located.field === ROW_NUMBER_FIELD) {
-    located.rowElement?.classList.add("vt-row-selected");
-    located.rowElement?.setAttribute("aria-selected", "true");
+    markSelectedRow(located.rowElement);
     emit("selectionChange", { scope: "row", rowKey: located.rowKey });
     return;
   }
@@ -516,6 +522,7 @@ function markRangeAriaByKeys(
   const rows = (tabulator?.value as unknown as {
     getRows?: () => Array<{
       getData?: () => Record<string, unknown>;
+      getElement?: () => HTMLElement;
       getCells?: () => Array<{
         getField?: () => string;
         getElement?: () => HTMLElement;
@@ -527,6 +534,11 @@ function markRangeAriaByKeys(
       return (typeof rowKey === "string" || typeof rowKey === "number")
         && selectedRows.has(rowKey);
     }) ?? [];
+  if (fields.length === 0) {
+    clearSelectionIndicators();
+    for (const row of rows) markSelectedRow(row.getElement?.());
+    return;
+  }
   markRangeAria(rows, fields.map((field) => ({ getField: () => field })));
 }
 

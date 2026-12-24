@@ -5492,6 +5492,38 @@ describe("WorkspaceView", () => {
     expect(toolbar.props("recordDocumentsEnabled")).toBe(true);
   });
 
+  it("retires a file navigation target when the ordinary view still includes it", async () => {
+    const { wrapper, emit, request, columns, revision, posted } = await startFileReference("customers");
+    const panel = wrapper.getComponent(ContentRecordPanel);
+    const toolbar = wrapper.getComponent(AppToolbar);
+    const target = { rowKey: "target-row", name: "乙方客户" };
+    const other = { rowKey: "ordinary-row", name: "甲方客户" };
+    const element = document.createElement("div");
+    mockTabulatorRef.current.getRows = () => [{
+      getIndex: () => target.rowKey, getData: () => target, getElement: () => element, scrollTo: async () => {},
+    }];
+    const page = { table: "customers", columns, revision, offset: 0, mode: "remote" as const };
+    emit({ type: "table.pageLoaded", requestId: request.requestId,
+      payload: { ...page, rows: [target], limit: 1, totalRows: 1 } });
+    await flushPromises();
+    expect(panel.props("row")).toMatchObject(target);
+    expect(toolbar.props("recordDocumentsEnabled")).toBe(true);
+    await wrapper.get('[data-testid="document-reference-exit"]').trigger("click");
+    await flushPromises();
+    const restore = posted.filter(item => item.type === "table.queryRequested").at(-1)!;
+    expect(restore.requestId).not.toBe(request.requestId);
+    emit({ type: "table.pageLoaded", requestId: restore.requestId,
+      payload: { ...page, rows: [other, target], limit: 500, totalRows: 2 } });
+    await flushPromises();
+    expect(panel.props("row")).toBeNull();
+    expect(toolbar.props("recordDocumentsEnabled")).toBe(false);
+    expect(useRevisionHistoryStore().selection.scope).toBe("table");
+    wrapper.getComponent(GridHost).vm.$emit("selectionChange", { scope: "cell", rowKey: other.rowKey, field: "name" });
+    await flushPromises();
+    expect(panel.props("row")).toMatchObject(other);
+    expect(toolbar.props("recordDocumentsEnabled")).toBe(true);
+  });
+
   it("allows manual selection of the exact row after grid scrolling fails", async () => {
     const { wrapper, emit, request, columns, revision } = await startFileReference("customers");
     const row = { rowKey: "target-row", name: "目标记录" };
@@ -5692,6 +5724,8 @@ describe("WorkspaceView", () => {
     { initial: "orders", next: "stay" },
     { initial: "orders", next: "lookup after scroll" },
     { initial: "orders", next: "lookup before scroll" },
+    { initial: "orders", next: "field manager" },
+    { initial: "customers", next: "default gallery" },
     { initial: "orders", next: "target removed during scroll" },
     { initial: "orders", next: "fail" },
     { initial: "orders", next: "search" },
@@ -5700,7 +5734,8 @@ describe("WorkspaceView", () => {
     { initial: "customers", next: "switch before schema" },
   ])("opens revalidated search content from $initial only for the active navigation ($next)", async ({ initial, next }) => {
     const withLookup = next.startsWith("lookup");
-    if (withLookup) configureWorkspaceEpochPair();
+    const gallery = next === "default gallery";
+    if (withLookup || gallery) configureWorkspaceEpochPair();
     const { bridge, posted, emit } = makeRecordingBridge();
     setHostBridgeForTesting(bridge);
     const workspace = useWorkspaceStore();
@@ -5753,6 +5788,11 @@ describe("WorkspaceView", () => {
       }
       await selectOld();
       expect(wrapper.getComponent(AppToolbar).props("recordDocumentsEnabled")).toBe(true);
+      if (next === "field manager") {
+        wrapper.getComponent(AppToolbar).vm.$emit("openFieldManager");
+        await flushPromises();
+        expect(wrapper.find('[data-testid="field-management-view"]').exists()).toBe(true);
+      }
       useUiStore().navigate("search");
       await flushPromises();
     }
@@ -5779,6 +5819,23 @@ describe("WorkspaceView", () => {
         await flushPromises();
         expect(workspace.currentTable).toBe(collection);
       }
+    }
+    if (gallery) {
+      columns.push({ name: "cover", title: "封面", editable: false, nullable: true, dataType: "text" });
+      useTableStore().setDatasetReady({ table: "orders", columns, revision,
+        rows: [{ rowKey: "prior-order", name: "原订单" }], offset: 0, limit: 500, totalRows: 1, mode: "remote" });
+      await flushPromises();
+      const preset = posted.filter(item => item.type === "preset.list").at(-1)!;
+      const layout = posted.filter(item => item.type === "gridState.get").at(-1)!;
+      const cards: PresetEntry = {
+        id: "cards", collection: "orders", name: "订单卡片", scope: "personal", revision: "p1", emittedEvents: [],
+        view: { kind: "gallery", layout: "gallery", filters: [], sorts: [], search: "", visibleFields: ["name", "cover"],
+          coverField: "cover", titleField: "name", isDefault: true },
+      };
+      emit({ type: "preset.list", requestId: preset.requestId, payload: { collection: "orders", presets: [cards] } });
+      emit({ type: "gridState.get", requestId: layout.requestId, payload: { state: {}, revision: "layout-1", conflict: false } });
+      await flushPromises();
+      expect(wrapper.find('[data-testid="record-gallery-view"]').exists()).toBe(true);
     }
     if (initial !== "orders") useRelationLookupStore().schema = schema;
     await flushPromises();
@@ -5812,9 +5869,11 @@ describe("WorkspaceView", () => {
       if (next === "search") useUiStore().navigate("search");
       emit({ type: "table.pageLoaded", requestId: exact.requestId, payload: page });
     } else {
-      expect(posted).toContainEqual(lookupRequest);
+      const exact = posted.filter(item => item.type === "table.queryRequested").at(-1)!;
+      expect(exact).toMatchObject(lookupRequest);
       if (next === "search") useUiStore().navigate("search");
-      useTableStore().setDatasetReady(page);
+      expect(exact.requestId).toBeTruthy();
+      emit({ type: "table.pageLoaded", requestId: exact.requestId, payload: page });
     }
     await flushPromises();
     if (slowScroll) expect(scrollTo).toHaveBeenCalled();
@@ -5852,21 +5911,31 @@ describe("WorkspaceView", () => {
       return;
     }
     expect(row.matches('.vt-row-selected[aria-selected="true"]')).toBe(true);
+    expect(wrapper.find('[data-testid="field-management-view"]').exists()).toBe(false);
+    expect(wrapper.find('[data-testid="record-gallery-view"]').exists()).toBe(false);
     expect(document.body.textContent).toContain("已在「订单」中定位记录");
     expect(document.body.textContent).not.toContain("orders · current-row");
     expect(wrapper.getComponent(ContentRecordPanel).props()).toMatchObject({ show: true, row: { rowKey: "current-row" } });
-    if (withLookup) {
+    if (withLookup || gallery) {
       posted.length = 0;
       await wrapper.get('[data-testid="document-reference-exit"]').trigger("click");
       await flushPromises();
       const restore = posted.find(item => item.type === "table.queryRequested")!;
-      expect(restore.payload).toMatchObject({ query: { filters: originalFilters, limit: 500 } });
+      expect(restore.payload).toMatchObject({ query: { filters: gallery ? [] : originalFilters, limit: 500 } });
+      expect(wrapper.getComponent(AppToolbar).props("recordDocumentsEnabled")).toBe(false);
+      expect(wrapper.getComponent(ContentRecordPanel).props("row")).toBeNull();
+      expect(useRevisionHistoryStore().selection.scope).toBe("table");
       emit({ type: "table.pageLoaded", requestId: restore.requestId, payload: {
         ...page, limit: 500, rows: [{ rowKey: "prior-order", name: "原订单" }],
       } });
       await flushPromises();
-      expect(posted.filter(item => item.type === "lookup.query").at(-1)?.payload)
-        .toMatchObject({ query: { filters: originalFilters, limit: 500 } });
+      if (gallery) {
+        expect(wrapper.find('[data-testid="record-gallery-view"]').exists()).toBe(true);
+        expect(wrapper.getComponent(AppToolbar).props("recordDocumentsEnabled")).toBe(false);
+      } else {
+        expect(posted.filter(item => item.type === "lookup.query").at(-1)?.payload)
+          .toMatchObject({ query: { filters: originalFilters, limit: 500 } });
+      }
     }
   });
 

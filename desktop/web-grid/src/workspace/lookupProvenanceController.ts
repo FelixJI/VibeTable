@@ -106,6 +106,7 @@ export function createLookupProvenanceController(
   let navigation: (LookupNavigationTarget & {
     rowsAtQuery: readonly Readonly<Record<string, unknown>>[] | null;
     readonly exact: boolean;
+    readonly waitForView: boolean;
     awaitingQuery: boolean;
     locating: boolean;
   }) | null = null;
@@ -161,9 +162,11 @@ export function createLookupProvenanceController(
     const open = target.open === "locate" && dependencies.exactQuery?.active(target.source.collection)
       ? "documentReference" : target.open;
     const sameTable = dependencies.getCurrentTable() === target.source.collection;
-    // Same-table navigation leaves the previous page interactive until the response arrives.
-    const exact = !!dependencies.exactQuery && (open === "documentReference" || sameTable);
-    navigation = { ...target, open, exact, rowsAtQuery: null, awaitingQuery: false, locating: false };
+    // Explicit destinations need a visible grid even if the target defaults to a gallery.
+    // Same-table navigation must also retire the previous page's selection.
+    const exact = !!dependencies.exactQuery && (open !== "locate" || sameTable);
+    const waitForView = !sameTable || open === "documentReference";
+    navigation = { ...target, open, exact, waitForView, rowsAtQuery: null, awaitingQuery: false, locating: false };
     if (exact) dependencies.exactQuery?.begin(target.source.itemId);
     if (!sameTable) {
       dependencies.selectTable(target.source.collection);
@@ -195,7 +198,7 @@ export function createLookupProvenanceController(
       dependencies.queryRecord(target.source.collection, schema.primaryKey, target.source.itemId);
       return;
     }
-    if (mode === "reference" && !exactQuery.ready()) return;
+    if (target.waitForView && !exactQuery.ready()) return;
     target.rowsAtQuery = dependencies.getRows();
     target.awaitingQuery = true;
     const isCurrent = () => navigation === target && dependencies.getCurrentTable() === collection;

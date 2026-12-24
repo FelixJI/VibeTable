@@ -355,7 +355,9 @@ describe("GridHost history selection", () => {
         const element = document.createElement("div");
         return { getField: () => field, getElement: () => element };
       });
-      return { getData: () => ({ rowKey }), getCells: () => cells };
+      const element = document.createElement("div");
+      element.append(...cells.map(cell => cell.getElement()));
+      return { getData: () => ({ rowKey }), getCells: () => cells, getElement: () => element };
     });
     const runtime = vi.spyOn(tabulatorRuntime, "useTabulator").mockReturnValue({
       tabulator: ref(null), dataApplying: ref(false), renderedGrid: computed(() => null),
@@ -366,7 +368,7 @@ describe("GridHost history selection", () => {
     });
     try {
       const host = wrapper.get(".tabulator-mount").element;
-      for (const row of rows) host.append(...row.getCells().map((cell) => cell.getElement()));
+      for (const row of rows) host.append(row.getElement());
       const change = runtime.mock.calls[0]![1]!.onRangeSelectionChanged!;
       change({ rowKeys: ["first", "second"], fields });
       expect(host.querySelectorAll('[aria-selected="true"]')).toHaveLength(4);
@@ -375,6 +377,9 @@ describe("GridHost history selection", () => {
       expect(wrapper.emitted("selectionChange")?.at(-1)).toEqual([{ scope: "multiple", rowKey: "second" }]);
       change({ rowKeys: ["first", "second"], fields: [ROW_NUMBER_FIELD] });
       expect(wrapper.emitted("selectionChange")?.at(-1)).toEqual([{ scope: "multiple" }]);
+      change({ rowKeys: ["second"], fields: [ROW_NUMBER_FIELD] });
+      expect(wrapper.emitted("selectionChange")?.at(-1)).toEqual([{ scope: "row", rowKey: "second" }]);
+      expect(Array.from(host.querySelectorAll('[aria-selected="true"]'))).toEqual([rows[1]!.getElement()]);
       change({ rowKeys: ["second"], fields: [ROW_NUMBER_FIELD, "owner"] });
       expect(Array.from(host.querySelectorAll('[aria-selected="true"]'))).toEqual([rows[1]!.getCells()[2]!.getElement()]);
       expect(wrapper.emitted("selectionChange")?.at(-1)).toEqual([{ scope: "cell", rowKey: "second", field: "owner" }]);

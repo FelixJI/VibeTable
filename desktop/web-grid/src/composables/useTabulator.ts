@@ -806,7 +806,6 @@ export function useTabulator(
       currentOnRangeSelectionChanged?.({ rowKeys: [], fields: [] });
       return;
     }
-    hasUserRange = true;
     const existing = runtime.getRanges?.() ?? [];
     // addRange(start, end) defers its bounds in Tabulator. Create it without
     // bounds, then use the public component synchronously so no delayed bounds
@@ -817,6 +816,8 @@ export function useTabulator(
       const range = existing[index] ?? runtime.getRanges?.().at(-1);
       range?.setBounds?.(bound.start, bound.end);
     });
+    // setBounds can emit intermediate ranges while the grid is being restored.
+    hasUserRange = true;
     currentOnRangeSelectionChanged?.(bounds.at(-1)!.selection);
   }
 
