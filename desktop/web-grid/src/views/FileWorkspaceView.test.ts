@@ -1002,9 +1002,17 @@ describe("FileWorkspaceView", () => {
       expect(document.querySelector('[data-testid="file-move-dialog"]')).toBeNull();
 
       // A later paste reads the current system clipboard, never the retired entries.
+      if (stage === "confirm") {
+        clipboard.mockRejectedValueOnce(Object.assign(Error("private-path"), { code: "DOCUMENT_CLIPBOARD_EMPTY" }));
+      }
       await shortcut("v");
       await flushPromises();
       expect(clipboard.mock.calls.at(-1)?.[1]).toMatchObject({ action: "paste" });
+      if (stage === "confirm") {
+        expect(wrapper.text()).toContain("重新剪切");
+        expect(wrapper.text()).toContain("复制 1 至 500 个文件");
+        expect(wrapper.text()).not.toContain("private-path");
+      }
       expect(moves()).toHaveLength(stage === "preview" ? 0 : 1);
     } finally { wrapper.unmount(); }
   });

@@ -217,6 +217,7 @@ export const messages: Record<string, string> = {
   "files.transfer.paste": "Paste",
   "files.transfer.export": "Export to…",
   "files.transfer.copyDone": "Copied {count} file(s)",
+  "files.transfer.noFilesToPaste": "Cut the files again, or copy 1 to 500 files before pasting.",
   "files.transfer.pasteDone": "Pasted {count} file(s)",
   "files.transfer.exportDone": "Exported {count} file(s)",
   "files.history.syncing": "The version changed. Comparison will be available when the file list is up to date.",

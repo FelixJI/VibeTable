@@ -217,6 +217,7 @@ export const messages: Record<string, string> = {
   "files.transfer.paste": "粘贴",
   "files.transfer.export": "导出到…",
   "files.transfer.copyDone": "已复制 {count} 个文件",
+  "files.transfer.noFilesToPaste": "请重新剪切文件，或复制 1 至 500 个文件后再粘贴。",
   "files.transfer.pasteDone": "已粘贴 {count} 个文件",
   "files.transfer.exportDone": "已导出 {count} 个文件",
   "files.history.syncing": "版本已变化，正在同步文件列表；同步完成后可比较。",

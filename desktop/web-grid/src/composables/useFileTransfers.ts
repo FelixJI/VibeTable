@@ -30,6 +30,7 @@ function transferError(error: unknown, context: Operation): string {
   }
   if (isMoveSourceInvalid(error)) return t("files.folder.sourceChanged");
   switch (code) {
+    case "DOCUMENT_CLIPBOARD_EMPTY": return t("files.transfer.noFilesToPaste");
     case "filehistory.path_conflict": return t(context === "rename" ? "files.rename.conflict" : "files.folder.conflict");
     case "filehistory.path_invalid": return t(context === "rename" ? "files.rename.invalid" : "files.transfer.failed");
     case "filehistory.move_recovery_required": return t("files.folder.recoverMove");
