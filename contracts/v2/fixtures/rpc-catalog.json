@@ -61,7 +61,8 @@
     "conflict.list",
     "conflict.inspect",
     "conflict.preview",
-    "conflict.apply"
+    "conflict.apply",
+    "fileHistory.rename"
   ],
   "eventTopics": [
     "workspace.session.changed",
@@ -8710,6 +8711,110 @@
         },
         "error": {
           "code": "conflict.request_invalid",
+          "message": "request is invalid",
+          "details": {
+            "path": "params"
+          },
+          "retryable": false
+        }
+      }
+    },
+    {
+      "method": "fileHistory.rename",
+      "scope": "workspace",
+      "paramsModel": "RenameFileParams",
+      "resultModel": "OrganizeFilesResult",
+      "paramsSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "renameTo",
+          "entry"
+        ],
+        "properties": {
+          "renameTo": {
+            "type": "string"
+          },
+          "entry": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "documentId",
+              "expectedRevisionId",
+              "expectedPath"
+            ],
+            "properties": {
+              "documentId": {
+                "type": "string"
+              },
+              "expectedRevisionId": {
+                "type": "string"
+              },
+              "expectedPath": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      },
+      "resultSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "count"
+        ],
+        "properties": {
+          "count": {
+            "type": "integer"
+          }
+        }
+      },
+      "request": {
+        "jsonrpc": "2.0",
+        "id": "v2-062",
+        "method": "fileHistory.rename",
+        "wire": {
+          "scope": "workspace",
+          "operationId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+          "sequence": 62,
+          "workspaceId": "11111111-1111-4111-8111-111111111111",
+          "sessionEpoch": 7
+        },
+        "params": {
+          "renameTo": "季度规划.更新.docx",
+          "entry": {
+            "documentId": "22222222-2222-4222-8222-222222222222",
+            "expectedRevisionId": "33333333-3333-4333-8333-333333333333",
+            "expectedPath": "季度规划.docx"
+          }
+        }
+      },
+      "success": {
+        "jsonrpc": "2.0",
+        "id": "v2-062",
+        "wire": {
+          "scope": "workspace",
+          "operationId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+          "sequence": 62,
+          "workspaceId": "11111111-1111-4111-8111-111111111111",
+          "sessionEpoch": 7
+        },
+        "result": {
+          "count": 1
+        }
+      },
+      "error": {
+        "jsonrpc": "2.0",
+        "id": "v2-062",
+        "wire": {
+          "scope": "workspace",
+          "operationId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+          "sequence": 62,
+          "workspaceId": "11111111-1111-4111-8111-111111111111",
+          "sessionEpoch": 7
+        },
+        "error": {
+          "code": "file_history.request_invalid",
           "message": "request is invalid",
           "details": {
             "path": "params"

@@ -78,6 +78,32 @@ func validateFolderPaths(folders []string, documents []Document) error {
 // Organize validates the entire selection and publishes one topology head.
 // File identities, effective pointers and revision objects are never replaced.
 func (service *Service) Organize(ctx context.Context, token writecoordinator.Token, folder string, entries []MoveEntry) error {
+	return service.organize(ctx, token, folder, entries, "")
+}
+
+// RenameWorkingFile stages the on-disk move with the topology update.
+// Rename handles an external change that already happened on disk.
+func (service *Service) RenameWorkingFile(ctx context.Context, token writecoordinator.Token, entry MoveEntry, name string) error {
+	if _, err := normalizePath(entry.ExpectedPath); err != nil {
+		return err
+	}
+	base := path.Base(entry.ExpectedPath)
+	suffix := path.Ext(base)
+	if !validWindowsPathComponent(name) || strings.ContainsAny(name, `/\`) ||
+		strings.TrimSpace(strings.TrimSuffix(name, suffix)) == "" || name == base || path.Ext(name) != suffix {
+		return ErrPathInvalid
+	}
+	if strings.EqualFold(name, base) {
+		return ErrPathConflict
+	}
+	folder := path.Dir(entry.ExpectedPath)
+	if folder == "." {
+		folder = ""
+	}
+	return service.organize(ctx, token, folder, []MoveEntry{entry}, name)
+}
+
+func (service *Service) organize(ctx context.Context, token writecoordinator.Token, folder string, entries []MoveEntry, renameTo string) error {
 	if folder != "" {
 		if _, err := normalizePath(folder); err != nil || len(folder) > 1024 {
 			return ErrPathInvalid
@@ -115,7 +141,9 @@ func (service *Service) Organize(ctx context.Context, token writecoordinator.Tok
 				changed = true
 			}
 		}
-		remember(folder)
+		if renameTo == "" {
+			remember(folder)
+		}
 		seen := map[string]bool{}
 		for _, entry := range entries {
 			if seen[entry.DocumentID] || !validUUID(entry.DocumentID) || !validUUID(entry.ExpectedRevisionID) {
@@ -133,8 +161,13 @@ func (service *Service) Organize(ctx context.Context, token writecoordinator.Tok
 				return err
 			}
 			target := path.Join(folder, path.Base(doc.RelativePath))
+			if renameTo != "" {
+				target = path.Join(folder, renameTo)
+			}
 			if target != doc.RelativePath {
-				remember(path.Dir(doc.RelativePath))
+				if renameTo == "" {
+					remember(path.Dir(doc.RelativePath))
+				}
 				doc.RelativePath = target
 				doc.TopologyRevision++
 				documents[doc.DocumentID] = doc

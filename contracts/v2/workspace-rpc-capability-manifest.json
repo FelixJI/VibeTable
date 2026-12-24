@@ -366,6 +366,12 @@
       "scope": "workspace",
       "capabilityId": "conflict",
       "audience": "rendererPublic"
+    },
+    {
+      "method": "fileHistory.rename",
+      "scope": "workspace",
+      "capabilityId": "file-history",
+      "audience": "rendererPublic"
     }
   ]
 }

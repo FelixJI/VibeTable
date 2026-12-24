@@ -478,6 +478,14 @@ def formal_revision_result(
     )
 
 
+def file_move_entry() -> CatalogObject:
+    return {
+        "documentId": "22222222-2222-4222-8222-222222222222",
+        "expectedRevisionId": "33333333-3333-4333-8333-333333333333",
+        "expectedPath": "季度规划.docx",
+    }
+
+
 RPC_REGISTRY: tuple[Rpc, ...] = (
     Rpc(
         "workspace.list",
@@ -1383,13 +1391,7 @@ RPC_REGISTRY: tuple[Rpc, ...] = (
         "OrganizeFilesResult",
         {
             "folder": "文档",
-            "entries": typed_array(
-                {
-                    "documentId": "22222222-2222-4222-8222-222222222222",
-                    "expectedRevisionId": "33333333-3333-4333-8333-333333333333",
-                    "expectedPath": "季度规划.docx",
-                }
-            ),
+            "entries": typed_array(file_move_entry()),
         },
         {"count": 1},
     ),
@@ -1767,6 +1769,14 @@ RPC_REGISTRY: tuple[Rpc, ...] = (
             "state": "applied",
             "recoverySnapshotIds": string_array(),
         },
+    ),
+    Rpc(
+        "fileHistory.rename",
+        "workspace",
+        "RenameFileParams",
+        "OrganizeFilesResult",
+        {"renameTo": "季度规划.更新.docx", "entry": file_move_entry()},
+        {"count": 1},
     ),
 )
 

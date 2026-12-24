@@ -557,11 +557,20 @@ public sealed class WorkspaceProductControllerInterfaceTests
             .GetProperty("code").GetString());
     }
 
+    private static string FileChangeResult(string method) => method switch
+    {
+        "fileHistory.applyPendingChange" => """{"changeId":"c-1","state":"applied","document":null}""",
+        "fileHistory.organize" or "fileHistory.rename" => """{"count":1}""",
+        _ => """{"revisionId":"33333333-3333-4333-8333-333333333333"}""",
+    };
+
     [TestMethod]
     [DataRow("fileHistory.restore", "restore")]
     [DataRow("fileHistory.upgrade", "upgrade")]
     [DataRow("fileHistory.activateLeaf", "activate")]
     [DataRow("fileHistory.unlink", "unlink")]
+    [DataRow("fileHistory.organize", "organize")]
+    [DataRow("fileHistory.rename", "organize")]
     [DataRow("fileHistory.applyPendingChange", "pendingChange")]
     public async Task SuccessfulFileChangeForwardsNotifyTheDocumentList(
         string method,
@@ -577,9 +586,7 @@ public sealed class WorkspaceProductControllerInterfaceTests
         {
             using JsonDocument body = JsonDocument.Parse(
                 request.Content!.ReadAsStringAsync().GetAwaiter().GetResult());
-            string result = method == "fileHistory.applyPendingChange"
-                ? "{\"changeId\":\"c-1\",\"state\":\"applied\",\"document\":null}"
-                : "{\"revisionId\":\"33333333-3333-4333-8333-333333333333\"}";
+            string result = FileChangeResult(method);
             return JsonResponse(
                 $"{expectedReason}-1",
                 body.RootElement.GetProperty("wire"),
@@ -714,8 +721,10 @@ public sealed class WorkspaceProductControllerInterfaceTests
     [TestMethod]
     [DataRow("fileHistory.restore")]
     [DataRow("fileHistory.applyPendingChange")]
+    [DataRow("fileHistory.rename")]
     public async Task RetiredFileChangeForwardNeverNotifiesTheDocumentList(string method)
     {
+        Assert.IsTrue(WorkspaceProductController.IsWorkspaceMutation(method));
         using var fixture = new Fixture();
         fixture.Session.CaptureCurrentSession = true;
         WorkspaceSessionV2 session = OpenSession(Guid.NewGuid(), 53);
@@ -727,9 +736,7 @@ public sealed class WorkspaceProductControllerInterfaceTests
             fixture.Session.LeaseCurrent = false;
             using JsonDocument body = JsonDocument.Parse(
                 request.Content!.ReadAsStringAsync().GetAwaiter().GetResult());
-            string result = method == "fileHistory.applyPendingChange"
-                ? "{\"changeId\":\"c-1\",\"state\":\"applied\",\"document\":null}"
-                : "{\"revisionId\":\"33333333-3333-4333-8333-333333333333\"}";
+            string result = FileChangeResult(method);
             return JsonResponse(
                 "retired-forward",
                 body.RootElement.GetProperty("wire"),
