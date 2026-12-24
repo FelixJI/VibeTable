@@ -6,22 +6,39 @@ using VibeTable.Infrastructure.Backend;
 
 namespace VibeTable.Desktop.Services;
 
+internal enum PaneOpenResult { Unavailable, Shown, Dismissed }
+
 /// <summary>One pane per workspace. Only the native shell supplies the parent HWND.</summary>
-internal sealed class DocumentPreviewPane(Func<nint> parent) : IDisposable
+internal sealed class DocumentPreviewPane(Func<nint> parent, ShellPreviewHandlerResolver? resolver = null) : IDisposable
 {
     private readonly object _gate = new();
-    private CancellationTokenSource? _current;
-    private Guid _id;
+    private sealed class Session(Guid id) : IDisposable
+    {
+        public Guid Id { get; } = id;
+        public CancellationTokenSource Lifetime { get; } = new();
+        public bool Dismissed { get; set; }
+        public void Dispose() => Lifetime.Dispose();
+    }
+
+    private Session? _current;
     private bool _disposed;
 
     public void Close(Guid? id = null)
     {
         lock (_gate)
         {
-            if (id != null && id != _id) return;
-            _current?.Cancel();
-            _current = null;
+            if (id != null && id != _current?.Id) return;
+            // Closing a presentation is distinct from revoking a workspace epoch.
+            CancelCurrent(dismissed: id.HasValue);
         }
+    }
+
+    private void CancelCurrent(bool dismissed)
+    {
+        if (_current is not { } session) return;
+        session.Dismissed = dismissed;
+        session.Lifetime.Cancel();
+        _current = null;
     }
 
     public void Dispose()
@@ -33,29 +50,29 @@ internal sealed class DocumentPreviewPane(Func<nint> parent) : IDisposable
         }
     }
 
-    public Task<bool> OpenAsync(Guid id, string path, PaneBounds bounds, Action unexpectedExit)
+    public Task<PaneOpenResult> OpenAsync(Guid id, string path, PaneBounds bounds, Action unexpectedExit)
     {
-        var lifetime = new CancellationTokenSource();
+        Session session;
         lock (_gate)
         {
-            if (_disposed) { lifetime.Dispose(); return Task.FromResult(false); }
-            _current?.Cancel();
-            _current = lifetime;
-            _id = id;
+            if (_disposed) return Task.FromResult(PaneOpenResult.Unavailable);
+            CancelCurrent(dismissed: true);
+            _current = session = new Session(id);
         }
-        var ready = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-        _ = Task.Run(() => RunAsync(path, bounds, lifetime, ready, unexpectedExit));
+        var ready = new TaskCompletionSource<PaneOpenResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _ = Task.Run(() => RunAsync(path, bounds, session, ready, unexpectedExit));
         return ready.Task;
     }
 
-    private async Task RunAsync(string path, PaneBounds bounds, CancellationTokenSource lifetime,
-        TaskCompletionSource<bool> ready, Action unexpectedExit)
+    private async Task RunAsync(string path, PaneBounds bounds, Session session,
+        TaskCompletionSource<PaneOpenResult> ready, Action unexpectedExit)
     {
+        var lifetime = session.Lifetime;
         try
         {
             var token = lifetime.Token;
             token.ThrowIfCancellationRequested();
-            Guid? handler = new ShellPreviewHandlerResolver().Resolve(path);
+            Guid? handler = (resolver ?? new ShellPreviewHandlerResolver()).Resolve(path);
             if (handler is null) return;
             nint hwnd = parent();
             if (hwnd == 0) return;
@@ -79,8 +96,11 @@ internal sealed class DocumentPreviewPane(Func<nint> parent) : IDisposable
                 timeout.CancelAfter(TimeSpan.FromSeconds(8));
                 if (await process.StandardOutput.ReadLineAsync().WaitAsync(timeout.Token).ConfigureAwait(false) != "ready")
                     return;
-                token.ThrowIfCancellationRequested();
-                ready.TrySetResult(true);
+                lock (_gate)
+                {
+                    token.ThrowIfCancellationRequested();
+                    ready.TrySetResult(PaneOpenResult.Shown);
+                }
                 await process.WaitForExitAsync(token).ConfigureAwait(false);
                 if (!token.IsCancellationRequested) unexpectedExit();
             }
@@ -99,10 +119,10 @@ internal sealed class DocumentPreviewPane(Func<nint> parent) : IDisposable
         {
             lock (_gate)
             {
-                if (ReferenceEquals(_current, lifetime)) _current = null;
-                lifetime.Dispose();
+                if (ReferenceEquals(_current, session)) _current = null;
+                session.Dispose();
+                ready.TrySetResult(session.Dismissed ? PaneOpenResult.Dismissed : PaneOpenResult.Unavailable);
             }
-            ready.TrySetResult(false);
         }
     }
 }

@@ -90,6 +90,15 @@ public sealed class DocumentCapabilityStore
         }
     }
 
+    // An already dismissed pane can acknowledge cancellation after a list refresh
+    // removes its handle. This never authorizes a new read or display.
+    internal bool IsSessionCurrent(DocumentCapabilityDescriptor grant, Guid workspaceId, ulong sessionEpoch)
+    {
+        lock (_gate)
+            return grant.Epoch == _epoch && grant.WorkspaceId == workspaceId &&
+                grant.SessionEpoch == sessionEpoch && _clock() < grant.ExpiresAt;
+    }
+
     public long RotateEpoch()
     {
         lock (_gate)

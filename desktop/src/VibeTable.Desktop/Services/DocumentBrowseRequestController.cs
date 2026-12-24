@@ -351,7 +351,7 @@ public sealed class DocumentBrowseRequestController
                     Reject(request, "预览位置无效。", "BAD_PAYLOAD");
                     return;
                 }
-                shown = await documents.OpenPaneAsync(handle, id, bounds, () =>
+                var outcome = await documents.OpenPaneAsync(handle, id, bounds, () =>
                 {
                     if (ReferenceEquals(documents, CurrentWorkspace()))
                         _reply.PostNotification("document.actionCompleted",
@@ -359,7 +359,10 @@ public sealed class DocumentBrowseRequestController
                 }).ConfigureAwait(false);
                 if (!ReferenceEquals(documents, CurrentWorkspace()))
                     throw new DocumentFileOperationException("工作区会话已切换。", "DOCUMENT_SESSION_STALE");
-                documents.ValidateInlinePreviewHandle(handle);
+                // A dismissed pane cannot show content or request a fallback from a retired page.
+                if (outcome != PaneOpenResult.Dismissed)
+                    documents.ValidateInlinePreviewHandle(handle);
+                shown = outcome == PaneOpenResult.Shown;
             }
             _reply.PostResponse("document.actionCompleted", request.RequestId,
                 new { entryHandle = handle, action = "preview", paneId = id, shown });
