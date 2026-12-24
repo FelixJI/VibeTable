@@ -236,7 +236,16 @@ export function createLookupProvenanceController(
     if (!isCurrent() || target.locating) return;
     const projection = dependencies.getRows();
     const rowKey = projection.find(row => String(row.rowKey) === target.source.itemId)?.rowKey;
-    if (typeof rowKey !== "string" && typeof rowKey !== "number") return;
+    if (typeof rowKey !== "string" && typeof rowKey !== "number") {
+      // The correlated result already contained the record. A replacement
+      // projection can remove it during scrolling; never keep blocking input.
+      if (target.exact) {
+        navigation = null;
+        if (target.open === "documentReference") dependencies.exactQuery?.reportFailure("missing");
+        else dependencies.reportFiltered(target.source);
+      }
+      return;
+    }
     const grid = dependencies.getGrid() as NavigationGrid | null;
     if (!grid) return;
     const projectionIsCurrent = () => dependencies.getRows() === projection && dependencies.getGrid() === grid;
@@ -282,7 +291,7 @@ export function createLookupProvenanceController(
         retireScope();
         return;
       case "reference.retire":
-        if (navigation?.open === "documentReference") navigation = null;
+        if (navigation?.exact) navigation = null;
         return;
       case "sources.open":
         sourceEpoch += 1;

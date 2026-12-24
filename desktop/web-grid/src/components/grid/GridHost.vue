@@ -307,7 +307,9 @@ onBeforeUnmount(() => {
   closeHeaderMenu();
 });
 let locatedRowKey: string | number | null = null;
-const { tabulator: activeGrid, dataApplying, renderedGrid, clearHeaderFilterForMenu } = useTabulator(gridEl, {
+const {
+  tabulator: activeGrid, dataApplying, renderedGrid, clearHeaderFilterForMenu, preserveSelection, syncUserRange,
+} = useTabulator(gridEl, {
   onRowsRendered: grid => {
     paintLocatedRow(grid);
     presentation?.rowsRendered?.(grid);
@@ -375,7 +377,12 @@ function markLocatedRow(rowKey: string | number): void {
 }
 
 watch([() => workspaceStore.currentTable, () => workspaceSession.sessionEpoch], clearLocatedRow, { flush: "sync" });
-defineExpose({ renderedGrid, markLocatedRow, clearLocatedRow });
+function onSelectAll(): void {
+  clearLocatedRow();
+  syncUserRange();
+}
+
+defineExpose({ renderedGrid, markLocatedRow, clearLocatedRow, preserveSelection, onSelectAll });
 
 interface LocatedCell {
   rowKey: string | number;

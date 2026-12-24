@@ -1,21 +1,28 @@
 import { createPinia, setActivePinia } from "pinia";
 import { mount, flushPromises } from "@vue/test-utils";
 import { defineComponent, h, ref, shallowRef } from "vue";
-import { expect, it, vi } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 import type { TabulatorFull } from "tabulator-tables";
 import { useTableStore } from "@/stores/tableStore";
 import { useWorkspaceStore } from "@/stores/workspaceStore";
 import { useTabulator } from "./useTabulator";
 
-it("keeps automatic first cells out of record selection when a filtered row returns", async () => {
+import { applyDataSourceView, createTabulatorDataSourceViewAdapter } from "@/grid/dataSourceViewState";
+import { createTabulatorInteractionAdapter } from "@/workspace/workspaceTableInteractionController";
+
+const entry = { rowKey: "lease-b", title: "铺位 B" };
+const leases = [{ rowKey: "lease-a", title: "铺位 A" }, entry, { rowKey: "lease-c", title: "铺位 C" }];
+
+async function mountLeases(rows: typeof leases) {
   setActivePinia(createPinia());
   useWorkspaceStore().selectTable("leases");
   const table = useTableStore();
   const update = (rows: { rowKey: string; title: string }[]) => table.setDatasetReady({
-    table: "leases", columns: [{ name: "title", title: "名称", dataType: "text", editable: false, nullable: false }],
+    table: "leases", columns: ["title", "notes"].map(name => ({
+      name, title: name, dataType: "text", editable: false, nullable: false,
+    })),
     rows, offset: 0, limit: 10, totalRows: rows.length, mode: "remote",
   });
-  const entry = { rowKey: "lease-b", title: "铺位 B" };
   const grid = shallowRef<TabulatorFull | null>(null);
   const change = vi.fn();
   const host = document.createElement("div");
@@ -27,34 +34,73 @@ it("keeps automatic first cells out of record selection when a filtered row retu
   document.body.append(host);
   const wrapper = mount(defineComponent({
     setup() {
-      useTabulator(ref(host), { tabulator: grid, onRangeSelectionChanged: change });
-      return () => h("div");
+      return useTabulator(ref(host), { tabulator: grid, onRangeSelectionChanged: change });
     },
+    render: () => h("div"),
   }));
-  try {
-    update([entry]);
-    await vi.waitFor(() => expect(host.querySelector(".tabulator-cell[tabulator-field=title]")).not.toBeNull());
-    await flushPromises();
-    expect(change).not.toHaveBeenCalled();
-    const choose = async () => {
-      const cell = host.querySelector<HTMLElement>(".tabulator-cell[tabulator-field=title]")!;
-      cell.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true }));
-      cell.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
-      cell.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
-      await vi.waitFor(() => expect(change).toHaveBeenCalledWith({ rowKeys: ["lease-b"], fields: ["title"] }));
-    };
-    await choose();
-    update([]);
-    await vi.waitFor(() => expect(grid.value?.getRows("active")).toHaveLength(0));
-    change.mockClear();
-    update([entry]);
-    await vi.waitFor(() => expect(grid.value?.getRows("active")).toHaveLength(1));
-    await flushPromises();
-    expect(change).not.toHaveBeenCalled();
-    await choose();
-  } finally {
+  onTestFinished(() => {
     wrapper.unmount();
     host.remove();
     vi.restoreAllMocks();
+  });
+  update(rows);
+  const cells = () => host.querySelectorAll<HTMLElement>(".tabulator-cell[tabulator-field=title]");
+  await vi.waitFor(() => expect(cells()).toHaveLength(rows.length));
+  await flushPromises();
+  expect(change).not.toHaveBeenCalled();
+  const chooseB = async () => {
+    const cell = cells()[rows.indexOf(entry)]!;
+    for (const event of ["pointerdown", "mousedown", "mouseup"]) {
+      cell.dispatchEvent(new MouseEvent(event, { bubbles: true }));
+    }
+    await vi.waitFor(() => expect(change).toHaveBeenLastCalledWith({ rowKeys: ["lease-b"], fields: ["title"] }));
+  };
+  await chooseB();
+  const selection = createTabulatorInteractionAdapter(grid, wrapper.vm.syncUserRange);
+  const view = createTabulatorDataSourceViewAdapter(grid.value, wrapper.vm.preserveSelection);
+  return { change, chooseB, grid, host, update, selection, view };
+}
+
+it("keeps automatic first cells out of record selection when a filtered row returns", async () => {
+  const { change, chooseB, grid, update } = await mountLeases([entry]);
+  update([]);
+  await vi.waitFor(() => expect(grid.value?.getRows("active")).toHaveLength(0));
+  change.mockClear();
+  update([entry]);
+  await vi.waitFor(() => expect(grid.value?.getRows("active")).toHaveLength(1));
+  await flushPromises();
+  expect(change).not.toHaveBeenCalled();
+  await chooseB();
+});
+
+it("keeps the same chosen rows when hiding an unrelated column and reading the page again", async () => {
+  const { change, grid, host, update, selection, view } = await mountLeases(leases);
+  const end = host.querySelectorAll(".tabulator-cell[tabulator-field=title]")[2]!;
+  for (const event of ["pointerdown", "mousedown", "mouseup"]) {
+    end.dispatchEvent(new MouseEvent(event, { bubbles: true, shiftKey: true }));
   }
+  const expected = { rowKeys: ["lease-b", "lease-c"], fields: ["title"] };
+  await vi.waitFor(() => expect(change).toHaveBeenLastCalledWith(expected));
+  change.mockClear();
+  await applyDataSourceView(view, {
+    columns: [{ name: "title" }, { name: "notes", visible: false }],
+    layout: "table", search: "", sorts: [], filters: [],
+  });
+  await vi.waitFor(() => expect(change).toHaveBeenCalled());
+  update(leases.map(row => ({ ...row, title: row.title + "!" })));
+  await vi.waitFor(() => expect(grid.value?.getRows("active")[0]?.getData().title).toBe("铺位 A!"));
+  await flushPromises();
+  expect(change).not.toHaveBeenCalledWith(expect.objectContaining({ rowKeys: ["lease-a"] }));
+  expect(change).toHaveBeenLastCalledWith(expected);
+  expect(selection.readActiveRange()?.rows.map(row => row.rowKey)).toEqual(expected.rowKeys);
+});
+
+it("notifies record actions of select all instead of leaving a prior cell active", async () => {
+  const { change, grid, host, selection } = await mountLeases(leases);
+  host.dispatchEvent(new KeyboardEvent("keydown", { key: "a", ctrlKey: true, bubbles: true }));
+  selection.selectAll();
+  await vi.waitFor(() => expect(change).toHaveBeenLastCalledWith({
+    rowKeys: leases.map(row => row.rowKey), fields: ["title", "notes"],
+  }));
+  expect(grid.value?.getRanges()).toHaveLength(1);
 });

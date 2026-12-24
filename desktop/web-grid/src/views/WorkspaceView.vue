@@ -658,7 +658,7 @@ const tableInteractions = createWorkspaceTableInteractionController({
   pasteService,
   mutationService,
   tableAdminService,
-  grid: createTabulatorInteractionAdapter(tabulator),
+  grid: createTabulatorInteractionAdapter(tabulator, () => gridHost.value?.onSelectAll()),
   readClipboard: () => clipboardService.readText(),
   writeClipboard: text => clipboardService.writeText(text),
   createId: () => crypto.randomUUID(),
@@ -727,7 +727,7 @@ function reportStructuredDialogError(error: unknown): void {
 
 const referenceQueryReady = ref(false);
 const referenceGridTable = ref<string | null>(null);
-let referenceRead: { itemId: string } | null = null;
+let referenceRead: { itemId: string; pendingSearch?: boolean } | null = null;
 let referenceRestore: { itemId: string } | null = null;
 let locationNotice: ReturnType<typeof message.success> | null = null;
 function dismissLocationNotice(): void {
@@ -935,7 +935,8 @@ const presetViewController = createPresetViewController({
   presets: presetViews,
   query: viewQuery,
   service: presetVersionService,
-  grid: createTabulatorDataSourceViewSource(tabulator),
+  grid: createTabulatorDataSourceViewSource(tabulator,
+    update => gridHost.value?.preserveSelection(update) ?? update()),
   executeQuery: (table, query) => {
     // An explicit view query supersedes an exact-record page. Initial preset queries before
     // the navigation read starts must still establish the target table's ordinary view.
@@ -1471,8 +1472,10 @@ async function readLocatedRecord(
   primaryKey: string, itemId: string, isCurrent: () => boolean, mode: "reference" | "record",
 ) {
   const query = { filters: [{ field: primaryKey, operator: "eq" as const, value: itemId }], sorts: [], offset: 0, limit: 1 };
-  if (mode === "record") return tableService.reloadCurrentQuery({ query, isCurrent });
-  const read = { itemId };
+  // Same-table search also installs a temporary one-record window. Use its
+  // primary-key filter for Lookup projections until the user returns to the view.
+  if (mode === "record") referenceGridTable.value = workspace.currentTable;
+  const read = { itemId, pendingSearch: mode === "record" };
   referenceRead = read;
   referenceRestore = null;
   // Retire older Lookup projections before installing the raw one-record window.
@@ -1481,8 +1484,14 @@ async function readLocatedRecord(
   const result = await tableService.reloadCurrentQuery({ query, isCurrent: stillCurrent });
   if (!stillCurrent()) return "retired" as const;
   if (result === "applied") {
+    read.pendingSearch = false;
     authoritativeLookups.setQueryOverride(query);
     void authoritativeLookups.refresh();
+  } else if (mode === "record") {
+    // A rejected search did not replace the original page.
+    referenceRead = null;
+    referenceGridTable.value = null;
+    authoritativeLookups.setQueryOverride(undefined);
   } else if (result === "retired") {
     clearReferenceGrid();
   }
@@ -1553,7 +1562,9 @@ function clearReferenceGrid(restore = true): void {
   referenceRead = null;
   referenceRestore = null;
   void lookupProvenance.dispatch({ type: "reference.retire" });
-  if (!restore || !priorRead || !scope || workspace.currentTable !== tableId) {
+  // Leaving before the search reply keeps the original page. Retire the
+  // request without sending a restore that could race a subsequent navigation.
+  if (!restore || !priorRead || priorRead.pendingSearch || !scope || workspace.currentTable !== tableId) {
     referenceGridTable.value = null;
     authoritativeLookups.setQueryOverride(undefined);
     return;
@@ -1563,7 +1574,8 @@ function clearReferenceGrid(restore = true): void {
   authoritativeLookups.setQueryOverride(null);
   const isCurrent = () => referenceRestore === restoration && recordLinkScope.value === scope
     && workspace.currentTable === tableId && referenceGridTable.value === tableId;
-  void tableService.reloadCurrentQuery({ query: viewQuery.toQuery(), isCurrent }).then(result => {
+  const query = viewQuery.toQuery();
+  void tableService.reloadCurrentQuery({ query, isCurrent }).then(result => {
     if (!isCurrent()) return;
     referenceRestore = null;
     if (result !== "applied") {
@@ -1573,6 +1585,7 @@ function clearReferenceGrid(restore = true): void {
       return;
     }
     referenceGridTable.value = null;
+    authoritativeLookups.recordQuery(query);
     authoritativeLookups.setQueryOverride(undefined);
     void authoritativeLookups.refresh();
   });

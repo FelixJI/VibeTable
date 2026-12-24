@@ -542,7 +542,26 @@ export function useTabulator(
     lastViewQuerySignature = JSON.stringify(captureRuntimeQuery(grid));
   }
 
-  return { tabulator, dataApplying, renderedGrid, clearHeaderFilterForMenu };
+  return {
+    tabulator, dataApplying, renderedGrid, clearHeaderFilterForMenu, preserveSelection, syncUserRange,
+  };
+
+  // View changes also rebuild columns and data outside the schema/row queues.
+  async function preserveSelection(update: () => Promise<void>): Promise<void> {
+    const grid = tabulator.value;
+    if (!grid || restoringPresentation) return update();
+    const selection = captureCellRanges(grid);
+    await update();
+    restoreCellRanges(grid, selection);
+  }
+
+  function syncUserRange(): void {
+    const range = tabulator.value?.getRanges().at(-1);
+    if (!range) return;
+    pendingCellRanges = null;
+    hasUserRange = true;
+    rangeChangedHandler?.(range);
+  }
 
   function publishRenderedRows(): void {
     // A store page is not yet a Tabulator page while rows are queued behind
@@ -767,7 +786,10 @@ export function useTabulator(
       return start && end ? [{ start, end, selection }] : [];
     });
     pendingCellRanges = null;
-    if (bounds.length === 0) return;
+    if (bounds.length === 0) {
+      currentOnRangeSelectionChanged?.({ rowKeys: [], fields: [] });
+      return;
+    }
     hasUserRange = true;
     const existing = runtime.getRanges?.() ?? [];
     // addRange(start, end) defers its bounds in Tabulator. Create it without

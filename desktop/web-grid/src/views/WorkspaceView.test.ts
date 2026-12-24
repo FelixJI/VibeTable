@@ -5672,12 +5672,17 @@ describe("WorkspaceView", () => {
 
   it.each([
     { initial: "orders", next: "stay" },
+    { initial: "orders", next: "lookup after scroll" },
+    { initial: "orders", next: "lookup before scroll" },
+    { initial: "orders", next: "target removed during scroll" },
     { initial: "orders", next: "fail" },
     { initial: "orders", next: "search" },
     { initial: "customers", next: "stay" },
     { initial: "customers", next: "search" },
     { initial: "customers", next: "switch before schema" },
   ])("opens revalidated search content from $initial only for the active navigation ($next)", async ({ initial, next }) => {
+    const withLookup = next.startsWith("lookup");
+    if (withLookup) configureWorkspaceEpochPair();
     const { bridge, posted, emit } = makeRecordingBridge();
     setHostBridgeForTesting(bridge);
     const workspace = useWorkspaceStore();
@@ -5703,22 +5708,46 @@ describe("WorkspaceView", () => {
       wrapper.getComponent(GridHost).vm.$emit("selectionChange", { scope: "row", rowKey: "prior-order" });
       await flushPromises();
     };
+    const originalFilters = [{ field: "name", operator: "eq" as const, value: "原订单" }];
     if (initial === "orders") {
       useRelationLookupStore().schema = schema;
       useTableStore().setDatasetReady({ table: "orders", columns, revision,
         rows: [{ rowKey: "prior-order", name: "原订单" }], offset: 0, limit: 500, totalRows: 1, mode: "remote" });
       await flushPromises();
+      if (withLookup) {
+        const preset = posted.filter(item => item.type === "preset.list").at(-1)!;
+        const layout = posted.filter(item => item.type === "gridState.get").at(-1)!;
+        emit({ type: "preset.list", requestId: preset.requestId, payload: { collection: "orders", presets: [] } });
+        emit({ type: "gridState.get", requestId: layout.requestId, payload: { state: {}, revision: "layout-1", conflict: false } });
+        await flushPromises();
+        const relations = useRelationLookupStore();
+        relations.acceptContext(relations.generation, schema, [{
+          lookupId: "orders.amount", collection: "orders", fieldKey: "amount", displayName: "Amount",
+          path: [{ relationId: "orders.contract" }], source: { kind: "target_field", fieldRef: "contracts.amount" },
+          outputType: "decimal", revision: 1, state: "valid", diagnostics: [], dependencies: [],
+        }], { contract: "vibetable.relation-capabilities.v1", relationReadV1: true,
+          relationEditV1: true, lookupQueryV1: true });
+        wrapper.getComponent(GridHost).vm.$emit("viewQueryChange", {
+          headerFilters: originalFilters, sorts: [], groups: [],
+        });
+        await flushPromises();
+        expect(useViewQueryStore().toQuery().filters).toMatchObject(originalFilters);
+      }
       await selectOld();
       expect(wrapper.getComponent(AppToolbar).props("recordDocumentsEnabled")).toBe(true);
       useUiStore().navigate("search");
       await flushPromises();
     }
     posted.length = 0;
+    let finishScroll!: () => void;
+    const scrolling = new Promise<void>(resolve => { finishScroll = resolve; });
+    const slowScroll = next === "lookup before scroll" || next === "target removed during scroll";
+    const scrollTo = vi.fn(async () => { if (slowScroll) await scrolling; });
     const selected = vi.fn();
     const row = document.createElement("div");
     mockTabulatorRef.current.getRows = () => [{
       getIndex: () => "current-row", getData: () => ({ rowKey: "current-row" }),
-      scrollTo: async () => {}, select: selected, getElement: () => row,
+      scrollTo, select: selected, getElement: () => row,
     }];
     wrapper.getComponent({ name: "WorkspaceSearchView" }).vm.$emit("open", indexed);
     await flushPromises();
@@ -5770,6 +5799,33 @@ describe("WorkspaceView", () => {
       useTableStore().setDatasetReady(page);
     }
     await flushPromises();
+    if (slowScroll) expect(scrollTo).toHaveBeenCalled();
+    if (next === "target removed during scroll") {
+      useTableStore().setDatasetReady({ ...page, rows: [{ rowKey: "prior-order", name: "原订单" }] });
+      finishScroll();
+      await flushPromises();
+      await selectOld();
+      expect(wrapper.getComponent(ContentRecordPanel).props("row")).toMatchObject({ rowKey: "prior-order" });
+      expect(wrapper.getComponent(AppToolbar).props("recordDocumentsEnabled")).toBe(true);
+      return;
+    }
+    if (withLookup) {
+      const projection = posted.filter(item => item.type === "lookup.query").at(-1);
+      expect(projection?.payload).toMatchObject({ query: {
+        filters: [{ field: "id", operator: "eq", value: "current-row" }], limit: 1,
+      } });
+      emit({ type: "lookup.query", requestId: projection!.requestId, payload: {
+        contract: "vibetable.lookup-query.v1", collection: "orders", requestGeneration: useRelationLookupStore().generation,
+        schemaRevision: "s", permissionRevision: "p", lookupRevision: "l", columns: [], groups: [],
+        rows: [{ id: "current-row", name: "最新订单" }], offset: 0, limit: 1, totalRows: 1, filteredRows: 1,
+        snapshot: { snapshotId: "snapshot", digest: "digest", databaseId: "db", table: "orders",
+          schemaRevision: "s", dataRevision: 1, normalizedQuery: {} },
+      } });
+      await flushPromises();
+      expect(useTableStore().allRows[0]?.name).toBe("最新订单");
+      finishScroll();
+      await flushPromises();
+    }
     expect(selected).not.toHaveBeenCalled();
     if (next === "search") {
       expect(useUiStore().activeView).toBe("search");
@@ -5781,6 +5837,19 @@ describe("WorkspaceView", () => {
     expect(document.body.textContent).toContain("已在「订单」中定位记录");
     expect(document.body.textContent).not.toContain("orders · current-row");
     expect(wrapper.getComponent(ContentRecordPanel).props()).toMatchObject({ show: true, row: { rowKey: "current-row" } });
+    if (withLookup) {
+      posted.length = 0;
+      await wrapper.get('[data-testid="document-reference-exit"]').trigger("click");
+      await flushPromises();
+      const restore = posted.find(item => item.type === "table.queryRequested")!;
+      expect(restore.payload).toMatchObject({ query: { filters: originalFilters, limit: 500 } });
+      emit({ type: "table.pageLoaded", requestId: restore.requestId, payload: {
+        ...page, limit: 500, rows: [{ rowKey: "prior-order", name: "原订单" }],
+      } });
+      await flushPromises();
+      expect(posted.filter(item => item.type === "lookup.query").at(-1)?.payload)
+        .toMatchObject({ query: { filters: originalFilters, limit: 500 } });
+    }
   });
 
   it("focuses the lookup source dialog through its public grid event", async () => {

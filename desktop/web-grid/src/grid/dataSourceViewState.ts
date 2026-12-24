@@ -76,8 +76,11 @@ function isTabulatorViewGrid(value: unknown): value is TabulatorViewGrid {
 }
 
 /** Keeps runtime column bindings and host-owned rows outside saved presentation. */
+type PreserveSelection = (update: () => Promise<void>) => Promise<void>;
+
 export function createTabulatorDataSourceViewAdapter(
   table: TabulatorFull | null,
+  preserveSelection: PreserveSelection = update => update(),
 ): DataSourceViewGrid | null {
   const grid: unknown = table;
   if (!isTabulatorViewGrid(grid)) return null;
@@ -94,24 +97,27 @@ export function createTabulatorDataSourceViewAdapter(
         ...columns.map(column => ({ ...definitions.get(column.field), ...column })),
       ];
       const rows = grid.getData();
-      // setColumnLayout merges INITIAL options.columns, undoing later schema/editor
-      // updates. Rebuild from current definitions and overlay only saved layout.
-      grid.setColumns(next);
-      // This product has no Tabulator Ajax data source. In remote mode these APIs
-      // synchronously reload null as []; restore the host-fed rows in the same turn,
-      // before a newer authoritative dataset can arrive. Do not change query modes.
-      grid.setSort(sorters);
-      grid.clearHeaderFilter();
-      for (const filter of headerFilters) grid.setHeaderFilterValue(filter.field, filter.value);
-      return grid.replaceData(rows);
+      return preserveSelection(() => {
+        // setColumnLayout merges INITIAL options.columns, undoing later schema/editor
+        // updates. Rebuild from current definitions and overlay only saved layout.
+        grid.setColumns(next);
+        // This product has no Tabulator Ajax data source. In remote mode these APIs
+        // synchronously reload null as []; restore the host-fed rows in the same turn,
+        // before a newer authoritative dataset can arrive. Do not change query modes.
+        grid.setSort(sorters);
+        grid.clearHeaderFilter();
+        for (const filter of headerFilters) grid.setHeaderFilterValue(filter.field, filter.value);
+        return grid.replaceData(rows);
+      });
     },
   };
 }
 
 export function createTabulatorDataSourceViewSource(
   grid: Ref<TabulatorFull | null>,
+  preserveSelection: PreserveSelection,
 ): DataSourceViewGridSource {
-  return { current: computed(() => createTabulatorDataSourceViewAdapter(grid.value)) };
+  return { current: computed(() => createTabulatorDataSourceViewAdapter(grid.value, preserveSelection)) };
 }
 
 export function placeCreatedColumn(

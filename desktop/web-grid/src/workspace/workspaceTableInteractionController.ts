@@ -52,16 +52,13 @@ interface TabulatorRangeLike {
     getColumns(): Array<{ getField(): string }>;
     getCells(): Array<Array<{ edit(): void; getElement?(): HTMLElement }>>;
     remove(): void;
+    setBounds(start: unknown, end: unknown): void;
   }>;
 }
 
 interface TabulatorSelectionLike extends TabulatorRangeLike {
-  getRows(): Array<{
-    getData(): Readonly<Record<string, unknown>>;
-    getCell(field: string): unknown;
-  }>;
-  getColumns(): Array<{ getField(): string }>;
-  addRange(start: unknown, end: unknown): unknown;
+  getRows(range: "active"): Array<{ getCell(field: string): unknown }>;
+  getColumns(): Array<{ getField(): string; isVisible(): boolean }>;
 }
 
 function isObject(value: unknown): value is Record<PropertyKey, unknown> {
@@ -76,12 +73,12 @@ function isTabulatorSelectionLike(value: unknown): value is TabulatorSelectionLi
   return isObject(value)
     && typeof value.getRanges === "function"
     && typeof value.getRows === "function"
-    && typeof value.getColumns === "function"
-    && typeof value.addRange === "function";
+    && typeof value.getColumns === "function";
 }
 
 export function createTabulatorInteractionAdapter(
   grid: Ref<TabulatorFull | null>,
+  onSelectAll?: () => void,
 ): TableInteractionGridPort {
   const rangeGrid = (): TabulatorRangeLike | null => {
     const candidate: unknown = grid.value;
@@ -105,16 +102,22 @@ export function createTabulatorInteractionAdapter(
     },
     selectAll() {
       const active = selectionGrid();
-      const rows = active?.getRows() ?? [];
+      const rows = active?.getRows("active") ?? [];
       const columns = (active?.getColumns() ?? []).filter(column =>
-        column.getField() !== "rowKey" && column.getField() !== ROW_NUMBER_FIELD,
+        column.isVisible() && column.getField() !== "rowKey" && column.getField() !== ROW_NUMBER_FIELD,
       );
       if (!active || rows.length === 0 || columns.length === 0) return;
-      for (const range of active.getRanges()) range.remove();
-      active.addRange(
+      // Removing the last range creates a default cell. Reuse the active
+      // range and notify even if its existing bounds already cover the page.
+      const ranges = active.getRanges();
+      const selected = ranges.pop();
+      if (!selected) return;
+      for (const range of ranges) range.remove();
+      selected.setBounds(
         rows[0].getCell(columns[0].getField()),
         rows.at(-1)!.getCell(columns.at(-1)!.getField()),
       );
+      onSelectAll?.();
     },
     editActiveCell() {
       const cell = rangeGrid()?.getRanges().at(-1)?.getCells()[0]?.[0];
