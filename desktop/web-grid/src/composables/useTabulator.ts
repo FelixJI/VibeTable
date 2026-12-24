@@ -101,6 +101,8 @@ export interface UseTabulatorOptions {
   readonly onCellEdited?: CellEditedHandler;
   /** A navigation target can own record actions without a user-created cell range. */
   readonly hasLocatedRow?: () => boolean;
+  /** Keep the grid and its layout, but withdraw a retired page including its default range. */
+  readonly suspendRows?: () => boolean;
   /** Reports the latest Tabulator range so multi-cell history can be disabled. */
   readonly onRangeSelectionChanged?: (selection: {
     readonly rowKeys: readonly (string | number)[];
@@ -185,6 +187,7 @@ export function useTabulator(
   // fresh internal ref (historical behavior).
   const tabulator = options?.tabulator ?? ref<TabulatorFull | null>(null);
   const dataApplying = ref(false);
+  const gridRows = computed(() => options?.suspendRows?.() ? [] : store.allRows);
   const appliedRows = shallowRef<ReadonlyArray<Record<string, unknown>> | null>(null);
   const renderedGrid = computed(() => appliedRows.value && sameRows(appliedRows.value, store.allRows)
     ? tabulator.value : null);
@@ -319,8 +322,9 @@ export function useTabulator(
     [() => gridEl.value, () => store.pages.length],
     ([el, pageCount]) => {
       if (!el || tabulator.value || pageCount === 0) return;
-      const firstPage = store.pages[0];
-      if (!firstPage) return;
+      const page = store.pages[0];
+      if (!page) return;
+      const firstPage = options?.suspendRows?.() ? { ...page, rows: [] } : page;
       tabulator.value = createGrid(el, firstPage, {
         editSchema: store.editSchema,
         onCellEdited: (rk, col, old, nw, digest) =>
@@ -443,7 +447,7 @@ export function useTabulator(
   // skipped when the rows are unchanged from what was last seeded/set
   // (covers the init flush, which embeds the first page's rows via createGrid).
   watch(
-    () => store.allRows,
+    gridRows,
     (rows) => {
       if (!tabulator.value) return;
       if (!applyingRows && !pendingCellRanges && renderedSelectionContext === selectionContext
@@ -738,7 +742,7 @@ export function useTabulator(
             restoreCellRanges(grid, cellRanges);
           }
         } catch {
-          queuedRows = store.allRows;
+          queuedRows = gridRows.value;
         }
       }
     })();

@@ -595,6 +595,28 @@ describe("useTabulator", () => {
     wrapper.unmount();
   });
 
+  it("withdraws the located row from the grid without discarding its page or resetting layout", async () => {
+    const table = useTableStore();
+    const suspended = ref(false);
+    const host = mountHost(ref(document.createElement("div")), { suspendRows: () => suspended.value });
+    table.beginLoad();
+    table.setDatasetReady(makeDatasetReady([{ rowKey: "B" }], [makeColumn("id")]));
+    await flushPromises();
+    const grid = lastMock!;
+    suspended.value = true;
+    await flushPromises();
+    expect(grid.replaceData).toHaveBeenLastCalledWith([]);
+    expect(table.allRows).toEqual([{ rowKey: "B" }]);
+    expect(host.vm.renderedGrid).toBeNull();
+    // An accepted ordinary result can be the same record again.
+    suspended.value = false;
+    await flushPromises();
+    expect(lastMock).toBe(grid);
+    expect(grid.replaceData).toHaveBeenLastCalledWith([{ rowKey: "B" }]);
+    expect(host.vm.renderedGrid).toBeTruthy();
+    host.unmount();
+  });
+
   it("uses incremental replaceData on subsequent data changes (NOT createGrid again)", async () => {
     const { createGrid } = await import("@/grid/createGrid");
     const gridEl = ref<HTMLElement | null>(null);

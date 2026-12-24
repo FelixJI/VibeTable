@@ -19,7 +19,7 @@
  * idempotency key; we read those from the paste + workspace stores here so the
  * PastePanel component stays free of service knowledge.
  */
-import { computed, onBeforeUnmount, onMounted, provide, ref, watch } from "vue";
+import { computed, onBeforeUnmount, onMounted, provide, ref, shallowRef, watch } from "vue";
 import { useMessage } from "naive-ui";
 import { NButton, NDropdown, NIcon, NModal } from "naive-ui";
 import { FilePlus2 } from "@lucide/vue";
@@ -632,7 +632,7 @@ const isForegroundOverlayOpen = (): boolean =>
 
 const canExecuteGridCommand = (): boolean =>
   ui.activeView === "tables" && activeViewKind.value === "table"
-  && !ui.activePluginApp
+  && !retiringLocatedRow.value && !ui.activePluginApp
   // Without workspace-session v2 there is no session state to gate on; the
   // view check above is the legacy context.
   && (!workspaceSession.enabled
@@ -736,7 +736,11 @@ const referenceQueryReady = ref(false);
 const referenceGridTable = ref<string | null>(null);
 // The requested record can differ from the temporary page still on screen.
 let referenceRead: { itemId: string; restoreFrom: string | undefined } | null = null;
-let referenceRestore: { restoreFrom: string; pending: boolean } | null = null;
+const referenceRestore = shallowRef<{ restoreFrom: string; pending: boolean } | null>(null);
+// A correlated restore leaves the old page in the store until it succeeds.
+// Only withdraw that one-record window. A newer page may already be usable.
+const retiringLocatedRow = computed(() => referenceRestore.value !== null
+  && tableStore.allRows.length === 1 && String(tableStore.allRows[0]?.rowKey) === referenceRestore.value.restoreFrom);
 let locationNotice: ReturnType<typeof message.success> | null = null;
 function dismissLocationNotice(): void {
   locationNotice?.destroy();
@@ -937,7 +941,7 @@ const presetViewController = createPresetViewController({
   executeQuery: (table, query) => {
     // The initial preset query must run before a waiting navigation. Subsequent
     // user queries take over even while the primary key is still being loaded.
-    if (referenceRead || referenceRestore || (referenceQueryReady.value && lookupProvenance.isLocatingRecord())) {
+    if (referenceRead || referenceRestore.value || (referenceQueryReady.value && lookupProvenance.isLocatingRecord())) {
       if (clearReferenceGrid(true, query)) return;
     }
     authoritativeLookups.recordQuery(query);
@@ -1152,7 +1156,7 @@ function clearRecordSelection(): void {
 function onGridSelection(payload: Parameters<typeof onHistorySelection>[0]): void {
   // Column rebuilds can replay the retired one-record window after a
   // failed restore. A replacement row can already be selected meanwhile.
-  if (payload.rowKey !== undefined && referenceRestore?.restoreFrom === String(payload.rowKey)) return;
+  if (payload.rowKey !== undefined && referenceRestore.value?.restoreFrom === String(payload.rowKey)) return;
   // A deferred layout can invalidate a range even while the grid is hidden.
   if (payload.scope === "table" || (tableGridVisible.value && !lookupProvenance.isLocatingRecord())) {
     onHistorySelection(payload);
@@ -1495,10 +1499,10 @@ async function readLocatedRecord(
   // primary-key filter for Lookup projections until the user returns to the view.
   referenceGridTable.value = workspace.currentTable;
   // A second search can supersede a pending restore before the ordinary page arrives.
-  const restoreFrom = mode === "reference" ? itemId : referenceRestore?.restoreFrom ?? referenceRead?.restoreFrom;
+  const restoreFrom = mode === "reference" ? itemId : referenceRestore.value?.restoreFrom ?? referenceRead?.restoreFrom;
   const read = { itemId, restoreFrom };
   referenceRead = read;
-  referenceRestore = null;
+  referenceRestore.value = null;
   // Retire older Lookup projections before installing the raw one-record window.
   authoritativeLookups.setQueryOverride(null);
   const stillCurrent = () => referenceRead === read && isCurrent();
@@ -1531,10 +1535,10 @@ function refreshReferencePage(dataOnly: boolean): boolean {
     clearReferenceGrid(false);
     return false;
   }
-  if (referenceRestore) {
+  if (referenceRestore.value) {
     // The user already left the one-record page. Retry only the current view,
     // even if the previous attempt failed while the old row was still visible.
-    if (!lookupProvenance.isLocatingRecord()) restoreOrdinaryPage(referenceRestore.restoreFrom);
+    if (!lookupProvenance.isLocatingRecord()) restoreOrdinaryPage(referenceRestore.value.restoreFrom);
   } else if (ui.activeView === "tables") {
     // A navigation waiting for its first read already observes the fresh schema.
     if (referenceRead) void lookupProvenance.dispatch({
@@ -1576,13 +1580,13 @@ function locateLinkedDocument(documentId: string, revisionId?: string): void {
 // replaces a pending restore without enabling export of the old single row.
 function clearReferenceGrid(restore = true, query?: TableQuery): boolean {
   void lookupProvenance.dispatch({ type: "reference.retire" });
-  if (restore && referenceRestore?.pending && !query) return true;
-  if (referenceGridTable.value === null && referenceRestore === null) return false;
-  const restoreFrom = restore ? (referenceRestore ?? referenceRead)?.restoreFrom : undefined;
+  if (restore && referenceRestore.value?.pending && !query) return true;
+  if (referenceGridTable.value === null && referenceRestore.value === null) return false;
+  const restoreFrom = restore ? (referenceRestore.value ?? referenceRead)?.restoreFrom : undefined;
   clearRecordSelection();
   dismissLocationNotice();
   referenceRead = null;
-  referenceRestore = null;
+  referenceRestore.value = null;
   return restoreOrdinaryPage(restoreFrom, query);
 }
 
@@ -1595,20 +1599,19 @@ function restoreOrdinaryPage(restoreFrom: string | undefined, query = viewQuery.
     return false;
   }
   const restoration = { restoreFrom, pending: true };
-  referenceRestore = restoration;
+  referenceRestore.value = restoration;
   gridHost.value?.clearCellSelection();
   authoritativeLookups.setQueryOverride(null);
-  const isCurrent = () => referenceRestore === restoration && recordLinkScope.value === scope
+  const isCurrent = () => referenceRestore.value === restoration && recordLinkScope.value === scope
     && workspace.currentTable === tableId && referenceGridTable.value === tableId;
   void tableService.reloadCurrentQuery({ query, isCurrent }).then(result => {
     if (!isCurrent()) return;
     if (result !== "applied") {
       // Keep export guarded until a normal page has actually replaced the located row.
-      restoration.pending = false;
-      if (result === "failed") message.warning(t("recordLinks.restoreViewFailed"));
+      referenceRestore.value = { restoreFrom, pending: false };
       return;
     }
-    referenceRestore = null;
+    referenceRestore.value = null;
     referenceGridTable.value = null;
     authoritativeLookups.recordQuery(query);
     authoritativeLookups.setQueryOverride(undefined);
@@ -1861,6 +1864,7 @@ watch([() => ui.activeView, platformViewsHidden], ([view, hidden], [previous]) =
             size="tiny"
             secondary
             data-testid="grid-menu-copy"
+            :disabled="retiringLocatedRow"
             :title="t('workspace.clipboard.menu.copy')"
             @pointerdown="guardClipboardPointer"
             @click="dispatchMenuClipboard('menu.copy')"
@@ -1869,6 +1873,7 @@ watch([() => ui.activeView, platformViewsHidden], ([view, hidden], [previous]) =
             size="tiny"
             secondary
             data-testid="grid-menu-paste"
+            :disabled="retiringLocatedRow"
             :title="t('workspace.clipboard.menu.paste')"
             @pointerdown="guardClipboardPointer"
             @click="dispatchMenuClipboard('menu.paste')"
@@ -2067,14 +2072,21 @@ watch([() => ui.activeView, platformViewsHidden], ([view, hidden], [previous]) =
                 @edit="workspace.currentTable && fieldSettingsService.openEdit(workspace.currentTable, $event)"
                 @create="workspace.currentTable && fieldSettingsService.openCreate(workspace.currentTable, 'text')"
               />
-              <NButton v-if="referenceGridTable === workspace.currentTable && referenceGridTable !== null"
-                size="small" data-testid="document-reference-exit" @click="clearReferenceGrid()">
-                {{ t("recordLinks.restoreView") }}
-              </NButton>
-              <small v-if="referenceGridTable !== null">{{ t("recordLinks.exportHint") }}</small>
+              <div v-if="referenceGridTable === workspace.currentTable && referenceGridTable !== null" class="reference-actions">
+                <NButton size="small" data-testid="document-reference-exit" :disabled="referenceRestore?.pending"
+                  @click="clearReferenceGrid()">
+                  {{ referenceRestore && !referenceRestore.pending ? t("recordLinks.retryView") : t("recordLinks.restoreView") }}
+                </NButton>
+                <small v-if="referenceRestore" role="status">
+                  {{ referenceRestore.pending ? t("recordLinks.restoringView") : t("recordLinks.restoreViewFailed") }}
+                </small>
+                <small v-else>{{ t("recordLinks.exportHint") }}</small>
+              </div>
               <GridHost
                 ref="gridHost"
-                v-show="activeViewKind === 'table' && !fieldManagementOpen"
+                v-show="activeViewKind === 'table' && !fieldManagementOpen && !retiringLocatedRow"
+                :inert="retiringLocatedRow || undefined"
+                :suspend-rows="retiringLocatedRow"
                 :on-cell-edited="onCellEdited"
                 :insert-row-disabled="insertRowDisabled"
                 @selection-change="onGridSelection"
@@ -2135,7 +2147,8 @@ watch([() => ui.activeView, platformViewsHidden], ([view, hidden], [previous]) =
                 :relations="relationLookup.schema?.normalizedRelations ?? []"
               />
             </template>
-            <div v-if="workspace.currentTable && tableStore.datasetReady && !fieldManagementOpen" class="table-summary" data-testid="table-summary">
+            <div v-if="workspace.currentTable && tableStore.datasetReady && !fieldManagementOpen && !retiringLocatedRow"
+              class="table-summary" data-testid="table-summary">
               {{ t("toolbar.rowCount", { count: tableStore.rowCount }) }}
             </div>
           </main>
@@ -2833,6 +2846,15 @@ watch([() => ui.activeView, platformViewsHidden], ([view, hidden], [previous]) =
   font-size: var(--vt-font-caption);
   font-variant-numeric: tabular-nums;
   text-align: right;
+}
+.reference-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  color: var(--vt-fg-muted);
+  border-bottom: 1px solid var(--vt-border);
 }
 .table-view-tools { display: flex; flex-wrap: wrap; align-items: stretch; }
 .table-view-tools > :deep(.data-source-view-shell) { flex: 1 1 600px; }

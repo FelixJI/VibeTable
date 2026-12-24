@@ -6307,7 +6307,19 @@ describe("WorkspaceView", () => {
         payload: { operation: "query", code: "BACKEND_UNAVAILABLE", message: "查询失败" } });
       await flushPromises();
     };
+    const copy = wrapper.get('[data-testid="grid-menu-copy"]');
+    const paste = wrapper.get('[data-testid="grid-menu-paste"]');
+    const exit = wrapper.get('[data-testid="document-reference-exit"]');
+    expect(exit.attributes("disabled")).toBeDefined();
+    expect(copy.attributes("disabled")).toBeDefined();
+    expect(grid.attributes("inert")).toBeDefined();
     await failQuery();
+    expect(exit.text()).toContain("重试");
+    expect(wrapper.text()).toContain("未能加载当前视图");
+    expect(wrapper.find('[data-testid="table-summary"]').exists()).toBe(false);
+    expect(exit.attributes("disabled")).toBeUndefined();
+    expect(paste.attributes("disabled")).toBeDefined();
+    expect(grid.attributes("inert")).toBeDefined();
     expect(panel.props("row")).toBeNull();
     // A column rebuild can replay the previous range before the new data arrives.
     grid.vm.$emit("selectionChange", previous);
@@ -6318,6 +6330,16 @@ describe("WorkspaceView", () => {
     await refreshOrders();
     expect(queries()).toHaveLength(2);
     await failQuery();
+    expect(grid.attributes("inert")).toBeDefined();
+    // Removing the final Tabulator range can leave a default first cell.
+    mockTabulatorRef.current.getRanges = () => [{
+      getRows: () => [{ getData: () => ({ rowKey: "B", name: "旧目标" }) }],
+      getColumns: () => [{ getField: () => "name" }],
+    }];
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "c", ctrlKey: true, bubbles: true }));
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "v", ctrlKey: true, bubbles: true }));
+    await flushPromises();
+    expect(posted.some(item => item.type.startsWith("clipboard."))).toBe(false);
     grid.vm.$emit("selectionChange", previous);
     await flushPromises();
     expect(panel.props("row")).toBeNull();
@@ -6329,6 +6351,10 @@ describe("WorkspaceView", () => {
     emit({ type: "table.pageLoaded", requestId: queries()[2]!.requestId,
       payload: { ...page, rows: [page.rows[0]!], totalRows: 1 } });
     await flushPromises();
+    expect(grid.attributes("inert")).toBeUndefined();
+    expect(wrapper.get('[data-testid="table-summary"]').text()).toContain("1");
+    expect(copy.attributes("disabled")).toBeUndefined();
+    expect(paste.attributes("disabled")).toBeUndefined();
     grid.vm.$emit("selectionChange", { ...previous, rowKey: "C" });
     await flushPromises();
     expect(panel.props("row")).toMatchObject({ rowKey: "C" });
