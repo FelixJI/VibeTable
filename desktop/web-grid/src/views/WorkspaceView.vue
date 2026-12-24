@@ -1022,7 +1022,29 @@ const recordDocumentsEnabled = computed(() => !!workspace.currentTable && !!reco
 watch(activeViewKind, kind => {
   if (kind !== "table") clearRecordSelection();
 }, { flush: "sync" });
+// A cursor reopen or realtime recovery can replace the entire window. Once
+// submitted, the drawer owns the confirmed row until its receipt arrives.
+// The grid remains free to load new pages and retire its selection.
+const submittedRow = shallowRef<typeof contentRow.value>(null);
+watch([contentPanel, () => recordPanel.value?.sourceWritePending], ([panel, pending]) => {
+  if (panel !== "documents" || !fileLink.value) {
+    submittedRow.value = null;
+    return;
+  }
+  if (pending) {
+    submittedRow.value = contentRow.value;
+    return;
+  }
+  const row = submittedRow.value;
+  submittedRow.value = null;
+  if (row && (!recordDocumentsEnabled.value || row.rowKey !== contentRowKey.value)) {
+    const failure = recordPanel.value?.sourceWriteError;
+    if (failure) message.error(failure);
+    contentPanel.value = null;
+  }
+}, { flush: "sync" });
 watch([recordDocumentsEnabled, contentRowKey], ([enabled, key], [, previousKey]) => {
+  if (submittedRow.value && tableGridVisible.value) return;
   if (contentPanel.value === "documents" && (!enabled || key !== previousKey)) contentPanel.value = null;
 }, { flush: "sync" });
 // Wait for the target table's preset to schedule its initial query, so it cannot supersede the exact record query.
@@ -1630,8 +1652,9 @@ function finishFileLink(saved?: RecordDocumentLinkSnapshot): void {
   const pending = fileLink.value;
   if (!pending || pending.origin.page.workspaceScope !== recordLinkScope.value || ui.activeView !== "tables") return;
   const { origin } = pending;
-  if (saved && (contentPanel.value !== "documents" || !recordDocumentsEnabled.value
-    || saved.link.tableId !== workspace.currentTable || saved.link.recordId !== String(contentRowKey.value)
+  const target = submittedRow.value ?? (recordDocumentsEnabled.value ? contentRow.value : null);
+  if (saved && (contentPanel.value !== "documents" || !target
+    || saved.link.tableId !== workspace.currentTable || saved.link.recordId !== String(target.rowKey)
     || saved.link.documentId !== origin.page.documentId)) return;
   contentPanel.value = null;
   fileLink.value = null;
@@ -2488,7 +2511,7 @@ watch([() => ui.activeView, platformViewsHidden], ([view, hidden], [previous]) =
       @linked="finishFileLink"
       :primary-display-field-id="relationLookup.schema?.collection === workspace.currentTable ? relationLookup.schema?.primaryDisplayFieldId : undefined"
       :table-id="workspace.currentTable ?? ''"
-      :row="tableGridVisible ? contentRow : null"
+      :row="tableGridVisible ? submittedRow ?? contentRow : null"
       :columns="visibleRecordColumns"
       :documents="documentWorkspace.entries"
       :document-labels="documentWorkspace.documentLabels"

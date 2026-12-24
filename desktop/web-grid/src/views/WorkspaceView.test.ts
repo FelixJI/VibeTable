@@ -5666,12 +5666,32 @@ describe("WorkspaceView", () => {
   );
 
   it.each([
-    ["success", false], ["failure", false], ["leave", false],
-    ["success", true], ["failure", true], ["leave", true],
+    ["success", "data"], ["failure", "data"], ["leave", "data"],
+    ["success", "schema"], ["failure", "schema"], ["leave", "schema"],
+    ["success", "recovery"], ["failure", "recovery"], ["leave", "recovery"],
+    ["success", "cursor"], ["failure", "cursor"], ["switch", "cursor"],
   ] as const)(
-    "settles a submitted file link through background refreshes (%s, schema reload %s)", async (outcome, reload) => {
-      const { wrapper, posted, emit, documentId } = await showFileReferences("customers", true, true);
+    "settles a submitted file link through background refreshes (%s, %s)", async (outcome, reason) => {
+      const { wrapper, posted, emit, documentId, revision, columns } = await showFileReferences("customers", true, true);
       const original = useDocumentWorkspaceStore().primaryEntry!;
+      const windowed = reason === "recovery" || reason === "cursor";
+      const table = useTableStore();
+      const first = {
+        table: "customers", columns, revision, totalRows: 1001, mode: "remote" as const, offset: 0, limit: 500,
+        querySnapshot: { snapshotId: "q", digest: "d", databaseId: "session-1", table: "customers",
+          schemaRevision: "s", dataRevision: 1, normalizedQuery: {} },
+        nextCursor: "next", hasMore: true,
+        rows: Array.from({ length: 500 }, (_, i) => ({ rowKey: "first-" + i, name: "普通记录" })),
+      };
+      if (windowed) {
+        table.setDatasetReady(first);
+        const active = reason === "cursor" ? 499 : 0;
+        expect(table.appendWindow({ ...first, offset: 500, nextCursor: "last",
+          rows: first.rows.map((row, i) => ({ ...row, rowKey: i === active ? "ordinary-row" : "second-" + i })),
+        })).toBe(true);
+        if (reason === "cursor") expect(table.beginNextWindow()).toBe("last");
+        await flushPromises();
+      }
       const calls = (type: string) => posted.filter(item => item.type === type);
       const respond = (type: string, payload: unknown, reply = type) => {
         const call = calls(type).at(-1)!;
@@ -5703,7 +5723,23 @@ describe("WorkspaceView", () => {
       expect(link).toMatchObject({ documentId, tableId: "customers", recordId: "ordinary-row" });
       const refreshes = calls("table.selected").length;
       const clearHistory = vi.spyOn(useHistoryStore(), "clear");
-      if (reload) {
+      if (reason === "recovery") {
+        emit({ type: "realtime.recovered", payload: {
+          contractVersion: "2.0", topic: "realtime.recovered", activeFormulaTasks: [], terminalNotifications: [],
+        } });
+        await flushPromises();
+        expect(calls("table.queryRequested").at(-1)?.payload).toMatchObject({ query: { offset: 0, limit: 500 } });
+        respond("table.queryRequested", first, "table.pageLoaded");
+        await flushPromises();
+        expect(table.allRows).toHaveLength(500);
+      } else if (reason === "cursor") {
+        emit({ type: "operation.failed", payload: {
+          operation: "query.cursor", code: "query.cursor_stale", message: "cursor expired",
+        } });
+        await flushPromises();
+        expect(table.loading).toBe(true);
+        expect(calls("table.queryRequested").at(-1)?.payload).toMatchObject({ query: { offset: 0, limit: 500 } });
+      } else if (reason === "schema") {
         emit({ type: "data.changed", payload: {
           contractVersion: "2.0", topic: "data.changed", eventId: "external", sequence: 1,
           occurredAt: "2026-09-09T01:00:00Z", schemaRevision: "s", dataRevision: "data_0002",
@@ -5713,7 +5749,7 @@ describe("WorkspaceView", () => {
         respond("events.reconcile", { action: "reload-schema" });
         await flushPromises();
       }
-      for (const sequence of [12, 13]) {
+      for (const sequence of windowed ? [] : [12, 13]) {
         emit({ type: "task.changed", payload: { contractVersion: "2.0", topic: "task.changed",
           eventId: "backfill-" + sequence, sequence, occurredAt: "2026-07-24T08:30:00Z", taskId: "formula-" + sequence,
           taskType: "formulaBackfill", state: "succeeded", progress: 1, cursor: "100", error: null } });
@@ -5721,11 +5757,15 @@ describe("WorkspaceView", () => {
       }
       expect(calls("table.selected")).toHaveLength(refreshes);
       expect(wrapper.getComponent(ContentRecordPanel).props("show")).toBe(true);
+      expect(wrapper.getComponent(ContentRecordPanel).props("row")).toMatchObject({ rowKey: "ordinary-row" });
       expect(create()?.disabled).toBe(true);
       create()!.click();
       await flushPromises();
       expect(calls(commit)).toHaveLength(1);
-      if (outcome === "leave") {
+      if (outcome === "switch") {
+        wrapper.getComponent(AppToolbar).vm.$emit("selectTable", "orders");
+        await flushPromises();
+      } else if (outcome === "leave") {
         useUiStore().navigate("home");
         await flushPromises();
       }
@@ -5734,8 +5774,14 @@ describe("WorkspaceView", () => {
         : { link, revision: "created" });
       await flushPromises();
       expect(calls(commit)).toHaveLength(1);
-      expect(calls("table.selected")).toHaveLength(refreshes + 1);
-      expect(clearHistory).toHaveBeenCalledTimes(reload ? 1 : 0);
+      if (outcome === "switch") {
+        expect(useWorkspaceStore().currentTable).toBe("orders");
+        expect(useUiStore().activeView).toBe("tables");
+        expect(wrapper.getComponent(ContentRecordPanel).props("show")).toBe(false);
+        return;
+      }
+      expect(calls("table.selected")).toHaveLength(refreshes + (windowed ? 0 : 1));
+      expect(clearHistory).toHaveBeenCalledTimes(reason === "schema" ? 1 : 0);
       if (outcome === "leave") {
         expect(useUiStore().activeView).toBe("home");
       } else if (outcome === "failure") {
