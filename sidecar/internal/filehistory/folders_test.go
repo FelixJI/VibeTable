@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/vibetable/vibetable/sidecar/internal/writecoordinator"
@@ -106,6 +107,56 @@ func TestPreviewMovesDistinguishesConflictsAndCannotAuthorizeOverwrite(t *testin
 	if _, err := f.service.PreviewMoves("", []MoveEntry{a, b}); !errors.Is(err, ErrPathStale) {
 		t.Fatalf("retired source: %v", err)
 	}
+}
+
+func TestPreviewMovesMatchesPhysicalCaseAliases(t *testing.T) {
+	f := newTopologyFixture(t)
+	first := f.importFile(t, testDocumentOne, "east/report.txt")
+	second := f.importFile(t, testDocumentTwo, "west/report.txt")
+	a := MoveEntry{DocumentID: testDocumentOne, ExpectedRevisionID: first.Revision.RevisionID, ExpectedPath: first.Document.RelativePath, TargetName: "K.txt"}
+	b := MoveEntry{DocumentID: testDocumentTwo, ExpectedRevisionID: second.Revision.RevisionID, ExpectedPath: second.Document.RelativePath, TargetName: "K.txt"}
+	dir := f.materializer.filesRoot
+	if err := os.MkdirAll(filepath.Join(dir, "archive"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	targets, err := f.service.PreviewMoves("archive", []MoveEntry{a, b})
+	if err != nil || len(targets) != 2 || !targets[0].Duplicate || !targets[1].Duplicate {
+		t.Errorf("batch aliases must be flagged together: %+v %v", targets, err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "archive", "K.txt"), []byte("external"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	b.TargetName = "available.txt"
+	if err := f.service.Organize(t.Context(), f.token, "archive", []MoveEntry{a, b}); !errors.Is(err, ErrPathConflict) {
+		t.Fatalf("expected the physical alias to block commit: %v", err)
+	}
+	targets, err = f.service.PreviewMoves("archive", []MoveEntry{a, b})
+	if err != nil || len(targets) != 2 || !targets[0].Occupied || targets[1].Occupied || targets[0].Duplicate {
+		t.Errorf("preview disagrees with the exclusive move: %+v %v", targets, err)
+	}
+	assertMaterializedContent(t, dir, "archive/K.txt", "external")
+	assertMaterializedContent(t, dir, a.ExpectedPath, "first")
+	assertMaterializedContent(t, dir, b.ExpectedPath, "first")
+}
+
+func TestMoveNameCountsSuffixAndSupplementaryCharacters(t *testing.T) {
+	f := newTopologyFixture(t)
+	saved := f.importFile(t, testDocumentOne, "intake/report.txt")
+	entry := MoveEntry{DocumentID: testDocumentOne, ExpectedRevisionID: saved.Revision.RevisionID, ExpectedPath: saved.Document.RelativePath}
+	for _, stem := range []string{strings.Repeat("x", 251), strings.Repeat("📁", 125) + "图"} {
+		entry.TargetName = stem + ".txt"
+		if _, err := f.service.PreviewMoves("out", []MoveEntry{entry}); err != nil {
+			t.Errorf("rejected a valid 255-unit component: %v", err)
+		}
+		entry.TargetName = stem + "x.txt"
+		if _, err := f.service.PreviewMoves("out", []MoveEntry{entry}); !errors.Is(err, ErrPathInvalid) {
+			t.Errorf("preview accepted an overlong component: %v", err)
+		}
+		if err := f.service.Organize(t.Context(), f.token, "out", []MoveEntry{entry}); !errors.Is(err, ErrPathInvalid) {
+			t.Errorf("overlong component reached commit: %v", err)
+		}
+	}
+	assertMaterializedContent(t, f.materializer.filesRoot, entry.ExpectedPath, "first")
 }
 
 func TestPreviewMovesPreservesBatchSourceChecks(t *testing.T) {

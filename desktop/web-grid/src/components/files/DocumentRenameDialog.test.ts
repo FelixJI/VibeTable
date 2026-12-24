@@ -132,6 +132,22 @@ describe("DocumentRenameDialog", () => {
     expect(wrapper.emitted("rename")).toEqual([["  会议记录.2026 Q1 .txt"]]);
   });
 
+  it("counts UTF-16 units in the new name including the locked extension", async () => {
+    const wrapper = await mountDialog({ relativePath: "docs/报告.txt" });
+    const stem = "档".repeat(249) + "📄";
+    await type(stem + "甲");
+    expect(feedbackText()).toContain("255");
+    expect(feedbackText()).toContain("扩展名");
+    expect(isDisabled("document-rename-confirm")).toBe(true);
+    await press("Enter");
+    expect(wrapper.emitted("rename")).toBeUndefined();
+
+    await type(stem);
+    expect(feedbackText()).toBeNull();
+    await press("Enter");
+    expect(wrapper.emitted("rename")).toEqual([[stem + ".txt"]]);
+  });
+
   it("keeps input verbatim: leading spaces survive, trailing period or space is flagged", async () => {
     const wrapper = await mountDialog({ relativePath: "README" });
     await type("README ");

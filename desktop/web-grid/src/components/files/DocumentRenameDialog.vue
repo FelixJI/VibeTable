@@ -6,7 +6,7 @@
  */
 import { computed, nextTick, ref, watch } from "vue";
 import { NAlert, NButton, NInput, NModal, type InputInst } from "naive-ui";
-import { basenameOf, suffixOf, validWindowsName } from "./fileNames";
+import { basenameOf, renameIssue, suffixOf } from "./fileNames";
 import { t } from "@/i18n";
 
 const props = defineProps<{ relativePath: string; busy: boolean; error: string }>();
@@ -27,13 +27,9 @@ const fullBasename = computed(() => draft.value + extension);
 
 /** 本地校验结果；null 表示可以提交。 */
 const feedback = computed<string | null>(() => {
-  const name = fullBasename.value;
-  if (draft.value.trim() === "") return touched.value ? t("files.rename.empty") : null;
-  if (!validWindowsName(name)) return t("files.rename.invalid");
-  if (suffixOf(name) !== extension) return t("files.rename.noNewExtension");
-  if (name === original) return touched.value ? t("files.rename.unchanged") : null;
-  if (name.toLowerCase() === original.toLowerCase()) return t("files.rename.caseOnly");
-  return null;
+  if (!touched.value) return null;
+  const issue = renameIssue(draft.value, extension, original);
+  return issue ? t(issue) : null;
 });
 const canSubmit = computed(() => !props.busy && touched.value && feedback.value === null);
 

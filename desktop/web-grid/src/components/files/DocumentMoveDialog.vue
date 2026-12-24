@@ -2,10 +2,10 @@
 import { computed, ref, shallowRef, watch } from "vue";
 import { NButton, NModal } from "naive-ui";
 import { ArrowRight, Folder, TriangleAlert } from "@lucide/vue";
-import type { MovePlan } from "@/composables/useFileTransfers";
+import { isMoveSourceInvalid, type MovePlan } from "@/composables/useFileTransfers";
 import { t } from "@/i18n";
 import { requestWorkspaceV2UiAction } from "@/services/workspaceV2UiPort";
-import { basenameOf, suffixOf, targetPath, validWindowsName } from "./fileNames";
+import { basenameOf, renameIssue, suffixOf, targetPath } from "./fileNames";
 
 const props = defineProps<{
   plan: MovePlan;
@@ -17,26 +17,26 @@ const props = defineProps<{
 const emit = defineEmits<{
   cancel: [];
   edit: [];
+  sourceChanged: [plan: MovePlan];
   confirm: [plan: MovePlan, names: readonly string[]];
 }>();
 
 // The component is mounted for one cut and one destination only. Keep drafts
 // independent of list pagination, sorting and expiring entry handles.
-const sources = props.plan.entries.map(entry => {
+const plan = props.plan;
+const sources = plan.entries.map(entry => {
   const name = basenameOf(entry.expectedPath);
   const suffix = suffixOf(name);
   return { entry, name, suffix };
 });
 const drafts = ref(sources.map(({ name, suffix }) => name.slice(0, name.length - suffix.length)));
-const folder = props.plan.folder;
+const folder = plan.folder;
 const rows = computed(() => sources.map(({ entry, name, suffix }, index) => {
   const stem = drafts.value[index]!;
   const next = stem + suffix;
   const changed = next !== name;
-  const invalid = !changed ? "" : !stem.trim() ? t("files.rename.empty")
-    : !validWindowsName(next) ? t("files.rename.invalid")
-    : suffixOf(next) !== suffix ? t("files.rename.noNewExtension")
-    : name.toLowerCase() === next.toLowerCase() ? t("files.rename.caseOnly") : "";
+  const issue = changed ? renameIssue(stem, suffix, name) : null;
+  const invalid = issue ? t(issue) : "";
   const stays = entry.expectedPath === targetPath(folder, next);
   return { entry, next, suffix, changed, invalid, stays };
 }));
@@ -81,9 +81,11 @@ watch([rows, refresh, () => props.recheck], ([items], previous, onCleanup) => {
       conflicts.value = notes;
     } catch (error) {
       if (!active) return;
-      const code = error instanceof Error && "code" in error ? error.code : "";
-      failure.value = ["filehistory.document_not_found", "filehistory.path_stale", "filehistory.revision_conflict"]
-        .includes(String(code)) ? t("files.folder.sourceChanged") : t("files.move.unavailable");
+      if (isMoveSourceInvalid(error)) {
+        emit("sourceChanged", plan);
+        return;
+      }
+      failure.value = t("files.move.unavailable");
     }
   }
   // Clear the previous approval synchronously, debounce only the I/O.
@@ -114,7 +116,7 @@ function focusProblem(): void {
 }
 
 function confirm(): void {
-  if (canConfirm.value) emit("confirm", props.plan, rows.value.map(row => row.next));
+  if (canConfirm.value) emit("confirm", plan, rows.value.map(row => row.next));
 }
 </script>
 
@@ -181,7 +183,7 @@ function confirm(): void {
 .move-destination, .move-summary, .move-actions { display: flex; align-items: center; gap: 8px; }
 .move-destination { padding: 10px 12px; background: var(--vt-bg-subtle); border-radius: var(--vt-radius-md); }
 .move-destination > :not(strong), .move-refresh { flex: none; }
-.move-destination strong { overflow-wrap: anywhere; max-height: 12vh; overflow: auto; }
+.move-destination strong { max-height: 12vh; overflow: auto; }
 .move-summary { min-height: 24px; flex-wrap: wrap; }
 .move-refresh { margin-left: auto; }
 .move-rows { max-height: min(420px, 45vh); overflow: auto; border: 1px solid var(--vt-border); border-radius: var(--vt-radius-md); }
@@ -189,7 +191,7 @@ function confirm(): void {
 .move-row + .move-row { border-top: 1px solid var(--vt-border); }
 .move-heading { position: sticky; top: 0; background: var(--vt-bg-subtle); z-index: 1; }
 .move-heading, .move-actions > span, .move-note { font-size: var(--vt-font-caption); color: var(--vt-fg-secondary); }
-.move-path, .move-note, .move-suffix { overflow-wrap: anywhere; }
+.move-destination strong, .move-path, .move-note, .move-suffix { white-space: pre-wrap; overflow-wrap: anywhere; }
 .move-input { display: flex; align-items: stretch; border: 1px solid var(--vt-border); border-radius: var(--vt-radius-md); overflow: hidden; }
 .move-input:has([aria-invalid=true]) { border-color: var(--vt-color-danger-600); }
 .move-input:focus-within { outline: 2px solid var(--vt-accent, #316cca); outline-offset: 1px; }
