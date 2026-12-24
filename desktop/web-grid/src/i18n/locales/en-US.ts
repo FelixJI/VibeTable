@@ -362,6 +362,7 @@ export const messages: Record<string, string> = {
   "recordLinks.references": "Record references",
   "recordLinks.noReferences": "No records reference this document.",
   "recordLinks.range": "{first}–{last} of {total}",
+  "recordLinks.draftStale": "The record has changed. Copy the draft you want to keep, then cancel editing to see the latest content.",
   "recordLinks.recordUnavailable": "The record no longer exists or is unavailable.",
   "recordLinks.locateRecord": "Locate record",
   "recordLinks.locateFailed": "Could not load the target record. Please try again.",

@@ -47,7 +47,6 @@ const linkMenuOpen = ref(false);
 const error = ref<string | null>(null);
 const schema = shallowRef<SchemaSnapshotV2 | null>(null);
 const snapshot = ref<ContentProfileSnapshot | null>(null);
-const editing = ref(false);
 const titleDraft = ref("");
 const summaryDraft = ref("");
 const bodyDraft = ref("");
@@ -98,6 +97,20 @@ const recordId = computed(() => rowIdentity(visibleRow.value));
 const activeTitle = computed(() => fieldValue(profile.value?.titleFieldId));
 const activeSummary = computed(() => fieldValue(profile.value?.summaryFieldId ?? null));
 const activeBody = computed(() => fieldValue(profile.value?.bodyFieldId));
+// A Lookup refresh can project the same row again while the user is typing.
+// Bind the draft to the content and concurrency token seen at edit time.
+const recordContent = computed(() => ({
+  title: activeTitle.value, summary: activeSummary.value, body: activeBody.value,
+  digest: visibleRow.value?.__vibetableDigest,
+}));
+const draftBase = shallowRef<typeof recordContent.value | null>(null);
+const editing = computed(() => draftBase.value !== null);
+const draftStale = computed(() => {
+  const base = draftBase.value;
+  const current = recordContent.value;
+  return !!base && (base.title !== current.title || base.summary !== current.summary
+    || base.body !== current.body || base.digest !== current.digest);
+});
 const documentTitle = computed(() => {
   if (profile.value) return targetLabel(profile.value.titleFieldId);
   const primary = props.columns.find(column => column.fieldId === props.primaryDisplayFieldId);
@@ -149,6 +162,12 @@ function resetDrafts(): void {
   titleDraft.value = activeTitle.value;
   summaryDraft.value = activeSummary.value;
   bodyDraft.value = activeBody.value;
+}
+
+function toggleEditing(): void {
+  if (saving.value) return;
+  draftBase.value = editing.value ? null : recordContent.value;
+  resetDrafts();
 }
 
 async function load(): Promise<void> {
@@ -211,9 +230,10 @@ async function saveProfile(): Promise<void> {
 async function saveRecord(): Promise<void> {
   const current = profile.value;
   const definition = schema.value;
-  const row = props.row;
+  const row = visibleRow.value;
   const id = linkRecordId.value;
-  if (!canLoad.value || saving.value || !current || !definition || !row || !id) return;
+  if (!canLoad.value || saving.value || !current || !definition || !row || !id
+    || !draftBase.value || draftStale.value) return;
   const request = generation;
   const rowRequest = rowGeneration;
   const stillCurrent = () => request === generation && rowRequest === rowGeneration;
@@ -230,10 +250,10 @@ async function saveRecord(): Promise<void> {
     if (String(previous ?? "") !== next) values[field.identity.physicalName] = next;
   }
   if (Object.keys(values).length === 0) {
-    editing.value = false;
+    draftBase.value = null;
     return;
   }
-  const digest = row.__vibetableDigest;
+  const digest = draftBase.value.digest;
   saving.value = true;
   error.value = null;
   try {
@@ -252,7 +272,7 @@ async function saveRecord(): Promise<void> {
       ...values,
       ...(affected ? { __vibetableDigest: affected.digest } : {}),
     };
-    editing.value = false;
+    draftBase.value = null;
     emit("saved");
   } catch (cause) {
     if (stillCurrent()) error.value = cause instanceof Error ? cause.message : String(cause);
@@ -267,7 +287,7 @@ watch(() => [canLoad.value, props.workspaceScope, props.tableId], () => {
   linkMenuOpen.value = false;
   saving.value = false;
   loading.value = false;
-  editing.value = false;
+  draftBase.value = null;
   schema.value = null;
   snapshot.value = null;
   committedRow.value = null;
@@ -277,7 +297,7 @@ watch(() => [canLoad.value, props.workspaceScope, props.tableId], () => {
 }, { immediate: true });
 watch(linkRecordId, () => {
   rowGeneration += 1;
-  editing.value = false;
+  draftBase.value = null;
 }, { flush: "sync" });
 watch(() => props.row, (row) => {
   if (!row || props.documentsOnly) return;
@@ -291,7 +311,7 @@ watch(() => props.row, (row) => {
       committedValues.value = null;
     }
   }
-  resetDrafts();
+  if (!editing.value) resetDrafts();
 }, { deep: true });
 </script>
 
@@ -366,9 +386,10 @@ watch(() => props.row, (row) => {
         <main class="content-main">
           <template v-if="visibleRow">
             <div v-if="linkRecordId" class="content-actions">
-              <NButton size="small" data-testid="content-edit" @click="editing = !editing; resetDrafts()">{{ editing ? '取消编辑' : '编辑内容' }}</NButton>
-              <NButton v-if="editing" size="small" type="primary" data-testid="content-record-save" :loading="saving" @click="saveRecord">保存记录</NButton>
+              <NButton size="small" data-testid="content-edit" :disabled="saving" @click="toggleEditing">{{ editing ? '取消编辑' : '编辑内容' }}</NButton>
+              <NButton v-if="editing" size="small" type="primary" data-testid="content-record-save" :disabled="draftStale" :loading="saving" @click="saveRecord">保存记录</NButton>
             </div>
+            <NAlert v-if="draftStale" type="warning">{{ t("recordLinks.draftStale") }}</NAlert>
             <NInput v-if="editing" v-model:value="titleDraft" size="large" />
             <h1 v-else>{{ activeTitle || `记录 ${recordId}` }}</h1>
             <NInput v-if="editing && profile.summaryFieldId" v-model:value="summaryDraft" type="textarea" :autosize="{ minRows: 2, maxRows: 5 }" />

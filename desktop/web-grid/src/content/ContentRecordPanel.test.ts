@@ -1391,6 +1391,45 @@ describe("ContentRecordPanel", () => {
     failed.unmount();
   });
 
+  it("keeps an unsaved body through a same-row Lookup projection and writes only the edit", async () => {
+    const request = host({ profile: { profile, revision: "profile-1" } });
+    const wrapper = mountPanel();
+    await flushPromises();
+    const row = wrapper.props("row")!;
+    await wrapper.get('[data-testid="content-edit"]').trigger("click");
+    wrapper.findAllComponents(NInput)[2]!.vm.$emit("update:value", "验收稿 B");
+    await wrapper.setProps({ row: { ...row, delivery: "蓝铜到货单" } });
+    expect(wrapper.findAllComponents(NInput)[2]!.props("value")).toBe("验收稿 B");
+    await wrapper.get('[data-testid="content-record-save"]').trigger("click");
+    await flushPromises();
+    expect(request).toHaveBeenCalledWith("mutation.apply", expect.objectContaining({
+      expectedDigest: row.__vibetableDigest,
+      operations: [{ kind: "update", recordId: "r1", values: { body: "验收稿 B" } }],
+    }));
+    wrapper.unmount();
+  });
+
+  it("does not rebase the draft onto a changed record or carry it into a different selection", async () => {
+    const request = host({ profile: { profile, revision: "profile-1" } });
+    const wrapper = mountPanel();
+    await flushPromises();
+    const row = wrapper.props("row")!;
+    await wrapper.get('[data-testid="content-edit"]').trigger("click");
+    wrapper.findAllComponents(NInput)[2]!.vm.$emit("update:value", "保留原稿");
+    const updated = { ...row, title: "另一处已更新", __vibetableDigest: "changed" };
+    await wrapper.setProps({ row: updated });
+    await wrapper.get('[data-testid="content-record-save"]').trigger("click");
+    await flushPromises();
+    expect(request.mock.calls.filter(([name]) => name === "mutation.apply")).toEqual([]);
+    expect(wrapper.text()).toContain("记录已更新");
+    expect(wrapper.findAllComponents(NInput)[2]!.props("value")).toBe("保留原稿");
+    await wrapper.setProps({ row: { ...updated, rowKey: "r2", body: "其他记录" } });
+    expect(wrapper.find('[data-testid="content-record-save"]').exists()).toBe(false);
+    expect(wrapper.text()).not.toContain("记录已更新");
+    expect(wrapper.text()).toContain("其他记录");
+    wrapper.unmount();
+  });
+
   it("keeps all content drafts editable when the atomic record mutation conflicts", async () => {
     host({
       profile: { profile, revision: "profile-1" },

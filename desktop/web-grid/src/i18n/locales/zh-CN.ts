@@ -362,6 +362,7 @@ export const messages: Record<string, string> = {
   "recordLinks.references": "被记录引用",
   "recordLinks.noReferences": "暂无记录引用此文档。",
   "recordLinks.range": "第 {first}–{last} 条，共 {total} 条",
+  "recordLinks.draftStale": "记录已更新。请先复制要保留的草稿，再取消编辑以查看最新内容。",
   "recordLinks.recordUnavailable": "记录已失效或不可用。",
   "recordLinks.locateRecord": "定位记录",
   "recordLinks.locateFailed": "无法读取目标记录，请重试。",

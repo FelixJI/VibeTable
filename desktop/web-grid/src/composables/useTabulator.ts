@@ -356,6 +356,9 @@ export function useTabulator(
       // A remote header sort/filter clears the rows before the store query runs.
       // Capture keys while the old range still exists, and retire its actions now.
       dataLoadingHandler = (data) => {
+        // Replaying the saved sort and header filters also emits null, then
+        // restores the very same rows. No user query has taken ownership.
+        if (restoringPresentation) return;
         const grid = tabulator.value;
         if (data !== null || !grid || (!hasUserRange && !options?.hasLocatedRow?.())) return;
         if (hasUserRange) {

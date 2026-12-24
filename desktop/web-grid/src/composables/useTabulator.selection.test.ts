@@ -25,6 +25,7 @@ async function mountLeases(rows: typeof leases, hasLocatedRow = () => false) {
   });
   const grid = shallowRef<TabulatorFull | null>(null);
   const change = vi.fn();
+  const restore = vi.fn<() => Promise<void>>();
   const host = document.createElement("div");
   // Give the real virtual renderer a measurable viewport in jsdom.
   vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(460);
@@ -34,7 +35,7 @@ async function mountLeases(rows: typeof leases, hasLocatedRow = () => false) {
   document.body.append(host);
   const wrapper = mount(defineComponent({
     setup() {
-      return useTabulator(ref(host), { tabulator: grid, onRangeSelectionChanged: change, hasLocatedRow });
+      return useTabulator(ref(host), { tabulator: grid, onRangeSelectionChanged: change, hasLocatedRow, onPresentationRestore: restore });
     },
     render: () => h("div"),
   }));
@@ -57,7 +58,7 @@ async function mountLeases(rows: typeof leases, hasLocatedRow = () => false) {
   };
   const selection = createTabulatorInteractionAdapter(grid, wrapper.vm.syncUserRange);
   const view = createTabulatorDataSourceViewAdapter(grid.value, wrapper.vm.preserveSelection);
-  return { change, chooseB, grid, host, update, selection, view };
+  return { change, chooseB, grid, host, update, selection, view, restore };
 }
 
 it("keeps automatic first cells out of record selection when a filtered row returns", async () => {
@@ -129,6 +130,30 @@ it("does not adopt a default cell after keyboard input on the header and a layou
     layout: "table", search: "", sorts: [], filters: [],
   });
   await flushPromises();
+  expect(change).not.toHaveBeenCalled();
+});
+
+it("keeps a located record selected during a background column restore", async () => {
+  const { change, grid, view, restore } = await mountLeases([entry], () => true);
+  restore.mockClear();
+  restore.mockImplementation(async () => {
+    await applyDataSourceView(view, {
+      columns: [{ name: "title" }, { name: "notes" }],
+      layout: "table", search: "", sorts: [], filters: [],
+    });
+  });
+  const history = vi.fn();
+  const table = grid.value!;
+  if (!("on" in table) || typeof table.on !== "function") throw new Error("Tabulator events unavailable");
+  table.on("dataLoading", history);
+  useTableStore().setEditSchema([{
+    name: "title", storageName: "title", dataType: "text", editable: false, nullable: false,
+    primaryKey: false, editor: { kind: "text" }, validation: [],
+  }], { databaseSessionId: "s", schemaRevision: "sr", dataRevision: 1 });
+  await vi.waitFor(() => expect(restore).toHaveBeenCalled());
+  await flushPromises();
+  expect(history).toHaveBeenCalledWith(null);
+  expect(grid.value?.getRows("active").map(row => row.getData().rowKey)).toEqual(["lease-b"]);
   expect(change).not.toHaveBeenCalled();
 });
 
