@@ -596,7 +596,7 @@ public sealed class WorkspaceProductController : IAsyncDisposable
             "fileHistory.upgrade" => "upgrade",
             "fileHistory.activateLeaf" => "activate",
             "fileHistory.unlink" => "unlink",
-            "fileHistory.organize" => "organize",
+            "fileHistory.organize" or "fileHistory.rename" => "organize",
             "fileHistory.applyPendingChange"
                 when IsResultState(result, "applied") => "pendingChange",
             _ => null,
@@ -679,6 +679,7 @@ public sealed class WorkspaceProductController : IAsyncDisposable
             or "fileHistory.import"
             or "fileHistory.relink"
             or "fileHistory.organize"
+            or "fileHistory.rename"
             or "fileHistory.unlink"
             or "fileHistory.restore"
             or "fileHistory.upgrade"

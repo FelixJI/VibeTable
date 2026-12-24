@@ -137,6 +137,99 @@ describe("document workspace bridge integration", () => {
     });
   });
 
+  it.each(["renamed", "filtered", "superseded", "inconsistent"] as const)(
+    "refreshes the loaded range using fresh cursors when a selected second-page file is %s",
+    async (outcome) => {
+      const first = entry({ entryHandle: "first" });
+      const id = "33333333-3333-4333-8333-333333333333";
+      const second = entry({ documentId: id, entryHandle: "second", relativePath: "B/报告.pdf" });
+      const tail = lateDeferred<unknown>();
+      const request = vi.fn()
+        .mockResolvedValueOnce({ topologyRevision: 1, entries: [first], nextCursor: "old" })
+        .mockResolvedValueOnce({ topologyRevision: 1, entries: [second], nextCursor: null })
+        .mockResolvedValueOnce({ topologyRevision: 2, entries: [{ ...first, entryHandle: "fresh" }], nextCursor: "new" })
+        .mockReturnValueOnce(tail.promise);
+      setHostBridgeForTesting({ request, on: vi.fn(() => () => {}) } as unknown as HostBridge);
+      const service = useDocumentWorkspaceService();
+      const store = useDocumentWorkspaceStore();
+      const query = { ...defaultDocumentQuery("报告"), limit: 1 };
+      store.setQuery("报告");
+      const list = (cursor: string | null) => service.dispatch({
+        type: "document.listRequested", scope: { kind: "global" }, authority: "workspace",
+        query: { ...query, cursor },
+      });
+      list(null);
+      await flushPromises();
+      list("old");
+      expect(store.renewingGrants).toBe(false);
+      await flushPromises();
+      store.selectAt(1);
+      store.showInspector("history");
+      service.refreshChangedDocuments();
+      await flushPromises();
+      expect(request.mock.calls.slice(2).map(([, payload]) => payload.query)).toEqual([
+        query, { ...query, cursor: "new" },
+      ]);
+      expect(store.phase).toBe("loading");
+      service.dispatch({ type: "document.revealRequested", entryHandle: "second" });
+      expect(request).toHaveBeenCalledTimes(4);
+
+      if (outcome === "superseded") {
+        request.mockResolvedValueOnce({ topologyRevision: 3, entries: [entry({ entryHandle: "later" })], nextCursor: null });
+        list(null);
+        await flushPromises();
+        store.selectAt(0);
+      }
+      tail.resolve({
+        topologyRevision: outcome === "inconsistent" ? 3 : 2,
+        entries: outcome === "filtered" ? [] : [{ ...second, entryHandle: "renamed", displayName: "签收报告.pdf", relativePath: "B/签收报告.pdf" }],
+        nextCursor: outcome === "filtered" ? null : "unseen",
+      });
+      await flushPromises();
+      if (outcome === "superseded") {
+        expect(store.selectedHandles).toEqual(["later"]);
+        expect(store.topologyRevision).toBe(3);
+      } else if (outcome === "inconsistent") {
+        expect(store.phase).toBe("failed");
+        expect(store.entries).toEqual([]);
+      } else if (outcome === "filtered") {
+        expect(store.primaryEntry).toBeNull();
+        expect(store.selectedHandles).toEqual([]);
+        expect(store.entries.map(item => item.entryHandle)).toEqual(["fresh"]);
+      } else {
+        expect(store.primaryEntry).toMatchObject({ documentId: id, entryHandle: "renamed" });
+        expect(store.inspectorTab).toBe("history");
+        expect(store.nextCursor).toBe("unseen");
+        expect(request).toHaveBeenCalledTimes(4);
+      }
+    },
+  );
+
+  it("ignores only a retired grant failure and keeps a current open failure visible", async () => {
+    const open = lateDeferred<unknown>();
+    const failure = new BridgeOperationError({ code: "DOCUMENT_HANDLE_INVALID", message: "失效的文件授权" });
+    const request = vi.fn()
+      .mockResolvedValueOnce({ topologyRevision: 1, entries: [entry()], nextCursor: null })
+      .mockReturnValueOnce(open.promise)
+      .mockResolvedValueOnce({ topologyRevision: 2, entries: [entry({ entryHandle: "new" })], nextCursor: null })
+      .mockRejectedValueOnce(failure);
+    setHostBridgeForTesting({ request, on: vi.fn(() => () => {}) } as unknown as HostBridge);
+    const service = useDocumentWorkspaceService();
+    const store = useDocumentWorkspaceStore();
+    service.refreshChangedDocuments();
+    await flushPromises();
+    store.selectAt(0);
+    service.dispatch({ type: "document.openRequested", entryHandle: "entry-1" });
+    service.refreshChangedDocuments();
+    await flushPromises();
+    open.reject(failure);
+    await flushPromises();
+    expect(store).toMatchObject({ phase: "ready", primaryHandle: "new", lastError: null });
+    service.dispatch({ type: "document.openRequested", entryHandle: "new" });
+    await flushPromises();
+    expect(store).toMatchObject({ phase: "failed", lastError: failure.message });
+  });
+
   it("refreshes from a workspace-changed notice with the last full query and a reset cursor", async () => {
     const handlers = new Map<string, (payload: never) => void>();
     const request = vi.fn(async (_type: string, _payload: Record<string, unknown>) => ({

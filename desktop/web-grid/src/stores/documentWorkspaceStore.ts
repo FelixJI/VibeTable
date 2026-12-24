@@ -15,6 +15,9 @@ export type DocumentDiffExportOutcome = Exclude<DocumentDiffExportResult, { outc
 
 export const useDocumentWorkspaceStore = defineStore("documentWorkspace", () => {
   const phase = ref<DocumentWorkspacePhase>("idle");
+  // A global first page revokes old handles. Keep them for UUID rebinding
+  // only, until the complete replacement page is ready.
+  const renewingGrants = ref(false);
   const entries = shallowRef<readonly DocumentEntry[]>([]);
   const documentLabels = shallowRef<Readonly<Record<string, string>>>({});
   const nextCursor = ref<string | null>(null);
@@ -154,6 +157,7 @@ export const useDocumentWorkspaceStore = defineStore("documentWorkspace", () => 
       selectionAnchor.value = null;
     }
     reconcileInspectorTab();
+    renewingGrants.value = false;
   }
 
   function setFailed(message: string, code: string | null = null, retry = false): void {
@@ -353,6 +357,7 @@ export const useDocumentWorkspaceStore = defineStore("documentWorkspace", () => 
   function clear(): void {
     previewFallback.value = null;
     phase.value = "idle";
+    renewingGrants.value = false;
     entries.value = [];
     documentLabels.value = {};
     nextCursor.value = null;
@@ -367,6 +372,7 @@ export const useDocumentWorkspaceStore = defineStore("documentWorkspace", () => 
 
   return {
     phase,
+    renewingGrants,
     entries,
     documentLabels,
     nextCursor,

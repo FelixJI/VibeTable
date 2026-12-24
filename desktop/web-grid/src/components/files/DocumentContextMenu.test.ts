@@ -28,9 +28,9 @@ function entry(overrides: Partial<DocumentEntry> = {}): DocumentEntry {
   };
 }
 
-function mountMenu(target: DocumentEntry) {
+function mountMenu(target: DocumentEntry, canRename?: boolean) {
   return mount(DocumentContextMenu, {
-    props: { entry: target, x: 12, y: 34 },
+    props: { entry: target, x: 12, y: 34, ...(canRename === undefined ? {} : { canRename }) },
     attachTo: document.body,
   });
 }
@@ -87,6 +87,48 @@ describe("DocumentContextMenu", () => {
     expect(unlink.attributes("data-testid")).toBe("document-unlink");
     expect(unlink.classes()).toContain("document-menu-danger");
     wrapper.unmount();
+  });
+
+  it("offers rename with its F2 hint only when canRename is explicitly true", async () => {
+    const wrapper = mountMenu(entry(), true);
+    await flushPromises();
+
+    const rename = item("重命名");
+    expect(rename.attributes("data-testid")).toBe("document-rename");
+    expect(rename.attributes("aria-keyshortcuts")).toBe("F2");
+    expect(rename.text()).toBe("重命名F2");
+    // Rename sits after history and before the recycle-bin divider; every other
+    // entry keeps its relative order.
+    const keys = menu().findAll('[role="menuitem"]').map(option => option.text());
+    expect(keys.indexOf("重命名F2")).toBe(keys.indexOf("版本历史") + 1);
+    expect(keys.at(-1)).toBe("移入工作区回收站");
+
+    await rename.trigger("click");
+    expect(wrapper.emitted("action")![0]).toEqual(["rename", entry()]);
+    expect(wrapper.emitted("close")).toHaveLength(1);
+    wrapper.unmount();
+  });
+
+  it("hides rename by default, when false, and rejects a late rename selection", async () => {
+    const implicit = mountMenu(entry());
+    await flushPromises();
+    expect(menu().text()).not.toContain("重命名");
+    expect(document.body.querySelector('[data-testid="document-rename"]')).toBeNull();
+    implicit.unmount();
+
+    const wrapper = mountMenu(entry(), false);
+    try {
+      await flushPromises();
+      expect(menu().text()).not.toContain("重命名");
+      await wrapper.setProps({ canRename: true });
+      expect(item("重命名").exists()).toBe(true);
+      await wrapper.setProps({ canRename: false });
+      expect(menu().text()).not.toContain("重命名");
+      wrapper.getComponent(NDropdown).vm.$emit("select", "rename");
+      expect(wrapper.emitted("action")).toBeUndefined();
+    } finally {
+      wrapper.unmount();
+    }
   });
 
   it("offers relink instead of reveal for a missing workspace document", async () => {

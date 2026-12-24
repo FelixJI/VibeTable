@@ -3,6 +3,7 @@ package workspacev2
 import (
 	"context"
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"os"
 
@@ -10,11 +11,13 @@ import (
 	contractsv2 "github.com/vibetable/vibetable/sidecar/internal/contracts/v2"
 	"github.com/vibetable/vibetable/sidecar/internal/filehistory"
 	"github.com/vibetable/vibetable/sidecar/internal/protocolv2"
+	"github.com/vibetable/vibetable/sidecar/internal/writecoordinator"
 )
 
 func (runtime *Runtime) registerFileHistoryHandlers() {
 	runtime.dispatcher.Register("fileHistory.folders", protocolv2.WorkspaceScope, runtime.listFileFolders)
 	runtime.dispatcher.Register("fileHistory.organize", protocolv2.WorkspaceScope, runtime.organizeFiles)
+	runtime.dispatcher.Register("fileHistory.rename", protocolv2.WorkspaceScope, runtime.renameFile)
 	runtime.dispatcher.Register(
 		"fileHistory.import",
 		protocolv2.WorkspaceScope,
@@ -524,13 +527,39 @@ func (runtime *Runtime) organizeFiles(ctx context.Context, wireRaw, paramsRaw js
 	if err != nil || params.Folder == nil || params.Entries == nil {
 		return nil, errors.New("file_history.request_invalid")
 	}
-	result := map[string]any{"count": len(params.Entries)}
+	return runtime.applyFileOrganization(ctx, len(params.Entries), func(ctx context.Context, token writecoordinator.Token) error {
+		return runtime.history.Organize(ctx, token, *params.Folder, params.Entries)
+	})
+}
+
+func (runtime *Runtime) renameFile(ctx context.Context, wireRaw, paramsRaw json.RawMessage) (any, error) {
+	type renameParams struct {
+		RenameTo string                `json:"renameTo"`
+		Entry    filehistory.MoveEntry `json:"entry"`
+	}
+	_, err := decodeStrict[contractsv2.WorkspaceWireScope](wireRaw)
+	// Reject duplicate or case-folded names before they can redirect a rename.
+	var params renameParams
+	if err != nil || jsonv2.Unmarshal(paramsRaw, &params, jsonv2.RejectUnknownMembers(true)) != nil ||
+		params.RenameTo == "" || !validUUID(params.Entry.DocumentID) ||
+		!validUUID(params.Entry.ExpectedRevisionID) || params.Entry.ExpectedPath == "" {
+		return nil, errors.New("file_history.request_invalid")
+	}
+	return runtime.applyFileOrganization(ctx, 1, func(ctx context.Context, token writecoordinator.Token) error {
+		return runtime.history.RenameWorkingFile(ctx, token, params.Entry, params.RenameTo)
+	})
+}
+
+func (runtime *Runtime) applyFileOrganization(
+	ctx context.Context, count int, apply func(context.Context, writecoordinator.Token) error,
+) (any, error) {
+	result := map[string]any{"count": count}
 	mutationContext, err := fileHistoryReceiptContext(ctx, func(filehistory.Publication) (any, error) { return result, nil })
 	if err != nil {
 		return nil, err
 	}
 	token, _ := runtime.coordinator.Current()
-	if err := runtime.history.Organize(mutationContext, token, *params.Folder, params.Entries); err != nil {
+	if err := apply(mutationContext, token); err != nil {
 		for _, code := range []error{filehistory.ErrMoveRecoveryRequired, filehistory.ErrExclusiveMoveUnavailable, filehistory.ErrPathStale, filehistory.ErrPathConflict} {
 			if errors.Is(err, code) {
 				return nil, code

@@ -57,6 +57,12 @@ export const WORKSPACE_V2_RPC_METHODS = Object.freeze(
   Object.keys(WORKSPACE_V2_PUBLIC_METHOD_SCOPES) as WorkspaceV2RpcMethod[],
 );
 
+export interface FileMoveEntry {
+  readonly documentId: string;
+  readonly expectedRevisionId: string;
+  readonly expectedPath: string;
+}
+
 export interface WorkspaceV2RpcParams {
   readonly "workspace.list": Readonly<Record<string, never>>;
   readonly "workspace.create": {
@@ -191,10 +197,8 @@ export interface WorkspaceV2RpcParams {
     readonly expectedEffectiveRevisionId: string | null;
   };
   readonly "fileHistory.folders": Readonly<Record<string, never>>;
-  readonly "fileHistory.organize": {
-    readonly folder: string;
-    readonly entries: readonly { documentId: string; expectedRevisionId: string; expectedPath: string }[];
-  };
+  readonly "fileHistory.organize": { readonly folder: string; readonly entries: readonly FileMoveEntry[] };
+  readonly "fileHistory.rename": { readonly renameTo: string; readonly entry: FileMoveEntry };
   readonly "fileHistory.unlink": {
     readonly documentId: string;
     readonly expectedEffectiveRevisionId: string;
@@ -497,6 +501,7 @@ export interface WorkspaceV2RpcResultMap {
   };
   readonly "fileHistory.folders": { readonly folders: readonly string[] };
   readonly "fileHistory.organize": { readonly count: number };
+  readonly "fileHistory.rename": { readonly count: number };
   readonly "fileHistory.unlink": FileDocumentV2;
   readonly "fileHistory.relink": FileDocumentV2;
   readonly "fileHistory.readTree": FileRevisionTreeProjection;
@@ -1442,7 +1447,7 @@ function parseResult<M extends WorkspaceV2RpcMethod>(
     };
   } else if (method === "fileHistory.folders") {
     parsed = { folders: parseFileFolders(source) };
-  } else if (method === "fileHistory.organize") {
+  } else if (method === "fileHistory.organize" || method === "fileHistory.rename") {
     exact(source, ["count"], "file organization result");
     parsed = { count: integer(source.count, "count") };
   } else if (method === "fileHistory.listPendingChanges") {

@@ -2,17 +2,19 @@
 import { computed, h, onBeforeUnmount, onMounted } from "vue";
 import type { Component, HTMLAttributes } from "vue";
 import { NDropdown, NIcon, type DropdownOption } from "naive-ui";
-import { ExternalLink, Eye, FolderSearch, History, LocateFixed, Trash2, FileText, Info } from "@lucide/vue";
+import { ExternalLink, Eye, FolderSearch, History, LocateFixed, Pencil, Trash2, FileText, Info } from "@lucide/vue";
 import type { DocumentCapability, DocumentEntry } from "@/stores/documentWorkspaceStore";
 import type { Transfer } from "@/composables/useFileTransfers";
 import { t } from "@/i18n";
 
-export type DocumentMenuAction = Exclude<DocumentCapability, "diff"> | "openWith" | "properties" | Transfer;
+export type DocumentMenuAction = Exclude<DocumentCapability, "diff"> | "openWith" | "properties" | "rename" | Transfer;
 type MenuItem =
   | (DropdownOption & { key: DocumentMenuAction; type?: never })
   | { type: "divider"; key: string };
 
-const props = defineProps<{ entry: DocumentEntry; x: number; y: number }>();
+// canRename is opt-in: only an explicit `true` offers the rename entry, so
+// the parent decides per target (available, writable, not a folder...).
+const props = defineProps<{ entry: DocumentEntry; x: number; y: number; canRename?: boolean }>();
 const emit = defineEmits<{
   action: [action: DocumentMenuAction, entry: DocumentEntry];
   close: [];
@@ -37,6 +39,23 @@ const dangerProps = {
   class: "document-menu-danger",
   "data-testid": "document-unlink",
 } as HTMLAttributes;
+
+// Explorer's rename key, shown as a hint on the entry (the parent handles F2).
+const RENAME_SHORTCUT = "F2";
+const renameProps = {
+  role: "menuitem",
+  "data-testid": "document-rename",
+  "aria-keyshortcuts": RENAME_SHORTCUT,
+} as HTMLAttributes;
+
+// NDropdown only renders submenu arrows in its suffix slot, so the key hint
+// travels inside the label as a right-aligned element.
+function renameLabel(): ReturnType<typeof h> {
+  return h("span", { class: "document-menu-label" }, [
+    t("files.rename.action"),
+    h("kbd", { class: "document-menu-shortcut" }, RENAME_SHORTCUT),
+  ]);
+}
 
 const options = computed(() => {
   const capabilities = props.entry.capabilities;
@@ -66,6 +85,14 @@ const options = computed(() => {
   }
   if (capabilities.includes("history")) {
     items.push({ key: "history", label: t("files.action.history"), icon: menuIcon(History), props: { role: "menuitem" } });
+  }
+  if (props.canRename === true) {
+    items.push({
+      key: "rename",
+      label: renameLabel,
+      icon: menuIcon(Pencil),
+      props: renameProps,
+    });
   }
   if (capabilities.includes("unlink")) {
     items.push({ key: "divider-unlink", type: "divider" });
@@ -102,5 +129,20 @@ function onSelect(key: string | number): void {
 .n-dropdown .n-dropdown-option-body.document-menu-danger,
 .n-dropdown .n-dropdown-option-body.document-menu-danger:hover {
   color: var(--vt-color-danger-600);
+}
+.n-dropdown .n-dropdown-option-body__label .document-menu-label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--vt-space-4);
+}
+.n-dropdown .document-menu-shortcut {
+  padding: 0 6px;
+  border: 1px solid var(--vt-border);
+  border-radius: var(--vt-radius-sm);
+  color: var(--vt-fg-muted);
+  font: inherit;
+  font-size: var(--vt-font-caption);
+  line-height: 18px;
 }
 </style>

@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DOMWrapper, flushPromises, mount, type VueWrapper } from "@vue/test-utils";
 import { NSelect } from "naive-ui";
+import { effectScope } from "vue";
+import { useDocumentWorkspaceService } from "@/services/documentWorkspaceService";
 import { createPinia, setActivePinia } from "pinia";
 import { useWorkspaceSessionStore } from "@/stores/workspaceSessionStore";
 import { setWorkspaceV2UiPort } from "@/services/workspaceV2UiPort";
@@ -224,6 +226,112 @@ describe("FileWorkspaceView", () => {
     }
   });
 
+  function renameFixture() {
+    const session = useWorkspaceSessionStore();
+    session.configureCapabilities(["workspace.session.v2", "fileHistory.tree.v2"]);
+    session.activeWorkspaceId = "11111111-1111-4111-8111-111111111111";
+    session.writable = true;
+    const request = vi.fn().mockResolvedValueOnce({ folders: ["资料"] }).mockResolvedValue({ count: 1 });
+    setWorkspaceV2UiPort({ request });
+    const source = entry({ documentId: "22222222-2222-4222-8222-222222222222", entryHandle: "source",
+      displayName: "扫描件.txt", relativePath: "资料/扫描件.txt", capabilities: ["unlink"],
+      effectiveRevisionId: "33333333-3333-4333-8333-333333333333" });
+    const other = entry({ ...source, documentId: "44444444-4444-4444-8444-444444444444",
+      entryHandle: "other", relativePath: "归档/扫描件.txt" });
+    const store = useDocumentWorkspaceStore();
+    store.setEntries([other, source]);
+    const wrapper = mount(FileWorkspaceView);
+    // Complete the list request emitted on mount before using its grants.
+    store.setEntries([other, source]);
+    const row = wrapper.get('[data-testid="document-row-source"]');
+    const dialog = new DOMWrapper(document.body);
+    const input = () => dialog.get('[data-testid="document-rename-input"] input');
+    return { session, request, store, source, other, wrapper, row, dialog, input };
+  }
+
+  it("renames the right-clicked file and keeps the name editable on a collision", async () => {
+    const { request, source, store, wrapper, row, dialog, input } = renameFixture();
+    try {
+      request.mockRejectedValueOnce(Object.assign(Error("private-path"), { code: "filehistory.path_conflict" }));
+      await wrapper.get('[data-testid="document-row-other"]').trigger("click");
+      await row.trigger("contextmenu", { clientX: 20, clientY: 30 });
+      await flushPromises();
+      await contextMenu().get('[data-testid="document-rename"]').trigger("click");
+      await flushPromises();
+      expect(dialog.get('[data-testid="document-rename-path"]').text()).toBe(source.relativePath);
+      expect(store.primaryEntry?.documentId).toBe(source.documentId);
+      await input().setValue("协议");
+      await input().trigger("keydown", { key: "Enter" });
+      await flushPromises();
+      expect(dialog.text()).toContain("同名");
+      expect(dialog.text()).not.toContain("private-path");
+      await input().setValue("协议.签字");
+      await input().trigger("keydown", { key: "Enter" });
+      await flushPromises();
+      expect(request).toHaveBeenLastCalledWith({
+        method: "fileHistory.rename", params: { renameTo: "协议.签字.txt", entry: {
+          documentId: source.documentId, expectedPath: source.relativePath, expectedRevisionId: source.effectiveRevisionId,
+        } },
+      });
+      expect(wrapper.text()).toContain("已重命名为「协议.签字.txt」");
+      expect(dialog.find('[data-testid="document-rename-dialog"]').exists()).toBe(false);
+    } finally {
+      wrapper.unmount();
+    }
+  });
+
+  it("offers F2 only on one writable selected row and rejects a stale rename", async () => {
+    const { request, session, store, source, other, row, wrapper, input, dialog } = renameFixture();
+    const press = async () => {
+      await row.trigger("keydown", { key: "F2" });
+      await flushPromises();
+    };
+    try {
+      await row.trigger("click");
+      session.writable = false;
+      await press();
+      expect(dialog.find('[data-testid="document-rename-dialog"]').exists()).toBe(false);
+      expect(wrapper.text()).toContain("工作区只读，无法重命名文件");
+      expect(request.mock.calls.some(([action]) => action.method === "fileHistory.rename")).toBe(false);
+      session.writable = true;
+      store.selectAllVisible();
+      await press();
+      expect(dialog.find('[data-testid="document-rename-dialog"]').exists()).toBe(false);
+      await row.trigger("click");
+      await press();
+      await input().setValue("确认单");
+      store.setPage([other, { ...source, entryHandle: "renewed", relativePath: "已移出/扫描件.txt" }], null, 1, false, true);
+      await input().trigger("keydown", { key: "Enter" });
+      await flushPromises();
+      expect(request.mock.calls.some(([action]) => action.method === "fileHistory.rename")).toBe(false);
+      expect(dialog.text()).toContain("重新选择");
+    } finally {
+      wrapper.unmount();
+    }
+  });
+
+  it("retires a rename on session change without submitting twice or showing the previous result", async () => {
+    const { request, session, row, wrapper, input, dialog } = renameFixture();
+    try {
+      let finish!: (result: { count: number }) => void;
+      request.mockReturnValueOnce(new Promise(resolve => { finish = resolve; })).mockResolvedValue({ folders: [] });
+      await row.trigger("click");
+      await row.trigger("keydown", { key: "F2" });
+      await flushPromises();
+      await input().setValue("合同");
+      await input().trigger("keydown", { key: "Enter" });
+      await input().trigger("keydown", { key: "Enter" });
+      expect(request.mock.calls.filter(([action]) => action.method === "fileHistory.rename")).toHaveLength(1);
+      session.sessionEpoch++;
+      finish({ count: 1 });
+      await flushPromises();
+      expect(dialog.find('[data-testid="document-rename-dialog"]').exists()).toBe(false);
+      expect(wrapper.text()).not.toContain("合同.txt");
+    } finally {
+      wrapper.unmount();
+    }
+  });
+
   it("keeps folder feedback next to the name and navigates after a corrected retry", async () => {
     const session = useWorkspaceSessionStore();
     session.configureCapabilities(["workspace.session.v2", "fileHistory.tree.v2"]);
@@ -431,6 +539,56 @@ describe("FileWorkspaceView", () => {
     expect(request.mock.calls.some(([message]) => message.method === "fileHistory.organize")).toBe(false);
     expect(wrapper.text()).toContain("已粘贴 1 个文件");
     wrapper.unmount();
+  });
+
+  it("keeps a 101-file selection visible but inoperable until all its grants are refreshed", async () => {
+    const first = Array.from({ length: 100 }, (_, i) => entry({
+      documentId: "11111111-1111-4111-8111-" + String(i).padStart(12, "0"),
+      entryHandle: "old-" + i, displayName: "报告" + i + ".txt", capabilities: ["open"],
+    }));
+    const last = entry({ documentId: "22222222-2222-4222-8222-222222222222", entryHandle: "tail",
+      displayName: "旧名.txt", capabilities: ["open"] });
+    let finish!: (page: unknown) => void;
+    const request = vi.fn()
+      .mockResolvedValueOnce({ topologyRevision: 1, entries: first, nextCursor: "more" })
+      .mockResolvedValueOnce({ topologyRevision: 1, entries: [last], nextCursor: null })
+      .mockResolvedValueOnce({ topologyRevision: 2, nextCursor: "fresh",
+        entries: first.map((item, i) => ({ ...item, entryHandle: "fresh-" + i })) })
+      .mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    setHostBridgeForTesting({ request, on: vi.fn(() => () => {}) } as unknown as HostBridge);
+    const scope = effectScope();
+    const service = scope.run(() => useDocumentWorkspaceService())!;
+    const wrapper = mount(FileWorkspaceView, { attrs: { onIntent: service.dispatch } });
+    const store = useDocumentWorkspaceStore();
+    try {
+      await flushPromises();
+      await wrapper.get('[data-testid="document-load-more"]').trigger("click");
+      await flushPromises();
+      await wrapper.get('[data-testid="document-row-tail"]').trigger("click");
+      service.refreshChangedDocuments();
+      await flushPromises();
+      expect(request).toHaveBeenLastCalledWith("document.listRequested",
+        expect.objectContaining({ query: expect.objectContaining({ cursor: "fresh" }) }));
+      expect(store.primaryHandle).toBe("tail");
+      const row = wrapper.get('[data-testid="document-row-old-0"]');
+      expect(row.element.closest("[inert]")).not.toBeNull();
+      expect(wrapper.get(".file-selection-actions").attributes("inert")).toBeDefined();
+      // Synthetic events bypass inert in jsdom. Guard the action at dispatch too.
+      await row.trigger("dblclick");
+      expect(request.mock.calls.some(([type]) => type === "document.openRequested")).toBe(false);
+      finish({ topologyRevision: 2, nextCursor: null,
+        entries: [{ ...last, entryHandle: "current", displayName: "新名.txt", relativePath: "新名.txt" }] });
+      await flushPromises();
+      expect(store.primaryHandle).toBe("current");
+      const renamed = wrapper.get('[data-testid="document-row-current"]');
+      expect(renamed.element.closest("[inert]")).toBeNull();
+      await renamed.trigger("dblclick");
+      expect(request).toHaveBeenLastCalledWith("document.openRequested", { entryHandle: "current" });
+    } finally {
+      wrapper.unmount();
+      scope.stop();
+      setHostBridgeForTesting(null);
+    }
   });
 
   it("keeps single click for selection and double-click for open", async () => {

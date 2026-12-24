@@ -153,6 +153,26 @@ describe("workspace v2 strict contracts", () => {
       .toThrow("rpc catalog index and cases do not match");
   });
 
+  it("keeps file moves, folder creation and single-file renames disjoint", () => {
+    const catalog = structuredClone(fixture("rpc-catalog.json")) as {
+      rpcCases: { method: string; request: { params: Record<string, unknown> } }[];
+    };
+    const organize = catalog.rpcCases.find(item => item.method === "fileHistory.organize")!.request;
+    const rename = catalog.rpcCases.find(item => item.method === "fileHistory.rename")!.request;
+    const entry = (organize.params.entries as object[])[0]!;
+    rename.params = { renameTo: "季度规划.更新.docx", entry };
+    expect(() => parseRpcContractCatalogV2(catalog)).not.toThrow();
+    organize.params = { folder: "文档", entries: [] };
+    expect(() => parseRpcContractCatalogV2(catalog)).not.toThrow();
+    organize.params.renameTo = null;
+    expect(() => parseRpcContractCatalogV2(catalog)).toThrow("does not match its closed schema");
+    delete organize.params.renameTo;
+    rename.params.folder = null;
+    expect(() => parseRpcContractCatalogV2(catalog)).toThrow("does not match its closed schema");
+    rename.params = { renameTo: "两份.docx", entries: [entry, entry] };
+    expect(() => parseRpcContractCatalogV2(catalog)).toThrow("does not match its closed schema");
+  });
+
   it("accepts a declared query folder and rejects extra query keys", () => {
     const catalog = structuredClone(fixture("rpc-catalog.json")) as {
       rpcCases: { method: string; request: { params: Record<string, unknown> } }[];

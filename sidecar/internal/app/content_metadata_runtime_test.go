@@ -202,7 +202,15 @@ func TestContentProductRuntimeGateRestoresResultsAndRejectsChangedReplay(t *test
 	if moved.Error != nil || string(initial.Result) != string(moved.Result) || !reflect.DeepEqual(beforeRead, state()) {
 		t.Fatalf("moved references = %s, %+v", moved.Result, moved.Error)
 	}
-	sameName := importDocument(4, original.RelativePath)
+	fileCall(4, "fileHistory.rename", map[string]any{
+		"renameTo": "验收依据.一版.txt",
+		"entry":    filehistory.MoveEntry{DocumentID: original.DocumentID, ExpectedRevisionID: *original.EffectiveRevisionID, ExpectedPath: "moved/" + original.RelativePath},
+	}, "")
+	renamed := call("recordDocumentLink.listByDocument", lookup, schemaListWire)
+	if renamed.Error != nil || string(renamed.Result) != string(initial.Result) {
+		t.Fatalf("renaming changed business references: %+v", renamed)
+	}
+	sameName := importDocument(5, original.RelativePath)
 	if sameName.DocumentID == original.DocumentID {
 		t.Fatal("test requires a distinct UUID at the same path")
 	}
@@ -211,7 +219,7 @@ func TestContentProductRuntimeGateRestoresResultsAndRejectsChangedReplay(t *test
 	if stillLinked.Error != nil || string(stillLinked.Result) != string(initial.Result) || newIdentity.Error != nil || string(newIdentity.Result) != `{"items":[],"total":0}` {
 		t.Fatalf("same-path import changed link identity: old=%+v new=%+v", stillLinked, newIdentity)
 	}
-	fileCall(5, "fileHistory.unlink", map[string]any{"documentId": original.DocumentID, "expectedEffectiveRevisionId": original.EffectiveRevisionID}, "")
+	fileCall(6, "fileHistory.unlink", map[string]any{"documentId": original.DocumentID, "expectedEffectiveRevisionId": original.EffectiveRevisionID}, "")
 	unavailable := call("recordDocumentLink.repair", map[string]any{"linkId": "runtime-link", "documentId": original.DocumentID, "expectedRevision": revision, "idempotencyKey": "runtime-unavailable"}, schemaListWire)
 	if unavailable.Error == nil || unavailable.Error.Data["code"] != "record_document_link.document_missing" {
 		t.Fatalf("tombstoned repair target: %+v", unavailable)

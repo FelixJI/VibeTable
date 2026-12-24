@@ -247,6 +247,79 @@ async function confirm(page, recorder, helpers, change, action, sourcePath, docu
   return reply.result.document;
 }
 
+async function renameOnLoadedPage(page, recorder, helpers, entries) {
+  const last = entries.at(-1);
+  const { dir, name, ext } = path.posix.parse(last.relativePath);
+  const renamed = path.posix.join(dir, `已归档.${name}${ext}`);
+  const row = relativePath => page.locator(`.document-row[data-path="${relativePath}"]`);
+  const change = async (from, stem, to) => {
+    const oldHandle = await row(from).getAttribute("data-testid");
+    await row(from).press("F2");
+    const input = page.getByTestId("document-rename-input").locator("input");
+    await input.fill(stem);
+    await input.press("Enter");
+    await page.getByTestId("document-rename-dialog").waitFor({ state: "detached" });
+    await page.getByTestId(oldHandle).waitFor({ state: "detached" });
+    const selected = await page.locator('.document-row[aria-selected="true"]').evaluateAll(
+      rows => rows.map(item => item.getAttribute("data-path")));
+    const heading = await page.locator(".document-inspector .inspector-heading strong").allInnerTexts();
+    const count = await page.locator(".document-row").count();
+    recorder.check("renaming the last loaded file keeps its page and inspector on the same document",
+      count === entries.length && isDeepStrictEqual(selected, [to])
+        && heading.includes(path.posix.basename(to)), { count, selected, heading, to });
+    const current = (await query(page, helpers)).documents.find(item => item.documentId === last.documentId);
+    recorder.check("the renamed page-two document retains its effective revision",
+      current?.relativePath === to && current.effectiveRevisionId === last.effectiveRevisionId);
+  };
+  await row(last.relativePath).click();
+  await change(last.relativePath, `已归档.${name}`, renamed);
+  await change(renamed, name, last.relativePath);
+}
+
+async function renameInPlace(page, recorder, helpers, fixture, left, right) {
+  const before = await tree(page, helpers, right.documentId);
+  const row = await refreshRow(page, right.relativePath);
+  const dialog = page.getByTestId("document-rename-dialog");
+  const input = page.getByTestId("document-rename-input").locator("input");
+  await row.press("F2");
+  await input.waitFor({ state: "visible" });
+  await page.waitForFunction(() => {
+    const field = document.querySelector('[data-testid="document-rename-input"] input');
+    return field && field === document.activeElement && field.selectionStart === 0
+      && field.selectionEnd === field.value.length;
+  });
+  recorder.check("F2 selects just the stem of the intended same-name file",
+    await input.inputValue() === "same-name"
+      && await page.getByTestId("document-rename-path").innerText() === right.relativePath
+      && await page.getByTestId("document-rename-extension").innerText() === ".txt");
+  await input.fill("签收.same-name");
+  await input.press("Enter");
+  await dialog.waitFor({ state: "detached" });
+  const retained = page.locator('.document-row[data-path="right/签收.same-name.txt"][aria-selected="true"]');
+  await retained.waitFor({ state: "visible" });
+  await assert.rejects(fs.stat(path.join(fixture.files, right.relativePath)), { code: "ENOENT" });
+  await bytes(recorder, fixture, "right/签收.same-name.txt", "S41 right independently owned content\n");
+  await retained.click({ button: "right" });
+  await page.getByTestId("document-rename").click();
+  await input.fill("交接.签收");
+  await page.getByTestId("document-rename-confirm").click();
+  await dialog.waitFor({ state: "detached" });
+  await retained.waitFor({ state: "detached" });
+  await page.locator('.document-row[data-path="left/same-name.txt"][aria-selected="false"]').waitFor();
+  recorder.check("leaving the active filter never transfers selection to the other file",
+    await page.locator('.document-row[aria-selected="true"]').count() === 0
+      && await page.getByTestId("file-workspace").getByRole("textbox").first().inputValue() === "same-name.txt");
+  await assert.rejects(fs.stat(path.join(fixture.files, "right/签收.same-name.txt")), { code: "ENOENT" });
+  const after = (await query(page, helpers)).documents;
+  const current = after.find(item => item.documentId === right.documentId);
+  recorder.check("in-app rename preserves both documents and the original revision tree",
+    current?.relativePath === "right/交接.签收.txt" && current.effectiveRevisionId === right.effectiveRevisionId
+      && isDeepStrictEqual(await tree(page, helpers, right.documentId), before)
+      && isDeepStrictEqual(after.find(item => item.documentId === left.documentId), left));
+  await bytes(recorder, fixture, left.relativePath, "S41 left independently owned content\n");
+  await bytes(recorder, fixture, current.relativePath, "S41 right independently owned content\n");
+}
+
 export async function runFileDocumentOperationsJourney(page, recorder, runtime, helpers) {
   const fixture = await workspace(page, recorder, runtime, helpers);
   const imported = await importFile(page, recorder, runtime, helpers, "identity-source.txt", "S41 original identity\n");
@@ -293,6 +366,7 @@ export async function runFileDocumentOperationsJourney(page, recorder, runtime, 
   const right = all.documents.find(item => item.relativePath === "right/same-name.txt");
   recorder.check("same basename with different contents creates separate identities",
     left.documentId !== right.documentId && left.effectiveRevisionId !== right.effectiveRevisionId);
+  await renameOnLoadedPage(page, recorder, helpers, entries);
   for (const item of fixtures) await bytes(recorder, fixture, item.relativePath, item.text);
 
   const at = relativePath => all.documents.find(item => item.relativePath === relativePath);
@@ -394,9 +468,10 @@ export async function runFileDocumentOperationsJourney(page, recorder, runtime, 
     await fs.readFile(replacementSource, "utf8") === replacement
       && await fs.readFile(path.join(runtime.controlsDir, "41-missing-source.txt"), "utf8") === fixtures[3].text
       && await fs.readFile(missingMaterializedSource, "utf8") === fixtures[3].text);
+  await page.screenshot({ path: path.join(runtime.evidenceDir, "41-file-identity-confirmations.png") });
+  await renameInPlace(page, recorder, helpers, fixture, left, right);
   const final = await query(page, helpers);
   recorder.check("all confirmed operations preserve the expected document set", final.documents.length === 102);
-  await page.screenshot({ path: path.join(runtime.evidenceDir, "41-file-identity-confirmations.png") });
   return { workspaceId: fixture.workspaceId, documents: final.documents.length };
 }
 
