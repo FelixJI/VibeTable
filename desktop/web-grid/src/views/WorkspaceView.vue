@@ -727,8 +727,9 @@ function reportStructuredDialogError(error: unknown): void {
 
 const referenceQueryReady = ref(false);
 const referenceGridTable = ref<string | null>(null);
-let referenceRead: { itemId: string; pendingSearch?: boolean } | null = null;
-let referenceRestore: { itemId: string } | null = null;
+// The requested record can differ from the temporary page still on screen.
+let referenceRead: { itemId: string; restoreFrom: string | undefined } | null = null;
+let referenceRestore: { itemId: string; restoreFrom: string } | null = null;
 let locationNotice: ReturnType<typeof message.success> | null = null;
 function dismissLocationNotice(): void {
   locationNotice?.destroy();
@@ -971,9 +972,8 @@ watch([recordDocumentsEnabled, contentRowKey], ([enabled, key], [, previousKey])
   if (contentPanel.value === "documents" && (!enabled || key !== previousKey)) contentPanel.value = null;
 }, { flush: "sync" });
 // Wait for the target table's preset to schedule its initial query, so it cannot supersede the exact record query.
-watch(() => !workspaceSession.hasOpenWorkspace || (tableStore.datasetReady && (
-  !presetViewController.presentationLoading.value || !!presetViews.error || !!presetViewController.presentationError.value
-)), ready => { referenceQueryReady.value = ready; }, { immediate: true, flush: "sync" });
+watch(() => !workspaceSession.hasOpenWorkspace || (tableStore.datasetReady && presetViewController.canLocateRecord.value),
+  ready => { referenceQueryReady.value = ready; }, { immediate: true, flush: "sync" });
 const projectedPresetRows = presetViewController.projectedRows;
 const dateFieldOptions = presetViewController.dateFields;
 const titleFieldOptions = presetViewController.titleFields;
@@ -1139,6 +1139,13 @@ function clearRecordSelection(): void {
   gridHost.value?.clearLocatedRow();
   contentRowKey.value = null;
   revisionHistory.setSelection({ scope: "table" });
+}
+
+function onGridSelection(payload: Parameters<typeof onHistorySelection>[0]): void {
+  // A deferred layout can invalidate a range even while the grid is hidden.
+  if (payload.scope === "table" || (tableGridVisible.value && !lookupProvenance.isLocatingRecord())) {
+    onHistorySelection(payload);
+  }
 }
 
 function onHistorySelection(payload: {
@@ -1460,7 +1467,7 @@ const workspaceSearchNavigation = createWorkspaceSearchNavigation({
     });
   },
   setLookupNavigation: (target) => {
-    clearReferenceGrid(false);
+    if (target.source.collection !== referenceGridTable.value) clearReferenceGrid(false);
     fieldManagementOpen.value = false;
     void lookupProvenance.dispatch({ type: "source.locate", target });
   },
@@ -1475,8 +1482,10 @@ async function readLocatedRecord(
   const query = { filters: [{ field: primaryKey, operator: "eq" as const, value: itemId }], sorts: [], offset: 0, limit: 1 };
   // Record search also installs a temporary one-record window. Use its
   // primary-key filter for Lookup projections until the user returns to the view.
-  if (mode === "record") referenceGridTable.value = workspace.currentTable;
-  const read = { itemId, pendingSearch: mode === "record" };
+  referenceGridTable.value = workspace.currentTable;
+  // A second search can supersede a pending restore before the ordinary page arrives.
+  const restoreFrom = mode === "reference" ? itemId : referenceRestore?.itemId ?? referenceRead?.restoreFrom;
+  const read = { itemId, restoreFrom };
   referenceRead = read;
   referenceRestore = null;
   // Retire older Lookup projections before installing the raw one-record window.
@@ -1485,14 +1494,12 @@ async function readLocatedRecord(
   const result = await tableService.reloadCurrentQuery({ query, isCurrent: stillCurrent });
   if (!stillCurrent()) return "retired" as const;
   if (result === "applied") {
-    read.pendingSearch = false;
+    read.restoreFrom = itemId;
     authoritativeLookups.setQueryOverride(query);
     void authoritativeLookups.refresh();
   } else if (mode === "record") {
-    // A rejected search did not replace the original page.
     referenceRead = null;
-    referenceGridTable.value = null;
-    authoritativeLookups.setQueryOverride(undefined);
+    restoreOrdinaryPage(read.restoreFrom);
   } else if (result === "retired") {
     clearReferenceGrid();
   }
@@ -1502,7 +1509,7 @@ async function readLocatedRecord(
 function locateDocumentReference(tableId: string, recordId: string): void {
   if (!recordLinkScope.value || ui.activeView !== "files") return;
   // A late restoration of the previous table must not cancel the new preset's navigation.
-  clearReferenceGrid(false);
+  if (tableId !== referenceGridTable.value) clearReferenceGrid(false);
   requestReferenceRow(tableId, recordId);
 }
 
@@ -1555,23 +1562,25 @@ function locateLinkedDocument(documentId: string, revisionId?: string): void {
 
 function clearReferenceGrid(restore = true): void {
   if (restore && referenceRestore !== null) return;
-  const tableId = referenceGridTable.value;
-  const scope = recordLinkScope.value;
-  const priorRead = referenceRead;
-  if (tableId === null && referenceRestore === null) return;
+  if (referenceGridTable.value === null && referenceRestore === null) return;
+  const restoreFrom = restore ? referenceRead?.restoreFrom : undefined;
   // The restored page may contain the hit without any user selection.
   clearRecordSelection();
   referenceRead = null;
   referenceRestore = null;
   void lookupProvenance.dispatch({ type: "reference.retire" });
-  // Leaving before the search reply keeps the original page. Retire the
-  // request without sending a restore that could race a subsequent navigation.
-  if (!restore || !priorRead || priorRead.pendingSearch || !scope || workspace.currentTable !== tableId) {
+  restoreOrdinaryPage(restoreFrom);
+}
+
+function restoreOrdinaryPage(restoreFrom: string | undefined): void {
+  const tableId = referenceGridTable.value;
+  const scope = recordLinkScope.value;
+  if (restoreFrom === undefined || !scope || workspace.currentTable !== tableId) {
     referenceGridTable.value = null;
     authoritativeLookups.setQueryOverride(undefined);
     return;
   }
-  const restoration = { itemId: priorRead.itemId };
+  const restoration = { itemId: restoreFrom, restoreFrom };
   referenceRestore = restoration;
   authoritativeLookups.setQueryOverride(null);
   const isCurrent = () => referenceRestore === restoration && recordLinkScope.value === scope
@@ -2059,7 +2068,7 @@ watch([() => ui.activeView, platformViewsHidden], ([view, hidden], [previous]) =
                 v-show="activeViewKind === 'table' && !fieldManagementOpen"
                 :on-cell-edited="onCellEdited"
                 :insert-row-disabled="insertRowDisabled"
-                @selection-change="tableGridVisible && !lookupProvenance.isLocatingRecord() && onHistorySelection($event)"
+                @selection-change="onGridSelection"
                 :on-validation-error="onValidationError"
                 @row-context="pluginController.dispatch({ type: 'rowMenu.open', ...$event })"
                 @column-context="pluginController.dispatch({ type: 'columnMenu.open', ...$event })"

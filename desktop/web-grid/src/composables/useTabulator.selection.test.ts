@@ -73,6 +73,18 @@ it("keeps automatic first cells out of record selection when a filtered row retu
   await chooseB();
 });
 
+it("invalidates the user range when the saved layout hides its selected field", async () => {
+  const { change, chooseB, view } = await mountLeases(leases);
+  await chooseB();
+  change.mockClear();
+  await applyDataSourceView(view, {
+    columns: [{ name: "title", visible: false }, { name: "notes" }],
+    layout: "table", search: "", sorts: [], filters: [],
+  });
+  await vi.waitFor(() => expect(change).toHaveBeenLastCalledWith({ rowKeys: [], fields: [] }));
+  expect(change).not.toHaveBeenCalledWith(expect.objectContaining({ rowKeys: ["lease-a"] }));
+});
+
 it("keeps the same chosen rows when hiding an unrelated column and reading the page again", async () => {
   const { change, chooseB, grid, host, update, selection, view } = await mountLeases(leases);
   await chooseB();

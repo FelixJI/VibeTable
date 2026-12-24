@@ -4979,6 +4979,42 @@ describe("WorkspaceView", () => {
     });
   });
 
+  it("accepts a hidden grid invalidation without activating its automatic fallback cell", async () => {
+    const { bridge } = makeRecordingBridge();
+    setHostBridgeForTesting(bridge);
+    configureWorkspaceEpochPair();
+    const workspace = useWorkspaceStore();
+    workspace.setOpened([{ collection: "items" }], { items: "租约变更" });
+    workspace.selectTable("items");
+    useUiStore().navigate("tables");
+    const column = { name: "name", title: "铺位", dataType: "text", editable: true, nullable: true } as const;
+    seedStructuredTablePage(column);
+    useTableStore().appendPage({ table: "items", columns: [column], offset: 0, limit: 2, totalRows: 2,
+      rows: [{ rowKey: "A", name: "一号" }, { rowKey: "B", name: "二号" }], mode: "remote" });
+    const wrapper = mountView();
+    await flushPromises();
+    const grid = wrapper.getComponent(GridHost);
+    const toolbar = wrapper.getComponent(AppToolbar);
+    const panel = wrapper.getComponent(ContentRecordPanel);
+    grid.vm.$emit("selectionChange", { scope: "cell", rowKey: "B", field: "name" });
+    await flushPromises();
+    expect(toolbar.props("recordDocumentsEnabled")).toBe(true);
+    useUiStore().navigate("files");
+    await flushPromises();
+    grid.vm.$emit("selectionChange", { scope: "table" });
+    grid.vm.$emit("selectionChange", { scope: "cell", rowKey: "A", field: "name" });
+    useUiStore().navigate("tables");
+    await flushPromises();
+    expect(toolbar.props("recordDocumentsEnabled")).toBe(false);
+    expect(useRevisionHistoryStore().selection).toMatchObject({ scope: "table" });
+    toolbar.vm.$emit("openRecordDocuments");
+    await flushPromises();
+    expect(panel.props("show")).toBe(false);
+    toolbar.vm.$emit("openContent");
+    await flushPromises();
+    expect(panel.props()).toMatchObject({ show: true, row: null });
+  });
+
   it("never offers the previous record to either document entry after a multi-row selection", async () => {
     const { bridge } = makeRecordingBridge();
     setHostBridgeForTesting(bridge);
@@ -5802,6 +5838,10 @@ describe("WorkspaceView", () => {
     { initial: "orders", next: "lookup before scroll" },
     { initial: "orders", next: "field manager" },
     { initial: "orders", next: "delayed initial view" },
+    { initial: "orders", next: "layout failure before presets" },
+    { initial: "orders", next: "preset list fails" },
+    { initial: "orders", next: "second search exits" },
+    { initial: "orders", next: "second search fails" },
     { initial: "orders", next: "layout first without prior selection" },
     { initial: "orders", next: "leave before initial view" },
     { initial: "customers", next: "default gallery" },
@@ -5816,7 +5856,9 @@ describe("WorkspaceView", () => {
     const gallery = next === "default gallery";
     const leaveEarly = next === "leave before initial view";
     const layoutFirst = next === "layout first without prior selection";
-    const delayed = next === "delayed initial view" || layoutFirst || leaveEarly;
+    const layoutFailure = next === "layout failure before presets";
+    const presetFailure = next === "preset list fails";
+    const delayed = next === "delayed initial view" || layoutFirst || leaveEarly || layoutFailure || presetFailure;
     if (withLookup || gallery || delayed) {
       configureWorkspaceEpochPair();
       enableGridPresentation();
@@ -5916,11 +5958,15 @@ describe("WorkspaceView", () => {
         payload: { collection: "orders", presets: [] } });
       const restoreLayout = () => emit({ type: "gridState.get", requestId: layout.requestId,
         payload: { state: {}, revision: "layout-1", conflict: false } });
-      if (layoutFirst) restoreLayout();
+      if (layoutFailure) emit({ type: "operation.failed", requestId: layout.requestId,
+        payload: { operation: "gridState.get", code: "GRID_STATE_UNAVAILABLE", message: "布局不可用" } });
+      else if (layoutFirst || presetFailure) restoreLayout();
       else restorePresets();
       await flushPromises();
       expect(posted.some(item => item.type === "table.queryRequested" && item.requestId)).toBe(false);
-      if (layoutFirst) restorePresets();
+      if (presetFailure) emit({ type: "operation.failed", requestId: preset.requestId,
+        payload: { operation: "preset.list", code: "BACKEND_UNAVAILABLE", message: "预设不可用" } });
+      else if (layoutFirst || layoutFailure) restorePresets();
       else restoreLayout();
       await flushPromises();
       if (leaveEarly) {
@@ -6028,6 +6074,45 @@ describe("WorkspaceView", () => {
     expect(document.body.textContent).toContain("已在「订单」中定位记录");
     expect(document.body.textContent).not.toContain("orders · current-row");
     expect(wrapper.getComponent(ContentRecordPanel).props()).toMatchObject({ show: true, row: { rowKey: "current-row" } });
+    if (next.startsWith("second search")) {
+      wrapper.getComponent(ContentRecordPanel).vm.$emit("close");
+      posted.length = 0;
+      useUiStore().navigate("search");
+      await flushPromises();
+      const queries = () => posted.filter(item => item.type === "table.queryRequested" && item.requestId);
+      const firstRestore = queries()[0]!;
+      expect(firstRestore.payload).toMatchObject({ query: { filters: [], limit: 500 } });
+      request.mockImplementation(async action => action.method === "workspaceSearch.resolveHit"
+        ? { status: "current", hit: { ...verified, openTarget: { ...verified.openTarget, recordId: "next-row" } } } : {});
+      wrapper.getComponent({ name: "WorkspaceSearchView" }).vm.$emit("open", indexed);
+      await flushPromises();
+      const second = queries()[1]!;
+      expect(second.payload).toMatchObject({ query: { filters: [{ field: "id", value: "next-row" }], limit: 1 } });
+      const exit = '[data-testid="document-reference-exit"]';
+      if (next === "second search exits") await wrapper.get(exit).trigger("click");
+      emit({ type: "operation.failed", requestId: firstRestore.requestId,
+        payload: { operation: "query", code: "QUERY_CANCELLED", message: "查询被接替" } });
+      const third = { rowKey: "next-row", name: "第三份" };
+      if (next === "second search exits") {
+        emit({ type: "table.pageLoaded", requestId: second.requestId, payload: { ...page, rows: [third] } });
+      } else {
+        emit({ type: "operation.failed", requestId: second.requestId,
+          payload: { operation: "query", code: "BACKEND_UNAVAILABLE", message: "读取失败" } });
+      }
+      await flushPromises();
+      expect(wrapper.getComponent(DataSourceViewBar).props("exportDisabled")).toBe(true);
+      expect(queries()).toHaveLength(3);
+      expect(queries()[2]!.payload).toMatchObject({ query: { filters: [], limit: 500 } });
+      const rows = [{ rowKey: "prior-order", name: "原订单" }, ...page.rows, third];
+      emit({ type: "table.pageLoaded", requestId: queries()[2]!.requestId,
+        payload: { ...page, rows, totalRows: rows.length, limit: 500 } });
+      await flushPromises();
+      expect(useTableStore().allRows.map(row => row.rowKey)).toEqual(rows.map(row => row.rowKey));
+      expect(wrapper.find(exit).exists()).toBe(false);
+      expect(wrapper.getComponent(DataSourceViewBar).props("exportDisabled")).toBe(false);
+      expect(wrapper.getComponent(AppToolbar).props("recordDocumentsEnabled")).toBe(false);
+      expect(wrapper.getComponent(ContentRecordPanel).props("row")).toBeNull();
+    }
     if (withLookup || gallery) {
       posted.length = 0;
       await wrapper.get('[data-testid="document-reference-exit"]').trigger("click");

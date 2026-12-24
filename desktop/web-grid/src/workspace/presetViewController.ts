@@ -37,7 +37,7 @@ interface PersistOutcome {
 }
 
 type PresetStorePort = Pick<PresetStore,
-  | "presets" | "activePresetId" | "loading" | "dirty"
+  | "presets" | "activePresetId" | "loading" | "dirty" | "error"
   | "begin" | "receivePresets" | "activatePreset" | "upsertPreset"
   | "fail" | "markSaved" | "markDirty" | "clearPresets" | "removePreset">;
 type ViewQueryPort = Pick<ViewQueryStore,
@@ -103,6 +103,7 @@ interface FieldOption {
 export interface PresetViewController {
   readonly presentationError: Readonly<Ref<string>>;
   readonly presentationLoading: ComputedRef<boolean>;
+  readonly canLocateRecord: ComputedRef<boolean>;
   readonly frozenFields: ComputedRef<readonly string[]>;
   restoreGrid(): Promise<void>;
   flush(): Promise<void>;
@@ -162,6 +163,11 @@ export function createPresetViewController(
     .filter(column => column.frozen).map(column => column.name));
   const presentationLoading = computed(() => !!dependencies.workspace.currentTable
     && (dependencies.presets.loading || !presentedView.value || !!pendingView.value || !presentationQueryReady.value));
+  // A failed local layout still falls back to a preset query. Only a failed
+  // preset load itself leaves us without an initial query to wait for.
+  const canLocateRecord = computed(() => !dependencies.presets.loading && (
+    dependencies.presets.error !== null || (presentationQueryReady.value && (!pendingView.value || !!presentationError.value))
+  ));
   onScopeDispose(() => { loadGeneration++; persistence?.retire(); });
 
   const activeView = computed(() => dependencies.presets.presets
@@ -755,6 +761,7 @@ export function createPresetViewController(
   return {
     presentationError,
     presentationLoading,
+    canLocateRecord,
     frozenFields,
     restoreGrid,
     flush: () => persistence?.flush() ?? Promise.resolve(),
