@@ -27,6 +27,7 @@ export function buildAuthoritativeLookupViewQuery(
   value: unknown,
   fieldRefByName: ReadonlyMap<string, string>,
 ): {
+  keyword?: string;
   filters: FilterExpression[];
   sorts: SortCondition[];
   groups: LookupGroup[];
@@ -59,7 +60,9 @@ export function buildAuthoritativeLookupViewQuery(
       ...(direction === undefined ? {} : { direction }),
     } as LookupGroup;
   });
-  return { filters, sorts, groups };
+  const keyword = value.keyword === undefined || value.keyword === null
+    ? undefined : queryString(value.keyword, "keyword");
+  return { ...(keyword === undefined ? {} : { keyword }), filters, sorts, groups };
 }
 
 function mapFilterExpression(

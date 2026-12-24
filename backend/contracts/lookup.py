@@ -133,6 +133,7 @@ class LookupGroup(CamelModel):
 
 
 class LookupQuery(CamelModel):
+    keyword: str | None = Field(default=None, max_length=256)
     filters: list[FilterExpression] = Field(default_factory=list, max_length=50)
     sorts: list[SortCondition] = Field(default_factory=list, max_length=16)
     groups: list[LookupGroup] = Field(default_factory=list, max_length=2)

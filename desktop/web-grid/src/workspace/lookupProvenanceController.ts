@@ -32,9 +32,15 @@ interface LookupNavigationTarget {
   readonly fieldId: string | null;
 }
 
+interface RecordRefresh {
+  readonly open: "refresh";
+  readonly source: Pick<LookupValueProvenance, "collection" | "itemId">;
+}
+
 export type LookupProvenanceIntent =
   | { readonly type: "scope.retire" }
   | { readonly type: "reference.retire" }
+  | { readonly type: "reference.refresh"; readonly source: RecordRefresh["source"] }
   | { readonly type: "sources.open"; readonly page: LookupSourcePageIntent }
   | { readonly type: "sources.close" }
   | { readonly type: "sources.loadMore" }
@@ -44,6 +50,7 @@ export type LookupProvenanceIntent =
 
 export interface LookupProvenanceController {
   readonly state: LookupProvenanceState;
+  isLocatingRecord(): boolean;
   dispatch(intent: LookupProvenanceIntent): Promise<void>;
 }
 
@@ -61,11 +68,12 @@ export interface LookupProvenanceDependencies {
   }>;
   readonly selectTable: (collection: string) => void;
   readonly navigateTables: () => void;
-  readonly queryRecord: (collection: string, primaryKey: string, itemId: string) => void;
-  readonly referenceQuery?: {
+  readonly exactQuery: {
+    readonly begin: (itemId: string) => void;
     readonly active: (collection: string) => boolean;
     readonly ready: () => boolean;
-    readonly run: (primaryKey: string, itemId: string, isCurrent: () => boolean) => Promise<"applied" | "failed" | "retired">;
+    readonly run: (primaryKey: string, itemId: string, isCurrent: () => boolean,
+      mode: "reference" | "record") => Promise<"applied" | "failed" | "retired">;
     readonly reportFailure: (reason: "failed" | "missing") => void;
   };
   readonly getCurrentTable: () => string | null;
@@ -100,10 +108,8 @@ export function createLookupProvenanceController(
     hasMore: false,
   });
   let sourceEpoch = 0;
-  let navigation: (LookupNavigationTarget & {
-    rowsAtQuery: readonly Readonly<Record<string, unknown>>[] | null;
-    awaitingReferenceQuery: boolean;
-    locating: boolean;
+  let navigation: ((LookupNavigationTarget | RecordRefresh) & {
+    phase: "waiting" | "reading" | "rendering" | "scrolling";
   }) | null = null;
 
   function closeSources(): void {
@@ -154,13 +160,17 @@ export function createLookupProvenanceController(
 
   function locate(target: LookupNavigationTarget): void {
     // A self-relation from a located row replaces the temporary query too.
-    const open = target.open === "locate" && dependencies.referenceQuery?.active(target.source.collection)
+    const open = target.open === "locate" && dependencies.exactQuery.active(target.source.collection)
       ? "documentReference" : target.open;
-    navigation = { ...target, open, rowsAtQuery: null, awaitingReferenceQuery: false, locating: false };
+    // Selecting a table synchronously retires the previous table's temporary page.
+    // Install the new target afterwards so that cleanup cannot cancel its read.
+    navigation = null;
     if (dependencies.getCurrentTable() !== target.source.collection) {
       dependencies.selectTable(target.source.collection);
     }
     dependencies.navigateTables();
+    dependencies.exactQuery.begin(target.source.itemId);
+    navigation = { ...target, open, phase: "waiting" };
     // Returning from Files to the current table may not change either watcher source.
     requestNavigationQuery();
     void locateRenderedRow();
@@ -171,32 +181,30 @@ export function createLookupProvenanceController(
     const collection = dependencies.getCurrentTable();
     const schema = dependencies.getSchemaContext();
     if (!target || collection !== target.source.collection) return;
-    if (target.rowsAtQuery) return;
-    const referenceQuery = target.open === "documentReference" ? dependencies.referenceQuery : undefined;
-    if (referenceQuery && (schema.failedCollection === collection
-      || (schema.collection === collection && !schema.primaryKey))) {
+    if (target.phase !== "waiting") return;
+    const { exactQuery } = dependencies;
+    const mode = target.open === "documentReference" || target.open === "refresh" ? "reference" : "record";
+    if (schema.failedCollection === collection || (schema.collection === collection && !schema.primaryKey)) {
       navigation = null;
-      referenceQuery.reportFailure("failed");
+      exactQuery.reportFailure("failed");
       return;
     }
-    if (schema.collection !== collection || !schema.primaryKey) return;
-    if (!referenceQuery) {
-      target.rowsAtQuery = dependencies.getRows();
-      dependencies.queryRecord(target.source.collection, schema.primaryKey, target.source.itemId);
-      return;
-    }
-    if (!referenceQuery.ready()) return;
-    target.rowsAtQuery = dependencies.getRows();
-    target.awaitingReferenceQuery = true;
+    if (schema.collection !== collection || !schema.primaryKey || !exactQuery.ready()) return;
+    target.phase = "reading";
     const isCurrent = () => navigation === target && dependencies.getCurrentTable() === collection;
-    void referenceQuery.run(schema.primaryKey, target.source.itemId, isCurrent).then(result => {
+    void exactQuery.run(schema.primaryKey, target.source.itemId, isCurrent, mode).then(result => {
       if (!isCurrent()) return;
-      target.awaitingReferenceQuery = false;
       if (result === "applied" && dependencies.getRows().some(row => String(row.rowKey) === target.source.itemId)) {
+        if (target.open === "refresh") {
+          navigation = null;
+          return;
+        }
+        target.phase = "rendering";
         void locateRenderedRow();
       } else {
         navigation = null;
-        if (result !== "retired") referenceQuery.reportFailure(result === "applied" ? "missing" : "failed");
+        if (result === "retired") return;
+        exactQuery.reportFailure(result === "applied" ? "missing" : "failed");
       }
     });
   }
@@ -207,29 +215,33 @@ export function createLookupProvenanceController(
     if (navigation?.source.collection === previous) navigation = null;
   }, { flush: "sync" });
 
-  watch([dependencies.getCurrentTable, dependencies.getSchemaContext, dependencies.referenceQuery?.ready ?? (() => true)], () => {
+  watch([dependencies.getCurrentTable, dependencies.getSchemaContext, dependencies.exactQuery.ready], () => {
     requestNavigationQuery();
     void locateRenderedRow();
   });
 
   async function locateRenderedRow(): Promise<void> {
     const target = navigation;
-    if (!target?.rowsAtQuery || target.awaitingReferenceQuery || target.locating) return;
+    if (target?.phase !== "rendering" || target.open === "refresh") return;
     const isCurrent = () => navigation === target && dependencies.getCurrentTable() === target.source.collection;
     if (!isCurrent()) return;
-    const rows = dependencies.getRows();
-    if (rows === target.rowsAtQuery) return;
     // Wait for the view to acknowledge this projection, not just for the store to publish it.
     await nextTick();
-    if (!isCurrent() || target.locating) return;
+    if (!isCurrent() || target.phase !== "rendering") return;
     const projection = dependencies.getRows();
     const rowKey = projection.find(row => String(row.rowKey) === target.source.itemId)?.rowKey;
-    if (typeof rowKey !== "string" && typeof rowKey !== "number") return;
+    if (typeof rowKey !== "string" && typeof rowKey !== "number") {
+      // The correlated result already contained the record. A replacement
+      // projection can remove it during scrolling; never keep blocking input.
+      navigation = null;
+      dependencies.exactQuery.reportFailure("missing");
+      return;
+    }
     const grid = dependencies.getGrid() as NavigationGrid | null;
     if (!grid) return;
     const projectionIsCurrent = () => dependencies.getRows() === projection && dependencies.getGrid() === grid;
     let waitForReplacement = false;
-    target.locating = true;
+    target.phase = "scrolling";
     try {
       const row = grid.getRows().find(candidate => String(candidate.getIndex()) === String(rowKey));
       if (!row) throw new Error("lookup source row is no longer rendered");
@@ -255,7 +267,7 @@ export function createLookupProvenanceController(
     } finally {
       if (navigation === target) {
         if (waitForReplacement) {
-          target.locating = false;
+          target.phase = "rendering";
           void locateRenderedRow();
         } else navigation = null;
       }
@@ -270,7 +282,15 @@ export function createLookupProvenanceController(
         retireScope();
         return;
       case "reference.retire":
-        if (navigation?.open === "documentReference") navigation = null;
+        navigation = null;
+        return;
+      case "reference.refresh":
+        // Replace an in-flight read or scroll without losing the user's original
+        // open action. Once delivered, refresh only the data, never the selection.
+        navigation = navigation
+          ? { ...navigation, phase: "waiting" }
+          : { source: intent.source, open: "refresh", phase: "waiting" };
+        requestNavigationQuery();
         return;
       case "sources.open":
         sourceEpoch += 1;
@@ -317,6 +337,7 @@ export function createLookupProvenanceController(
 
   return {
     state: readonly(state),
+    isLocatingRecord: () => navigation !== null && navigation.open !== "refresh",
     dispatch,
   };
 }

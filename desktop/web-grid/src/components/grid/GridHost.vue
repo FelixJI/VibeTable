@@ -53,11 +53,13 @@ const props = defineProps<{
   onCellEdited?: CellEditedHandler;
   onValidationError?: CellValidationErrorHandler;
   insertRowDisabled?: boolean;
+  suspendRows?: boolean;
 }>();
 const emit = defineEmits<{
   selectionChange: [payload:
     | { scope: "row" | "cell"; rowKey: string | number; field?: string }
-    | { scope: "multiple" }];
+    | { scope: "multiple"; rowKey?: string | number }
+    | { scope: "table" }];
   rowContext: [payload: { rowKey: string | number; field?: string; x: number; y: number }];
   relationEdit: [payload: {
     rowKey: string | number;
@@ -307,7 +309,10 @@ onBeforeUnmount(() => {
   closeHeaderMenu();
 });
 let locatedRowKey: string | number | null = null;
-const { tabulator: activeGrid, dataApplying, renderedGrid, clearHeaderFilterForMenu } = useTabulator(gridEl, {
+const {
+  tabulator: activeGrid, dataApplying, renderedGrid, clearHeaderFilterForMenu, preserveSelection, syncUserRange, clearUserRange,
+} = useTabulator(gridEl, {
+  suspendRows: () => !!props.suspendRows,
   onRowsRendered: grid => {
     paintLocatedRow(grid);
     presentation?.rowsRendered?.(grid);
@@ -321,16 +326,28 @@ const { tabulator: activeGrid, dataApplying, renderedGrid, clearHeaderFilterForM
     presentation?.changed();
   },
   onCellEdited: props.onCellEdited,
+  hasLocatedRow: () => locatedRowKey !== null,
   onRangeSelectionChanged: ({ rowKeys, fields }) => {
+    if (!rowKeys.length && !fields.length) {
+      clearLocatedRow();
+      clearSelectionIndicators();
+      emit("selectionChange", { scope: "table" });
+      return;
+    }
     // A deferred initial range must not replace navigation selection. Pointer
     // and keyboard navigation clear the located row before applying user input.
     if (locatedRowKey !== null) return;
     const dataFields = fields.filter((field) => field !== ROW_NUMBER_FIELD);
-    if (dataFields.length > 0) markRangeAriaByKeys(rowKeys, dataFields);
-    if (rowKeys.length * dataFields.length > 1) {
+    if (fields.length) markRangeAriaByKeys(rowKeys, dataFields);
+    else clearSelectionIndicators();
+    if (rowKeys.length !== 1 || fields.length === 0 || selectionRanges().length > 1) {
       emit("selectionChange", { scope: "multiple" });
-    } else if (rowKeys.length === 1 && dataFields.length === 1) {
+    } else if (dataFields.length > 1) {
+      emit("selectionChange", { scope: "multiple", rowKey: rowKeys[0]! });
+    } else if (dataFields.length === 1) {
       emit("selectionChange", { scope: "cell", rowKey: rowKeys[0]!, field: dataFields[0] });
+    } else {
+      emit("selectionChange", { scope: "row", rowKey: rowKeys[0]! });
     }
   },
   onValidationError: props.onValidationError,
@@ -349,6 +366,10 @@ const { tabulator: activeGrid, dataApplying, renderedGrid, clearHeaderFilterForM
 function paintLocatedRow(grid: TabulatorFull): void {
   if (locatedRowKey === null) return;
   const element = grid.getRows?.().find(row => row.getData().rowKey === locatedRowKey)?.getElement?.();
+  markSelectedRow(element);
+}
+
+function markSelectedRow(element?: HTMLElement | null): void {
   element?.classList.add("vt-row-selected");
   element?.setAttribute("aria-selected", "true");
 }
@@ -373,7 +394,17 @@ function markLocatedRow(rowKey: string | number): void {
 }
 
 watch([() => workspaceStore.currentTable, () => workspaceSession.sessionEpoch], clearLocatedRow, { flush: "sync" });
-defineExpose({ renderedGrid, markLocatedRow, clearLocatedRow });
+function onSelectAll(): void {
+  clearLocatedRow();
+  syncUserRange();
+}
+
+function clearCellSelection(): void {
+  clearUserRange();
+  clearSelectionIndicators();
+}
+
+defineExpose({ renderedGrid, markLocatedRow, clearLocatedRow, clearCellSelection, preserveSelection, onSelectAll });
 
 interface LocatedCell {
   rowKey: string | number;
@@ -440,11 +471,12 @@ function resolveKeyboardCell(target: EventTarget | null): LocatedCell | null {
 }
 
 function markSelection(located: LocatedCell): void {
+  // A context menu or editor has its own target. It may leave the selected range intact.
+  if (hasMultiCellRange()) return;
   clearLocatedRow();
   clearSelectionIndicators();
   if (located.field === ROW_NUMBER_FIELD) {
-    located.rowElement?.classList.add("vt-row-selected");
-    located.rowElement?.setAttribute("aria-selected", "true");
+    markSelectedRow(located.rowElement);
     emit("selectionChange", { scope: "row", rowKey: located.rowKey });
     return;
   }
@@ -468,11 +500,11 @@ function onGridClick(event: MouseEvent): void {
   const target = event.target;
   if (!(target instanceof Node)) return;
   const located = locateCell(target);
-  if (located && !hasMultiCellRange()) markSelection(located);
+  if (located) markSelection(located);
 }
 
-function hasMultiCellRange(): boolean {
-  const ranges = (tabulator?.value as unknown as {
+function selectionRanges() {
+  return (tabulator?.value as unknown as {
     getRanges?: () => Array<{
       getRows?: () => Array<{
         getCells?: () => Array<{
@@ -483,6 +515,11 @@ function hasMultiCellRange(): boolean {
       getColumns?: () => Array<{ getField?: () => string }>;
     }>;
   } | null)?.getRanges?.() ?? [];
+}
+
+function hasMultiCellRange(): boolean {
+  const ranges = selectionRanges();
+  if (ranges.length > 1) return true;
   const active = ranges.at(-1);
   const multiple =
     (active?.getRows?.().length ?? 0) * (active?.getColumns?.().length ?? 0) > 1;
@@ -500,6 +537,7 @@ function markRangeAriaByKeys(
   const rows = (tabulator?.value as unknown as {
     getRows?: () => Array<{
       getData?: () => Record<string, unknown>;
+      getElement?: () => HTMLElement;
       getCells?: () => Array<{
         getField?: () => string;
         getElement?: () => HTMLElement;
@@ -511,6 +549,11 @@ function markRangeAriaByKeys(
       return (typeof rowKey === "string" || typeof rowKey === "number")
         && selectedRows.has(rowKey);
     }) ?? [];
+  if (fields.length === 0) {
+    clearSelectionIndicators();
+    for (const row of rows) markSelectedRow(row.getElement?.());
+    return;
+  }
   markRangeAria(rows, fields.map((field) => ({ getField: () => field })));
 }
 
@@ -561,8 +604,16 @@ function onContextMenu(event: MouseEvent): void {
   });
 }
 
+function onGridPointerDown(event: PointerEvent): void {
+  if (event.target instanceof Element && !event.target.closest(".tabulator-header")) clearLocatedRow();
+}
+
 function onGridKeyDown(event: KeyboardEvent): void {
-  if (event.key.startsWith("Arrow") || ["Home", "End", "Tab"].includes(event.key)) clearLocatedRow();
+  if (event.isComposing || event.defaultPrevented || (event.target instanceof Element
+    && event.target.closest(".tabulator-header, input, textarea, select, button, [contenteditable]"))) return;
+  // Tabbing through the surrounding region does not change the located record.
+  if ((event.key.startsWith("Arrow") || event.key === "Tab") && event.target instanceof Element
+    && (event.target === gridEl.value || event.target.closest(".tabulator-tableholder"))) clearLocatedRow();
   const located = resolveKeyboardCell(event.target);
   if (!located) return;
 
@@ -641,7 +692,7 @@ function onGridKeyDown(event: KeyboardEvent): void {
     :aria-label="t('grid.ariaLabel')"
     :aria-busy="store.loading || dataApplying"
     tabindex="0"
-    @pointerdown="clearLocatedRow"
+    @pointerdown="onGridPointerDown"
     @click="onGridClick"
     @dblclick="onGridDoubleClick"
     @contextmenu="onContextMenu"

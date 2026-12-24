@@ -164,8 +164,8 @@ export function createAuthoritativeLookupController(
           });
         }
       } else {
-        const { filters, sorts, groups } = buildAuthoritativeLookupViewQuery(source, fieldRefByName);
-        queries.push({ filters, sorts, groups, offset, limit: Math.min(limit, 500) });
+        const view = buildAuthoritativeLookupViewQuery(source, fieldRefByName);
+        queries.push({ ...view, offset, limit: Math.min(limit, 500) });
       }
       for (const query of queries) {
         if (!stillCurrent() || dependencies.dataRevision() !== dataRevision) return false;

@@ -31,6 +31,16 @@ const pageIntent = (hasMore = true): LookupSourcePageIntent => ({
   },
 });
 
+function pendingRecordQuery() {
+  let apply!: () => void;
+  const completion = new Promise<"applied">(resolve => { apply = () => resolve("applied"); });
+  return {
+    begin: vi.fn(), active: () => false, ready: () => true, reportFailure: vi.fn(),
+    run: vi.fn(() => completion),
+    apply,
+  };
+}
+
 describe("lookup provenance controller", () => {
   it("ignores a page response after the source dialog closes", async () => {
     let resolve!: (value: {
@@ -49,7 +59,7 @@ describe("lookup provenance controller", () => {
       readPage,
       selectTable: vi.fn(),
       navigateTables: vi.fn(),
-      queryRecord: vi.fn(),
+      exactQuery: pendingRecordQuery(),
       getCurrentTable: () => null,
       getSchemaContext: () => ({ collection: null, primaryKey: null }),
       getRows: () => [],
@@ -82,9 +92,9 @@ describe("lookup provenance controller", () => {
     const reportFailure = vi.fn();
     const run = vi.fn(async () => "retired" as const);
     const controller = createLookupProvenanceController({
-      readPage: vi.fn(), selectTable: vi.fn(), navigateTables: vi.fn(), queryRecord: vi.fn(),
+      readPage: vi.fn(), selectTable: vi.fn(), navigateTables: vi.fn(),
       getCurrentTable: () => "customers", getSchemaContext: () => schema.value,
-      referenceQuery: { active: () => true, ready: () => true, run, reportFailure },
+      exactQuery: { begin: vi.fn(), active: () => true, ready: () => true, run, reportFailure },
       getRows: () => [], getGrid: () => null, getColumns: () => [],
       openContent: vi.fn(), openAttachment: vi.fn(), reportLocated: vi.fn(),
       reportFiltered: vi.fn(), errorMessage: String,
@@ -100,9 +110,9 @@ describe("lookup provenance controller", () => {
     await nextTick();
     expect(run).not.toHaveBeenCalled();
     await locate();
-    expect(run).toHaveBeenCalledWith("id", "one", expect.any(Function));
+    expect(run).toHaveBeenCalledWith("id", "one", expect.any(Function), "reference");
     await controller.dispatch({ type: "source.navigate", source: source("two") });
-    expect(run).toHaveBeenLastCalledWith("id", "two", expect.any(Function));
+    expect(run).toHaveBeenLastCalledWith("id", "two", expect.any(Function), "reference");
   });
 
   it("owns cross-table query, grid location, and content opening as one transition", async () => {
@@ -111,7 +121,7 @@ describe("lookup provenance controller", () => {
     const rows = ref<readonly Readonly<Record<string, unknown>>[]>([]);
     const grid = ref<unknown>(null);
     const selectTable = vi.fn((collection: string) => { currentTable.value = collection; });
-    const queryRecord = vi.fn();
+    const exactQuery = pendingRecordQuery();
     const openContent = vi.fn();
     const reportLocated = vi.fn();
     const row = {
@@ -124,7 +134,7 @@ describe("lookup provenance controller", () => {
       readPage: vi.fn(),
       selectTable,
       navigateTables: vi.fn(),
-      queryRecord,
+      exactQuery,
       getCurrentTable: () => currentTable.value,
       getSchemaContext: () => schema.value,
       getRows: () => rows.value,
@@ -143,10 +153,12 @@ describe("lookup provenance controller", () => {
     });
     schema.value = { collection: "customers", primaryKey: "id" };
     await nextTick();
-    expect(queryRecord).toHaveBeenCalledWith("customers", "id", "one");
+    expect(selectTable).toHaveBeenCalledWith("customers");
+    expect(exactQuery.run).toHaveBeenCalledWith("id", "one", expect.any(Function), "record");
 
     grid.value = { getRows: vi.fn(() => [row]) };
     rows.value = [{ rowKey: "one" }];
+    exactQuery.apply();
     await nextTick();
     await vi.waitFor(() => expect(openContent).toHaveBeenCalledWith("one"));
     expect(row.scrollTo).toHaveBeenCalledWith("center", true);
@@ -156,12 +168,12 @@ describe("lookup provenance controller", () => {
   it("retires pending navigation synchronously before another workspace can match it", async () => {
     const currentTable = ref<string | null>(null);
     const schema = ref({ collection: null as string | null, primaryKey: null as string | null });
-    const queryRecord = vi.fn();
+    const exactQuery = pendingRecordQuery();
     const controller = createLookupProvenanceController({
       readPage: vi.fn(),
       selectTable: vi.fn((collection: string) => { currentTable.value = collection; }),
       navigateTables: vi.fn(),
-      queryRecord,
+      exactQuery,
       getCurrentTable: () => currentTable.value,
       getSchemaContext: () => schema.value,
       getRows: () => [],
@@ -193,7 +205,7 @@ describe("lookup provenance controller", () => {
 
     schema.value = { collection: "customers", primaryKey: "id" };
     await nextTick();
-    expect(queryRecord).not.toHaveBeenCalled();
+    expect(exactQuery.run).not.toHaveBeenCalled();
   });
 
   it("does not open a located source when scope retirement wins the scroll race", async () => {
@@ -205,11 +217,12 @@ describe("lookup provenance controller", () => {
     const scrollTo = vi.fn(() => new Promise<void>((resolve) => { finishScroll = resolve; }));
     const openContent = vi.fn();
     const reportLocated = vi.fn();
+    const exactQuery = pendingRecordQuery();
     const controller = createLookupProvenanceController({
       readPage: vi.fn(),
       selectTable: vi.fn((collection: string) => { currentTable.value = collection; }),
       navigateTables: vi.fn(),
-      queryRecord: vi.fn(),
+      exactQuery,
       getCurrentTable: () => currentTable.value,
       getSchemaContext: () => schema.value,
       getRows: () => rows.value,
@@ -236,6 +249,7 @@ describe("lookup provenance controller", () => {
     };
     await nextTick(); // The targeted query precedes its projected rows.
     rows.value = [{ rowKey: "one" }];
+    exactQuery.apply();
     await vi.waitFor(() => expect(scrollTo).toHaveBeenCalledOnce());
 
     await controller.dispatch({ type: "scope.retire" });
@@ -256,11 +270,12 @@ describe("lookup provenance controller", () => {
       rejectScroll = reject;
     }));
     const reportFiltered = vi.fn();
+    const exactQuery = pendingRecordQuery();
     const controller = createLookupProvenanceController({
       readPage: vi.fn(),
       selectTable: vi.fn((collection: string) => { currentTable.value = collection; }),
       navigateTables: vi.fn(),
-      queryRecord: vi.fn(),
+      exactQuery,
       getCurrentTable: () => currentTable.value,
       getSchemaContext: () => schema.value,
       getRows: () => rows.value,
@@ -287,6 +302,7 @@ describe("lookup provenance controller", () => {
     };
     await nextTick();
     rows.value = [{ rowKey: "one" }];
+    exactQuery.apply();
     await vi.waitFor(() => expect(scrollTo).toHaveBeenCalledOnce());
 
     await controller.dispatch({ type: "scope.retire" });

@@ -51,7 +51,10 @@ describe("GridHost history selection", () => {
     });
     const runtime=vi.spyOn(tabulatorRuntime,"useTabulator").mockImplementation((_element,options)=>{
       restore=options?.onPresentationRestore;
-      return {tabulator:ref(null),dataApplying:ref(false),renderedGrid:computed(()=>null),clearHeaderFilterForMenu:vi.fn()};
+      return {
+        tabulator: ref(null), dataApplying: ref(false), renderedGrid: computed(() => null),
+        clearHeaderFilterForMenu: vi.fn(), preserveSelection: update => update(), syncUserRange: vi.fn(), clearUserRange: vi.fn(),
+      };
     });
     useTableStore().setDatasetReady({table:"empty",columns:[],rows:[],offset:0,limit:100,totalRows:0,mode:"remote"});
     const wrapper=mount(GridHost);
@@ -92,6 +95,8 @@ describe("GridHost history selection", () => {
       const marked = () => wrapper.vm.renderedGrid?.getRows?.()[0]?.getElement?.();
       const original = marked();
       expect(original?.matches('.tabulator-row.vt-row-selected[aria-selected="true"]')).toBe(true);
+      await wrapper.get(".grid-wrapper").trigger("keydown", { key: "Tab" });
+      expect(marked()?.matches('.vt-row-selected[aria-selected="true"]')).toBe(true);
       table.setDatasetReady({ ...page, rows: [{ rowKey: "located", name: "Projected" }] });
       await vi.waitFor(() => {
         expect(marked()).toBeDefined();
@@ -296,7 +301,7 @@ describe("GridHost history selection", () => {
     expect(wrapper.emitted("rowContext")).toBeUndefined();
   });
 
-  it("does not collapse an active multi-cell range back to a single click", async () => {
+  it.each(["click", "contextmenu", "Shift+F10"])("preserves the active multi-cell range on %s", async action => {
     const rowElements = [document.createElement("div"), document.createElement("div")];
     const cells = rowElements.map((rowElement) => {
       const status = document.createElement("div");
@@ -330,8 +335,15 @@ describe("GridHost history selection", () => {
       global: { provide: { [TABULATOR_INJECTION_KEY as symbol]: ref(fakeGrid) } },
     });
     wrapper.get(".grid-host").element.append(...rowElements);
-    cells[0]!.status.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    cells[0]!.status.dispatchEvent(action === "Shift+F10"
+      ? new KeyboardEvent("keydown", { key: "F10", shiftKey: true, bubbles: true })
+      : new MouseEvent(action, { button: action === "click" ? 0 : 2, bubbles: true }));
     await wrapper.vm.$nextTick();
+    if (action !== "click") {
+      expect(wrapper.emitted("rowContext")?.at(-1)).toEqual([expect.objectContaining({
+        rowKey: "row-1", field: "status",
+      })]);
+    }
     expect(wrapper.emitted("selectionChange")).toBeUndefined();
     expect(cells.flatMap(({ status, owner }) => [status, owner])
       .every((cell) => cell.getAttribute("aria-selected") === "true")).toBe(true);
@@ -345,24 +357,37 @@ describe("GridHost history selection", () => {
         const element = document.createElement("div");
         return { getField: () => field, getElement: () => element };
       });
-      return { getData: () => ({ rowKey }), getCells: () => cells };
+      const element = document.createElement("div");
+      element.append(...cells.map(cell => cell.getElement()));
+      return { getData: () => ({ rowKey }), getCells: () => cells, getElement: () => element };
     });
     const runtime = vi.spyOn(tabulatorRuntime, "useTabulator").mockReturnValue({
-      tabulator: ref(null), dataApplying: ref(false), renderedGrid: computed(() => null), clearHeaderFilterForMenu: vi.fn(),
+      tabulator: ref(null), dataApplying: ref(false), renderedGrid: computed(() => null),
+      clearHeaderFilterForMenu: vi.fn(), preserveSelection: update => update(), syncUserRange: vi.fn(), clearUserRange: vi.fn(),
     });
     const wrapper = mount(GridHost, {
       global: { provide: { [TABULATOR_INJECTION_KEY as symbol]: ref({ getRows: () => rows }) } },
     });
     try {
       const host = wrapper.get(".tabulator-mount").element;
-      for (const row of rows) host.append(...row.getCells().map((cell) => cell.getElement()));
+      for (const row of rows) host.append(row.getElement());
       const change = runtime.mock.calls[0]![1]!.onRangeSelectionChanged!;
       change({ rowKeys: ["first", "second"], fields });
       expect(host.querySelectorAll('[aria-selected="true"]')).toHaveLength(4);
       expect(wrapper.emitted("selectionChange")?.at(-1)).toEqual([{ scope: "multiple" }]);
+      change({ rowKeys: ["second"], fields: ["name", "owner"] });
+      expect(wrapper.emitted("selectionChange")?.at(-1)).toEqual([{ scope: "multiple", rowKey: "second" }]);
+      change({ rowKeys: ["first", "second"], fields: [ROW_NUMBER_FIELD] });
+      expect(wrapper.emitted("selectionChange")?.at(-1)).toEqual([{ scope: "multiple" }]);
+      change({ rowKeys: ["second"], fields: [ROW_NUMBER_FIELD] });
+      expect(wrapper.emitted("selectionChange")?.at(-1)).toEqual([{ scope: "row", rowKey: "second" }]);
+      expect(Array.from(host.querySelectorAll('[aria-selected="true"]'))).toEqual([rows[1]!.getElement()]);
       change({ rowKeys: ["second"], fields: [ROW_NUMBER_FIELD, "owner"] });
       expect(Array.from(host.querySelectorAll('[aria-selected="true"]'))).toEqual([rows[1]!.getCells()[2]!.getElement()]);
       expect(wrapper.emitted("selectionChange")?.at(-1)).toEqual([{ scope: "cell", rowKey: "second", field: "owner" }]);
+      change({ rowKeys: [], fields: [] });
+      expect(wrapper.emitted("selectionChange")?.at(-1)).toEqual([{ scope: "table" }]);
+      expect(host.querySelector('[aria-selected="true"]')).toBeNull();
     } finally {
       wrapper.unmount();
       runtime.mockRestore();

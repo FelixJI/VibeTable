@@ -224,6 +224,7 @@ export interface LookupQueryParams {
   readonly collection: string;
   readonly fieldRefs: readonly string[];
   readonly query: {
+    readonly keyword?: string;
     readonly filters: readonly FilterExpression[];
     readonly sorts: readonly SortCondition[];
     readonly groups: readonly LookupGroup[];

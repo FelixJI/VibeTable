@@ -19,7 +19,7 @@
  * idempotency key; we read those from the paste + workspace stores here so the
  * PastePanel component stays free of service knowledge.
  */
-import { computed, onBeforeUnmount, onMounted, provide, ref, watch } from "vue";
+import { computed, onBeforeUnmount, onMounted, provide, ref, shallowRef, watch } from "vue";
 import { useMessage } from "naive-ui";
 import { NButton, NDropdown, NIcon, NModal } from "naive-ui";
 import { FilePlus2 } from "@lucide/vue";
@@ -143,6 +143,7 @@ import { createAuthoritativeLookupController } from "@/workspace/authoritativeLo
 import type {
   MutationErrorPayload,
   SessionPathGrant,
+  TableQuery,
 } from "@/contracts";
 import { t } from "@/i18n";
 
@@ -201,7 +202,7 @@ const presetViews = usePresetVersionStore();
 const viewQuery = useViewQueryStore();
 const documentWorkspace = useDocumentWorkspaceStore();
 const workspaceSearch = useWorkspaceSearchStore();
-const contentPanelOpen = ref(false);
+const contentPanel = ref<"content" | "documents" | null>(null);
 const workspaceSession = useWorkspaceSessionStore();
 const recordLinkScope = computed(() => !workspaceSession.enabled ? "legacy"
   : workspaceSession.hasOpenWorkspace && !workspaceSession.isTransitioning
@@ -226,15 +227,24 @@ function openRecordDetails(row: Record<string, unknown>): void {
   detailRowKey.value = row.rowKey;
 }
 const contentRowKey = ref<string | number | null>(null);
-watch(() => workspace.currentTable, () => {
+watch([() => workspace.currentTable, recordLinkScope], () => {
   contentRowKey.value = null;
-  contentPanelOpen.value = false;
+  contentPanel.value = null;
 }, { flush: "sync" });
-const contentRow = computed(() => tableStore.allRows.find(
-  (row) => row.rowKey === contentRowKey.value,
-) ?? null);
+const contentRow = computed(() => contentRowKey.value === null ? null
+  : tableStore.allRows.find(row => row.rowKey === contentRowKey.value) ?? null);
+// A reload can briefly clear the page. Only a completed query can retire a missing selection.
+watch([contentRow, () => tableStore.loading, contentRowKey], ([row, loading]) => {
+  if (!loading && !row) contentRowKey.value = null;
+});
 const workspaceProtection = useWorkspaceProtectionStore();
 const showWorkspaceCenter = ref(false);
+const showWorkspaceCenterScreen = computed(() =>
+  workspaceSession.enabled
+  && (showWorkspaceCenter.value
+    || (!workspaceSession.hasOpenWorkspace && ui.activeView === "home")));
+const tableSurfaceVisible = computed(() => ui.activeView === "tables" && !ui.activePluginApp
+  && !showWorkspaceCenterScreen.value && !fieldManagementOpen.value);
 const workspaceSessionUi = createWorkspaceSessionUiController({
   session: workspaceSession,
   protection: workspaceProtection,
@@ -599,7 +609,7 @@ const isForegroundOverlayOpen = (): boolean =>
   || ui.deleteModalOpen
   || ui.shortcutsOpen
   || ui.pastePanelOpen
-  || contentPanelOpen.value
+  || contentPanel.value !== null
   || detailRow.value !== null
   || fieldManagementOpen.value
   || insertDialogOpen.value
@@ -622,7 +632,7 @@ const isForegroundOverlayOpen = (): boolean =>
 
 const canExecuteGridCommand = (): boolean =>
   ui.activeView === "tables" && activeViewKind.value === "table"
-  && !ui.activePluginApp
+  && !retiringLocatedRow.value && !ui.activePluginApp
   // Without workspace-session v2 there is no session state to gate on; the
   // view check above is the legacy context.
   && (!workspaceSession.enabled
@@ -655,7 +665,7 @@ const tableInteractions = createWorkspaceTableInteractionController({
   pasteService,
   mutationService,
   tableAdminService,
-  grid: createTabulatorInteractionAdapter(tabulator),
+  grid: createTabulatorInteractionAdapter(tabulator, () => gridHost.value?.onSelectAll()),
   readClipboard: () => clipboardService.readText(),
   writeClipboard: text => clipboardService.writeText(text),
   createId: () => crypto.randomUUID(),
@@ -724,8 +734,33 @@ function reportStructuredDialogError(error: unknown): void {
 
 const referenceQueryReady = ref(false);
 const referenceGridTable = ref<string | null>(null);
-let referenceRead: { itemId: string } | null = null;
-let referenceRestore: { itemId: string } | null = null;
+// The requested record can differ from the temporary page still on screen.
+type DisplacedPage = { rowKey: string } | { unconfirmedPage: number };
+const referenceRead = shallowRef<{ itemId: string; displaced?: DisplacedPage; withdrawing: boolean } | null>(null);
+const referenceRestore = shallowRef<{ restoreFrom: DisplacedPage; pending: boolean } | null>(null);
+// An exact query can cancel the preset query before it ever delivers a page.
+// The host sends no cancellation receipt for an uncorrelated notification.
+let ordinaryRequest: { table: string; load: number; page: number } | undefined;
+function displacedPage(): DisplacedPage | undefined {
+  const previous = referenceRestore.value?.restoreFrom ?? referenceRead.value?.displaced;
+  if (previous) return previous;
+  if (ordinaryRequest && ordinaryRequest.table === workspace.currentTable
+    && ordinaryRequest.load === tableStore.loadGeneration && ordinaryRequest.page === tableStore.pageGeneration) {
+    return { unconfirmedPage: ordinaryRequest.page };
+  }
+}
+const retiringPage = computed(() => referenceRestore.value?.restoreFrom
+  ?? (referenceRead.value?.withdrawing ? referenceRead.value.displaced : undefined));
+const retiringRowKey = computed(() => {
+  const page = retiringPage.value;
+  return page && "rowKey" in page ? page.rowKey : undefined;
+});
+const retiringLocatedRow = computed(() => {
+  const page = retiringPage.value;
+  if (!page) return false;
+  if ("unconfirmedPage" in page) return page.unconfirmedPage === tableStore.pageGeneration;
+  return tableStore.allRows.length === 1 && String(tableStore.allRows[0]?.rowKey) === page.rowKey;
+});
 let locationNotice: ReturnType<typeof message.success> | null = null;
 function dismissLocationNotice(): void {
   locationNotice?.destroy();
@@ -736,19 +771,17 @@ const lookupProvenance = createLookupProvenanceController({
   readPage: request => relationLookupService.readLookupValuePage(request),
   selectTable: collection => tableService.selectTable(collection),
   navigateTables: () => ui.navigate("tables"),
-  queryRecord: (collection, primaryKey, itemId) => hostBridge.notify("table.queryRequested", {
-    table: collection,
-    query: {
-      filters: [{ field: primaryKey, operator: "eq", value: itemId }],
-      sorts: [],
-      offset: 0,
-      limit: 1,
+  exactQuery: {
+    begin: itemId => {
+      // Re-reading the same located record after a save retains its read-only content.
+      if (referenceRead.value?.itemId === itemId && String(contentRowKey.value) === itemId) return;
+      // The ordinary page can stay mounted even if the first lookup fails.
+      gridHost.value?.clearCellSelection();
+      clearRecordSelection();
     },
-  }),
-  referenceQuery: {
     active: table => referenceGridTable.value === table,
     ready: () => referenceQueryReady.value,
-    run: readDocumentReference,
+    run: readLocatedRecord,
     reportFailure: reason => {
       clearReferenceGrid();
       message.warning(t(reason === "missing" ? "recordLinks.recordUnavailable" : "recordLinks.locateFailed"));
@@ -762,14 +795,15 @@ const lookupProvenance = createLookupProvenanceController({
       ? relationLookup.collection : null,
   }),
   getRows: () => tableStore.allRows,
-  getGrid: () => gridHost.value?.renderedGrid ?? null,
+  getGrid: () => tableSurfaceVisible.value ? gridHost.value?.renderedGrid ?? null : null,
   getColumns: () => tableStore.schema ?? [],
   markLocated: rowKey => {
+    gridHost.value?.clearCellSelection();
     gridHost.value?.markLocatedRow(rowKey);
     onHistorySelection({ scope: "row", rowKey });
   },
   openContent: () => {
-    contentPanelOpen.value = true;
+    contentPanel.value = "content";
   },
   openAttachment: (rowKey, column) => {
     void structuredCellDialogs.dispatch({ type: "attachment.open", rowKey, column });
@@ -925,12 +959,20 @@ const presetViewController = createPresetViewController({
   presets: presetViews,
   query: viewQuery,
   service: presetVersionService,
-  grid: createTabulatorDataSourceViewSource(tabulator),
+  grid: createTabulatorDataSourceViewSource(tabulator,
+    update => gridHost.value?.preserveSelection(update) ?? update()),
   executeQuery: (table, query) => {
-    // An explicit view query supersedes an exact-record page. Initial preset queries before
-    // the navigation read starts must still establish the target table's ordinary view.
-    if (referenceRead || referenceRestore) clearReferenceGrid(false);
+    // The initial preset query must run before a waiting navigation. Subsequent
+    // user queries take over even while the primary key is still being loaded.
+    if (referenceRead.value || referenceRestore.value || (referenceQueryReady.value && lookupProvenance.isLocatingRecord())) {
+      if (clearReferenceGrid(true, query)) return;
+    }
     authoritativeLookups.recordQuery(query);
+    // The first unfiltered preset already matches the host's initial dataset.
+    // Clearing a later filter, however, still needs a new authoritative page.
+    const initialDataset = !referenceQueryReady.value && ordinaryRequest?.load !== tableStore.loadGeneration
+      && !query.keyword && !query.filters?.length && !query.sorts?.length && !query.groups?.length && !query.summaries?.length;
+    ordinaryRequest = initialDataset ? undefined : { table, load: tableStore.loadGeneration, page: tableStore.pageGeneration };
     hostBridge.notify("table.queryRequested", { table, query });
   },
   refreshLookups: () => { void authoritativeLookups.refresh(); },
@@ -956,10 +998,22 @@ provide(GRID_PRESENTATION_KEY, {
 const activePresetView = presetViewController.activeView;
 const activeViewKind = computed(() => referenceGridTable.value !== null && referenceGridTable.value === workspace.currentTable
   ? "table" : presetViewController.activeKind.value);
+const visibleRecordColumns = computed(() => {
+  const visible = new Set(viewQuery.visibleFields);
+  return tableStore.schema?.filter(column => visible.has(column.name)) ?? [];
+});
+const tableGridVisible = computed(() => tableSurfaceVisible.value && activeViewKind.value === "table");
+const recordDocumentsEnabled = computed(() => !!workspace.currentTable && !!recordLinkScope.value
+  && tableGridVisible.value && !tableStore.loading && contentRow.value !== null);
+watch(activeViewKind, kind => {
+  if (kind !== "table") clearRecordSelection();
+}, { flush: "sync" });
+watch([recordDocumentsEnabled, contentRowKey], ([enabled, key], [, previousKey]) => {
+  if (contentPanel.value === "documents" && (!enabled || key !== previousKey)) contentPanel.value = null;
+}, { flush: "sync" });
 // Wait for the target table's preset to schedule its initial query, so it cannot supersede the exact record query.
-watch(() => !workspaceSession.hasOpenWorkspace || (tableStore.datasetReady && (
-  !presetViewController.presentationLoading.value || !!presetViews.error || !!presetViewController.presentationError.value
-)), ready => { referenceQueryReady.value = ready; }, { immediate: true, flush: "sync" });
+watch(() => !workspaceSession.hasOpenWorkspace || (tableStore.datasetReady && presetViewController.canLocateRecord.value),
+  ready => { referenceQueryReady.value = ready; }, { immediate: true, flush: "sync" });
 const projectedPresetRows = presetViewController.projectedRows;
 const dateFieldOptions = presetViewController.dateFields;
 const titleFieldOptions = presetViewController.titleFields;
@@ -1121,12 +1175,42 @@ async function submitInsertRow(values: Readonly<Record<string, unknown>>): Promi
   if (saved) closeInsertDialog();
 }
 
+function clearRecordSelection(): void {
+  gridHost.value?.clearLocatedRow();
+  contentRowKey.value = null;
+  revisionHistory.setSelection({ scope: "table" });
+}
+
+function onGridSelection(payload: Parameters<typeof onHistorySelection>[0]): void {
+  // Column rebuilds can replay the retired one-record window after a
+  // failed restore. A replacement row can already be selected meanwhile.
+  if (payload.scope !== "table" && retiringLocatedRow.value) return;
+  if (payload.rowKey !== undefined && retiringRowKey.value === String(payload.rowKey)) return;
+  // A deferred layout can invalidate a range even while the grid is hidden.
+  if (payload.scope !== "table") {
+    if (!tableGridVisible.value) return;
+    if (lookupProvenance.isLocatingRecord()) {
+      // A selection made while waiting cannot choose a record, but a visible
+      // multi-cell range must still block a whole-table history request.
+      if (payload.scope === "multiple") revisionHistory.setSelection({ scope: "multiple" });
+      return;
+    }
+  }
+  onHistorySelection(payload);
+}
+
 function onHistorySelection(payload: {
-  scope: "row" | "cell" | "multiple";
+  scope: "row" | "cell" | "multiple" | "table";
   rowKey?: string | number;
   field?: string;
 }): void {
+  if (payload.scope === "table") {
+    clearRecordSelection();
+    return;
+  }
   if (payload.scope === "multiple") {
+    // Several cells may share one row. Never reuse the last cell for a range spanning records.
+    contentRowKey.value = payload.rowKey ?? null;
     revisionHistory.setSelection({ scope: "multiple" });
     return;
   }
@@ -1434,7 +1518,8 @@ const workspaceSearchNavigation = createWorkspaceSearchNavigation({
     });
   },
   setLookupNavigation: (target) => {
-    clearReferenceGrid(false);
+    if (target.source.collection !== referenceGridTable.value) clearReferenceGrid(false);
+    fieldManagementOpen.value = false;
     void lookupProvenance.dispatch({ type: "source.locate", target });
   },
   navigate: (view) => ui.navigate(view),
@@ -1442,19 +1527,33 @@ const workspaceSearchNavigation = createWorkspaceSearchNavigation({
   reportInvalid: () => message.error(t("workspaceSearch.open.invalid")),
 });
 
-async function readDocumentReference(primaryKey: string, itemId: string, isCurrent: () => boolean) {
+async function readLocatedRecord(
+  primaryKey: string, itemId: string, isCurrent: () => boolean, mode: "reference" | "record",
+) {
   const query = { filters: [{ field: primaryKey, operator: "eq" as const, value: itemId }], sorts: [], offset: 0, limit: 1 };
-  const read = { itemId };
-  referenceRead = read;
-  referenceRestore = null;
+  // Record search also installs a temporary one-record window. Use its
+  // primary-key filter for Lookup projections until the user returns to the view.
+  referenceGridTable.value = workspace.currentTable;
+  // Keep the original page across replacements until a read actually succeeds.
+  const displaced = displacedPage();
+  const refreshing = displaced && "rowKey" in displaced && displaced.rowKey === itemId;
+  const withdrawing = referenceRestore.value !== null || referenceRead.value?.withdrawing === true || !refreshing;
+  const read = { itemId, displaced, withdrawing };
+  referenceRead.value = read;
+  referenceRestore.value = null;
   // Retire older Lookup projections before installing the raw one-record window.
   authoritativeLookups.setQueryOverride(null);
-  const stillCurrent = () => referenceRead === read && isCurrent();
+  const stillCurrent = () => referenceRead.value === read && isCurrent();
   const result = await tableService.reloadCurrentQuery({ query, isCurrent: stillCurrent });
   if (!stillCurrent()) return "retired" as const;
   if (result === "applied") {
+    referenceRead.value = { itemId, displaced: { rowKey: itemId }, withdrawing: false };
     authoritativeLookups.setQueryOverride(query);
     void authoritativeLookups.refresh();
+  } else if (mode === "record") {
+    referenceRead.value = null;
+    clearRecordSelection();
+    restoreOrdinaryPage(read.displaced);
   } else if (result === "retired") {
     clearReferenceGrid();
   }
@@ -1464,7 +1563,7 @@ async function readDocumentReference(primaryKey: string, itemId: string, isCurre
 function locateDocumentReference(tableId: string, recordId: string): void {
   if (!recordLinkScope.value || ui.activeView !== "files") return;
   // A late restoration of the previous table must not cancel the new preset's navigation.
-  clearReferenceGrid(false);
+  if (tableId !== referenceGridTable.value) clearReferenceGrid(false);
   requestReferenceRow(tableId, recordId);
 }
 
@@ -1475,14 +1574,15 @@ function refreshReferencePage(dataOnly: boolean): boolean {
     clearReferenceGrid(false);
     return false;
   }
-  if (referenceRestore) {
-    // Restart the pending normal query against the new data revision.
-    referenceRead = referenceRestore;
-    referenceRestore = null;
-    clearReferenceGrid();
+  if (referenceRestore.value) {
+    // The user already left the one-record page. Retry only the current view,
+    // even if the previous attempt failed while the old row was still visible.
+    if (!lookupProvenance.isLocatingRecord()) restoreOrdinaryPage(referenceRestore.value.restoreFrom);
   } else if (ui.activeView === "tables") {
-    // Before the first read the pending navigation already waits for the fresh schema.
-    if (referenceRead) requestReferenceRow(table, referenceRead.itemId);
+    // A navigation waiting for its first read already observes the fresh schema.
+    if (referenceRead.value) void lookupProvenance.dispatch({
+      type: "reference.refresh", source: { collection: table, itemId: referenceRead.value.itemId },
+    });
   } else {
     clearReferenceGrid();
   }
@@ -1510,63 +1610,73 @@ function locateMaterial(documentId: string, revisionId: string): void {
 }
 
 function locateLinkedDocument(documentId: string, revisionId?: string): void {
-  if (!recordLinkScope.value || !contentPanelOpen.value) return;
-  contentPanelOpen.value = false;
+  if (!recordLinkScope.value || contentPanel.value === null) return;
+  contentPanel.value = null;
   workspaceSearchNavigation.openDocument(documentId, revisionId);
 }
 
-function clearReferenceGrid(restore = true): void {
-  if (restore && referenceRestore !== null) return;
+// True when a correlated ordinary query now owns the page. A newer filter
+// replaces a pending restore without enabling export of the old single row.
+function clearReferenceGrid(restore = true, query?: TableQuery): boolean {
+  void lookupProvenance.dispatch({ type: "reference.retire" });
+  if (restore && referenceRestore.value?.pending && !query) return true;
+  if (referenceGridTable.value === null && referenceRestore.value === null) return false;
+  const restoreFrom = restore ? referenceRestore.value?.restoreFrom ?? referenceRead.value?.displaced : undefined;
+  clearRecordSelection();
+  dismissLocationNotice();
+  referenceRead.value = null;
+  referenceRestore.value = null;
+  return restoreOrdinaryPage(restoreFrom, query);
+}
+
+function restoreOrdinaryPage(restoreFrom: DisplacedPage | undefined, query = viewQuery.toQuery()): boolean {
   const tableId = referenceGridTable.value;
   const scope = recordLinkScope.value;
-  const priorRead = referenceRead;
-  if (tableId === null && referenceRestore === null) return;
-  gridHost.value?.clearLocatedRow();
-  referenceRead = null;
-  referenceRestore = null;
-  void lookupProvenance.dispatch({ type: "reference.retire" });
-  if (!restore || !priorRead || !scope || workspace.currentTable !== tableId) {
+  // Retire ranges created during the read, including when the ordinary
+  // page was already current and no replacement query is needed.
+  if (scope && workspace.currentTable === tableId) gridHost.value?.clearCellSelection();
+  if (restoreFrom === undefined || !scope || workspace.currentTable !== tableId) {
     referenceGridTable.value = null;
     authoritativeLookups.setQueryOverride(undefined);
-    return;
+    return false;
   }
-  const restoration = { itemId: priorRead.itemId };
-  referenceRestore = restoration;
+  const restoration = { restoreFrom, pending: true };
+  referenceRestore.value = restoration;
   authoritativeLookups.setQueryOverride(null);
-  const isCurrent = () => referenceRestore === restoration && recordLinkScope.value === scope
+  const isCurrent = () => referenceRestore.value === restoration && recordLinkScope.value === scope
     && workspace.currentTable === tableId && referenceGridTable.value === tableId;
-  void tableService.reloadCurrentQuery({ query: viewQuery.toQuery(), isCurrent }).then(result => {
+  void tableService.reloadCurrentQuery({ query, isCurrent }).then(result => {
     if (!isCurrent()) return;
-    referenceRestore = null;
     if (result !== "applied") {
-      // Keep export guarded until a normal page has actually replaced the located row.
-      referenceRead = restoration;
-      if (result === "failed") message.warning(t("recordLinks.restoreViewFailed"));
+      // Keep export guarded until the ordinary view has actually arrived.
+      referenceRestore.value = { restoreFrom, pending: false };
       return;
     }
+    referenceRestore.value = null;
     referenceGridTable.value = null;
+    authoritativeLookups.recordQuery(query);
     authoritativeLookups.setQueryOverride(undefined);
     void authoritativeLookups.refresh();
   });
+  return true;
 }
 
-watch(() => ui.activeView, (view, previous) => {
-  if (previous === "tables") {
-    dismissLocationNotice();
-    void lookupProvenance.dispatch({ type: "scope.retire" });
-  }
-  if (view !== "tables" && referenceGridTable.value !== null) clearReferenceGrid();
+watch(tableSurfaceVisible, visible => {
+  if (visible) return;
+  dismissLocationNotice();
+  void lookupProvenance.dispatch({ type: "scope.retire" });
+  clearReferenceGrid();
 }, { flush: "sync" });
 watch(() => workspace.currentTable, table => {
   dismissLocationNotice();
   if (table !== referenceGridTable.value) clearReferenceGrid(false);
 }, { flush: "sync" });
 watch(recordLinkScope, () => {
+  ordinaryRequest = undefined;
   workspaceSearchNavigation.retire();
   clearReferenceGrid(false);
   if (recordLinkScope.value === null) {
     void lookupProvenance.dispatch({ type: "scope.retire" });
-    contentPanelOpen.value = false;
   }
 }, { flush: "sync" });
 
@@ -1624,11 +1734,6 @@ const pageTitle = computed(() => {
   return t("nav.tables");
 });
 
-const showWorkspaceCenterScreen = computed(() =>
-  workspaceSession.enabled
-  && (showWorkspaceCenter.value
-    || (!workspaceSession.hasOpenWorkspace && ui.activeView === "home")));
-
 function dismissVisibleReceipts() {
   for (const task of closedPluginTaskReceipts.value) {
     dismissedReceiptStates.value.set(task.taskId, task.state);
@@ -1685,7 +1790,7 @@ const unregisterWorkspaceEpochReset = registerWorkspaceEpochReset(
     void structuredCellDialogs.dispatch({ type: "json.close" });
     void lookupProvenance.dispatch({ type: "scope.retire" });
     void relationEditorController.dispatch({ type: "scope.retire" });
-    contentPanelOpen.value = false;
+    contentPanel.value = null;
     contentRowKey.value = null;
     workspace.clear();
     tableStore.reset();
@@ -1801,6 +1906,7 @@ watch([() => ui.activeView, platformViewsHidden], ([view, hidden], [previous]) =
             size="tiny"
             secondary
             data-testid="grid-menu-copy"
+            :disabled="retiringLocatedRow"
             :title="t('workspace.clipboard.menu.copy')"
             @pointerdown="guardClipboardPointer"
             @click="dispatchMenuClipboard('menu.copy')"
@@ -1809,6 +1915,7 @@ watch([() => ui.activeView, platformViewsHidden], ([view, hidden], [previous]) =
             size="tiny"
             secondary
             data-testid="grid-menu-paste"
+            :disabled="retiringLocatedRow"
             :title="t('workspace.clipboard.menu.paste')"
             @pointerdown="guardClipboardPointer"
             @click="dispatchMenuClipboard('menu.paste')"
@@ -1841,6 +1948,7 @@ watch([() => ui.activeView, platformViewsHidden], ([view, hidden], [previous]) =
               :history-scope-label="historyScopeLabel"
               :history-disabled="revisionHistory.selection.scope === 'multiple'"
               :insert-row-disabled="insertRowDisabled"
+              :record-documents-enabled="recordDocumentsEnabled"
               :data-io-busy="dataIoBusy"
               :data-io-progress="dataIoService.progress.value?.message"
               @select-table="onSelect"
@@ -1850,7 +1958,8 @@ watch([() => ui.activeView, platformViewsHidden], ([view, hidden], [previous]) =
               @open-history="openCurrentHistory"
               @open-archived-history="revisionHistoryService.open({ scope: 'archived' })"
               @open-field-manager="openFieldManager"
-              @open-content="contentPanelOpen = true"
+              @open-content="contentPanel = 'content'"
+              @open-record-documents="recordDocumentsEnabled && (contentPanel = 'documents')"
               @cancel-data-task="cancelDataTask"
               @plugin-action="pluginController.dispatch({ type: 'action.open', key: $event })"
             />
@@ -2005,17 +2114,24 @@ watch([() => ui.activeView, platformViewsHidden], ([view, hidden], [previous]) =
                 @edit="workspace.currentTable && fieldSettingsService.openEdit(workspace.currentTable, $event)"
                 @create="workspace.currentTable && fieldSettingsService.openCreate(workspace.currentTable, 'text')"
               />
-              <NButton v-if="referenceGridTable === workspace.currentTable && referenceGridTable !== null"
-                size="small" data-testid="document-reference-exit" @click="clearReferenceGrid()">
-                {{ t("recordLinks.restoreView") }}
-              </NButton>
-              <small v-if="referenceGridTable !== null">{{ t("recordLinks.exportHint") }}</small>
+              <div v-if="referenceGridTable === workspace.currentTable && referenceGridTable !== null" class="reference-actions">
+                <NButton size="small" data-testid="document-reference-exit" :disabled="referenceRestore?.pending"
+                  @click="clearReferenceGrid()">
+                  {{ referenceRestore && !referenceRestore.pending ? t("recordLinks.retryView") : t("recordLinks.restoreView") }}
+                </NButton>
+                <small v-if="referenceRestore" role="status">
+                  {{ referenceRestore.pending ? t("recordLinks.restoringView") : t("recordLinks.restoreViewFailed") }}
+                </small>
+                <small v-else>{{ t("recordLinks.exportHint") }}</small>
+              </div>
               <GridHost
                 ref="gridHost"
-                v-show="activeViewKind === 'table' && !fieldManagementOpen"
+                v-show="activeViewKind === 'table' && !fieldManagementOpen && !retiringLocatedRow"
+                :inert="retiringLocatedRow || undefined"
+                :suspend-rows="retiringLocatedRow"
                 :on-cell-edited="onCellEdited"
                 :insert-row-disabled="insertRowDisabled"
-                @selection-change="onHistorySelection"
+                @selection-change="onGridSelection"
                 :on-validation-error="onValidationError"
                 @row-context="pluginController.dispatch({ type: 'rowMenu.open', ...$event })"
                 @column-context="pluginController.dispatch({ type: 'columnMenu.open', ...$event })"
@@ -2073,7 +2189,8 @@ watch([() => ui.activeView, platformViewsHidden], ([view, hidden], [previous]) =
                 :relations="relationLookup.schema?.normalizedRelations ?? []"
               />
             </template>
-            <div v-if="workspace.currentTable && tableStore.datasetReady && !fieldManagementOpen" class="table-summary" data-testid="table-summary">
+            <div v-if="workspace.currentTable && tableStore.datasetReady && !fieldManagementOpen && !retiringLocatedRow"
+              class="table-summary" data-testid="table-summary">
               {{ t("toolbar.rowCount", { count: tableStore.rowCount }) }}
             </div>
           </main>
@@ -2209,15 +2326,17 @@ watch([() => ui.activeView, platformViewsHidden], ([view, hidden], [previous]) =
       @close="detailRowKey = null"
     />
     <ContentRecordPanel
-      :show="contentPanelOpen"
+      :show="contentPanel !== null"
+      :documents-only="contentPanel === 'documents'"
+      :primary-display-field-id="relationLookup.schema?.collection === workspace.currentTable ? relationLookup.schema?.primaryDisplayFieldId : undefined"
       :table-id="workspace.currentTable ?? ''"
-      :row="contentRow"
-      :columns="tableStore.schema ?? []"
+      :row="tableGridVisible ? contentRow : null"
+      :columns="visibleRecordColumns"
       :documents="documentWorkspace.entries"
       :document-labels="documentWorkspace.documentLabels"
       :revision-trees="workspaceProtection.fileTrees"
       :workspace-scope="recordLinkScope"
-      @close="contentPanelOpen = false"
+      @close="contentPanel = null"
       @saved="refreshContentRow"
       @open-document="locateLinkedDocument"
     />
@@ -2769,6 +2888,15 @@ watch([() => ui.activeView, platformViewsHidden], ([view, hidden], [previous]) =
   font-size: var(--vt-font-caption);
   font-variant-numeric: tabular-nums;
   text-align: right;
+}
+.reference-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  color: var(--vt-fg-muted);
+  border-bottom: 1px solid var(--vt-border);
 }
 .table-view-tools { display: flex; flex-wrap: wrap; align-items: stretch; }
 .table-view-tools > :deep(.data-source-view-shell) { flex: 1 1 600px; }

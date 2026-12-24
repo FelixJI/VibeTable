@@ -296,6 +296,60 @@ describe("ContentRecordPanel", () => {
     vi.restoreAllMocks();
   });
 
+  it("opens linked documents with the chosen record above a long body and no editor controls", async () => {
+    const request = host({ links: [link("source", activeDocument.documentId, "rev-1")] });
+    const panel = mountPanel({ documentsOnly: true, row: {
+      rowKey: "r1", title: "项目交接", summary: "北区验收", body: "正文".repeat(10000),
+    } });
+    await flushPromises();
+    const context = panel.get('[data-testid="record-document-target"]');
+    expect(context.text()).toContain("文章");
+    expect(context.text()).toContain("项目交接");
+    expect(context.text()).toContain("北区验收");
+    expect(context.text()).toContain("r1");
+    expect(panel.text()).not.toContain("正文正文");
+    expect(panel.find('[data-testid="content-edit"]').exists()).toBe(false);
+    expect(panel.get('[data-testid="content-record-links"]').text()).toContain(activeDocument.displayName);
+    expect(request).toHaveBeenCalledWith("recordDocumentLink.list", { tableId: "articles", recordId: "r1" });
+    panel.unmount();
+  });
+
+  it("links without a profile by primary display field and never uses the body as a fallback", async () => {
+    const request = host({ profile: null });
+    const columns = definition.fields.map(field => ({
+      fieldId: field.identity.fieldId, name: field.identity.physicalName, title: field.displayName,
+      dataType: "text" as const, editable: true, nullable: true,
+    }));
+    const panel = mountPanel({ documentsOnly: true, columns, primaryDisplayFieldId: "title-id" });
+    await flushPromises();
+    expect(panel.find('[data-testid="content-profile-config"]').exists()).toBe(false);
+    const context = () => panel.get('[data-testid="record-document-target"]').text();
+    expect(context()).toContain("初始标题");
+    expect(context()).toContain("摘要 · 初始摘要");
+    await panel.setProps({ columns: columns.filter(column => column.name !== "summary") });
+    expect(context()).not.toContain("初始摘要");
+    expect(context()).not.toContain("初始正文");
+    await panel.setProps({ columns: [{ ...columns[1], fieldId: "title-id" }] });
+    expect(context()).not.toContain("初始标题");
+    expect(context()).not.toContain("初始摘要");
+    const { choose, get } = linkControls(panel);
+    await choose("document", activeDocument.documentId);
+    await get("create").trigger("click");
+    await flushPromises();
+    expect(request).toHaveBeenCalledWith("recordDocumentLink.commit", expect.objectContaining({
+      link: expect.objectContaining({ tableId: "articles", recordId: "r1", documentId: activeDocument.documentId }),
+    }));
+    await panel.setProps({ primaryDisplayFieldId: "body-id" });
+    expect(panel.get('[data-testid="record-document-target"]').text()).toContain("r1");
+    expect(panel.text()).not.toContain("初始正文");
+    await panel.setProps({ row: null, documentsOnly: false });
+    await flushPromises();
+    expect(panel.find('[data-testid="content-record-links"]').exists()).toBe(false);
+    expect(panel.find('[data-testid="content-profile-config"]').exists()).toBe(true);
+    expect(panel.text()).toContain("请先在表格中选择一条记录");
+    panel.unmount();
+  });
+
   it("configures a content profile from SchemaCore field identities", async () => {
     const request = host({ profile: null });
     const wrapper = mountPanel();
@@ -430,6 +484,8 @@ describe("ContentRecordPanel", () => {
     expect(wrapper.get('[data-testid="content-record-panel"]').text()).toContain("新正文");
     await wrapper.setProps({ row: null });
     expect(wrapper.get('[data-testid="content-record-panel"]').text()).toContain("新正文");
+    expect(wrapper.find('[data-testid="content-edit"]').exists()).toBe(false);
+    expect(wrapper.find('[data-testid="content-record-links"]').exists()).toBe(false);
     await wrapper.setProps({
       row: {
         rowKey: "r1",
@@ -1333,6 +1389,69 @@ describe("ContentRecordPanel", () => {
     await flushPromises();
     expect(failed.text()).toContain("schema.offline");
     failed.unmount();
+  });
+
+  it("keeps an unsaved body through a same-row Lookup projection and writes only the edit", async () => {
+    const request = host({ profile: { profile, revision: "profile-1" } });
+    const wrapper = mountPanel();
+    await flushPromises();
+    const row = wrapper.props("row")!;
+    await wrapper.get('[data-testid="content-edit"]').trigger("click");
+    wrapper.findAllComponents(NInput)[2]!.vm.$emit("update:value", "验收稿 B");
+    await wrapper.setProps({ row: { ...row, delivery: "蓝铜到货单" } });
+    expect(wrapper.findAllComponents(NInput)[2]!.props("value")).toBe("验收稿 B");
+    await wrapper.get('[data-testid="content-record-save"]').trigger("click");
+    await flushPromises();
+    expect(request).toHaveBeenCalledWith("mutation.apply", expect.objectContaining({
+      expectedDigest: row.__vibetableDigest,
+      operations: [{ kind: "update", recordId: "r1", values: { body: "验收稿 B" } }],
+    }));
+    wrapper.unmount();
+  });
+
+  it("keeps a recoverable draft without an actionable record during a failed or interrupted refresh", async () => {
+    const request = host({ profile: { profile, revision: "profile-1" } });
+    const wrapper = mountPanel();
+    await flushPromises();
+    const row = wrapper.props("row")!;
+    await wrapper.get('[data-testid="content-edit"]').trigger("click");
+    wrapper.findAllComponents(NInput)[2]!.vm.$emit("update:value", "未保存的验收稿");
+    await wrapper.setProps({ row: null });
+    expect(wrapper.text()).toContain("原记录暂不可用");
+    expect(wrapper.findAllComponents(NInput)[2]!.props("value")).toBe("未保存的验收稿");
+    expect(wrapper.findComponent({ name: "RecordLinkEditor" }).exists()).toBe(false);
+    const save = wrapper.get('[data-testid="content-record-save"]');
+    expect(save.attributes("disabled")).toBeDefined();
+    await save.trigger("click");
+    expect(request.mock.calls.filter(([name]) => name === "mutation.apply")).toEqual([]);
+    await wrapper.setProps({ row: { ...row } });
+    expect(wrapper.get('[data-testid="content-record-save"]').attributes("disabled")).toBeUndefined();
+    expect(wrapper.findAllComponents(NInput)[2]!.props("value")).toBe("未保存的验收稿");
+    await wrapper.setProps({ row: null });
+    await wrapper.setProps({ row: { ...row, rowKey: "r2" } });
+    expect(wrapper.find('[data-testid="content-record-save"]').exists()).toBe(false);
+    wrapper.unmount();
+  });
+
+  it("does not rebase the draft onto a changed record or carry it into a different selection", async () => {
+    const request = host({ profile: { profile, revision: "profile-1" } });
+    const wrapper = mountPanel();
+    await flushPromises();
+    const row = wrapper.props("row")!;
+    await wrapper.get('[data-testid="content-edit"]').trigger("click");
+    wrapper.findAllComponents(NInput)[2]!.vm.$emit("update:value", "保留原稿");
+    const updated = { ...row, title: "另一处已更新", __vibetableDigest: "changed" };
+    await wrapper.setProps({ row: updated });
+    await wrapper.get('[data-testid="content-record-save"]').trigger("click");
+    await flushPromises();
+    expect(request.mock.calls.filter(([name]) => name === "mutation.apply")).toEqual([]);
+    expect(wrapper.text()).toContain("记录已更新");
+    expect(wrapper.findAllComponents(NInput)[2]!.props("value")).toBe("保留原稿");
+    await wrapper.setProps({ row: { ...updated, rowKey: "r2", body: "其他记录" } });
+    expect(wrapper.find('[data-testid="content-record-save"]').exists()).toBe(false);
+    expect(wrapper.text()).not.toContain("记录已更新");
+    expect(wrapper.text()).toContain("其他记录");
+    wrapper.unmount();
   });
 
   it("keeps all content drafts editable when the atomic record mutation conflicts", async () => {

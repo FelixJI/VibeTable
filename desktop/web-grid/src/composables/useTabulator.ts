@@ -4,7 +4,7 @@ import type { TabulatorFull } from "tabulator-tables";
 import { useTableStore } from "@/stores/tableStore";
 import { useWorkspaceStore } from "@/stores/workspaceStore";
 import { useWorkspaceSessionStore } from "@/stores/workspaceSessionStore";
-import { buildTabulatorColumns, createGrid } from "@/grid/createGrid";
+import { buildTabulatorColumns, createGrid, ROW_NUMBER_FIELD } from "@/grid/createGrid";
 import type { CellEditedHandler, CellValidationErrorHandler, RelationLookupGridContext } from "@/grid/createGrid";
 import type { ColumnEditSchema, ColumnSchema, LookupValueProvenance, NormalizedRelationDescriptor, TablePage } from "@/contracts";
 import type { FilterExpression, GroupCondition, SortCondition } from "@/contracts";
@@ -99,6 +99,10 @@ export interface UseTabulatorOptions {
    * `mutationService.updateCell`.
    */
   readonly onCellEdited?: CellEditedHandler;
+  /** A navigation target can own record actions without a user-created cell range. */
+  readonly hasLocatedRow?: () => boolean;
+  /** Keep the grid and its layout, but withdraw a retired page including its default range. */
+  readonly suspendRows?: () => boolean;
   /** Reports the latest Tabulator range so multi-cell history can be disabled. */
   readonly onRangeSelectionChanged?: (selection: {
     readonly rowKeys: readonly (string | number)[];
@@ -183,6 +187,7 @@ export function useTabulator(
   // fresh internal ref (historical behavior).
   const tabulator = options?.tabulator ?? ref<TabulatorFull | null>(null);
   const dataApplying = ref(false);
+  const gridRows = computed(() => options?.suspendRows?.() ? [] : store.allRows);
   const appliedRows = shallowRef<ReadonlyArray<Record<string, unknown>> | null>(null);
   const renderedGrid = computed(() => appliedRows.value && sameRows(appliedRows.value, store.allRows)
     ? tabulator.value : null);
@@ -212,6 +217,7 @@ export function useTabulator(
   let currentOnCellEdited: CellEditedHandler | undefined = options?.onCellEdited;
   let currentOnRangeSelectionChanged = options?.onRangeSelectionChanged;
   let rangeChangedHandler: ((range: unknown) => void) | null = null;
+  let dataLoadingHandler: ((data: unknown) => void) | null = null;
   let tableBuiltHandler: (() => void) | null = null;
   let viewQueryHandler: (() => void) | null = null;
   let presentationChangedHandler: (() => void) | null = null;
@@ -233,6 +239,9 @@ export function useTabulator(
   let selectionContext = 0;
   let renderedSelectionContext = 0;
   let pendingCellRanges: readonly CellRangeSelection[] | null = null;
+  // Tabulator installs a first cell for keyboard navigation. Its deferred rangeChanged
+  // must not select a business record, or be restored as a user's range on refresh.
+  let hasUserRange = false;
 
   // A load generation changes during same-table refreshes; the workspace/table
   // context is the boundary that must never inherit the old cells.
@@ -241,12 +250,57 @@ export function useTabulator(
       () => workspaceSession.sessionEpoch],
     () => {
       selectionContext += 1;
+      hasUserRange = false;
       appliedRows.value = null;
       pendingCellRanges = null;
     },
     { flush: "sync" },
   );
-  const invalidatePendingCellRanges = () => { pendingCellRanges = null; };
+  // Tabulator's cell navigation is bound to the whole table. Let header controls
+  // handle their own keys and let Tab continue through them to the grid body.
+  const keepHeaderNavigation = (event: KeyboardEvent) => {
+    if (event.key.startsWith("Arrow") || ["Home", "End", "Tab"].includes(event.key)) event.stopPropagation();
+  };
+
+  let awaitingKeyMove = false;
+  function prepareKeyboardRange(): boolean {
+    const grid = tabulator.value as unknown as RangeRuntime | null;
+    const range = grid?.getRanges?.().at(-1);
+    if (!grid || !range?.setBounds) return true;
+    // Removing the last range leaves Tabulator with an uninitialized start row.
+    // Anchor only on keyboard intent, before range events can select a record.
+    const row = grid.getRows?.("visible")[0];
+    const column = grid.getColumns?.().find(col => col.getField() !== ROW_NUMBER_FIELD && col.isVisible?.() !== false);
+    const cell = column && row?.getCell?.(column.getField());
+    if (!cell) return false;
+    range.setBounds(cell, cell);
+    // At an edge (e.g. Left in the first column), Tabulator paints the
+    // anchor but emits no rangeChanged. Publish only the final cell.
+    awaitingKeyMove = true;
+    queueMicrotask(() => {
+      if (awaitingKeyMove) rangeChangedHandler?.(range);
+      awaitingKeyMove = false;
+    });
+    return true;
+  }
+
+  const invalidatePendingCellRanges = (event: Event) => {
+    const target = event.target;
+    if (!(target instanceof Element)) return;
+    if (event instanceof KeyboardEvent) {
+      if (event.isComposing || event.defaultPrevented
+        || (target !== gridEl.value && !target.closest(".tabulator-tableholder"))
+        || target.closest("input, textarea, select, button, [contenteditable]")
+        || !(event.key.startsWith("Arrow") || event.key === "Tab")) return;
+      if (!hasUserRange && !prepareKeyboardRange()) {
+        // No navigable cell. Leave the browser's default Tab behaviour intact.
+        event.stopPropagation();
+        return;
+      }
+    } else if (!target.closest(".tabulator-cell")) return;
+    pendingCellRanges = null;
+    hasUserRange = true;
+  };
   watch(gridEl, (host, previous) => {
     for (const event of ["pointerdown", "keydown"]) {
       previous?.removeEventListener(event, invalidatePendingCellRanges, true);
@@ -301,8 +355,9 @@ export function useTabulator(
     [() => gridEl.value, () => store.pages.length],
     ([el, pageCount]) => {
       if (!el || tabulator.value || pageCount === 0) return;
-      const firstPage = store.pages[0];
-      if (!firstPage) return;
+      const page = store.pages[0];
+      if (!page) return;
+      const firstPage = options?.suspendRows?.() ? { ...page, rows: [] } : page;
       tabulator.value = createGrid(el, firstPage, {
         editSchema: store.editSchema,
         onCellEdited: (rk, col, old, nw, digest) =>
@@ -322,7 +377,8 @@ export function useTabulator(
         // Tabulator schedules range initialization; a retired range can still
         // emit after a rebuild. Only the currently installed ranges own UI state.
         const ranges = (tabulator.value as unknown as RangeRuntime | null)?.getRanges?.() ?? [];
-        if (!ranges.includes(rawRange as (typeof ranges)[number])) return;
+        if (!hasUserRange || !ranges.includes(rawRange as (typeof ranges)[number])) return;
+        awaitingKeyMove = false;
         const range = rawRange as {
           getRows?: () => Array<{ getData: () => Record<string, unknown> }>;
           getColumns?: () => Array<{ getField: () => string }>;
@@ -335,7 +391,23 @@ export function useTabulator(
         currentOnRangeSelectionChanged?.({ rowKeys, fields });
       };
       eventGrid.on?.("rangeChanged", rangeChangedHandler);
+      // A remote header sort/filter clears the rows before the store query runs.
+      // Capture keys while the old range still exists, and retire its actions now.
+      dataLoadingHandler = (data) => {
+        // Replaying the saved sort and header filters also emits null, then
+        // restores the very same rows. No user query has taken ownership.
+        if (restoringPresentation) return;
+        const grid = tabulator.value;
+        if (data !== null || !grid || (!hasUserRange && !options?.hasLocatedRow?.())) return;
+        if (hasUserRange) {
+          captureCellRanges(grid);
+          appliedRows.value = null;
+        }
+        currentOnRangeSelectionChanged?.({ rowKeys: [], fields: [] });
+      };
+      eventGrid.on?.("dataLoading", dataLoadingHandler);
       tableBuiltHandler = () => {
+        gridEl.value?.querySelector<HTMLElement>(".tabulator-header")?.addEventListener("keydown", keepHeaderNavigation);
         gridReady = true;
         gridOperationsReady = true;
         finishingTableBuild = true;
@@ -410,10 +482,11 @@ export function useTabulator(
   // skipped when the rows are unchanged from what was last seeded/set
   // (covers the init flush, which embeds the first page's rows via createGrid).
   watch(
-    () => store.allRows,
+    gridRows,
     (rows) => {
       if (!tabulator.value) return;
-      if (!applyingRows && renderedSelectionContext === selectionContext && sameRows(rows, lastSeededRows)) {
+      if (!applyingRows && !pendingCellRanges && renderedSelectionContext === selectionContext
+        && sameRows(rows, lastSeededRows)) {
         queuedRows = null;
         publishRenderedRows();
         return;
@@ -468,6 +541,7 @@ export function useTabulator(
   );
 
   onBeforeUnmount(() => {
+    gridEl.value?.querySelector<HTMLElement>(".tabulator-header")?.removeEventListener("keydown", keepHeaderNavigation);
     pendingCellRanges = null;
     for (const event of ["pointerdown", "keydown"]) {
       gridEl.value?.removeEventListener(event, invalidatePendingCellRanges, true);
@@ -486,6 +560,7 @@ export function useTabulator(
     const eventGrid = retiringGrid as unknown as {
       off?: (event: string, handler: (...args: unknown[]) => void) => void;
     } | null;
+    if (dataLoadingHandler) eventGrid?.off?.("dataLoading", dataLoadingHandler);
     if (tableBuiltHandler) eventGrid?.off?.("tableBuilt", tableBuiltHandler);
     if (viewQueryHandler) {
       eventGrid?.off?.("dataSorted", viewQueryHandler);
@@ -530,7 +605,26 @@ export function useTabulator(
     lastViewQuerySignature = JSON.stringify(captureRuntimeQuery(grid));
   }
 
-  return { tabulator, dataApplying, renderedGrid, clearHeaderFilterForMenu };
+  return {
+    tabulator, dataApplying, renderedGrid, clearHeaderFilterForMenu, preserveSelection, syncUserRange, clearUserRange,
+  };
+
+  // View changes also rebuild columns and data outside the schema/row queues.
+  async function preserveSelection(update: () => Promise<void>): Promise<void> {
+    const grid = tabulator.value;
+    if (!grid || restoringPresentation) return update();
+    const selection = captureCellRanges(grid);
+    await update();
+    restoreCellRanges(grid, selection);
+  }
+
+  function syncUserRange(): void {
+    const range = tabulator.value?.getRanges().at(-1);
+    if (!range) return;
+    pendingCellRanges = null;
+    hasUserRange = true;
+    rangeChangedHandler?.(range);
+  }
 
   function publishRenderedRows(): void {
     // A store page is not yet a Tabulator page while rows are queued behind
@@ -684,7 +778,7 @@ export function useTabulator(
             restoreCellRanges(grid, cellRanges);
           }
         } catch {
-          queuedRows = store.allRows;
+          queuedRows = gridRows.value;
         }
       }
     })();
@@ -698,11 +792,23 @@ export function useTabulator(
     publishRenderedRows();
   }
 
-  function retireDomSelectionBeforeColumnRefresh(): void {
+  function clearUserRange(): void {
+    // Retire both the visible range and any snapshot waiting for the next
+    // rows or layout. Neither belongs to the incoming view.
+    hasUserRange = false;
+    pendingCellRanges = null;
+    removeGridRanges();
+  }
+
+  function removeGridRanges(): void {
     const ranges = (tabulator.value as unknown as {
       getRanges?: () => Array<{ remove?: () => void }>;
     } | null)?.getRanges?.() ?? [];
-    for (const range of ranges) range.remove?.();
+    for (const range of [...ranges]) range.remove?.();
+  }
+
+  function retireDomSelectionBeforeColumnRefresh(): void {
+    removeGridRanges();
     const host = gridEl.value;
     if (!host) return;
     const active = document.activeElement;
@@ -712,8 +818,11 @@ export function useTabulator(
   }
 
   function captureCellRanges(grid: TabulatorFull): readonly CellRangeSelection[] | null {
+    const selected = hasUserRange;
+    hasUserRange = false;
     if (renderedSelectionContext !== selectionContext) return null;
     if (pendingCellRanges) return pendingCellRanges;
+    if (!selected) return null;
     const ranges = (grid as unknown as RangeRuntime).getRanges?.() ?? [];
     const selections = ranges.map(range => ({
       rowKeys: (range.getRows?.() ?? []).flatMap(row => {
@@ -752,7 +861,10 @@ export function useTabulator(
       return start && end ? [{ start, end, selection }] : [];
     });
     pendingCellRanges = null;
-    if (bounds.length === 0) return;
+    if (bounds.length === 0) {
+      currentOnRangeSelectionChanged?.({ rowKeys: [], fields: [] });
+      return;
+    }
     const existing = runtime.getRanges?.() ?? [];
     // addRange(start, end) defers its bounds in Tabulator. Create it without
     // bounds, then use the public component synchronously so no delayed bounds
@@ -763,6 +875,8 @@ export function useTabulator(
       const range = existing[index] ?? runtime.getRanges?.().at(-1);
       range?.setBounds?.(bound.start, bound.end);
     });
+    // setBounds can emit intermediate ranges while the grid is being restored.
+    hasUserRange = true;
     currentOnRangeSelectionChanged?.(bounds.at(-1)!.selection);
   }
 
