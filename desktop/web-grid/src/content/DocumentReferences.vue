@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from "vue";
+import { computed, onBeforeUnmount, ref, shallowRef, watch } from "vue";
 import { NButton } from "naive-ui";
 import type { RecordDocumentReference } from "@/contracts/generated/workbench";
 import { t } from "@/i18n";
@@ -10,7 +10,8 @@ import { useContentModelService } from "./contentModelService";
 import { hasFollowMimeMismatch, linkVersions, supportsLinkContent } from "./linkVersions";
 
 const props = defineProps<{
-  entry: DocumentEntry;
+  documentId: string;
+  entry: DocumentEntry | null;
   workspaceScope: string;
   revisionTree?: FileRevisionTreeProjection | null;
   referencePage?: ReferencePageAnchor | null;
@@ -21,7 +22,7 @@ const pageSize = 20;
 const offset = ref(0);
 const total = ref(0);
 const items = shallowRef<readonly RecordDocumentReference[]>([]);
-const versions = computed(() => linkVersions(items.value, () => props.entry, () => props.revisionTree));
+const versions = computed(() => linkVersions(items.value, () => props.entry ?? undefined, () => props.revisionTree));
 const loading = ref(false);
 const failure = ref<string | null>(null);
 // A return anchor marks exactly one freshly read row. Any later read clears
@@ -39,7 +40,7 @@ function anchorOffset(value: number): number {
 }
 
 function pageAnchor({ linkId, tableId, recordId }: RecordDocumentReference["link"]): ReferencePageAnchor {
-  return { workspaceScope: props.workspaceScope, documentId: props.entry.documentId, linkId, tableId, recordId, offset: offset.value };
+  return { workspaceScope: props.workspaceScope, documentId: props.documentId, linkId, tableId, recordId, offset: offset.value };
 }
 
 // The names are a read-time plain-text projection. Blank or malformed values
@@ -75,7 +76,7 @@ async function readPage(nextOffset: number, anchor?: ReferencePageAnchor): Promi
   moved.value = false;
   let loaded = false;
   try {
-    const page = await service.listLinksByDocument({ documentId: props.entry.documentId, offset: nextOffset, limit: pageSize });
+    const page = await service.listLinksByDocument({ documentId: props.documentId, offset: nextOffset, limit: pageSize });
     if (request !== generation) return;
     if (nextOffset > 0 && nextOffset >= page.total) {
       // A concurrent unlink may have removed the last page.
@@ -95,39 +96,42 @@ async function readPage(nextOffset: number, anchor?: ReferencePageAnchor): Promi
   }
   // Only a page that was actually read may settle an anchor; a failed read
   // keeps the read error and must not claim the link moved.
-  if (loaded && anchor) void settle(anchor);
+  if (loaded && anchor) settle(anchor);
 }
 
 // The anchored page is reread, never restored from memory. The mark goes to
 // the exact link only when this read still contains it; otherwise the reader
 // is told once that its position changed and no other link borrows the mark.
-async function settle({ linkId, documentId, tableId, recordId }: ReferencePageAnchor): Promise<void> {
+function settle({ linkId, documentId, tableId, recordId }: ReferencePageAnchor): void {
   if (!items.value.some(({ link }) => link.linkId === linkId && link.documentId === documentId
     && link.tableId === tableId && link.recordId === recordId)) {
     moved.value = true;
     return;
   }
   currentLinkId.value = linkId;
-  await nextTick();
-  const container = section.value;
-  const row = container?.querySelector<HTMLElement>('[aria-current="true"]');
-  if (!container || !row || currentLinkId.value !== linkId) return;
+}
+
+// A read can finish before the material's new grant lets us render the list.
+watch([section, currentLinkId], ([container, linkId]) => {
+  if (!container || !linkId) return;
+  const row = container.querySelector<HTMLElement>('[aria-current="true"]');
+  if (!row) return;
   // Scroll only the list container so the row is visible; focus stays put.
   const bounds = container.getBoundingClientRect();
   const target = row.getBoundingClientRect();
   if (target.top < bounds.top) container.scrollTop += target.top - bounds.top;
   else if (target.bottom > bounds.bottom) container.scrollTop += target.bottom - bounds.bottom;
-}
+}, { flush: "post" });
 
 // Retire an in-flight read the moment the context changes, before any render.
-watch([() => props.workspaceScope, () => props.entry.documentId], () => { generation += 1; }, { flush: "sync" });
+watch([() => props.workspaceScope, () => props.documentId], () => { generation += 1; }, { flush: "sync" });
 // Props settle together here: a return that changes the document and the
 // anchor in one update reads the anchored page once instead of a wasted first page.
-watch([() => props.workspaceScope, () => props.entry.documentId, () => props.referencePage], () => {
+watch([() => props.workspaceScope, () => props.documentId, () => props.referencePage], () => {
   items.value = [];
   total.value = 0;
   const anchor = props.referencePage;
-  if (anchor && anchor !== appliedAnchor && anchor.workspaceScope === props.workspaceScope && anchor.documentId === props.entry.documentId) {
+  if (anchor && anchor !== appliedAnchor && anchor.workspaceScope === props.workspaceScope && anchor.documentId === props.documentId) {
     appliedAnchor = anchor;
     void readPage(anchorOffset(anchor.offset), anchor);
     return;
@@ -138,7 +142,7 @@ onBeforeUnmount(() => { generation += 1; });
 </script>
 
 <template>
-  <section ref="section" class="document-references" :aria-label="t('recordLinks.references')" data-testid="document-references">
+  <section v-if="entry" ref="section" class="document-references" :aria-label="t('recordLinks.references')" data-testid="document-references">
     <p v-if="moved" role="status" class="reference-moved" data-testid="document-reference-moved">{{ t("recordLinks.referenceMoved") }}</p>
     <p v-if="loading" role="status">{{ t("recordLinks.loading") }}</p>
     <p v-else-if="failure" role="alert" data-testid="document-references-error">{{ t("recordLinks.readFailed") }} {{ failure }}</p>

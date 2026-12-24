@@ -118,13 +118,17 @@ const confirmedReturnPage = computed(() => {
   if ((props.locatingFile || locatingMaterial.value) && props.confirmedDocumentId !== page?.documentId) return null;
   return page;
 });
-const locatedEntry = computed(() => {
+const confirmedMaterialId = computed(() => {
   const target = materialTarget.value;
   const entry = store.primaryEntry;
-  if (!target) return entry;
-  if (store.renewingGrants || store.listPhase !== "ready" || entry?.documentId !== target.documentId ||
-      entry.status !== "active" || !entry.capabilities.includes("history")) return null;
-  return entry;
+  if (!target || props.confirmedDocumentId !== target.documentId || props.sourceRevisionId !== target.revisionId ||
+      entry?.documentId !== target.documentId || entry.status !== "active" ||
+      !entry.capabilities.includes("history")) return null;
+  return target.documentId;
+});
+const locatedEntry = computed(() => {
+  if (locatingMaterial.value && (!confirmedMaterialId.value || store.renewingGrants || store.listPhase !== "ready")) return null;
+  return store.primaryEntry;
 });
 const refreshButton = ref<InstanceType<typeof NButton> | null>(null);
 const replacingGrants = computed(() => store.renewingGrants && store.listPending);
@@ -169,9 +173,10 @@ function renewGrants(documentId?: string, revisionId?: string): void {
   store.renewingGrants = true;
   if (documentId && revisionId) {
     cancelPendingQuery();
-    if (!materialTarget.value) retireReturn();
+    const retry = materialTarget.value?.documentId === documentId && materialTarget.value.revisionId === revisionId;
+    if (!retry) retireReturn();
     materialTarget.value = { documentId, revisionId };
-    store.beginLoad();
+    store.beginLoad({ clearPage: !retry });
     emit("locateMaterial", documentId, revisionId);
   } else emit("refreshDocuments");
 }
@@ -765,6 +770,7 @@ watch(
         :entry="locatedEntry"
         :active-tab="store.inspectorTab"
         :history-only="locatingMaterial"
+        :renewing-material-id="locatingPending ? confirmedMaterialId : null"
         :busy="protection.busyOperation !== null"
         :workspace-scope="props.workspaceScope"
         :reference-page="confirmedReturnPage"

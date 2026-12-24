@@ -19,6 +19,7 @@ const props = defineProps<{
   entry: DocumentEntry | null;
   activeTab: InspectorTab;
   historyOnly?: boolean;
+  renewingMaterialId?: string | null;
   busy: boolean;
   workspaceScope?: string | null;
   readOnly?: boolean;
@@ -61,11 +62,14 @@ watch(() => props.workspaceScope, () => {
   materialAnchor.value = null;
   referencesPage.value = null;
 }, { flush: "sync" });
+// A confirmed material temporarily hides its entry during grant renewal.
+// Keep the live link reader (including any manual paging), never the grant.
+const referenceDocumentId = computed(() => props.entry?.documentId ?? props.renewingMaterialId);
 // A new grant for the same file must not reopen an explicitly closed list.
 // Deselecting the file retires its page even when the child is unmounted.
 let consumedPage: ReferencePageAnchor | null = null;
 watch(
-  [() => props.referencePage, () => props.workspaceScope, () => props.entry?.documentId],
+  [() => props.referencePage, () => props.workspaceScope, referenceDocumentId],
   ([anchor, scope, documentId]) => {
     if (!anchor || anchor.workspaceScope !== scope || anchor.documentId !== documentId) {
       referencesPage.value = null;
@@ -165,7 +169,7 @@ async function moveTab(event: KeyboardEvent, currentTab: InspectorTab): Promise<
       </button>
     </div>
 
-    <MaterialGroups v-if="materialAnchor && workspaceScope" :key="workspaceScope"
+    <MaterialGroups v-if="materialAnchor && workspaceScope" :key="'materials:' + workspaceScope"
       :anchor="materialAnchor" :selection="entry" :read-only="readOnly"
       @close="refresh => { materialAnchor = null; if (refresh) emit('refreshDocuments'); }"
       @locate="(doc, revision) => { materialAnchor = null; emit('locateMaterial', doc, revision); }" />
@@ -175,26 +179,26 @@ async function moveTab(event: KeyboardEvent, currentTab: InspectorTab): Promise<
       <p>{{ t("files.inspector.emptyHint") }}</p>
     </div>
 
-    <template v-else>
-      <header class="inspector-heading">
-        <strong :title="entry.displayName">{{ entry.displayName }}</strong>
-        <small>{{ entry.versionLabel ?? t("files.authority.workspace") }}</small>
-        <div v-if="workspaceScope || entry.capabilities.includes('inlinePreview')" class="inspector-links">
-          <NButton v-if="entry.capabilities.includes('inlinePreview') && effectiveTab === 'preview'" size="tiny"
-            @click="emit('preview', entry)">{{ t(entry.capabilities.includes("preview") ? "files.preview.system" : "files.preview.expand") }}</NButton>
-          <template v-if="workspaceScope">
+    <header v-else class="inspector-heading">
+      <strong :title="entry.displayName">{{ entry.displayName }}</strong>
+      <small>{{ entry.versionLabel ?? t("files.authority.workspace") }}</small>
+      <div v-if="workspaceScope || entry.capabilities.includes('inlinePreview')" class="inspector-links">
+        <NButton v-if="entry.capabilities.includes('inlinePreview') && effectiveTab === 'preview'" size="tiny"
+          @click="emit('preview', entry)">{{ t(entry.capabilities.includes("preview") ? "files.preview.system" : "files.preview.expand") }}</NButton>
+        <template v-if="workspaceScope">
           <NButton size="tiny" data-testid="document-references-toggle" :aria-expanded="referencesExpanded"
             @click="toggleReferences">{{ t("recordLinks.references") }}</NButton>
           <NButton size="tiny" data-testid="material-groups-toggle" aria-haspopup="dialog" :aria-expanded="!!materialAnchor"
             @click="materialAnchor = { documentId: entry.documentId, relativePath: entry.relativePath }">{{ t("materials.title") }}</NButton>
-          </template>
-        </div>
-      </header>
-      <DocumentReferences v-if="referencesExpanded && workspaceScope"
-        :key="workspaceScope" :entry="entry" :revision-tree="revisionTree" :workspace-scope="workspaceScope"
-        :reference-page="referencesPage"
-        @locate-record="(tableId, recordId, anchor) => emit('locateRecord', tableId, recordId, anchor)" />
+        </template>
+      </div>
+    </header>
+    <DocumentReferences v-if="referencesExpanded && workspaceScope && referenceDocumentId"
+      :key="workspaceScope" :entry="entry" :revision-tree="revisionTree" :workspace-scope="workspaceScope"
+      :document-id="referenceDocumentId" :reference-page="referencesPage"
+      @locate-record="(tableId, recordId, anchor) => emit('locateRecord', tableId, recordId, anchor)" />
 
+    <template v-if="entry">
       <div
         v-if="!['available', 'remote'].includes(entry.availability)
           && effectiveTab !== 'history'"
