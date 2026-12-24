@@ -98,9 +98,12 @@ type RecordDocumentLinkListResult struct {
 }
 
 type RecordDocumentReference struct {
-	Link            RecordDocumentLink `json:"link"`
-	Revision        string             `json:"revision"`
-	RecordAvailable bool               `json:"recordAvailable"`
+	Link             RecordDocumentLink `json:"link"`
+	Revision         string             `json:"revision"`
+	RecordAvailable  bool               `json:"recordAvailable"`
+	TableDisplayName *string            `json:"tableDisplayName,omitempty"`
+	RecordTitle      *string            `json:"recordTitle,omitempty"`
+	RecordSummary    *string            `json:"recordSummary,omitempty"`
 }
 
 type RecordDocumentLinkByDocumentRequest struct {

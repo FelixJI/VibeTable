@@ -100,6 +100,9 @@ export interface RecordDocumentReference {
   readonly link: RecordDocumentLink;
   readonly revision: string;
   readonly recordAvailable: boolean;
+  readonly tableDisplayName?: string | null;
+  readonly recordTitle?: string | null;
+  readonly recordSummary?: string | null;
 }
 
 export interface RecordDocumentLinkByDocumentRequest {

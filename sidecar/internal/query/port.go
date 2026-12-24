@@ -11,6 +11,8 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/pocketbase/dbx"
@@ -589,21 +591,62 @@ func (port *Port) ReadRows(
 // ExistingRowIDs reads only primary keys, respecting the same archive policy as
 // ReadRows. Callers can batch checks using their transaction's app handle.
 func (port *Port) ExistingRowIDs(ctx context.Context, tableID string, rowIDs []string) (map[string]bool, error) {
-	if err := port.validateConfigured(); err != nil {
+	labels, err := port.ReadRowLabels(ctx, tableID, rowIDs, nil)
+	if err != nil {
 		return nil, err
+	}
+	found := make(map[string]bool, len(labels.ByID))
+	for id := range labels.ByID {
+		found[id] = true
+	}
+	return found, nil
+}
+
+// RowLabelProjection describes the only fields eligible for a reference preview.
+// An empty field means no label is available. The primary key is always authoritative.
+type RowLabelProjection struct {
+	TableName      string
+	Title, Summary v2.FieldDefinition
+}
+
+type RowLabelFields struct {
+	TitleID, SummaryID string
+}
+
+const RowLabelLimit = 160
+
+type RowLabel struct {
+	Title, Summary string
+}
+
+type RowLabels struct {
+	TableName string
+	ByID      map[string]RowLabel
+}
+
+// ReadRowLabels reads labels and availability in the caller's transaction. nil
+// fields requests a keys-only check, without reading any display metadata.
+func (port *Port) ReadRowLabels(ctx context.Context, tableID string, rowIDs []string, fields *RowLabelFields) (RowLabels, error) {
+	if err := port.validateConfigured(); err != nil {
+		return RowLabels{}, err
 	}
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return RowLabels{}, err
 	}
 	if len(rowIDs) == 0 {
-		return map[string]bool{}, nil
+		return RowLabels{ByID: map[string]RowLabel{}}, nil
 	}
 	if len(rowIDs) > maxInValues {
-		return nil, productError("query.rows.limit", "rowIds", "at most 200 row ids are allowed", nil)
+		return RowLabels{}, productError("query.rows.limit", "rowIds", "at most 200 row ids are allowed", nil)
 	}
 	var descriptor TableDescriptor
+	var labels RowLabelProjection
 	var err error
 	if source, ok := port.source.(interface {
+		DescribeRowLabels(context.Context, core.App, string, RowLabelFields) (TableDescriptor, RowLabelProjection, error)
+	}); fields != nil && ok {
+		descriptor, labels, err = source.DescribeRowLabels(ctx, port.app, tableID, *fields)
+	} else if source, ok := port.source.(interface {
 		DescribeProjectionTable(context.Context, core.App, string, []string) (TableDescriptor, v2.SchemaSnapshot, error)
 	}); ok {
 		descriptor, _, err = source.DescribeProjectionTable(ctx, port.app, tableID, nil)
@@ -611,11 +654,30 @@ func (port *Port) ExistingRowIDs(ctx context.Context, tableID string, rowIDs []s
 		descriptor, err = port.describe(ctx, port.app, tableID)
 	}
 	if err != nil {
-		return nil, port.mapDescribeError(err)
+		return RowLabels{}, port.mapDescribeError(err)
 	}
 	primaryKey := descriptor.PrimaryKey
 	descriptor.ProjectionFields = []string{primaryKey}
-	descriptor.PresenceFields = nil
+	presence := descriptor.PresenceFields
+	descriptor.PresenceFields = map[string]string{}
+	columns := []string{quote(primaryKey)}
+	for _, field := range []v2.FieldDefinition{labels.Title, labels.Summary} {
+		name := field.Identity.PhysicalName
+		if name == "" || slices.Contains(descriptor.ProjectionFields, name) {
+			continue
+		}
+		descriptor.ProjectionFields = append(descriptor.ProjectionFields, name)
+		column := quote(name)
+		// Bound long editor values before materializing a page in the driver.
+		if descriptor.Fields[name].Type == FieldTypeText && field.Select == nil {
+			column = fmt.Sprintf("substr(%s, 1, %d) AS %s", column, RowLabelLimit+1, column)
+		}
+		columns = append(columns, column)
+		if flag := presence[name]; flag != "" {
+			descriptor.PresenceFields[name] = flag
+			columns = append(columns, quote(presenceAlias(name)))
+		}
+	}
 	values := make([]any, len(rowIDs))
 	for i, id := range rowIDs {
 		values[i] = id
@@ -625,17 +687,40 @@ func (port *Port) ExistingRowIDs(ctx context.Context, tableID string, rowIDs []s
 		Limit:   len(values),
 	})
 	if err != nil {
-		return nil, err
+		return RowLabels{}, err
 	}
-	rows, err := readQueryRows(ctx, port.app, compiled.SQL, compiled.Params, descriptor)
+	sql := compiled.SQL
+	if len(columns) > 1 {
+		sql = "SELECT " + strings.Join(columns, ", ") + " FROM (" + sql + ")"
+	}
+	rows, err := readQueryRows(ctx, port.app, sql, compiled.Params, descriptor)
 	if err != nil {
-		return nil, err
+		return RowLabels{}, err
 	}
-	found := make(map[string]bool, len(rows))
+	result := RowLabels{TableName: labels.TableName, ByID: make(map[string]RowLabel, len(rows))}
 	for _, row := range rows {
-		found[fmt.Sprint(row[primaryKey])] = true
+		result.ByID[fmt.Sprint(row[primaryKey])] = RowLabel{
+			Title:   labelValue(row, labels.Title),
+			Summary: labelValue(row, labels.Summary),
+		}
 	}
-	return found, nil
+	return result, nil
+}
+
+func labelValue(row map[string]any, field v2.FieldDefinition) string {
+	value, ok := relationLabelScalar(row[field.Identity.PhysicalName])
+	if !ok {
+		return ""
+	}
+	if field.Select != nil {
+		for _, option := range field.Select.Options {
+			if option.State == v2.OptionActive && option.OptionID == value {
+				return option.Label
+			}
+		}
+		return ""
+	}
+	return fmt.Sprint(value)
 }
 
 func (port *Port) Aggregate(

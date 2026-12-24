@@ -4,6 +4,7 @@ import { createHostBridge, type HostBridge, type WebViewLike } from "@/bridge/ho
 import type {
   RecordDocumentLinkByDocumentRequest, RecordDocumentLinkByDocumentResult, RecordDocumentReference,
 } from "@/contracts/generated/workbench";
+import { setLocale } from "@/i18n";
 import { setHostBridgeForTesting } from "@/services/bridgeContext";
 import type { DocumentEntry } from "@/stores/documentWorkspaceStore";
 import DocumentInspector from "./DocumentInspector.vue";
@@ -15,13 +16,17 @@ const entry: DocumentEntry = {
   effectiveRevisionCreatedAt: "2026-08-12T00:00:00Z", formalVersion: 1, status: "active", capabilities: [],
 };
 
-function reference(linkId: string, overrides: Partial<RecordDocumentReference["link"]> = {}, recordAvailable = true): RecordDocumentReference {
+type ReferenceContext = Pick<RecordDocumentReference, "tableDisplayName" | "recordTitle" | "recordSummary">;
+function reference(
+  linkId: string, overrides: Partial<RecordDocumentReference["link"]> = {}, recordAvailable = true,
+  context: Partial<ReferenceContext> = {},
+): RecordDocumentReference {
   return {
     link: {
       contractVersion: "1.0", linkId, tableId: "articles", recordId: "r1",
       documentId: entry.documentId, role: "reference", order: 0, ...overrides,
     },
-    revision: `revision-${linkId}`, recordAvailable,
+    revision: `revision-${linkId}`, recordAvailable, ...context,
   };
 }
 
@@ -33,6 +38,7 @@ const mountInspector = () => mount(DocumentInspector, {
 describe("DocumentInspector record references", () => {
   afterEach(() => {
     setHostBridgeForTesting(null);
+    setLocale("zh-CN");
     vi.unstubAllGlobals();
     vi.useRealTimers();
     vi.restoreAllMocks();
@@ -203,6 +209,108 @@ describe("DocumentInspector record references", () => {
     pending[0]!({ items: [reference("older-same-document")], total: 1 });
     await flushPromises();
     expect(wrapper.findAll(selector("document-reference")).map(row => row.attributes("data-link-id"))).toEqual(["current"]);
+    wrapper.unmount();
+  });
+
+  it("shows the table name, record title and a non-duplicate summary while same-name records stay distinguishable", async () => {
+    const items = [
+      reference("one", {}, true, { tableDisplayName: "文章", recordTitle: "2026 年度预算", recordSummary: "第三季度预算修订说明" }),
+      reference("two", { recordId: "r2", role: "source" }, true, { tableDisplayName: "文章", recordTitle: "2026 年度预算", recordSummary: "2026 年度预算" }),
+      reference("three", { recordId: "r3" }, true, { tableDisplayName: "文章", recordTitle: "2026 年度预算", recordSummary: " \n " }),
+      reference("legacy", { recordId: "r4" }),
+      reference("blank", { recordId: "r5" }, true, { tableDisplayName: "\n", recordTitle: "", recordSummary: null }),
+      reference("missing", { tableId: "other", recordId: "deleted" }, false,
+        { tableDisplayName: "旧表", recordTitle: "过期标题", recordSummary: "过期摘要" }),
+    ];
+    const request = vi.fn(async () => ({ items, total: items.length }));
+    setHostBridgeForTesting({ request } as unknown as HostBridge);
+    const wrapper = mountInspector();
+    await wrapper.setProps({ entry: { ...entry, effectiveRevisionId: "33333333-3333-4333-8333-333333333333", versionLabel: "V1" } });
+    await wrapper.get(selector("document-references-toggle")).trigger("click");
+    await flushPromises();
+    const [one, two, three, legacy, blank, missing] = wrapper.findAll(selector("document-reference"));
+    expect(one!.get(selector("document-reference-title")).text()).toBe("2026 年度预算");
+    expect(one!.get(selector("document-reference-table")).text()).toBe("文章 · 引用");
+    expect(one!.get(selector("document-reference-summary")).text()).toBe("第三季度预算修订说明");
+    expect(one!.text()).toContain("跟随当前 · V1");
+    expect(two!.get(selector("document-reference-table")).text()).toBe("文章 · 来源");
+    for (const row of [two!, three!]) expect(row.find(selector("document-reference-summary")).exists()).toBe(false);
+    // Missing or blank context falls back explicitly instead of borrowing a neighbour's value.
+    for (const [row, recordId] of [[legacy!, "r4"], [blank!, "r5"]] as const) {
+      expect(row.get(selector("document-reference-title")).text()).toBe("无标题记录");
+      expect(row.get(selector("document-reference-table")).text()).toBe("表名不可用 · 引用");
+      expect(row.get("details").attributes("open")).toBeDefined();
+      expect(row.findAll("dd").map(value => value.text())).toEqual(["articles", recordId]);
+      expect(row.find(selector("document-reference-summary")).exists()).toBe(false);
+    }
+    // A missing record never shows its last known title or summary and cannot be located.
+    expect(missing!.text()).not.toContain("过期标题");
+    expect(missing!.text()).not.toContain("过期摘要");
+    expect(missing!.get(selector("document-reference-unavailable")).text()).toBe("记录已失效或不可用。");
+    expect(missing!.find(selector("document-reference-summary")).exists()).toBe(false);
+    expect(missing!.get(selector("document-reference-locate")).attributes("disabled")).toBeDefined();
+    expect(request).toHaveBeenCalledTimes(1);
+    await two!.get(selector("document-reference-locate")).trigger("click");
+    expect(wrapper.emitted("locateRecord")).toEqual([["articles", "r2"]]);
+    wrapper.unmount();
+  });
+
+  it("reveals the full table and record IDs on request and refreshes names without per-record requests", async () => {
+    const tableId = "tbl_de32f8ac91df59e4af23";
+    let items = [
+      reference("a", { tableId, recordId: "rec_0123456789abcdef" }, true, { tableDisplayName: "合同", recordTitle: "年度合同" }),
+      reference("b", { tableId, recordId: "rec_fedcba9876543210" }, true, { tableDisplayName: "合同", recordTitle: "年度合同" }),
+    ];
+    const request = vi.fn(async () => ({ items, total: items.length }));
+    setHostBridgeForTesting({ request } as unknown as HostBridge);
+    const wrapper = mountInspector();
+    await wrapper.get(selector("document-references-toggle")).trigger("click");
+    await flushPromises();
+    const [first, second] = wrapper.findAll(selector("document-reference"));
+    expect(first!.get("details").attributes("open")).toBeUndefined();
+    expect(first!.get("summary").text()).toBe("核对 ID");
+    await first!.get("summary").trigger("click");
+    expect(first!.get("details").attributes("open")).toBeDefined();
+    expect(second!.get("details").attributes("open")).toBeUndefined();
+    expect(first!.findAll("dt").map(term => term.text())).toEqual(["表 ID", "记录 ID"]);
+    expect(first!.findAll("dd").map(value => value.text())).toEqual([tableId, "rec_0123456789abcdef"]);
+    expect(second!.findAll("dd").map(value => value.text())).toEqual([tableId, "rec_fedcba9876543210"]);
+    await second!.get(selector("document-reference-locate")).trigger("click");
+    expect(wrapper.emitted("locateRecord")).toEqual([[tableId, "rec_fedcba9876543210"]]);
+
+    items = [reference("a", { tableId, recordId: "rec_0123456789abcdef" }, true,
+      { tableDisplayName: "合同归档", recordTitle: "年度合同（已改名）" })];
+    await wrapper.get(selector("document-references-refresh")).trigger("click");
+    await flushPromises();
+    const renamed = wrapper.get(selector("document-reference"));
+    expect(renamed.get(selector("document-reference-title")).text()).toBe("年度合同（已改名）");
+    expect(renamed.get(selector("document-reference-table")).text()).toBe("合同归档 · 引用");
+    expect(renamed.get(selector("document-reference-ids")).findAll("dd").map(value => value.text()))
+      .toEqual([tableId, "rec_0123456789abcdef"]);
+    expect(request).toHaveBeenCalledTimes(2);
+    wrapper.unmount();
+  });
+
+  it("keeps the read failure retry and localizes the context fallbacks and ID labels in en-US", async () => {
+    setLocale("en-US");
+    const request = vi.fn()
+      .mockRejectedValueOnce(new Error("boom"))
+      .mockResolvedValue({ items: [reference("only", { recordId: "rec_1" })], total: 1 });
+    setHostBridgeForTesting({ request } as unknown as HostBridge);
+    const wrapper = mountInspector();
+    await wrapper.get(selector("document-references-toggle")).trigger("click");
+    await flushPromises();
+    expect(wrapper.get(selector("document-references-error")).text()).toContain("Could not read links.");
+    await wrapper.get(selector("document-references-refresh")).trigger("click");
+    await flushPromises();
+    const row = wrapper.get(selector("document-reference"));
+    expect(row.get(selector("document-reference-title")).text()).toBe("Untitled record");
+    expect(row.get(selector("document-reference-table")).text()).toBe("Table name unavailable · Reference");
+    expect(row.get("summary").text()).toBe("Show IDs");
+    const block = row.get(selector("document-reference-ids"));
+    expect(block.findAll("dt").map(term => term.text())).toEqual(["Table ID", "Record ID"]);
+    expect(block.findAll("dd").map(value => value.text())).toEqual(["articles", "rec_1"]);
+    expect(row.get(selector("document-reference-locate")).text()).toBe("Locate record");
     wrapper.unmount();
   });
 });

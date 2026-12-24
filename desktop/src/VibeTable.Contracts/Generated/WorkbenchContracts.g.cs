@@ -137,6 +137,9 @@ public sealed record RecordDocumentReference
     [JsonRequired, JsonPropertyName("link")] public required RecordDocumentLink Link { get; init; }
     [JsonRequired, JsonPropertyName("revision")] public required string Revision { get; init; }
     [JsonRequired, JsonPropertyName("recordAvailable")] public required bool RecordAvailable { get; init; }
+    [JsonPropertyName("tableDisplayName"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? TableDisplayName { get; init; }
+    [JsonPropertyName("recordTitle"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? RecordTitle { get; init; }
+    [JsonPropertyName("recordSummary"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? RecordSummary { get; init; }
 }
 
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
