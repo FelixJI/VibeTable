@@ -736,7 +736,7 @@ const referenceQueryReady = ref(false);
 const referenceGridTable = ref<string | null>(null);
 // The requested record can differ from the temporary page still on screen.
 let referenceRead: { itemId: string; restoreFrom: string | undefined } | null = null;
-let referenceRestore: { itemId: string; restoreFrom: string } | null = null;
+let referenceRestore: { restoreFrom: string; pending: boolean } | null = null;
 let locationNotice: ReturnType<typeof message.success> | null = null;
 function dismissLocationNotice(): void {
   locationNotice?.destroy();
@@ -1492,7 +1492,7 @@ async function readLocatedRecord(
   // primary-key filter for Lookup projections until the user returns to the view.
   referenceGridTable.value = workspace.currentTable;
   // A second search can supersede a pending restore before the ordinary page arrives.
-  const restoreFrom = mode === "reference" ? itemId : referenceRestore?.itemId ?? referenceRead?.restoreFrom;
+  const restoreFrom = mode === "reference" ? itemId : referenceRestore?.restoreFrom ?? referenceRead?.restoreFrom;
   const read = { itemId, restoreFrom };
   referenceRead = read;
   referenceRestore = null;
@@ -1529,13 +1529,14 @@ function refreshReferencePage(dataOnly: boolean): boolean {
     return false;
   }
   if (referenceRestore) {
-    // Restart the pending normal query against the new data revision.
-    referenceRead = referenceRestore;
-    referenceRestore = null;
-    clearReferenceGrid();
+    // The user already left the one-record page. Retry only the current view,
+    // even if the previous attempt failed while the old row was still visible.
+    if (!lookupProvenance.isLocatingRecord()) restoreOrdinaryPage(referenceRestore.restoreFrom);
   } else if (ui.activeView === "tables") {
-    // Before the first read the pending navigation already waits for the fresh schema.
-    if (referenceRead) requestReferenceRow(table, referenceRead.itemId);
+    // A navigation waiting for its first read already observes the fresh schema.
+    if (referenceRead) void lookupProvenance.dispatch({
+      type: "reference.refresh", source: { collection: table, itemId: referenceRead.itemId },
+    });
   } else {
     clearReferenceGrid();
   }
@@ -1572,7 +1573,7 @@ function locateLinkedDocument(documentId: string, revisionId?: string): void {
 // replaces a pending restore without enabling export of the old single row.
 function clearReferenceGrid(restore = true, query?: TableQuery): boolean {
   void lookupProvenance.dispatch({ type: "reference.retire" });
-  if (restore && referenceRestore && !query) return true;
+  if (restore && referenceRestore?.pending && !query) return true;
   if (referenceGridTable.value === null && referenceRestore === null) return false;
   const restoreFrom = restore ? (referenceRestore ?? referenceRead)?.restoreFrom : undefined;
   clearRecordSelection();
@@ -1590,20 +1591,20 @@ function restoreOrdinaryPage(restoreFrom: string | undefined, query = viewQuery.
     authoritativeLookups.setQueryOverride(undefined);
     return false;
   }
-  const restoration = { itemId: restoreFrom, restoreFrom };
+  const restoration = { restoreFrom, pending: true };
   referenceRestore = restoration;
   authoritativeLookups.setQueryOverride(null);
   const isCurrent = () => referenceRestore === restoration && recordLinkScope.value === scope
     && workspace.currentTable === tableId && referenceGridTable.value === tableId;
   void tableService.reloadCurrentQuery({ query, isCurrent }).then(result => {
     if (!isCurrent()) return;
-    referenceRestore = null;
     if (result !== "applied") {
       // Keep export guarded until a normal page has actually replaced the located row.
-      referenceRead = restoration;
+      restoration.pending = false;
       if (result === "failed") message.warning(t("recordLinks.restoreViewFailed"));
       return;
     }
+    referenceRestore = null;
     referenceGridTable.value = null;
     authoritativeLookups.recordQuery(query);
     authoritativeLookups.setQueryOverride(undefined);

@@ -1409,6 +1409,30 @@ describe("ContentRecordPanel", () => {
     wrapper.unmount();
   });
 
+  it("keeps a recoverable draft without an actionable record during a failed or interrupted refresh", async () => {
+    const request = host({ profile: { profile, revision: "profile-1" } });
+    const wrapper = mountPanel();
+    await flushPromises();
+    const row = wrapper.props("row")!;
+    await wrapper.get('[data-testid="content-edit"]').trigger("click");
+    wrapper.findAllComponents(NInput)[2]!.vm.$emit("update:value", "未保存的验收稿");
+    await wrapper.setProps({ row: null });
+    expect(wrapper.text()).toContain("原记录暂不可用");
+    expect(wrapper.findAllComponents(NInput)[2]!.props("value")).toBe("未保存的验收稿");
+    expect(wrapper.findComponent({ name: "RecordLinkEditor" }).exists()).toBe(false);
+    const save = wrapper.get('[data-testid="content-record-save"]');
+    expect(save.attributes("disabled")).toBeDefined();
+    await save.trigger("click");
+    expect(request.mock.calls.filter(([name]) => name === "mutation.apply")).toEqual([]);
+    await wrapper.setProps({ row: { ...row } });
+    expect(wrapper.get('[data-testid="content-record-save"]').attributes("disabled")).toBeUndefined();
+    expect(wrapper.findAllComponents(NInput)[2]!.props("value")).toBe("未保存的验收稿");
+    await wrapper.setProps({ row: null });
+    await wrapper.setProps({ row: { ...row, rowKey: "r2" } });
+    expect(wrapper.find('[data-testid="content-record-save"]').exists()).toBe(false);
+    wrapper.unmount();
+  });
+
   it("does not rebase the draft onto a changed record or carry it into a different selection", async () => {
     const request = host({ profile: { profile, revision: "profile-1" } });
     const wrapper = mountPanel();
