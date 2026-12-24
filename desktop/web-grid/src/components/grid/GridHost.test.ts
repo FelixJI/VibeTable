@@ -296,7 +296,7 @@ describe("GridHost history selection", () => {
     expect(wrapper.emitted("rowContext")).toBeUndefined();
   });
 
-  it("does not collapse an active multi-cell range back to a single click", async () => {
+  it.each(["click", "contextmenu", "Shift+F10"])("preserves the active multi-cell range on %s", async action => {
     const rowElements = [document.createElement("div"), document.createElement("div")];
     const cells = rowElements.map((rowElement) => {
       const status = document.createElement("div");
@@ -330,8 +330,15 @@ describe("GridHost history selection", () => {
       global: { provide: { [TABULATOR_INJECTION_KEY as symbol]: ref(fakeGrid) } },
     });
     wrapper.get(".grid-host").element.append(...rowElements);
-    cells[0]!.status.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    cells[0]!.status.dispatchEvent(action === "Shift+F10"
+      ? new KeyboardEvent("keydown", { key: "F10", shiftKey: true, bubbles: true })
+      : new MouseEvent(action, { button: action === "click" ? 0 : 2, bubbles: true }));
     await wrapper.vm.$nextTick();
+    if (action !== "click") {
+      expect(wrapper.emitted("rowContext")?.at(-1)).toEqual([expect.objectContaining({
+        rowKey: "row-1", field: "status",
+      })]);
+    }
     expect(wrapper.emitted("selectionChange")).toBeUndefined();
     expect(cells.flatMap(({ status, owner }) => [status, owner])
       .every((cell) => cell.getAttribute("aria-selected") === "true")).toBe(true);

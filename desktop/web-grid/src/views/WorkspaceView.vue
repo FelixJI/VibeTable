@@ -727,6 +727,7 @@ function reportStructuredDialogError(error: unknown): void {
 
 const referenceQueryReady = ref(false);
 const referenceGridTable = ref<string | null>(null);
+let pendingFileRecord: string | null = null;
 let referenceRead: { itemId: string } | null = null;
 let referenceRestore: { itemId: string } | null = null;
 let locationNotice: ReturnType<typeof message.success> | null = null;
@@ -768,6 +769,7 @@ const lookupProvenance = createLookupProvenanceController({
   getGrid: () => gridHost.value?.renderedGrid ?? null,
   getColumns: () => tableStore.schema ?? [],
   markLocated: rowKey => {
+    if (String(rowKey) === pendingFileRecord) pendingFileRecord = null;
     gridHost.value?.markLocatedRow(rowKey);
     onHistorySelection({ scope: "row", rowKey });
   },
@@ -1142,6 +1144,7 @@ function onHistorySelection(payload: {
   rowKey?: string | number;
   field?: string;
 }): void {
+  if (pendingFileRecord !== null) return;
   if (payload.scope === "multiple") {
     // Several cells may share one row. Never reuse the last cell for a range spanning records.
     contentRowKey.value = payload.rowKey ?? null;
@@ -1483,6 +1486,10 @@ function locateDocumentReference(tableId: string, recordId: string): void {
   if (!recordLinkScope.value || ui.activeView !== "files") return;
   // A late restoration of the previous table must not cancel the new preset's navigation.
   clearReferenceGrid(false);
+  // A same-table query keeps rendering the previous page until the requested row arrives.
+  pendingFileRecord = recordId;
+  contentRowKey.value = null;
+  revisionHistory.setSelection({ scope: "table" });
   requestReferenceRow(tableId, recordId);
 }
 
@@ -1540,6 +1547,7 @@ function clearReferenceGrid(restore = true): void {
   const priorRead = referenceRead;
   if (tableId === null && referenceRestore === null) return;
   gridHost.value?.clearLocatedRow();
+  pendingFileRecord = null;
   referenceRead = null;
   referenceRestore = null;
   void lookupProvenance.dispatch({ type: "reference.retire" });

@@ -442,6 +442,8 @@ function resolveKeyboardCell(target: EventTarget | null): LocatedCell | null {
 }
 
 function markSelection(located: LocatedCell): void {
+  // A context menu or editor has its own target. It may leave the selected range intact.
+  if (hasMultiCellRange()) return;
   clearLocatedRow();
   clearSelectionIndicators();
   if (located.field === ROW_NUMBER_FIELD) {
@@ -470,7 +472,7 @@ function onGridClick(event: MouseEvent): void {
   const target = event.target;
   if (!(target instanceof Node)) return;
   const located = locateCell(target);
-  if (located && !hasMultiCellRange()) markSelection(located);
+  if (located) markSelection(located);
 }
 
 function selectionRanges() {

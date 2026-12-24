@@ -5364,13 +5364,30 @@ describe("WorkspaceView", () => {
     const workspace = useWorkspaceStore();
     workspace.setOpened([{ collection: "customers" }, { collection: "orders" }], { customers: "客户", orders: "订单" });
     workspace.selectTable(initialTable);
-    useUiStore().navigate("files");
+    useUiStore().navigate(initialTable === "customers" ? "tables" : "files");
     const wrapper = mountView();
     await flushPromises();
     const schema = (collection: string) => ({ collection, primaryKey: "public_id", columns: [], normalizedRelations: [],
       schemaRevision: "s", permissionRevision: "p", capabilityHash: "c", lookupRevision: "l" });
     useRelationLookupStore().schema = schema(initialTable);
     const viewQuery = useViewQueryStore();
+    const filters = [{ field: "name", operator: "eq" as const, value: "普通记录" }];
+    const sorts = [{ field: "name", direction: "desc" as const }];
+    const savedView = { layout: "table", search: "", columns: [{ name: "name" }], visibleFields: ["name"], filters, sorts };
+    const columns: ColumnSchema[] = [{ name: "name", title: "名称", editable: false, nullable: false, dataType: "text" }];
+    const revision = { databaseSessionId: "session-1", schemaRevision: "s", dataRevision: 1 };
+    if (initialTable === "customers") {
+      useTableStore().setDatasetReady({ table: "customers", columns, revision,
+        rows: [{ rowKey: "ordinary-row", name: "普通记录" }], offset: 0, limit: 500, totalRows: 1, mode: "remote" });
+      await flushPromises();
+      viewQuery.replace("customers", savedView, ["name"]);
+      wrapper.getComponent(GridHost).vm.$emit("selectionChange", { scope: "cell", rowKey: "ordinary-row", field: "name" });
+      await flushPromises();
+      expect(wrapper.getComponent(ContentRecordPanel).props("row")).toMatchObject({ rowKey: "ordinary-row" });
+      expect(wrapper.getComponent(AppToolbar).props("recordDocumentsEnabled")).toBe(true);
+      useUiStore().navigate("files");
+      await flushPromises();
+    }
     const documents = useDocumentWorkspaceStore();
     const documentId = "11111111-1111-4111-8111-111111111111";
     documents.setEntries([{
@@ -5389,17 +5406,6 @@ describe("WorkspaceView", () => {
     }] } });
     await flushPromises();
 
-    const filters = [{ field: "name", operator: "eq" as const, value: "普通记录" }];
-    const sorts = [{ field: "name", direction: "desc" as const }];
-    const savedView = { layout: "table", search: "", columns: [{ name: "name" }], visibleFields: ["name"], filters, sorts };
-    const columns: ColumnSchema[] = [{ name: "name", title: "名称", editable: false, nullable: false, dataType: "text" }];
-    const revision = { databaseSessionId: "session-1", schemaRevision: "s", dataRevision: 1 };
-    if (initialTable === "customers") {
-      useTableStore().setDatasetReady({ table: "customers", columns, revision,
-        rows: [{ rowKey: "ordinary-row", name: "普通记录" }], offset: 0, limit: 500, totalRows: 1, mode: "remote" });
-      await flushPromises();
-      viewQuery.replace("customers", savedView, ["name"]);
-    }
     useRevisionHistoryStore().setSelection({ scope: "cell", itemId: "ordinary-row", field: "name" });
     const selectsBeforeClick = posted.filter(message => message.type === "table.selected").length;
     await wrapper.get('[data-testid="document-reference-locate"]').trigger("click");
@@ -5415,6 +5421,19 @@ describe("WorkspaceView", () => {
     expect(request.payload).toEqual({ table: "customers", query: {
       filters: [{ field: "public_id", operator: "eq", value: "target-row" }], sorts: [], offset: 0, limit: 1,
     } });
+
+
+    // Until the exact result arrives the previous table page can still emit selection events.
+    if (initialTable === "customers") {
+      const toolbar = wrapper.getComponent(AppToolbar);
+      const panel = wrapper.getComponent(ContentRecordPanel);
+      expect(toolbar.props("recordDocumentsEnabled")).toBe(false);
+      expect(panel.props("row")).toBeNull();
+      wrapper.getComponent(GridHost).vm.$emit("selectionChange", { scope: "cell", rowKey: "ordinary-row", field: "name" });
+      await flushPromises();
+      expect(panel.props("row")).toBeNull();
+      expect(toolbar.props("recordDocumentsEnabled")).toBe(false);
+    }
 
     const selected = vi.fn();
     const otherSelected = vi.fn();
