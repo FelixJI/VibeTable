@@ -87,9 +87,12 @@ public sealed class GridRequestControllerTests
         time.Advance(TimeSpan.FromMilliseconds(GridStateCoordinator.QueryDebounceMs));
         await queryRequest.WaitAsync(TimeSpan.FromSeconds(2));
 
-        using var cursor = JsonDocument.Parse("""{"cursor":"opaque-2"}""");
-        Task cursorRequest = controller.DispatchAsync(new RoutedWebRequest(
-            "table.cursorRequested", null, cursor.RootElement, string.Empty));
+        var routed = new List<RoutedWebRequest>();
+        var router = new WebMessageRouter(routed.Add) { IsReady = true };
+        var rejection = router.Route(
+            """{"type":"table.cursorRequested","payload":{"cursor":"opaque-2"}}""");
+        Assert.IsNull(rejection);
+        Task cursorRequest = controller.DispatchAsync(routed.Single());
         time.Advance(TimeSpan.FromMilliseconds(250));
         await cursorRequest.WaitAsync(TimeSpan.FromSeconds(2));
 
