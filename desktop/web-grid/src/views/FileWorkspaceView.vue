@@ -94,7 +94,7 @@ const filtersOpen = ref(resume?.filtersOpen ?? false);
 const filterLogic = ref<"and" | "or">(resume?.logic ?? "and");
 const metadataFilters = ref<readonly FileDocumentFilter[]>(resume?.filters ?? []);
 type ReferenceScope = NonNullable<FileDocumentQuery["referenceState"]> | "all";
-const referenceScope = ref<ReferenceScope>("all");
+const referenceScope = ref<ReferenceScope>(resume?.referenceState ?? "all");
 const referenceOptions = computed(() => [
   { label: t("files.references.all"), value: "all" },
   { label: t("files.references.linked"), value: "linked" },
@@ -397,6 +397,7 @@ function fileOrigin(page: ReferencePageAnchor): FileReferenceOrigin | null {
     page, location, folder: browsingFolder.value, query: store.query, tab: store.inspectorTab,
     filters: metadataFilters.value.map(filter => ({ ...filter })), logic: filterLogic.value,
     filtersOpen: filtersOpen.value, compact: compactView.value,
+    ...(referenceScope.value === "all" ? {} : { referenceState: referenceScope.value }),
   };
 }
 
@@ -684,6 +685,10 @@ watch(
       <strong>{{ t(locatingMaterial ? "materials.location" : "files.location") }}</strong>
       <span v-if="locatedEntry" class="material-path" :title="locatedEntry.relativePath">
         {{ locatedEntry.relativePath }}
+      </span>
+      <span v-if="!locatingMaterial && referenceScope === 'unlinked' && returnPage?.linkId
+        && returnPage.locateCreated && returnPage.documentId === locatedEntry?.documentId" role="status">
+        {{ t("files.references.created") }}
       </span>
     </header>
     <header v-else class="file-toolbar">

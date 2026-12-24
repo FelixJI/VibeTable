@@ -165,6 +165,62 @@ describe("FileWorkspaceView", () => {
     wrapper.unmount();
   });
 
+  it.each(["linked", "unlinked"] as const)("keeps the %s filter across a record round trip", async referenceState => {
+    const store = useDocumentWorkspaceStore();
+    const page = referenceState === "linked" ? fromReference.page
+      : { workspaceScope: "scope:1", documentId: "source", linkId: null, offset: 0 } as const;
+    const resume = { ...fromReference, page, referenceState };
+    const wrapper = mount(FileWorkspaceView, {
+      props: { workspaceScope: "scope:1", resume },
+      global: { stubs: { DocumentReferences: true } },
+    });
+    await flushPromises();
+    expect(wrapper.emitted("intent")![0]![0]).toMatchObject({ query: { referenceState, folder: "A" } });
+    store.setEntries([other(), source("renewed")]);
+    await flushPromises();
+    expect(store.primaryHandle).toBe("renewed");
+    expect(wrapper.emitted("locateSourceFile")).toBeUndefined();
+    const inspector = wrapper.getComponent(DocumentInspector);
+    if (page.linkId) {
+      inspector.vm.$emit("locateRecord", "t", "r23", page);
+      expect(wrapper.emitted("locateRecord")).toEqual([["t", "r23", resume]]);
+    } else {
+      inspector.vm.$emit("chooseRecord", page);
+      expect(wrapper.emitted("chooseRecord")).toEqual([[resume]]);
+    }
+    wrapper.unmount();
+  });
+
+  it("explains a new reference outside the unlinked list and returns to remaining files", async () => {
+    const store = useDocumentWorkspaceStore();
+    const resume = { ...fromReference, referenceState: "unlinked" as const,
+      page: { ...fromReference.page, locateCreated: true } };
+    const wrapper = mount(FileWorkspaceView, {
+      props: { workspaceScope: "scope:1", resume },
+      global: { stubs: { DocumentReferences: true } },
+    });
+    store.setEntries([other()]);
+    await flushPromises();
+    expect(wrapper.emitted("locateSourceFile")).toEqual([[resume]]);
+    await wrapper.setProps({ locatingFile: true });
+    store.setEntries([source("renewed")]);
+    store.selectAt(0);
+    await flushPromises();
+    expect(wrapper.getComponent(DocumentInspector).props("referencePage")).toEqual(resume.page);
+    expect(wrapper.get('[data-testid="file-location"]').text()).toContain("无记录引用");
+    await wrapper.get('[data-testid="file-location-return"]').trigger("click");
+    expect(wrapper.emitted("intent")!.at(-1)![0]).toMatchObject({
+      query: { folder: "A", logic: "or", referenceState: "unlinked" },
+    });
+    await wrapper.setProps({ locatingFile: false });
+    store.setEntries([other()]);
+    await flushPromises();
+    expect(wrapper.emitted("locateSourceFile")).toHaveLength(1);
+    expect(store.primaryEntry).toBeNull();
+    expect(wrapper.get('[data-testid="file-reference-filter"]').text()).toContain("无记录引用");
+    wrapper.unmount();
+  });
+
   it("retires the old grant and a failed return before any unrelated list refresh", async () => {
     const store = useDocumentWorkspaceStore();
     store.setEntries([source("expired")]);

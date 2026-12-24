@@ -240,6 +240,7 @@ export const messages: Record<string, string> = {
   "files.references.all": "不限记录引用",
   "files.references.linked": "有记录引用",
   "files.references.unlinked": "无记录引用",
+  "files.references.created": "已建立关联。返回「无记录引用」后，只显示仍未被引用的文件。",
   "files.filter.toggle": "筛选",
   "files.filter.clear": "清空筛选",
   "files.preview.system": "系统预览",

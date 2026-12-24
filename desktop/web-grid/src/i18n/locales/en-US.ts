@@ -240,6 +240,7 @@ export const messages: Record<string, string> = {
   "files.references.all": "Any reference status",
   "files.references.linked": "Referenced",
   "files.references.unlinked": "Not referenced",
+  "files.references.created": "Link created. Return to “Not referenced” to see only files that still have no references.",
   "files.filter.toggle": "Filters",
   "files.filter.clear": "Clear filters",
   "files.preview.system": "System preview",
