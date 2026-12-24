@@ -6388,6 +6388,59 @@ describe("WorkspaceView", () => {
     expect(useRevisionHistoryStore().selection).toMatchObject({ scope: "row", itemId: "C" });
   });
 
+  it("retires the previous cell range until a failed ordinary query really restores the page", async () => {
+    const { wrapper, queries, returnB, page, posted, emit, refreshOrders } = await startOrderSearch();
+    await returnB();
+    const panel = wrapper.getComponent(ContentRecordPanel);
+    panel.vm.$emit("close");
+    await flushPromises();
+    const grid = wrapper.getComponent(GridHost);
+    const toolbar = wrapper.getComponent(AppToolbar);
+    const previous = { scope: "cell" as const, rowKey: "B", field: "name" };
+    const range = { remove: () => { mockTabulatorRef.current.getRanges = () => []; } };
+    mockTabulatorRef.current.getRanges = () => [range];
+    grid.vm.$emit("selectionChange", previous);
+    await flushPromises();
+    expect(toolbar.props("recordDocumentsEnabled")).toBe(true);
+    posted.length = 0;
+    wrapper.getComponent({ name: "ViewQueryControls" }).vm.$emit("keywordChange", "C");
+    await flushPromises();
+    const failQuery = async () => {
+      const query = queries().at(-1)!;
+      expect(query.payload).toMatchObject({ query: { keyword: "C", limit: 500 } });
+      emit({ type: "operation.failed", requestId: query.requestId,
+        payload: { operation: "query", code: "BACKEND_UNAVAILABLE", message: "查询失败" } });
+      await flushPromises();
+    };
+    await failQuery();
+    expect(panel.props("row")).toBeNull();
+    // A column rebuild can replay the previous range before the new data arrives.
+    grid.vm.$emit("selectionChange", previous);
+    await flushPromises();
+    expect(useRevisionHistoryStore().selection.scope).toBe("table");
+    expect(mockTabulatorRef.current.getRanges()).toHaveLength(0);
+    expect(toolbar.props("recordDocumentsEnabled")).toBe(false);
+    await refreshOrders();
+    expect(queries()).toHaveLength(2);
+    await failQuery();
+    grid.vm.$emit("selectionChange", previous);
+    await flushPromises();
+    expect(panel.props("row")).toBeNull();
+    expect(toolbar.props("recordDocumentsEnabled")).toBe(false);
+    expect(useRevisionHistoryStore().selection.scope).toBe("table");
+    await wrapper.get('[data-testid="document-reference-exit"]').trigger("click");
+    await flushPromises();
+    expect(queries()).toHaveLength(3);
+    emit({ type: "table.pageLoaded", requestId: queries()[2]!.requestId,
+      payload: { ...page, rows: [page.rows[0]!], totalRows: 1 } });
+    await flushPromises();
+    grid.vm.$emit("selectionChange", { ...previous, rowKey: "C" });
+    await flushPromises();
+    expect(panel.props("row")).toMatchObject({ rowKey: "C" });
+    expect(toolbar.props("recordDocumentsEnabled")).toBe(true);
+    expect(useRevisionHistoryStore().selection).toMatchObject({ scope: "cell", itemId: "C", field: "name" });
+  });
+
   it.each(["manual", "background"])("guards export until the ordinary keyword page replaces a searched record on %s retry", async retry => {
     const { wrapper, queries, returnB, page, posted, emit, refreshOrders } = await startOrderSearch();
     await returnB();

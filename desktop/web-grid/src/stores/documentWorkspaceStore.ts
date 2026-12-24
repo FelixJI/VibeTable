@@ -18,6 +18,8 @@ export const useDocumentWorkspaceStore = defineStore("documentWorkspace", () => 
   // A global first page revokes old handles. Keep them for UUID rebinding
   // only, until the complete replacement page is ready.
   const renewingGrants = ref(false);
+  // A partial import can report an operation failure while the list is still being read.
+  const listPending = ref(false);
   const entries = shallowRef<readonly DocumentEntry[]>([]);
   const documentLabels = shallowRef<Readonly<Record<string, string>>>({});
   const nextCursor = ref<string | null>(null);
@@ -357,6 +359,7 @@ export const useDocumentWorkspaceStore = defineStore("documentWorkspace", () => 
   function clear(): void {
     previewFallback.value = null;
     phase.value = "idle";
+    listPending.value = false;
     renewingGrants.value = false;
     entries.value = [];
     documentLabels.value = {};
@@ -372,6 +375,7 @@ export const useDocumentWorkspaceStore = defineStore("documentWorkspace", () => 
 
   return {
     phase,
+    listPending,
     renewingGrants,
     entries,
     documentLabels,

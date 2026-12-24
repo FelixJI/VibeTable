@@ -566,7 +566,7 @@ export function useTabulator(
   }
 
   return {
-    tabulator, dataApplying, renderedGrid, clearHeaderFilterForMenu, preserveSelection, syncUserRange,
+    tabulator, dataApplying, renderedGrid, clearHeaderFilterForMenu, preserveSelection, syncUserRange, clearUserRange,
   };
 
   // View changes also rebuild columns and data outside the schema/row queues.
@@ -752,11 +752,23 @@ export function useTabulator(
     publishRenderedRows();
   }
 
-  function retireDomSelectionBeforeColumnRefresh(): void {
+  function clearUserRange(): void {
+    // Retire both the visible range and any snapshot waiting for the next
+    // rows or layout. Neither belongs to the incoming view.
+    hasUserRange = false;
+    pendingCellRanges = null;
+    removeGridRanges();
+  }
+
+  function removeGridRanges(): void {
     const ranges = (tabulator.value as unknown as {
       getRanges?: () => Array<{ remove?: () => void }>;
     } | null)?.getRanges?.() ?? [];
-    for (const range of ranges) range.remove?.();
+    for (const range of [...ranges]) range.remove?.();
+  }
+
+  function retireDomSelectionBeforeColumnRefresh(): void {
+    removeGridRanges();
     const host = gridEl.value;
     if (!host) return;
     const active = document.activeElement;

@@ -58,8 +58,24 @@ async function mountLeases(rows: typeof leases, hasLocatedRow = () => false) {
   };
   const selection = createTabulatorInteractionAdapter(grid, wrapper.vm.syncUserRange);
   const view = createTabulatorDataSourceViewAdapter(grid.value, wrapper.vm.preserveSelection);
-  return { change, chooseB, grid, host, update, selection, view, restore };
+  return { change, chooseB, grid, host, update, selection, view, restore, clearUserRange: wrapper.vm.clearUserRange };
 }
+
+it.each(["visible", "pending"])("forgets a %s range for a new record choice without disabling the next click", async state => {
+  const { change, chooseB, grid, host, update, clearUserRange } = await mountLeases(leases);
+  await chooseB();
+  if (state === "pending") {
+    host.querySelector<HTMLElement>('.tabulator-col[tabulator-field="title"] .vt-header-title__text')!.click();
+    await vi.waitFor(() => expect(grid.value?.getRows("active")).toHaveLength(0));
+  }
+  clearUserRange();
+  change.mockClear();
+  update([...leases, { rowKey: "lease-d", title: "铺位 D" }]);
+  await vi.waitFor(() => expect(grid.value?.getRows("active")).toHaveLength(4));
+  await flushPromises();
+  expect(change).not.toHaveBeenCalledWith(expect.objectContaining({ rowKeys: ["lease-b"] }));
+  await chooseB();
+});
 
 it("keeps automatic first cells out of record selection when a filtered row returns", async () => {
   const { change, chooseB, grid, update } = await mountLeases([entry]);
