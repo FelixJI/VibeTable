@@ -845,6 +845,186 @@ describe("FileWorkspaceView", () => {
     wrapper.unmount();
   });
 
+  async function cutBatch(firstFolder = "东") {
+    const session = useWorkspaceSessionStore();
+    session.configureCapabilities(["workspace.session.v2", "fileHistory.tree.v2"]);
+    session.activeWorkspaceId = "11111111-1111-4111-8111-111111111111";
+    session.writable = true;
+    const files = [firstFolder + "/说明.TXT", "西/说明.txt", "北/报告.txt"].map((relativePath, n) => entry({
+      documentId: "id-" + n, entryHandle: "file-" + n, effectiveRevisionId: "rev-" + n,
+      displayName: relativePath.split("/")[1]!, relativePath, capabilities: ["unlink"],
+    }));
+    const clipboard = vi.spyOn(useHostBridge(), "request")
+      .mockResolvedValueOnce({ count: 3 }).mockResolvedValue({ count: 1 });
+    const request = vi.fn().mockImplementation(async ({ method, params }) => {
+      if (method === "fileHistory.folders") return { folders: ["归档"] };
+      if (method === "fileHistory.previewMoves") {
+        const targets = files.map(({ documentId }, i) => ({
+          documentId, duplicate: i < 2 && !params.entries[1].targetName,
+          occupied: i === 2 && !params.entries[2].targetName,
+        }));
+        return { targets: targets.reverse() };
+      }
+      if (method === "fileHistory.organize") return { count: 3 };
+      throw Error(method);
+    });
+    setWorkspaceV2UiPort({ request });
+    const store = useDocumentWorkspaceStore();
+    store.setEntries(files);
+    // The transition stub wraps the card. Use the production DOM so the
+    // modal's focus trap can recognize its actual descendants.
+    const wrapper = mount(FileWorkspaceView, {
+      attachTo: document.body, global: { stubs: { transition: false } },
+    });
+    await flushPromises();
+    store.selectAt(0);
+    store.selectAt(2, { range: true });
+    const shortcut = (key: string) => wrapper.trigger("keydown", { key, ctrlKey: true });
+    await shortcut("x");
+    await flushPromises();
+    wrapper.findAllComponents(NSelect).find(s => s.classes().includes("destination-folder"))!.vm.$emit("update:value", "归档");
+    await flushPromises();
+    // The source rows are gone. A later selection must not join the batch.
+    store.setEntries([entry({ documentId: "other", entryHandle: "another", displayName: "说明.txt" })]);
+    store.selectAt(0);
+    await flushPromises();
+    const dialog = () => {
+      const root = document.querySelector('[data-testid="file-move-dialog"]');
+      if (!root) throw Error("missing move review");
+      return new DOMWrapper(root);
+    };
+    const moves = () => request.mock.calls.filter(([message]) => message.method === "fileHistory.organize");
+    const submit = () => new DOMWrapper(document.querySelector<HTMLButtonElement>('[data-testid="file-move-submit"]')!);
+    const correct = async () => {
+      await dialog().get('[data-document-id="id-1"] input').setValue("西岸说明");
+      await dialog().get('[data-document-id="id-2"] input').setValue("入库报告");
+      await vi.waitFor(() => expect(submit().element.disabled).toBe(false));
+    };
+    return { wrapper, session, clipboard, shortcut, request, dialog, moves, submit, correct };
+  }
+
+  it("fixes in-batch collisions and existing names in the original cut, then confirms once", async () => {
+    const { wrapper, shortcut, dialog, moves, submit, correct } = await cutBatch();
+    try {
+      await shortcut("v");
+      await flushPromises();
+      expect(moves()).toHaveLength(0);
+      const first = dialog().get<HTMLInputElement>("input").element;
+      expect(document.activeElement).toBe(first);
+      expect([first.selectionStart, first.selectionEnd]).toEqual([0, first.value.length]);
+      expect(dialog().text()).toContain("归档");
+      expect(dialog().get('[data-document-id="id-0"]').text()).toContain("东/说明.TXT");
+      expect(dialog().get('[data-document-id="id-1"]').text()).toContain("同批重名");
+      expect(dialog().get('[data-document-id="id-2"]').text()).toContain("目标已有同名文件或文件夹");
+      expect(dialog().get('[data-document-id="id-2"]').text()).toContain("归档/报告.txt");
+      expect(submit().element.disabled).toBe(true);
+      await dialog().get('[data-document-id="id-1"] input').setValue("../西岸");
+      expect(dialog().get('[data-document-id="id-1"] input').attributes("aria-invalid")).toBe("true");
+      await correct();
+      submit().element.click();
+      submit().element.click();
+      await flushPromises();
+      expect(moves()).toEqual([[{ method: "fileHistory.organize", params: { folder: "归档", entries: [
+        { documentId: "id-0", expectedRevisionId: "rev-0", expectedPath: "东/说明.TXT" },
+        { documentId: "id-1", expectedRevisionId: "rev-1", expectedPath: "西/说明.txt", targetName: "西岸说明.txt" },
+        { documentId: "id-2", expectedRevisionId: "rev-2", expectedPath: "北/报告.txt", targetName: "入库报告.txt" },
+      ] } }]]);
+      expect(wrapper.find('[data-testid="file-move-review"]').exists()).toBe(false);
+    } finally { wrapper.unmount(); }
+  });
+
+  it("rejects mismatched targets, ignores superseded checks and lets the user cancel and resume", async () => {
+    const { wrapper, shortcut, dialog, request, moves, submit, correct } = await cutBatch();
+    try {
+      const ready = { targets: [0, 1, 2].map(n => ({ documentId: "id-" + n, duplicate: false, occupied: false })) };
+      let release!: (value: typeof ready) => void;
+      request.mockReturnValueOnce(new Promise(r => { release = r; }))
+        .mockResolvedValueOnce({ targets: [ready.targets[0], ready.targets[2], ready.targets[2]] });
+      await shortcut("v");
+      await flushPromises();
+      expect(submit().element.disabled).toBe(true);
+      await dialog().get('[data-document-id="id-1"] input').setValue("分拣");
+      await vi.waitFor(() => expect(dialog().text()).toContain("暂时无法核对"));
+      release(ready);
+      await flushPromises();
+      expect(submit().element.disabled).toBe(true);
+      await dialog().get(".move-refresh").trigger("click");
+      await flushPromises();
+      expect(dialog().text()).toContain("目标已有同名");
+      document.querySelector<HTMLButtonElement>('[data-testid="file-move-cancel"]')!.click();
+      await flushPromises();
+      expect(moves()).toHaveLength(0);
+      await wrapper.get('[data-testid="file-move-review"]').trigger("click");
+      await flushPromises();
+      expect(dialog().text()).toContain("同批重名");
+      await correct();
+      expect(moves()).toHaveLength(0);
+    } finally { wrapper.unmount(); }
+  });
+
+  it("keeps drafts after a late name conflict and discards the old warning after correcting it", async () => {
+    const { wrapper, shortcut, dialog, request, moves, submit, correct } = await cutBatch();
+    try {
+      await shortcut("v");
+      await flushPromises();
+      await correct();
+      request.mockRejectedValueOnce(Object.assign(Error("race"), { code: "filehistory.path_conflict" }))
+        .mockResolvedValueOnce({ targets: [2, 1, 0].map(n => ({
+          documentId: "id-" + n, duplicate: false, occupied: n === 1,
+        })) });
+      await submit().trigger("click");
+      await flushPromises();
+      expect(submit().element.disabled).toBe(true);
+      expect(dialog().text()).toContain("原件未移动");
+      const name = dialog().get<HTMLInputElement>('[data-document-id="id-1"] input');
+      expect(name.element.value).toBe("西岸说明");
+      await name.setValue("西岸确认");
+      expect(submit().element.disabled).toBe(true);
+      await vi.waitFor(() => expect(submit().element.disabled).toBe(false));
+      expect(dialog().text()).not.toContain("原件未移动");
+      await submit().trigger("click");
+      await flushPromises();
+      expect(moves()).toHaveLength(2);
+      expect(moves()[1]?.[0].params.entries.map((e: { targetName?: string }) => e.targetName))
+        .toEqual([undefined, "西岸确认.txt", "入库报告.txt"]);
+    } finally { wrapper.unmount(); }
+  });
+
+  it("reports only documents that changed location while checking every member of the cut", async () => {
+    const { wrapper, shortcut, dialog, moves, submit, correct } = await cutBatch("归档");
+    try {
+      await shortcut("v");
+      await flushPromises();
+      await correct();
+      expect(dialog().text()).toContain("保持原位");
+      expect(dialog().text()).toContain("可以移动 2 项");
+      await submit().trigger("click");
+      await flushPromises();
+      expect(moves()[0]?.[0].params.entries).toHaveLength(3);
+      expect(wrapper.text()).toContain("已移动 2 项");
+    } finally { wrapper.unmount(); }
+  });
+
+  it.each(["clipboard", "workspace", "readonly"])("does not confirm a superseded batch (%s)", async reason => {
+    const { wrapper, session, clipboard, moves, submit, correct } = await cutBatch();
+    try {
+      await wrapper.get('[data-testid="file-move-review"]').trigger("click");
+      await flushPromises();
+      await correct();
+      let resolve!: (value: { count: number }) => void;
+      clipboard.mockReturnValueOnce(new Promise(r => { resolve = r; }));
+      await submit().trigger("click");
+      expect(clipboard.mock.calls.at(-1)?.[1]).toMatchObject({ action: "checkCut" });
+      if (reason === "workspace") session.sessionEpoch++;
+      if (reason === "readonly") session.writable = false;
+      resolve({ count: reason === "clipboard" ? 0 : 1 });
+      await flushPromises();
+      expect(moves()).toHaveLength(0);
+      expect(clipboard.mock.calls.at(-1)?.[1]).toMatchObject({ action: "checkCut" });
+      expect(wrapper.find('[data-testid="file-move-review"]').exists()).toBe(false);
+    } finally { wrapper.unmount(); }
+  });
+
   it("does not move an earlier selection after a subsequent cut loses its revision", async () => {
     const session = useWorkspaceSessionStore();
     session.configureCapabilities(["workspace.session.v2", "fileHistory.tree.v2"]);

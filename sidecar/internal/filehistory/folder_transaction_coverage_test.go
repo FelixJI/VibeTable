@@ -42,7 +42,7 @@ func TestOrganizePreconditionsLeaveBatchAndHeadUntouched(t *testing.T) {
 		t.Fatal(err)
 	}
 	before, _ := f.service.Head()
-	item := MoveEntry{testDocumentOne, first.Revision.RevisionID, "in/doc.txt"}
+	item := MoveEntry{DocumentID: testDocumentOne, ExpectedRevisionID: first.Revision.RevisionID, ExpectedPath: "in/doc.txt"}
 	for _, tc := range []struct {
 		name, folder string
 		entries      []MoveEntry
@@ -53,8 +53,8 @@ func TestOrganizePreconditionsLeaveBatchAndHeadUntouched(t *testing.T) {
 		{"too many documents", "out", make([]MoveEntry, 501), ErrResourceLimit},
 		{"destination is a file", "other.txt", nil, ErrPathConflict},
 		{"duplicate ID", "out", []MoveEntry{item, item}, ErrRevisionConflict},
-		{"unknown active document", "out", []MoveEntry{item, {testClaimID, second.Revision.RevisionID, "absent"}}, ErrDocumentNotFound},
-		{"effective revision changed", "out", []MoveEntry{item, {testDocumentTwo, first.Revision.RevisionID, "other.txt"}}, ErrRevisionConflict},
+		{"unknown active document", "out", []MoveEntry{item, {DocumentID: testClaimID, ExpectedRevisionID: second.Revision.RevisionID, ExpectedPath: "absent"}}, ErrDocumentNotFound},
+		{"effective revision changed", "out", []MoveEntry{item, {DocumentID: testDocumentTwo, ExpectedRevisionID: first.Revision.RevisionID, ExpectedPath: "other.txt"}}, ErrRevisionConflict},
 		{"move into current folder", "in", []MoveEntry{item}, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

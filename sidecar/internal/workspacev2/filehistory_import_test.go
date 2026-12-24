@@ -76,6 +76,109 @@ func TestExplicitImportRejectsUntrackedTargetAndReplaysReceipt(t *testing.T) {
 	}
 }
 
+func TestOrganizeResolvesSameNamesInOnePublication(t *testing.T) {
+	runtime, root := newPendingChangeRuntime(t)
+	token, _ := runtime.coordinator.Current()
+	save := func(id, source, content string) filehistory.MoveEntry {
+		t.Helper()
+		saved, err := runtime.history.Save(t.Context(), filehistory.SaveRequest{
+			Token: token, DocumentID: id, Path: source, Kind: filehistory.RevisionFormal,
+			Content: []byte(content), MimeType: "text/plain", CreatedBy: "test", DeviceID: testClaimID,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return filehistory.MoveEntry{DocumentID: id, ExpectedRevisionID: saved.Revision.RevisionID, ExpectedPath: source}
+	}
+	east := save("22222222-2222-4222-8222-222222222222", "east/notes.txt", "east")
+	west := save("33333333-3333-4333-8333-333333333333", "west/notes.txt", "west")
+	westJSON, err := json.Marshal(west)
+	if err != nil {
+		t.Fatal(err)
+	}
+	eastJSON, err := json.Marshal(east)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := func(seq uint64, name string) string {
+		t.Helper()
+		params := `{"folder":"archive","entries":[` + string(eastJSON) + "," + string(westJSON[:len(westJSON)-1]) + `,"targetName":` + name + `}]}`
+		reply := runtime.Dispatcher().DispatchEnvelope(t.Context(), requestJSON(t, seq, 7, "fileHistory.organize", params))
+		if reply.Error != nil {
+			return reply.Error.Code
+		}
+		return ""
+	}
+	checkFile := func(source, expected string) {
+		t.Helper()
+		got, err := os.ReadFile(filepath.Join(root, "files", source))
+		if err != nil || string(got) != expected {
+			t.Fatalf("contents of %s: %q %v", source, got, err)
+		}
+	}
+	before, topology := runtime.history.Head()
+	preview := `{"folder":"archive","entries":[` + string(eastJSON) + "," + string(westJSON) + `]}`
+	reply := runtime.Dispatcher().DispatchEnvelope(t.Context(), requestJSON(t, 1, 7, "fileHistory.previewMoves", preview))
+	body, err := json.Marshal(reply.Result)
+	var plan struct {
+		Targets []struct {
+			DocumentID string `json:"documentId"`
+			Duplicate  bool   `json:"duplicate"`
+			Occupied   bool   `json:"occupied"`
+		} `json:"targets"`
+	}
+	if reply.Error != nil || err != nil || json.Unmarshal(body, &plan) != nil || len(plan.Targets) != 2 ||
+		!plan.Targets[0].Duplicate || !plan.Targets[1].Duplicate || plan.Targets[0].Occupied || plan.Targets[1].Occupied ||
+		plan.Targets[0].DocumentID != east.DocumentID || plan.Targets[1].DocumentID != west.DocumentID {
+		t.Fatalf("missing same-name conflicts: %s, %+v", body, reply.Error)
+	}
+	if _, err := os.Stat(filepath.Join(root, "files", "archive")); !os.IsNotExist(err) {
+		t.Fatalf("preview created destination: %v", err)
+	}
+	for i, value := range []string{`null`, `""`, `42`, `"ok.txt","targetName":"other.txt"`, `"ok.txt","TargetName":"other.txt"`} {
+		if code := request(uint64(2+i), value); code != "file_history.request_invalid" {
+			t.Errorf("malformed target %s: %s", value, code)
+		}
+	}
+	for i, tc := range []struct{ name, code string }{
+		{`"../escape.txt"`, "filehistory.path_invalid"},
+		{`"notes.pdf"`, "filehistory.path_invalid"},
+		{`"CON.txt"`, "filehistory.path_invalid"},
+		{`"NOTES.txt"`, "filehistory.path_conflict"},
+	} {
+		if code := request(uint64(21+i), tc.name); code != tc.code {
+			t.Errorf("target %s: got %s want %s", tc.name, code, tc.code)
+		}
+	}
+	if head, revision := runtime.history.Head(); head != before || revision != topology {
+		t.Fatal("rejected batch changed history")
+	}
+	checkFile(east.ExpectedPath, "east")
+	checkFile(west.ExpectedPath, "west")
+	if code := request(50, `"west.txt"`); code != "" {
+		t.Fatalf("corrected move: %s", code)
+	}
+	if _, revision := runtime.history.Head(); revision != topology+1 {
+		t.Fatalf("expected one publication, got %d -> %d", topology, revision)
+	}
+	for _, tc := range []struct {
+		entry         filehistory.MoveEntry
+		path, content string
+	}{
+		{east, "archive/notes.txt", "east"},
+		{west, "archive/west.txt", "west"},
+	} {
+		checkFile(tc.path, tc.content)
+		doc, err := runtime.history.Inspect(tc.entry.DocumentID)
+		if err != nil || doc.RelativePath != tc.path || doc.EffectiveRevisionID != tc.entry.ExpectedRevisionID || len(doc.Revisions) != 1 {
+			t.Fatalf("changed identity: %+v %v", doc, err)
+		}
+		if _, err := os.Stat(filepath.Join(root, "files", tc.entry.ExpectedPath)); !os.IsNotExist(err) {
+			t.Fatalf("source remained: %v", err)
+		}
+	}
+}
+
 func TestOrganizeAndRenameRejectMixedTargetsBeforeChangingFiles(t *testing.T) {
 	runtime, root := newPendingChangeRuntime(t)
 	token, _ := runtime.coordinator.Current()
@@ -101,6 +204,7 @@ func TestOrganizeAndRenameRejectMixedTargetsBeforeChangingFiles(t *testing.T) {
 		{"organize", `{"renameTo":"new.txt","entries":[]}`},
 		{"organize", `{"renameTo":"new.txt","entries":[{},{}]}`},
 		{"organize", `{"entries":[]}`},
+		{"rename", `{"renameTo":"new.txt","entry":` + entry[:len(entry)-1] + `,"targetName":"other.txt"}}`},
 		{"rename", `{"folder":null,"renameTo":"new.txt","entry":` + entry + `}`},
 		{"rename", `{"folder":"reports","renameTo":"new.txt","entry":` + entry + `}`},
 		{"rename", `{"renameTo":null,"entry":` + entry + `}`},

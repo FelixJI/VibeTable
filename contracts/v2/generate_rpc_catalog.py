@@ -486,6 +486,18 @@ def file_move_entry() -> CatalogObject:
     }
 
 
+def file_organization_entry() -> ContractValue:
+    source = file_move_entry()
+    named: CatalogObject = {
+        **source,
+        "targetName": ContractValue("东岸.docx", {"type": "string", "minLength": 1}),
+    }
+    return ContractValue(
+        source,
+        {"oneOf": [_schema_from_example(source), _schema_from_example(named)]},
+    )
+
+
 RPC_REGISTRY: tuple[Rpc, ...] = (
     Rpc(
         "workspace.list",
@@ -1392,7 +1404,7 @@ RPC_REGISTRY: tuple[Rpc, ...] = (
         "OrganizeFilesResult",
         {
             "folder": "文档",
-            "entries": typed_array(file_move_entry()),
+            "entries": typed_array(file_organization_entry()),
         },
         {"count": 1},
     ),
@@ -1778,6 +1790,22 @@ RPC_REGISTRY: tuple[Rpc, ...] = (
         "OrganizeFilesResult",
         {"renameTo": "季度规划.更新.docx", "entry": file_move_entry()},
         {"count": 1},
+    ),
+    Rpc(
+        "fileHistory.previewMoves",
+        "workspace",
+        "OrganizeFilesParams",
+        "PreviewMovesResult",
+        {"folder": "文档", "entries": typed_array(file_organization_entry())},
+        {
+            "targets": typed_array(
+                {
+                    "documentId": "22222222-2222-4222-8222-222222222222",
+                    "duplicate": False,
+                    "occupied": True,
+                }
+            ),
+        },
     ),
 )
 

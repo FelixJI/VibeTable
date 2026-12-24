@@ -1,5 +1,6 @@
 import { computed, onBeforeUnmount, ref, shallowRef, watch } from "vue";
 import { parseFileFolders, type FileMoveEntry } from "@/contracts/workspaceV2Bridge";
+import { basenameOf, targetPath } from "@/components/files/fileNames";
 import { t } from "@/i18n";
 import { useHostBridge } from "@/services/bridgeContext";
 import { requestWorkspaceV2UiAction } from "@/services/workspaceV2UiPort";
@@ -7,7 +8,12 @@ import { useDocumentWorkspaceStore, type DocumentEntry } from "@/stores/document
 import { useWorkspaceSessionStore } from "@/stores/workspaceSessionStore";
 
 export type Transfer = "copy" | "cut" | "export" | "paste";
-type Operation = "transfer" | "createFolder" | "rename";
+type Operation = "transfer" | "createFolder" | "rename" | "move";
+
+export interface MovePlan {
+  readonly folder: string;
+  readonly entries: readonly FileMoveEntry[];
+}
 
 function transferError(error: unknown, context: Operation): string {
   const code = error instanceof Error && "code" in error ? error.code : "";
@@ -51,6 +57,10 @@ export function useFileTransfers(blocked: () => boolean) {
   const renameTarget = shallowRef<FileMoveEntry | null>(null);
   const renameError = ref("");
   const cutEntries = shallowRef<readonly FileMoveEntry[]>([]);
+  const movePlan = shallowRef<MovePlan | null>(null);
+  const moveError = ref("");
+  const recheck = ref(0);
+  let cutVersion = 0;
   const transferBusy = ref(false);
   const transferMessage = ref("");
   const folderLoadFailed = ref(false);
@@ -70,7 +80,7 @@ export function useFileTransfers(blocked: () => boolean) {
     folderName.value = null;
     renameTarget.value = null;
     renameError.value = "";
-    cutEntries.value = [];
+    clearCut();
     folders.value = [];
     browsingFolder.value = "/";
   }
@@ -97,9 +107,9 @@ export function useFileTransfers(blocked: () => boolean) {
     operation: (current: () => boolean) => Promise<void>,
     context: Operation = "transfer",
   ): Promise<void> {
-    if (transferBusy.value || blocked()) return;
+    if (transferBusy.value || blocked() || (movePlan.value && context !== "move")) return;
     const epoch = owner;
-    const feedback = { createFolder: folderFailure, rename: renameError, transfer: transferMessage }[context];
+    const feedback = { createFolder: folderFailure, rename: renameError, transfer: transferMessage, move: moveError }[context];
     transferBusy.value = true;
     feedback.value = "";
     try {
@@ -174,6 +184,77 @@ export function useFileTransfers(blocked: () => boolean) {
     transferMessage.value = t("files.folder.selectionExpired");
   }
 
+  function clearCut(): void {
+    cutVersion++;
+    cutEntries.value = [];
+    movePlan.value = null;
+    moveError.value = "";
+  }
+
+  watch([() => session.writable, () => session.fileHistoryEnabled], ([writable, enabled]) => {
+    if (!writable || !enabled) clearCut();
+  }, { flush: "sync" });
+  watch(browsingFolder, () => { movePlan.value = null; }, { flush: "sync" });
+
+  function reviewMove(): void {
+    if (!cutEntries.value.length || transferBusy.value || blocked() || !session.writable) return;
+    moveError.value = "";
+    movePlan.value = { entries: cutEntries.value, folder: folder.value };
+  }
+
+  async function moveFiles(
+    plan: MovePlan, names: readonly string[], current: () => boolean,
+  ): Promise<void> {
+    const { folder: destination, entries } = plan;
+    if (names.length !== entries.length) throw Error("move batch changed");
+    const targets = entries.map((entry, index) => {
+      const name = names[index]!;
+      return name === basenameOf(entry.expectedPath) ? entry : { ...entry, targetName: name };
+    });
+    try {
+      const result = await requestWorkspaceV2UiAction({
+        method: "fileHistory.organize", params: { folder: destination, entries: targets },
+      });
+      if (!current() || cutEntries.value !== entries) return;
+      if (result.count !== entries.length) throw Error("incomplete move response");
+      const moved = entries.filter((entry, i) => entry.expectedPath !== targetPath(destination, names[i]!));
+      clearCut();
+      transferMessage.value = t("files.transfer.moveDone", { count: moved.length });
+    } catch (error) {
+      if (current() && cutEntries.value === entries && error instanceof Error
+        && "code" in error && error.code === "filehistory.path_conflict") {
+        if (movePlan.value === plan) {
+          moveError.value = t("files.move.changed");
+          recheck.value++;
+          return;
+        }
+        if (entries.length > 1 && destination === folder.value) {
+          movePlan.value = plan;
+          return;
+        }
+      }
+      throw error;
+    }
+  }
+
+  function confirmMove(plan: MovePlan, names: readonly string[]): void {
+    const matches = () => movePlan.value === plan && plan.entries === cutEntries.value &&
+      plan.folder === folder.value && session.writable && session.fileHistoryEnabled && !blocked();
+    if (!matches()) return;
+    void run(async current => {
+      const result = await useHostBridge().request("document.transferRequested", { action: "checkCut", handles: [] });
+      if (!current() || !matches()) return;
+      const owned = transferCount(result);
+      if (owned === 0) {
+        clearCut();
+        transferMessage.value = t("files.move.clipboardChanged");
+        return;
+      }
+      if (owned !== 1) throw Error(t("files.transfer.failed"));
+      await moveFiles(plan, names, current);
+    }, "move");
+  }
+
   function transfer(action: Transfer, entry?: DocumentEntry): void {
     const handles = action === "paste" ? [] : entry && !store.selectedHandles.includes(entry.entryHandle)
       ? [entry.entryHandle] : [...store.selectedHandles];
@@ -184,8 +265,9 @@ export function useFileTransfers(blocked: () => boolean) {
     void run(async current => {
       const bridge = useHostBridge();
       // A failed replacement must never leave an older move armed.
-      if (action === "copy" || action === "cut") cutEntries.value = [];
+      if (action === "copy" || action === "cut") clearCut();
       if (action === "cut") {
+        const version = cutVersion;
         const selected = new Set(handles);
         const entries = store.entries.flatMap(item =>
           selected.has(item.entryHandle) && item.effectiveRevisionId && item.capabilities.includes("unlink")
@@ -193,7 +275,7 @@ export function useFileTransfers(blocked: () => boolean) {
             : []);
         if (!session.writable || entries.length !== handles.length) return selectionExpired();
         const result = await bridge.request("document.transferRequested", { action, handles });
-        if (!current()) return;
+        if (!current() || version !== cutVersion || !session.writable) return;
         if (transferCount(result) !== entries.length) return selectionExpired();
         cutEntries.value = entries;
         transferMessage.value = t("files.transfer.cutDone", { count: entries.length });
@@ -206,14 +288,19 @@ export function useFileTransfers(blocked: () => boolean) {
         const owned = transferCount(result);
         if (owned === 1) {
           if (!session.writable) return selectionExpired();
-          await requestWorkspaceV2UiAction({ method: "fileHistory.organize", params: { folder: destination, entries: pending } });
-          if (!current()) return;
-          transferMessage.value = t("files.transfer.moveDone", { count: pending.length });
-          cutEntries.value = [];
+          const names = pending.map(item => basenameOf(item.expectedPath));
+          const plan = { entries: pending, folder: destination };
+          // Same-batch collisions cannot be fixed by choosing another folder.
+          // The sidecar resolves all collisions, including on-disk aliases.
+          if (new Set(names.map(name => name.toUpperCase())).size < names.length) {
+            movePlan.value = plan;
+            return;
+          }
+          await moveFiles(plan, names, current);
           return;
         }
         if (owned !== 0) throw Error(t("files.transfer.failed"));
-        cutEntries.value = [];
+        clearCut();
       }
       const result = await bridge.request("document.transferRequested", { action, handles, folder: destination });
       if (!current()) return;
@@ -233,5 +320,6 @@ export function useFileTransfers(blocked: () => boolean) {
     folderOptions, folderLoadFailed, createFolder,
     renameTarget, renameError, canRename, startRename, renameFile,
     cutEntries, transferBusy, transferMessage, transfer, openWith,
+    movePlan, moveError, recheck, reviewMove, confirmMove, clearCut,
   };
 }

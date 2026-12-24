@@ -40,6 +40,96 @@ func TestOrganizeEmptyFolderSurvivesReopenAndSnapshot(t *testing.T) {
 	}
 }
 
+func TestPreviewMovesDistinguishesConflictsAndCannotAuthorizeOverwrite(t *testing.T) {
+	f := newTopologyFixture(t)
+	ctx := t.Context()
+	dir := f.materializer.filesRoot
+	east := f.importFile(t, testDocumentOne, "east/notes.TXT")
+	west := f.importFile(t, testDocumentTwo, "west/notes.txt")
+	a := MoveEntry{DocumentID: testDocumentOne, ExpectedRevisionID: east.Revision.RevisionID, ExpectedPath: east.Document.RelativePath}
+	b := MoveEntry{DocumentID: testDocumentTwo, ExpectedRevisionID: west.Revision.RevisionID, ExpectedPath: west.Document.RelativePath}
+	if err := f.service.Organize(ctx, f.token, "archive/notes.txt/subfolder", nil); err != nil {
+		t.Fatal(err)
+	}
+	before, revision := f.service.Head()
+	check := func(folder string, want []MoveTarget) {
+		t.Helper()
+		got, err := f.service.PreviewMoves(folder, []MoveEntry{a, b})
+		if err != nil || !reflect.DeepEqual(got, want) {
+			t.Fatalf("%s: got %+v (%v), want %+v", folder, got, err, want)
+		}
+	}
+	check("archive", []MoveTarget{
+		{DocumentID: testDocumentOne, Duplicate: true, Occupied: true},
+		{DocumentID: testDocumentTwo, Duplicate: true, Occupied: true},
+	})
+	check("", []MoveTarget{
+		{DocumentID: testDocumentOne, Duplicate: true},
+		{DocumentID: testDocumentTwo, Duplicate: true},
+	})
+	check("east", []MoveTarget{
+		{DocumentID: testDocumentOne, Duplicate: true},
+		{DocumentID: testDocumentTwo, Duplicate: true, Occupied: true},
+	})
+	a.TargetName, b.TargetName = "east.TXT", "west.txt"
+	check("archive", []MoveTarget{{DocumentID: testDocumentOne}, {DocumentID: testDocumentTwo}})
+	if err := os.MkdirAll(filepath.Join(dir, "archive"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "archive", "West.txt"), []byte("external"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.service.Organize(ctx, f.token, "archive", []MoveEntry{a, b}); !errors.Is(err, ErrPathConflict) {
+		t.Fatalf("late file: %v", err)
+	}
+	check("archive", []MoveTarget{{DocumentID: testDocumentOne}, {DocumentID: testDocumentTwo, Occupied: true}})
+	if after, current := f.service.Head(); after != before || revision != current {
+		t.Fatal("a preview or a rejected batch changed the topology")
+	}
+	assertMaterializedContent(t, dir, "archive/West.txt", "external")
+	assertMaterializedContent(t, dir, a.ExpectedPath, "first")
+	assertMaterializedContent(t, dir, b.ExpectedPath, "first")
+	if _, err := os.Stat(filepath.Join(dir, "archive", "east.TXT")); !os.IsNotExist(err) {
+		t.Fatalf("moved a partial batch: %v", err)
+	}
+	b.TargetName = "western.txt"
+	if err := f.service.Organize(ctx, f.token, "archive", []MoveEntry{a, b}); err != nil {
+		t.Fatal(err)
+	}
+	assertMaterializedContent(t, dir, "archive/West.txt", "external")
+	for _, entry := range []MoveEntry{a, b} {
+		doc, err := f.service.Inspect(entry.DocumentID)
+		if err != nil || doc.RelativePath != "archive/"+entry.TargetName || doc.EffectiveRevisionID != entry.ExpectedRevisionID {
+			t.Fatalf("wrong same-content target: %+v %v", doc, err)
+		}
+	}
+	if _, err := f.service.PreviewMoves("", []MoveEntry{a, b}); !errors.Is(err, ErrPathStale) {
+		t.Fatalf("retired source: %v", err)
+	}
+}
+
+func TestPreviewMovesPreservesBatchSourceChecks(t *testing.T) {
+	f := newTopologyFixture(t)
+	saved := f.importFile(t, testDocumentOne, "intake/report.txt")
+	source := MoveEntry{DocumentID: testDocumentOne, ExpectedRevisionID: saved.Revision.RevisionID, ExpectedPath: "intake/report.txt"}
+	for _, tc := range []struct {
+		folder  string
+		entries []MoveEntry
+		want    error
+	}{
+		{"out", nil, ErrPathInvalid},
+		{"../out", []MoveEntry{source}, ErrPathInvalid},
+		{"out", make([]MoveEntry, 501), ErrResourceLimit},
+		{"out", []MoveEntry{source, source}, ErrRevisionConflict},
+		{"out", []MoveEntry{{DocumentID: testDocumentOne, ExpectedRevisionID: testClaimID, ExpectedPath: source.ExpectedPath}}, ErrRevisionConflict},
+		{"out", []MoveEntry{{DocumentID: testDocumentTwo, ExpectedRevisionID: testClaimID, ExpectedPath: source.ExpectedPath}}, ErrDocumentNotFound},
+	} {
+		if _, err := f.service.PreviewMoves(tc.folder, tc.entries); !errors.Is(err, tc.want) {
+			t.Fatalf("folder %s, %d sources: got %v want %v", tc.folder, len(tc.entries), err, tc.want)
+		}
+	}
+}
+
 func TestOrganizeConflictPreservesMaterializedFilesAndRevisionTrees(t *testing.T) {
 	f := newHistoryFixture(t)
 	ctx := context.Background()
@@ -134,7 +224,7 @@ func TestOrganizeRejectsUntrackedPhysicalTargetsAndEditedSources(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			err = f.service.Organize(ctx, f.token, "b", []MoveEntry{{testDocumentOne, first.Revision.RevisionID, "a/report.txt"}})
+			err = f.service.Organize(ctx, f.token, "b", []MoveEntry{{DocumentID: testDocumentOne, ExpectedRevisionID: first.Revision.RevisionID, ExpectedPath: "a/report.txt"}})
 			if err == nil {
 				t.Fatal("expected conflict")
 			}

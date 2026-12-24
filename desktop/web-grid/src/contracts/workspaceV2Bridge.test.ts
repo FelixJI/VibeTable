@@ -36,7 +36,8 @@ const reply = {
 } as const;
 
 it("derives the closed public method type from the renderer-public manifest", () => {
-  expect(Object.keys(WORKSPACE_V2_PUBLIC_METHOD_SCOPES)).toHaveLength(58);
+  expect(Object.keys(WORKSPACE_V2_PUBLIC_METHOD_SCOPES)).toHaveLength(59);
+  expect(WORKSPACE_V2_PUBLIC_METHOD_SCOPES["fileHistory.previewMoves"]).toBe("workspace");
   expect(WORKSPACE_V2_PUBLIC_METHOD_SCOPES["fileHistory.rename"]).toBe("workspace");
   expect(WORKSPACE_V2_PUBLIC_METHOD_SCOPES).not.toHaveProperty("workspace.relink");
   expect(WORKSPACE_V2_PUBLIC_METHOD_SCOPES).not.toHaveProperty("replica.synchronize");
@@ -44,6 +45,18 @@ it("derives the closed public method type from the renderer-public manifest", ()
     WorkspaceV2RpcMethod,
     "workspace.relink" | "replica.synchronize"
   >>().toEqualTypeOf<never>();
+});
+
+it("accepts only the requested move flags and a bounded target list", () => {
+  const target = { documentId: reply.result.documents[0].documentId, duplicate: true, occupied: false };
+  const preview = (targets: unknown) => parseWorkspaceV2Reply({
+    ...reply, method: "fileHistory.previewMoves", result: { targets },
+  });
+  expect(preview([target])).toMatchObject({ ok: true, result: { targets: [target] } });
+  for (const invalid of [null, [], Array(501).fill(target), [{ ...target, occupied: 0 }],
+    [{ ...target, relativePath: "extra" }], [{ ...target, documentId: "" }]]) {
+    expect(() => preview(invalid)).toThrow();
+  }
 });
 
 describe("workspace v2 document query reply", () => {
