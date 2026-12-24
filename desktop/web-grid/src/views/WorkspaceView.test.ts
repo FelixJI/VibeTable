@@ -1841,12 +1841,16 @@ describe("WorkspaceView", () => {
     await deliver(file(first, "after-import"), file(target, "imported"));
   });
 
-  it.each(["empty", "cached", "left", "busy"])("reports a failed browser history read only for the active file (%s)", async mode => {
-    const { bridge } = makeRecordingBridge();
+  it.each([
+    ["empty", "none"], ["cached", "none"], ["left", "none"], ["busy", "none"],
+    ["empty", "before"], ["cached", "before"], ["empty", "after"], ["cached", "after"],
+    ["switched", "before"],
+  ])("reports a failed browser history read only for the active file (%s, renewal %s)", async (mode, renewal) => {
+    const { bridge, posted, emit } = makeRecordingBridge();
     setHostBridgeForTesting(bridge);
     configureWorkspaceEpochPair();
     let fail!: (cause: Error) => void;
-    const request = vi.fn(async (action: { method: string }) => action.method === "fileHistory.readTree"
+    const request = vi.fn(async (action: { method: string }): Promise<unknown> => action.method === "fileHistory.readTree"
       ? new Promise<never>((_, reject) => { fail = reject; }) : { folders: [] });
     setWorkspaceV2UiPort({ request } as unknown as WorkspaceV2UiPort);
     useUiStore().navigate("files");
@@ -1870,6 +1874,25 @@ describe("WorkspaceView", () => {
     const action = { method: "fileHistory.readTree" as const, params: { documentId } };
     view.vm.$emit("workspaceV2Action", action);
     await flushPromises();
+    const renew = async () => {
+      const active = documents.primaryEntry!;
+      const other = { ...active, documentId: "22222222-2222-4222-8222-222222222222", entryHandle: "other" };
+      emit({ type: "document.workspaceChanged", payload: { reason: "import", affectedCount: 1 } });
+      await flushPromises();
+      const list = posted.filter(item => item.type === "document.listRequested").at(-1)!;
+      emit({ type: "document.listLoaded", requestId: list.requestId, payload: {
+        entries: [other, { ...active, entryHandle: "renewed" }], nextCursor: null, topologyRevision: 2,
+      } });
+      await flushPromises();
+      expect(documents.primaryHandle).toBe("renewed");
+      expect(documents.inspectorTab).toBe("history");
+    };
+    if (renewal === "before") await renew();
+    if (mode === "switched") {
+      documents.selectAt(0);
+      documents.showInspector("history");
+      expect(documents.primaryHandle).toBe("other");
+    }
     if (mode === "left") {
       documents.showInspector("preview");
       await flushPromises();
@@ -1881,15 +1904,21 @@ describe("WorkspaceView", () => {
     } else expect(request).not.toHaveBeenCalledWith(action);
     await flushPromises();
     const selector = '[data-testid="file-history-read-failed"]';
-    if (mode === "left") {
+    if (renewal === "after") {
+      expect(view.get(selector).text()).toContain("无法读取修订历史");
+      await renew();
+    }
+    if (mode === "left" || mode === "switched") {
       expect(view.find(selector).exists()).toBe(false);
       return;
     }
     expect(view.get(selector).text()).toContain("无法读取修订历史");
-    if (mode === "cached") expect(view.get(selector).text()).toContain("上次读取");
-    else expect(view.text()).not.toContain("暂无版本记录");
+    if (mode === "cached") {
+      expect(view.get(selector).text()).toContain("上次读取");
+      expect(view.getComponent({ name: "FileRevisionTree" }).props("busy")).toBe(true);
+    } else expect(view.text()).not.toContain("暂无版本记录");
     if (mode !== "busy") {
-      request.mockResolvedValueOnce({ folders: [] });
+      request.mockResolvedValueOnce({ documentId, effectiveRevisionId, revisions: [] });
       await view.get(selector + " button").trigger("click");
       await flushPromises();
       expect(request.mock.calls.filter(([item]) => item.method === "fileHistory.readTree")).toHaveLength(2);

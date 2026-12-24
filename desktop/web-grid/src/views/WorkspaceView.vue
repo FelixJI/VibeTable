@@ -1475,21 +1475,25 @@ function onSelect(name: string) {
 
 // Returning to a browser page and locating a specific revision both read
 // history through the same protected operation, which can also decline as busy.
-const historyReadFailed = ref(false);
-let historyReadEpoch = 0;
-watch([recordLinkScope, () => ui.activeView, platformViewsHidden, () => documentWorkspace.primaryEntry?.documentId,
-  () => documentWorkspace.inspectorTab], () => {
-  historyReadEpoch += 1;
-  historyReadFailed.value = false;
+const historyRead = shallowRef<{ documentId: string; failed: boolean } | null>(null);
+const historyReadFailed = computed(() => !!historyRead.value?.failed
+  && historyRead.value.documentId === documentWorkspace.primaryEntry?.documentId);
+watch([recordLinkScope, () => ui.activeView, platformViewsHidden, () => documentWorkspace.inspectorTab], () => {
+  historyRead.value = null;
 }, { flush: "sync" });
+// A list refresh replaces entries and then rebinds their handles. Observe the
+// settled document ID, so a transient missing handle cannot clear a real failure.
+watch(() => documentWorkspace.primaryEntry?.documentId, id => {
+  if (historyRead.value?.documentId !== id) historyRead.value = null;
+});
 
 async function executeFileAction(action: WorkspaceV2UiAction): Promise<boolean> {
   if (action.method !== "fileHistory.readTree") return workspaceSessionUi.execute(action);
-  const epoch = ++historyReadEpoch;
-  historyReadFailed.value = false;
+  const read = { documentId: action.params.documentId, failed: historyReadFailed.value };
+  historyRead.value = read;
   const loaded = await workspaceSessionUi.execute(action);
-  if (epoch === historyReadEpoch && documentWorkspace.primaryEntry?.documentId === action.params.documentId) {
-    historyReadFailed.value = !loaded;
+  if (historyRead.value === read && documentWorkspace.primaryEntry?.documentId === read.documentId) {
+    historyRead.value = loaded ? null : { documentId: read.documentId, failed: true };
   }
   return loaded;
 }
