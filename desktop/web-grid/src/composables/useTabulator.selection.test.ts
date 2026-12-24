@@ -13,7 +13,7 @@ import { createTabulatorInteractionAdapter } from "@/workspace/workspaceTableInt
 const entry = { rowKey: "lease-b", title: "铺位 B" };
 const leases = [{ rowKey: "lease-a", title: "铺位 A" }, entry, { rowKey: "lease-c", title: "铺位 C" }];
 
-async function mountLeases(rows: typeof leases) {
+async function mountLeases(rows: typeof leases, hasLocatedRow = () => false) {
   setActivePinia(createPinia());
   useWorkspaceStore().selectTable("leases");
   const table = useTableStore();
@@ -34,7 +34,7 @@ async function mountLeases(rows: typeof leases) {
   document.body.append(host);
   const wrapper = mount(defineComponent({
     setup() {
-      return useTabulator(ref(host), { tabulator: grid, onRangeSelectionChanged: change });
+      return useTabulator(ref(host), { tabulator: grid, onRangeSelectionChanged: change, hasLocatedRow });
     },
     render: () => h("div"),
   }));
@@ -118,6 +118,15 @@ it("does not adopt a default cell after keyboard input on the header and a layou
   });
   await flushPromises();
   expect(change).not.toHaveBeenCalled();
+});
+
+it("reports an empty window when sorting a location without a pointer range", async () => {
+  const { change, grid, host } = await mountLeases(leases, () => true);
+  change.mockClear();
+  const header = host.querySelector<HTMLElement>('.tabulator-col[tabulator-field="title"] .vt-header-title__text')!;
+  header.click();
+  await vi.waitFor(() => expect(grid.value?.getRows("active")).toHaveLength(0));
+  expect(change).toHaveBeenLastCalledWith({ rowKeys: [], fields: [] });
 });
 
 it("retires the row during a remote header sort and restores its stable key after reload", async () => {

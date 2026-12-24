@@ -4040,11 +4040,7 @@ describe("WorkspaceView", () => {
     const workspace = useWorkspaceStore();
     workspace.setOpened([{ collection: "orders" }], { orders: "Orders" });
     workspace.selectTable("orders");
-    Object.assign(mockTabulatorRef.current, {
-      getColumns: () => [], getData: () => [], getSorters: () => [], getHeaderFilters: () => [],
-      setSort: vi.fn(), clearHeaderFilter: vi.fn(), setHeaderFilterValue: vi.fn(),
-      replaceData: vi.fn().mockResolvedValue(undefined),
-    });
+    enableGridPresentation();
     useUiStore().navigate("tables");
     mountView();
     await flushPromises();
@@ -5321,9 +5317,12 @@ describe("WorkspaceView", () => {
     expect(workspace.currentTable).toBe("customers");
     relations.schema = { ...schema, collection: "customers", primaryKey: "public_id" };
     await flushPromises();
-    expect(posted).toContainEqual({ type: "table.queryRequested", payload: { table: "customers", query: {
-      filters: [{ field: "public_id", operator: "eq", value: "b" }], sorts: [], offset: 0, limit: 1,
-    } } });
+    expect(posted).toContainEqual({
+      type: "table.queryRequested", requestId: expect.stringMatching(/\S/),
+      payload: { table: "customers", query: {
+        filters: [{ field: "public_id", operator: "eq", value: "b" }], sorts: [], offset: 0, limit: 1,
+      } },
+    });
   });
 
   it("retires pending view restoration before a different table loads its preset", async () => {
@@ -5376,7 +5375,19 @@ describe("WorkspaceView", () => {
     expect(useTableStore().allRows[0]?.rowKey).toBe("customers");
   });
 
-  async function startFileReference(initialTable: string) {
+  function enableGridPresentation() {
+    Object.assign(mockTabulatorRef.current, {
+      getColumns: () => [], getData: () => [], getSorters: () => [], getHeaderFilters: () => [],
+      setSort: vi.fn(), clearHeaderFilter: vi.fn(), setHeaderFilterValue: vi.fn(),
+      replaceData: vi.fn().mockResolvedValue(undefined),
+    });
+  }
+
+  async function startFileReference(initialTable: string, restoreView = false) {
+    if (restoreView) {
+      configureWorkspaceEpochPair();
+      enableGridPresentation();
+    }
     const { bridge, posted, emit } = makeRecordingBridge();
     setHostBridgeForTesting(bridge);
     const workspace = useWorkspaceStore();
@@ -5389,6 +5400,14 @@ describe("WorkspaceView", () => {
       schemaRevision: "s", permissionRevision: "p", capabilityHash: "c", lookupRevision: "l" });
     useRelationLookupStore().schema = schema(initialTable);
     const viewQuery = useViewQueryStore();
+    async function present(collection: string) {
+      await flushPromises();
+      const preset = posted.filter(item => item.type === "preset.list").at(-1)!;
+      const layout = posted.filter(item => item.type === "gridState.get").at(-1)!;
+      emit({ type: "preset.list", requestId: preset.requestId, payload: { collection, presets: [] } });
+      emit({ type: "gridState.get", requestId: layout.requestId, payload: { state: null, revision: null, conflict: false } });
+      await flushPromises();
+    }
     const filters = [{ field: "name", operator: "eq" as const, value: "普通记录" }];
     const sorts = [{ field: "name", direction: "desc" as const }];
     const savedView = { layout: "table", search: "", columns: [{ name: "name" }], visibleFields: ["name"], filters, sorts };
@@ -5398,6 +5417,7 @@ describe("WorkspaceView", () => {
       useTableStore().setDatasetReady({ table: "customers", columns, revision,
         rows: [{ rowKey: "ordinary-row", name: "普通记录" }], offset: 0, limit: 500, totalRows: 1, mode: "remote" });
       await flushPromises();
+      if (restoreView) await present("customers");
       viewQuery.replace("customers", savedView, ["name"]);
       wrapper.getComponent(GridHost).vm.$emit("selectionChange", { scope: "cell", rowKey: "ordinary-row", field: "name" });
       await flushPromises();
@@ -5452,7 +5472,7 @@ describe("WorkspaceView", () => {
       expect(toolbar.props("recordDocumentsEnabled")).toBe(false);
     }
 
-    return { wrapper, posted, emit, request, columns, revision, viewQuery, filters, sorts, schema, selectsBeforeClick };
+    return { wrapper, posted, emit, request, columns, revision, viewQuery, filters, sorts, schema, selectsBeforeClick, present };
   }
 
   it("tracks the latest same-table relation when a file lookup is replaced before rendering", async () => {
@@ -5490,6 +5510,62 @@ describe("WorkspaceView", () => {
     await loaded(next, "next-row");
     expect(panel.props("row")).toMatchObject({ rowKey: "next-row" });
     expect(toolbar.props("recordDocumentsEnabled")).toBe(true);
+  });
+
+  it("retires a cross-table lookup target on sort even when following a file reference", async () => {
+    const { wrapper, emit, request, columns, revision, posted, schema, present } = await startFileReference("customers", true);
+    const grid = wrapper.getComponent(GridHost);
+    const panel = wrapper.getComponent(ContentRecordPanel);
+    const toolbar = wrapper.getComponent(AppToolbar);
+    const first = { rowKey: "first", name: "A 类订单" };
+    const order = { rowKey: "last", name: "B 类订单" };
+    const customer = { rowKey: "target-row", name: "乙方客户" };
+    const page = { columns, revision, offset: 0, mode: "remote" as const };
+    const rendered = (target: typeof first) => {
+      mockTabulatorRef.current.getRows = () => [{
+        getIndex: () => target.rowKey, getData: () => target,
+        getElement: () => document.createElement("div"), scrollTo: async () => {},
+      }];
+    };
+    rendered(customer);
+    emit({ type: "table.pageLoaded", requestId: request.requestId,
+      payload: { ...page, table: "customers", rows: [customer], limit: 1, totalRows: 1 } });
+    await flushPromises();
+    expect(panel.props("row")).toMatchObject(customer);
+    posted.length = 0;
+    grid.vm.$emit("lookupSource", { collection: "orders", collectionLabel: "订单", itemId: order.rowKey,
+      recordLabel: order.name, fieldId: "order-name", fieldLabel: "名称", value: order.name });
+    await flushPromises();
+    expect(useWorkspaceStore().currentTable).toBe("orders");
+    const ordinary = { ...page, table: "orders", rows: [first, order], limit: 500, totalRows: 2 };
+    useTableStore().setDatasetReady(ordinary);
+    useRelationLookupStore().schema = schema("orders");
+    await present("orders");
+    const read = posted.filter(item => item.type === "table.queryRequested").at(-1)!;
+    expect(read.payload).toMatchObject({ table: "orders", query: { filters: [{ value: order.rowKey }], limit: 1 } });
+    expect(read.requestId).toBeTruthy();
+    expect(toolbar.props("recordDocumentsEnabled")).toBe(false);
+    rendered(order);
+    emit({ type: "table.pageLoaded", requestId: read.requestId,
+      payload: { ...ordinary, rows: [order], limit: 1, totalRows: 1 } });
+    await flushPromises();
+    expect(panel.props("row")).toMatchObject(order);
+    expect(toolbar.props("recordDocumentsEnabled")).toBe(true);
+    grid.vm.$emit("viewQueryChange", { headerFilters: [], sorts: [{ field: "name", direction: "asc" }], groups: [] });
+    await flushPromises();
+    expect(posted.filter(item => item.type === "table.queryRequested").at(-1)?.payload)
+      .toMatchObject({ table: "orders", query: { sorts: [{ field: "name", direction: "asc" }] } });
+    expect(toolbar.props("recordDocumentsEnabled")).toBe(false);
+    expect(panel.props("row")).toBeNull();
+    rendered(first);
+    useTableStore().setDatasetReady(ordinary);
+    await flushPromises();
+    expect(panel.props("row")).toBeNull();
+    expect(toolbar.props("recordDocumentsEnabled")).toBe(false);
+    expect(useRevisionHistoryStore().selection.scope).toBe("table");
+    grid.vm.$emit("selectionChange", { scope: "row", rowKey: first.rowKey });
+    await flushPromises();
+    expect(panel.props("row")).toMatchObject(first);
   });
 
   it("retires a file navigation target when the ordinary view still includes it", async () => {
@@ -5725,6 +5801,9 @@ describe("WorkspaceView", () => {
     { initial: "orders", next: "lookup after scroll" },
     { initial: "orders", next: "lookup before scroll" },
     { initial: "orders", next: "field manager" },
+    { initial: "orders", next: "delayed initial view" },
+    { initial: "orders", next: "layout first without prior selection" },
+    { initial: "orders", next: "leave before initial view" },
     { initial: "customers", next: "default gallery" },
     { initial: "orders", next: "target removed during scroll" },
     { initial: "orders", next: "fail" },
@@ -5735,7 +5814,13 @@ describe("WorkspaceView", () => {
   ])("opens revalidated search content from $initial only for the active navigation ($next)", async ({ initial, next }) => {
     const withLookup = next.startsWith("lookup");
     const gallery = next === "default gallery";
-    if (withLookup || gallery) configureWorkspaceEpochPair();
+    const leaveEarly = next === "leave before initial view";
+    const layoutFirst = next === "layout first without prior selection";
+    const delayed = next === "delayed initial view" || layoutFirst || leaveEarly;
+    if (withLookup || gallery || delayed) {
+      configureWorkspaceEpochPair();
+      enableGridPresentation();
+    }
     const { bridge, posted, emit } = makeRecordingBridge();
     setHostBridgeForTesting(bridge);
     const workspace = useWorkspaceStore();
@@ -5786,8 +5871,8 @@ describe("WorkspaceView", () => {
         await flushPromises();
         expect(useViewQueryStore().toQuery().filters).toMatchObject(originalFilters);
       }
-      await selectOld();
-      expect(wrapper.getComponent(AppToolbar).props("recordDocumentsEnabled")).toBe(true);
+      if (!layoutFirst) await selectOld();
+      expect(wrapper.getComponent(AppToolbar).props("recordDocumentsEnabled")).toBe(!layoutFirst);
       if (next === "field manager") {
         wrapper.getComponent(AppToolbar).vm.$emit("openFieldManager");
         await flushPromises();
@@ -5796,6 +5881,7 @@ describe("WorkspaceView", () => {
       useUiStore().navigate("search");
       await flushPromises();
     }
+    const initialRequests = [...posted];
     posted.length = 0;
     let finishScroll!: () => void;
     const scrolling = new Promise<void>(resolve => { finishScroll = resolve; });
@@ -5818,6 +5904,32 @@ describe("WorkspaceView", () => {
         wrapper.getComponent(AppToolbar).vm.$emit("selectTable", collection);
         await flushPromises();
         expect(workspace.currentTable).toBe(collection);
+      }
+    }
+    if (delayed) {
+      expect(posted.some(item => item.type === "table.queryRequested" && item.requestId)).toBe(false);
+      expect(wrapper.getComponent(AppToolbar).props("recordDocumentsEnabled")).toBe(false);
+      if (leaveEarly) useUiStore().navigate("files");
+      const preset = initialRequests.filter(item => item.type === "preset.list").at(-1)!;
+      const layout = initialRequests.filter(item => item.type === "gridState.get").at(-1)!;
+      const restorePresets = () => emit({ type: "preset.list", requestId: preset.requestId,
+        payload: { collection: "orders", presets: [] } });
+      const restoreLayout = () => emit({ type: "gridState.get", requestId: layout.requestId,
+        payload: { state: {}, revision: "layout-1", conflict: false } });
+      if (layoutFirst) restoreLayout();
+      else restorePresets();
+      await flushPromises();
+      expect(posted.some(item => item.type === "table.queryRequested" && item.requestId)).toBe(false);
+      if (layoutFirst) restorePresets();
+      else restoreLayout();
+      await flushPromises();
+      if (leaveEarly) {
+        useUiStore().navigate("tables");
+        await flushPromises();
+        expect(posted.some(item => item.type === "table.queryRequested" && item.requestId)).toBe(false);
+        expect(scrollTo).not.toHaveBeenCalled();
+        expect(wrapper.getComponent(AppToolbar).props("recordDocumentsEnabled")).toBe(false);
+        return;
       }
     }
     if (gallery) {
@@ -5843,7 +5955,7 @@ describe("WorkspaceView", () => {
       filters: [{ field: "id", operator: "eq", value: "current-row" }], sorts: [], offset: 0, limit: 1,
     } } };
     if (next === "switch before schema") {
-      expect(posted).not.toContainEqual(lookupRequest);
+      expect(posted).not.toContainEqual(expect.objectContaining(lookupRequest));
       return;
     }
     const page = { table: "orders", columns, revision,
@@ -5852,7 +5964,7 @@ describe("WorkspaceView", () => {
       const panel = wrapper.getComponent(ContentRecordPanel);
       const toolbar = wrapper.getComponent(AppToolbar);
       expect(toolbar.props("recordDocumentsEnabled")).toBe(false);
-      await selectOld();
+      if (!layoutFirst) await selectOld();
       expect(panel.props("row")).toBeNull();
       const exact = posted.filter(item => item.type === "table.queryRequested").at(-1)!;
       expect(exact).toMatchObject(lookupRequest);

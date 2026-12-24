@@ -739,15 +739,6 @@ const lookupProvenance = createLookupProvenanceController({
   readPage: request => relationLookupService.readLookupValuePage(request),
   selectTable: collection => tableService.selectTable(collection),
   navigateTables: () => ui.navigate("tables"),
-  queryRecord: (collection, primaryKey, itemId) => hostBridge.notify("table.queryRequested", {
-    table: collection,
-    query: {
-      filters: [{ field: primaryKey, operator: "eq", value: itemId }],
-      sorts: [],
-      offset: 0,
-      limit: 1,
-    },
-  }),
   exactQuery: {
     begin: itemId => {
       // Re-reading the same located record after a save retains its read-only content.
@@ -1151,10 +1142,14 @@ function clearRecordSelection(): void {
 }
 
 function onHistorySelection(payload: {
-  scope: "row" | "cell" | "multiple";
+  scope: "row" | "cell" | "multiple" | "table";
   rowKey?: string | number;
   field?: string;
 }): void {
+  if (payload.scope === "table") {
+    clearRecordSelection();
+    return;
+  }
   if (payload.scope === "multiple") {
     // Several cells may share one row. Never reuse the last cell for a range spanning records.
     contentRowKey.value = payload.rowKey ?? null;

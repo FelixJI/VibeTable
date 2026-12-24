@@ -57,7 +57,8 @@ const props = defineProps<{
 const emit = defineEmits<{
   selectionChange: [payload:
     | { scope: "row" | "cell"; rowKey: string | number; field?: string }
-    | { scope: "multiple"; rowKey?: string | number }];
+    | { scope: "multiple"; rowKey?: string | number }
+    | { scope: "table" }];
   rowContext: [payload: { rowKey: string | number; field?: string; x: number; y: number }];
   relationEdit: [payload: {
     rowKey: string | number;
@@ -323,7 +324,14 @@ const {
     presentation?.changed();
   },
   onCellEdited: props.onCellEdited,
+  hasLocatedRow: () => locatedRowKey !== null,
   onRangeSelectionChanged: ({ rowKeys, fields }) => {
+    if (!rowKeys.length && !fields.length) {
+      clearLocatedRow();
+      clearSelectionIndicators();
+      emit("selectionChange", { scope: "table" });
+      return;
+    }
     // A deferred initial range must not replace navigation selection. Pointer
     // and keyboard navigation clear the located row before applying user input.
     if (locatedRowKey !== null) return;

@@ -62,8 +62,7 @@ export interface LookupProvenanceDependencies {
   }>;
   readonly selectTable: (collection: string) => void;
   readonly navigateTables: () => void;
-  readonly queryRecord: (collection: string, primaryKey: string, itemId: string) => void;
-  readonly exactQuery?: {
+  readonly exactQuery: {
     readonly begin: (itemId: string) => void;
     readonly active: (collection: string) => boolean;
     readonly ready: () => boolean;
@@ -104,11 +103,7 @@ export function createLookupProvenanceController(
   });
   let sourceEpoch = 0;
   let navigation: (LookupNavigationTarget & {
-    rowsAtQuery: readonly Readonly<Record<string, unknown>>[] | null;
-    readonly exact: boolean;
-    readonly waitForView: boolean;
-    awaitingQuery: boolean;
-    locating: boolean;
+    phase: "waiting" | "reading" | "rendering" | "scrolling";
   }) | null = null;
 
   function closeSources(): void {
@@ -159,19 +154,17 @@ export function createLookupProvenanceController(
 
   function locate(target: LookupNavigationTarget): void {
     // A self-relation from a located row replaces the temporary query too.
-    const open = target.open === "locate" && dependencies.exactQuery?.active(target.source.collection)
+    const open = target.open === "locate" && dependencies.exactQuery.active(target.source.collection)
       ? "documentReference" : target.open;
-    const sameTable = dependencies.getCurrentTable() === target.source.collection;
-    // Explicit destinations need a visible grid even if the target defaults to a gallery.
-    // Same-table navigation must also retire the previous page's selection.
-    const exact = !!dependencies.exactQuery && (open !== "locate" || sameTable);
-    const waitForView = !sameTable || open === "documentReference";
-    navigation = { ...target, open, exact, waitForView, rowsAtQuery: null, awaitingQuery: false, locating: false };
-    if (exact) dependencies.exactQuery?.begin(target.source.itemId);
-    if (!sameTable) {
+    // Selecting a table synchronously retires the previous table's temporary page.
+    // Install the new target afterwards so that cleanup cannot cancel its read.
+    navigation = null;
+    if (dependencies.getCurrentTable() !== target.source.collection) {
       dependencies.selectTable(target.source.collection);
     }
     dependencies.navigateTables();
+    dependencies.exactQuery.begin(target.source.itemId);
+    navigation = { ...target, open, phase: "waiting" };
     // Returning from Files to the current table may not change either watcher source.
     requestNavigationQuery();
     void locateRenderedRow();
@@ -182,30 +175,22 @@ export function createLookupProvenanceController(
     const collection = dependencies.getCurrentTable();
     const schema = dependencies.getSchemaContext();
     if (!target || collection !== target.source.collection) return;
-    if (target.rowsAtQuery) return;
-    const exactQuery = target.exact ? dependencies.exactQuery : undefined;
+    if (target.phase !== "waiting") return;
+    const { exactQuery } = dependencies;
     const mode = target.open === "documentReference" ? "reference" : "record";
-    if (exactQuery && (schema.failedCollection === collection
-      || (schema.collection === collection && !schema.primaryKey))) {
+    if (schema.failedCollection === collection || (schema.collection === collection && !schema.primaryKey)) {
       navigation = null;
       if (mode === "reference") exactQuery.reportFailure("failed");
       else dependencies.reportFiltered(target.source);
       return;
     }
-    if (schema.collection !== collection || !schema.primaryKey) return;
-    if (!exactQuery) {
-      target.rowsAtQuery = dependencies.getRows();
-      dependencies.queryRecord(target.source.collection, schema.primaryKey, target.source.itemId);
-      return;
-    }
-    if (target.waitForView && !exactQuery.ready()) return;
-    target.rowsAtQuery = dependencies.getRows();
-    target.awaitingQuery = true;
+    if (schema.collection !== collection || !schema.primaryKey || !exactQuery.ready()) return;
+    target.phase = "reading";
     const isCurrent = () => navigation === target && dependencies.getCurrentTable() === collection;
     void exactQuery.run(schema.primaryKey, target.source.itemId, isCurrent, mode).then(result => {
       if (!isCurrent()) return;
-      target.awaitingQuery = false;
       if (result === "applied" && dependencies.getRows().some(row => String(row.rowKey) === target.source.itemId)) {
+        target.phase = "rendering";
         void locateRenderedRow();
       } else {
         navigation = null;
@@ -222,38 +207,34 @@ export function createLookupProvenanceController(
     if (navigation?.source.collection === previous) navigation = null;
   }, { flush: "sync" });
 
-  watch([dependencies.getCurrentTable, dependencies.getSchemaContext, dependencies.exactQuery?.ready ?? (() => true)], () => {
+  watch([dependencies.getCurrentTable, dependencies.getSchemaContext, dependencies.exactQuery.ready], () => {
     requestNavigationQuery();
     void locateRenderedRow();
   });
 
   async function locateRenderedRow(): Promise<void> {
     const target = navigation;
-    if (!target?.rowsAtQuery || target.awaitingQuery || target.locating) return;
+    if (target?.phase !== "rendering") return;
     const isCurrent = () => navigation === target && dependencies.getCurrentTable() === target.source.collection;
     if (!isCurrent()) return;
-    const rows = dependencies.getRows();
-    if (rows === target.rowsAtQuery) return;
     // Wait for the view to acknowledge this projection, not just for the store to publish it.
     await nextTick();
-    if (!isCurrent() || target.locating) return;
+    if (!isCurrent() || target.phase !== "rendering") return;
     const projection = dependencies.getRows();
     const rowKey = projection.find(row => String(row.rowKey) === target.source.itemId)?.rowKey;
     if (typeof rowKey !== "string" && typeof rowKey !== "number") {
       // The correlated result already contained the record. A replacement
       // projection can remove it during scrolling; never keep blocking input.
-      if (target.exact) {
-        navigation = null;
-        if (target.open === "documentReference") dependencies.exactQuery?.reportFailure("missing");
-        else dependencies.reportFiltered(target.source);
-      }
+      navigation = null;
+      if (target.open === "documentReference") dependencies.exactQuery.reportFailure("missing");
+      else dependencies.reportFiltered(target.source);
       return;
     }
     const grid = dependencies.getGrid() as NavigationGrid | null;
     if (!grid) return;
     const projectionIsCurrent = () => dependencies.getRows() === projection && dependencies.getGrid() === grid;
     let waitForReplacement = false;
-    target.locating = true;
+    target.phase = "scrolling";
     try {
       const row = grid.getRows().find(candidate => String(candidate.getIndex()) === String(rowKey));
       if (!row) throw new Error("lookup source row is no longer rendered");
@@ -279,7 +260,7 @@ export function createLookupProvenanceController(
     } finally {
       if (navigation === target) {
         if (waitForReplacement) {
-          target.locating = false;
+          target.phase = "rendering";
           void locateRenderedRow();
         } else navigation = null;
       }
@@ -294,7 +275,7 @@ export function createLookupProvenanceController(
         retireScope();
         return;
       case "reference.retire":
-        if (navigation?.exact) navigation = null;
+        navigation = null;
         return;
       case "sources.open":
         sourceEpoch += 1;
@@ -341,7 +322,7 @@ export function createLookupProvenanceController(
 
   return {
     state: readonly(state),
-    isLocatingRecord: () => navigation?.exact ?? false,
+    isLocatingRecord: () => navigation !== null,
     dispatch,
   };
 }

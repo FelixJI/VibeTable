@@ -99,6 +99,8 @@ export interface UseTabulatorOptions {
    * `mutationService.updateCell`.
    */
   readonly onCellEdited?: CellEditedHandler;
+  /** A navigation target can own record actions without a user-created cell range. */
+  readonly hasLocatedRow?: () => boolean;
   /** Reports the latest Tabulator range so multi-cell history can be disabled. */
   readonly onRangeSelectionChanged?: (selection: {
     readonly rowKeys: readonly (string | number)[];
@@ -355,9 +357,11 @@ export function useTabulator(
       // Capture keys while the old range still exists, and retire its actions now.
       dataLoadingHandler = (data) => {
         const grid = tabulator.value;
-        if (data !== null || !grid || !hasUserRange) return;
-        captureCellRanges(grid);
-        appliedRows.value = null;
+        if (data !== null || !grid || (!hasUserRange && !options?.hasLocatedRow?.())) return;
+        if (hasUserRange) {
+          captureCellRanges(grid);
+          appliedRows.value = null;
+        }
         currentOnRangeSelectionChanged?.({ rowKeys: [], fields: [] });
       };
       eventGrid.on?.("dataLoading", dataLoadingHandler);

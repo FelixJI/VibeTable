@@ -383,6 +383,9 @@ describe("GridHost history selection", () => {
       change({ rowKeys: ["second"], fields: [ROW_NUMBER_FIELD, "owner"] });
       expect(Array.from(host.querySelectorAll('[aria-selected="true"]'))).toEqual([rows[1]!.getCells()[2]!.getElement()]);
       expect(wrapper.emitted("selectionChange")?.at(-1)).toEqual([{ scope: "cell", rowKey: "second", field: "owner" }]);
+      change({ rowKeys: [], fields: [] });
+      expect(wrapper.emitted("selectionChange")?.at(-1)).toEqual([{ scope: "table" }]);
+      expect(host.querySelector('[aria-selected="true"]')).toBeNull();
     } finally {
       wrapper.unmount();
       runtime.mockRestore();
