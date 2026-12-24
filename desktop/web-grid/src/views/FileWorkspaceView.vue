@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeMount, onBeforeUnmount, ref, watch } from "vue";
+import { computed, nextTick, onBeforeMount, onBeforeUnmount, ref, watch } from "vue";
 import { NAlert, NButton, NIcon, NInput, NModal, NSelect } from "naive-ui";
 import { FileQuestion, FilePlus2, Files, ListFilter, Pin, RefreshCw, Search } from "@lucide/vue";
 import DocumentList from "@/components/files/DocumentList.vue";
@@ -107,6 +107,32 @@ const locatedEntry = computed(() => {
   if (store.renewingGrants || store.phase !== "ready" || entry?.documentId !== target.documentId ||
       entry.status !== "active" || !entry.capabilities.includes("history")) return null;
   return entry;
+});
+const refreshButton = ref<InstanceType<typeof NButton> | null>(null);
+const replacingGrants = computed(() => store.renewingGrants && store.listPending);
+watch(replacingGrants, (pending, _, onCleanup) => {
+  // WebView2 blurs a focused native button when disabled. Keep the keyboard
+  // position only while the user stays here and hasn't moved focus elsewhere.
+  const button = refreshButton.value?.$el;
+  if (!pending || !(button instanceof HTMLButtonElement) || document.activeElement !== button) return;
+  const epoch = session.sessionEpoch;
+  const workspaceId = session.activeWorkspaceId;
+  let left = false;
+  const leave = () => { left = true; };
+  const onFocus = (event: FocusEvent) => { if (event.target !== document.body) leave(); };
+  document.addEventListener("focusin", onFocus, true);
+  document.addEventListener("pointerdown", leave, true);
+  onCleanup(() => {
+    document.removeEventListener("focusin", onFocus, true);
+    document.removeEventListener("pointerdown", leave, true);
+    if (left) return;
+    void nextTick(() => {
+      if (button === refreshButton.value?.$el && !button.disabled && document.activeElement === document.body
+        && epoch === session.sessionEpoch && workspaceId === session.activeWorkspaceId) {
+        button.focus({ preventScroll: true });
+      }
+    });
+  });
 });
 const locatingPending = computed(() => store.phase !== "failed" && (store.renewingGrants || store.phase === "loading"));
 function exitLocation(): void {
@@ -526,8 +552,8 @@ watch(
       </div>
       <div class="file-toolbar-actions">
         <NButton size="small" quaternary :aria-pressed="compactView" @click="compactView = !compactView">{{ t(compactView ? "files.view.details" : "files.view.compact") }}</NButton>
-        <NButton quaternary size="small" :aria-label="t('files.refresh')" data-testid="document-refresh"
-          :loading="store.renewingGrants && store.phase === 'loading'" @click="requestList(); folderReload++">
+        <NButton ref="refreshButton" quaternary size="small" :aria-label="t('files.refresh')" data-testid="document-refresh"
+          :loading="replacingGrants" :disabled="replacingGrants" @click="requestList(); folderReload++">
           <template #icon><NIcon :size="16"><RefreshCw /></NIcon></template>
         </NButton>
         <NButton size="small" @click="service.importFiles(scope, 'folder', folder)">{{ t("files.importFolder") }}</NButton>

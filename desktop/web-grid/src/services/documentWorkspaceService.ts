@@ -135,6 +135,7 @@ export function useDocumentWorkspaceService(): {
   function retire(): void {
     ownerEpoch += 1;
     listGeneration += 1;
+    store.listPending = false;
   }
   const unregisterEpochReset = registerWorkspaceEpochReset("document-workspace-service", () => {
     retire();
@@ -235,6 +236,7 @@ export function useDocumentWorkspaceService(): {
           const pages = preserveSelection && intent.scope.kind === "global" && store.selectedHandles.length
             && intent.query.limit > 0 ? Math.max(1, Math.ceil(store.entries.length / intent.query.limit)) : 1;
           let payload;
+          store.listPending = true;
           try {
             payload = await readList(intent, pages, isCurrent);
           } catch (error) {
@@ -243,6 +245,8 @@ export function useDocumentWorkspaceService(): {
               store.setFailed(error instanceof Error ? error.message : String(error));
             }
             return;
+          } finally {
+            if (generation === listGeneration) store.listPending = false;
           }
           if (!payload || !isCurrent()) return;
           const operationError = store.lastErrorCode ? { code: store.lastErrorCode, message: store.lastError, retryImport: store.retryImport } : null;

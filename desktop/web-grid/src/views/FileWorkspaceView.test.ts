@@ -541,6 +541,88 @@ describe("FileWorkspaceView", () => {
     wrapper.unmount();
   });
 
+  it.each(["success", "failure", "partial import"])("disables manual refresh only while replacing visible grants (%s)", async outcome => {
+    const original = entry({ documentId: "11111111-1111-4111-8111-111111111111",
+      entryHandle: "old", displayName: "交接.txt", capabilities: ["open"] });
+    const page = (handle: string) => ({ topologyRevision: 1, nextCursor: null, entries: [{ ...original, entryHandle: handle }] });
+    const handlers = new Map<string, (payload: never) => void>();
+    const notify = vi.fn();
+    let retire!: () => void;
+    let settle!: () => void;
+    const request = vi.fn().mockResolvedValueOnce(page("old"));
+    if (outcome === "partial import") {
+      request.mockReturnValueOnce(new Promise(resolve => { retire = () => resolve(page("retired")); }));
+    }
+    request.mockReturnValueOnce(new Promise((resolve, reject) => {
+      settle = () => outcome === "failure" ? reject(new Error("读取失败")) : resolve(page("auto"));
+    })).mockResolvedValueOnce(page("manual"));
+    setHostBridgeForTesting({ request, notify,
+      on: (type: string, handler: (payload: never) => void) => {
+        handlers.set(type, handler);
+        return () => handlers.delete(type);
+      },
+    } as unknown as HostBridge);
+    const scope = effectScope();
+    const service = scope.run(() => useDocumentWorkspaceService())!;
+    useDocumentWorkspaceStore().setQuery("交接");
+    const wrapper = mount(FileWorkspaceView, { attachTo: document.body, attrs: { onIntent: service.dispatch } });
+    try {
+      await flushPromises();
+      const refresh = wrapper.get<HTMLButtonElement>('[data-testid="document-refresh"]');
+      expect(refresh.element.disabled).toBe(false);
+      refresh.element.focus();
+      expect(document.activeElement).toBe(refresh.element);
+      service.refreshChangedDocuments();
+      if (outcome === "partial import") {
+        // The host publishes the successfully imported files before reporting the failure.
+        service.dispatch({ type: "document.importRequested", scope: { kind: "global" } });
+        const { originId } = notify.mock.lastCall![1];
+        handlers.get("document.workspaceChanged")!({ reason: "import", affectedCount: 1, originId } as never);
+        handlers.get("document.operationFailed")!({
+          message: "部分文件导入失败", code: "DOCUMENT_IMPORT_FAILED", originId, retryImport: true,
+        } as never);
+        retire();
+      }
+      await flushPromises();
+      const reads = outcome === "partial import" ? 3 : 2;
+      expect(wrapper.get('[data-testid="document-row-old"]').element.closest("[inert]")).not.toBeNull();
+      expect(refresh.element.disabled).toBe(true);
+      refresh.element.click();
+      expect(request).toHaveBeenCalledTimes(reads);
+      // jsdom ignores blur() on a disabled control. Model the browser fallback
+      // to the body without changing either of the button's disabled states.
+      const priorTabIndex = document.body.getAttribute("tabindex");
+      document.body.tabIndex = -1;
+      document.body.focus();
+      if (priorTabIndex === null) document.body.removeAttribute("tabindex");
+      else document.body.setAttribute("tabindex", priorTabIndex);
+      const search = wrapper.get<HTMLInputElement>(".file-search input").element;
+      if (outcome === "partial import") search.focus();
+      expect(document.activeElement).not.toBe(refresh.element);
+      settle();
+      await flushPromises();
+      expect(refresh.element.disabled).toBe(false);
+      expect(document.activeElement).toBe(outcome === "partial import" ? search : refresh.element);
+      if (outcome === "failure") {
+        expect(wrapper.get('[data-testid="document-row-old"]').element.closest("[inert]")).not.toBeNull();
+      } else expect(wrapper.find('[data-testid="document-row-auto"]').exists()).toBe(true);
+      if (outcome === "partial import") {
+        expect(wrapper.get(".file-error").text()).toContain("部分文件导入失败");
+        expect(useDocumentWorkspaceStore().retryImport).toBe(true);
+      }
+      refresh.element.click();
+      await flushPromises();
+      expect(request).toHaveBeenCalledTimes(reads + 1);
+      expect(request.mock.calls[reads]).toEqual(request.mock.calls[0]);
+      expect(request.mock.calls[reads]?.[1].query.filters).toEqual([{ field: "displayName", operator: "contains", value: "交接" }]);
+      expect(wrapper.get('[data-testid="document-row-manual"]').element.closest("[inert]")).toBeNull();
+    } finally {
+      wrapper.unmount();
+      scope.stop();
+      setHostBridgeForTesting(null);
+    }
+  });
+
   it("keeps a 101-file selection visible but inoperable until all its grants are refreshed", async () => {
     const first = Array.from({ length: 100 }, (_, i) => entry({
       documentId: "11111111-1111-4111-8111-" + String(i).padStart(12, "0"),
