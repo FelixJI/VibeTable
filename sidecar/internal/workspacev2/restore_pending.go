@@ -50,6 +50,7 @@ type pendingSnapshotRestore struct {
 	NextHead             filehistory.CurrentHead      `json:"nextHead"`
 	HeadAudit            auditledger.Envelope         `json:"headAudit"`
 	DatabaseHash         string                       `json:"databaseHash"`
+	DatabaseIsolated     bool                         `json:"databaseIsolated,omitempty"`
 	SettingsHash         string                       `json:"settingsHash"`
 	Files                map[string]restoreStagedFile `json:"files"`
 	Attachments          map[string]restoreStagedFile `json:"attachments,omitempty"`
@@ -501,15 +502,15 @@ func writeRestoreJournal(
 	if err != nil {
 		return err
 	}
-	budgetRaw := raw
-	if journal.FormatVersion == 3 {
-		future := journal
-		future.Phase = restorePhaseInstalling
-		future.PreviousStorage = true
-		budgetRaw, err = json.Marshal(future)
-		if err != nil {
-			return err
-		}
+	// Reserve room for the longest phase and all pending handoff fields
+	// before recording the request, including requests from older versions.
+	future := journal
+	future.Phase = restorePhaseInstalling
+	future.PreviousStorage = journal.FormatVersion == 3
+	future.DatabaseIsolated = true
+	budgetRaw, err := json.Marshal(future)
+	if err != nil {
+		return err
 	}
 	if len(budgetRaw) > restoreJournalMaxBytes {
 		return errors.New("restore.journal_resource_limit")
@@ -582,6 +583,8 @@ func validateRestoreJournal(
 		(journal.Phase != restorePhaseRequested &&
 			journal.Phase != restorePhaseInstalling &&
 			journal.Phase != restorePhaseInstalled &&
+			journal.Phase != restorePhaseCommitted) ||
+		(journal.DatabaseIsolated && journal.Phase != restorePhaseInstalled &&
 			journal.Phase != restorePhaseCommitted) ||
 		journal.PreviousHead.WorkspaceID != journal.WorkspaceID ||
 		journal.NextHead.WorkspaceID != journal.WorkspaceID ||
@@ -772,6 +775,12 @@ func ApplyPendingSnapshotRestore(
 			rollbackPendingSnapshotRestore(ctx, paths, journal),
 		)
 	}
+	// The next process can open the installed database only after this
+	// handoff. Any journal already at the live path is still ambiguous.
+	if err := requireStandaloneRestoreDatabase(filepath.Join(paths.data, "data.db")); err != nil {
+		return false, err
+	}
+	journal.DatabaseIsolated = true
 	journal.Phase = restorePhaseInstalled
 	if err := writeRestoreJournal(paths, journal); err != nil {
 		return false, errors.Join(
@@ -936,7 +945,14 @@ func rollbackPendingSnapshotRestore(
 		if err := requireStandaloneRestoreDatabase(previousDatabase); err != nil {
 			return err
 		}
-		if err := prepareRestoreDatabaseMove(ctx, liveDatabase); err != nil {
+		// A legacy installer could move the old main file but leave its
+		// last commits at the live path. Do not open either database until
+		// the ownership of any remaining journal is known.
+		if !journal.DatabaseIsolated {
+			if err := requireStandaloneRestoreDatabase(liveDatabase); err != nil {
+				return err
+			}
+		} else if err := prepareRestoreDatabaseMove(ctx, liveDatabase); err != nil {
 			return err
 		}
 	} else if !errors.Is(statErr, os.ErrNotExist) {
