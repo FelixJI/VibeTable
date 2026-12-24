@@ -370,7 +370,7 @@ const {
 } = useFileTransfers(() => locatingMaterial.value || store.renewingGrants);
 if (resume) browsingFolder.value = resume.folder;
 
-const canChooseRecord = computed(() => selectedCount.value === 1 && store.phase === "ready"
+const canChooseRecord = computed(() => store.singleSelectedEntry === locatedEntry.value && store.phase === "ready"
   && !store.renewingGrants && locatedEntry.value?.status === "active");
 
 function fileOrigin(page: ReferencePageAnchor): FileReferenceOrigin | null {

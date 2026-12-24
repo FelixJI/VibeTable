@@ -1609,10 +1609,10 @@ function locateDocumentReference(tableId: string, recordId: string, origin?: Fil
 }
 
 function chooseRecordForFile(origin: FileReferenceOrigin): void {
-  const entry = documentWorkspace.primaryEntry;
+  const entry = documentWorkspace.singleSelectedEntry;
   if (!canLinkFromFile.value || !recordLinkScope.value || ui.activeView !== "files" || platformViewsHidden.value
     || origin.page.workspaceScope !== recordLinkScope.value || origin.page.documentId !== entry?.documentId
-    || documentWorkspace.selectedHandles.length !== 1 || entry.status !== "active") return;
+    || documentWorkspace.phase !== "ready" || documentWorkspace.renewingGrants || entry.status !== "active") return;
   // Only a new selection made in this trip may become the target.
   contentPanel.value = null;
   gridHost.value?.clearCellSelection();

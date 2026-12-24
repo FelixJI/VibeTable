@@ -5576,6 +5576,29 @@ describe("WorkspaceView", () => {
     return { wrapper, posted, emit, columns, revision, viewQuery, filters, sorts, schema, present, workspace, documentId };
   }
 
+  it("starts from the one highlighted file after Ctrl toggling a lookalike", async () => {
+    const { wrapper, documentId } = await showFileReferences("customers", true, true);
+    const files = useDocumentWorkspaceStore();
+    const source = files.primaryEntry!;
+    files.setEntries([source, { ...source, entryHandle: "other", relativePath: "other/a.txt",
+      documentId: "22222222-2222-4222-8222-222222222222" }]);
+    await flushPromises();
+    const other = wrapper.get('[data-testid="document-row-other"]');
+    const add = '[data-testid="document-reference-add"]';
+    await other.trigger("click", { ctrlKey: true });
+    expect(wrapper.find(add).exists()).toBe(false);
+    await other.trigger("click", { ctrlKey: true });
+    expect(other.attributes("aria-selected")).toBe("false");
+    expect(files.selectedHandles).toEqual([source.entryHandle]);
+    await wrapper.get(add).trigger("click");
+    await flushPromises();
+    expect(wrapper.get('[data-testid="file-record-choice"]').text()).toContain(source.relativePath);
+    wrapper.getComponent(GridHost).vm.$emit("selectionChange", { scope: "cell", rowKey: "ordinary-row", field: "name" });
+    await flushPromises();
+    await wrapper.get('[data-testid="file-record-confirm"]').trigger("click");
+    expect(wrapper.getComponent(ContentRecordPanel).props("sourceDocument")).toMatchObject({ documentId });
+  });
+
   it.each(["cancel", "switch", "leave", "invalidate", "confirm"])(
     "requires a fresh single selection when linking from the file (%s)", async action => {
       const { wrapper, posted, documentId } = await showFileReferences("customers", true, action !== "switch");

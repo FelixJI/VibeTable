@@ -33,7 +33,7 @@ export const useDocumentWorkspaceStore = defineStore("documentWorkspace", () => 
   const topologyRevision = ref<number | null>(null);
   const selectedHandles = ref<readonly string[]>([]);
   const primaryHandle = ref<string | null>(null);
-  const selectionAnchor = ref<number | null>(null);
+  const selectionAnchor = ref<string | null>(null);
   const previewFallback = ref<string | null>(null);
   const inspectorTab = ref<InspectorTab>("preview");
   // A partial import has a separate recovery action, even when locating a
@@ -84,11 +84,17 @@ export const useDocumentWorkspaceStore = defineStore("documentWorkspace", () => 
     () => entries.value.find((entry) => entry.entryHandle === primaryHandle.value) ?? null,
   );
 
-  function reconcileInspectorTab(): void {
-    if (
-      inspectorTab.value === "history"
-      && !primaryEntry.value?.capabilities.includes("history")
-    ) {
+  const singleSelectedEntry = computed(() => selectedHandles.value.length === 1
+    && selectedHandles.value[0] === primaryHandle.value ? primaryEntry.value : null);
+
+  // A Ctrl click can deselect the focused row. Keep the inspection target
+  // inside the selection, independently of the anchor used for Shift ranges.
+  function applySelection(handles: readonly string[], preferred: string | null, anchor: string | null): void {
+    selectedHandles.value = handles;
+    primaryHandle.value = preferred !== null && handles.includes(preferred) ? preferred : handles.at(-1) ?? null;
+    selectionAnchor.value = handles.length ? anchor ?? primaryHandle.value : null;
+    if (primaryHandle.value !== preferred || (inspectorTab.value === "history"
+      && !primaryEntry.value?.capabilities.includes("history"))) {
       inspectorTab.value = "preview";
     }
   }
@@ -129,7 +135,7 @@ export const useDocumentWorkspaceStore = defineStore("documentWorkspace", () => 
     }
     let selected = selectedHandles.value;
     let primary = primaryHandle.value;
-    let anchor: string | null = null;
+    let anchor = selectionAnchor.value;
     if (preserveSelection) {
       const previousByHandle = new Map(entries.value.map(entry => [entry.entryHandle, entry]));
       const currentById = new Map(merged.map(entry => [entry.documentId, entry]));
@@ -142,9 +148,7 @@ export const useDocumentWorkspaceStore = defineStore("documentWorkspace", () => 
       };
       selected = selected.map(rebind).filter((handle): handle is string => handle !== null);
       primary = rebind(primary);
-      if (selectionAnchor.value !== null) {
-        anchor = rebind(entries.value[selectionAnchor.value]?.entryHandle ?? null);
-      }
+      anchor = rebind(anchor);
     }
     const target = diffTarget.value;
     if (target) {
@@ -160,17 +164,8 @@ export const useDocumentWorkspaceStore = defineStore("documentWorkspace", () => 
     if (listPhase.value === "failed" || !failure.value?.code) failure.value = null;
     listPhase.value = "ready";
     const handles = new Set(merged.map((entry) => entry.entryHandle));
-    selectedHandles.value = selected.filter((handle) => handles.has(handle));
-    primaryHandle.value = primary;
-    if (preserveSelection) {
-      const index = entries.value.findIndex((entry) => entry.entryHandle === anchor);
-      selectionAnchor.value = index < 0 ? null : index;
-    }
-    if (!primaryHandle.value || !handles.has(primaryHandle.value)) {
-      primaryHandle.value = null;
-      selectionAnchor.value = null;
-    }
-    reconcileInspectorTab();
+    applySelection(selected.filter(handle => handles.has(handle)), primary,
+      anchor !== null && handles.has(anchor) ? anchor : null);
     renewingGrants.value = false;
   }
 
@@ -193,14 +188,8 @@ export const useDocumentWorkspaceStore = defineStore("documentWorkspace", () => 
     const removed = entries.value.find((entry) => entry.documentId === documentId);
     if (!removed) return;
     entries.value = entries.value.filter((entry) => entry.documentId !== documentId);
-    selectedHandles.value = selectedHandles.value.filter(
-      (handle) => handle !== removed.entryHandle,
-    );
-    if (primaryHandle.value === removed.entryHandle) {
-      primaryHandle.value = null;
-      selectionAnchor.value = null;
-    }
-    reconcileInspectorTab();
+    applySelection(selectedHandles.value.filter(handle => handle !== removed.entryHandle),
+      primaryHandle.value, selectionAnchor.value === removed.entryHandle ? null : selectionAnchor.value);
     if (diffTarget.value?.entryHandle === removed.entryHandle) resetDiff();
   }
 
@@ -214,37 +203,30 @@ export const useDocumentWorkspaceStore = defineStore("documentWorkspace", () => 
     const entry = list[index];
     if (!entry) return;
 
-    if (options.range && selectionAnchor.value !== null) {
-      const from = Math.min(selectionAnchor.value, index);
-      const to = Math.max(selectionAnchor.value, index);
-      const range = list.slice(from, to + 1).map((item) => item.entryHandle);
-      selectedHandles.value = options.toggle
-        ? [...new Set([...selectedHandles.value, ...range])]
-        : range;
-    } else if (options.toggle) {
-      selectedHandles.value = selectedHandles.value.includes(entry.entryHandle)
-        ? selectedHandles.value.filter((handle) => handle !== entry.entryHandle)
-        : [...selectedHandles.value, entry.entryHandle];
-      selectionAnchor.value = index;
+    const handle = entry.entryHandle;
+    const anchorIndex = options.range ? list.findIndex(item => item.entryHandle === selectionAnchor.value) : -1;
+    if (anchorIndex >= 0) {
+      const from = Math.min(anchorIndex, index);
+      const to = Math.max(anchorIndex, index);
+      const range = list.slice(from, to + 1).map(item => item.entryHandle);
+      applySelection(options.toggle ? [...new Set([...selectedHandles.value, ...range])] : range,
+        handle, selectionAnchor.value);
+    } else if (options.toggle && selectedHandles.value.includes(handle)) {
+      applySelection(selectedHandles.value.filter(item => item !== handle), primaryHandle.value, handle);
     } else {
-      selectedHandles.value = [entry.entryHandle];
-      selectionAnchor.value = index;
+      applySelection(options.toggle ? [...selectedHandles.value, handle] : [handle], handle, handle);
     }
-    primaryHandle.value = entry.entryHandle;
     inspectorTab.value = "preview";
   }
 
   function selectAllVisible(): void {
-    selectedHandles.value = entries.value.map((entry) => entry.entryHandle);
-    primaryHandle.value = entries.value.at(-1)?.entryHandle ?? null;
-    selectionAnchor.value = entries.value.length ? 0 : null;
+    const handles = entries.value.map(entry => entry.entryHandle);
+    applySelection(handles, handles.at(-1) ?? null, handles[0] ?? null);
     inspectorTab.value = "preview";
   }
 
   function clearSelection(): void {
-    selectedHandles.value = [];
-    primaryHandle.value = null;
-    selectionAnchor.value = null;
+    applySelection([], null, null);
     inspectorTab.value = "preview";
   }
 
@@ -404,6 +386,7 @@ export const useDocumentWorkspaceStore = defineStore("documentWorkspace", () => 
     selectedHandles,
     primaryHandle,
     primaryEntry,
+    singleSelectedEntry,
     inspectorTab,
     previewFallback,
     failure,
