@@ -6548,7 +6548,7 @@ describe("WorkspaceView", () => {
     return { wrapper, schema, queries, scrollTo, posted, emit, page, returnB, refreshOrders };
   }
 
-  async function returnToFileReference(origin: "browser" | "pinned") {
+  async function returnToFileReference(origin: "browser" | "pinned" | "visible") {
     const { wrapper, posted, emit, returnB } = await startOrderSearch();
     await returnB();
     const documentId = "11111111-1111-4111-8111-111111111111";
@@ -6573,7 +6573,7 @@ describe("WorkspaceView", () => {
       await flushPromises();
     };
     await deliver("original", first);
-    if (origin === "browser") await wrapper.get('[data-testid="document-row-original"]').trigger("click");
+    if (origin !== "pinned") await wrapper.get('[data-testid="document-row-original"]').trigger("click");
     const inspector = wrapper.getComponent({ name: "DocumentInspector" });
     const anchor = { workspaceScope: inspector.props("workspaceScope"), documentId,
       tableId: "orders", recordId: "B", linkId: "link-23", offset: 20 };
@@ -6587,10 +6587,63 @@ describe("WorkspaceView", () => {
       } });
       await flushPromises();
     }
-    expect(list().payload).toMatchObject({ query: { filters: [{ field: "documentId", value: documentId }], limit: 1 } });
+    if (origin === "visible") await deliver("rebound", first);
+    else expect(list().payload).toMatchObject({ query: { filters: [{ field: "documentId", value: documentId }], limit: 1 } });
     return { wrapper, emit, list, links, anchor, first, request, failHistory: () => failHistory(new Error("read.failed")),
       deliverNext: () => deliver("new", next) };
   }
+
+  it.each(["pending", "settled", "collapsed"])("follows a return displaced by grant renewal only during its read (%s)", async mode => {
+    const { wrapper, emit, list, links, anchor, deliverNext } = await returnToFileReference("visible");
+    const firstRead = links()[0]!;
+    expect(firstRead.payload).toMatchObject({ documentId: anchor.documentId, offset: 20 });
+    const reply = async (requestId: typeof firstRead.requestId, linkId: string) => {
+      emit({ type: "recordDocumentLink.listByDocument", requestId, payload: { total: 21,
+        items: [{ link: { contractVersion: "1.0", linkId, tableId: "orders", recordId: "B",
+          documentId: anchor.documentId, role: "reference", order: 0 }, recordAvailable: true, revision: "rev" }],
+      } });
+      await flushPromises();
+    };
+    if (mode === "collapsed") await wrapper.get('[data-testid="document-references-toggle"]').trigger("click");
+    if (mode === "settled") await reply(firstRead.requestId, anchor.linkId);
+    emit({ type: "document.workspaceChanged", payload: { reason: "import", affectedCount: 1 } });
+    await flushPromises();
+    const refresh = list();
+    emit({ type: "document.listLoaded", requestId: refresh.requestId, payload: {
+      entries: [], nextCursor: null, topologyRevision: 4,
+    } });
+    await flushPromises();
+    if (mode !== "pending") {
+      expect(list().requestId).toBe(refresh.requestId);
+      expect(useDocumentWorkspaceStore().primaryEntry).toBeNull();
+      return;
+    }
+    expect(list().payload).toMatchObject({ query: { filters: [{ field: "documentId", value: anchor.documentId }], limit: 1 } });
+    await deliverNext();
+    expect(useDocumentWorkspaceStore().primaryHandle).toBe("new");
+    expect(links().map(item => item.payload)).toEqual([20, 20].map(offset => expect.objectContaining({ offset })));
+    await reply(links()[1]!.requestId, anchor.linkId);
+    await reply(firstRead.requestId, "stale");
+    expect(wrapper.get('[data-testid="document-reference"][aria-current="true"]').attributes("data-link-id")).toBe(anchor.linkId);
+    expect(wrapper.find('[data-link-id="stale"]').exists()).toBe(false);
+  });
+
+  it("retries the confirmed exact query after a renewal failure without exiting to the browser", async () => {
+    const { wrapper, emit, list, anchor, deliverNext } = await returnToFileReference("browser");
+    await deliverNext();
+    emit({ type: "document.workspaceChanged", payload: { reason: "import", affectedCount: 1 } });
+    await flushPromises();
+    const failed = list();
+    emit({ type: "document.listLoaded", requestId: failed.requestId, payload: { entries: null } });
+    await flushPromises();
+    await wrapper.get('.file-error button').trigger("click");
+    await flushPromises();
+    expect(list().requestId).not.toBe(failed.requestId);
+    expect(list().payload).toMatchObject({ query: { filters: [{ field: "documentId", value: anchor.documentId }], limit: 1 } });
+    await deliverNext();
+    expect(useDocumentWorkspaceStore().primaryHandle).toBe("new");
+    expect(wrapper.find('[data-testid="file-location-return"]').exists()).toBe(true);
+  });
 
   it.each(["browser", "pinned"] as const)("drops a failed exact return before an unrelated refresh and manual selection (%s)", async origin => {
     const { wrapper, emit, list, links, deliverNext, anchor, request } = await returnToFileReference(origin);

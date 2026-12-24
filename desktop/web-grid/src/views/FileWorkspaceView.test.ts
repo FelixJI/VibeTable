@@ -259,7 +259,7 @@ describe("FileWorkspaceView", () => {
     } finally { wrapper.unmount(); }
   });
 
-  it("keeps the pending material reference page through grant renewal without replay after manual paging", async () => {
+  it.each(["success", "retry", "automatic"])("keeps the pending material page through renewal without replay after manual paging (%s)", async mode => {
     const store = useDocumentWorkspaceStore();
     const location = { material: true, revisionId: "original" };
     const items = materialReferences();
@@ -287,6 +287,19 @@ describe("FileWorkspaceView", () => {
       await flushPromises();
       expect(wrapper.find('[data-testid="document-references"]').exists()).toBe(false);
       expect(wrapper.find(".inspector-heading").exists()).toBe(false);
+      if (mode !== "success") {
+        store.setFailed("renewal failed");
+        await flushPromises();
+        expect(wrapper.get('[data-testid="material-retry"]').isVisible()).toBe(true);
+        expect(wrapper.find('[data-testid="document-references"]').exists()).toBe(false);
+        if (mode === "retry") {
+          await wrapper.get('[data-testid="material-retry"]').trigger("click");
+          expect(wrapper.emitted("refreshDocuments")).toHaveLength(1);
+          expect(wrapper.emitted("locateMaterial")).toBeUndefined();
+        }
+        store.beginLoad();
+        await flushPromises();
+      }
       bind("new");
       await flushPromises();
       expect(request).toHaveBeenCalledTimes(1);

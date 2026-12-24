@@ -84,12 +84,16 @@ watch(
 );
 
 function toggleReferences(): void {
-  if (referencesExpanded.value) referencesPage.value = null;
+  if (referencesExpanded.value && referencesPage.value) {
+    emit("referenceSettled", referencesPage.value);
+    referencesPage.value = null;
+  }
   referencesExpanded.value = !referencesExpanded.value;
 }
 
 const emit = defineEmits<{
   tab: [tab: InspectorTab];
+  referenceSettled: [anchor: ReferencePageAnchor];
   locateRecord: [tableId: string, recordId: string, anchor: ReferencePageAnchor];
   locateMaterial: [documentId: string, revisionId: string];
   refreshDocuments: [];
@@ -196,6 +200,7 @@ async function moveTab(event: KeyboardEvent, currentTab: InspectorTab): Promise<
     <DocumentReferences v-if="referencesExpanded && workspaceScope && referenceDocumentId"
       :key="workspaceScope" :entry="entry" :revision-tree="revisionTree" :workspace-scope="workspaceScope"
       :document-id="referenceDocumentId" :reference-page="referencesPage"
+      @reference-settled="emit('referenceSettled', $event)"
       @locate-record="(tableId, recordId, anchor) => emit('locateRecord', tableId, recordId, anchor)" />
 
     <template v-if="entry">

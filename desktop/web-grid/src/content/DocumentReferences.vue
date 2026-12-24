@@ -16,7 +16,10 @@ const props = defineProps<{
   revisionTree?: FileRevisionTreeProjection | null;
   referencePage?: ReferencePageAnchor | null;
 }>();
-const emit = defineEmits<{ locateRecord: [tableId: string, recordId: string, anchor: ReferencePageAnchor] }>();
+const emit = defineEmits<{
+  locateRecord: [tableId: string, recordId: string, anchor: ReferencePageAnchor];
+  referenceSettled: [anchor: ReferencePageAnchor];
+}>();
 const service = useContentModelService();
 const pageSize = 20;
 const offset = ref(0);
@@ -92,7 +95,10 @@ async function readPage(nextOffset: number, anchor?: ReferencePageAnchor): Promi
     total.value = 0;
     failure.value = error instanceof Error ? error.message : String(error);
   } finally {
-    if (request === generation) loading.value = false;
+    if (request === generation) {
+      loading.value = false;
+      if (anchor) emit("referenceSettled", anchor);
+    }
   }
   // Only a page that was actually read may settle an anchor; a failed read
   // keeps the read error and must not claim the link moved.

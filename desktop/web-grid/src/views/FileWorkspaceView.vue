@@ -87,7 +87,7 @@ const dropActive = ref(false);
 const dropFeedback = ref(false);
 const resume = props.resume?.page.workspaceScope === props.workspaceScope ? props.resume : null;
 const returnPage = shallowRef(resume?.page ?? null);
-let awaitingBrowser = !!resume && !resume.location;
+let browserReturn: "list" | "references" | null = resume && !resume.location ? "list" : null;
 if (resume) store.setQuery(resume.query);
 const filtersOpen = ref(resume?.filtersOpen ?? false);
 const filterLogic = ref<"and" | "or">(resume?.logic ?? "and");
@@ -158,8 +158,11 @@ watch(replacingGrants, (pending, _, onCleanup) => {
 });
 const locatingPending = computed(() => store.listPhase !== "failed" && (store.renewingGrants || store.listPhase === "loading"));
 function retireReturn(): void {
-  awaitingBrowser = false;
+  browserReturn = null;
   returnPage.value = null;
+}
+function referenceSettled(anchor: ReferencePageAnchor): void {
+  if (returnPage.value === anchor) browserReturn = null;
 }
 function exitLocation(): void {
   retireReturn();
@@ -182,6 +185,12 @@ function renewGrants(documentId?: string, revisionId?: string): void {
 }
 
 function retryFailed(): void {
+  // Retrying an interrupted renewal keeps the confirmed exact query and selection.
+  // An initial lookup failure still requires a new, explicit location request.
+  if (store.listPhase === "failed" && store.renewingGrants && props.confirmedDocumentId &&
+      props.confirmedDocumentId === store.primaryEntry?.documentId && (props.locatingFile || confirmedMaterialId.value)) {
+    return renewGrants();
+  }
   if (materialTarget.value) return renewGrants(materialTarget.value.documentId, materialTarget.value.revisionId);
   if (store.lastErrorCode === "DOCUMENT_FOLDER_IMPORT_FAILED") service.importFiles(props.scope, "folder", folder.value);
   else if (store.retryImport || ["DOCUMENT_SOURCE_TOO_LARGE", "DOCUMENT_IMPORT_FAILED", "DOCUMENT_DROP_OBJECTS_MISSING"].includes(store.lastErrorCode ?? "")) {
@@ -284,7 +293,7 @@ function loadBrowserPage(): void {
   store.clearSelection();
   store.nextCursor = null;
   // Opening record documents can revoke the previous page of file grants.
-  store.beginLoad({ clearPage: awaitingBrowser });
+  store.beginLoad({ clearPage: browserReturn === "list" });
   service.list(props.scope, currentQuery());
 }
 
@@ -312,8 +321,14 @@ function resetQuery(): void {
 }
 
 function select(index: number, options: { toggle: boolean; range: boolean }): void {
+  browserReturn = null;
   store.selectAt(index, options);
   store.showInspector("preview");
+}
+
+function selectAllVisible(): void {
+  browserReturn = null;
+  store.selectAllVisible();
 }
 
 function history(entry: DocumentEntry): void {
@@ -351,20 +366,25 @@ function openReference(tableId: string, recordId: string, page: ReferencePageAnc
   });
 }
 
+function locateOutsidePage(origin: FileReferenceOrigin): void {
+  browserReturn = null;
+  // A displaced file may have started reading its references on the first
+  // grant. A new anchor lets the confirmed exact result restart that read.
+  returnPage.value = { ...origin.page };
+  store.beginLoad({ clearPage: true });
+  emit("locateSourceFile", origin);
+}
+
 // Restore from the fresh first page. A miss may mean the file moved or is on another page.
 watch(() => store.listPhase, phase => {
   const page = returnPage.value;
-  if (!awaitingBrowser || !page || !resume) return;
+  if (browserReturn !== "list" || !page || !resume) return;
   if (phase === "failed") return retireReturn();
   if (phase !== "ready") return;
-  awaitingBrowser = false;
   const index = store.entries.findIndex(entry => entry.documentId === page.documentId);
   const entry = store.entries[index];
-  if (!entry) {
-    store.beginLoad({ clearPage: true });
-    emit("locateSourceFile", resume);
-    return;
-  }
+  if (!entry) return locateOutsidePage(resume);
+  browserReturn = "references";
   store.selectAt(index);
   if (resume.tab === "history") history(entry);
   else store.showInspector("preview");
@@ -561,9 +581,17 @@ onBeforeMount(() => {
   if (props.locatingFile || locatingMaterial.value) store.beginLoad({ clearPage: true });
   else loadBrowserPage();
   // Only a freshly selected grant may consume this trip. Ignore the outgoing stale selection.
-  if (resume) watch(() => store.primaryEntry?.documentId, (current, previous) => {
-    if (previous && previous !== current) retireReturn();
-  });
+  if (resume) watch([() => store.primaryEntry?.documentId, () => store.renewingGrants],
+    ([current, renewing], [previous, wasRenewing]) => {
+      if (!previous || previous === current) return;
+      // A background import can push the selection beyond the browser page
+      // before the requested reference has arrived. Never reselect after user navigation.
+      if (browserReturn === "references" && wasRenewing && !renewing && !current &&
+          store.listPhase === "ready" && previous === resume.page.documentId) {
+        return locateOutsidePage(resume);
+      }
+      retireReturn();
+    });
 });
 onBeforeUnmount(() => {
   cancelFileDiff();
@@ -744,7 +772,7 @@ watch(
           :selected-handles="store.selectedHandles"
           :primary-handle="store.primaryHandle"
           @select="select"
-          @select-all="store.selectAllVisible"
+          @select-all="selectAllVisible"
           @open="onAction('open', $event)"
           @preview="onAction('preview', $event)"
           @rename="onAction('rename', $event)"
@@ -770,7 +798,7 @@ watch(
         :entry="locatedEntry"
         :active-tab="store.inspectorTab"
         :history-only="locatingMaterial"
-        :renewing-material-id="locatingPending ? confirmedMaterialId : null"
+        :renewing-material-id="store.renewingGrants ? confirmedMaterialId : null"
         :busy="protection.busyOperation !== null"
         :workspace-scope="props.workspaceScope"
         :reference-page="confirmedReturnPage"
@@ -791,6 +819,7 @@ watch(
         :diff-document-path="store.primaryEntry?.relativePath ?? null"
         :copy-text="copyDiffLocation"
         @tab="store.showInspector"
+        @reference-settled="referenceSettled"
         @locate-record="openReference"
         @refresh-documents="renewGrants()"
         @locate-material="renewGrants"
