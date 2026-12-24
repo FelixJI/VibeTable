@@ -5505,7 +5505,12 @@ describe("WorkspaceView", () => {
     });
   }
 
-  async function startFileReference(initialTable: string, restoreView = false) {
+  function installOrdinaryRange() {
+    const range = { remove: () => { mockTabulatorRef.current.getRanges = () => []; } };
+    mockTabulatorRef.current.getRanges = () => [range];
+  }
+
+  async function startFileReference(initialTable: string, restoreView = false, range?: "prior" | "new") {
     if (restoreView) {
       configureWorkspaceEpochPair();
       enableGridPresentation();
@@ -5537,7 +5542,9 @@ describe("WorkspaceView", () => {
     const revision = { databaseSessionId: "session-1", schemaRevision: "s", dataRevision: 1 };
     if (initialTable === "customers") {
       useTableStore().setDatasetReady({ table: "customers", columns, revision,
-        rows: [{ rowKey: "ordinary-row", name: "普通记录" }], offset: 0, limit: 500, totalRows: 1, mode: "remote" });
+        rows: [{ rowKey: "ordinary-row", name: "普通记录" },
+          ...(range === undefined ? [] : [{ rowKey: "last-row", name: "另一记录" }])],
+        offset: 0, limit: 500, totalRows: range === undefined ? 1 : 2, mode: "remote" });
       await flushPromises();
       if (restoreView) await present("customers");
       viewQuery.replace("customers", savedView, ["name"]);
@@ -5566,7 +5573,12 @@ describe("WorkspaceView", () => {
     }] } });
     await flushPromises();
 
-    useRevisionHistoryStore().setSelection({ scope: "cell", itemId: "ordinary-row", field: "name" });
+    if (range === "prior") {
+      installOrdinaryRange();
+      useRevisionHistoryStore().setSelection({ scope: "multiple" });
+    } else {
+      useRevisionHistoryStore().setSelection({ scope: "cell", itemId: "ordinary-row", field: "name" });
+    }
     const selectsBeforeClick = posted.filter(message => message.type === "table.selected").length;
     await wrapper.get('[data-testid="document-reference-locate"]').trigger("click");
     expect(useUiStore().activeView).toBe("tables");
@@ -5706,6 +5718,57 @@ describe("WorkspaceView", () => {
     await flushPromises();
     expect(wrapper.getComponent(ContentRecordPanel).props("row")).toMatchObject({ rowKey: "C" });
   });
+
+  it.each(["exit", "failed", "select while waiting"])(
+    "does not offer table history for a visible ordinary multi-selection during same-table lookup (%s)", async outcome => {
+      const { wrapper, emit, posted, request, columns, revision } =
+        await startFileReference("customers", false, outcome === "select while waiting" ? "new" : "prior");
+      const grid = wrapper.getComponent(GridHost);
+      const toolbar = wrapper.getComponent(AppToolbar);
+      if (outcome === "select while waiting") {
+        installOrdinaryRange();
+        grid.vm.$emit("selectionChange", { scope: "multiple" });
+        await flushPromises();
+      }
+      const countQueries = () => posted.filter(item => item.type === "table.queryRequested").length;
+      const before = countQueries();
+      const checkScope = async (multiple: boolean) => {
+        expect(toolbar.props("recordDocumentsEnabled")).toBe(false);
+        expect(wrapper.getComponent(ContentRecordPanel).props("row")).toBeNull();
+        expect(mockTabulatorRef.current.getRanges()).toHaveLength(multiple ? 1 : 0);
+        if (multiple) {
+          expect(useRevisionHistoryStore().selection.scope).toBe("multiple");
+          expect(toolbar.props("historyDisabled")).toBe(true);
+          toolbar.vm.$emit("openHistory");
+          await flushPromises();
+          expect(posted.some(item => item.type === "history.queryRequested")).toBe(false);
+        } else {
+          expect(useRevisionHistoryStore().selection.scope).toBe("table");
+          expect(toolbar.props("historyDisabled")).toBe(false);
+        }
+      };
+      await checkScope(outcome === "select while waiting");
+      if (outcome === "failed") {
+        emit({ type: "operation.failed", requestId: request.requestId, payload: {
+          operation: "query", code: "BACKEND_UNAVAILABLE", message: "读取失败",
+        } });
+      } else {
+        await wrapper.get('[data-testid="document-reference-exit"]').trigger("click");
+        emit({ type: "table.pageLoaded", requestId: request.requestId, payload: {
+          table: "customers", columns, revision, rows: [{ rowKey: "target-row", name: "目标记录" }],
+          offset: 0, limit: 1, totalRows: 1, mode: "remote",
+        } });
+      }
+      await flushPromises();
+      expect(countQueries()).toBe(before);
+      expect(useTableStore().allRows.map(row => row.rowKey)).toEqual(["ordinary-row", "last-row"]);
+      await checkScope(false);
+      grid.vm.$emit("selectionChange", { scope: "row", rowKey: "last-row" });
+      await flushPromises();
+      expect(toolbar.props("recordDocumentsEnabled")).toBe(true);
+      expect(useRevisionHistoryStore().selection).toMatchObject({ scope: "row", itemId: "last-row" });
+    },
+  );
 
   it("keeps a confirmed ordinary page after an unsuccessful first file lookup", async () => {
     const { wrapper, emit, posted, request } = await startFileReference("customers");

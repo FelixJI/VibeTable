@@ -780,6 +780,8 @@ const lookupProvenance = createLookupProvenanceController({
       if (sourceFile.value?.recordId !== itemId) sourceFile.value = null;
       // Re-reading the same located record after a save retains its read-only content.
       if (referenceRead.value?.itemId === itemId && String(contentRowKey.value) === itemId) return;
+      // The ordinary page can stay mounted even if the first lookup fails.
+      gridHost.value?.clearCellSelection();
       clearRecordSelection();
     },
     active: table => referenceGridTable.value === table,
@@ -801,6 +803,7 @@ const lookupProvenance = createLookupProvenanceController({
   getGrid: () => tableSurfaceVisible.value ? gridHost.value?.renderedGrid ?? null : null,
   getColumns: () => tableStore.schema ?? [],
   markLocated: rowKey => {
+    gridHost.value?.clearCellSelection();
     gridHost.value?.markLocatedRow(rowKey);
     onHistorySelection({ scope: "row", rowKey });
   },
@@ -1189,9 +1192,16 @@ function onGridSelection(payload: Parameters<typeof onHistorySelection>[0]): voi
   if (payload.scope !== "table" && retiringLocatedRow.value) return;
   if (payload.rowKey !== undefined && retiringRowKey.value === String(payload.rowKey)) return;
   // A deferred layout can invalidate a range even while the grid is hidden.
-  if (payload.scope === "table" || (tableGridVisible.value && !lookupProvenance.isLocatingRecord())) {
-    onHistorySelection(payload);
+  if (payload.scope !== "table") {
+    if (!tableGridVisible.value) return;
+    if (lookupProvenance.isLocatingRecord()) {
+      // A selection made while waiting cannot choose a record, but a visible
+      // multi-cell range must still block a whole-table history request.
+      if (payload.scope === "multiple") revisionHistory.setSelection({ scope: "multiple" });
+      return;
+    }
   }
+  onHistorySelection(payload);
 }
 
 function onHistorySelection(payload: {
@@ -1572,6 +1582,7 @@ async function readLocatedRecord(
     void authoritativeLookups.refresh();
   } else if (mode === "record") {
     referenceRead.value = null;
+    clearRecordSelection();
     restoreOrdinaryPage(read.displaced);
   } else if (result === "retired") {
     clearReferenceGrid();
@@ -1672,6 +1683,9 @@ function clearReferenceGrid(restore = true, query?: TableQuery): boolean {
 function restoreOrdinaryPage(restoreFrom: DisplacedPage | undefined, query = viewQuery.toQuery()): boolean {
   const tableId = referenceGridTable.value;
   const scope = recordLinkScope.value;
+  // Retire ranges created during the read, including when the ordinary
+  // page was already current and no replacement query is needed.
+  if (scope && workspace.currentTable === tableId) gridHost.value?.clearCellSelection();
   if (restoreFrom === undefined || !scope || workspace.currentTable !== tableId) {
     referenceGridTable.value = null;
     authoritativeLookups.setQueryOverride(undefined);
@@ -1679,7 +1693,6 @@ function restoreOrdinaryPage(restoreFrom: DisplacedPage | undefined, query = vie
   }
   const restoration = { restoreFrom, pending: true };
   referenceRestore.value = restoration;
-  gridHost.value?.clearCellSelection();
   authoritativeLookups.setQueryOverride(null);
   const isCurrent = () => referenceRestore.value === restoration && recordLinkScope.value === scope
     && workspace.currentTable === tableId && referenceGridTable.value === tableId;
