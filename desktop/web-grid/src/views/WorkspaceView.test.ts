@@ -2019,6 +2019,24 @@ describe("WorkspaceView", () => {
       ).toBe(true);
       expect(wrapper.find('[data-testid="grid-menu-copy"]').exists()).toBe(entry.view.kind === "table");
       expect(wrapper.find('[data-testid="grid-menu-paste"]').exists()).toBe(entry.view.kind === "table");
+      if (entry.view.kind === "table" || entry.view.kind === "gallery") {
+        // The hidden grid may restore its range after a projection reload.
+        wrapper.getComponent(GridHost).vm.$emit("selectionChange", {
+          scope: "cell", rowKey: "1", field: "title",
+        });
+        await flushPromises();
+        const panel = wrapper.getComponent(ContentRecordPanel);
+        const toolbar = wrapper.getComponent(AppToolbar);
+        if (entry.view.kind === "table") {
+          expect(panel.props("row")?.rowKey).toBe("1");
+        } else {
+          toolbar.vm.$emit("openContent");
+          await flushPromises();
+          expect(panel.props("show")).toBe(true);
+          expect(panel.props("row")).toBeNull();
+          expect(toolbar.props("recordDocumentsEnabled")).toBe(false);
+        }
+      }
     }
   });
 

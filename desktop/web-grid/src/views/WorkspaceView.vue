@@ -971,11 +971,15 @@ const visibleRecordColumns = computed(() => {
   const visible = new Set(viewQuery.visibleFields);
   return tableStore.schema?.filter(column => visible.has(column.name)) ?? [];
 });
+const tableGridVisible = computed(() => ui.activeView === "tables" && !ui.activePluginApp
+  && activeViewKind.value === "table" && !fieldManagementOpen.value);
 const recordDocumentsEnabled = computed(() => !!workspace.currentTable && !!recordLinkScope.value
-  && ui.activeView === "tables" && activeViewKind.value === "table" && !fieldManagementOpen.value
-  && !tableStore.loading && contentRow.value !== null);
+  && tableGridVisible.value && !tableStore.loading && contentRow.value !== null);
 watch(activeViewKind, kind => {
-  if (kind !== "table") contentRowKey.value = null;
+  if (kind !== "table") {
+    contentRowKey.value = null;
+    revisionHistory.setSelection({ scope: "table" });
+  }
 }, { flush: "sync" });
 watch([recordDocumentsEnabled, contentRowKey], ([enabled, key], [, previousKey]) => {
   if (contentPanel.value === "documents" && (!enabled || key !== previousKey)) contentPanel.value = null;
@@ -2057,7 +2061,7 @@ watch([() => ui.activeView, platformViewsHidden], ([view, hidden], [previous]) =
                 v-show="activeViewKind === 'table' && !fieldManagementOpen"
                 :on-cell-edited="onCellEdited"
                 :insert-row-disabled="insertRowDisabled"
-                @selection-change="!lookupProvenance.isLocatingRecord() && onHistorySelection($event)"
+                @selection-change="tableGridVisible && !lookupProvenance.isLocatingRecord() && onHistorySelection($event)"
                 :on-validation-error="onValidationError"
                 @row-context="pluginController.dispatch({ type: 'rowMenu.open', ...$event })"
                 @column-context="pluginController.dispatch({ type: 'columnMenu.open', ...$event })"
@@ -2255,7 +2259,7 @@ watch([() => ui.activeView, platformViewsHidden], ([view, hidden], [previous]) =
       :documents-only="contentPanel === 'documents'"
       :primary-display-field-id="relationLookup.schema?.collection === workspace.currentTable ? relationLookup.schema?.primaryDisplayFieldId : undefined"
       :table-id="workspace.currentTable ?? ''"
-      :row="contentRow"
+      :row="tableGridVisible ? contentRow : null"
       :columns="visibleRecordColumns"
       :documents="documentWorkspace.entries"
       :document-labels="documentWorkspace.documentLabels"

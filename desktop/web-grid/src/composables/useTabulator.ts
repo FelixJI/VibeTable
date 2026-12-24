@@ -212,6 +212,7 @@ export function useTabulator(
   let currentOnCellEdited: CellEditedHandler | undefined = options?.onCellEdited;
   let currentOnRangeSelectionChanged = options?.onRangeSelectionChanged;
   let rangeChangedHandler: ((range: unknown) => void) | null = null;
+  let dataLoadingHandler: ((data: unknown) => void) | null = null;
   let tableBuiltHandler: (() => void) | null = null;
   let viewQueryHandler: (() => void) | null = null;
   let presentationChangedHandler: (() => void) | null = null;
@@ -251,13 +252,16 @@ export function useTabulator(
     { flush: "sync" },
   );
   const invalidatePendingCellRanges = (event: Event) => {
-    pendingCellRanges = null;
+    const target = event.target;
+    if (!(target instanceof Element)) return;
     if (event instanceof KeyboardEvent) {
-      if (event.key.startsWith("Arrow") || ["Home", "End", "Tab"].includes(event.key)
-        || ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "a")) hasUserRange = true;
-    } else if (event.target instanceof Element && event.target.closest(".tabulator-cell")) {
-      hasUserRange = true;
-    }
+      if (event.isComposing || event.defaultPrevented
+        || (target !== gridEl.value && !target.closest(".tabulator-tableholder"))
+        || target.closest("input, textarea, select, button, [contenteditable]")
+        || !(event.key.startsWith("Arrow") || ["Home", "End", "Tab"].includes(event.key))) return;
+    } else if (!target.closest(".tabulator-cell")) return;
+    pendingCellRanges = null;
+    hasUserRange = true;
   };
   watch(gridEl, (host, previous) => {
     for (const event of ["pointerdown", "keydown"]) {
@@ -347,6 +351,16 @@ export function useTabulator(
         currentOnRangeSelectionChanged?.({ rowKeys, fields });
       };
       eventGrid.on?.("rangeChanged", rangeChangedHandler);
+      // A remote header sort/filter clears the rows before the store query runs.
+      // Capture keys while the old range still exists, and retire its actions now.
+      dataLoadingHandler = (data) => {
+        const grid = tabulator.value;
+        if (data !== null || !grid || !hasUserRange) return;
+        captureCellRanges(grid);
+        appliedRows.value = null;
+        currentOnRangeSelectionChanged?.({ rowKeys: [], fields: [] });
+      };
+      eventGrid.on?.("dataLoading", dataLoadingHandler);
       tableBuiltHandler = () => {
         gridReady = true;
         gridOperationsReady = true;
@@ -425,7 +439,8 @@ export function useTabulator(
     () => store.allRows,
     (rows) => {
       if (!tabulator.value) return;
-      if (!applyingRows && renderedSelectionContext === selectionContext && sameRows(rows, lastSeededRows)) {
+      if (!applyingRows && !pendingCellRanges && renderedSelectionContext === selectionContext
+        && sameRows(rows, lastSeededRows)) {
         queuedRows = null;
         publishRenderedRows();
         return;
@@ -498,6 +513,7 @@ export function useTabulator(
     const eventGrid = retiringGrid as unknown as {
       off?: (event: string, handler: (...args: unknown[]) => void) => void;
     } | null;
+    if (dataLoadingHandler) eventGrid?.off?.("dataLoading", dataLoadingHandler);
     if (tableBuiltHandler) eventGrid?.off?.("tableBuilt", tableBuiltHandler);
     if (viewQueryHandler) {
       eventGrid?.off?.("dataSorted", viewQueryHandler);

@@ -577,7 +577,13 @@ function onContextMenu(event: MouseEvent): void {
   });
 }
 
+function onGridPointerDown(event: PointerEvent): void {
+  if (event.target instanceof Element && !event.target.closest(".tabulator-header")) clearLocatedRow();
+}
+
 function onGridKeyDown(event: KeyboardEvent): void {
+  if (event.isComposing || event.defaultPrevented || (event.target instanceof Element
+    && event.target.closest(".tabulator-header, input, textarea, select, button, [contenteditable]"))) return;
   if (event.key.startsWith("Arrow") || ["Home", "End", "Tab"].includes(event.key)) clearLocatedRow();
   const located = resolveKeyboardCell(event.target);
   if (!located) return;
@@ -657,7 +663,7 @@ function onGridKeyDown(event: KeyboardEvent): void {
     :aria-label="t('grid.ariaLabel')"
     :aria-busy="store.loading || dataApplying"
     tabindex="0"
-    @pointerdown="clearLocatedRow"
+    @pointerdown="onGridPointerDown"
     @click="onGridClick"
     @dblclick="onGridDoubleClick"
     @contextmenu="onContextMenu"

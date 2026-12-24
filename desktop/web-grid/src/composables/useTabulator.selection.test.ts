@@ -55,7 +55,6 @@ async function mountLeases(rows: typeof leases) {
     }
     await vi.waitFor(() => expect(change).toHaveBeenLastCalledWith({ rowKeys: ["lease-b"], fields: ["title"] }));
   };
-  await chooseB();
   const selection = createTabulatorInteractionAdapter(grid, wrapper.vm.syncUserRange);
   const view = createTabulatorDataSourceViewAdapter(grid.value, wrapper.vm.preserveSelection);
   return { change, chooseB, grid, host, update, selection, view };
@@ -63,6 +62,7 @@ async function mountLeases(rows: typeof leases) {
 
 it("keeps automatic first cells out of record selection when a filtered row returns", async () => {
   const { change, chooseB, grid, update } = await mountLeases([entry]);
+  await chooseB();
   update([]);
   await vi.waitFor(() => expect(grid.value?.getRows("active")).toHaveLength(0));
   change.mockClear();
@@ -74,7 +74,8 @@ it("keeps automatic first cells out of record selection when a filtered row retu
 });
 
 it("keeps the same chosen rows when hiding an unrelated column and reading the page again", async () => {
-  const { change, grid, host, update, selection, view } = await mountLeases(leases);
+  const { change, chooseB, grid, host, update, selection, view } = await mountLeases(leases);
+  await chooseB();
   const end = host.querySelectorAll(".tabulator-cell[tabulator-field=title]")[2]!;
   for (const event of ["pointerdown", "mousedown", "mouseup"]) {
     end.dispatchEvent(new MouseEvent(event, { bubbles: true, shiftKey: true }));
@@ -96,11 +97,37 @@ it("keeps the same chosen rows when hiding an unrelated column and reading the p
 });
 
 it("notifies record actions of select all instead of leaving a prior cell active", async () => {
-  const { change, grid, host, selection } = await mountLeases(leases);
+  const { change, chooseB, grid, host, selection } = await mountLeases(leases);
+  await chooseB();
   host.dispatchEvent(new KeyboardEvent("keydown", { key: "a", ctrlKey: true, bubbles: true }));
   selection.selectAll();
   await vi.waitFor(() => expect(change).toHaveBeenLastCalledWith({
     rowKeys: leases.map(row => row.rowKey), fields: ["title", "notes"],
   }));
   expect(grid.value?.getRanges()).toHaveLength(1);
+});
+
+it("does not adopt a default cell after keyboard input on the header and a layout change", async () => {
+  const { change, host, view } = await mountLeases(leases);
+  const header = host.querySelector<HTMLElement>(".tabulator-header")!;
+  header.focus();
+  header.dispatchEvent(new KeyboardEvent("keydown", { key: "Home", bubbles: true }));
+  await applyDataSourceView(view, {
+    columns: [{ name: "title" }, { name: "notes", visible: false }],
+    layout: "table", search: "", sorts: [], filters: [],
+  });
+  await flushPromises();
+  expect(change).not.toHaveBeenCalled();
+});
+
+it("retires the row during a remote header sort and restores its stable key after reload", async () => {
+  const { change, chooseB, grid, host, update, selection } = await mountLeases([...leases].reverse());
+  await chooseB();
+  const header = host.querySelector<HTMLElement>('.tabulator-col[tabulator-field="title"] .vt-header-title__text')!;
+  header.click();
+  await vi.waitFor(() => expect(grid.value?.getRows("active")).toHaveLength(0));
+  expect(change).toHaveBeenLastCalledWith({ rowKeys: [], fields: [] });
+  update(leases);
+  await vi.waitFor(() => expect(selection.readActiveRange()?.rows.map(row => row.rowKey)).toEqual(["lease-b"]));
+  expect(change).toHaveBeenLastCalledWith({ rowKeys: ["lease-b"], fields: ["title"] });
 });
