@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, shallowRef, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from "vue";
 import { NButton } from "naive-ui";
 import type { RecordDocumentReference } from "@/contracts/generated/workbench";
 import { t } from "@/i18n";
 import type { FileRevisionTreeProjection } from "@/contracts/workspaceV2Bridge";
 import type { DocumentEntry } from "@/stores/documentWorkspaceStore";
+import type { ReferencePageAnchor } from "./documentReferenceNavigation";
 import { useContentModelService } from "./contentModelService";
 import { hasFollowMimeMismatch, linkVersions, supportsLinkContent } from "./linkVersions";
 
@@ -12,8 +13,9 @@ const props = defineProps<{
   entry: DocumentEntry;
   workspaceScope: string;
   revisionTree?: FileRevisionTreeProjection | null;
+  referencePage?: ReferencePageAnchor | null;
 }>();
-const emit = defineEmits<{ locateRecord: [tableId: string, recordId: string] }>();
+const emit = defineEmits<{ locateRecord: [tableId: string, recordId: string, anchor: ReferencePageAnchor] }>();
 const service = useContentModelService();
 const pageSize = 20;
 const offset = ref(0);
@@ -22,7 +24,23 @@ const items = shallowRef<readonly RecordDocumentReference[]>([]);
 const versions = computed(() => linkVersions(items.value, () => props.entry, () => props.revisionTree));
 const loading = ref(false);
 const failure = ref<string | null>(null);
+// A return anchor marks exactly one freshly read row. Any later read clears
+// both, so manual paging never replays the mark or the notice.
+const currentLinkId = ref<string | null>(null);
+const moved = ref(false);
+const section = ref<HTMLElement | null>(null);
 let generation = 0;
+let appliedAnchor: ReferencePageAnchor | null = null;
+
+// The anchor carries the offset the reader left from; a caller with another
+// page size must still land on the page that contains it.
+function anchorOffset(value: number): number {
+  return Number.isFinite(value) ? Math.max(0, Math.floor(value / pageSize) * pageSize) : 0;
+}
+
+function pageAnchor({ linkId, tableId, recordId }: RecordDocumentReference["link"]): ReferencePageAnchor {
+  return { workspaceScope: props.workspaceScope, documentId: props.entry.documentId, linkId, tableId, recordId, offset: offset.value };
+}
 
 // The names are a read-time plain-text projection. Blank or malformed values
 // fall back explicitly, and an unavailable record never shows its last known
@@ -48,21 +66,25 @@ const rows = computed(() => items.value.map(item => {
   };
 }));
 
-async function readPage(nextOffset: number): Promise<void> {
+async function readPage(nextOffset: number, anchor?: ReferencePageAnchor): Promise<void> {
   const request = ++generation;
   loading.value = true;
   failure.value = null;
   offset.value = nextOffset;
+  currentLinkId.value = null;
+  moved.value = false;
+  let loaded = false;
   try {
     const page = await service.listLinksByDocument({ documentId: props.entry.documentId, offset: nextOffset, limit: pageSize });
     if (request !== generation) return;
     if (nextOffset > 0 && nextOffset >= page.total) {
       // A concurrent unlink may have removed the last page.
-      await readPage(Math.max(0, Math.floor((page.total - 1) / pageSize) * pageSize));
+      await readPage(Math.max(0, Math.floor((page.total - 1) / pageSize) * pageSize), anchor);
       return;
     }
     items.value = page.items;
     total.value = page.total;
+    loaded = true;
   } catch (error) {
     if (request !== generation) return;
     items.value = [];
@@ -71,18 +93,53 @@ async function readPage(nextOffset: number): Promise<void> {
   } finally {
     if (request === generation) loading.value = false;
   }
+  // Only a page that was actually read may settle an anchor; a failed read
+  // keeps the read error and must not claim the link moved.
+  if (loaded && anchor) void settle(anchor);
 }
 
-watch([() => props.workspaceScope, () => props.entry.documentId], () => {
+// The anchored page is reread, never restored from memory. The mark goes to
+// the exact link only when this read still contains it; otherwise the reader
+// is told once that its position changed and no other link borrows the mark.
+async function settle({ linkId, documentId, tableId, recordId }: ReferencePageAnchor): Promise<void> {
+  if (!items.value.some(({ link }) => link.linkId === linkId && link.documentId === documentId
+    && link.tableId === tableId && link.recordId === recordId)) {
+    moved.value = true;
+    return;
+  }
+  currentLinkId.value = linkId;
+  await nextTick();
+  const container = section.value;
+  const row = container?.querySelector<HTMLElement>('[aria-current="true"]');
+  if (!container || !row || currentLinkId.value !== linkId) return;
+  // Scroll only the list container so the row is visible; focus stays put.
+  const bounds = container.getBoundingClientRect();
+  const target = row.getBoundingClientRect();
+  if (target.top < bounds.top) container.scrollTop += target.top - bounds.top;
+  else if (target.bottom > bounds.bottom) container.scrollTop += target.bottom - bounds.bottom;
+}
+
+// Retire an in-flight read the moment the context changes, before any render.
+watch([() => props.workspaceScope, () => props.entry.documentId], () => { generation += 1; }, { flush: "sync" });
+// Props settle together here: a return that changes the document and the
+// anchor in one update reads the anchored page once instead of a wasted first page.
+watch([() => props.workspaceScope, () => props.entry.documentId, () => props.referencePage], () => {
   items.value = [];
   total.value = 0;
+  const anchor = props.referencePage;
+  if (anchor && anchor !== appliedAnchor && anchor.workspaceScope === props.workspaceScope && anchor.documentId === props.entry.documentId) {
+    appliedAnchor = anchor;
+    void readPage(anchorOffset(anchor.offset), anchor);
+    return;
+  }
   void readPage(0);
-}, { immediate: true, flush: "sync" });
+}, { immediate: true });
 onBeforeUnmount(() => { generation += 1; });
 </script>
 
 <template>
-  <section class="document-references" :aria-label="t('recordLinks.references')" data-testid="document-references">
+  <section ref="section" class="document-references" :aria-label="t('recordLinks.references')" data-testid="document-references">
+    <p v-if="moved" role="status" class="reference-moved" data-testid="document-reference-moved">{{ t("recordLinks.referenceMoved") }}</p>
     <p v-if="loading" role="status">{{ t("recordLinks.loading") }}</p>
     <p v-else-if="failure" role="alert" data-testid="document-references-error">{{ t("recordLinks.readFailed") }} {{ failure }}</p>
     <p v-else-if="total === 0" data-testid="document-references-empty">{{ t("recordLinks.noReferences") }}</p>
@@ -94,7 +151,8 @@ onBeforeUnmount(() => { generation += 1; });
         <li v-for="row in rows" :key="row.item.link.linkId" data-testid="document-reference"
           :data-link-id="row.item.link.linkId" :data-table-id="row.item.link.tableId"
           :data-record-id="row.item.link.recordId" :data-role="row.item.link.role"
-          :data-mode="row.item.link.revisionId == null ? 'follow' : 'revision'" :data-revision-id="row.item.link.revisionId">
+          :data-mode="row.item.link.revisionId == null ? 'follow' : 'revision'" :data-revision-id="row.item.link.revisionId"
+          :aria-current="row.item.link.linkId === currentLinkId ? 'true' : undefined">
           <div class="reference-body">
             <strong v-if="row.available" class="reference-title" data-testid="document-reference-title">{{ row.title }}</strong>
             <strong v-else class="reference-title reference-unavailable" data-testid="document-reference-unavailable">
@@ -117,7 +175,7 @@ onBeforeUnmount(() => { generation += 1; });
             </details>
           </div>
           <NButton size="tiny" data-testid="document-reference-locate" :disabled="!row.available"
-            @click="emit('locateRecord', row.item.link.tableId, row.item.link.recordId)">{{ t("recordLinks.locateRecord") }}</NButton>
+            @click="emit('locateRecord', row.item.link.tableId, row.item.link.recordId, pageAnchor(row.item.link))">{{ t("recordLinks.locateRecord") }}</NButton>
         </li>
       </ul>
     </template>
@@ -132,11 +190,13 @@ onBeforeUnmount(() => { generation += 1; });
 </template>
 
 <style scoped>
-.document-references { flex: 0 1 auto; overflow: auto; padding: 8px 16px; border-bottom: 1px solid var(--vt-border); }
+.document-references { flex: 0 1 auto; max-height: 42%; overflow: auto; padding: 8px 16px; border-bottom: 1px solid var(--vt-border); }
 .document-references p { margin: 4px 0; }
 .document-references ul { display: grid; gap: 5px; margin: 5px 0; padding: 0; list-style: none; }
 .document-references li { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; padding: 7px 8px; border: 1px solid var(--vt-border); border-radius: var(--vt-radius-md); }
+.document-references li[aria-current="true"] { border-color: var(--vt-color-primary-500); }
 .document-references li > .n-button { flex: none; margin-top: 1px; }
+.reference-moved { color: var(--vt-color-warning); }
 .reference-body { display: grid; flex: 1 1 auto; gap: 1px; min-width: 0; overflow-wrap: anywhere; }
 .reference-title { font-weight: 550; color: var(--vt-fg); }
 .reference-unavailable { font-weight: 500; color: var(--vt-color-danger); }

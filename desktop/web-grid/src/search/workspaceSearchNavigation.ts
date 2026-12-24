@@ -3,6 +3,7 @@ import type { SearchHit, SearchResolveResult } from "@/contracts/generated/workb
 import type {
   DocumentEntry,
   DocumentWorkspacePhase,
+  InspectorTab,
 } from "@/stores/documentWorkspaceStore";
 import type { DocumentWorkspaceIntent } from "@/services/documentWorkspaceService";
 import type { LookupValueProvenance } from "@/contracts";
@@ -21,7 +22,8 @@ export interface WorkspaceSearchNavigationPorts {
   dispatchDocument(intent: DocumentWorkspaceIntent): void;
   selectDocument(index: number): void;
   showDocumentHistory(): void;
-  readDocumentHistory(documentId: string): void;
+  readDocumentHistory(documentId: string): Promise<boolean>;
+  warnHistoryFailed(): void;
   setLookupNavigation(target: WorkspaceSearchLookupNavigation): void;
   navigate(view: "files"): void;
   warnStale(): void;
@@ -37,9 +39,12 @@ export function createWorkspaceSearchNavigation(
   ports: WorkspaceSearchNavigationPorts,
 ): {
   readonly requestedRevisionId: Ref<string | null>;
+  readonly sourceRevisionId: Readonly<Ref<string | null>>;
   readonly locatingFile: Readonly<Ref<boolean>>;
   open(hit: SearchHit): Promise<void>;
-  openDocument(documentId: string, sourceRevision?: string | null, showPinnedHistory?: boolean): void;
+  openDocument(
+    documentId: string, sourceRevision?: string | null, showPinnedHistory?: boolean, returnTab?: InspectorTab,
+  ): void;
   retryLocation(): void;
   retire(): void;
 } {
@@ -47,6 +52,7 @@ export function createWorkspaceSearchNavigation(
     readonly documentId: string;
     readonly sourceRevision: string | null;
     readonly showPinnedHistory: boolean;
+    readonly returnTab: InspectorTab | undefined;
   } | null>(null);
   const locatingFile = computed(() => location.value !== null && !location.value.showPinnedHistory);
   const requestedRevisionId = ref<string | null>(null);
@@ -69,11 +75,15 @@ export function createWorkspaceSearchNavigation(
         return;
       }
       ports.selectDocument(index);
-      if (pending.showPinnedHistory || entry.status === "deleted" ||
-          pending.sourceRevision === null || pending.sourceRevision !== entry.effectiveRevisionId) {
+      // A newer revision takes precedence over the originating preview tab.
+      const historical = pending.sourceRevision !== null && pending.sourceRevision !== entry.effectiveRevisionId;
+      const preferHistory = pending.returnTab ? pending.returnTab === "history" : pending.sourceRevision === null;
+      if (pending.showPinnedHistory || entry.status === "deleted" || historical || preferHistory) {
         requestedRevisionId.value = pending.sourceRevision;
         ports.showDocumentHistory();
-        ports.readDocumentHistory(pending.documentId);
+        void ports.readDocumentHistory(pending.documentId).then(loaded => {
+          if (!loaded && location.value === pending) ports.warnHistoryFailed();
+        });
       }
     },
   );
@@ -119,12 +129,14 @@ export function createWorkspaceSearchNavigation(
     });
   }
 
-  function openDocument(documentId: string, sourceRevision: string | null = null, showPinnedHistory = false): void {
+  function openDocument(
+    documentId: string, sourceRevision: string | null = null, showPinnedHistory = false, returnTab?: InspectorTab,
+  ): void {
     ports.navigate("files");
     retire();
     const epoch = openEpoch;
     // The pane sees the target before mounting and skips its broad list read.
-    location.value = { documentId, sourceRevision, showPinnedHistory };
+    location.value = { documentId, sourceRevision, showPinnedHistory, returnTab };
     void nextTick(() => {
       if (epoch !== openEpoch) return;
       awaitingPage = true;
@@ -146,7 +158,7 @@ export function createWorkspaceSearchNavigation(
   function retryLocation(): void {
     const target = location.value;
     if (target && !awaitingPage) {
-      openDocument(target.documentId, target.sourceRevision, target.showPinnedHistory);
+      openDocument(target.documentId, target.sourceRevision, target.showPinnedHistory, target.returnTab);
     }
   }
 
@@ -157,5 +169,7 @@ export function createWorkspaceSearchNavigation(
     requestedRevisionId.value = null;
   }
 
-  return { requestedRevisionId, locatingFile, open, openDocument, retryLocation, retire };
+  // A source can equal the current version now and become historical during a round trip.
+  const sourceRevisionId = computed(() => location.value?.sourceRevision ?? null);
+  return { requestedRevisionId, sourceRevisionId, locatingFile, open, openDocument, retryLocation, retire };
 }

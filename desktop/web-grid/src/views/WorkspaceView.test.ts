@@ -5511,6 +5511,22 @@ describe("WorkspaceView", () => {
     return { wrapper, posted, emit, request, columns, revision, viewQuery, filters, sorts, schema, selectsBeforeClick, present };
   }
 
+  it("retires the source file as soon as a different same-table target starts waiting for schema", async () => {
+    const { wrapper, posted } = await startFileReference("customers");
+    const back = '[data-testid="document-reference-return"]';
+    expect(wrapper.find(back).exists()).toBe(true);
+    const relation = useRelationLookupStore();
+    relation.schema = null;
+    relation.loading = true;
+    posted.length = 0;
+    wrapper.getComponent(GridHost).vm.$emit("lookupSource", {
+      collection: "customers", collectionLabel: "客户", itemId: "other", recordLabel: "另一份", fieldId: "", fieldLabel: "", value: null,
+    });
+    await flushPromises();
+    expect(posted.some(message => message.type === "table.queryRequested")).toBe(false);
+    expect(wrapper.find(back).exists()).toBe(false);
+  });
+
   it("tracks the latest same-table relation when a file lookup is replaced before rendering", async () => {
     const { wrapper, posted, emit, request, columns, revision } = await startFileReference("customers");
     const grid = wrapper.getComponent(GridHost);
@@ -5534,10 +5550,14 @@ describe("WorkspaceView", () => {
         rows: [{ rowKey, name: rowKey }], offset: 0, limit: 1, totalRows: 1, mode: "remote" } });
       await flushPromises();
     };
+    const returnToFile = () => wrapper.find('[data-testid="document-reference-return"]').exists();
+    expect(returnToFile()).toBe(true);
     const latest = await follow("related-row");
+    expect(returnToFile()).toBe(false);
     await loaded(latest, "related-row");
     expect(panel.props("row")).toMatchObject({ rowKey: "related-row" });
     await loaded(request, "target-row");
+    expect(returnToFile()).toBe(false);
     expect(panel.props("row")).toMatchObject({ rowKey: "related-row" });
     const next = await follow("next-row");
     grid.vm.$emit("selectionChange", { scope: "row", rowKey: "related-row" });
@@ -5679,6 +5699,34 @@ describe("WorkspaceView", () => {
       .toMatchObject({ collection: "customers", scope: "row", itemId: "target-row" });
     expect(posted.filter(item => item.type === "history.queryRequested").at(-1)?.payload).not.toHaveProperty("recordId", "ordinary-row");
     useRevisionHistoryStore().close();
+    if (initialTable === "orders") {
+      const files = useDocumentWorkspaceStore();
+      const previous = files.primaryEntry!;
+      const list = () => posted.filter(item => item.type === "document.listRequested");
+      const originalList = list().at(-1)!;
+      const links = () => posted.filter(item => item.type === "recordDocumentLink.listByDocument");
+      const linkReads = links().length;
+      await wrapper.get('[data-testid="document-reference-return"]').trigger("click");
+      await flushPromises();
+      expect(useUiStore().activeView).toBe("files");
+      expect(files.primaryEntry).toBeNull();
+      expect(links()).toHaveLength(linkReads);
+      const read = list().at(-1)!;
+      expect(read.requestId).not.toBe(originalList.requestId);
+      expect(read.payload).toEqual(originalList.payload);
+      expect(wrapper.getComponent(DataSourceViewBar).props("exportDisabled")).toBe(true);
+      emit({ type: "document.listLoaded", requestId: read.requestId, payload: { entries: [{
+        ...previous, entryHandle: "fresh", effectiveRevisionId: "22222222-2222-4222-8222-222222222222",
+      }], nextCursor: null, topologyRevision: 7 } });
+      await flushPromises();
+      expect(files.primaryHandle).toBe("fresh");
+      expect(links()).toHaveLength(linkReads + 1);
+      expect(links().at(-1)!.payload).toEqual({ documentId: previous.documentId, offset: 0, limit: 20 });
+      emit({ type: "recordDocumentLink.listByDocument", requestId: links().at(-1)!.requestId, payload: { total: 0, items: [] } });
+      await flushPromises();
+      expect(wrapper.find('[data-testid="document-reference-moved"]').exists()).toBe(true);
+      expect(wrapper.find('[aria-current="true"][data-testid="document-reference"]').exists()).toBe(false);
+    }
     if (initialTable === "customers") {
       expect(viewQuery.filters).toEqual(filters);
       expect(viewQuery.sorts).toEqual(sorts);

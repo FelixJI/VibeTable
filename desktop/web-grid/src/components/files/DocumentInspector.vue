@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from "vue";
+import { computed, nextTick, ref, shallowRef, watch } from "vue";
 import { NButton, NIcon } from "naive-ui";
 import { AlertTriangle, Eye, FileQuestion, History } from "@lucide/vue";
 import type { DocumentEntry, InspectorTab } from "@/stores/documentWorkspaceStore";
@@ -12,6 +12,7 @@ import { t } from "@/i18n";
 import type { DocumentDiffCompletedPayload, DocumentDiffChange, DocumentDiffReportFormat } from "@/contracts";
 import type { DocumentDiffExportOutcome, DocumentDiffPhase } from "@/stores/documentWorkspaceStore";
 import DocumentReferences from "@/content/DocumentReferences.vue";
+import type { ReferencePageAnchor } from "@/content/documentReferenceNavigation";
 import MaterialGroups from "@/content/MaterialGroups.vue";
 
 const props = defineProps<{
@@ -23,6 +24,7 @@ const props = defineProps<{
   readOnly?: boolean;
   requestedRevisionId?: string | null;
   revisionTree?: FileRevisionTreeProjection | null;
+  referencePage?: ReferencePageAnchor | null;
   historyLoading?: boolean;
   diffPhase?: DocumentDiffPhase;
   diffResult?: DocumentDiffCompletedPayload | null;
@@ -48,16 +50,42 @@ const availableTabs = computed<InspectorTab[]>(() =>
 const previewTabElement = ref<HTMLButtonElement | null>(null);
 const historyTabElement = ref<HTMLButtonElement | null>(null);
 const referencesExpanded = ref(false);
+// A return anchor is handed down only while it is pending: collapsing the list
+// drops it, so a later manual reopen starts from the first page.
+const referencesPage = shallowRef<ReferencePageAnchor | null>(null);
 // A list refresh can retire the whole page while the modal owns a draft.
 // Retain only the anchor identity and display path, never the retired grant.
 const materialAnchor = ref<Pick<DocumentEntry, "documentId" | "relativePath"> | null>(null);
 watch(() => props.workspaceScope, () => {
   materialAnchor.value = null;
+  referencesPage.value = null;
 }, { flush: "sync" });
+// A new grant for the same file must not reopen an explicitly closed list.
+// Deselecting the file retires its page even when the child is unmounted.
+let consumedPage: ReferencePageAnchor | null = null;
+watch(
+  [() => props.referencePage, () => props.workspaceScope, () => props.entry?.documentId],
+  ([anchor, scope, documentId]) => {
+    if (!anchor || anchor.workspaceScope !== scope || anchor.documentId !== documentId) {
+      referencesPage.value = null;
+      return;
+    }
+    if (anchor === consumedPage) return;
+    consumedPage = anchor;
+    referencesPage.value = anchor;
+    referencesExpanded.value = true;
+  },
+  { immediate: true },
+);
+
+function toggleReferences(): void {
+  if (referencesExpanded.value) referencesPage.value = null;
+  referencesExpanded.value = !referencesExpanded.value;
+}
 
 const emit = defineEmits<{
   tab: [tab: InspectorTab];
-  locateRecord: [tableId: string, recordId: string];
+  locateRecord: [tableId: string, recordId: string, anchor: ReferencePageAnchor];
   locateMaterial: [documentId: string, revisionId: string];
   refreshDocuments: [];
   preview: [entry: DocumentEntry];
@@ -155,7 +183,7 @@ async function moveTab(event: KeyboardEvent, currentTab: InspectorTab): Promise<
             @click="emit('preview', entry)">{{ t(entry.capabilities.includes("preview") ? "files.preview.system" : "files.preview.expand") }}</NButton>
           <template v-if="workspaceScope">
           <NButton size="tiny" data-testid="document-references-toggle" :aria-expanded="referencesExpanded"
-            @click="referencesExpanded = !referencesExpanded">{{ t("recordLinks.references") }}</NButton>
+            @click="toggleReferences">{{ t("recordLinks.references") }}</NButton>
           <NButton size="tiny" data-testid="material-groups-toggle" aria-haspopup="dialog" :aria-expanded="!!materialAnchor"
             @click="materialAnchor = { documentId: entry.documentId, relativePath: entry.relativePath }">{{ t("materials.title") }}</NButton>
           </template>
@@ -163,7 +191,8 @@ async function moveTab(event: KeyboardEvent, currentTab: InspectorTab): Promise<
       </header>
       <DocumentReferences v-if="referencesExpanded && workspaceScope"
         :key="workspaceScope" :entry="entry" :revision-tree="revisionTree" :workspace-scope="workspaceScope"
-        @locate-record="(tableId, recordId) => emit('locateRecord', tableId, recordId)" />
+        :reference-page="referencesPage"
+        @locate-record="(tableId, recordId, anchor) => emit('locateRecord', tableId, recordId, anchor)" />
 
       <div
         v-if="!['available', 'remote'].includes(entry.availability)
@@ -207,7 +236,7 @@ async function moveTab(event: KeyboardEvent, currentTab: InspectorTab): Promise<
       </section>
 
       <section v-else-if="effectiveTab === 'history'" class="history-panel">
-        <p v-if="historyOnly && !historyLoading && requestedRevisionId && !revisionTree?.revisions.some(item => item.revisionId === requestedRevisionId)"
+        <p v-if="!historyLoading && requestedRevisionId && !revisionTree?.revisions.some(item => item.revisionId === requestedRevisionId)"
           role="alert" class="stale-revision">{{ t("recordLinks.revisionUnavailable") }}</p>
         <p v-if="revisionTree && revisionTree.effectiveRevisionId !== entry.effectiveRevisionId" role="status" class="stale-revision">{{ t("files.history.syncing") }}</p>
         <!-- First entry into history defers the cached tree behind the fresh

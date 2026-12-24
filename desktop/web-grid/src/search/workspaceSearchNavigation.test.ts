@@ -66,7 +66,8 @@ function harness(resolved: SearchHit | null) {
     dispatchDocument: vi.fn(),
     selectDocument: vi.fn(),
     showDocumentHistory: vi.fn(),
-    readDocumentHistory: vi.fn(),
+    readDocumentHistory: vi.fn(async () => true),
+    warnHistoryFailed: vi.fn(),
     setLookupNavigation: vi.fn(),
     navigate: vi.fn(),
     warnStale: vi.fn(),
@@ -136,6 +137,43 @@ describe("workspace search navigation", () => {
     } finally {
       setHostBridgeForTesting(null);
     }
+  });
+
+  it.each([
+    ["preview", null, false],
+    ["history", "revision-current", true],
+    ["preview", "revision-old", true],
+  ] as const)("returns to %s via document ID after a retry without losing revision %s", async (tab, revision, history) => {
+    const h = harness(null);
+    h.navigation.openDocument("document-1", revision, false, tab);
+    await nextTick();
+    h.phase.value = "failed";
+    await nextTick();
+    h.navigation.retryLocation();
+    await nextTick();
+    h.documents.value = [document()];
+    h.phase.value = "ready";
+    await nextTick();
+    expect(h.ports.selectDocument).toHaveBeenCalledWith(0);
+    expect(h.ports.showDocumentHistory).toHaveBeenCalledTimes(history ? 1 : 0);
+    expect(h.ports.readDocumentHistory).toHaveBeenCalledTimes(history ? 1 : 0);
+    expect(h.navigation.requestedRevisionId.value).toBe(history ? revision : null);
+  });
+
+  it.each([false, true])("reports a failed history read only on its own trip (retired: %s)", async retired => {
+    const h = harness(null);
+    let finish!: (ok: boolean) => void;
+    h.ports.readDocumentHistory.mockImplementationOnce(() => new Promise<boolean>(resolve => { finish = resolve; }));
+    h.navigation.openDocument("document-1", "revision-old", false, "preview");
+    await nextTick();
+    h.documents.value = [document()];
+    h.phase.value = "ready";
+    await nextTick();
+    expect(h.ports.showDocumentHistory).toHaveBeenCalledOnce();
+    if (retired) h.navigation.openDocument("document-1", "revision-current");
+    finish(false);
+    await Promise.resolve();
+    expect(h.ports.warnHistoryFailed).toHaveBeenCalledTimes(retired ? 0 : 1);
   });
 
   it("ignores retained entries until the targeted list is ready", async () => {

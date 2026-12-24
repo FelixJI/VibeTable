@@ -19,7 +19,8 @@
  * idempotency key; we read those from the paste + workspace stores here so the
  * PastePanel component stays free of service knowledge.
  */
-import { computed, onBeforeUnmount, onMounted, provide, ref, watch } from "vue";
+import { computed, onBeforeUnmount, onMounted, provide, ref, shallowRef, watch } from "vue";
+import type { FileReferenceOrigin } from "@/content/documentReferenceNavigation";
 import { useMessage } from "naive-ui";
 import { NButton, NDropdown, NIcon, NModal } from "naive-ui";
 import { FilePlus2 } from "@lucide/vue";
@@ -734,6 +735,8 @@ function reportStructuredDialogError(error: unknown): void {
 
 const referenceQueryReady = ref(false);
 const referenceGridTable = ref<string | null>(null);
+const sourceFile = shallowRef<{ recordId: string; origin: FileReferenceOrigin } | null>(null);
+const fileResume = shallowRef<FileReferenceOrigin | null>(null);
 // The requested record can differ from the temporary page still on screen.
 let referenceRead: { itemId: string; restoreFrom: string | undefined } | null = null;
 let referenceRestore: { itemId: string; restoreFrom: string } | null = null;
@@ -749,6 +752,7 @@ const lookupProvenance = createLookupProvenanceController({
   navigateTables: () => ui.navigate("tables"),
   exactQuery: {
     begin: itemId => {
+      if (sourceFile.value?.recordId !== itemId) sourceFile.value = null;
       // Re-reading the same located record after a save retains its read-only content.
       if (referenceRead?.itemId === itemId && String(contentRowKey.value) === itemId) return;
       clearRecordSelection();
@@ -1468,12 +1472,11 @@ const workspaceSearchNavigation = createWorkspaceSearchNavigation({
   dispatchDocument: (intent) => documentWorkspaceService.dispatch(intent),
   selectDocument: (index) => documentWorkspace.selectAt(index),
   showDocumentHistory: () => documentWorkspace.showInspector("history"),
-  readDocumentHistory: (documentId) => {
-    void workspaceSessionUi.execute({
-      method: "fileHistory.readTree",
-      params: { documentId },
-    });
-  },
+  readDocumentHistory: documentId => workspaceSessionUi.execute({
+    method: "fileHistory.readTree",
+    params: { documentId },
+  }),
+  warnHistoryFailed: () => message.warning(t("recordLinks.historyFailed")),
   setLookupNavigation: (target) => {
     if (target.source.collection !== referenceGridTable.value) clearReferenceGrid(false);
     fieldManagementOpen.value = false;
@@ -1488,6 +1491,7 @@ async function readLocatedRecord(
   primaryKey: string, itemId: string, isCurrent: () => boolean, mode: "reference" | "record",
 ) {
   const query = { filters: [{ field: primaryKey, operator: "eq" as const, value: itemId }], sorts: [], offset: 0, limit: 1 };
+  if (mode !== "reference") sourceFile.value = null;
   // Record search also installs a temporary one-record window. Use its
   // primary-key filter for Lookup projections until the user returns to the view.
   referenceGridTable.value = workspace.currentTable;
@@ -1514,11 +1518,31 @@ async function readLocatedRecord(
   return result;
 }
 
-function locateDocumentReference(tableId: string, recordId: string): void {
+function locateDocumentReference(tableId: string, recordId: string, origin?: FileReferenceOrigin): void {
   if (!recordLinkScope.value || ui.activeView !== "files") return;
+  if (origin && (origin.page.workspaceScope !== recordLinkScope.value
+    || origin.page.documentId !== documentWorkspace.primaryEntry?.documentId)) return;
   // A late restoration of the previous table must not cancel the new preset's navigation.
   if (tableId !== referenceGridTable.value) clearReferenceGrid(false);
+  sourceFile.value = origin ? { recordId, origin } : null;
   requestReferenceRow(tableId, recordId);
+}
+
+function locateSourceFile(origin: FileReferenceOrigin): void {
+  workspaceSearchNavigation.openDocument(
+    origin.page.documentId, origin.location?.revisionId, origin.location?.material, origin.tab,
+  );
+}
+
+function returnToSourceFile(): void {
+  const origin = sourceFile.value?.origin;
+  if (!origin || origin.page.workspaceScope !== recordLinkScope.value
+    || !referenceGridTable.value || workspace.currentTable !== referenceGridTable.value) return;
+  // Leaving Tables restores the original query and keeps its export guard until it succeeds.
+  fileResume.value = origin;
+  if (origin.location) {
+    locateSourceFile(origin);
+  } else ui.navigate("files");
 }
 
 function refreshReferencePage(dataOnly: boolean): boolean {
@@ -1571,6 +1595,7 @@ function locateLinkedDocument(documentId: string, revisionId?: string): void {
 // True when a correlated ordinary query now owns the page. A newer filter
 // replaces a pending restore without enabling export of the old single row.
 function clearReferenceGrid(restore = true, query?: TableQuery): boolean {
+  sourceFile.value = null;
   void lookupProvenance.dispatch({ type: "reference.retire" });
   if (restore && referenceRestore && !query) return true;
   if (referenceGridTable.value === null && referenceRestore === null) return false;
@@ -1623,6 +1648,7 @@ watch(() => workspace.currentTable, table => {
   if (table !== referenceGridTable.value) clearReferenceGrid(false);
 }, { flush: "sync" });
 watch(recordLinkScope, () => {
+  fileResume.value = null;
   workspaceSearchNavigation.retire();
   clearReferenceGrid(false);
   if (recordLinkScope.value === null) {
@@ -1823,6 +1849,7 @@ watch([() => ui.activeView, platformViewsHidden], ([view, hidden], [previous]) =
     workspaceSearch.retireResolution();
     workspaceSearchNavigation.retire();
   } else if (previous === "files" && (hidden || view !== "files")) {
+    fileResume.value = null;
     workspaceSearchNavigation.retire();
   }
 }, { flush: "sync" });
@@ -2062,11 +2089,16 @@ watch([() => ui.activeView, platformViewsHidden], ([view, hidden], [previous]) =
                 @edit="workspace.currentTable && fieldSettingsService.openEdit(workspace.currentTable, $event)"
                 @create="workspace.currentTable && fieldSettingsService.openCreate(workspace.currentTable, 'text')"
               />
-              <NButton v-if="referenceGridTable === workspace.currentTable && referenceGridTable !== null"
-                size="small" data-testid="document-reference-exit" @click="clearReferenceGrid()">
-                {{ t("recordLinks.restoreView") }}
-              </NButton>
-              <small v-if="referenceGridTable !== null">{{ t("recordLinks.exportHint") }}</small>
+              <div v-if="referenceGridTable === workspace.currentTable && referenceGridTable !== null" class="reference-actions">
+                <NButton v-if="sourceFile" size="small" type="primary" secondary
+                  data-testid="document-reference-return" @click="returnToSourceFile">
+                  {{ t("recordLinks.returnToFile") }}
+                </NButton>
+                <NButton size="small" data-testid="document-reference-exit" @click="clearReferenceGrid()">
+                  {{ t("recordLinks.restoreView") }}
+                </NButton>
+                <small>{{ t("recordLinks.exportHint") }}</small>
+              </div>
               <GridHost
                 ref="gridHost"
                 v-show="activeViewKind === 'table' && !fieldManagementOpen"
@@ -2172,6 +2204,10 @@ watch([() => ui.activeView, platformViewsHidden], ([view, hidden], [previous]) =
           v-if="!platformViewsHidden && ui.activeView === 'files'"
           :locating-file="workspaceSearchNavigation.locatingFile.value"
           :requested-revision-id="workspaceSearchNavigation.requestedRevisionId.value"
+          :source-revision-id="workspaceSearchNavigation.sourceRevisionId.value"
+          :resume="fileResume"
+          @resume-consumed="fileResume = null"
+          @locate-source-file="locateSourceFile"
           :workspace-scope="recordLinkScope"
           @locate-record="locateDocumentReference"
           @locate-material="locateMaterial"
@@ -2828,6 +2864,15 @@ watch([() => ui.activeView, platformViewsHidden], ([view, hidden], [previous]) =
   font-size: var(--vt-font-caption);
   font-variant-numeric: tabular-nums;
   text-align: right;
+}
+.reference-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  color: var(--vt-fg-muted);
+  border-bottom: 1px solid var(--vt-border);
 }
 .table-view-tools { display: flex; flex-wrap: wrap; align-items: stretch; }
 .table-view-tools > :deep(.data-source-view-shell) { flex: 1 1 600px; }

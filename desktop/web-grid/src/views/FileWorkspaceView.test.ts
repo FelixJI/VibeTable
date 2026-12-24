@@ -122,6 +122,101 @@ describe("FileWorkspaceView", () => {
     wrapper.unmount();
   });
 
+  const fromReference = {
+    page: { workspaceScope: "scope:1", documentId: "source", linkId: "link-23", tableId: "t", recordId: "r23", offset: 20 },
+    folder: "A", query: "校准", filters: [{ field: "extension", operator: "eq", value: "json" }],
+    logic: "or", filtersOpen: true, compact: true, tab: "history", location: null,
+  } as const;
+  const resumeFiles = () => mount(FileWorkspaceView, {
+    props: { workspaceScope: "scope:1", resume: fromReference },
+    global: { stubs: { DocumentReferences: true } },
+  });
+  const other = () => entry({ documentId: "other", entryHandle: "other-grant", displayName: "校准.json" });
+  const source = (handle: string) => entry({ documentId: "source", entryHandle: handle,
+    displayName: "校准-更名.json", relativePath: "A/校准-更名.json", capabilities: ["history"] });
+
+  it("resumes a record trip with the browser controls and a fresh matching grant only", async () => {
+    const store = useDocumentWorkspaceStore();
+    store.setEntries([source("expired")]);
+    store.selectAt(0);
+    const wrapper = resumeFiles();
+    await flushPromises();
+    expect(store.primaryEntry).toBeNull();
+    expect(wrapper.emitted("intent")).toHaveLength(1);
+    expect(wrapper.emitted("intent")![0]![0]).toMatchObject({ type: "document.listRequested", query: {
+      folder: "A", logic: "or", filters: [{ field: "displayName", value: "校准" }, ...fromReference.filters],
+    } });
+    expect(wrapper.get('[data-testid="file-filter-toggle"]').attributes("aria-expanded")).toBe("true");
+    expect(wrapper.get('button[aria-pressed="true"]').text()).toContain("详细");
+    store.setEntries([other(), source("new-grant")]);
+    await flushPromises();
+    expect(store.primaryHandle).toBe("new-grant");
+    expect(store.inspectorTab).toBe("history");
+    expect(wrapper.emitted("workspaceV2Action")).toContainEqual([{ method: "fileHistory.readTree", params: { documentId: "source" } }]);
+    const inspector = wrapper.getComponent(DocumentInspector);
+    expect(inspector.props("referencePage")).toEqual(fromReference.page);
+    inspector.vm.$emit("locateRecord", "orders", "record", fromReference.page);
+    expect(wrapper.emitted("locateRecord")).toEqual([["orders", "record", fromReference]]);
+    store.selectAt(0);
+    await flushPromises();
+    store.selectAt(1);
+    await flushPromises();
+    expect(inspector.props("referencePage")).toBeNull();
+    wrapper.unmount();
+  });
+
+  it("retires the old grant and a failed return before any unrelated list refresh", async () => {
+    const store = useDocumentWorkspaceStore();
+    store.setEntries([source("expired")]);
+    store.selectAt(0);
+    const wrapper = resumeFiles();
+    await flushPromises();
+    expect.soft(store.entries).toHaveLength(0);
+    expect.soft(wrapper.find('[data-testid="document-row-expired"]').exists()).toBe(false);
+    store.setFailed("offline");
+    await flushPromises();
+    expect.soft(wrapper.getComponent(DocumentInspector).props("referencePage")).toBeNull();
+    store.beginLoad();
+    store.setEntries([other(), source("fresh")]);
+    await flushPromises();
+    expect(store.primaryEntry).toBeNull();
+    expect(wrapper.emitted("locateSourceFile")).toBeUndefined();
+    wrapper.unmount();
+  });
+
+  it("falls back to exact document lookup without selecting a same-name replacement", async () => {
+    const store = useDocumentWorkspaceStore();
+    const wrapper = resumeFiles();
+    store.setEntries([other()]);
+    await flushPromises();
+    expect(store.primaryEntry).toBeNull();
+    expect(wrapper.emitted("locateSourceFile")).toEqual([[fromReference]]);
+    await wrapper.setProps({ locatingFile: true });
+    store.setEntries([source("fresh")]);
+    store.selectAt(0);
+    await flushPromises();
+    expect(wrapper.getComponent(DocumentInspector).props("referencePage")).toEqual(fromReference.page);
+    await wrapper.get('[data-testid="file-location-return"]').trigger("click");
+    expect(wrapper.emitted("intent")!.at(-1)![0]).toMatchObject({ query: { folder: "A", logic: "or" } });
+    store.setEntries([other()]);
+    await flushPromises();
+    expect(wrapper.emitted("locateSourceFile")).toHaveLength(1);
+    expect(store.primaryEntry).toBeNull();
+    wrapper.unmount();
+  });
+
+  it("retires a pending return when the workspace changes before the list arrives", async () => {
+    const store = useDocumentWorkspaceStore();
+    const wrapper = resumeFiles();
+    await wrapper.setProps({ workspaceScope: "scope:2" });
+    store.setEntries([source("another-workspace")]);
+    await flushPromises();
+    expect(store.primaryEntry).toBeNull();
+    expect(wrapper.emitted("locateSourceFile")).toBeUndefined();
+    expect(wrapper.getComponent(DocumentInspector).props("referencePage")).toBeNull();
+    wrapper.unmount();
+  });
+
   it("returns from a cross-folder material lookup to the original import destination and filters", async () => {
     const session = useWorkspaceSessionStore();
     session.configureCapabilities(["workspace.session.v2", "fileHistory.tree.v2"]);

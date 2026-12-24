@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, onBeforeMount, onBeforeUnmount, ref, watch } from "vue";
+import { computed, onBeforeMount, onBeforeUnmount, ref, shallowRef, watch } from "vue";
+import type { FileReferenceOrigin, ReferencePageAnchor } from "@/content/documentReferenceNavigation";
 import { NAlert, NButton, NIcon, NInput, NModal, NSelect } from "naive-ui";
 import { FileQuestion, FilePlus2, Files, ListFilter, Pin, RefreshCw, Search } from "@lucide/vue";
 import DocumentList from "@/components/files/DocumentList.vue";
@@ -32,6 +33,8 @@ import { HOST_FILE_UPGRADE_GRANT } from "@/services/workspaceV2HostAdapter";
 const props = withDefaults(defineProps<{
   scope?: DocumentWorkspaceScope;
   locatingFile?: boolean;
+  resume?: FileReferenceOrigin | null;
+  sourceRevisionId?: string | null;
   requestedRevisionId?: string | null;
   workspaceScope?: string | null;
 }>(), {
@@ -49,7 +52,9 @@ type WorkspaceFileHistoryAction = WorkspaceV2UiAction<
 >;
 const emit = defineEmits<{
   intent: [intent: DocumentWorkspaceIntent];
-  locateRecord: [tableId: string, recordId: string];
+  locateRecord: [tableId: string, recordId: string, origin?: FileReferenceOrigin];
+  resumeConsumed: [];
+  locateSourceFile: [origin: FileReferenceOrigin];
   locateMaterial: [documentId: string, revisionId: string];
   exitLocation: [];
   retryLocation: [];
@@ -78,13 +83,17 @@ const pendingCandidates = ref<Record<string, string>>({});
 const dropDepth = ref(0);
 const dropActive = ref(false);
 const dropFeedback = ref(false);
-const filtersOpen = ref(false);
-const filterLogic = ref<"and" | "or">("and");
-const metadataFilters = ref<readonly FileDocumentFilter[]>([]);
+const resume = props.resume?.page.workspaceScope === props.workspaceScope ? props.resume : null;
+const returnPage = shallowRef(resume?.page ?? null);
+let awaitingBrowser = !!resume && !resume.location;
+if (resume) store.setQuery(resume.query);
+const filtersOpen = ref(resume?.filtersOpen ?? false);
+const filterLogic = ref<"and" | "or">(resume?.logic ?? "and");
+const metadataFilters = ref<readonly FileDocumentFilter[]>(resume?.filters ?? []);
 const hasQuery = computed(() => !!store.query.trim() || metadataFilters.value.length > 0);
 let dropFeedbackTimer: ReturnType<typeof setTimeout> | null = null;
 let queryTimer: ReturnType<typeof setTimeout> | null = null;
-const compactView = ref(false);
+const compactView = ref(resume?.compact ?? false);
 const inspectorWidth = ref(420);
 const fileBody = ref<HTMLElement | null>(null);
 function resizeInspector(width: number): void {
@@ -109,7 +118,12 @@ const locatedEntry = computed(() => {
   return entry;
 });
 const locatingPending = computed(() => store.phase !== "failed" && (store.renewingGrants || store.phase === "loading"));
+function retireReturn(): void {
+  awaitingBrowser = false;
+  returnPage.value = null;
+}
 function exitLocation(): void {
+  retireReturn();
   emit("exitLocation");
   materialTarget.value = null;
   store.renewingGrants = true;
@@ -219,6 +233,7 @@ function currentQuery(cursor: string | null = null): FileDocumentQuery {
 
 function requestList(): void {
   if (locatingMaterial.value) return;
+  retireReturn();
   if (props.locatingFile) return exitLocation();
   loadBrowserPage();
 }
@@ -227,7 +242,8 @@ function loadBrowserPage(): void {
   cancelPendingQuery();
   store.clearSelection();
   store.nextCursor = null;
-  store.beginLoad();
+  // Opening record documents can revoke the previous page of file grants.
+  store.beginLoad({ clearPage: awaitingBrowser });
   service.list(props.scope, currentQuery());
 }
 
@@ -280,6 +296,39 @@ const {
   renameTarget, renameError, canRename, startRename, renameFile,
   cutEntries, transferBusy, transferMessage, transfer, openWith,
 } = useFileTransfers(() => locatingMaterial.value || store.renewingGrants);
+if (resume) browsingFolder.value = resume.folder;
+
+function openReference(tableId: string, recordId: string, page: ReferencePageAnchor): void {
+  if (page.workspaceScope !== props.workspaceScope || page.documentId !== locatedEntry.value?.documentId) return;
+  const location = materialTarget.value
+    ? { revisionId: materialTarget.value.revisionId, material: true }
+    : props.locatingFile ? { revisionId: props.sourceRevisionId ?? null, material: false } : null;
+  emit("locateRecord", tableId, recordId, {
+    page, location, folder: browsingFolder.value, query: store.query, tab: store.inspectorTab,
+    filters: metadataFilters.value.map(filter => ({ ...filter })), logic: filterLogic.value,
+    filtersOpen: filtersOpen.value, compact: compactView.value,
+  });
+}
+
+// Restore from the fresh first page. A miss may mean the file moved or is on another page.
+watch(() => store.phase, phase => {
+  const page = returnPage.value;
+  if (!awaitingBrowser || !page || !resume) return;
+  if (phase === "failed") return retireReturn();
+  if (phase !== "ready") return;
+  awaitingBrowser = false;
+  const index = store.entries.findIndex(entry => entry.documentId === page.documentId);
+  const entry = store.entries[index];
+  if (!entry) {
+    store.beginLoad({ clearPage: true });
+    emit("locateSourceFile", resume);
+    return;
+  }
+  store.selectAt(index);
+  if (resume.tab === "history") history(entry);
+  else store.showInspector("preview");
+});
+watch(() => props.workspaceScope, retireReturn, { flush: "sync" });
 
 watch([browsingFolder, () => session.activeWorkspaceId, () => session.sessionEpoch],
   ([next, id, epoch], [previous, oldId, oldEpoch]) => {
@@ -462,8 +511,18 @@ function onExternalDrop(event: DragEvent): void {
 
 // Clear the previous list selection before a child can preview its retired host grant.
 onBeforeMount(() => {
-  if (props.locatingFile) store.beginLoad({ clearPage: true });
-  else requestList();
+  if (resume) {
+    emit("resumeConsumed");
+    if (resume.location?.material && resume.location.revisionId) {
+      materialTarget.value = { documentId: resume.page.documentId, revisionId: resume.location.revisionId };
+    }
+  }
+  if (props.locatingFile || locatingMaterial.value) store.beginLoad({ clearPage: true });
+  else loadBrowserPage();
+  // Only a freshly selected grant may consume this trip. Ignore the outgoing stale selection.
+  if (resume) watch(() => store.primaryEntry?.documentId, (current, previous) => {
+    if (previous && previous !== current) retireReturn();
+  });
 });
 onBeforeUnmount(() => {
   cancelFileDiff();
@@ -471,6 +530,7 @@ onBeforeUnmount(() => {
   cancelPendingQuery();
 });
 watch(() => store.query.trim(), (name) => {
+  retireReturn();
   cancelPendingQuery();
   if (!locatingMaterial.value && (name || store.phase !== "idle")) {
     queryTimer = setTimeout(requestList, 220);
@@ -671,6 +731,7 @@ watch(
         :history-only="locatingMaterial"
         :busy="protection.busyOperation !== null"
         :workspace-scope="props.workspaceScope"
+        :reference-page="returnPage"
         :read-only="session.enabled && (session.isTransitioning || !(session.writable || session.provisional))"
         :revision-tree="locatedEntry ? currentRevisionTree : null"
         :history-loading="historyTreeLoading"
@@ -687,7 +748,7 @@ watch(
         :diff-document-path="store.primaryEntry?.relativePath ?? null"
         :copy-text="copyDiffLocation"
         @tab="store.showInspector"
-        @locate-record="(tableId, recordId) => emit('locateRecord', tableId, recordId)"
+        @locate-record="openReference"
         @refresh-documents="renewGrants()"
         @locate-material="renewGrants"
         @preview="onAction('preview', $event)"
