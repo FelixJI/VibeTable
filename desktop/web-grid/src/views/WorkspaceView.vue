@@ -739,12 +739,14 @@ const referenceGridTable = ref<string | null>(null);
 const sourceFile = shallowRef<{ recordId: string; origin: FileReferenceOrigin } | null>(null);
 const fileResume = shallowRef<FileReferenceOrigin | null>(null);
 // The requested record can differ from the temporary page still on screen.
-let referenceRead: { itemId: string; restoreFrom: string | undefined } | null = null;
+const referenceRead = shallowRef<{ itemId: string; pageId?: string; withdrawing: boolean } | null>(null);
 const referenceRestore = shallowRef<{ restoreFrom: string; pending: boolean } | null>(null);
 // A correlated restore leaves the old page in the store until it succeeds.
 // Only withdraw that one-record window. A newer page may already be usable.
-const retiringLocatedRow = computed(() => referenceRestore.value !== null
-  && tableStore.allRows.length === 1 && String(tableStore.allRows[0]?.rowKey) === referenceRestore.value.restoreFrom);
+const retiringRowKey = computed(() => referenceRestore.value?.restoreFrom
+  ?? (referenceRead.value?.withdrawing ? referenceRead.value.pageId : undefined));
+const retiringLocatedRow = computed(() => retiringRowKey.value !== undefined
+  && tableStore.allRows.length === 1 && String(tableStore.allRows[0]?.rowKey) === retiringRowKey.value);
 let locationNotice: ReturnType<typeof message.success> | null = null;
 function dismissLocationNotice(): void {
   locationNotice?.destroy();
@@ -759,7 +761,7 @@ const lookupProvenance = createLookupProvenanceController({
     begin: itemId => {
       if (sourceFile.value?.recordId !== itemId) sourceFile.value = null;
       // Re-reading the same located record after a save retains its read-only content.
-      if (referenceRead?.itemId === itemId && String(contentRowKey.value) === itemId) return;
+      if (referenceRead.value?.itemId === itemId && String(contentRowKey.value) === itemId) return;
       clearRecordSelection();
     },
     active: table => referenceGridTable.value === table,
@@ -946,7 +948,7 @@ const presetViewController = createPresetViewController({
   executeQuery: (table, query) => {
     // The initial preset query must run before a waiting navigation. Subsequent
     // user queries take over even while the primary key is still being loaded.
-    if (referenceRead || referenceRestore.value || (referenceQueryReady.value && lookupProvenance.isLocatingRecord())) {
+    if (referenceRead.value || referenceRestore.value || (referenceQueryReady.value && lookupProvenance.isLocatingRecord())) {
       if (clearReferenceGrid(true, query)) return;
     }
     authoritativeLookups.recordQuery(query);
@@ -1161,7 +1163,7 @@ function clearRecordSelection(): void {
 function onGridSelection(payload: Parameters<typeof onHistorySelection>[0]): void {
   // Column rebuilds can replay the retired one-record window after a
   // failed restore. A replacement row can already be selected meanwhile.
-  if (payload.rowKey !== undefined && referenceRestore.value?.restoreFrom === String(payload.rowKey)) return;
+  if (payload.rowKey !== undefined && retiringRowKey.value === String(payload.rowKey)) return;
   // A deferred layout can invalidate a range even while the grid is hidden.
   if (payload.scope === "table" || (tableGridVisible.value && !lookupProvenance.isLocatingRecord())) {
     onHistorySelection(payload);
@@ -1528,23 +1530,25 @@ async function readLocatedRecord(
   // Record search also installs a temporary one-record window. Use its
   // primary-key filter for Lookup projections until the user returns to the view.
   referenceGridTable.value = workspace.currentTable;
-  // A second search can supersede a pending restore before the ordinary page arrives.
-  const restoreFrom = mode === "reference" ? itemId : referenceRestore.value?.restoreFrom ?? referenceRead?.restoreFrom;
-  const read = { itemId, restoreFrom };
-  referenceRead = read;
+  // Only an applied read owns the one-row page. A replacement can itself
+  // be cancelled, so carry the old page across any number of pending reads.
+  const pageId = referenceRestore.value?.restoreFrom ?? referenceRead.value?.pageId;
+  const withdrawing = referenceRestore.value !== null || referenceRead.value?.withdrawing === true || pageId !== itemId;
+  const read = { itemId, pageId, withdrawing };
+  referenceRead.value = read;
   referenceRestore.value = null;
   // Retire older Lookup projections before installing the raw one-record window.
   authoritativeLookups.setQueryOverride(null);
-  const stillCurrent = () => referenceRead === read && isCurrent();
+  const stillCurrent = () => referenceRead.value === read && isCurrent();
   const result = await tableService.reloadCurrentQuery({ query, isCurrent: stillCurrent });
   if (!stillCurrent()) return "retired" as const;
   if (result === "applied") {
-    read.restoreFrom = itemId;
+    referenceRead.value = { itemId, pageId: itemId, withdrawing: false };
     authoritativeLookups.setQueryOverride(query);
     void authoritativeLookups.refresh();
   } else if (mode === "record") {
-    referenceRead = null;
-    restoreOrdinaryPage(read.restoreFrom);
+    referenceRead.value = null;
+    restoreOrdinaryPage(read.pageId);
   } else if (result === "retired") {
     clearReferenceGrid();
   }
@@ -1591,8 +1595,8 @@ function refreshReferencePage(dataOnly: boolean): boolean {
     if (!lookupProvenance.isLocatingRecord()) restoreOrdinaryPage(referenceRestore.value.restoreFrom);
   } else if (ui.activeView === "tables") {
     // A navigation waiting for its first read already observes the fresh schema.
-    if (referenceRead) void lookupProvenance.dispatch({
-      type: "reference.refresh", source: { collection: table, itemId: referenceRead.itemId },
+    if (referenceRead.value) void lookupProvenance.dispatch({
+      type: "reference.refresh", source: { collection: table, itemId: referenceRead.value.itemId },
     });
   } else {
     clearReferenceGrid();
@@ -1633,10 +1637,10 @@ function clearReferenceGrid(restore = true, query?: TableQuery): boolean {
   void lookupProvenance.dispatch({ type: "reference.retire" });
   if (restore && referenceRestore.value?.pending && !query) return true;
   if (referenceGridTable.value === null && referenceRestore.value === null) return false;
-  const restoreFrom = restore ? (referenceRestore.value ?? referenceRead)?.restoreFrom : undefined;
+  const restoreFrom = restore ? referenceRestore.value?.restoreFrom ?? referenceRead.value?.pageId : undefined;
   clearRecordSelection();
   dismissLocationNotice();
-  referenceRead = null;
+  referenceRead.value = null;
   referenceRestore.value = null;
   return restoreOrdinaryPage(restoreFrom, query);
 }

@@ -5710,6 +5710,75 @@ describe("WorkspaceView", () => {
     expect(panel.props("row")).toMatchObject(first);
   });
 
+  it.each(["file", "lookup"])("withdraws the actual previous page when a second %s target is interrupted", async via => {
+    const { wrapper, emit, request, columns, revision, posted } = await startFileReference("customers", true);
+    const page = { table: "customers", columns, revision, offset: 0, mode: "remote" as const, totalRows: 1 };
+    const target = { rowKey: "target-row", name: "乙方客户" };
+    const element = document.createElement("div");
+    mockTabulatorRef.current.getRows = () => [{
+      getIndex: () => target.rowKey, getData: () => target, getElement: () => element, scrollTo: async () => {},
+    }];
+    const grid = wrapper.getComponent(GridHost);
+    const toolbar = wrapper.getComponent(AppToolbar);
+    const panel = wrapper.getComponent(ContentRecordPanel);
+    const lastQuery = () => posted.filter(item => item.type === "table.queryRequested" && item.requestId).at(-1)!;
+    const fail = (query: typeof request, code: string) => emit({ type: "operation.failed", requestId: query.requestId,
+      payload: { operation: "query", code, message: "读取未完成" } });
+    emit({ type: "table.pageLoaded", requestId: request.requestId, payload: { ...page, rows: [target], limit: 1 } });
+    await flushPromises();
+    expect(panel.props("row")).toMatchObject(target);
+    if (via === "file") {
+      useUiStore().navigate("files");
+      await flushPromises();
+      const firstRestore = lastQuery();
+      expect(firstRestore.payload).toMatchObject({ query: { limit: 500 } });
+      wrapper.getComponent(FileWorkspaceView).vm.$emit("locateRecord", "customers", "next-row");
+      await flushPromises();
+      fail(firstRestore, "QUERY_CANCELLED");
+    } else {
+      grid.vm.$emit("lookupSource", { collection: "customers", collectionLabel: "客户", itemId: "next-row",
+        recordLabel: "下一条", fieldId: "", fieldLabel: "", value: null });
+    }
+    await flushPromises();
+    const next = lastQuery();
+    expect(next.payload).toMatchObject({ query: { filters: [{ value: "next-row" }], limit: 1 } });
+    expect(grid.attributes("inert")).toBeDefined();
+    const exit = '[data-testid="document-reference-exit"]';
+    if (via === "file") await wrapper.get(exit).trigger("click");
+    else wrapper.getComponent({ name: "ViewQueryControls" }).vm.$emit("keywordChange", "乙方");
+    await flushPromises();
+    const restore = lastQuery();
+    expect(restore.payload).toMatchObject({ query: { limit: 500, ...(via === "lookup" ? { keyword: "乙方" } : {}) } });
+    fail(next, "QUERY_CANCELLED");
+    const select = () => grid.vm.$emit("selectionChange", { scope: "cell", rowKey: target.rowKey, field: "name" });
+    const expectWithdrawn = async () => {
+      await flushPromises();
+      expect(grid.attributes("inert")).toBeDefined();
+      expect(wrapper.get('[data-testid="grid-menu-copy"]').attributes("disabled")).toBeDefined();
+      expect(wrapper.get('[data-testid="grid-menu-paste"]').attributes("disabled")).toBeDefined();
+      select();
+      await flushPromises();
+      expect(panel.props("row")).toBeNull();
+      expect(toolbar.props("recordDocumentsEnabled")).toBe(false);
+      expect(useRevisionHistoryStore().selection.scope).toBe("table");
+    };
+    await expectWithdrawn();
+    fail(restore, "BACKEND_UNAVAILABLE");
+    await expectWithdrawn();
+    expect(wrapper.get(exit).text()).toContain("重试");
+    await wrapper.get(exit).trigger("click");
+    await flushPromises();
+    emit({ type: "table.pageLoaded", requestId: lastQuery().requestId,
+      payload: { ...page, rows: [target], limit: 500 } });
+    await flushPromises();
+    expect(grid.attributes("inert")).toBeUndefined();
+    expect(panel.props("row")).toBeNull();
+    select();
+    await flushPromises();
+    expect(panel.props("row")).toMatchObject(target);
+    expect(toolbar.props("recordDocumentsEnabled")).toBe(true);
+  });
+
   it("retires a file navigation target when the ordinary view still includes it", async () => {
     const { wrapper, emit, request, columns, revision, posted } = await startFileReference("customers");
     const panel = wrapper.getComponent(ContentRecordPanel);
