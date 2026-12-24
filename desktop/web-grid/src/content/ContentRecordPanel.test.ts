@@ -296,6 +296,60 @@ describe("ContentRecordPanel", () => {
     vi.restoreAllMocks();
   });
 
+  it("opens linked documents with the chosen record above a long body and no editor controls", async () => {
+    const request = host({ links: [link("source", activeDocument.documentId, "rev-1")] });
+    const panel = mountPanel({ documentsOnly: true, row: {
+      rowKey: "r1", title: "项目交接", summary: "北区验收", body: "正文".repeat(10000),
+    } });
+    await flushPromises();
+    const context = panel.get('[data-testid="record-document-target"]');
+    expect(context.text()).toContain("文章");
+    expect(context.text()).toContain("项目交接");
+    expect(context.text()).toContain("北区验收");
+    expect(context.text()).toContain("r1");
+    expect(panel.text()).not.toContain("正文正文");
+    expect(panel.find('[data-testid="content-edit"]').exists()).toBe(false);
+    expect(panel.get('[data-testid="content-record-links"]').text()).toContain(activeDocument.displayName);
+    expect(request).toHaveBeenCalledWith("recordDocumentLink.list", { tableId: "articles", recordId: "r1" });
+    panel.unmount();
+  });
+
+  it("links without a profile by primary display field and never uses the body as a fallback", async () => {
+    const request = host({ profile: null });
+    const columns = definition.fields.map(field => ({
+      fieldId: field.identity.fieldId, name: field.identity.physicalName, title: field.displayName,
+      dataType: "text" as const, editable: true, nullable: true,
+    }));
+    const panel = mountPanel({ documentsOnly: true, columns, primaryDisplayFieldId: "title-id" });
+    await flushPromises();
+    expect(panel.find('[data-testid="content-profile-config"]').exists()).toBe(false);
+    const context = () => panel.get('[data-testid="record-document-target"]').text();
+    expect(context()).toContain("初始标题");
+    expect(context()).toContain("摘要 · 初始摘要");
+    await panel.setProps({ columns: columns.filter(column => column.name !== "summary") });
+    expect(context()).not.toContain("初始摘要");
+    expect(context()).not.toContain("初始正文");
+    await panel.setProps({ columns: [{ ...columns[1], fieldId: "title-id" }] });
+    expect(context()).not.toContain("初始标题");
+    expect(context()).not.toContain("初始摘要");
+    const { choose, get } = linkControls(panel);
+    await choose("document", activeDocument.documentId);
+    await get("create").trigger("click");
+    await flushPromises();
+    expect(request).toHaveBeenCalledWith("recordDocumentLink.commit", expect.objectContaining({
+      link: expect.objectContaining({ tableId: "articles", recordId: "r1", documentId: activeDocument.documentId }),
+    }));
+    await panel.setProps({ primaryDisplayFieldId: "body-id" });
+    expect(panel.get('[data-testid="record-document-target"]').text()).toContain("r1");
+    expect(panel.text()).not.toContain("初始正文");
+    await panel.setProps({ row: null, documentsOnly: false });
+    await flushPromises();
+    expect(panel.find('[data-testid="content-record-links"]').exists()).toBe(false);
+    expect(panel.find('[data-testid="content-profile-config"]').exists()).toBe(true);
+    expect(panel.text()).toContain("请先在表格中选择一条记录");
+    panel.unmount();
+  });
+
   it("configures a content profile from SchemaCore field identities", async () => {
     const request = host({ profile: null });
     const wrapper = mountPanel();
@@ -430,6 +484,8 @@ describe("ContentRecordPanel", () => {
     expect(wrapper.get('[data-testid="content-record-panel"]').text()).toContain("新正文");
     await wrapper.setProps({ row: null });
     expect(wrapper.get('[data-testid="content-record-panel"]').text()).toContain("新正文");
+    expect(wrapper.find('[data-testid="content-edit"]').exists()).toBe(false);
+    expect(wrapper.find('[data-testid="content-record-links"]').exists()).toBe(false);
     await wrapper.setProps({
       row: {
         rowKey: "r1",

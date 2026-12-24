@@ -57,7 +57,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   selectionChange: [payload:
     | { scope: "row" | "cell"; rowKey: string | number; field?: string }
-    | { scope: "multiple" }];
+    | { scope: "multiple"; rowKey?: string | number }];
   rowContext: [payload: { rowKey: string | number; field?: string; x: number; y: number }];
   relationEdit: [payload: {
     rowKey: string | number;
@@ -327,9 +327,11 @@ const { tabulator: activeGrid, dataApplying, renderedGrid, clearHeaderFilterForM
     if (locatedRowKey !== null) return;
     const dataFields = fields.filter((field) => field !== ROW_NUMBER_FIELD);
     if (dataFields.length > 0) markRangeAriaByKeys(rowKeys, dataFields);
-    if (rowKeys.length * dataFields.length > 1) {
+    if (rowKeys.length !== 1 || selectionRanges().length > 1) {
       emit("selectionChange", { scope: "multiple" });
-    } else if (rowKeys.length === 1 && dataFields.length === 1) {
+    } else if (dataFields.length > 1) {
+      emit("selectionChange", { scope: "multiple", rowKey: rowKeys[0]! });
+    } else if (dataFields.length === 1) {
       emit("selectionChange", { scope: "cell", rowKey: rowKeys[0]!, field: dataFields[0] });
     }
   },
@@ -471,8 +473,8 @@ function onGridClick(event: MouseEvent): void {
   if (located && !hasMultiCellRange()) markSelection(located);
 }
 
-function hasMultiCellRange(): boolean {
-  const ranges = (tabulator?.value as unknown as {
+function selectionRanges() {
+  return (tabulator?.value as unknown as {
     getRanges?: () => Array<{
       getRows?: () => Array<{
         getCells?: () => Array<{
@@ -483,6 +485,11 @@ function hasMultiCellRange(): boolean {
       getColumns?: () => Array<{ getField?: () => string }>;
     }>;
   } | null)?.getRanges?.() ?? [];
+}
+
+function hasMultiCellRange(): boolean {
+  const ranges = selectionRanges();
+  if (ranges.length > 1) return true;
   const active = ranges.at(-1);
   const multiple =
     (active?.getRows?.().length ?? 0) * (active?.getColumns?.().length ?? 0) > 1;

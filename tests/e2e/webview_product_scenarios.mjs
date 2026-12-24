@@ -10337,6 +10337,17 @@ async function scenario18(page, recorder, _network, runtime) {
   ).first();
   await titleCell.waitFor({ state: "visible", timeout: 30_000 });
   await titleCell.click();
+  const recordDocuments = page.getByTestId("toolbar-record-documents");
+  const documentTarget = page.getByTestId("record-document-target");
+  await recordDocuments.click();
+  await documentTarget.filter({ hasText: "E2E searchable record" }).waitFor({ timeout: 30_000 });
+  recorder.check("an unconfigured table opens documents for the selected record without profile setup",
+    (await documentTarget.innerText()).includes("E2E Search Records")
+      && (await documentTarget.innerText()).includes(seededRecordId)
+      && await page.getByTestId("content-link-document").isVisible()
+      && !await page.getByTestId("content-profile-config").isVisible());
+  await page.locator(".n-drawer-header__close").last().click();
+  await documentTarget.waitFor({ state: "hidden", timeout: 30_000 });
   await page.getByTestId("toolbar-content-record").click();
   const profileConfig = page.getByTestId("content-profile-config");
   await profileConfig.waitFor({ state: "visible", timeout: 30_000 });
@@ -10566,7 +10577,13 @@ async function scenario18(page, recorder, _network, runtime) {
   const located = page.locator('.tabulator-row.vt-row-selected[aria-selected="true"]')
     .filter({ hasText: "E2E content record edited" });
   await located.waitFor({ state: "visible", timeout: 30_000 });
-  await page.getByTestId("toolbar-content-record").click();
+  await recordDocuments.click();
+  await documentTarget.filter({ hasText: "E2E content record edited" }).waitFor({ timeout: 30_000 });
+  await sourceCard.waitFor({ state: "visible", timeout: 30_000 });
+  recorder.check("the record reached from a file exposes the same target and both roles directly",
+    (await documentTarget.innerText()).includes(seededRecordId)
+      && await documentLinkCards(page, jsonDocument.documentId).count() === 2
+      && !await contentPanel.isVisible());
   await sourceCard.getByTestId("content-link-delete").click();
   await sourceCard.waitFor({ state: "detached", timeout: 30_000 });
   const remaining = await rawBridgeRequest(page, "recordDocumentLink.listByDocument", {

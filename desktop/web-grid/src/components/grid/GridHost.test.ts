@@ -360,6 +360,10 @@ describe("GridHost history selection", () => {
       change({ rowKeys: ["first", "second"], fields });
       expect(host.querySelectorAll('[aria-selected="true"]')).toHaveLength(4);
       expect(wrapper.emitted("selectionChange")?.at(-1)).toEqual([{ scope: "multiple" }]);
+      change({ rowKeys: ["second"], fields: ["name", "owner"] });
+      expect(wrapper.emitted("selectionChange")?.at(-1)).toEqual([{ scope: "multiple", rowKey: "second" }]);
+      change({ rowKeys: ["first", "second"], fields: [ROW_NUMBER_FIELD] });
+      expect(wrapper.emitted("selectionChange")?.at(-1)).toEqual([{ scope: "multiple" }]);
       change({ rowKeys: ["second"], fields: [ROW_NUMBER_FIELD, "owner"] });
       expect(Array.from(host.querySelectorAll('[aria-selected="true"]'))).toEqual([rows[1]!.getCells()[2]!.getElement()]);
       expect(wrapper.emitted("selectionChange")?.at(-1)).toEqual([{ scope: "cell", rowKey: "second", field: "owner" }]);

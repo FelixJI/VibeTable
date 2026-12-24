@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, h } from "vue";
 import { NButton, NButtonGroup, NDropdown, NIcon, NTooltip } from "naive-ui";
-import { BookOpenText, ChevronDown, History, Keyboard, MoreHorizontal, Network, Plus, RefreshCw, Table2, Trash2 } from "@lucide/vue";
+import { BookOpenText, ChevronDown, Files, History, Keyboard, MoreHorizontal, Network, Plus, RefreshCw, Table2, Trash2 } from "@lucide/vue";
 import { useWorkspaceStore } from "@/stores/workspaceStore";
 import { collectionLabel } from "./collectionLabel";
 import { t } from "@/i18n";
@@ -19,6 +19,7 @@ const props = withDefaults(defineProps<{
   insertRowDisabled?: boolean;
   dataIoBusy?: boolean;
   dataIoProgress?: string;
+  recordDocumentsEnabled?: boolean;
 }>(), { pluginActions: () => [] });
 
 const emit = defineEmits<{
@@ -30,6 +31,7 @@ const emit = defineEmits<{
   openArchivedHistory: [];
   openFieldManager: [];
   openContent: [];
+  openRecordDocuments: [];
   cancelDataTask: [];
   pluginAction: [key: string];
 }>();
@@ -62,6 +64,9 @@ const moreOptions = computed(() => [
     icon: () => h(Keyboard),
   },
 ]);
+// 只有当前表有效且宿主显式传入 true 时才允许打开记录文档，其余情况一律禁用。
+const recordDocumentsActive = computed(() =>
+  Boolean(workspace.currentTable) && props.recordDocumentsEnabled === true);
 const historyOptions = computed(() => [{
   label: t("toolbar.archivedHistory"),
   key: "archived",
@@ -125,6 +130,26 @@ function onSelectTable(key: string) {
           >{{ action.label }}</NButton>
         </template>
         插件动作 · {{ action.risk === 'read' ? '只读' : action.risk === 'write' ? '写入' : '危险' }}
+      </NTooltip>
+      <NTooltip placement="bottom" :delay="450" :disabled="recordDocumentsActive">
+        <template #trigger>
+          <span class="record-documents-trigger">
+            <NButton
+              size="small"
+              quaternary
+              :disabled="!recordDocumentsActive"
+              :aria-label="t('recordLinks.title')"
+              :aria-describedby="recordDocumentsActive ? undefined : 'toolbar-record-documents-hint'"
+              data-testid="toolbar-record-documents"
+              @click="emit('openRecordDocuments')"
+            >
+              <template #icon><NIcon><Files /></NIcon></template>
+              {{ t("recordLinks.title") }}
+            </NButton>
+            <span v-if="!recordDocumentsActive" id="toolbar-record-documents-hint" class="sr-only">{{ t("recordLinks.selectOne") }}</span>
+          </span>
+        </template>
+        {{ t("recordLinks.selectOne") }}
       </NTooltip>
       <NTooltip placement="bottom" :delay="450">
         <template #trigger>
@@ -261,6 +286,8 @@ function onSelectTable(key: string) {
 }
 .data-io-progress { color: var(--vt-fg-muted); font-size: var(--vt-font-caption); padding-inline: 8px; }
 .toolbar-actions { display: flex; align-items: center; }
+.record-documents-trigger { display: inline-flex; }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0, 0, 0, 0); }
 .history-control { margin-left: 2px; }
 .history-menu-trigger { width: 22px; padding: 0 3px; }
 @media (max-width: 899px) {

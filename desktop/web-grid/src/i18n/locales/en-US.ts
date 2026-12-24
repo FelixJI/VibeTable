@@ -266,6 +266,7 @@ export const messages: Record<string, string> = {
   "files.unlink.hint": "The current file will leave the workspace, while its version history remains recoverable under the retention policy.",
   "files.unlink.confirm": "Move to trash",
   "recordLinks.title": "Linked documents",
+  "recordLinks.selectOne": "Select one record in the grid first.",
   "recordLinks.hint": "Removing a link does not delete the record or file.",
   "recordLinks.pick": "Find an existing document by name or relative path",
   "recordLinks.role": "Link role",

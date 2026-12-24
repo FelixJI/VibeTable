@@ -201,7 +201,7 @@ const presetViews = usePresetVersionStore();
 const viewQuery = useViewQueryStore();
 const documentWorkspace = useDocumentWorkspaceStore();
 const workspaceSearch = useWorkspaceSearchStore();
-const contentPanelOpen = ref(false);
+const contentPanel = ref<"content" | "documents" | null>(null);
 const workspaceSession = useWorkspaceSessionStore();
 const recordLinkScope = computed(() => !workspaceSession.enabled ? "legacy"
   : workspaceSession.hasOpenWorkspace && !workspaceSession.isTransitioning
@@ -226,13 +226,16 @@ function openRecordDetails(row: Record<string, unknown>): void {
   detailRowKey.value = row.rowKey;
 }
 const contentRowKey = ref<string | number | null>(null);
-watch(() => workspace.currentTable, () => {
+watch([() => workspace.currentTable, recordLinkScope], () => {
   contentRowKey.value = null;
-  contentPanelOpen.value = false;
+  contentPanel.value = null;
 }, { flush: "sync" });
-const contentRow = computed(() => tableStore.allRows.find(
-  (row) => row.rowKey === contentRowKey.value,
-) ?? null);
+const contentRow = computed(() => contentRowKey.value === null ? null
+  : tableStore.allRows.find(row => row.rowKey === contentRowKey.value) ?? null);
+// A reload can briefly clear the page. Only a completed query can retire a missing selection.
+watch([contentRow, () => tableStore.loading, contentRowKey], ([row, loading]) => {
+  if (!loading && !row) contentRowKey.value = null;
+});
 const workspaceProtection = useWorkspaceProtectionStore();
 const showWorkspaceCenter = ref(false);
 const workspaceSessionUi = createWorkspaceSessionUiController({
@@ -599,7 +602,7 @@ const isForegroundOverlayOpen = (): boolean =>
   || ui.deleteModalOpen
   || ui.shortcutsOpen
   || ui.pastePanelOpen
-  || contentPanelOpen.value
+  || contentPanel.value !== null
   || detailRow.value !== null
   || fieldManagementOpen.value
   || insertDialogOpen.value
@@ -769,7 +772,7 @@ const lookupProvenance = createLookupProvenanceController({
     onHistorySelection({ scope: "row", rowKey });
   },
   openContent: () => {
-    contentPanelOpen.value = true;
+    contentPanel.value = "content";
   },
   openAttachment: (rowKey, column) => {
     void structuredCellDialogs.dispatch({ type: "attachment.open", rowKey, column });
@@ -956,6 +959,19 @@ provide(GRID_PRESENTATION_KEY, {
 const activePresetView = presetViewController.activeView;
 const activeViewKind = computed(() => referenceGridTable.value !== null && referenceGridTable.value === workspace.currentTable
   ? "table" : presetViewController.activeKind.value);
+const visibleRecordColumns = computed(() => {
+  const visible = new Set(viewQuery.visibleFields);
+  return tableStore.schema?.filter(column => visible.has(column.name)) ?? [];
+});
+const recordDocumentsEnabled = computed(() => !!workspace.currentTable && !!recordLinkScope.value
+  && ui.activeView === "tables" && activeViewKind.value === "table" && !fieldManagementOpen.value
+  && !tableStore.loading && contentRow.value !== null);
+watch(activeViewKind, kind => {
+  if (kind !== "table") contentRowKey.value = null;
+}, { flush: "sync" });
+watch([recordDocumentsEnabled, contentRowKey], ([enabled, key], [, previousKey]) => {
+  if (contentPanel.value === "documents" && (!enabled || key !== previousKey)) contentPanel.value = null;
+}, { flush: "sync" });
 // Wait for the target table's preset to schedule its initial query, so it cannot supersede the exact record query.
 watch(() => !workspaceSession.hasOpenWorkspace || (tableStore.datasetReady && (
   !presetViewController.presentationLoading.value || !!presetViews.error || !!presetViewController.presentationError.value
@@ -1127,6 +1143,8 @@ function onHistorySelection(payload: {
   field?: string;
 }): void {
   if (payload.scope === "multiple") {
+    // Several cells may share one row. Never reuse the last cell for a range spanning records.
+    contentRowKey.value = payload.rowKey ?? null;
     revisionHistory.setSelection({ scope: "multiple" });
     return;
   }
@@ -1510,8 +1528,8 @@ function locateMaterial(documentId: string, revisionId: string): void {
 }
 
 function locateLinkedDocument(documentId: string, revisionId?: string): void {
-  if (!recordLinkScope.value || !contentPanelOpen.value) return;
-  contentPanelOpen.value = false;
+  if (!recordLinkScope.value || contentPanel.value === null) return;
+  contentPanel.value = null;
   workspaceSearchNavigation.openDocument(documentId, revisionId);
 }
 
@@ -1566,7 +1584,6 @@ watch(recordLinkScope, () => {
   clearReferenceGrid(false);
   if (recordLinkScope.value === null) {
     void lookupProvenance.dispatch({ type: "scope.retire" });
-    contentPanelOpen.value = false;
   }
 }, { flush: "sync" });
 
@@ -1685,7 +1702,7 @@ const unregisterWorkspaceEpochReset = registerWorkspaceEpochReset(
     void structuredCellDialogs.dispatch({ type: "json.close" });
     void lookupProvenance.dispatch({ type: "scope.retire" });
     void relationEditorController.dispatch({ type: "scope.retire" });
-    contentPanelOpen.value = false;
+    contentPanel.value = null;
     contentRowKey.value = null;
     workspace.clear();
     tableStore.reset();
@@ -1841,6 +1858,7 @@ watch([() => ui.activeView, platformViewsHidden], ([view, hidden], [previous]) =
               :history-scope-label="historyScopeLabel"
               :history-disabled="revisionHistory.selection.scope === 'multiple'"
               :insert-row-disabled="insertRowDisabled"
+              :record-documents-enabled="recordDocumentsEnabled"
               :data-io-busy="dataIoBusy"
               :data-io-progress="dataIoService.progress.value?.message"
               @select-table="onSelect"
@@ -1850,7 +1868,8 @@ watch([() => ui.activeView, platformViewsHidden], ([view, hidden], [previous]) =
               @open-history="openCurrentHistory"
               @open-archived-history="revisionHistoryService.open({ scope: 'archived' })"
               @open-field-manager="openFieldManager"
-              @open-content="contentPanelOpen = true"
+              @open-content="contentPanel = 'content'"
+              @open-record-documents="recordDocumentsEnabled && (contentPanel = 'documents')"
               @cancel-data-task="cancelDataTask"
               @plugin-action="pluginController.dispatch({ type: 'action.open', key: $event })"
             />
@@ -2209,15 +2228,17 @@ watch([() => ui.activeView, platformViewsHidden], ([view, hidden], [previous]) =
       @close="detailRowKey = null"
     />
     <ContentRecordPanel
-      :show="contentPanelOpen"
+      :show="contentPanel !== null"
+      :documents-only="contentPanel === 'documents'"
+      :primary-display-field-id="relationLookup.schema?.collection === workspace.currentTable ? relationLookup.schema?.primaryDisplayFieldId : undefined"
       :table-id="workspace.currentTable ?? ''"
       :row="contentRow"
-      :columns="tableStore.schema ?? []"
+      :columns="visibleRecordColumns"
       :documents="documentWorkspace.entries"
       :document-labels="documentWorkspace.documentLabels"
       :revision-trees="workspaceProtection.fileTrees"
       :workspace-scope="recordLinkScope"
-      @close="contentPanelOpen = false"
+      @close="contentPanel = null"
       @saved="refreshContentRow"
       @open-document="locateLinkedDocument"
     />

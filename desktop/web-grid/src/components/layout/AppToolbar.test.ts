@@ -4,6 +4,7 @@ import { createPinia, setActivePinia } from "pinia";
 import { NDropdown } from "naive-ui";
 import AppToolbar from "./AppToolbar.vue";
 import { useWorkspaceStore } from "@/stores/workspaceStore";
+import { t } from "@/i18n";
 
 describe("AppToolbar", () => {
   beforeEach(() => setActivePinia(createPinia()));
@@ -211,5 +212,57 @@ describe("AppToolbar", () => {
     await wrapper.get('[data-testid="plugin-toolbar-com.example.reader/read"]').trigger("click");
 
     expect(wrapper.emitted("pluginAction")?.[0]).toEqual(["com.example.reader/read"]);
+  });
+
+  it("opens record documents only with a current table and an explicit true from the host", async () => {
+    const workspace = useWorkspaceStore();
+    workspace.selectTable("orders");
+    const wrapper = mount(AppToolbar);
+    const entry = () => wrapper.get('[data-testid="toolbar-record-documents"]');
+    expect(entry().attributes("disabled")).toBeDefined();
+
+    await wrapper.setProps({ recordDocumentsEnabled: true });
+    expect(entry().attributes("disabled")).toBeUndefined();
+    expect(entry().attributes("aria-label")).toBe("关联文档");
+    expect(entry().attributes("aria-describedby")).toBeUndefined();
+    expect(entry().text()).toBe("关联文档");
+
+    await entry().trigger("click");
+    expect(wrapper.emitted("openRecordDocuments")).toEqual([[]]);
+    expect(wrapper.emitted("openContent")).toBeUndefined();
+
+    const content = wrapper.get('[data-testid="toolbar-content-record"]');
+    expect(content.attributes("aria-label")).toBe("打开内容记录");
+    await content.trigger("click");
+    expect(wrapper.emitted("openContent")).toEqual([[]]);
+    expect(wrapper.emitted("openRecordDocuments")).toHaveLength(1);
+
+    await wrapper.setProps({ recordDocumentsEnabled: false });
+    expect(entry().attributes("disabled")).toBeDefined();
+    await entry().trigger("click");
+    expect(wrapper.emitted("openRecordDocuments")).toHaveLength(1);
+  });
+
+  it("keeps a hover hint on the outer wrapper while record documents stay disabled", async () => {
+    vi.useFakeTimers();
+    const wrapper = mount(AppToolbar, { attachTo: document.body, props: { recordDocumentsEnabled: true } });
+    try {
+      const entry = wrapper.get('[data-testid="toolbar-record-documents"]');
+      expect(entry.attributes("disabled")).toBeDefined();
+      expect(entry.attributes("aria-label")).toBe("关联文档");
+      expect(entry.attributes("aria-describedby")).toBe("toolbar-record-documents-hint");
+      expect(wrapper.get("#toolbar-record-documents-hint").text()).toBe(t("recordLinks.selectOne"));
+
+      entry.element.parentElement!.dispatchEvent(new MouseEvent("mouseenter"));
+      vi.advanceTimersByTime(500);
+      await wrapper.vm.$nextTick();
+      expect(document.querySelector<HTMLElement>(".n-tooltip")?.textContent?.trim()).toBe(t("recordLinks.selectOne"));
+
+      expect(wrapper.get('[data-testid="toolbar-content-record"]').attributes("disabled")).toBeDefined();
+      expect(wrapper.emitted("openRecordDocuments")).toBeUndefined();
+    } finally {
+      wrapper.unmount();
+      vi.useRealTimers();
+    }
   });
 });

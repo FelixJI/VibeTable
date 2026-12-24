@@ -4965,6 +4965,69 @@ describe("WorkspaceView", () => {
     });
   });
 
+  it("never offers the previous record to either document entry after a multi-row selection", async () => {
+    const { bridge } = makeRecordingBridge();
+    setHostBridgeForTesting(bridge);
+    const { rotate } = configureWorkspaceEpochPair();
+    const workspace = useWorkspaceStore();
+    workspace.setOpened([{ collection: "items" }], { items: "租约变更" });
+    workspace.selectTable("items");
+    useUiStore().navigate("tables");
+    const column = { name: "name", title: "铺位", dataType: "text", editable: true, nullable: true } as const;
+    seedStructuredTablePage(column);
+    const table = useTableStore();
+    const second = { rowKey: "row-2", name: "铺位 02 号" };
+    table.appendPage({
+      table: "items", columns: [column], rows: [{ rowKey: "row-1", name: "铺位 01 号" }, second],
+      offset: 0, limit: 2, totalRows: 2, mode: "remote",
+    });
+    const wrapper = mountView();
+    await flushPromises();
+    const grid = wrapper.getComponent(GridHost);
+    const toolbar = wrapper.getComponent(AppToolbar);
+    const panel = wrapper.getComponent(ContentRecordPanel);
+    grid.vm.$emit("selectionChange", { scope: "cell", rowKey: "row-1", field: "name" });
+    await flushPromises();
+    expect(panel.props("row")).toMatchObject({ rowKey: "row-1" });
+    grid.vm.$emit("selectionChange", { scope: "multiple" });
+    toolbar.vm.$emit("openContent");
+    await flushPromises();
+    expect(panel.props("row")).toBeNull();
+    expect(panel.props("show")).toBe(true);
+    expect(toolbar.props("recordDocumentsEnabled")).toBe(false);
+    expect(toolbar.props("historyDisabled")).toBe(true);
+    panel.vm.$emit("close");
+    toolbar.vm.$emit("openRecordDocuments");
+    await flushPromises();
+    expect(panel.props("show")).toBe(false);
+
+    // Multiple fields on one row still identify one record, but not one history cell.
+    grid.vm.$emit("selectionChange", { scope: "multiple", rowKey: "row-2" });
+    await flushPromises();
+    expect(toolbar.props("historyDisabled")).toBe(true);
+    expect(toolbar.props("recordDocumentsEnabled")).toBe(true);
+    toolbar.vm.$emit("openRecordDocuments");
+    await flushPromises();
+    expect(panel.props()).toMatchObject({ show: true, documentsOnly: true, row: second });
+    table.appendPage({ table: "items", columns: [column], rows: [], offset: 0, limit: 2, totalRows: 0, mode: "remote" });
+    await flushPromises();
+    expect(panel.props()).toMatchObject({ show: false, row: null });
+    expect(toolbar.props("recordDocumentsEnabled")).toBe(false);
+    table.appendPage({ table: "items", columns: [column], rows: [second], offset: 0, limit: 2, totalRows: 1, mode: "remote" });
+    await flushPromises();
+    expect(panel.props("show")).toBe(false);
+    expect(toolbar.props("recordDocumentsEnabled")).toBe(false);
+    expect(panel.props("row")).toBeNull();
+    grid.vm.$emit("selectionChange", { scope: "row", rowKey: second.rowKey });
+    toolbar.vm.$emit("openRecordDocuments");
+    await flushPromises();
+    expect(panel.props("show")).toBe(true);
+    rotate();
+    await flushPromises();
+    expect(panel.props()).toMatchObject({ show: false, row: null });
+    expect(toolbar.props("recordDocumentsEnabled")).toBe(false);
+  });
+
   it("retires lookup and content panels when the workspace epoch rotates", async () => {
     const { bridge } = makeRecordingBridge();
     setHostBridgeForTesting(bridge);

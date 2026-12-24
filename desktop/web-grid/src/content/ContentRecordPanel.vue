@@ -23,6 +23,8 @@ import { t } from "@/i18n";
 
 const props = defineProps<{
   show: boolean;
+  documentsOnly?: boolean;
+  primaryDisplayFieldId?: string;
   tableId: string;
   row: Readonly<Record<string, unknown>> | null;
   columns: readonly ColumnSchema[];
@@ -96,6 +98,40 @@ const recordId = computed(() => rowIdentity(visibleRow.value));
 const activeTitle = computed(() => fieldValue(profile.value?.titleFieldId));
 const activeSummary = computed(() => fieldValue(profile.value?.summaryFieldId ?? null));
 const activeBody = computed(() => fieldValue(profile.value?.bodyFieldId));
+const documentTitle = computed(() => {
+  if (profile.value) return targetLabel(profile.value.titleFieldId);
+  const primary = props.columns.find(column => column.fieldId === props.primaryDisplayFieldId);
+  return primary ? visibleLabel(primary) : "";
+});
+const documentSummary = computed(() => {
+  if (profile.value) return targetLabel(profile.value.summaryFieldId);
+  for (const column of props.columns) {
+    const label = visibleLabel(column);
+    if (label && label !== documentTitle.value) return `${column.title} · ${label}`;
+  }
+  return "";
+});
+
+function visibleLabel(column: ColumnSchema): string {
+  const field = column.fieldId ? fieldById.value.get(column.fieldId) : undefined;
+  if (!field || field.identity.physicalName !== column.name || !["text", "number", "select"].includes(field.logicalType)) return "";
+  return targetLabel(column.fieldId);
+}
+
+function targetLabel(fieldId: string | null | undefined): string {
+  const field = fieldId ? fieldById.value.get(fieldId) : undefined;
+  if (!field || field.lifecycle.state !== "active" || field.identity.fieldId === profile.value?.bodyFieldId) return "";
+  const value = props.row?.[field.identity.physicalName];
+  if (field.logicalType === "select") {
+    const ids = Array.isArray(value) ? value : [value];
+    return field.select?.options.filter(option => option.state === "active" && ids.includes(option.optionId))
+      .map(option => option.label).join(", ") ?? "";
+  }
+  if (!["text", "email", "url", "number"].includes(field.logicalType)) return "";
+  if (typeof value !== "string" && typeof value !== "number") return "";
+  const text = String(value).trim();
+  return text.length > 160 ? text.slice(0, 160) + "…" : text;
+}
 
 function rowIdentity(row: Readonly<Record<string, unknown>> | null): string | null {
   const value = row?.rowKey ?? row?.id;
@@ -139,7 +175,7 @@ async function load(): Promise<void> {
       summaryField.value = null;
       searchableFields.value = [];
     }
-    resetDrafts();
+    if (!props.documentsOnly) resetDrafts();
   } catch (cause) {
     if (request === generation) error.value = cause instanceof Error ? cause.message : String(cause);
   } finally {
@@ -244,7 +280,7 @@ watch(linkRecordId, () => {
   editing.value = false;
 }, { flush: "sync" });
 watch(() => props.row, (row) => {
-  if (!row) return;
+  if (!row || props.documentsOnly) return;
   if (committedRow.value && committedValues.value) {
     const committedId = committedRow.value.rowKey ?? committedRow.value.id;
     const incomingId = row.rowKey ?? row.id;
@@ -267,10 +303,17 @@ watch(() => props.row, (row) => {
     placement="right"
     @update:show="value => { if (!value) emit('close'); }"
   >
-    <NDrawerContent closable :title="profile ? '内容记录' : '配置内容记录'">
+    <NDrawerContent closable :title="documentsOnly ? t('recordLinks.title') : profile ? '内容记录' : '配置内容记录'">
       <NSpin v-if="loading" class="content-loading" />
       <NAlert v-if="error" type="error" class="content-alert">{{ error }}</NAlert>
-      <section v-if="canLoad && !loading && !profile && schema" class="profile-config" data-testid="content-profile-config">
+      <NAlert v-if="canLoad && !visibleRow" type="info" data-testid="content-select-record">{{ t("recordLinks.selectOne") }}</NAlert>
+      <section v-if="documentsOnly && canLoad && linkRecordId" class="document-target" data-testid="record-document-target">
+        <span>{{ schema?.displayName || tableId }}</span>
+        <strong :title="documentTitle">{{ documentTitle || t("views.recordFallback", { id: linkRecordId }) }}</strong>
+        <span v-if="documentSummary && documentSummary !== documentTitle" :title="documentSummary">{{ documentSummary }}</span>
+        <small v-if="documentTitle">{{ t("views.recordFallback", { id: linkRecordId }) }}</small>
+      </section>
+      <section v-if="!documentsOnly && canLoad && !loading && !profile && schema" class="profile-config" data-testid="content-profile-config">
         <h3>把现有字段组织成内容页</h3>
         <p>配置只引用 SchemaCore 字段；正文仍保存在当前 PocketBase 记录中。</p>
         <label>
@@ -313,7 +356,7 @@ watch(() => props.row, (row) => {
         </label>
         <NButton type="primary" data-testid="content-profile-save" :loading="saving" :disabled="!titleField || !bodyField || !searchableFields.length" @click="saveProfile">保存内容配置</NButton>
       </section>
-      <section v-else-if="profile" class="content-layout" data-testid="content-record-panel">
+      <section v-else-if="!documentsOnly && profile" class="content-layout" data-testid="content-record-panel">
         <aside class="field-navigation">
           <strong>字段导航</strong>
           <a v-for="fieldId in profile.searchableFieldIds" :key="fieldId" :href="`#content-${fieldId}`">
@@ -321,9 +364,8 @@ watch(() => props.row, (row) => {
           </a>
         </aside>
         <main class="content-main">
-          <NAlert v-if="!visibleRow" type="info">请先在表格中选择一条记录。</NAlert>
-          <template v-else>
-            <div class="content-actions">
+          <template v-if="visibleRow">
+            <div v-if="linkRecordId" class="content-actions">
               <NButton size="small" data-testid="content-edit" @click="editing = !editing; resetDrafts()">{{ editing ? '取消编辑' : '编辑内容' }}</NButton>
               <NButton v-if="editing" size="small" type="primary" data-testid="content-record-save" :loading="saving" @click="saveRecord">保存记录</NButton>
             </div>
@@ -347,6 +389,10 @@ watch(() => props.row, (row) => {
 </template>
 
 <style scoped>
+.document-target { display: grid; gap: 4px; color: var(--vt-fg-muted); }
+.document-target > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.document-target strong { color: var(--vt-fg); font-size: 18px; }
+.document-target small { user-select: text; }
 .content-loading { display: grid; min-height: 240px; place-items: center; }
 .content-alert { margin-bottom: 12px; }
 .profile-config { display: grid; max-width: 520px; gap: 14px; padding: 8px 2px; }

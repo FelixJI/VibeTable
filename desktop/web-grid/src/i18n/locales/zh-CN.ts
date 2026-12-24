@@ -266,6 +266,7 @@ export const messages: Record<string, string> = {
   "files.unlink.hint": "当前文件会从工作区移除，但版本历史会按保留策略保存，可通过版本与恢复找回。",
   "files.unlink.confirm": "移入回收站",
   "recordLinks.title": "关联文档",
+  "recordLinks.selectOne": "请先在表格中选择一条记录。",
   "recordLinks.hint": "移除关联不会删除记录或文件。",
   "recordLinks.pick": "按文件名或相对路径选择已有文档",
   "recordLinks.role": "关联角色",
