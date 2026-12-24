@@ -233,6 +233,9 @@ export function useTabulator(
   let selectionContext = 0;
   let renderedSelectionContext = 0;
   let pendingCellRanges: readonly CellRangeSelection[] | null = null;
+  // Tabulator installs a first cell for keyboard navigation. Its deferred rangeChanged
+  // must not select a business record, or be restored as a user's range on refresh.
+  let hasUserRange = false;
 
   // A load generation changes during same-table refreshes; the workspace/table
   // context is the boundary that must never inherit the old cells.
@@ -241,12 +244,21 @@ export function useTabulator(
       () => workspaceSession.sessionEpoch],
     () => {
       selectionContext += 1;
+      hasUserRange = false;
       appliedRows.value = null;
       pendingCellRanges = null;
     },
     { flush: "sync" },
   );
-  const invalidatePendingCellRanges = () => { pendingCellRanges = null; };
+  const invalidatePendingCellRanges = (event: Event) => {
+    pendingCellRanges = null;
+    if (event instanceof KeyboardEvent) {
+      if (event.key.startsWith("Arrow") || ["Home", "End", "Tab"].includes(event.key)
+        || ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "a")) hasUserRange = true;
+    } else if (event.target instanceof Element && event.target.closest(".tabulator-cell")) {
+      hasUserRange = true;
+    }
+  };
   watch(gridEl, (host, previous) => {
     for (const event of ["pointerdown", "keydown"]) {
       previous?.removeEventListener(event, invalidatePendingCellRanges, true);
@@ -322,7 +334,7 @@ export function useTabulator(
         // Tabulator schedules range initialization; a retired range can still
         // emit after a rebuild. Only the currently installed ranges own UI state.
         const ranges = (tabulator.value as unknown as RangeRuntime | null)?.getRanges?.() ?? [];
-        if (!ranges.includes(rawRange as (typeof ranges)[number])) return;
+        if (!hasUserRange || !ranges.includes(rawRange as (typeof ranges)[number])) return;
         const range = rawRange as {
           getRows?: () => Array<{ getData: () => Record<string, unknown> }>;
           getColumns?: () => Array<{ getField: () => string }>;
@@ -712,8 +724,11 @@ export function useTabulator(
   }
 
   function captureCellRanges(grid: TabulatorFull): readonly CellRangeSelection[] | null {
+    const selected = hasUserRange;
+    hasUserRange = false;
     if (renderedSelectionContext !== selectionContext) return null;
     if (pendingCellRanges) return pendingCellRanges;
+    if (!selected) return null;
     const ranges = (grid as unknown as RangeRuntime).getRanges?.() ?? [];
     const selections = ranges.map(range => ({
       rowKeys: (range.getRows?.() ?? []).flatMap(row => {
@@ -753,6 +768,7 @@ export function useTabulator(
     });
     pendingCellRanges = null;
     if (bounds.length === 0) return;
+    hasUserRange = true;
     const existing = runtime.getRanges?.() ?? [];
     // addRange(start, end) defers its bounds in Tabulator. Create it without
     // bounds, then use the public component synchronously so no delayed bounds

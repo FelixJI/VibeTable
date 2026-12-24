@@ -44,6 +44,7 @@ export type LookupProvenanceIntent =
 
 export interface LookupProvenanceController {
   readonly state: LookupProvenanceState;
+  isLocatingRecord(): boolean;
   dispatch(intent: LookupProvenanceIntent): Promise<void>;
 }
 
@@ -62,10 +63,12 @@ export interface LookupProvenanceDependencies {
   readonly selectTable: (collection: string) => void;
   readonly navigateTables: () => void;
   readonly queryRecord: (collection: string, primaryKey: string, itemId: string) => void;
-  readonly referenceQuery?: {
+  readonly exactQuery?: {
+    readonly begin: (itemId: string) => void;
     readonly active: (collection: string) => boolean;
     readonly ready: () => boolean;
-    readonly run: (primaryKey: string, itemId: string, isCurrent: () => boolean) => Promise<"applied" | "failed" | "retired">;
+    readonly run: (primaryKey: string, itemId: string, isCurrent: () => boolean,
+      mode: "reference" | "record") => Promise<"applied" | "failed" | "retired">;
     readonly reportFailure: (reason: "failed" | "missing") => void;
   };
   readonly getCurrentTable: () => string | null;
@@ -102,7 +105,8 @@ export function createLookupProvenanceController(
   let sourceEpoch = 0;
   let navigation: (LookupNavigationTarget & {
     rowsAtQuery: readonly Readonly<Record<string, unknown>>[] | null;
-    awaitingReferenceQuery: boolean;
+    readonly exact: boolean;
+    awaitingQuery: boolean;
     locating: boolean;
   }) | null = null;
 
@@ -154,10 +158,14 @@ export function createLookupProvenanceController(
 
   function locate(target: LookupNavigationTarget): void {
     // A self-relation from a located row replaces the temporary query too.
-    const open = target.open === "locate" && dependencies.referenceQuery?.active(target.source.collection)
+    const open = target.open === "locate" && dependencies.exactQuery?.active(target.source.collection)
       ? "documentReference" : target.open;
-    navigation = { ...target, open, rowsAtQuery: null, awaitingReferenceQuery: false, locating: false };
-    if (dependencies.getCurrentTable() !== target.source.collection) {
+    const sameTable = dependencies.getCurrentTable() === target.source.collection;
+    // Same-table navigation leaves the previous page interactive until the response arrives.
+    const exact = !!dependencies.exactQuery && (open === "documentReference" || sameTable);
+    navigation = { ...target, open, exact, rowsAtQuery: null, awaitingQuery: false, locating: false };
+    if (exact) dependencies.exactQuery?.begin(target.source.itemId);
+    if (!sameTable) {
       dependencies.selectTable(target.source.collection);
     }
     dependencies.navigateTables();
@@ -172,31 +180,35 @@ export function createLookupProvenanceController(
     const schema = dependencies.getSchemaContext();
     if (!target || collection !== target.source.collection) return;
     if (target.rowsAtQuery) return;
-    const referenceQuery = target.open === "documentReference" ? dependencies.referenceQuery : undefined;
-    if (referenceQuery && (schema.failedCollection === collection
+    const exactQuery = target.exact ? dependencies.exactQuery : undefined;
+    const mode = target.open === "documentReference" ? "reference" : "record";
+    if (exactQuery && (schema.failedCollection === collection
       || (schema.collection === collection && !schema.primaryKey))) {
       navigation = null;
-      referenceQuery.reportFailure("failed");
+      if (mode === "reference") exactQuery.reportFailure("failed");
+      else dependencies.reportFiltered(target.source);
       return;
     }
     if (schema.collection !== collection || !schema.primaryKey) return;
-    if (!referenceQuery) {
+    if (!exactQuery) {
       target.rowsAtQuery = dependencies.getRows();
       dependencies.queryRecord(target.source.collection, schema.primaryKey, target.source.itemId);
       return;
     }
-    if (!referenceQuery.ready()) return;
+    if (mode === "reference" && !exactQuery.ready()) return;
     target.rowsAtQuery = dependencies.getRows();
-    target.awaitingReferenceQuery = true;
+    target.awaitingQuery = true;
     const isCurrent = () => navigation === target && dependencies.getCurrentTable() === collection;
-    void referenceQuery.run(schema.primaryKey, target.source.itemId, isCurrent).then(result => {
+    void exactQuery.run(schema.primaryKey, target.source.itemId, isCurrent, mode).then(result => {
       if (!isCurrent()) return;
-      target.awaitingReferenceQuery = false;
+      target.awaitingQuery = false;
       if (result === "applied" && dependencies.getRows().some(row => String(row.rowKey) === target.source.itemId)) {
         void locateRenderedRow();
       } else {
         navigation = null;
-        if (result !== "retired") referenceQuery.reportFailure(result === "applied" ? "missing" : "failed");
+        if (result === "retired") return;
+        if (mode === "reference") exactQuery.reportFailure(result === "applied" ? "missing" : "failed");
+        else dependencies.reportFiltered(target.source);
       }
     });
   }
@@ -207,14 +219,14 @@ export function createLookupProvenanceController(
     if (navigation?.source.collection === previous) navigation = null;
   }, { flush: "sync" });
 
-  watch([dependencies.getCurrentTable, dependencies.getSchemaContext, dependencies.referenceQuery?.ready ?? (() => true)], () => {
+  watch([dependencies.getCurrentTable, dependencies.getSchemaContext, dependencies.exactQuery?.ready ?? (() => true)], () => {
     requestNavigationQuery();
     void locateRenderedRow();
   });
 
   async function locateRenderedRow(): Promise<void> {
     const target = navigation;
-    if (!target?.rowsAtQuery || target.awaitingReferenceQuery || target.locating) return;
+    if (!target?.rowsAtQuery || target.awaitingQuery || target.locating) return;
     const isCurrent = () => navigation === target && dependencies.getCurrentTable() === target.source.collection;
     if (!isCurrent()) return;
     const rows = dependencies.getRows();
@@ -317,6 +329,7 @@ export function createLookupProvenanceController(
 
   return {
     state: readonly(state),
+    isLocatingRecord: () => navigation?.exact ?? false,
     dispatch,
   };
 }

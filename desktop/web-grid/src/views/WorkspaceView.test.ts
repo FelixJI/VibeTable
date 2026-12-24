@@ -5358,7 +5358,7 @@ describe("WorkspaceView", () => {
     expect(useTableStore().allRows[0]?.rowKey).toBe("customers");
   });
 
-  it.each(["customers", "orders"])("selects the exact grid row from Files with %s already selected", async initialTable => {
+  async function startFileReference(initialTable: string) {
     const { bridge, posted, emit } = makeRecordingBridge();
     setHostBridgeForTesting(bridge);
     const workspace = useWorkspaceStore();
@@ -5422,7 +5422,6 @@ describe("WorkspaceView", () => {
       filters: [{ field: "public_id", operator: "eq", value: "target-row" }], sorts: [], offset: 0, limit: 1,
     } });
 
-
     // Until the exact result arrives the previous table page can still emit selection events.
     if (initialTable === "customers") {
       const toolbar = wrapper.getComponent(AppToolbar);
@@ -5435,6 +5434,67 @@ describe("WorkspaceView", () => {
       expect(toolbar.props("recordDocumentsEnabled")).toBe(false);
     }
 
+    return { wrapper, posted, emit, request, columns, revision, viewQuery, filters, sorts, schema, selectsBeforeClick };
+  }
+
+  it("tracks the latest same-table relation when a file lookup is replaced before rendering", async () => {
+    const { wrapper, posted, emit, request, columns, revision } = await startFileReference("customers");
+    const grid = wrapper.getComponent(GridHost);
+    const panel = wrapper.getComponent(ContentRecordPanel);
+    const toolbar = wrapper.getComponent(AppToolbar);
+    const follow = async (itemId: string) => {
+      grid.vm.$emit("lookupSource", { collection: "customers", collectionLabel: "客户", itemId,
+        recordLabel: itemId, fieldId: "", fieldLabel: "", value: null });
+      await flushPromises();
+      const exact = posted.filter(item => item.type === "table.queryRequested" && item.requestId).at(-1)!;
+      expect(exact.payload).toMatchObject({ query: { filters: [{ value: itemId }] } });
+      expect(toolbar.props("recordDocumentsEnabled")).toBe(false);
+      expect(panel.props("row")).toBeNull();
+      return exact;
+    };
+    const loaded = async (query: typeof request, rowKey: string) => {
+      const rowElement = document.createElement("div");
+      mockTabulatorRef.current.getRows = () => [{ getIndex: () => rowKey, getData: () => ({ rowKey }),
+        scrollTo: async () => {}, getElement: () => rowElement }];
+      emit({ type: "table.pageLoaded", requestId: query.requestId, payload: { table: "customers", columns, revision,
+        rows: [{ rowKey, name: rowKey }], offset: 0, limit: 1, totalRows: 1, mode: "remote" } });
+      await flushPromises();
+    };
+    const latest = await follow("related-row");
+    await loaded(latest, "related-row");
+    expect(panel.props("row")).toMatchObject({ rowKey: "related-row" });
+    await loaded(request, "target-row");
+    expect(panel.props("row")).toMatchObject({ rowKey: "related-row" });
+    const next = await follow("next-row");
+    grid.vm.$emit("selectionChange", { scope: "row", rowKey: "related-row" });
+    await flushPromises();
+    expect(panel.props("row")).toBeNull();
+    await loaded(next, "next-row");
+    expect(panel.props("row")).toMatchObject({ rowKey: "next-row" });
+    expect(toolbar.props("recordDocumentsEnabled")).toBe(true);
+  });
+
+  it("allows manual selection of the exact row after grid scrolling fails", async () => {
+    const { wrapper, emit, request, columns, revision } = await startFileReference("customers");
+    const row = { rowKey: "target-row", name: "目标记录" };
+    const scrollTo = vi.fn(async (position: string) => {
+      if (position === "center") throw new Error("row not rendered");
+    });
+    mockTabulatorRef.current.getRows = () => [{ getIndex: () => row.rowKey, getData: () => row, scrollTo }];
+    emit({ type: "table.pageLoaded", requestId: request.requestId, payload: { table: "customers", columns, revision,
+      rows: [row], offset: 0, limit: 1, totalRows: 1, mode: "remote" } });
+    await flushPromises();
+    expect(scrollTo).toHaveBeenCalledWith("center", true);
+    expect(wrapper.getComponent(AppToolbar).props("recordDocumentsEnabled")).toBe(false);
+    wrapper.getComponent(GridHost).vm.$emit("selectionChange", { scope: "row", rowKey: row.rowKey });
+    await flushPromises();
+    expect(wrapper.getComponent(ContentRecordPanel).props("row")).toMatchObject(row);
+    expect(wrapper.getComponent(AppToolbar).props("recordDocumentsEnabled")).toBe(true);
+  });
+
+  it.each(["customers", "orders"])("selects the exact grid row from Files with %s already selected", async initialTable => {
+    const { wrapper, posted, emit, request, columns, revision, viewQuery, filters, sorts, schema, selectsBeforeClick } =
+      await startFileReference(initialTable);
     const selected = vi.fn();
     const otherSelected = vi.fn();
     const rowElement = document.createElement("div");
@@ -5612,16 +5672,18 @@ describe("WorkspaceView", () => {
 
   it.each([
     { initial: "orders", next: "stay" },
+    { initial: "orders", next: "fail" },
+    { initial: "orders", next: "search" },
     { initial: "customers", next: "stay" },
     { initial: "customers", next: "search" },
     { initial: "customers", next: "switch before schema" },
   ])("opens revalidated search content from $initial only for the active navigation ($next)", async ({ initial, next }) => {
-    const { bridge, posted } = makeRecordingBridge();
+    const { bridge, posted, emit } = makeRecordingBridge();
     setHostBridgeForTesting(bridge);
     const workspace = useWorkspaceStore();
     workspace.setOpened([{ collection: "orders" }, { collection: "customers" }], { orders: "订单", customers: "客户" });
     workspace.selectTable(initial);
-    useUiStore().navigate("search");
+    useUiStore().navigate(initial === "orders" ? "tables" : "search");
     const indexed = {
       contractVersion: "1.0", hitId: "record-hit", kind: "record", canonicalId: "record-1", title: "订单",
       snippet: null, highlights: [], sourceRevision: "old", revisionTime: "2026-08-12T00:00:00Z", score: 1, metadata: [],
@@ -5635,7 +5697,22 @@ describe("WorkspaceView", () => {
     setWorkspaceV2UiPort({ request } as unknown as WorkspaceV2UiPort);
     const schema = { collection: "orders", primaryKey: "id", columns: [], normalizedRelations: [],
       schemaRevision: "s", permissionRevision: "p", capabilityHash: "c", lookupRevision: "l" };
-    if (initial === "orders") useRelationLookupStore().schema = schema;
+    const columns: ColumnSchema[] = [{ name: "name", title: "名称", editable: false, nullable: false, dataType: "text" }];
+    const revision = { databaseSessionId: "session-1", schemaRevision: "s", dataRevision: 1 };
+    const selectOld = async () => {
+      wrapper.getComponent(GridHost).vm.$emit("selectionChange", { scope: "row", rowKey: "prior-order" });
+      await flushPromises();
+    };
+    if (initial === "orders") {
+      useRelationLookupStore().schema = schema;
+      useTableStore().setDatasetReady({ table: "orders", columns, revision,
+        rows: [{ rowKey: "prior-order", name: "原订单" }], offset: 0, limit: 500, totalRows: 1, mode: "remote" });
+      await flushPromises();
+      await selectOld();
+      expect(wrapper.getComponent(AppToolbar).props("recordDocumentsEnabled")).toBe(true);
+      useUiStore().navigate("search");
+      await flushPromises();
+    }
     posted.length = 0;
     const selected = vi.fn();
     const row = document.createElement("div");
@@ -5665,11 +5742,33 @@ describe("WorkspaceView", () => {
       expect(posted).not.toContainEqual(lookupRequest);
       return;
     }
-    expect(posted).toContainEqual(lookupRequest);
-    if (next === "search") useUiStore().navigate("search");
-    useTableStore().setDatasetReady({ table: "orders",
-      columns: [{ name: "name", title: "名称", editable: false, nullable: false, dataType: "text" }],
-      rows: [{ rowKey: "current-row", name: "订单" }], offset: 0, limit: 1, totalRows: 1, mode: "remote" });
+    const page = { table: "orders", columns, revision,
+      rows: [{ rowKey: "current-row", name: "订单" }], offset: 0, limit: 1, totalRows: 1, mode: "remote" as const };
+    if (initial === "orders") {
+      const panel = wrapper.getComponent(ContentRecordPanel);
+      const toolbar = wrapper.getComponent(AppToolbar);
+      expect(toolbar.props("recordDocumentsEnabled")).toBe(false);
+      await selectOld();
+      expect(panel.props("row")).toBeNull();
+      const exact = posted.filter(item => item.type === "table.queryRequested").at(-1)!;
+      expect(exact).toMatchObject(lookupRequest);
+      expect(exact.requestId).toBeTruthy();
+      if (next === "fail") {
+        emit({ type: "operation.failed", requestId: exact.requestId,
+          payload: { operation: "query", code: "query.failed", message: "未读到目标记录" } });
+        await flushPromises();
+        expect(toolbar.props("recordDocumentsEnabled")).toBe(false);
+        await selectOld();
+        expect(panel.props("row")).toMatchObject({ rowKey: "prior-order" });
+        return;
+      }
+      if (next === "search") useUiStore().navigate("search");
+      emit({ type: "table.pageLoaded", requestId: exact.requestId, payload: page });
+    } else {
+      expect(posted).toContainEqual(lookupRequest);
+      if (next === "search") useUiStore().navigate("search");
+      useTableStore().setDatasetReady(page);
+    }
     await flushPromises();
     expect(selected).not.toHaveBeenCalled();
     if (next === "search") {

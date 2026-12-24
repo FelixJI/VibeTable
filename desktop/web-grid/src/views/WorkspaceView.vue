@@ -727,7 +727,6 @@ function reportStructuredDialogError(error: unknown): void {
 
 const referenceQueryReady = ref(false);
 const referenceGridTable = ref<string | null>(null);
-let pendingFileRecord: string | null = null;
 let referenceRead: { itemId: string } | null = null;
 let referenceRestore: { itemId: string } | null = null;
 let locationNotice: ReturnType<typeof message.success> | null = null;
@@ -749,10 +748,17 @@ const lookupProvenance = createLookupProvenanceController({
       limit: 1,
     },
   }),
-  referenceQuery: {
+  exactQuery: {
+    begin: itemId => {
+      // Re-reading the same located record after a save retains its read-only content.
+      if (referenceRead?.itemId === itemId && String(contentRowKey.value) === itemId) return;
+      gridHost.value?.clearLocatedRow();
+      contentRowKey.value = null;
+      revisionHistory.setSelection({ scope: "table" });
+    },
     active: table => referenceGridTable.value === table,
     ready: () => referenceQueryReady.value,
-    run: readDocumentReference,
+    run: readLocatedRecord,
     reportFailure: reason => {
       clearReferenceGrid();
       message.warning(t(reason === "missing" ? "recordLinks.recordUnavailable" : "recordLinks.locateFailed"));
@@ -769,7 +775,6 @@ const lookupProvenance = createLookupProvenanceController({
   getGrid: () => gridHost.value?.renderedGrid ?? null,
   getColumns: () => tableStore.schema ?? [],
   markLocated: rowKey => {
-    if (String(rowKey) === pendingFileRecord) pendingFileRecord = null;
     gridHost.value?.markLocatedRow(rowKey);
     onHistorySelection({ scope: "row", rowKey });
   },
@@ -1144,7 +1149,6 @@ function onHistorySelection(payload: {
   rowKey?: string | number;
   field?: string;
 }): void {
-  if (pendingFileRecord !== null) return;
   if (payload.scope === "multiple") {
     // Several cells may share one row. Never reuse the last cell for a range spanning records.
     contentRowKey.value = payload.rowKey ?? null;
@@ -1463,8 +1467,11 @@ const workspaceSearchNavigation = createWorkspaceSearchNavigation({
   reportInvalid: () => message.error(t("workspaceSearch.open.invalid")),
 });
 
-async function readDocumentReference(primaryKey: string, itemId: string, isCurrent: () => boolean) {
+async function readLocatedRecord(
+  primaryKey: string, itemId: string, isCurrent: () => boolean, mode: "reference" | "record",
+) {
   const query = { filters: [{ field: primaryKey, operator: "eq" as const, value: itemId }], sorts: [], offset: 0, limit: 1 };
+  if (mode === "record") return tableService.reloadCurrentQuery({ query, isCurrent });
   const read = { itemId };
   referenceRead = read;
   referenceRestore = null;
@@ -1486,10 +1493,6 @@ function locateDocumentReference(tableId: string, recordId: string): void {
   if (!recordLinkScope.value || ui.activeView !== "files") return;
   // A late restoration of the previous table must not cancel the new preset's navigation.
   clearReferenceGrid(false);
-  // A same-table query keeps rendering the previous page until the requested row arrives.
-  pendingFileRecord = recordId;
-  contentRowKey.value = null;
-  revisionHistory.setSelection({ scope: "table" });
   requestReferenceRow(tableId, recordId);
 }
 
@@ -1547,7 +1550,6 @@ function clearReferenceGrid(restore = true): void {
   const priorRead = referenceRead;
   if (tableId === null && referenceRestore === null) return;
   gridHost.value?.clearLocatedRow();
-  pendingFileRecord = null;
   referenceRead = null;
   referenceRestore = null;
   void lookupProvenance.dispatch({ type: "reference.retire" });
@@ -2042,7 +2044,7 @@ watch([() => ui.activeView, platformViewsHidden], ([view, hidden], [previous]) =
                 v-show="activeViewKind === 'table' && !fieldManagementOpen"
                 :on-cell-edited="onCellEdited"
                 :insert-row-disabled="insertRowDisabled"
-                @selection-change="onHistorySelection"
+                @selection-change="!lookupProvenance.isLocatingRecord() && onHistorySelection($event)"
                 :on-validation-error="onValidationError"
                 @row-context="pluginController.dispatch({ type: 'rowMenu.open', ...$event })"
                 @column-context="pluginController.dispatch({ type: 'columnMenu.open', ...$event })"

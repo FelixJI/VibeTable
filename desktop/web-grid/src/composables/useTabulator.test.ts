@@ -193,7 +193,7 @@ function mountHost(gridEl: Ref<HTMLElement | null>, options?: UseTabulatorOption
 }
 
 /** Model the destructive range reset shared by Tabulator's data/column rebuilds. */
-function installRangeRuntime(mock: MockTabulator) {
+function installRangeRuntime(mock: MockTabulator, host: HTMLElement) {
   type Cell = { rowKey: string; field: string };
   let rows = ["a", "b"];
   let fields = ["id", "payload", "status"];
@@ -218,6 +218,11 @@ function installRangeRuntime(mock: MockTabulator) {
   let current: ReturnType<typeof range>[] = [];
   let retiredRange: ReturnType<typeof range> | undefined;
   const select = (field = "payload", lastRow = "a") => {
+    const cell = document.createElement("div");
+    cell.className = "tabulator-cell";
+    host.append(cell);
+    cell.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true }));
+    cell.remove();
     current = [range({ rowKey: "a", field }, { rowKey: lastRow, field })];
     emit("rangeChanged", current[0]);
   };
@@ -407,7 +412,7 @@ describe("useTabulator", () => {
     const onRangeSelectionChanged = vi.fn();
     const wrapper = mountHost(gridEl, { onRangeSelectionChanged });
     await flushPromises();
-    const runtime = installRangeRuntime(lastMock!);
+    const runtime = installRangeRuntime(lastMock!, gridEl.value!);
     runtime.select("payload", "b");
 
     table.beginLoad();
@@ -437,7 +442,7 @@ describe("useTabulator", () => {
     table.appendPage(makePage([{ rowKey: "a" }, { rowKey: "b" }], columns));
     const wrapper = mountHost(gridEl);
     await flushPromises();
-    const runtime = installRangeRuntime(lastMock!);
+    const runtime = installRangeRuntime(lastMock!, gridEl.value!);
     runtime.select("payload", "b");
     table.beginLoad();
     await flushPromises();
@@ -463,7 +468,7 @@ describe("useTabulator", () => {
     const onRangeSelectionChanged = vi.fn();
     const wrapper = mountHost(gridEl, { onRangeSelectionChanged });
     await flushPromises();
-    const runtime = installRangeRuntime(lastMock!);
+    const runtime = installRangeRuntime(lastMock!, gridEl.value!);
     runtime.select("payload");
     runtime.addSelection("b", "status");
 
@@ -487,7 +492,7 @@ describe("useTabulator", () => {
     table.appendPage(makePage([{ rowKey: "a" }, { rowKey: "b" }], columns));
     const wrapper = mountHost(gridEl);
     await flushPromises();
-    const runtime = installRangeRuntime(lastMock!);
+    const runtime = installRangeRuntime(lastMock!, gridEl.value!);
     runtime.select();
     const method = operation === "data" ? lastMock!.replaceData : lastMock!.setColumns;
     const apply = method.getMockImplementation() as (data: unknown) => unknown;
@@ -502,7 +507,6 @@ describe("useTabulator", () => {
       setLocale("en-US");
     }
     await flushPromises();
-    gridEl.value!.dispatchEvent(new Event("pointerdown"));
     runtime.select("status");
     finish();
     await flushPromises();
@@ -517,7 +521,7 @@ describe("useTabulator", () => {
     table.appendPage(makePage([{ rowKey: "a" }, { rowKey: "b" }], columns));
     const wrapper = mountHost(gridEl);
     await flushPromises();
-    const runtime = installRangeRuntime(lastMock!);
+    const runtime = installRangeRuntime(lastMock!, gridEl.value!);
     runtime.select();
     const input = document.createElement("input");
     document.body.append(input);
@@ -1129,6 +1133,7 @@ describe("useTabulator", () => {
       ],
       getColumns: () => [{ getField: () => "status" }],
     };
+    gridEl.value.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", shiftKey: true }));
     lastMock!.getRanges.mockReturnValue([range]);
     rangeHandler!(range);
     expect(onRangeSelectionChanged).toHaveBeenCalledWith({ rowKeys: [1, 2], fields: ["status"] });
