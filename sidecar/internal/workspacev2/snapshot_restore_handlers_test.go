@@ -6,9 +6,11 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/pocketbase/pocketbase"
@@ -1025,7 +1027,7 @@ func TestInterruptedInstalledSnapshotRestoreRollsBackBeforeReadiness(
 	for _, crash := range []string{
 		"before-old-move", "old-moved", "new-installed", "foreign-live-conflict",
 		"live-wal", "installed-wal", "busy-wal", "busy-rollback", "staged-wal",
-		"legacy-installing-wal", "legacy-installed-wal",
+		"legacy-installing-wal", "legacy-installed-wal", "legacy-at-limit",
 		"invalid-quarantine", "quarantine-with-foreign-live",
 		"missing-previous", "installing-missing-previous", "quarantine-missing-previous",
 	} {
@@ -1138,6 +1140,44 @@ func restoreProbeValue(t *testing.T, path string) string {
 	var value string
 	requireSnapshotRestore(t, db.QueryRowContext(t.Context(), "SELECT value FROM restore_probe").Scan(&value))
 	return value
+}
+
+// Seed the largest request admitted by the original v3 writer. Shared path
+// components expand when JSON-escaped, so the fixture needs few small files.
+func stageLegacyRestoreAtLimit(t *testing.T, paths workspacePaths) {
+	t.Helper()
+	journal, found, err := readRestoreJournal(paths)
+	if err != nil || !found || journal.Phase != restorePhaseRequested {
+		t.Fatalf("legacy request missing: %v", err)
+	}
+	largest := journal
+	largest.Phase, largest.PreviousStorage = restorePhaseInstalling, true
+	encoded, err := json.Marshal(largest)
+	requireSnapshotRestore(t, err)
+	attachment := journal.Attachments["restore-state/snapshot.txt"]
+	prefix := strings.Repeat(strings.Repeat("&", 150)+"/", 3)
+	sample, err := json.Marshal(map[string]restoreStagedFile{prefix + "0000": attachment})
+	requireSnapshotRestore(t, err)
+	// Replace the two object delimiters with one comma for each extra key.
+	space, entry := restoreJournalMaxBytes-len(encoded), len(sample)-1
+	count, extra := space/entry, space%entry
+	storage := filepath.Join(restoreStagingRoot(paths, journal.OperationID), "storage")
+	requireSnapshotRestore(t, os.MkdirAll(filepath.Join(storage, prefix), 0o700))
+	for i := range count {
+		padding := min(extra, 80)
+		key := prefix + fmt.Sprintf("%04d", i) + strings.Repeat("a", padding)
+		extra -= padding
+		journal.Attachments[key] = attachment
+		requireSnapshotRestore(t, os.WriteFile(filepath.Join(storage, key), []byte("snapshot storage"), 0o600))
+	}
+	encoded, err = json.Marshal(largest)
+	if err != nil || len(encoded) != restoreJournalMaxBytes {
+		t.Fatalf("v3 install budget: %d, %v", len(encoded), err)
+	}
+	raw, err := json.Marshal(journal)
+	requireSnapshotRestore(t, err)
+	t.Logf("old v3 requested=%d installing=%d attachments=%d", len(raw), len(encoded), len(journal.Attachments))
+	requireSnapshotRestore(t, os.WriteFile(restoreJournalPath(paths), raw, 0o600))
 }
 
 func testInterruptedSnapshotRestoreStorageRollback(t *testing.T, crash string) {
@@ -1260,6 +1300,8 @@ func testInterruptedSnapshotRestoreStorageRollback(t *testing.T, crash string) {
 	paths := mustResolvePaths(t, dataDir)
 	wantLive := "old-live"
 	switch crash {
+	case "legacy-at-limit":
+		stageLegacyRestoreAtLimit(t, paths)
 	case "legacy-installing-wal":
 		checkLegacyRestoreWAL(t, paths, restorePhaseInstalling)
 		return
@@ -1382,9 +1424,8 @@ func testInterruptedSnapshotRestoreStorageRollback(t *testing.T, crash string) {
 		t.Fatalf("installed journal = %#v, %v", journal, err)
 	}
 	if crash != "missing-previous" && crash != "quarantine-missing-previous" &&
-		crash != "installed-wal" && crash != "busy-rollback" {
+		crash != "installed-wal" && crash != "busy-rollback" && crash != "legacy-at-limit" {
 		journal.Phase = restorePhaseInstalling
-		journal.DatabaseIsolated = false
 	}
 	if crash == "foreign-live-conflict" {
 		journal.PreviousStorage = false
@@ -1454,7 +1495,7 @@ func testInterruptedSnapshotRestoreStorageRollback(t *testing.T, crash string) {
 	case "installed-wal":
 		writeRestoreWAL(t, dataDir, "interrupted-install")
 	case "busy-rollback":
-		checkBusyRestore(t, dataDir, restorePhaseInstalled)
+		checkBusyRestore(t, dataDir, restorePhaseIsolated)
 		requireRestoreFile(t, filepath.Join(storageRoot, "snapshot.txt"), "snapshot storage")
 	}
 	// Simulate process death after installation but before Runtime health and
