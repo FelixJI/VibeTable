@@ -5847,6 +5847,7 @@ describe("WorkspaceView", () => {
     { initial: "customers", next: "default gallery" },
     { initial: "orders", next: "target removed during scroll" },
     { initial: "orders", next: "fail" },
+    { initial: "orders", next: "missing record" },
     { initial: "orders", next: "search" },
     { initial: "customers", next: "stay" },
     { initial: "customers", next: "search" },
@@ -6019,9 +6020,20 @@ describe("WorkspaceView", () => {
         emit({ type: "operation.failed", requestId: exact.requestId,
           payload: { operation: "query", code: "query.failed", message: "未读到目标记录" } });
         await flushPromises();
+        expect(document.body.textContent).toContain("无法读取目标记录，请重试。");
+        expect(document.body.textContent).not.toContain("已筛选出目标记录");
         expect(toolbar.props("recordDocumentsEnabled")).toBe(false);
         await selectOld();
         expect(panel.props("row")).toMatchObject({ rowKey: "prior-order" });
+        return;
+      }
+      if (next === "missing record") {
+        emit({ type: "table.pageLoaded", requestId: exact.requestId, payload: { ...page, rows: [], totalRows: 0 } });
+        await flushPromises();
+        expect(document.body.textContent).toContain("记录已失效或不可用");
+        expect(document.body.textContent).not.toContain("已筛选出目标记录");
+        expect(panel.props("show")).toBe(false);
+        expect(toolbar.props("recordDocumentsEnabled")).toBe(false);
         return;
       }
       if (next === "search") useUiStore().navigate("search");
@@ -6134,6 +6146,132 @@ describe("WorkspaceView", () => {
           .toMatchObject({ query: { filters: originalFilters, limit: 500 } });
       }
     }
+  });
+
+  async function startOrderSearch(waitForSchema = false) {
+    configureWorkspaceEpochPair();
+    enableGridPresentation();
+    const { bridge, posted, emit } = makeRecordingBridge();
+    setHostBridgeForTesting(bridge);
+    const workspace = useWorkspaceStore();
+    workspace.setOpened([{ collection: "orders" }], { orders: "订单" });
+    workspace.selectTable("orders");
+    useUiStore().navigate("tables");
+    const wrapper = mountView();
+    await flushPromises();
+    const schema = { collection: "orders", primaryKey: "id", columns: [], normalizedRelations: [],
+      schemaRevision: "s", permissionRevision: "p", capabilityHash: "c", lookupRevision: "l" };
+    const page = { table: "orders", columns: [{ name: "name", title: "名称", editable: false,
+      nullable: false, dataType: "text" as const }], revision: {
+      databaseSessionId: "session-1", schemaRevision: "s", dataRevision: 1,
+    }, rows: ["C", "B", "A"].map(rowKey => ({ rowKey, name: rowKey })),
+    offset: 0, limit: 500, totalRows: 3, mode: "remote" as const };
+    if (!waitForSchema) useRelationLookupStore().schema = schema;
+    useTableStore().setDatasetReady(page);
+    const preset = posted.find(item => item.type === "preset.list")!;
+    const layout = posted.find(item => item.type === "gridState.get")!;
+    emit({ type: "preset.list", requestId: preset.requestId, payload: { collection: "orders", presets: [] } });
+    emit({ type: "gridState.get", requestId: layout.requestId, payload: { state: null, revision: null, conflict: false } });
+    await flushPromises();
+    const hit = { contractVersion: "1.0", hitId: "hit", kind: "record", canonicalId: "order", title: "订单",
+      snippet: null, highlights: [], sourceRevision: "s", revisionTime: "2026-08-12T00:00:00Z", score: 1, metadata: [],
+      openTarget: { kind: "record", tableId: "orders", recordId: "B", fieldId: null, documentId: null } };
+    setWorkspaceV2UiPort({ request: vi.fn(async () => ({ status: "current", hit })) } as unknown as WorkspaceV2UiPort);
+    useUiStore().navigate("search");
+    await flushPromises();
+    const scrollTo = vi.fn(async () => undefined);
+    mockTabulatorRef.current.getRows = () => [{
+      getIndex: () => "B", getData: () => ({ rowKey: "B" }), scrollTo, getElement: () => document.createElement("div"),
+    }];
+    posted.length = 0;
+    wrapper.getComponent({ name: "WorkspaceSearchView" }).vm.$emit("open", hit);
+    await flushPromises();
+    const queries = () => posted.filter(item => item.type === "table.queryRequested");
+    const exact = queries()[0];
+    if (waitForSchema) expect(exact).toBeUndefined();
+    else {
+      expect(exact?.requestId).toBeTruthy();
+      expect(exact?.payload).toMatchObject({ query: { filters: [{ field: "id", value: "B" }], limit: 1 } });
+    }
+    const returnB = async () => {
+      emit({ type: "table.pageLoaded", requestId: exact!.requestId,
+        payload: { ...page, rows: [page.rows[1]!], limit: 1, totalRows: 1 } });
+      await flushPromises();
+    };
+    return { wrapper, schema, queries, scrollTo, posted, emit, page, returnB };
+  }
+
+  it.each(["field manager", "workspace center"])("retires a search when the user enters the %s", async destination => {
+    const { wrapper, returnB, scrollTo, posted } = await startOrderSearch();
+    if (destination === "field manager") wrapper.getComponent(AppToolbar).vm.$emit("openFieldManager");
+    else {
+      const center = wrapper.getComponent(WorkspaceSwitcher).getComponent(NDropdown).props("onSelect") as (key: string) => void;
+      center("__center__");
+    }
+    await flushPromises();
+    const view = destination === "field manager" ? "field-management-view" : "workspace-center";
+    expect(wrapper.get(`[data-testid="${view}"]`).isVisible()).toBe(true);
+    await returnB();
+    expect(scrollTo).not.toHaveBeenCalled();
+    expect(wrapper.getComponent(ContentRecordPanel).props("show")).toBe(false);
+    expect(useRevisionHistoryStore().selection.scope).toBe("table");
+    expect(useTableStore().allRows).toHaveLength(3);
+    expect(posted.some(item => item.type === "recordDocumentLink.list")).toBe(false);
+    expect(document.body.textContent).not.toContain("定位记录");
+  });
+
+  it("accepts a new manual selection after sorting while search waits for schema", async () => {
+    const { wrapper, schema, queries, page, emit } = await startOrderSearch(true);
+    const sorts = [{ field: "name", direction: "asc" as const, nullsLast: true }];
+    wrapper.getComponent(GridHost).vm.$emit("viewQueryChange", { headerFilters: [], sorts, groups: [] });
+    await flushPromises();
+    expect(queries()[0]?.payload).toMatchObject({ query: { sorts } });
+    emit({ type: "table.pageLoaded", payload: { ...page, rows: [...page.rows].reverse() } });
+    await flushPromises();
+    wrapper.getComponent(GridHost).vm.$emit("selectionChange", { scope: "row", rowKey: "C" });
+    await flushPromises();
+    expect(wrapper.getComponent(AppToolbar).props("recordDocumentsEnabled")).toBe(true);
+    useRelationLookupStore().schema = schema;
+    await flushPromises();
+    expect(queries()).toHaveLength(1);
+    expect(wrapper.getComponent(ContentRecordPanel).props()).toMatchObject({ show: false, row: { rowKey: "C" } });
+    expect(useRevisionHistoryStore().selection).toMatchObject({ scope: "row", itemId: "C" });
+  });
+
+  it("guards export until the ordinary page actually replaces a searched record after a keyword change", async () => {
+    const { wrapper, queries, returnB, page, posted, emit } = await startOrderSearch();
+    await returnB();
+    const panel = wrapper.getComponent(ContentRecordPanel);
+    expect(panel.props()).toMatchObject({ show: true, row: { rowKey: "B" } });
+    panel.vm.$emit("close");
+    await flushPromises();
+    posted.length = 0;
+    const exit = '[data-testid="document-reference-exit"]';
+    const guarded = () => wrapper.getComponent(DataSourceViewBar).props("exportDisabled");
+    wrapper.getComponent({ name: "ViewQueryControls" }).vm.$emit("keywordChange", "C");
+    await flushPromises();
+    expect(queries()).toHaveLength(1);
+    expect(queries()[0]?.payload).toMatchObject({ query: { keyword: "C", limit: 500 } });
+    expect(guarded()).toBe(true);
+    expect(queries()[0]?.requestId).toBeTruthy();
+    expect(panel.props("row")).toBeNull();
+    emit({ type: "operation.failed", requestId: queries()[0]!.requestId,
+      payload: { operation: "query", code: "BACKEND_UNAVAILABLE", message: "查询失败" } });
+    await flushPromises();
+    expect(useTableStore().allRows.map(row => row.rowKey)).toEqual(["B"]);
+    expect(guarded()).toBe(true);
+    await wrapper.get(exit).trigger("click");
+    await flushPromises();
+    expect(queries()[1]?.requestId).toBeTruthy();
+    expect(queries()[1]?.payload).toMatchObject({ query: { keyword: "C", limit: 500 } });
+    expect(guarded()).toBe(true);
+    emit({ type: "table.pageLoaded", requestId: queries()[1]!.requestId,
+      payload: { ...page, rows: [page.rows[0]!], totalRows: 1 } });
+    await flushPromises();
+    expect(useTableStore().allRows.map(row => row.rowKey)).toEqual(["C"]);
+    expect(wrapper.find(exit).exists()).toBe(false);
+    expect(guarded()).toBe(false);
+    expect(useRevisionHistoryStore().selection.scope).toBe("table");
   });
 
   it("focuses the lookup source dialog through its public grid event", async () => {

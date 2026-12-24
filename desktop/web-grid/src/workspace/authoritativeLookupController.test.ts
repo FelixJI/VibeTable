@@ -265,6 +265,7 @@ describe("authoritativeLookupController", () => {
 
     const staleRefresh = controller.refresh();
     controller.recordQuery({
+      keyword: "OrchidTin",
       filters: [{ field: "customer", operator: "eq", value: "new-customer" }],
       sorts: [],
       groups: [],
@@ -279,6 +280,7 @@ describe("authoritativeLookupController", () => {
     const currentRefresh = controller.refresh();
     expect(queryLookups).toHaveBeenLastCalledWith(expect.objectContaining({
       query: expect.objectContaining({
+        keyword: "OrchidTin",
         filters: [{ field: "customer", operator: "eq", value: "new-customer" }],
       }),
     }));

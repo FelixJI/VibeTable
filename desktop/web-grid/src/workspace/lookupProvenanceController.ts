@@ -180,8 +180,7 @@ export function createLookupProvenanceController(
     const mode = target.open === "documentReference" ? "reference" : "record";
     if (schema.failedCollection === collection || (schema.collection === collection && !schema.primaryKey)) {
       navigation = null;
-      if (mode === "reference") exactQuery.reportFailure("failed");
-      else dependencies.reportFiltered(target.source);
+      exactQuery.reportFailure("failed");
       return;
     }
     if (schema.collection !== collection || !schema.primaryKey || !exactQuery.ready()) return;
@@ -195,8 +194,7 @@ export function createLookupProvenanceController(
       } else {
         navigation = null;
         if (result === "retired") return;
-        if (mode === "reference") exactQuery.reportFailure(result === "applied" ? "missing" : "failed");
-        else dependencies.reportFiltered(target.source);
+        exactQuery.reportFailure(result === "applied" ? "missing" : "failed");
       }
     });
   }
@@ -226,8 +224,7 @@ export function createLookupProvenanceController(
       // The correlated result already contained the record. A replacement
       // projection can remove it during scrolling; never keep blocking input.
       navigation = null;
-      if (target.open === "documentReference") dependencies.exactQuery.reportFailure("missing");
-      else dependencies.reportFiltered(target.source);
+      dependencies.exactQuery.reportFailure("missing");
       return;
     }
     const grid = dependencies.getGrid() as NavigationGrid | null;

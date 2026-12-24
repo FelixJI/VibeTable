@@ -143,6 +143,7 @@ import { createAuthoritativeLookupController } from "@/workspace/authoritativeLo
 import type {
   MutationErrorPayload,
   SessionPathGrant,
+  TableQuery,
 } from "@/contracts";
 import { t } from "@/i18n";
 
@@ -238,6 +239,12 @@ watch([contentRow, () => tableStore.loading, contentRowKey], ([row, loading]) =>
 });
 const workspaceProtection = useWorkspaceProtectionStore();
 const showWorkspaceCenter = ref(false);
+const showWorkspaceCenterScreen = computed(() =>
+  workspaceSession.enabled
+  && (showWorkspaceCenter.value
+    || (!workspaceSession.hasOpenWorkspace && ui.activeView === "home")));
+const tableSurfaceVisible = computed(() => ui.activeView === "tables" && !ui.activePluginApp
+  && !showWorkspaceCenterScreen.value && !fieldManagementOpen.value);
 const workspaceSessionUi = createWorkspaceSessionUiController({
   session: workspaceSession,
   protection: workspaceProtection,
@@ -762,7 +769,7 @@ const lookupProvenance = createLookupProvenanceController({
       ? relationLookup.collection : null,
   }),
   getRows: () => tableStore.allRows,
-  getGrid: () => gridHost.value?.renderedGrid ?? null,
+  getGrid: () => tableSurfaceVisible.value ? gridHost.value?.renderedGrid ?? null : null,
   getColumns: () => tableStore.schema ?? [],
   markLocated: rowKey => {
     gridHost.value?.markLocatedRow(rowKey);
@@ -928,9 +935,11 @@ const presetViewController = createPresetViewController({
   grid: createTabulatorDataSourceViewSource(tabulator,
     update => gridHost.value?.preserveSelection(update) ?? update()),
   executeQuery: (table, query) => {
-    // An explicit view query supersedes an exact-record page. Initial preset queries before
-    // the navigation read starts must still establish the target table's ordinary view.
-    if (referenceRead || referenceRestore) clearReferenceGrid(false);
+    // The initial preset query must run before a waiting navigation. Subsequent
+    // user queries take over even while the primary key is still being loaded.
+    if (referenceRead || referenceRestore || (referenceQueryReady.value && lookupProvenance.isLocatingRecord())) {
+      if (clearReferenceGrid(true, query)) return;
+    }
     authoritativeLookups.recordQuery(query);
     hostBridge.notify("table.queryRequested", { table, query });
   },
@@ -961,8 +970,7 @@ const visibleRecordColumns = computed(() => {
   const visible = new Set(viewQuery.visibleFields);
   return tableStore.schema?.filter(column => visible.has(column.name)) ?? [];
 });
-const tableGridVisible = computed(() => ui.activeView === "tables" && !ui.activePluginApp
-  && activeViewKind.value === "table" && !fieldManagementOpen.value);
+const tableGridVisible = computed(() => tableSurfaceVisible.value && activeViewKind.value === "table");
 const recordDocumentsEnabled = computed(() => !!workspace.currentTable && !!recordLinkScope.value
   && tableGridVisible.value && !tableStore.loading && contentRow.value !== null);
 watch(activeViewKind, kind => {
@@ -1560,32 +1568,33 @@ function locateLinkedDocument(documentId: string, revisionId?: string): void {
   workspaceSearchNavigation.openDocument(documentId, revisionId);
 }
 
-function clearReferenceGrid(restore = true): void {
-  if (restore && referenceRestore !== null) return;
-  if (referenceGridTable.value === null && referenceRestore === null) return;
-  const restoreFrom = restore ? referenceRead?.restoreFrom : undefined;
-  // The restored page may contain the hit without any user selection.
+// True when a correlated ordinary query now owns the page. A newer filter
+// replaces a pending restore without enabling export of the old single row.
+function clearReferenceGrid(restore = true, query?: TableQuery): boolean {
+  void lookupProvenance.dispatch({ type: "reference.retire" });
+  if (restore && referenceRestore && !query) return true;
+  if (referenceGridTable.value === null && referenceRestore === null) return false;
+  const restoreFrom = restore ? (referenceRestore ?? referenceRead)?.restoreFrom : undefined;
   clearRecordSelection();
+  dismissLocationNotice();
   referenceRead = null;
   referenceRestore = null;
-  void lookupProvenance.dispatch({ type: "reference.retire" });
-  restoreOrdinaryPage(restoreFrom);
+  return restoreOrdinaryPage(restoreFrom, query);
 }
 
-function restoreOrdinaryPage(restoreFrom: string | undefined): void {
+function restoreOrdinaryPage(restoreFrom: string | undefined, query = viewQuery.toQuery()): boolean {
   const tableId = referenceGridTable.value;
   const scope = recordLinkScope.value;
   if (restoreFrom === undefined || !scope || workspace.currentTable !== tableId) {
     referenceGridTable.value = null;
     authoritativeLookups.setQueryOverride(undefined);
-    return;
+    return false;
   }
   const restoration = { itemId: restoreFrom, restoreFrom };
   referenceRestore = restoration;
   authoritativeLookups.setQueryOverride(null);
   const isCurrent = () => referenceRestore === restoration && recordLinkScope.value === scope
     && workspace.currentTable === tableId && referenceGridTable.value === tableId;
-  const query = viewQuery.toQuery();
   void tableService.reloadCurrentQuery({ query, isCurrent }).then(result => {
     if (!isCurrent()) return;
     referenceRestore = null;
@@ -1600,14 +1609,14 @@ function restoreOrdinaryPage(restoreFrom: string | undefined): void {
     authoritativeLookups.setQueryOverride(undefined);
     void authoritativeLookups.refresh();
   });
+  return true;
 }
 
-watch(() => ui.activeView, (view, previous) => {
-  if (previous === "tables") {
-    dismissLocationNotice();
-    void lookupProvenance.dispatch({ type: "scope.retire" });
-  }
-  if (view !== "tables" && referenceGridTable.value !== null) clearReferenceGrid();
+watch(tableSurfaceVisible, visible => {
+  if (visible) return;
+  dismissLocationNotice();
+  void lookupProvenance.dispatch({ type: "scope.retire" });
+  clearReferenceGrid();
 }, { flush: "sync" });
 watch(() => workspace.currentTable, table => {
   dismissLocationNotice();
@@ -1674,11 +1683,6 @@ const pageTitle = computed(() => {
   if (ui.activeView === "conflicts") return t("workspaceV2.nav.conflicts");
   return t("nav.tables");
 });
-
-const showWorkspaceCenterScreen = computed(() =>
-  workspaceSession.enabled
-  && (showWorkspaceCenter.value
-    || (!workspaceSession.hasOpenWorkspace && ui.activeView === "home")));
 
 function dismissVisibleReceipts() {
   for (const task of closedPluginTaskReceipts.value) {

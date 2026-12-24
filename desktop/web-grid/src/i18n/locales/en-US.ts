@@ -364,7 +364,7 @@ export const messages: Record<string, string> = {
   "recordLinks.range": "{first}–{last} of {total}",
   "recordLinks.recordUnavailable": "The record no longer exists or is unavailable.",
   "recordLinks.locateRecord": "Locate record",
-  "recordLinks.locateFailed": "Could not locate the record. Refresh the references and try again.",
+  "recordLinks.locateFailed": "Could not load the target record. Please try again.",
   "recordLinks.exportHint": "Return to the original view before exporting.",
   "recordLinks.restoreView": "Return to original view",
   "recordLinks.restoreViewFailed": "Could not restore the original view. Refresh the table and try again.",

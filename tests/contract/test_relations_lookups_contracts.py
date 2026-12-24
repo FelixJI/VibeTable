@@ -49,6 +49,7 @@ def test_lookup_query_accepts_the_same_nested_filter_ast_as_table_query() -> Non
             "collection": "orders",
             "fieldRefs": ["orders.customer_name"],
             "query": {
+                "keyword": "丙方锡料",
                 "filters": [
                     {
                         "groupLogic": "OR",
@@ -57,7 +58,7 @@ def test_lookup_query_accepts_the_same_nested_filter_ast_as_table_query() -> Non
                             {"field": "orders.priority", "operator": "eq", "value": "urgent"},
                         ],
                     }
-                ]
+                ],
             },
             "schemaRevision": "schema:1",
             "permissionRevision": "permission:1",
@@ -65,6 +66,7 @@ def test_lookup_query_accepts_the_same_nested_filter_ast_as_table_query() -> Non
         }
     )
 
+    assert params.query.keyword == "丙方锡料"
     assert params.query.model_dump(by_alias=True, exclude_none=True)["filters"] == [
         {
             "groupLogic": "OR",

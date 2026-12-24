@@ -7,6 +7,7 @@ import {
 describe("buildAuthoritativeLookupViewQuery", () => {
   it("preserves remote filters, sorts and groups with stable field refs", () => {
     const result = buildAuthoritativeLookupViewQuery({
+      keyword: "丙方锡料",
       filters: [{ field: "status", operator: "eq", value: "signed", logic: "AND" }],
       sorts: [{ field: "contract_price", direction: "desc", nullsLast: true }],
       groups: [{ field: "customer", direction: "asc" }],
@@ -16,6 +17,7 @@ describe("buildAuthoritativeLookupViewQuery", () => {
       ["customer", "orders.customer"],
     ]));
 
+    expect(result).toHaveProperty("keyword", "丙方锡料");
     expect(result.filters).toEqual([
       { field: "orders.status", operator: "eq", value: "signed", logic: "AND" },
     ]);
@@ -29,6 +31,7 @@ describe("buildAuthoritativeLookupViewQuery", () => {
   });
 
   it.each([
+    [{ keyword: 7 }, "keyword"],
     [{ filters: [{ field: "status" }] }, "filters[0].operator"],
     [{ filters: [{ groupLogic: "AND", filters: [{ operator: "eq" }] }] }, "filters[0].filters[0].field"],
     [{ sorts: [{ field: "price", direction: "sideways" }] }, "sorts[0].direction"],

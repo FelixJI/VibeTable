@@ -364,7 +364,7 @@ export const messages: Record<string, string> = {
   "recordLinks.range": "第 {first}–{last} 条，共 {total} 条",
   "recordLinks.recordUnavailable": "记录已失效或不可用。",
   "recordLinks.locateRecord": "定位记录",
-  "recordLinks.locateFailed": "无法定位记录，请刷新引用后重试。",
+  "recordLinks.locateFailed": "无法读取目标记录，请重试。",
   "recordLinks.exportHint": "定位记录期间暂停导出，请先返回原视图。",
   "recordLinks.restoreView": "返回原视图",
   "recordLinks.restoreViewFailed": "无法恢复原视图，请刷新表格后重试。",
