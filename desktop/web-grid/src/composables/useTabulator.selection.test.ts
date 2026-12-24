@@ -99,6 +99,47 @@ it.each([
   await vi.waitFor(() => expect(change).toHaveBeenLastCalledWith({ rowKeys: ["lease-b"], fields: [field] }));
 });
 
+it.each([
+  { rows: [entry], modifier: "shiftKey" },
+  { rows: leases, modifier: "shiftKey" },
+  { rows: leases, modifier: "ctrlKey" },
+])("starts a usable range with $modifier after withdrawing one on a $rows.length-row page", async ({ rows, modifier }) => {
+  const { change, host, grid, clearUserRange } = await mountLeases(rows);
+  clearUserRange();
+  const point = (index: number, field: string, key: string) => {
+    const cell = host.querySelectorAll<HTMLElement>(`.tabulator-cell[tabulator-field="${field}"]`)[index]!;
+    for (const type of ["pointerdown", "mousedown", "mouseup", "click"]) {
+      cell.dispatchEvent(new MouseEvent(type, { bubbles: true, [key]: true }));
+    }
+  };
+  point(rows.indexOf(entry), "notes", modifier);
+  const holder = host.querySelector<HTMLElement>(".tabulator-tableholder")!;
+  await flushPromises();
+  const current = () => grid.value!.getRanges().map(range => range.getRows().map(row => row.getData().rowKey));
+  expect.soft(current()).toEqual([["lease-b"]]);
+  holder.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", keyCode: 37, bubbles: true, cancelable: true }));
+  holder.dispatchEvent(new KeyboardEvent("keyup", { key: "ArrowLeft", keyCode: 37, bubbles: true }));
+  await vi.waitFor(() => expect(change).toHaveBeenLastCalledWith({ rowKeys: ["lease-b"], fields: ["title"] }));
+  if (rows.length > 1) {
+    point(2, "title", "shiftKey");
+    await vi.waitFor(() => expect(change).toHaveBeenLastCalledWith({ rowKeys: ["lease-b", "lease-c"], fields: ["title"] }));
+    point(0, "notes", "ctrlKey");
+    expect(current()).toEqual([["lease-b", "lease-c"], ["lease-a"]]);
+  }
+});
+
+it("does not treat an uninitialized range as a right-click selection on the first column", async () => {
+  const { grid, host, clearUserRange } = await mountLeases([entry]);
+  clearUserRange();
+  const cell = host.querySelector<HTMLElement>('.tabulator-cell[tabulator-field="title"]')!;
+  for (const type of ["pointerdown", "mousedown", "mouseup", "contextmenu"]) {
+    cell.dispatchEvent(new MouseEvent(type, { bubbles: true, button: 2 }));
+  }
+  await flushPromises();
+  expect(grid.value!.getRanges()[0]!.getRows().map(row => row.getData().rowKey)).toEqual(["lease-b"]);
+  expect(grid.value!.getRanges()[0]!.getColumns().map(col => col.getField())).toEqual(["title"]);
+});
+
 it("lets Tab leave the header without moving the cell range or converting it to a record", async () => {
   const { change, host, clearUserRange } = await mountLeases(leases);
   const header = host.querySelector<HTMLElement>(".tabulator-header")!;
