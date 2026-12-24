@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 	contractsv2 "github.com/vibetable/vibetable/sidecar/internal/contracts/v2"
 	"github.com/vibetable/vibetable/sidecar/internal/filehistory"
+	"github.com/vibetable/vibetable/sidecar/internal/metadata"
 	"github.com/vibetable/vibetable/sidecar/internal/protocolv2"
 	"github.com/vibetable/vibetable/sidecar/internal/writecoordinator"
 )
@@ -436,7 +437,7 @@ func (runtime *Runtime) relinkFileDocument(
 }
 
 func (runtime *Runtime) queryFileDocuments(
-	_ context.Context,
+	ctx context.Context,
 	_ json.RawMessage,
 	paramsRaw json.RawMessage,
 ) (any, error) {
@@ -444,7 +445,16 @@ func (runtime *Runtime) queryFileDocuments(
 	if err != nil {
 		return nil, filehistory.ErrDocumentQueryInvalid
 	}
-	return runtime.history.QueryDocuments(params)
+	return runtime.history.QueryDocumentsWithReferences(params, func() (map[string]bool, int64, error) {
+		linked, revision, err := metadata.ReadDocumentReferences(ctx, runtime.app)
+		if err != nil {
+			if ctx.Err() != nil {
+				return nil, 0, ctx.Err()
+			}
+			return nil, 0, filehistory.ErrDocumentReferencesUnavailable
+		}
+		return linked, revision, nil
+	})
 }
 
 type importFileDocumentParams struct {

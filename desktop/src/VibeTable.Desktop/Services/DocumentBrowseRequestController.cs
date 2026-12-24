@@ -748,6 +748,10 @@ public sealed class DocumentBrowseRequestController
                 (candidateCode, "文档工作区尚未连接。"),
             "DOCUMENT_SESSION_STALE" =>
                 (candidateCode, "工作区会话已切换，请刷新后重试。"),
+            "file_history.references_unavailable" =>
+                (candidateCode, "无法读取记录引用，请刷新后重试。"),
+            "file_history.cursor_stale" =>
+                (candidateCode, "文件列表或记录引用已变化，请刷新后继续。"),
             "DOCUMENT_LIST_UNAVAILABLE" =>
                 (candidateCode, "当前工作区不支持文件列表。"),
             "DOCUMENT_LIST_INVALID" =>

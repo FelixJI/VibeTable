@@ -205,6 +205,42 @@ describe("document workspace bridge integration", () => {
     },
   );
 
+  it.each(["clear", "page", "refresh"])("does not present a partial reference list after a failed %s", async action => {
+    const pending = lateDeferred<unknown>();
+    const request = vi.fn()
+      .mockResolvedValueOnce({ topologyRevision: 1, entries: [entry()], nextCursor: "old" })
+      .mockReturnValueOnce(pending.promise)
+      .mockResolvedValueOnce({ topologyRevision: 1, entries: [entry({ entryHandle: "new" })], nextCursor: null });
+    setHostBridgeForTesting({ request, on: vi.fn(() => () => {}) } as unknown as HostBridge);
+    const service = useDocumentWorkspaceService();
+    const store = useDocumentWorkspaceStore();
+    const options = { folder: "docs", logic: "and" as const, filters: [] };
+    const scoped = defaultDocumentQuery("", null, { ...options, referenceState: "unlinked" });
+    const list = (query: FileDocumentQuery) => service.dispatch({
+      type: "document.listRequested", scope: { kind: "global" }, authority: "workspace", query,
+    });
+    list(scoped);
+    await flushPromises();
+    store.selectAt(0);
+    const retry = action === "clear" ? defaultDocumentQuery("", null, options) : scoped;
+    if (action === "refresh") service.refreshChangedDocuments();
+    else if (action === "page") list({ ...scoped, cursor: "old" });
+    else list(retry);
+    if (action === "clear") expect(store.entries).toEqual([]);
+    pending.reject(new Error("列表已变化，请刷新"));
+    await flushPromises();
+    expect(store.phase).toBe("failed");
+    expect(store.lastError).toContain("请刷新");
+    expect(store.entries).toEqual([]);
+    expect(store.primaryEntry).toBeNull();
+    expect(store.nextCursor).toBeNull();
+    service.refreshChangedDocuments();
+    await flushPromises();
+    expect(request.mock.calls[2]?.[1].query).toEqual(retry);
+    expect(store.entries.map(item => item.entryHandle)).toEqual(["new"]);
+    expect(store.renewingGrants).toBe(false);
+  });
+
   it("ignores only a retired grant failure and keeps a current open failure visible", async () => {
     const open = lateDeferred<unknown>();
     const failure = new BridgeOperationError({ code: "DOCUMENT_HANDLE_INVALID", message: "失效的文件授权" });

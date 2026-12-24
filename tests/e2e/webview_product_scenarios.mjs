@@ -10503,6 +10503,29 @@ async function scenario18(page, recorder, _network, runtime) {
 
   await page.getByTestId("nav-files").click();
   await markdownRow.waitFor({ state: "visible", timeout: 30_000 });
+  const beforeScopes = await waitForBridgeDiagnosticsToSettle(page);
+  const scopeRows = async (scope, visible) => {
+    await page.getByTestId("file-reference-filter").locator(".n-base-selection").click();
+    await page.locator(`[data-reference-state="${scope}"]:visible`).click();
+    await visible.waitFor({ state: "visible", timeout: 30_000 });
+    await waitForBridgeDiagnosticsToSettle(page);
+    return page.locator(".document-row[data-path]").evaluateAll(rows =>
+      rows.map(row => row.getAttribute("data-path")).sort());
+  };
+  const unreferenced = await scopeRows("unlinked", jsonRow);
+  const referenced = await scopeRows("linked", markdownRow);
+  const cleared = await scopeRows("all", jsonRow);
+  const afterScopes = await waitForBridgeDiagnosticsToSettle(page);
+  const perFileLookups = afterScopes.roundTrips.filter(item =>
+    item.requestType === "recordDocumentLink.listByDocument"
+      && !beforeScopes.roundTrips.some(old => old.requestId === item.requestId));
+  recorder.check("file reference scopes partition the original files without individual reverse lookups",
+    referenced.length === 1 && referenced[0] === markdownDocument.relativePath
+      && unreferenced.length === 4 && unreferenced.includes(jsonDocument.relativePath)
+      && !unreferenced.includes(markdownDocument.relativePath)
+      && JSON.stringify(cleared) === JSON.stringify([...unreferenced, ...referenced].sort())
+      && perFileLookups.length === 0,
+  { unreferenced, referenced, cleared, lookups: perFileLookups.length });
   await markdownRow.click({ button: "right" });
   await page.getByTestId("document-unlink").click();
   await page.getByTestId("document-unlink-confirm").click();

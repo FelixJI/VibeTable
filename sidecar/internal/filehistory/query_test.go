@@ -175,6 +175,115 @@ func TestQueryDocumentsCursorIsStableAndRevisionBound(t *testing.T) {
 	}
 }
 
+func TestReferenceScopePrecedesPaginationAndTracksLinkChanges(t *testing.T) {
+	fixture := newHistoryFixture(t)
+	fixture.service.documents = revisionTrees(205, 1)
+	linked := make(map[string]bool)
+	for i := 101; i < 205; i++ {
+		linked[fmt.Sprintf("document-%05d", i)] = true
+	}
+	revision := int64(7)
+	reads := 0
+	read := func() (map[string]bool, int64, error) {
+		reads++
+		return linked, revision, nil
+	}
+	request := DocumentQueryRequest{
+		Folder: stringRef("documents"), Logic: "or", Limit: 100,
+		Filters: []DocumentFilter{{Field: "sizeBytes", Operator: "lte", Value: 199}, {Field: "sizeBytes", Operator: "gt", Value: 200}},
+		Sort:    []DocumentSort{{Field: "documentId", Direction: "asc"}},
+	}
+	query := func() DocumentQueryResult {
+		t.Helper()
+		result, err := fixture.service.QueryDocumentsWithReferences(request, read)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return result
+	}
+	all := query()
+	if reads != 0 || len(all.Documents) != 100 || all.NextCursor == nil {
+		t.Fatal("ordinary paging consulted references or returned an incomplete page")
+	}
+	request.ReferenceState = stringRef("linked")
+	first := query()
+	if reads != 1 || len(first.Documents) != 100 || first.NextCursor == nil ||
+		first.Documents[0].DocumentID != "document-00101" || first.Documents[99].DocumentID != "document-00201" {
+		t.Fatalf("linked page 1: reads=%d count=%d", reads, len(first.Documents))
+	}
+	request.Cursor = first.NextCursor
+	last := query()
+	if reads != 2 || len(last.Documents) != 3 || last.Documents[2].DocumentID != "document-00204" || last.NextCursor != nil {
+		t.Fatalf("linked page 2: reads=%d count=%d", reads, len(last.Documents))
+	}
+
+	delete(linked, "document-00101")
+	revision++
+	if _, err := fixture.service.QueryDocumentsWithReferences(request, read); !errors.Is(err, ErrDocumentCursorStale) {
+		t.Fatalf("changed links must invalidate the old page: %v", err)
+	}
+	request.ReferenceState = stringRef("unlinked")
+	if _, err := fixture.service.QueryDocumentsWithReferences(request, read); !errors.Is(err, ErrDocumentQueryInvalid) {
+		t.Fatalf("linked cursor reused for unlinked: %v", err)
+	}
+	request.Cursor = nil
+	first = query()
+	request.Cursor = first.NextCursor
+	last = query()
+	if len(first.Documents) != 100 || len(last.Documents) != 2 || last.Documents[1].DocumentID != "document-00101" {
+		t.Fatalf("unlinked counts after removal: %d and %d", len(first.Documents), len(last.Documents))
+	}
+	request.Cursor = nil
+	request.Folder = stringRef("other")
+	if len(query().Documents) != 0 {
+		t.Fatal("OR leaked documents from another folder")
+	}
+}
+
+func TestReferenceScopeRejectsHistoryChangedDuringLinkRead(t *testing.T) {
+	fixture := newHistoryFixture(t)
+	request := DocumentQueryRequest{Logic: "and", Limit: 10, ReferenceState: stringRef("unlinked")}
+	// The captured link set predates this new document. Neither that snapshot
+	// nor the next one should report the new, now-linked document as unlinked.
+	_, err := fixture.service.QueryDocumentsWithReferences(request, func() (map[string]bool, int64, error) {
+		_, saveErr := fixture.save(context.Background(), SaveRequest{
+			Token: fixture.token, DocumentID: testDocumentOne, Path: "incoming/one.txt",
+			Kind: RevisionFormal, Content: []byte("new"),
+		})
+		return map[string]bool{}, 0, saveErr
+	})
+	if !errors.Is(err, ErrDocumentCursorStale) {
+		t.Fatalf("mixed link and history snapshots: %v", err)
+	}
+	result, err := fixture.service.QueryDocumentsWithReferences(request, func() (map[string]bool, int64, error) {
+		return map[string]bool{testDocumentOne: true}, 1, nil
+	})
+	if err != nil || len(result.Documents) != 0 {
+		t.Fatalf("fresh unlinked page: %#v, %v", result, err)
+	}
+}
+
+func TestReferenceScopeNeverTreatsUnavailableLinksAsEmpty(t *testing.T) {
+	service := newHistoryFixture(t).service
+	service.documents = revisionTrees(1, 1)
+	request := DocumentQueryRequest{Logic: "and", Limit: 1, ReferenceState: stringRef("unlinked")}
+	if _, err := service.QueryDocuments(request); !errors.Is(err, ErrDocumentReferencesUnavailable) {
+		t.Fatalf("missing reference source: %v", err)
+	}
+	for _, read := range []func() (map[string]bool, int64, error){
+		func() (map[string]bool, int64, error) { return nil, 0, nil },
+		func() (map[string]bool, int64, error) { return nil, 0, context.Canceled },
+	} {
+		if page, err := service.QueryDocumentsWithReferences(request, read); err == nil || len(page.Documents) != 0 {
+			t.Fatalf("unavailable references: %#v, %v", page, err)
+		}
+	}
+	request.ReferenceState = stringRef("unknown")
+	if _, err := service.QueryDocuments(request); !errors.Is(err, ErrDocumentQueryInvalid) {
+		t.Fatalf("unknown reference state: %v", err)
+	}
+}
+
 func TestQueryDocumentsKeysetDoesNotSkipOrRepeatDescendingTies(t *testing.T) {
 	fixture := newHistoryFixture(t)
 	base := time.Date(2026, time.August, 12, 0, 0, 0, 0, time.UTC)

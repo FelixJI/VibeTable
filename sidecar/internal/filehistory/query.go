@@ -16,8 +16,9 @@ import (
 )
 
 var (
-	ErrDocumentQueryInvalid = errors.New("file_history.query_invalid")
-	ErrDocumentCursorStale  = errors.New("file_history.cursor_stale")
+	ErrDocumentQueryInvalid          = errors.New("file_history.query_invalid")
+	ErrDocumentCursorStale           = errors.New("file_history.cursor_stale")
+	ErrDocumentReferencesUnavailable = errors.New("file_history.references_unavailable")
 )
 
 type DocumentFilter struct {
@@ -32,12 +33,13 @@ type DocumentSort struct {
 }
 
 type DocumentQueryRequest struct {
-	Folder  *string          `json:"folder"`
-	Logic   string           `json:"logic"`
-	Filters []DocumentFilter `json:"filters"`
-	Sort    []DocumentSort   `json:"sort"`
-	Limit   int              `json:"limit"`
-	Cursor  *string          `json:"cursor"`
+	ReferenceState *string          `json:"referenceState,omitempty"`
+	Folder         *string          `json:"folder"`
+	Logic          string           `json:"logic"`
+	Filters        []DocumentFilter `json:"filters"`
+	Sort           []DocumentSort   `json:"sort"`
+	Limit          int              `json:"limit"`
+	Cursor         *string          `json:"cursor"`
 }
 
 type FileDocumentSummary struct {
@@ -63,10 +65,11 @@ type DocumentQueryResult struct {
 }
 
 type documentCursor struct {
-	TopologyRevision uint64              `json:"topologyRevision"`
-	Fingerprint      string              `json:"fingerprint"`
-	After            FileDocumentSummary `json:"after"`
-	Checksum         string              `json:"checksum"`
+	ReferenceRevision int64               `json:"referenceRevision,omitempty"`
+	TopologyRevision  uint64              `json:"topologyRevision"`
+	Fingerprint       string              `json:"fingerprint"`
+	After             FileDocumentSummary `json:"after"`
+	Checksum          string              `json:"checksum"`
 }
 
 // SnapshotSummaries captures the complete, bounded metadata set for derived
@@ -103,6 +106,15 @@ func (service *Service) SnapshotSummaries(ctx context.Context, limit int) ([]Fil
 // The immutable revision tree remains private to this module; callers receive
 // only fields whose semantics are defined by the effective revision.
 func (service *Service) QueryDocuments(request DocumentQueryRequest) (DocumentQueryResult, error) {
+	return service.QueryDocumentsWithReferences(request, nil)
+}
+
+// QueryDocumentsWithReferences reads direct links once, outside the history
+// lock. Ordinary queries never consult the business metadata store.
+func (service *Service) QueryDocumentsWithReferences(
+	request DocumentQueryRequest,
+	readReferences func() (map[string]bool, int64, error),
+) (DocumentQueryResult, error) {
 	if err := validateDocumentQuery(request); err != nil {
 		return DocumentQueryResult{}, err
 	}
@@ -122,6 +134,30 @@ func (service *Service) QueryDocuments(request DocumentQueryRequest) (DocumentQu
 		after = &cursor.After
 	}
 
+	var linked map[string]bool
+	var referenceRevision int64
+	var historyBeforeLinks uint64
+	if request.ReferenceState != nil {
+		if readReferences == nil {
+			return DocumentQueryResult{}, ErrDocumentReferencesUnavailable
+		}
+		// Require one point in time common to both snapshots, without
+		// nesting the metadata transaction inside the file-history lock.
+		service.mu.RLock()
+		historyBeforeLinks = service.headMutationRevision
+		service.mu.RUnlock()
+		linked, referenceRevision, err = readReferences()
+		if err != nil {
+			return DocumentQueryResult{}, err
+		}
+		if linked == nil || referenceRevision < 0 {
+			return DocumentQueryResult{}, ErrDocumentReferencesUnavailable
+		}
+		if after != nil && cursor.ReferenceRevision != referenceRevision {
+			return DocumentQueryResult{}, ErrDocumentCursorStale
+		}
+	}
+
 	orders := normalizedDocumentSort(request.Sort)
 	candidates := &documentSummaryHeap{
 		orders: orders,
@@ -129,11 +165,16 @@ func (service *Service) QueryDocuments(request DocumentQueryRequest) (DocumentQu
 	}
 	service.mu.RLock()
 	topologyRevision := service.headMutationRevision
-	if after != nil && cursor.TopologyRevision != topologyRevision {
+	if (request.ReferenceState != nil && historyBeforeLinks != topologyRevision) ||
+		(after != nil && cursor.TopologyRevision != topologyRevision) {
 		service.mu.RUnlock()
 		return DocumentQueryResult{}, ErrDocumentCursorStale
 	}
 	for _, document := range service.documents {
+		// Like the folder, the reference scope bounds the whole metadata expression, even in OR mode.
+		if request.ReferenceState != nil && linked[document.DocumentID] != (*request.ReferenceState == "linked") {
+			continue
+		}
 		summary, projectionErr := document.Summary()
 		if projectionErr != nil {
 			service.mu.RUnlock()
@@ -166,9 +207,10 @@ func (service *Service) QueryDocuments(request DocumentQueryRequest) (DocumentQu
 	var next *string
 	if hasMore {
 		encoded, encodeErr := encodeDocumentCursor(documentCursor{
-			TopologyRevision: topologyRevision,
-			Fingerprint:      fingerprint,
-			After:            summaries[len(summaries)-1],
+			TopologyRevision:  topologyRevision,
+			ReferenceRevision: referenceRevision,
+			Fingerprint:       fingerprint,
+			After:             summaries[len(summaries)-1],
 		})
 		if encodeErr != nil {
 			return DocumentQueryResult{}, encodeErr
@@ -215,6 +257,9 @@ func (summaries *documentSummaryHeap) Pop() any {
 }
 
 func validateDocumentQuery(request DocumentQueryRequest) error {
+	if state := request.ReferenceState; state != nil && *state != "linked" && *state != "unlinked" {
+		return ErrDocumentQueryInvalid
+	}
 	if (request.Logic != "and" && request.Logic != "or") ||
 		request.Limit < 1 || request.Limit > 500 ||
 		len(request.Filters) > 20 || len(request.Sort) > 3 {
@@ -532,12 +577,13 @@ func optionalVersion(value *uint64) uint64 {
 
 func documentQueryFingerprint(request DocumentQueryRequest) (string, error) {
 	canonical := struct {
-		Folder  *string          `json:"folder"`
-		Logic   string           `json:"logic"`
-		Filters []DocumentFilter `json:"filters"`
-		Sort    []DocumentSort   `json:"sort"`
-		Limit   int              `json:"limit"`
-	}{request.Folder, request.Logic, request.Filters, request.Sort, request.Limit}
+		ReferenceState *string          `json:"referenceState,omitempty"`
+		Folder         *string          `json:"folder"`
+		Logic          string           `json:"logic"`
+		Filters        []DocumentFilter `json:"filters"`
+		Sort           []DocumentSort   `json:"sort"`
+		Limit          int              `json:"limit"`
+	}{request.ReferenceState, request.Folder, request.Logic, request.Filters, request.Sort, request.Limit}
 	raw, err := json.Marshal(canonical)
 	if err != nil {
 		return "", err
@@ -576,15 +622,17 @@ func decodeDocumentCursor(value string) (documentCursor, error) {
 
 func documentCursorChecksum(cursor documentCursor) string {
 	payload := struct {
-		Contract         string              `json:"contract"`
-		TopologyRevision uint64              `json:"topologyRevision"`
-		Fingerprint      string              `json:"fingerprint"`
-		After            FileDocumentSummary `json:"after"`
+		Contract          string              `json:"contract"`
+		ReferenceRevision int64               `json:"referenceRevision,omitempty"`
+		TopologyRevision  uint64              `json:"topologyRevision"`
+		Fingerprint       string              `json:"fingerprint"`
+		After             FileDocumentSummary `json:"after"`
 	}{
-		Contract:         "file-document-query.v1",
-		TopologyRevision: cursor.TopologyRevision,
-		Fingerprint:      cursor.Fingerprint,
-		After:            cursor.After,
+		Contract:          "file-document-query.v1",
+		TopologyRevision:  cursor.TopologyRevision,
+		ReferenceRevision: cursor.ReferenceRevision,
+		Fingerprint:       cursor.Fingerprint,
+		After:             cursor.After,
 	}
 	raw, _ := json.Marshal(payload)
 	digest := sha256.Sum256(raw)

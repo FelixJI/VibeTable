@@ -27,6 +27,7 @@ export interface FileDocumentFilter {
 }
 
 export interface FileDocumentQuery {
+  readonly referenceState?: "linked" | "unlinked" | null;
   readonly folder?: string | null;
   readonly logic: "and" | "or";
   readonly filters: readonly FileDocumentFilter[];

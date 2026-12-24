@@ -1359,6 +1359,9 @@ public sealed record DocumentQueryInput
     [JsonPropertyName("folder")]
     public string? Folder { get; init; }
 
+    [JsonPropertyName("referenceState")]
+    public string? ReferenceState { get; init; }
+
     public static DocumentQueryInput Default { get; } = new()
     {
         Logic = "and",

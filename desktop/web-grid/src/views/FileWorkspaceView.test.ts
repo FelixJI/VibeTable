@@ -1580,6 +1580,39 @@ describe("FileWorkspaceView", () => {
     wrapper.unmount();
   });
 
+  it("scopes the full query to direct references and never shows a previous list after a failed change", async () => {
+    const store = useDocumentWorkspaceStore();
+    store.setQuery("report");
+    const wrapper = mount(FileWorkspaceView);
+    const select = wrapper.findAllComponents(NSelect).find(item => item.attributes("data-testid") === "file-reference-filter")!;
+    const query = () => (wrapper.emitted("intent")!.at(-1)![0] as { query: unknown }).query;
+    expect(query()).not.toHaveProperty("referenceState");
+    store.setPage([entry({ entryHandle: "old", displayName: "report.txt", documentId: "one" })], "old-page", 1, false);
+    select.vm.$emit("update:value", "unlinked");
+    await wrapper.vm.$nextTick();
+    expect(query()).toMatchObject({
+      referenceState: "unlinked", cursor: null, filters: [{ field: "displayName", value: "report" }],
+    });
+    expect(store.entries).toHaveLength(0);
+    store.setFailed("无法读取记录引用");
+    await wrapper.vm.$nextTick();
+    expect(wrapper.get(".file-empty").text()).toContain("无法读取记录引用");
+    await wrapper.get(".file-empty button").trigger("click");
+    expect(query()).toMatchObject({ referenceState: "unlinked", cursor: null });
+    store.setPage([entry({ entryHandle: "fresh", displayName: "report.txt", documentId: "two" })], "page-two", 1, false);
+    await wrapper.vm.$nextTick();
+    await wrapper.get('[data-testid="document-load-more"]').trigger("click");
+    expect(query()).toMatchObject({ referenceState: "unlinked", cursor: "page-two" });
+    select.vm.$emit("update:value", "linked");
+    expect(query()).toMatchObject({ referenceState: "linked", cursor: null });
+    store.setEntries([]);
+    await wrapper.vm.$nextTick();
+    await wrapper.get(".file-empty button").trigger("click");
+    expect(select.props("value")).toBe("all");
+    expect(query()).not.toHaveProperty("referenceState");
+    wrapper.unmount();
+  });
+
   it("shows invalid byte values, normalizes extensions and offers recovery for empty filters", async () => {
     const wrapper = mount(FileWorkspaceView);
     await wrapper.get('[data-testid="file-filter-toggle"]').trigger("click");
