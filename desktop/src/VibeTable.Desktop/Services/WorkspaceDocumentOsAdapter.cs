@@ -200,7 +200,7 @@ public sealed class WorkspaceDocumentOsAdapter : IWorkspaceDocumentCommands, IDi
         => _actions.OpenWith(ResolveExisting(handle, "open"));
 
     internal async Task<PaneOpenResult> OpenPaneAsync(string handle, Guid id, VibeTable.PreviewHost.PaneBounds bounds,
-        Action unexpectedExit)
+        Action authorizeDisplay, Action unexpectedExit)
     {
         string path = ResolveExisting(handle, "preview");
         var grant = Resolve(handle, "inlinePreview", RequireBinding());
@@ -209,7 +209,7 @@ public sealed class WorkspaceDocumentOsAdapter : IWorkspaceDocumentCommands, IDi
             (".docx" or ".xlsx" or ".pptx" or ".doc" or ".xls" or ".ppt" or ".pdf" or ".rtf"
              or ".png" or ".jpg" or ".jpeg" or ".bmp" or ".tif" or ".tiff"))
             return PaneOpenResult.Unavailable;
-        var result = await Pane.OpenAsync(id, path, bounds, unexpectedExit).ConfigureAwait(false);
+        var result = await Pane.OpenAsync(id, path, bounds, authorizeDisplay, unexpectedExit).ConfigureAwait(false);
         if (result == PaneOpenResult.Dismissed)
         {
             var binding = _bindingProvider();

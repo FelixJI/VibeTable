@@ -1,3 +1,4 @@
+using System.IO;
 using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Windows;
@@ -41,9 +42,8 @@ internal sealed record EmbeddedPreview(int Owner, long Parent, PaneBounds Bounds
             };
             session.Start(window, width, height);
             const uint showWithoutActivation = 0x0040 | 0x0010;
-            if (!SetWindowPos(window, 0, x, y, width, height, showWithoutActivation)) return 4;
-            Console.Out.WriteLine("ready");
-            Console.Out.Flush();
+            if (!TryShow(Console.In, Console.Out,
+                () => SetWindowPos(window, 0, x, y, width, height, showWithoutActivation))) return 4;
             // The parent owns the pipe. EOF also retires the pane after an unexpected parent exit.
             _ = Task.Run(() =>
             {
@@ -57,6 +57,18 @@ internal sealed record EmbeddedPreview(int Owner, long Parent, PaneBounds Bounds
             PreviewHostEntry.TraceStage(PreviewHostStage.PreviewWindowFailed, error);
             return 4;
         }
+    }
+
+    internal static bool TryShow(TextReader input, TextWriter output, Func<bool> show)
+    {
+        // DoPreview can finish after the parent dismissed this hidden window.
+        // EOF, a failed grant, or a different protocol must never reveal it.
+        output.WriteLine("prepared");
+        output.Flush();
+        if (input.ReadLine() != "show" || !show()) return false;
+        output.WriteLine("ready");
+        output.Flush();
+        return true;
     }
 
     [DllImport("user32.dll")]

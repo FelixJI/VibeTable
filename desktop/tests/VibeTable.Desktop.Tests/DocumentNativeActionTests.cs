@@ -165,6 +165,68 @@ public sealed class DocumentNativeActionTests
     }
 
     [TestMethod]
+    [DataRow("replaced")]
+    [DataRow("revoked")]
+    [DataRow("expired")]
+    [DataRow("workspace")]
+    public async Task PreparedPaneRequiresLivePermissionBeforeDisplay(string transition)
+    {
+        var firstStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var prepared = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var firstInput = new StringWriter();
+        using var nextInput = new StringWriter();
+        var resolver = new ShellPreviewHandlerResolver(_ => Guid.NewGuid().ToString("B"));
+        var pane = new DocumentPreviewPane(() => 1, resolver, async (_, token, connect) =>
+        {
+            bool first = firstStarted.TrySetResult();
+            if (first) await prepared.Task;
+            using var output = new StringReader("prepared\nready\n");
+            if (!await connect(output, first ? firstInput : nextInput)) return false;
+            await Task.Delay(Timeout.Infinite, token);
+            return true;
+        });
+        var now = DateTimeOffset.UtcNow;
+        using var fixture = new ActionFixture("protocol.pdf", pane, () => now);
+        using var other = new ActionFixture();
+        string handle = fixture.Grant("preview", "inlinePreview");
+        var pending = fixture.PaneAsync(handle, 1);
+        try
+        {
+            await firstStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            switch (transition)
+            {
+                case "replaced":
+                    var next = await fixture.PaneAsync(handle, 1).WaitAsync(TimeSpan.FromSeconds(5));
+                    Assert.AreEqual("document.actionCompleted", next.Type);
+                    Assert.IsTrue(JsonSerializer.SerializeToElement(next.Payload).GetProperty("shown").GetBoolean());
+                    break;
+                case "revoked": fixture.RevokePage(); break;
+                case "expired": now += DocumentCapabilityStore.DefaultTtl; break;
+                case "workspace": fixture.SwitchTo(other); break;
+            }
+        }
+        finally
+        {
+            prepared.TrySetResult();
+        }
+        var reply = await pending.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.AreEqual("", firstInput.ToString(), "The retired child must not receive display permission.");
+        if (transition == "replaced")
+        {
+            Assert.AreEqual("show" + Environment.NewLine, nextInput.ToString());
+            Assert.AreEqual("document.actionCompleted", reply.Type);
+            Assert.IsFalse(JsonSerializer.SerializeToElement(reply.Payload).GetProperty("shown").GetBoolean());
+            return;
+        }
+        Assert.AreEqual(transition switch
+        {
+            "workspace" => "DOCUMENT_SESSION_STALE",
+            "expired" => "DOCUMENT_HANDLE_EXPIRED",
+            _ => "DOCUMENT_HANDLE_INVALID",
+        }, ErrorCode(reply));
+    }
+
+    [TestMethod]
     [DataRow("dismiss")]
     [DataRow("otherPane")]
     [DataRow("rotateEpoch")]

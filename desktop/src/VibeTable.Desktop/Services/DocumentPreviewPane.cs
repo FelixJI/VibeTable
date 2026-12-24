@@ -8,8 +8,12 @@ namespace VibeTable.Desktop.Services;
 
 internal enum PaneOpenResult { Unavailable, Shown, Dismissed }
 
+internal delegate Task<bool> RunPaneProcess(ProcessStartInfo start, CancellationToken token,
+    Func<TextReader, TextWriter, Task<bool>> connect);
+
 /// <summary>One pane per workspace. Only the native shell supplies the parent HWND.</summary>
-internal sealed class DocumentPreviewPane(Func<nint> parent, ShellPreviewHandlerResolver? resolver = null) : IDisposable
+internal sealed class DocumentPreviewPane(Func<nint> parent, ShellPreviewHandlerResolver? resolver = null,
+    RunPaneProcess? runProcess = null) : IDisposable
 {
     private readonly object _gate = new();
     private sealed class Session(Guid id) : IDisposable
@@ -50,7 +54,8 @@ internal sealed class DocumentPreviewPane(Func<nint> parent, ShellPreviewHandler
         }
     }
 
-    public Task<PaneOpenResult> OpenAsync(Guid id, string path, PaneBounds bounds, Action unexpectedExit)
+    public Task<PaneOpenResult> OpenAsync(Guid id, string path, PaneBounds bounds,
+        Action authorizeDisplay, Action unexpectedExit)
     {
         Session session;
         lock (_gate)
@@ -60,12 +65,12 @@ internal sealed class DocumentPreviewPane(Func<nint> parent, ShellPreviewHandler
             _current = session = new Session(id);
         }
         var ready = new TaskCompletionSource<PaneOpenResult>(TaskCreationOptions.RunContinuationsAsynchronously);
-        _ = Task.Run(() => RunAsync(path, bounds, session, ready, unexpectedExit));
+        _ = Task.Run(() => RunAsync(path, bounds, session, ready, authorizeDisplay, unexpectedExit));
         return ready.Task;
     }
 
     private async Task RunAsync(string path, PaneBounds bounds, Session session,
-        TaskCompletionSource<PaneOpenResult> ready, Action unexpectedExit)
+        TaskCompletionSource<PaneOpenResult> ready, Action authorizeDisplay, Action unexpectedExit)
     {
         var lifetime = session.Lifetime;
         try
@@ -86,29 +91,38 @@ internal sealed class DocumentPreviewPane(Func<nint> parent, ShellPreviewHandler
             start.Environment[EmbeddedPreview.EnvironmentKey] = JsonSerializer.Serialize(
                 new EmbeddedPreview(Environment.ProcessId, hwnd.ToInt64(), bounds));
             token.ThrowIfCancellationRequested();
-            using var job = JobObject.Create();
-            using var process = Process.Start(start) ?? throw new IOException("Preview process unavailable.");
-            try
+            async Task<bool> ConnectAsync(TextReader output, TextWriter input)
             {
-                // Keep a hung shell handler tied to the desktop even before its pipe reader starts.
-                job.AssignProcess(process.SafeHandle.DangerousGetHandle());
+                // The same deadline covers preparation and native display.
                 using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
                 timeout.CancelAfter(TimeSpan.FromSeconds(8));
-                if (await process.StandardOutput.ReadLineAsync().WaitAsync(timeout.Token).ConfigureAwait(false) != "ready")
-                    return;
+                if (await output.ReadLineAsync().WaitAsync(timeout.Token).ConfigureAwait(false) != "prepared")
+                    return false;
                 lock (_gate)
                 {
-                    token.ThrowIfCancellationRequested();
+                    timeout.Token.ThrowIfCancellationRequested();
+                    try { authorizeDisplay(); }
+                    catch (Exception error)
+                    {
+                        // Preserve the original denial (in particular, resolving an expired
+                        // handle removes it, so a second lookup would lose the reason).
+                        ready.TrySetException(error);
+                        return false;
+                    }
+                    input.WriteLine("show");
+                    input.Flush();
+                }
+                if (await output.ReadLineAsync().WaitAsync(timeout.Token).ConfigureAwait(false) != "ready")
+                    return false;
+                lock (_gate)
+                {
+                    timeout.Token.ThrowIfCancellationRequested();
                     ready.TrySetResult(PaneOpenResult.Shown);
                 }
-                await process.WaitForExitAsync(token).ConfigureAwait(false);
-                if (!token.IsCancellationRequested) unexpectedExit();
+                return true;
             }
-            finally
-            {
-                process.StandardInput.Close();
-                if (!process.HasExited && !process.WaitForExit(500)) process.Kill(entireProcessTree: true);
-            }
+            if (await (runProcess ?? RunProcessAsync)(start, token, ConnectAsync).ConfigureAwait(false)
+                && !token.IsCancellationRequested) unexpectedExit();
         }
         catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
         catch (Exception exception)
@@ -123,6 +137,26 @@ internal sealed class DocumentPreviewPane(Func<nint> parent, ShellPreviewHandler
                 session.Dispose();
                 ready.TrySetResult(session.Dismissed ? PaneOpenResult.Dismissed : PaneOpenResult.Unavailable);
             }
+        }
+    }
+
+    private static async Task<bool> RunProcessAsync(ProcessStartInfo start, CancellationToken token,
+        Func<TextReader, TextWriter, Task<bool>> connect)
+    {
+        using var job = JobObject.Create();
+        using var process = Process.Start(start) ?? throw new IOException("Preview process unavailable.");
+        try
+        {
+            // Keep a hung shell handler tied to the desktop even before its pipe reader starts.
+            job.AssignProcess(process.SafeHandle.DangerousGetHandle());
+            if (!await connect(process.StandardOutput, process.StandardInput).ConfigureAwait(false)) return false;
+            await process.WaitForExitAsync(token).ConfigureAwait(false);
+            return true;
+        }
+        finally
+        {
+            process.StandardInput.Close();
+            if (!process.HasExited && !process.WaitForExit(500)) process.Kill(entireProcessTree: true);
         }
     }
 }

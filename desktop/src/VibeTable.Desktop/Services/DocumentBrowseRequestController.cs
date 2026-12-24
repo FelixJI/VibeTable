@@ -351,14 +351,23 @@ public sealed class DocumentBrowseRequestController
                     Reject(request, "预览位置无效。", "BAD_PAYLOAD");
                     return;
                 }
-                var outcome = await documents.OpenPaneAsync(handle, id, bounds, () =>
+                void EnsureCurrent()
+                {
+                    if (!ReferenceEquals(documents, CurrentWorkspace()))
+                        throw new DocumentFileOperationException("工作区会话已切换。", "DOCUMENT_SESSION_STALE");
+                }
+                void AuthorizeDisplay()
+                {
+                    EnsureCurrent();
+                    documents.ValidateInlinePreviewHandle(handle);
+                }
+                var outcome = await documents.OpenPaneAsync(handle, id, bounds, AuthorizeDisplay, () =>
                 {
                     if (ReferenceEquals(documents, CurrentWorkspace()))
                         _reply.PostNotification("document.actionCompleted",
                             new { entryHandle = handle, action = "preview", paneId = id, paneExited = true });
                 }).ConfigureAwait(false);
-                if (!ReferenceEquals(documents, CurrentWorkspace()))
-                    throw new DocumentFileOperationException("工作区会话已切换。", "DOCUMENT_SESSION_STALE");
+                EnsureCurrent();
                 // A dismissed pane cannot show content or request a fallback from a retired page.
                 if (outcome != PaneOpenResult.Dismissed)
                     documents.ValidateInlinePreviewHandle(handle);
