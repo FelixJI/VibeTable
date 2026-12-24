@@ -346,20 +346,32 @@ public sealed class DocumentBrowseRequestController
                 if (!request.Payload.TryGetProperty("bounds", out var value) ||
                     !HasExactProperties(value, "left", "top", "right", "bottom") ||
                     value.EnumerateObject().Any(field => field.Value.ValueKind != JsonValueKind.Number) ||
-                    value.Deserialize<VibeTable.PreviewHost.PaneBounds>(JsonSerializerOptions.Web) is not { Valid: true } bounds)
+                    value.Deserialize<PaneBounds>(JsonSerializerOptions.Web) is not { Valid: true } bounds)
                 {
                     Reject(request, "预览位置无效。", "BAD_PAYLOAD");
                     return;
                 }
-                shown = await documents.OpenPaneAsync(handle, id, bounds, () =>
+                void EnsureCurrent()
+                {
+                    if (!ReferenceEquals(documents, CurrentWorkspace()))
+                        throw new DocumentFileOperationException("工作区会话已切换。", "DOCUMENT_SESSION_STALE");
+                }
+                void AuthorizeDisplay()
+                {
+                    EnsureCurrent();
+                    documents.ValidateInlinePreviewHandle(handle);
+                }
+                var outcome = await documents.OpenPaneAsync(handle, id, bounds, AuthorizeDisplay, () =>
                 {
                     if (ReferenceEquals(documents, CurrentWorkspace()))
                         _reply.PostNotification("document.actionCompleted",
                             new { entryHandle = handle, action = "preview", paneId = id, paneExited = true });
                 }).ConfigureAwait(false);
-                if (!ReferenceEquals(documents, CurrentWorkspace()))
-                    throw new DocumentFileOperationException("工作区会话已切换。", "DOCUMENT_SESSION_STALE");
-                documents.ValidateInlinePreviewHandle(handle);
+                EnsureCurrent();
+                // A dismissed pane cannot show content or request a fallback from a retired page.
+                if (outcome != PaneOpenResult.Dismissed)
+                    documents.ValidateInlinePreviewHandle(handle);
+                shown = outcome == PaneOpenResult.Shown;
             }
             _reply.PostResponse("document.actionCompleted", request.RequestId,
                 new { entryHandle = handle, action = "preview", paneId = id, shown });

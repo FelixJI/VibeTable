@@ -164,6 +164,216 @@ public sealed class DocumentNativeActionTests
         Assert.IsEmpty(fixture.Calls);
     }
 
+    private sealed class PausedPaneOutput : TextReader
+    {
+        private bool _started;
+        public TaskCompletionSource Granted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource<string?> Ready { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public override Task<string?> ReadLineAsync()
+        {
+            if (!_started)
+            {
+                _started = true;
+                return Task.FromResult<string?>("prepared");
+            }
+            Granted.TrySetResult();
+            return Ready.Task;
+        }
+    }
+
+    [TestMethod]
+    [DataRow("close")]
+    [DataRow("replace")]
+    [DataRow("revoke")]
+    public async Task QueuedDisplayPermissionCannotRevealRetiredFrame(string transition)
+    {
+        using var paused = new PausedPaneOutput();
+        using var commands = new StringWriter();
+        var reveals = new List<int>();
+        var visible = new HashSet<int>();
+        int count = 0;
+        DocumentPreviewFrame Create()
+        {
+            int id = ++count;
+            return new DocumentPreviewFrame(id, show =>
+            {
+                if (show) { reveals.Add(id); visible.Add(id); }
+                else visible.Remove(id);
+                return true;
+            }, () => visible.Remove(id));
+        }
+
+        var pane = new DocumentPreviewPane(_ => Create(), new ShellPreviewHandlerResolver(_ => Guid.NewGuid().ToString()),
+            async (_, token, connect) =>
+            {
+                using var replacement = new StringReader("prepared\nready\n");
+                if (!await connect(count == 1 ? paused : replacement, commands)) return false;
+                await Task.Delay(Timeout.Infinite, token);
+                return true;
+            });
+        using var fixture = new ActionFixture("order.docx", pane);
+        string handle = fixture.Grant("preview", "inlinePreview");
+        var id = Guid.NewGuid();
+        var pending = fixture.PaneAsync(handle, 1, id);
+        await paused.Granted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.AreEqual("show" + Environment.NewLine, commands.ToString());
+        Assert.IsEmpty(reveals);
+        var replacementId = Guid.NewGuid();
+        if (transition == "replace")
+        {
+            var next = await fixture.PaneAsync(handle, 1, replacementId).WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.IsTrue(JsonSerializer.SerializeToElement(next.Payload).GetProperty("shown").GetBoolean());
+        }
+        else if (transition == "close")
+            Assert.AreEqual("document.actionCompleted", (await fixture.ClosePaneAsync(handle, id)).Type);
+        else fixture.RevokePage();
+
+        // Even if the helper reads the queued permit after close, only its
+        // hidden child can now be ready. The parent must never become visible.
+        paused.Ready.TrySetResult("ready");
+        var reply = await pending.WaitAsync(TimeSpan.FromSeconds(5));
+        if (transition == "revoke") Assert.AreEqual("DOCUMENT_HANDLE_INVALID", ErrorCode(reply));
+        else Assert.IsFalse(JsonSerializer.SerializeToElement(reply.Payload).GetProperty("shown").GetBoolean());
+        Assert.IsFalse(reveals.Contains(1));
+        if (transition == "replace")
+        {
+            Assert.IsTrue(visible.SetEquals([2]));
+            await fixture.ClosePaneAsync(handle, replacementId);
+        }
+        Assert.IsEmpty(visible);
+    }
+
+    [TestMethod]
+    [DataRow("replaced")]
+    [DataRow("revoked")]
+    [DataRow("expired")]
+    [DataRow("workspace")]
+    public async Task PreparedPaneRequiresLivePermissionBeforeDisplay(string transition)
+    {
+        var firstStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var prepared = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var firstInput = new StringWriter();
+        using var nextInput = new StringWriter();
+        var resolver = new ShellPreviewHandlerResolver(_ => Guid.NewGuid().ToString("B"));
+        var pane = new DocumentPreviewPane(_ => new DocumentPreviewFrame(1, _ => true, () => { }), resolver, async (_, token, connect) =>
+        {
+            bool first = firstStarted.TrySetResult();
+            if (first) await prepared.Task;
+            using var output = new StringReader("prepared\nready\n");
+            if (!await connect(output, first ? firstInput : nextInput)) return false;
+            await Task.Delay(Timeout.Infinite, token);
+            return true;
+        });
+        var now = DateTimeOffset.UtcNow;
+        using var fixture = new ActionFixture("protocol.pdf", pane, () => now);
+        using var other = new ActionFixture();
+        string handle = fixture.Grant("preview", "inlinePreview");
+        var pending = fixture.PaneAsync(handle, 1);
+        try
+        {
+            await firstStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            switch (transition)
+            {
+                case "replaced":
+                    var next = await fixture.PaneAsync(handle, 1).WaitAsync(TimeSpan.FromSeconds(5));
+                    Assert.AreEqual("document.actionCompleted", next.Type);
+                    Assert.IsTrue(JsonSerializer.SerializeToElement(next.Payload).GetProperty("shown").GetBoolean());
+                    break;
+                case "revoked": fixture.RevokePage(); break;
+                case "expired": now += DocumentCapabilityStore.DefaultTtl; break;
+                case "workspace": fixture.SwitchTo(other); break;
+            }
+        }
+        finally
+        {
+            prepared.TrySetResult();
+        }
+        var reply = await pending.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.AreEqual("", firstInput.ToString(), "The retired child must not receive display permission.");
+        if (transition == "replaced")
+        {
+            Assert.AreEqual("show" + Environment.NewLine, nextInput.ToString());
+            Assert.AreEqual("document.actionCompleted", reply.Type);
+            Assert.IsFalse(JsonSerializer.SerializeToElement(reply.Payload).GetProperty("shown").GetBoolean());
+            return;
+        }
+        Assert.AreEqual(transition switch
+        {
+            "workspace" => "DOCUMENT_SESSION_STALE",
+            "expired" => "DOCUMENT_HANDLE_EXPIRED",
+            _ => "DOCUMENT_HANDLE_INVALID",
+        }, ErrorCode(reply));
+    }
+
+    [TestMethod]
+    [DataRow("dismiss")]
+    [DataRow("otherPane")]
+    [DataRow("rotateEpoch")]
+    [DataRow("dismissThenRotate")]
+    [DataRow("expired")]
+    [DataRow("switchWorkspace")]
+    [DataRow("unavailable")]
+    public async Task PendingPreviewDistinguishesDismissalFromRevokedAccess(string transition)
+    {
+        var resolving = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var resume = new ManualResetEventSlim();
+        var resolver = new ShellPreviewHandlerResolver(_ =>
+        {
+            resolving.TrySetResult();
+            resume.Wait(TimeSpan.FromSeconds(15));
+            return null;
+        });
+        var now = DateTimeOffset.UtcNow;
+        using var fixture = new ActionFixture("protocol.pdf", new DocumentPreviewPane(_ => null, resolver), () => now);
+        using var next = new ActionFixture();
+        var handle = fixture.Grant("preview", "inlinePreview");
+        var id = Guid.NewGuid();
+        var pending = fixture.PaneAsync(handle, 1, id);
+        try
+        {
+            await resolving.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            if (transition == "rotateEpoch")
+                fixture.Controller.RotateCapabilityEpoch();
+            else if (transition != "unavailable")
+            {
+                var close = await fixture.ClosePaneAsync(handle, transition == "otherPane" ? Guid.NewGuid() : id);
+                Assert.AreEqual("document.actionCompleted", close.Type);
+                if (transition == "expired") now += DocumentCapabilityStore.DefaultTtl;
+                else fixture.RevokePage();
+                if (transition == "switchWorkspace") fixture.SwitchTo(next);
+                if (transition == "dismissThenRotate") fixture.Controller.RotateCapabilityEpoch();
+            }
+        }
+        finally
+        {
+            resume.Set();
+        }
+        var reply = await pending.WaitAsync(TimeSpan.FromSeconds(5));
+        if (transition is "otherPane" or "rotateEpoch" or "dismissThenRotate")
+        {
+            Assert.AreEqual("DOCUMENT_HANDLE_INVALID", ErrorCode(reply));
+            return;
+        }
+        if (transition == "expired")
+        {
+            Assert.AreEqual("DOCUMENT_HANDLE_EXPIRED", ErrorCode(reply));
+            return;
+        }
+        if (transition == "switchWorkspace")
+        {
+            Assert.AreEqual("DOCUMENT_SESSION_STALE", ErrorCode(reply));
+            return;
+        }
+        Assert.AreEqual("document.actionCompleted", reply.Type);
+        var payload = JsonSerializer.SerializeToElement(reply.Payload);
+        Assert.AreEqual(id, payload.GetProperty("paneId").GetGuid());
+        Assert.IsFalse(payload.GetProperty("shown").GetBoolean());
+        Assert.IsFalse(payload.TryGetProperty("preview", out _));
+        if (transition == "dismiss")
+            Assert.AreEqual("DOCUMENT_HANDLE_INVALID", ErrorCode(await fixture.PaneAsync(handle, 1)));
+    }
+
     private static string? ErrorCode(FakeWebReplySink.Reply reply)
     {
         Assert.AreEqual("operation.failed", reply.Type);
@@ -176,14 +386,16 @@ public sealed class DocumentNativeActionTests
         private readonly string _root = System.IO.Path.Combine(System.IO.Path.GetTempPath(),
             "vibetable-native-doc-" + Guid.NewGuid().ToString("N"));
         private readonly Guid _workspace = Guid.NewGuid();
-        private readonly DocumentCapabilityStore _capabilities = new();
+        private readonly DocumentCapabilityStore _capabilities;
         private readonly FakeWebReplySink _sink = new();
         private readonly HttpClientHandler _transport = new();
         private readonly WorkspaceV2HttpGateway _gateway;
         private readonly WorkspaceDocumentOsAdapter _adapter;
 
-        internal ActionFixture(string fileName = "local.txt")
+        internal ActionFixture(string fileName = "local.txt", DocumentPreviewPane? pane = null,
+            Func<DateTimeOffset>? clock = null)
         {
+            _capabilities = new DocumentCapabilityStore(clock);
             string files = Directory.CreateDirectory(System.IO.Path.Combine(_root, "files")).FullName;
             Path = System.IO.Path.Combine(files, fileName);
             File.WriteAllText(Path, "test file");
@@ -192,7 +404,7 @@ public sealed class DocumentNativeActionTests
                 _transport);
             var binding = new WorkspaceDocumentBinding(_workspace, 1, true, _root, _gateway, []);
             _adapter = new WorkspaceDocumentOsAdapter(() => binding, _capabilities, _shell, _shell,
-                new WindowsLocalDocumentFilePicker());
+                new WindowsLocalDocumentFilePicker(), null, null, null, pane: pane);
             Controller = new DocumentBrowseRequestController(_sink);
             Controller.SetWorkspace(_adapter);
         }
@@ -200,15 +412,26 @@ public sealed class DocumentNativeActionTests
         internal string Path { get; }
         internal List<(string Action, string Path)> Calls => _shell.Calls;
         internal DocumentBrowseRequestController Controller { get; }
-        internal string Grant(string action) =>
-            _capabilities.Issue(_workspace, 1, Guid.NewGuid(), System.IO.Path.GetFileName(Path), null, [action]);
+        internal string Grant(params string[] actions) =>
+            _capabilities.Issue(_workspace, 1, Guid.NewGuid(), System.IO.Path.GetFileName(Path), null, actions);
 
-        internal async Task<FakeWebReplySink.Reply> PaneAsync(string handle, double right)
+        internal void RevokePage() => _capabilities.RevokeAll();
+        internal void SwitchTo(ActionFixture next) => Controller.SetWorkspace(next._adapter);
+
+        internal async Task<FakeWebReplySink.Reply> ClosePaneAsync(string handle, Guid paneId)
+        {
+            string id = Guid.NewGuid().ToString();
+            var payload = JsonSerializer.SerializeToElement(new { entryHandle = handle, mode = "paneClose", paneId });
+            await Controller.DispatchAsync(new RoutedWebRequest("document.previewRequested", id, payload, "{}"));
+            return _sink.Replies.Single(reply => reply.RequestId == id);
+        }
+
+        internal async Task<FakeWebReplySink.Reply> PaneAsync(string handle, double right, Guid? paneId = null)
         {
             string id = Guid.NewGuid().ToString();
             var payload = JsonSerializer.SerializeToElement(new
             {
-                entryHandle = handle, mode = "pane", paneId = Guid.NewGuid(),
+                entryHandle = handle, mode = "pane", paneId = paneId ?? Guid.NewGuid(),
                 bounds = new { left = 0.5, top = 0.2, right, bottom = 1 }
             });
             await Controller.DispatchAsync(new RoutedWebRequest("document.previewRequested", id, payload, "{}"));

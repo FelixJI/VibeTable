@@ -872,7 +872,9 @@ public partial class MainWindow : Window
             new OpenXmlDocumentDiffEngine(),
             Path.Combine(_productDataRoot, "document-diff"),
             Path.Combine(AppContext.BaseDirectory, "resources", "document-diff", "VibeTable.DocumentDiff.Worker.exe"),
-            new DocumentPreviewPane(() => Dispatcher.Invoke(() => AppWebView.IsVisible ? AppWebView.Handle : 0)));
+            new DocumentPreviewPane(
+                bounds => AppWebView.IsVisible ? DocumentPreviewFrame.Create(AppWebView.Handle, bounds) : null,
+                owner: Dispatcher));
         _tableComposition.Dispatcher.SetDocumentWorkspace(_documentWorkspace);
         _configuredProductBinding = binding;
         _authorityTransition.Transition(

@@ -199,17 +199,25 @@ public sealed class WorkspaceDocumentOsAdapter : IWorkspaceDocumentCommands, IDi
     public void OpenWith(string handle)
         => _actions.OpenWith(ResolveExisting(handle, "open"));
 
-    internal Task<bool> OpenPaneAsync(string handle, Guid id, VibeTable.PreviewHost.PaneBounds bounds,
-        Action unexpectedExit)
+    internal async Task<PaneOpenResult> OpenPaneAsync(string handle, Guid id, PaneBounds bounds,
+        Action authorizeDisplay, Action unexpectedExit)
     {
         string path = ResolveExisting(handle, "preview");
-        ValidateInlinePreviewHandle(handle);
+        var grant = Resolve(handle, "inlinePreview", RequireBinding());
         // Active web content remains inert on selection. It requires an explicit system preview.
         if (Pane is null || Path.GetExtension(path).ToLowerInvariant() is not
             (".docx" or ".xlsx" or ".pptx" or ".doc" or ".xls" or ".ppt" or ".pdf" or ".rtf"
              or ".png" or ".jpg" or ".jpeg" or ".bmp" or ".tif" or ".tiff"))
-            return Task.FromResult(false);
-        return Pane.OpenAsync(id, path, bounds, unexpectedExit);
+            return PaneOpenResult.Unavailable;
+        var result = await Pane.OpenAsync(id, path, bounds, authorizeDisplay, unexpectedExit).ConfigureAwait(false);
+        if (result == PaneOpenResult.Dismissed)
+        {
+            var binding = _bindingProvider();
+            if (_disposed || binding is null ||
+                !_capabilities.IsSessionCurrent(grant, binding.WorkspaceId, binding.SessionEpoch))
+                return PaneOpenResult.Unavailable;
+        }
+        return result;
     }
 
     public void Preview(string handle)
