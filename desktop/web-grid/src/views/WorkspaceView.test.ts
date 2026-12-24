@@ -5436,11 +5436,11 @@ describe("WorkspaceView", () => {
       schemaRevision: "s", permissionRevision: "p", capabilityHash: "c", lookupRevision: "l" });
     useRelationLookupStore().schema = schema(initialTable);
     const viewQuery = useViewQueryStore();
-    async function present(collection: string) {
+    async function present(collection: string, presets: PresetEntry[] = []) {
       await flushPromises();
       const preset = posted.filter(item => item.type === "preset.list").at(-1)!;
       const layout = posted.filter(item => item.type === "gridState.get").at(-1)!;
-      emit({ type: "preset.list", requestId: preset.requestId, payload: { collection, presets: [] } });
+      emit({ type: "preset.list", requestId: preset.requestId, payload: { collection, presets } });
       emit({ type: "gridState.get", requestId: layout.requestId, payload: { state: null, revision: null, conflict: false } });
       await flushPromises();
     }
@@ -5489,6 +5489,15 @@ describe("WorkspaceView", () => {
       expect(posted.filter(message => message.type === "table.selected")).toHaveLength(selectsBeforeClick);
     } else {
       useRelationLookupStore().schema = schema("customers");
+      if (restoreView) {
+        const rows = [{ rowKey: "A", name: "A" }, { rowKey: "target-row", name: "B" }, { rowKey: "C", name: "C" }];
+        emit({ type: "table.datasetReady", payload: { table: "customers", columns, revision,
+          rows, offset: 0, limit: 500, totalRows: rows.length, mode: "remote" } });
+        await present("customers", [{
+          id: "only-c", collection: "customers", name: "仅 C", scope: "personal", revision: "p", emittedEvents: [],
+          view: { layout: "table", filters: [], sorts: [], search: "C", visibleFields: ["name"], isDefault: true },
+        }]);
+      }
     }
     await flushPromises();
     const request = posted.filter(message => message.type === "table.queryRequested" && message.requestId).at(-1)!;
@@ -5546,6 +5555,65 @@ describe("WorkspaceView", () => {
     await loaded(next, "next-row");
     expect(panel.props("row")).toMatchObject({ rowKey: "next-row" });
     expect(toolbar.props("recordDocumentsEnabled")).toBe(true);
+  });
+
+  it.each(["failure", "exit"])("reapplies the interrupted default filter after first cross-table file lookup %s", async outcome => {
+    const { wrapper, emit, posted, request, columns, revision } = await startFileReference("orders", true);
+    const queries = () => posted.filter(item => item.type === "table.queryRequested");
+    const guarded = () => wrapper.getComponent(DataSourceViewBar).props("exportDisabled");
+    const exit = '[data-testid="document-reference-exit"]';
+    expect(queries()).toHaveLength(2);
+    expect(queries()[0]?.requestId).toBeFalsy();
+    expect(queries()[0]?.payload).toMatchObject({ query: { keyword: "C", limit: 500 } });
+    const page = { table: "customers", columns, revision, offset: 0, totalRows: 1, mode: "remote" as const };
+    if (outcome === "exit") {
+      await wrapper.get(exit).trigger("click");
+      emit({ type: "table.pageLoaded", requestId: request.requestId, payload: {
+        ...page, rows: [{ rowKey: "target-row", name: "B" }], limit: 1,
+      } });
+    } else {
+      emit({ type: "operation.failed", requestId: request.requestId, payload: {
+        operation: "query", code: "BACKEND_UNAVAILABLE", message: "读取失败",
+      } });
+    }
+    await flushPromises();
+    expect(guarded()).toBe(true);
+    expect(queries()).toHaveLength(3);
+    const restore = queries()[2]!;
+    expect(restore.requestId).toBeTruthy();
+    expect(restore.payload).toEqual(queries()[0]?.payload);
+    const grid = wrapper.getComponent(GridHost);
+    expect(grid.attributes("inert")).toBeDefined();
+    grid.vm.$emit("selectionChange", { scope: "row", rowKey: "A" });
+    await flushPromises();
+    expect(wrapper.getComponent(AppToolbar).props("recordDocumentsEnabled")).toBe(false);
+    expect(wrapper.getComponent(ContentRecordPanel).props("row")).toBeNull();
+    emit({ type: "table.pageLoaded", requestId: restore.requestId, payload: {
+      ...page, rows: [{ rowKey: "C", name: "C" }], limit: 500,
+    } });
+    await flushPromises();
+    expect(useTableStore().allRows.map(row => row.rowKey)).toEqual(["C"]);
+    expect(grid.attributes("inert")).toBeUndefined();
+    expect(wrapper.find(exit).exists()).toBe(false);
+    expect(guarded()).toBe(false);
+    grid.vm.$emit("selectionChange", { scope: "row", rowKey: "C" });
+    await flushPromises();
+    expect(wrapper.getComponent(ContentRecordPanel).props("row")).toMatchObject({ rowKey: "C" });
+  });
+
+  it("keeps a confirmed ordinary page after an unsuccessful first file lookup", async () => {
+    const { wrapper, emit, posted, request } = await startFileReference("customers");
+    const count = () => posted.filter(item => item.type === "table.queryRequested").length;
+    const before = count();
+    emit({ type: "operation.failed", requestId: request.requestId, payload: {
+      operation: "query", code: "BACKEND_UNAVAILABLE", message: "读取失败",
+    } });
+    await flushPromises();
+    expect(count()).toBe(before);
+    expect(wrapper.getComponent(DataSourceViewBar).props("exportDisabled")).toBe(false);
+    wrapper.getComponent(GridHost).vm.$emit("selectionChange", { scope: "row", rowKey: "ordinary-row" });
+    await flushPromises();
+    expect(wrapper.getComponent(ContentRecordPanel).props("row")).toMatchObject({ rowKey: "ordinary-row" });
   });
 
   it("retires a cross-table lookup target on sort even when following a file reference", async () => {
