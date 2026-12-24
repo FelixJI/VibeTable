@@ -184,9 +184,9 @@ func TestReferenceScopePrecedesPaginationAndTracksLinkChanges(t *testing.T) {
 	}
 	revision := int64(7)
 	reads := 0
-	read := func() (map[string]bool, int64, error) {
+	read := func() (DocumentReferences, error) {
 		reads++
-		return linked, revision, nil
+		return DocumentReferences{Linked: linked, Revision: revision}, nil
 	}
 	request := DocumentQueryRequest{
 		Folder: stringRef("documents"), Logic: "or", Limit: 100,
@@ -202,7 +202,7 @@ func TestReferenceScopePrecedesPaginationAndTracksLinkChanges(t *testing.T) {
 		return result
 	}
 	all := query()
-	if reads != 0 || len(all.Documents) != 100 || all.NextCursor == nil {
+	if reads != 0 || all.RecordSummary != nil || len(all.Documents) != 100 || all.NextCursor == nil {
 		t.Fatal("ordinary paging consulted references or returned an incomplete page")
 	}
 	request.ReferenceState = stringRef("linked")
@@ -240,23 +240,93 @@ func TestReferenceScopePrecedesPaginationAndTracksLinkChanges(t *testing.T) {
 	}
 }
 
+func TestRecordScopePagesUseWholeQueryAndBindTheRecordSnapshot(t *testing.T) {
+	service := newHistoryFixture(t).service
+	service.documents = revisionTrees(207, 1)
+	linked := make(map[string]bool)
+	for i := 101; i < 207; i++ {
+		linked[fmt.Sprintf("document-%05d", i)] = true
+	}
+	other := service.documents["document-00206"]
+	other.RelativePath = "other/outside.txt"
+	service.documents[other.DocumentID] = other
+
+	summary := RecordDocumentSummary{MatchedRecords: 501, LinkedRecords: 2, DocumentCount: len(linked)}
+	version := RecordQueryVersion{Schema: "s1", Data: 7, ClockPeriod: "period-1"}
+	snapshot := DocumentReferences{Linked: linked, Revision: 4, RecordVersion: version, Summary: &summary}
+	reads := 0
+	read := func() (DocumentReferences, error) {
+		reads++
+		return snapshot, nil
+	}
+	request := DocumentQueryRequest{
+		RecordScope: []byte(`{"tableId":"orders","keyword":"north","filters":[]}`),
+		Folder:      stringRef("documents"), Logic: "or", Limit: 100,
+		Filters: []DocumentFilter{{Field: "sizeBytes", Operator: "lte", Value: 199}, {Field: "sizeBytes", Operator: "gt", Value: 200}},
+		Sort:    []DocumentSort{{Field: "documentId", Direction: "asc"}},
+	}
+	var got []string
+	for pageIndex, count := range []int{100, 4} {
+		page, err := service.QueryDocumentsWithReferences(request, read)
+		if err != nil || page.RecordSummary == nil || *page.RecordSummary != summary ||
+			len(page.Documents) != count || reads != pageIndex+1 || (page.NextCursor == nil) != (pageIndex == 1) {
+			t.Fatalf("page %d: %d documents, summary %+v, reads %d, %v", pageIndex, len(page.Documents), page.RecordSummary, reads, err)
+		}
+		for _, d := range page.Documents {
+			got = append(got, d.DocumentID)
+		}
+		if pageIndex == 0 {
+			request.Cursor = page.NextCursor
+		}
+	}
+	for i, id := range got {
+		want := i + 101
+		if want >= 200 {
+			want++
+		}
+		if id != fmt.Sprintf("document-%05d", want) {
+			t.Fatalf("unexpected scoped original %d: %s", i, id)
+		}
+	}
+	changed := request
+	changed.RecordScope = []byte(`{"tableId":"orders","keyword":"south","filters":[]}`)
+	if _, err := service.QueryDocumentsWithReferences(changed, read); !errors.Is(err, ErrDocumentQueryInvalid) {
+		t.Fatalf("cursor crossed business predicates: %v", err)
+	}
+	for _, next := range []RecordQueryVersion{
+		{Schema: "s2", Data: 7, ClockPeriod: "period-1"},
+		{Schema: "s1", Data: 8, ClockPeriod: "period-1"},
+		{Schema: "s1", Data: 7, ClockPeriod: "period-2"},
+	} {
+		snapshot.RecordVersion = next
+		if _, err := service.QueryDocumentsWithReferences(request, read); !errors.Is(err, ErrDocumentCursorStale) {
+			t.Fatalf("changed table snapshot %+v: %v", next, err)
+		}
+	}
+	snapshot.RecordVersion = version
+	snapshot.Revision++
+	if _, err := service.QueryDocumentsWithReferences(request, read); !errors.Is(err, ErrDocumentCursorStale) {
+		t.Fatalf("changed links: %v", err)
+	}
+}
+
 func TestReferenceScopeRejectsHistoryChangedDuringLinkRead(t *testing.T) {
 	fixture := newHistoryFixture(t)
 	request := DocumentQueryRequest{Logic: "and", Limit: 10, ReferenceState: stringRef("unlinked")}
 	// The captured link set predates this new document. Neither that snapshot
 	// nor the next one should report the new, now-linked document as unlinked.
-	_, err := fixture.service.QueryDocumentsWithReferences(request, func() (map[string]bool, int64, error) {
+	_, err := fixture.service.QueryDocumentsWithReferences(request, func() (DocumentReferences, error) {
 		_, saveErr := fixture.save(context.Background(), SaveRequest{
 			Token: fixture.token, DocumentID: testDocumentOne, Path: "incoming/one.txt",
 			Kind: RevisionFormal, Content: []byte("new"),
 		})
-		return map[string]bool{}, 0, saveErr
+		return DocumentReferences{Linked: map[string]bool{}}, saveErr
 	})
 	if !errors.Is(err, ErrDocumentCursorStale) {
 		t.Fatalf("mixed link and history snapshots: %v", err)
 	}
-	result, err := fixture.service.QueryDocumentsWithReferences(request, func() (map[string]bool, int64, error) {
-		return map[string]bool{testDocumentOne: true}, 1, nil
+	result, err := fixture.service.QueryDocumentsWithReferences(request, func() (DocumentReferences, error) {
+		return DocumentReferences{Linked: map[string]bool{testDocumentOne: true}, Revision: 1}, nil
 	})
 	if err != nil || len(result.Documents) != 0 {
 		t.Fatalf("fresh unlinked page: %#v, %v", result, err)
@@ -270,9 +340,9 @@ func TestReferenceScopeNeverTreatsUnavailableLinksAsEmpty(t *testing.T) {
 	if _, err := service.QueryDocuments(request); !errors.Is(err, ErrDocumentReferencesUnavailable) {
 		t.Fatalf("missing reference source: %v", err)
 	}
-	for _, read := range []func() (map[string]bool, int64, error){
-		func() (map[string]bool, int64, error) { return nil, 0, nil },
-		func() (map[string]bool, int64, error) { return nil, 0, context.Canceled },
+	for _, read := range []func() (DocumentReferences, error){
+		func() (DocumentReferences, error) { return DocumentReferences{}, nil },
+		func() (DocumentReferences, error) { return DocumentReferences{}, context.Canceled },
 	} {
 		if page, err := service.QueryDocumentsWithReferences(request, read); err == nil || len(page.Documents) != 0 {
 			t.Fatalf("unavailable references: %#v, %v", page, err)

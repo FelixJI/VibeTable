@@ -1,5 +1,6 @@
 import type { RecordDocumentLinkByDocumentRequest } from "@/contracts/generated/workbench";
 import type { FileDocumentFilter, FileDocumentQuery } from "@/contracts/workspaceV2Bridge";
+import type { RecordFileSource } from "./recordFileSource";
 import type { InspectorTab } from "@/stores/documentWorkspaceStore";
 
 export type ReferenceVersionScope = Exclude<RecordDocumentLinkByDocumentRequest["versionScope"], "all" | null | undefined>;
@@ -35,6 +36,7 @@ export interface FileListSettings {
 }
 
 export interface FileReferenceOrigin extends FileListSettings {
+  readonly recordSource?: RecordFileSource;
   readonly page: ReferencePageAnchor;
   readonly tab: InspectorTab;
   readonly location: { readonly revisionId: string | null; readonly material: boolean } | null;

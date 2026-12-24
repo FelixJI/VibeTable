@@ -8,8 +8,8 @@ import { useDocumentWorkspaceStore } from "@/stores/documentWorkspaceStore";
 import { registerWorkspaceEpochReset } from "@/stores/workspaceSessionStore";
 import type {
   DocumentBridgeScope as DocumentWorkspaceScope,
+  DocumentListQuery,
   DocumentListRequestedPayload,
-  FileDocumentQuery,
 } from "@/contracts";
 import { useWorkspaceProtectionStore } from "@/stores/workspaceProtectionStore";
 import { useHostBridge } from "./bridgeContext";
@@ -42,7 +42,7 @@ export type DocumentWorkspaceIntent =
   | { readonly type: "document.relinkRequested"; readonly handle: string };
 
 export interface DocumentWorkspaceService {
-  list(scope: DocumentWorkspaceScope, query?: FileDocumentQuery): void;
+  list(scope: DocumentWorkspaceScope, query?: DocumentListQuery): void;
   importFiles(scope: DocumentWorkspaceScope, mode?: "folder", folder?: string): void;
   externalDrop(scope: DocumentWorkspaceScope, files: readonly File[], folder?: string): void;
   dragOut(handle: string): void;
@@ -114,7 +114,7 @@ export function useDocumentWorkspaceService(): {
   const bridge = useHostBridge();
   const store = useDocumentWorkspaceStore();
   let lastScope: DocumentWorkspaceScope = { kind: "global" };
-  let lastListQuery: FileDocumentQuery | null = null;
+  let lastListQuery: DocumentListQuery | null = null;
   let listGeneration = 0;
   let lastListTerm = "";
   let previewGeneration = 0;
@@ -185,21 +185,40 @@ export function useDocumentWorkspaceService(): {
     isCurrent: () => boolean,
   ) {
     let query = intent.query;
-    let revision: number | undefined;
+    const scoped = query.recordScope !== undefined;
+    const appending = scoped && query.cursor !== null;
+    const previous = appending ? store.entries : [];
+    let revision = appending ? store.topologyRevision : null;
+    let summary = appending ? store.recordSummary : null;
     const entries: DocumentEntry[] = [];
     for (let page = 1; ; page++) {
       const raw = await bridge.request(intent.type, { scope: intent.scope, authority: "workspace", query });
       if (!isCurrent()) return null;
-      const payload = parseDocumentPage(raw);
-      if (!payload || (revision !== undefined && revision !== payload.topologyRevision)) {
+      const payload = parseDocumentPage(raw, scoped);
+      if (!payload || (revision !== null && revision !== payload.topologyRevision)) {
         throw new Error(t("files.list.invalid"));
       }
-      if (pages === 1) return payload;
+      if (payload.recordSummary) {
+        // Counts cover the table scope before file filters, so a filtered
+        // last page can legitimately stop short of the document count.
+        const count = previous.length + entries.length + payload.entries.length;
+        const current = payload.recordSummary;
+        if ((summary && (summary.matchedRecords !== current.matchedRecords
+          || summary.linkedRecords !== current.linkedRecords || summary.documentCount !== current.documentCount))
+          || count > current.documentCount
+          || (payload.nextCursor && (count === current.documentCount || payload.nextCursor === query.cursor))
+          || (!payload.entries.length && (query.cursor || payload.nextCursor))) {
+          throw new Error(t("files.list.invalid"));
+        }
+        summary = current;
+      }
+      if (pages === 1 && !appending) return payload;
       revision = payload.topologyRevision;
       entries.push(...payload.entries);
       if (!payload.nextCursor || page >= pages) {
-        if (new Set(entries.map(item => item.documentId)).size !== entries.length
-          || new Set(entries.map(item => item.entryHandle)).size !== entries.length) {
+        const combined = appending ? [...previous, ...entries] : entries;
+        if (new Set(combined.map(item => item.documentId)).size !== combined.length
+          || new Set(combined.map(item => item.entryHandle)).size !== combined.length) {
           throw new Error(t("files.list.invalid"));
         }
         return { ...payload, entries };
@@ -223,31 +242,43 @@ export function useDocumentWorkspaceService(): {
       switch (intent.type) {
         case "document.listRequested": {
           const generation = ++listGeneration;
-          const referenceScopeChanged = (lastListQuery?.referenceState ?? null) !== (intent.query.referenceState ?? null);
-          lastScope = intent.scope;
-          lastListQuery = intent.query;
+          // Keep the applied predicate independent of subsequent edits to
+          // nested table filters, including values held in reactive arrays.
+          const query = intent.query.recordScope === undefined ? intent.query
+            : JSON.parse(JSON.stringify(intent.query)) as DocumentListQuery;
+          const scopeChanged = (lastListQuery?.referenceState ?? null) !== (query.referenceState ?? null)
+            || JSON.stringify(lastListQuery?.recordScope) !== JSON.stringify(query.recordScope);
+          const invalidContinuation = query.cursor !== null && (lastListQuery?.recordScope || query.recordScope)
+            && (!store.recordSummary || store.nextCursor !== query.cursor || intent.scope.kind !== "global"
+              || lastScope.kind !== "global" || JSON.stringify({ ...lastListQuery, cursor: query.cursor }) !== JSON.stringify(query));
           const term = store.query.trim();
-          lastListTerm = term;
+          // A mismatched continuation must not turn a retry into a global list.
+          if (!invalidContinuation || !lastListQuery?.recordScope) {
+            lastScope = intent.scope;
+            lastListQuery = query;
+            lastListTerm = term;
+          }
           const isCurrent = () => generation === listGeneration && term === store.query.trim();
           const continuingLoad = store.listPhase === "loading";
-          if (referenceScopeChanged || !continuingLoad) {
+          if (scopeChanged || !continuingLoad) {
             // A filtered return can continue by document ID. Clear stale grants
             // without undoing the view's decision to keep a partial import.
-            store.beginLoad({ clearPage: referenceScopeChanged, continueLookup: continuingLoad });
+            store.beginLoad({ clearPage: scopeChanged, continueLookup: continuingLoad });
           }
-          if (intent.query.cursor === null) {
+          if (query.cursor === null) {
             store.nextCursor = null;
             if (intent.scope.kind === "global" && store.entries.length > 0) store.renewingGrants = true;
           }
           const pages = preserveSelection && intent.scope.kind === "global" && store.selectedHandles.length
-            && intent.query.limit > 0 ? Math.max(1, Math.ceil(store.entries.length / intent.query.limit)) : 1;
+            && query.limit > 0 ? Math.max(1, Math.ceil(store.entries.length / query.limit)) : 1;
           let payload;
           store.listPending = true;
           try {
-            payload = await readList(intent, pages, isCurrent);
+            if (invalidContinuation) throw new Error(t("files.list.invalid"));
+            payload = await readList({ ...intent, query }, pages, isCurrent);
           } catch (error) {
             if (isCurrent()) {
-              if (pages > 1 || intent.query.referenceState) {
+              if (pages > 1 || query.referenceState || query.recordScope || invalidContinuation) {
                 // Discard the invalid page without losing an import error reported during this read.
                 store.beginLoad({ clearPage: true, continueLookup: true });
               }
@@ -262,8 +293,9 @@ export function useDocumentWorkspaceService(): {
             payload.entries,
             payload.nextCursor,
             payload.topologyRevision,
-            intent.query.cursor !== null,
+            query.cursor !== null,
             preserveSelection,
+            payload.recordSummary,
           );
           return;
         }
@@ -447,16 +479,17 @@ export function useDocumentWorkspaceService(): {
 export function defaultDocumentQuery(
   search = "",
   cursor: string | null = null,
-  options?: Pick<FileDocumentQuery, "logic" | "filters" | "folder" | "referenceState">,
-): FileDocumentQuery {
+  options?: Partial<Pick<DocumentListQuery, "logic" | "filters" | "folder" | "referenceState" | "recordScope">>,
+): DocumentListQuery {
   const needle = search.trim();
-  const filters: FileDocumentQuery["filters"] = [
+  const filters: DocumentListQuery["filters"] = [
     ...(needle ? [{ field: "displayName" as const, operator: "contains" as const, value: needle }] : []),
     ...(options?.filters ?? []),
   ];
   return {
     ...(options?.folder != null ? { folder: options.folder } : {}),
     ...(options?.referenceState != null ? { referenceState: options.referenceState } : {}),
+    ...(options?.recordScope !== undefined ? { recordScope: options.recordScope } : {}),
     logic: options?.logic ?? "and",
     filters: filters.length ? filters : [{ field: "status", operator: "eq", value: "active" }],
     sort: [{ field: "effectiveRevisionCreatedAt", direction: "desc" }],

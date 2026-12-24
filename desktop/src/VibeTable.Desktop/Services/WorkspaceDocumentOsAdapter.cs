@@ -9,11 +9,12 @@ namespace VibeTable.Desktop.Services;
 /// <summary>
 /// Native file-system adapter for documents owned by the active workspace-v2
 /// Sidecar. It keeps no document topology: every UUID/path pair is obtained
-/// from fileHistory.queryDocuments and wrapped in an expiring session handle.
+/// from a Sidecar document query and wrapped in an expiring session handle.
 /// </summary>
 public sealed class WorkspaceDocumentOsAdapter : IWorkspaceDocumentCommands, IDisposable
 {
     public const string QueryDocumentsMethod = "fileHistory.queryDocuments";
+    public const string QueryRecordDocumentsMethod = "fileHistory.queryRecordDocuments";
     public const string ImportDocumentMethod = "fileHistory.import";
     public const string RelinkDocumentMethod = "fileHistory.relink";
     public const string MaterializeDiffPairMethod =
@@ -147,7 +148,8 @@ public sealed class WorkspaceDocumentOsAdapter : IWorkspaceDocumentCommands, IDi
                 null,
                 entries,
                 documents.NextCursor,
-                documents.TopologyRevision);
+                documents.TopologyRevision,
+                documents.RecordSummary);
         }
         finally
         {
@@ -908,9 +910,9 @@ public sealed class WorkspaceDocumentOsAdapter : IWorkspaceDocumentCommands, IDi
         DocumentQueryInput query,
         CancellationToken cancellationToken)
     {
-        if (!binding.RpcMethods.Contains(
-                QueryDocumentsMethod,
-                StringComparer.Ordinal))
+        bool scoped = query.RecordScope is not null;
+        string method = scoped ? QueryRecordDocumentsMethod : QueryDocumentsMethod;
+        if (!binding.RpcMethods.Contains(method, StringComparer.Ordinal))
             throw new DocumentFileOperationException(
                 "当前 Sidecar 未提供文档列表能力。",
                 "DOCUMENT_LIST_UNAVAILABLE");
@@ -927,7 +929,7 @@ public sealed class WorkspaceDocumentOsAdapter : IWorkspaceDocumentCommands, IDi
         JsonElement parameters = JsonSerializer.SerializeToElement(query);
         WorkspaceV2ForwardResult response = await binding.Gateway.ForwardAsync(
             requestId,
-            QueryDocumentsMethod,
+            method,
             wire,
             parameters,
             pathGrant: null,
@@ -939,13 +941,19 @@ public sealed class WorkspaceDocumentOsAdapter : IWorkspaceDocumentCommands, IDi
                 response.Error.Code);
         JsonElement result = response.Result
             ?? throw InvalidList();
-        RequireExactProperties(result, "documents", "nextCursor", "topologyRevision");
+        if (scoped)
+            RequireExactProperties(result, "documents", "nextCursor", "topologyRevision", "recordSummary");
+        else
+            RequireExactProperties(result, "documents", "nextCursor", "topologyRevision");
         JsonElement source = result.GetProperty("documents");
         if (source.ValueKind != JsonValueKind.Array || source.GetArrayLength() > 500 ||
             result.GetProperty("topologyRevision").ValueKind != JsonValueKind.Number ||
             !result.GetProperty("topologyRevision").TryGetUInt64(out ulong topologyRevision))
             throw InvalidList();
 
+        DocumentRecordSummary? summary = scoped
+            ? ReadRecordSummary(result.GetProperty("recordSummary"), source.GetArrayLength())
+            : null;
         var documents = new List<FileDocumentSummaryV2>(source.GetArrayLength());
         foreach (JsonElement item in source.EnumerateArray())
         {
@@ -969,7 +977,27 @@ public sealed class WorkspaceDocumentOsAdapter : IWorkspaceDocumentCommands, IDi
             JsonValueKind.String => cursorValue.GetString(),
             _ => throw InvalidList(),
         };
-        return new DocumentQueryPage(documents, nextCursor, topologyRevision);
+        return new DocumentQueryPage(documents, nextCursor, topologyRevision, summary);
+    }
+
+    private static DocumentRecordSummary ReadRecordSummary(JsonElement value, int pageSize)
+    {
+        RequireExactProperties(value, "matchedRecords", "linkedRecords", "documentCount");
+        ulong Count(string name)
+        {
+            JsonElement property = value.GetProperty(name);
+            return property.ValueKind == JsonValueKind.Number && property.TryGetUInt64(out ulong count)
+                ? count
+                : throw InvalidList();
+        }
+
+        ulong matched = Count("matchedRecords");
+        ulong linked = Count("linkedRecords");
+        ulong documents = Count("documentCount");
+        // The summary covers the whole table scope, before file filters and pagination.
+        if (linked > matched || (linked == 0) != (documents == 0) || (ulong)pageSize > documents)
+            throw InvalidList();
+        return new DocumentRecordSummary(matched, linked, documents);
     }
 
     private DocumentBridgeEntry CreateEntry(
@@ -1448,12 +1476,20 @@ public sealed record DocumentListPayload(
     string? ItemId,
     IReadOnlyList<DocumentBridgeEntry> Entries,
     string? NextCursor,
-    ulong TopologyRevision);
+    ulong TopologyRevision,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    DocumentRecordSummary? RecordSummary = null);
+
+public sealed record DocumentRecordSummary(
+    ulong MatchedRecords,
+    ulong LinkedRecords,
+    ulong DocumentCount);
 
 internal sealed record DocumentQueryPage(
     IReadOnlyList<FileDocumentSummaryV2> Documents,
     string? NextCursor,
-    ulong TopologyRevision);
+    ulong TopologyRevision,
+    DocumentRecordSummary? RecordSummary);
 
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record DocumentFilterInput
@@ -1479,13 +1515,45 @@ public sealed record DocumentSortInput
 }
 
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+public sealed record DocumentRecordScopeInput
+{
+    [JsonPropertyName("tableId")]
+    public required string TableId { get; init; }
+
+    [JsonPropertyName("keyword")]
+    public required string Keyword { get; init; }
+
+    // Preserve recursive expressions and typed values for the Sidecar table query compiler.
+    [JsonPropertyName("filters")]
+    public required IReadOnlyList<JsonElement> Filters { get; init; }
+}
+
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record DocumentQueryInput
 {
     [JsonPropertyName("folder")]
     public string? Folder { get; init; }
 
     [JsonPropertyName("referenceState")]
-    public string? ReferenceState { get; init; }
+    public string? ReferenceState
+    {
+        get;
+        init => field = value is not null && RecordScope is not null ? throw new JsonException() : value;
+    }
+
+    [JsonPropertyName("recordScope"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public DocumentRecordScopeInput? RecordScope
+    {
+        get;
+        init
+        {
+            if (value is null || ReferenceState is not null || string.IsNullOrWhiteSpace(value.TableId) ||
+                value.Keyword is null || value.Filters is null ||
+                value.Filters.Any(filter => filter.ValueKind != JsonValueKind.Object))
+                throw new JsonException();
+            field = value;
+        }
+    }
 
     public static DocumentQueryInput Default { get; } = new()
     {

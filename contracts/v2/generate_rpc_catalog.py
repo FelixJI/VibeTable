@@ -187,6 +187,74 @@ def constrained_object(
     return ContractValue(example, schema)
 
 
+def file_document_query() -> CatalogObject:
+    return {
+        "folder": nullable_string(),
+        "referenceState": nullable_enum_string(None, "linked", "unlinked"),
+        "logic": enum_string("and", "and", "or"),
+        "filters": file_document_filter_array(),
+        "sort": file_document_sort_array(),
+        "limit": ContractValue(100, {"type": "integer", "minimum": 1, "maximum": 500}),
+        "cursor": nullable_string(),
+    }
+
+
+def file_document_page() -> CatalogObject:
+    return {
+        "documents": typed_array(
+            {
+                "contractVersion": "2.0",
+                "documentId": "22222222-2222-4222-8222-222222222222",
+                "relativePath": "季度规划.docx",
+                "displayName": "季度规划.docx",
+                "extension": "docx",
+                "mimeType": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                "sizeBytes": nonnegative_integer(4096),
+                "effectiveRevisionId": "33333333-3333-4333-8333-333333333333",
+                "effectiveRevisionCreatedAt": "2026-07-28T09:00:00Z",
+                "formalVersion": nullable_positive_integer(3),
+                "status": enum_string("active", "active", "deleted"),
+                "revisionOrdinal": nonnegative_integer(1),
+                "localSequence": nullable_positive_integer(),
+            }
+        ),
+        "nextCursor": nullable_string(),
+        "topologyRevision": nonnegative_integer(42),
+    }
+
+
+def record_filters(depth: int = 0) -> JsonObject:
+    # The table compiler accepts a root predicate and up to three nested groups.
+    logic: JsonObject = {"type": "string", "enum": ["AND", "OR"]}
+    leaf: JsonObject = {
+        "type": "object",
+        "additionalProperties": False,
+        "required": ["field", "operator"],
+        "properties": {
+            "field": {"type": "string", "minLength": 1},
+            "operator": {"type": "string", "minLength": 1},
+            "logic": logic,
+            "groupLogic": logic,
+            "value": True,
+        },
+    }
+    branches: list[JsonValue] = [leaf]
+    if depth < 3:
+        branches.append(
+            {
+                "type": "object",
+                "additionalProperties": False,
+                "required": ["filters"],
+                "properties": {
+                    "filters": record_filters(depth + 1),
+                    "logic": logic,
+                    "groupLogic": logic,
+                },
+            }
+        )
+    return {"type": "array", "maxItems": 50, "items": {"oneOf": branches}}
+
+
 def file_document_filter_array() -> ContractValue:
     example = [{"field": "extension", "operator": "eq", "value": "docx"}]
     return ContractValue(
@@ -1206,36 +1274,8 @@ RPC_REGISTRY: tuple[Rpc, ...] = (
         "workspace",
         "QueryFileDocumentsParams",
         "FileDocumentQueryResult",
-        {
-            "folder": nullable_string(),
-            "referenceState": nullable_enum_string(None, "linked", "unlinked"),
-            "logic": enum_string("and", "and", "or"),
-            "filters": file_document_filter_array(),
-            "sort": file_document_sort_array(),
-            "limit": ContractValue(100, {"type": "integer", "minimum": 1, "maximum": 500}),
-            "cursor": nullable_string(),
-        },
-        {
-            "documents": typed_array(
-                {
-                    "contractVersion": "2.0",
-                    "documentId": "22222222-2222-4222-8222-222222222222",
-                    "relativePath": "季度规划.docx",
-                    "displayName": "季度规划.docx",
-                    "extension": "docx",
-                    "mimeType": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-                    "sizeBytes": nonnegative_integer(4096),
-                    "effectiveRevisionId": "33333333-3333-4333-8333-333333333333",
-                    "effectiveRevisionCreatedAt": "2026-07-28T09:00:00Z",
-                    "formalVersion": nullable_positive_integer(3),
-                    "status": enum_string("active", "active", "deleted"),
-                    "revisionOrdinal": nonnegative_integer(1),
-                    "localSequence": nullable_positive_integer(),
-                }
-            ),
-            "nextCursor": nullable_string(),
-            "topologyRevision": nonnegative_integer(42),
-        },
+        file_document_query(),
+        file_document_page(),
     ),
     Rpc(
         "fileHistory.listPendingChanges",
@@ -1827,6 +1867,32 @@ RPC_REGISTRY: tuple[Rpc, ...] = (
                     "occupied": True,
                 }
             ),
+        },
+    ),
+    Rpc(
+        "fileHistory.queryRecordDocuments",
+        "workspace",
+        "QueryRecordDocumentsParams",
+        "RecordDocumentQueryResult",
+        {
+            **file_document_query(),
+            "referenceState": None,
+            "recordScope": {
+                "tableId": ContractValue("projects", {"type": "string", "minLength": 1}),
+                "keyword": "",
+                "filters": ContractValue(
+                    [{"field": "status", "operator": "eq", "value": "active"}],
+                    record_filters(),
+                ),
+            },
+        },
+        {
+            **file_document_page(),
+            "recordSummary": {
+                "matchedRecords": nonnegative_integer(4),
+                "linkedRecords": nonnegative_integer(3),
+                "documentCount": nonnegative_integer(1),
+            },
         },
     ),
 )

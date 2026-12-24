@@ -257,12 +257,16 @@ type TableDescriptor struct {
 }
 
 type CompiledQuery struct {
-	PendingSQL string         `json:"-"`
-	SQL        string         `json:"sql"`
-	CountSQL   string         `json:"countSql"`
-	TotalSQL   string         `json:"totalSql"`
-	Params     map[string]any `json:"params"`
-	Fields     []string       `json:"fields"`
+	// MatchedKeysSQL is an unordered projection of the same predicate without
+	// the grid window. It never returns field values or the physical row ID
+	// when the descriptor identifies records by a different primary key.
+	MatchedKeysSQL string         `json:"-"`
+	PendingSQL     string         `json:"-"`
+	SQL            string         `json:"sql"`
+	CountSQL       string         `json:"countSql"`
+	TotalSQL       string         `json:"totalSql"`
+	Params         map[string]any `json:"params"`
+	Fields         []string       `json:"fields"`
 }
 
 type QuerySnapshot struct {

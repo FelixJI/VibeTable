@@ -320,6 +320,58 @@ describe("FileWorkspaceView", () => {
     wrapper.unmount();
   });
 
+  const recordSource = {
+    workspaceScope: "scope:1", title: "移交资料", fields: ["经办人"],
+    scope: { tableId: "cases", keyword: "陈工", filters: [{ field: "owner", operator: "eq", value: "陈工" }] },
+  } as const;
+
+  it("starts a table result across folders, keeps its totals apart from file search and exits explicitly", async () => {
+    const store = useDocumentWorkspaceStore();
+    store.setQuery("previous-file.txt");
+    const wrapper = mount(FileWorkspaceView, { props: { workspaceScope: "scope:1", recordSource } });
+    const intents = () => wrapper.emitted("intent")!;
+    expect(intents()).toHaveLength(1);
+    expect(intents()[0]?.[0]).toEqual(expect.objectContaining({ type: "document.listRequested", query:
+      expect.objectContaining({ recordScope: recordSource.scope, cursor: null, filters: [{ field: "status", operator: "eq", value: "active" }] }),
+    }));
+    expect(store.query).toBe("");
+    expect(wrapper.find('[data-testid="file-reference-filter"]').exists()).toBe(false);
+    const summary = { matchedRecords: 4, linkedRecords: 3, documentCount: 5 };
+    store.setPage([], null, 9, false, false, summary);
+    await flushPromises();
+    const banner = () => wrapper.get('[data-testid="file-record-source"]');
+    expect(banner().text()).toContain("移交资料");
+    expect(banner().text()).toContain("陈工");
+    expect(banner().text()).toContain("经办人");
+    expect(banner().text()).toContain("1 条无直接引用");
+    expect(banner().text()).toContain("5 份原件");
+    store.setQuery("附页");
+    await wrapper.get(".file-search input").trigger("keydown.enter");
+    expect(intents().at(-1)?.[0]).toMatchObject({ query: {
+      recordScope: recordSource.scope, filters: [{ field: "displayName", operator: "contains", value: "附页" }],
+    } });
+    store.setPage([], null, 10, false, false, { ...summary, linkedRecords: 0, documentCount: 0 });
+    await flushPromises();
+    expect(banner().text()).toContain("4 条无直接引用");
+    await wrapper.get('[data-testid="file-record-exit"]').trigger("click");
+    expect(wrapper.find('[data-testid="file-record-source"]').exists()).toBe(false);
+    expect(wrapper.find('[data-testid="file-reference-filter"]').exists()).toBe(true);
+    expect(intents().at(-1)?.[0]).not.toHaveProperty("query.recordScope");
+    expect(store.recordSummary).toBeNull();
+    wrapper.unmount();
+  });
+
+  it("restores a scope only on a deliberate return within the same workspace", async () => {
+    const resume = { ...fromReference, recordSource };
+    const wrapper = mount(FileWorkspaceView, { props: { workspaceScope: "scope:1", resume } });
+    expect(wrapper.emitted("intent")?.[0]?.[0]).toMatchObject({ query: { recordScope: recordSource.scope, folder: "A" } });
+    await wrapper.setProps({ workspaceScope: "scope:2" });
+    expect(wrapper.find('[data-testid="file-record-source"]').exists()).toBe(false);
+    await wrapper.get('[data-testid="document-refresh"]').trigger("click");
+    expect(wrapper.emitted("intent")?.at(-1)?.[0]).not.toHaveProperty("query.recordScope");
+    wrapper.unmount();
+  });
+
   it("refreshes the document list before previewing a selection after remount", async () => {
     const store = useDocumentWorkspaceStore();
     const oldEntry = entry({ documentId: "11111111-1111-4111-8111-111111111111", entryHandle: "retired",

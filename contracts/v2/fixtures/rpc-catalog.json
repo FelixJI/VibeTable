@@ -64,7 +64,8 @@
     "conflict.preview",
     "conflict.apply",
     "fileHistory.rename",
-    "fileHistory.previewMoves"
+    "fileHistory.previewMoves",
+    "fileHistory.queryRecordDocuments"
   ],
   "eventTopics": [
     "workspace.session.changed",
@@ -9153,6 +9154,605 @@
               "occupied": true
             }
           ]
+        }
+      },
+      "error": {
+        "jsonrpc": "2.0",
+        "id": "v2-064",
+        "wire": {
+          "scope": "workspace",
+          "operationId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+          "sequence": 64,
+          "workspaceId": "11111111-1111-4111-8111-111111111111",
+          "sessionEpoch": 7
+        },
+        "error": {
+          "code": "file_history.request_invalid",
+          "message": "request is invalid",
+          "details": {
+            "path": "params"
+          },
+          "retryable": false
+        }
+      }
+    },
+    {
+      "method": "fileHistory.queryRecordDocuments",
+      "scope": "workspace",
+      "paramsModel": "QueryRecordDocumentsParams",
+      "resultModel": "RecordDocumentQueryResult",
+      "paramsSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "folder",
+          "referenceState",
+          "logic",
+          "filters",
+          "sort",
+          "limit",
+          "cursor",
+          "recordScope"
+        ],
+        "properties": {
+          "folder": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "referenceState": {
+            "type": "null"
+          },
+          "logic": {
+            "type": "string",
+            "enum": [
+              "and",
+              "or"
+            ]
+          },
+          "filters": {
+            "type": "array",
+            "maxItems": 20,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "field",
+                "operator",
+                "value"
+              ],
+              "properties": {
+                "field": {
+                  "type": "string",
+                  "enum": [
+                    "documentId",
+                    "displayName",
+                    "relativePath",
+                    "extension",
+                    "mimeType",
+                    "sizeBytes",
+                    "effectiveRevisionCreatedAt",
+                    "status"
+                  ]
+                },
+                "operator": {
+                  "type": "string",
+                  "enum": [
+                    "eq",
+                    "contains",
+                    "in",
+                    "gt",
+                    "gte",
+                    "lt",
+                    "lte",
+                    "between",
+                    "before",
+                    "after"
+                  ]
+                },
+                "value": true
+              }
+            }
+          },
+          "sort": {
+            "type": "array",
+            "maxItems": 3,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "field",
+                "direction"
+              ],
+              "properties": {
+                "field": {
+                  "type": "string",
+                  "enum": [
+                    "displayName",
+                    "relativePath",
+                    "extension",
+                    "mimeType",
+                    "sizeBytes",
+                    "effectiveRevisionCreatedAt",
+                    "formalVersion",
+                    "status"
+                  ]
+                },
+                "direction": {
+                  "type": "string",
+                  "enum": [
+                    "asc",
+                    "desc"
+                  ]
+                }
+              }
+            }
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 500
+          },
+          "cursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "recordScope": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "tableId",
+              "keyword",
+              "filters"
+            ],
+            "properties": {
+              "tableId": {
+                "type": "string",
+                "minLength": 1
+              },
+              "keyword": {
+                "type": "string"
+              },
+              "filters": {
+                "type": "array",
+                "maxItems": 50,
+                "items": {
+                  "oneOf": [
+                    {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "field",
+                        "operator"
+                      ],
+                      "properties": {
+                        "field": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "operator": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "logic": {
+                          "type": "string",
+                          "enum": [
+                            "AND",
+                            "OR"
+                          ]
+                        },
+                        "groupLogic": {
+                          "type": "string",
+                          "enum": [
+                            "AND",
+                            "OR"
+                          ]
+                        },
+                        "value": true
+                      }
+                    },
+                    {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "filters"
+                      ],
+                      "properties": {
+                        "filters": {
+                          "type": "array",
+                          "maxItems": 50,
+                          "items": {
+                            "oneOf": [
+                              {
+                                "type": "object",
+                                "additionalProperties": false,
+                                "required": [
+                                  "field",
+                                  "operator"
+                                ],
+                                "properties": {
+                                  "field": {
+                                    "type": "string",
+                                    "minLength": 1
+                                  },
+                                  "operator": {
+                                    "type": "string",
+                                    "minLength": 1
+                                  },
+                                  "logic": {
+                                    "type": "string",
+                                    "enum": [
+                                      "AND",
+                                      "OR"
+                                    ]
+                                  },
+                                  "groupLogic": {
+                                    "type": "string",
+                                    "enum": [
+                                      "AND",
+                                      "OR"
+                                    ]
+                                  },
+                                  "value": true
+                                }
+                              },
+                              {
+                                "type": "object",
+                                "additionalProperties": false,
+                                "required": [
+                                  "filters"
+                                ],
+                                "properties": {
+                                  "filters": {
+                                    "type": "array",
+                                    "maxItems": 50,
+                                    "items": {
+                                      "oneOf": [
+                                        {
+                                          "type": "object",
+                                          "additionalProperties": false,
+                                          "required": [
+                                            "field",
+                                            "operator"
+                                          ],
+                                          "properties": {
+                                            "field": {
+                                              "type": "string",
+                                              "minLength": 1
+                                            },
+                                            "operator": {
+                                              "type": "string",
+                                              "minLength": 1
+                                            },
+                                            "logic": {
+                                              "type": "string",
+                                              "enum": [
+                                                "AND",
+                                                "OR"
+                                              ]
+                                            },
+                                            "groupLogic": {
+                                              "type": "string",
+                                              "enum": [
+                                                "AND",
+                                                "OR"
+                                              ]
+                                            },
+                                            "value": true
+                                          }
+                                        },
+                                        {
+                                          "type": "object",
+                                          "additionalProperties": false,
+                                          "required": [
+                                            "filters"
+                                          ],
+                                          "properties": {
+                                            "filters": {
+                                              "type": "array",
+                                              "maxItems": 50,
+                                              "items": {
+                                                "oneOf": [
+                                                  {
+                                                    "type": "object",
+                                                    "additionalProperties": false,
+                                                    "required": [
+                                                      "field",
+                                                      "operator"
+                                                    ],
+                                                    "properties": {
+                                                      "field": {
+                                                        "type": "string",
+                                                        "minLength": 1
+                                                      },
+                                                      "operator": {
+                                                        "type": "string",
+                                                        "minLength": 1
+                                                      },
+                                                      "logic": {
+                                                        "type": "string",
+                                                        "enum": [
+                                                          "AND",
+                                                          "OR"
+                                                        ]
+                                                      },
+                                                      "groupLogic": {
+                                                        "type": "string",
+                                                        "enum": [
+                                                          "AND",
+                                                          "OR"
+                                                        ]
+                                                      },
+                                                      "value": true
+                                                    }
+                                                  }
+                                                ]
+                                              }
+                                            },
+                                            "logic": {
+                                              "type": "string",
+                                              "enum": [
+                                                "AND",
+                                                "OR"
+                                              ]
+                                            },
+                                            "groupLogic": {
+                                              "type": "string",
+                                              "enum": [
+                                                "AND",
+                                                "OR"
+                                              ]
+                                            }
+                                          }
+                                        }
+                                      ]
+                                    }
+                                  },
+                                  "logic": {
+                                    "type": "string",
+                                    "enum": [
+                                      "AND",
+                                      "OR"
+                                    ]
+                                  },
+                                  "groupLogic": {
+                                    "type": "string",
+                                    "enum": [
+                                      "AND",
+                                      "OR"
+                                    ]
+                                  }
+                                }
+                              }
+                            ]
+                          }
+                        },
+                        "logic": {
+                          "type": "string",
+                          "enum": [
+                            "AND",
+                            "OR"
+                          ]
+                        },
+                        "groupLogic": {
+                          "type": "string",
+                          "enum": [
+                            "AND",
+                            "OR"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        }
+      },
+      "resultSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "documents",
+          "nextCursor",
+          "topologyRevision",
+          "recordSummary"
+        ],
+        "properties": {
+          "documents": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "contractVersion",
+                "documentId",
+                "relativePath",
+                "displayName",
+                "extension",
+                "mimeType",
+                "sizeBytes",
+                "effectiveRevisionId",
+                "effectiveRevisionCreatedAt",
+                "formalVersion",
+                "status",
+                "revisionOrdinal",
+                "localSequence"
+              ],
+              "properties": {
+                "contractVersion": {
+                  "type": "string"
+                },
+                "documentId": {
+                  "type": "string"
+                },
+                "relativePath": {
+                  "type": "string"
+                },
+                "displayName": {
+                  "type": "string"
+                },
+                "extension": {
+                  "type": "string"
+                },
+                "mimeType": {
+                  "type": "string"
+                },
+                "sizeBytes": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "effectiveRevisionId": {
+                  "type": "string"
+                },
+                "effectiveRevisionCreatedAt": {
+                  "type": "string"
+                },
+                "formalVersion": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "minimum": 1
+                },
+                "status": {
+                  "type": "string",
+                  "enum": [
+                    "active",
+                    "deleted"
+                  ]
+                },
+                "revisionOrdinal": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "localSequence": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "minimum": 1
+                }
+              }
+            }
+          },
+          "nextCursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "topologyRevision": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "recordSummary": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "matchedRecords",
+              "linkedRecords",
+              "documentCount"
+            ],
+            "properties": {
+              "matchedRecords": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "linkedRecords": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "documentCount": {
+                "type": "integer",
+                "minimum": 0
+              }
+            }
+          }
+        }
+      },
+      "request": {
+        "jsonrpc": "2.0",
+        "id": "v2-064",
+        "method": "fileHistory.queryRecordDocuments",
+        "wire": {
+          "scope": "workspace",
+          "operationId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+          "sequence": 64,
+          "workspaceId": "11111111-1111-4111-8111-111111111111",
+          "sessionEpoch": 7
+        },
+        "params": {
+          "folder": null,
+          "referenceState": null,
+          "logic": "and",
+          "filters": [
+            {
+              "field": "extension",
+              "operator": "eq",
+              "value": "docx"
+            }
+          ],
+          "sort": [
+            {
+              "field": "effectiveRevisionCreatedAt",
+              "direction": "desc"
+            }
+          ],
+          "limit": 100,
+          "cursor": null,
+          "recordScope": {
+            "tableId": "projects",
+            "keyword": "",
+            "filters": [
+              {
+                "field": "status",
+                "operator": "eq",
+                "value": "active"
+              }
+            ]
+          }
+        }
+      },
+      "success": {
+        "jsonrpc": "2.0",
+        "id": "v2-064",
+        "wire": {
+          "scope": "workspace",
+          "operationId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+          "sequence": 64,
+          "workspaceId": "11111111-1111-4111-8111-111111111111",
+          "sessionEpoch": 7
+        },
+        "result": {
+          "documents": [
+            {
+              "contractVersion": "2.0",
+              "documentId": "22222222-2222-4222-8222-222222222222",
+              "relativePath": "季度规划.docx",
+              "displayName": "季度规划.docx",
+              "extension": "docx",
+              "mimeType": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+              "sizeBytes": 4096,
+              "effectiveRevisionId": "33333333-3333-4333-8333-333333333333",
+              "effectiveRevisionCreatedAt": "2026-07-28T09:00:00Z",
+              "formalVersion": 3,
+              "status": "active",
+              "revisionOrdinal": 1,
+              "localSequence": null
+            }
+          ],
+          "nextCursor": null,
+          "topologyRevision": 42,
+          "recordSummary": {
+            "matchedRecords": 4,
+            "linkedRecords": 3,
+            "documentCount": 1
+          }
         }
       },
       "error": {

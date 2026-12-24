@@ -150,8 +150,9 @@ func Compile(descriptor TableDescriptor, input TableQuery) (CompiledQuery, error
 		pendingSQL = "SELECT EXISTS(SELECT 1 FROM " + quote(descriptor.PhysicalName) + " WHERE " + where + ")"
 	}
 	return CompiledQuery{
-		PendingSQL: pendingSQL,
-		SQL:        sql, CountSQL: "SELECT COUNT(*) FROM " + quote(descriptor.PhysicalName) + whereSQL,
+		PendingSQL:     pendingSQL,
+		MatchedKeysSQL: "SELECT " + quote(descriptor.Fields[descriptor.PrimaryKey].PhysicalName) + " FROM " + quote(descriptor.PhysicalName) + whereSQL,
+		SQL:            sql, CountSQL: "SELECT COUNT(*) FROM " + quote(descriptor.PhysicalName) + whereSQL,
 		TotalSQL: "SELECT COUNT(*) FROM " + quote(descriptor.PhysicalName) +
 			optionalWhere(archiveWhere),
 		Params: c.params, Fields: fields,

@@ -3316,6 +3316,56 @@ describe("WorkspaceView", () => {
     expect(wrapper.find('[data-testid="table-summary"]').exists()).toBe(false);
   });
 
+  it("opens the applied table predicate without selecting a row and returns without changing it", async () => {
+    const { bridge, posted } = makeRecordingBridge();
+    setHostBridgeForTesting(bridge);
+    const workspace = useWorkspaceStore();
+    workspace.setOpened([{ collection: "orders" }], { orders: "交接表" });
+    workspace.selectTable("orders");
+    useUiStore().navigate("tables");
+    const wrapper = mountView();
+    await flushPromises();
+    const store = useTableStore();
+    const view = useViewQueryStore();
+    const page = {
+      table: "orders", mode: "remote" as const,
+      columns: [{ name: "owner", title: "经办人", dataType: "text" as const, editable: true, nullable: false }],
+      rows: [], offset: 0, limit: 500, totalRows: 701, filteredRows: 0,
+      querySnapshot: { snapshotId: "q", digest: "d", table: "orders", databaseId: "db",
+        schemaRevision: "s", dataRevision: 7, normalizedQuery: { keyword: "旧" } },
+    };
+    store.setDatasetReady(page);
+    await flushPromises();
+    const open = () => wrapper.get('[data-testid="table-result-files"]');
+    view.search = "项目";
+    view.filters = [{ field: "owner", operator: "eq", value: "陈工" }];
+    await flushPromises();
+    expect(open().attributes("disabled")).toBeDefined();
+    store.setDatasetReady({ ...page, querySnapshot: { ...page.querySnapshot, normalizedQuery: {
+      keyword: "项目", filters: [{ ...view.filters[0], logic: "AND", groupLogic: "AND" }],
+    } } });
+    await flushPromises();
+    expect(open().attributes("disabled")).toBeUndefined();
+    const applied = view.toQuery();
+    await open().trigger("click");
+    await flushPromises();
+    const lists = posted.filter(item => item.type === "document.listRequested");
+    expect(lists).toHaveLength(1);
+    expect(lists[0]?.payload).toMatchObject({ query: { recordScope: {
+      tableId: "orders", keyword: "项目", filters: applied.filters,
+    } } });
+    expect(wrapper.get('[data-testid="file-record-source"]').text()).toContain("交接表");
+    await wrapper.get('[data-testid="file-record-return"]').trigger("click");
+    await flushPromises();
+    expect(useUiStore().activeView).toBe("tables");
+    expect(view.toQuery()).toEqual(applied);
+    expect(store.pages[0]!.filteredRows).toBe(0);
+    useUiStore().navigate("files");
+    await flushPromises();
+    expect(wrapper.find('[data-testid="file-record-source"]').exists()).toBe(false);
+    expect(posted.filter(item => item.type === "document.listRequested").at(-1)?.payload).not.toHaveProperty("query.recordScope");
+  });
+
   it("opens the field identified by a column menu and routes history to the clicked cell or row", async () => {
     const { bridge, posted } = makeRecordingBridge();
     setHostBridgeForTesting(bridge);

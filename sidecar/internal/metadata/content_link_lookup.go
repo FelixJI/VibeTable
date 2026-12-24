@@ -29,11 +29,7 @@ const ambiguousLegacyDocument = `EXISTS (
 			AND json_extract(payload_json, '$.document_id') = {:documentId}
 	)`
 
-// Group on both stable keys before counting. A record with several roles can
-// belong to both scopes, even if the record itself is no longer available.
-// Check the keys and pinned revision before filtering out any damaged links.
-const documentLinkImpact = `WITH links AS (
-	SELECT COALESCE(json_extract(payload_json, '$.tableId'), json_extract(payload_json, '$.table_id')) AS t,
+const linkKeysSQL = `SELECT COALESCE(json_extract(payload_json, '$.tableId'), json_extract(payload_json, '$.table_id')) AS t,
 		COALESCE(json_extract(payload_json, '$.recordId'), json_extract(payload_json, '$.record_id')) AS r,
 		` + linkRevisionSQL + ` AS pin,
 		COALESCE(json_type(payload_json, '$.tableId'), json_type(payload_json, '$.table_id')) IS NOT 'text'
@@ -41,8 +37,13 @@ const documentLinkImpact = `WITH links AS (
 		OR (json_type(payload_json, '$.documentId') IS NOT NULL AND json_type(payload_json, '$.document_id') IS NOT NULL)
 		OR (json_type(payload_json, '$.tableId') IS NOT NULL AND json_type(payload_json, '$.table_id') IS NOT NULL)
 		OR (json_type(payload_json, '$.recordId') IS NOT NULL AND json_type(payload_json, '$.record_id') IS NOT NULL)
-		OR (json_type(payload_json, '$.revisionId') IS NOT NULL AND json_type(payload_json, '$.revision_id') IS NOT NULL) AS invalid_keys
-	` + documentLinksWhere + `
+		OR (json_type(payload_json, '$.revisionId') IS NOT NULL AND json_type(payload_json, '$.revision_id') IS NOT NULL) AS invalid_keys`
+
+// Group on both stable keys before counting. A record with several roles can
+// belong to both scopes, even if the record itself is no longer available.
+// Check the keys and pinned revision before filtering out any damaged links.
+const documentLinkImpact = `WITH links AS (
+	` + linkKeysSQL + documentLinksWhere + `
 ), by_record AS (
 	SELECT COUNT(*) - COUNT(pin) AS following, COUNT(pin) AS pinned,
 		MAX(invalid_keys OR t = '' OR r = ''

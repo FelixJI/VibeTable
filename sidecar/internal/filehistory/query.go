@@ -32,7 +32,30 @@ type DocumentSort struct {
 	Direction string `json:"direction"`
 }
 
+// DocumentReferences is captured in one metadata transaction before taking
+// the history lock. Record-scoped reads additionally carry the table version
+// and whole-query counts, independent of the visible file page.
+type DocumentReferences struct {
+	Linked        map[string]bool
+	Revision      int64
+	RecordVersion RecordQueryVersion
+	Summary       *RecordDocumentSummary
+}
+
+type RecordQueryVersion struct {
+	Schema      string `json:"schema"`
+	Data        int64  `json:"data"`
+	ClockPeriod string `json:"clockPeriod,omitempty"`
+}
+
+type RecordDocumentSummary struct {
+	MatchedRecords int64 `json:"matchedRecords"`
+	LinkedRecords  int64 `json:"linkedRecords"`
+	DocumentCount  int   `json:"documentCount"`
+}
+
 type DocumentQueryRequest struct {
+	RecordScope    json.RawMessage  `json:"recordScope,omitempty"`
 	ReferenceState *string          `json:"referenceState,omitempty"`
 	Folder         *string          `json:"folder"`
 	Logic          string           `json:"logic"`
@@ -59,12 +82,14 @@ type FileDocumentSummary struct {
 }
 
 type DocumentQueryResult struct {
-	Documents        []FileDocumentSummary `json:"documents"`
-	NextCursor       *string               `json:"nextCursor"`
-	TopologyRevision uint64                `json:"topologyRevision"`
+	RecordSummary    *RecordDocumentSummary `json:"recordSummary,omitempty"`
+	Documents        []FileDocumentSummary  `json:"documents"`
+	NextCursor       *string                `json:"nextCursor"`
+	TopologyRevision uint64                 `json:"topologyRevision"`
 }
 
 type documentCursor struct {
+	RecordVersion     RecordQueryVersion  `json:"recordVersion,omitzero"`
 	ReferenceRevision int64               `json:"referenceRevision,omitempty"`
 	TopologyRevision  uint64              `json:"topologyRevision"`
 	Fingerprint       string              `json:"fingerprint"`
@@ -113,7 +138,7 @@ func (service *Service) QueryDocuments(request DocumentQueryRequest) (DocumentQu
 // lock. Ordinary queries never consult the business metadata store.
 func (service *Service) QueryDocumentsWithReferences(
 	request DocumentQueryRequest,
-	readReferences func() (map[string]bool, int64, error),
+	readReferences func() (DocumentReferences, error),
 ) (DocumentQueryResult, error) {
 	if err := validateDocumentQuery(request); err != nil {
 		return DocumentQueryResult{}, err
@@ -134,10 +159,11 @@ func (service *Service) QueryDocumentsWithReferences(
 		after = &cursor.After
 	}
 
-	var linked map[string]bool
-	var referenceRevision int64
+	var references DocumentReferences
 	var historyBeforeLinks uint64
-	if request.ReferenceState != nil {
+	scoped := request.RecordScope != nil
+	withReferences := scoped || request.ReferenceState != nil
+	if withReferences {
 		if readReferences == nil {
 			return DocumentQueryResult{}, ErrDocumentReferencesUnavailable
 		}
@@ -146,14 +172,15 @@ func (service *Service) QueryDocumentsWithReferences(
 		service.mu.RLock()
 		historyBeforeLinks = service.headMutationRevision
 		service.mu.RUnlock()
-		linked, referenceRevision, err = readReferences()
+		references, err = readReferences()
 		if err != nil {
 			return DocumentQueryResult{}, err
 		}
-		if linked == nil || referenceRevision < 0 {
+		if references.Linked == nil || references.Revision < 0 ||
+			scoped != (references.Summary != nil) || (scoped && references.RecordVersion.Schema == "") {
 			return DocumentQueryResult{}, ErrDocumentReferencesUnavailable
 		}
-		if after != nil && cursor.ReferenceRevision != referenceRevision {
+		if after != nil && (cursor.ReferenceRevision != references.Revision || cursor.RecordVersion != references.RecordVersion) {
 			return DocumentQueryResult{}, ErrDocumentCursorStale
 		}
 	}
@@ -165,14 +192,15 @@ func (service *Service) QueryDocumentsWithReferences(
 	}
 	service.mu.RLock()
 	topologyRevision := service.headMutationRevision
-	if (request.ReferenceState != nil && historyBeforeLinks != topologyRevision) ||
+	if (withReferences && historyBeforeLinks != topologyRevision) ||
 		(after != nil && cursor.TopologyRevision != topologyRevision) {
 		service.mu.RUnlock()
 		return DocumentQueryResult{}, ErrDocumentCursorStale
 	}
+	wantLinked := scoped || (request.ReferenceState != nil && *request.ReferenceState == "linked")
 	for _, document := range service.documents {
 		// Like the folder, the reference scope bounds the whole metadata expression, even in OR mode.
-		if request.ReferenceState != nil && linked[document.DocumentID] != (*request.ReferenceState == "linked") {
+		if withReferences && references.Linked[document.DocumentID] != wantLinked {
 			continue
 		}
 		summary, projectionErr := document.Summary()
@@ -208,7 +236,8 @@ func (service *Service) QueryDocumentsWithReferences(
 	if hasMore {
 		encoded, encodeErr := encodeDocumentCursor(documentCursor{
 			TopologyRevision:  topologyRevision,
-			ReferenceRevision: referenceRevision,
+			ReferenceRevision: references.Revision,
+			RecordVersion:     references.RecordVersion,
 			Fingerprint:       fingerprint,
 			After:             summaries[len(summaries)-1],
 		})
@@ -222,6 +251,7 @@ func (service *Service) QueryDocumentsWithReferences(
 		page[i] = summary.detached()
 	}
 	return DocumentQueryResult{
+		RecordSummary:    references.Summary,
 		Documents:        page,
 		NextCursor:       next,
 		TopologyRevision: topologyRevision,
@@ -257,6 +287,9 @@ func (summaries *documentSummaryHeap) Pop() any {
 }
 
 func validateDocumentQuery(request DocumentQueryRequest) error {
+	if request.ReferenceState != nil && request.RecordScope != nil {
+		return ErrDocumentQueryInvalid
+	}
 	if state := request.ReferenceState; state != nil && *state != "linked" && *state != "unlinked" {
 		return ErrDocumentQueryInvalid
 	}
@@ -577,13 +610,14 @@ func optionalVersion(value *uint64) uint64 {
 
 func documentQueryFingerprint(request DocumentQueryRequest) (string, error) {
 	canonical := struct {
+		RecordScope    json.RawMessage  `json:"recordScope,omitempty"`
 		ReferenceState *string          `json:"referenceState,omitempty"`
 		Folder         *string          `json:"folder"`
 		Logic          string           `json:"logic"`
 		Filters        []DocumentFilter `json:"filters"`
 		Sort           []DocumentSort   `json:"sort"`
 		Limit          int              `json:"limit"`
-	}{request.ReferenceState, request.Folder, request.Logic, request.Filters, request.Sort, request.Limit}
+	}{request.RecordScope, request.ReferenceState, request.Folder, request.Logic, request.Filters, request.Sort, request.Limit}
 	raw, err := json.Marshal(canonical)
 	if err != nil {
 		return "", err
@@ -623,12 +657,14 @@ func decodeDocumentCursor(value string) (documentCursor, error) {
 func documentCursorChecksum(cursor documentCursor) string {
 	payload := struct {
 		Contract          string              `json:"contract"`
+		RecordVersion     RecordQueryVersion  `json:"recordVersion,omitzero"`
 		ReferenceRevision int64               `json:"referenceRevision,omitempty"`
 		TopologyRevision  uint64              `json:"topologyRevision"`
 		Fingerprint       string              `json:"fingerprint"`
 		After             FileDocumentSummary `json:"after"`
 	}{
 		Contract:          "file-document-query.v1",
+		RecordVersion:     cursor.RecordVersion,
 		TopologyRevision:  cursor.TopologyRevision,
 		ReferenceRevision: cursor.ReferenceRevision,
 		Fingerprint:       cursor.Fingerprint,

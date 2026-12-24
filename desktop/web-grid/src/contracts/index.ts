@@ -2654,10 +2654,28 @@ export type DocumentBridgeScope =
       readonly itemId: string | number;
     };
 
+export interface RecordDocumentScope {
+  readonly tableId: string;
+  readonly keyword: string;
+  readonly filters: readonly FilterExpression[];
+}
+
+export interface RecordDocumentSummary {
+  readonly matchedRecords: number;
+  readonly linkedRecords: number;
+  readonly documentCount: number;
+}
+
+// The host selects the dedicated read method for scoped requests. The
+// renderer-public fileHistory.queryDocuments contract remains unchanged.
+export interface DocumentListQuery extends FileDocumentQuery {
+  readonly recordScope?: RecordDocumentScope;
+}
+
 export interface DocumentListRequestedPayload {
   readonly scope: DocumentBridgeScope;
   readonly authority: "workspace";
-  readonly query: FileDocumentQuery;
+  readonly query: DocumentListQuery;
 }
 
 
@@ -2719,6 +2737,7 @@ export interface DocumentBridgeEntry {
 }
 
 export interface DocumentListLoadedPayload {
+  readonly recordSummary?: RecordDocumentSummary;
   readonly collection: string | null;
   readonly itemId: string | null;
   readonly entries: readonly DocumentBridgeEntry[];

@@ -200,8 +200,49 @@ func (pair savedReferencePair) verifyArchive(t *testing.T, runtime *Runtime, ser
 	requireSnapshotRestore(t, err)
 }
 
+func TestRecordDocumentScopeRejectsUnboundedOrAmbiguousRequests(t *testing.T) {
+	runtime, _ := newPendingChangeRuntime(t)
+	base := `{"logic":"and","limit":100`
+	valid := `,"recordScope":{"tableId":"records","keyword":"","filters":[]}`
+	for index, tc := range []struct{ method, params string }{
+		{"fileHistory.queryDocuments", base + valid + "}"},
+		{"fileHistory.queryRecordDocuments", base + "}"},
+		{"fileHistory.queryRecordDocuments", base + `,"recordScope":null}`},
+		{"fileHistory.queryRecordDocuments", base + `,"recordScope":{"tableId":"records","filters":[]}}`},
+		{"fileHistory.queryRecordDocuments", base + `,"recordScope":{"tableId":"records","keyword":""}}`},
+		{"fileHistory.queryRecordDocuments", base + `,"recordScope":{"tableId":"records","keyword":"","filters":null}}`},
+		{"fileHistory.queryRecordDocuments", base + `,"recordScope":{"tableId":"records","keyword":"","filters":[],"offset":500}}`},
+		{"fileHistory.queryRecordDocuments", base + valid + valid + "}"},
+		{"fileHistory.queryRecordDocuments", base + valid + `,"referenceState":"unlinked"}`},
+	} {
+		req := requestJSON(t, uint64(index+1), 7, tc.method, tc.params)
+		response := runtime.Dispatcher().DispatchEnvelope(t.Context(), req)
+		if response.Error == nil || response.Error.Code != "file_history.query_invalid" {
+			t.Errorf("accepted or misclassified %s %s: %+v", tc.method, tc.params, response.Error)
+		}
+	}
+}
+
 func (pair savedReferencePair) verifyReferenceFilter(t *testing.T, runtime *Runtime) {
 	t.Helper()
+	// Two records in this table share an original and one has two roles.
+	// The third record in a different table and the other group members
+	// cannot expand this table's scope.
+	raw, err := json.Marshal(map[string]any{
+		"logic": "and", "limit": 10,
+		"recordScope": map[string]any{"tableId": pair.table, "keyword": "", "filters": []json.RawMessage{}},
+	})
+	requireSnapshotRestore(t, err)
+	result, err := runtime.queryRecordDocuments(t.Context(), nil, raw)
+	requireSnapshotRestore(t, err)
+	scoped := result.(filehistory.DocumentQueryResult)
+	if scoped.RecordSummary == nil || *scoped.RecordSummary != (filehistory.RecordDocumentSummary{MatchedRecords: 2, LinkedRecords: 2, DocumentCount: 1}) {
+		t.Fatalf("restored table summary: %+v", scoped.RecordSummary)
+	}
+	if len(scoped.Documents) != 1 || scoped.Documents[0].DocumentID != pair.document {
+		t.Fatalf("restored table's distinct originals: %+v", scoped)
+	}
+
 	var ids []string
 	for _, member := range pair.group.Group.Members {
 		ids = append(ids, member.DocumentId)

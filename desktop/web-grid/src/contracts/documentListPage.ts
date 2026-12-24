@@ -1,4 +1,4 @@
-import type { DocumentBridgeEntry, DocumentListLoadedPayload } from "./index";
+import type { DocumentBridgeEntry, DocumentListLoadedPayload, RecordDocumentSummary } from "./index";
 
 export type DocumentCapability =
   | "open"
@@ -23,7 +23,7 @@ export type DocumentEntry = Pick<DocumentBridgeEntry,
   readonly capabilities: readonly DocumentCapability[];
 };
 
-type DocumentPage = Pick<DocumentListLoadedPayload, "nextCursor" | "topologyRevision"> & {
+type DocumentPage = Pick<DocumentListLoadedPayload, "nextCursor" | "topologyRevision" | "recordSummary"> & {
   readonly entries: readonly DocumentEntry[];
 };
 
@@ -39,9 +39,18 @@ function optionalString(value: unknown): value is string | null | undefined {
   return value == null || typeof value === "string";
 }
 
+function parseRecordSummary(value: unknown, count: number): RecordDocumentSummary | null {
+  if (!object(value) || Object.keys(value).length !== 3) return null;
+  const { matchedRecords, linkedRecords, documentCount } = value;
+  if (!nonNegativeInteger(matchedRecords) || !nonNegativeInteger(linkedRecords)
+    || !nonNegativeInteger(documentCount) || linkedRecords > matchedRecords
+    || (linkedRecords === 0) !== (documentCount === 0) || count > documentCount) return null;
+  return { matchedRecords, linkedRecords, documentCount };
+}
+
 // Validate the whole page before publishing any session-bound handles.
 // Neither the host nor the view can choose a different data authority.
-export function parseDocumentPage(value: unknown): DocumentPage | null {
+export function parseDocumentPage(value: unknown, scoped = false): DocumentPage | null {
   if (!object(value) || !Array.isArray(value.entries) || !nonNegativeInteger(value.topologyRevision)
     || !(value.nextCursor === null || (typeof value.nextCursor === "string" && value.nextCursor.trim()))) {
     return null;
@@ -56,7 +65,10 @@ export function parseDocumentPage(value: unknown): DocumentPage | null {
     ids.add(entry.documentId);
     entries.push(entry);
   }
-  return { entries, nextCursor: value.nextCursor, topologyRevision: value.topologyRevision };
+  const page = { entries, nextCursor: value.nextCursor, topologyRevision: value.topologyRevision };
+  if (!scoped) return "recordSummary" in value ? null : page;
+  const recordSummary = parseRecordSummary(value.recordSummary, entries.length);
+  return recordSummary ? { ...page, recordSummary } : null;
 }
 
 function parseEntry(entry: unknown): DocumentEntry | null {

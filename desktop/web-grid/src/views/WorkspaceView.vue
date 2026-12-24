@@ -21,11 +21,12 @@
  */
 import { computed, onBeforeUnmount, onMounted, provide, ref, shallowRef, watch } from "vue";
 import type { FilePathChange } from "@/contracts/workspaceV2Bridge";
+import { recordFileSource, type RecordFileSource } from "@/content/recordFileSource";
 import type { FileListSettings, FileReferenceOrigin, SourceDocument } from "@/content/documentReferenceNavigation";
 import type { RecordDocumentLinkSnapshot } from "@/contracts/generated/workbench";
 import { useMessage } from "naive-ui";
 import { NButton, NDropdown, NIcon, NModal } from "naive-ui";
-import { FilePlus2 } from "@lucide/vue";
+import { FilePlus2, Files } from "@lucide/vue";
 import type { TabulatorFull } from "tabulator-tables";
 import AppNavigation from "@/components/layout/AppNavigation.vue";
 import AppSidebar from "@/components/layout/AppSidebar.vue";
@@ -1109,6 +1110,28 @@ const visibleRecordColumns = computed(() => {
   return tableStore.schema?.filter(column => visible.has(column.name)) ?? [];
 });
 const tableGridVisible = computed(() => tableSurfaceVisible.value && activeViewKind.value === "table");
+const resultFiles = computed(() => {
+  const table = workspace.currentTable;
+  const scope = recordLinkScope.value;
+  if (!scope || !table || fileLink.value || !tableSurfaceVisible.value || !referenceQueryReady.value
+    || !tableStore.datasetReady || tableStore.loading || referenceGridTable.value !== null
+    || referenceRestore.value || referenceRead.value || lookupProvenance.isLocatingRecord()) return null;
+  const page = tableStore.pages[0];
+  if (page?.table !== table || displacedPage()) return null;
+  return recordFileSource(scope, table, collectionLabelOf(table) ?? table, tableStore.schema ?? [],
+    viewQuery.toQuery(), page.querySnapshot);
+});
+const fileResults = shallowRef<RecordFileSource | null>(null);
+function openResultFiles(): void {
+  if (!resultFiles.value) return;
+  fileResults.value = resultFiles.value;
+  ui.navigate("files");
+}
+function returnToResults(source: RecordFileSource): void {
+  if (source.workspaceScope !== recordLinkScope.value || source.scope.tableId !== workspace.currentTable) return;
+  ui.navigate("tables");
+}
+
 const recordDocumentsEnabled = computed(() => !!workspace.currentTable && !!recordLinkScope.value
   && tableGridVisible.value && !tableStore.loading && contentRow.value !== null
   && !fileRecordPageBlocked.value);
@@ -1784,7 +1807,11 @@ function returnToSourceFile(): void {
 }
 
 function resumeFile(origin: FileReferenceOrigin): void {
-  fileResume.value = origin;
+  // A detour to another table must not reapply a former table's predicate.
+  if (origin.recordSource && origin.recordSource.scope.tableId !== workspace.currentTable) {
+    const { recordSource: _retired, ...unscoped } = origin;
+    fileResume.value = unscoped;
+  } else fileResume.value = origin;
   if (origin.location) {
     locateSourceFile(origin);
   } else ui.navigate("files");
@@ -1941,6 +1968,7 @@ watch(recordLinkScope, (scope, previous) => {
     pausedBrowser.value = { scope: previous, settings: fileBrowser.value.browserSettings() };
   } else if (scope && pausedBrowser.value?.scope !== scope) pausedBrowser.value = undefined;
   fileResume.value = null;
+  fileResults.value = null;
   workspaceSearchNavigation.retire();
   // A cancelled switch reloads the preset, even in the same session. The
   // table owns this wait: reselecting it or reloading its schema can retire
@@ -2181,6 +2209,7 @@ watch([() => ui.activeView, platformViewsHidden], ([view, hidden], [previous]) =
     workspaceSearchNavigation.retire();
   } else if (previous === "files" && (hidden || view !== "files")) {
     fileResume.value = null;
+    fileResults.value = null;
     workspaceSearchNavigation.retire();
   }
 }, { flush: "sync" });
@@ -2522,8 +2551,14 @@ watch([() => ui.activeView, platformViewsHidden], ([view, hidden], [previous]) =
               />
             </template>
             <div v-if="workspace.currentTable && tableStore.datasetReady && !fieldManagementOpen && !gridRowsSuspended"
-              class="table-summary" data-testid="table-summary">
-              {{ tableRowSummary }}
+              class="table-summary">
+              <span data-testid="table-summary">{{ tableRowSummary }}</span>
+              <NButton v-if="referenceGridTable === null && !fileLink && (!workspaceSession.enabled || workspaceSession.fileHistoryEnabled)"
+                text type="primary" size="tiny" data-testid="table-result-files" :disabled="!resultFiles"
+                :title="t(resultFiles ? 'files.results.hint' : 'files.results.pending')" @click="openResultFiles">
+                <template #icon><NIcon :size="14"><Files /></NIcon></template>
+                {{ t("files.results.open") }}
+              </NButton>
             </div>
           </main>
         </div>
@@ -2572,6 +2607,8 @@ watch([() => ui.activeView, platformViewsHidden], ([view, hidden], [previous]) =
           :source-revision-id="workspaceSearchNavigation.sourceRevisionId.value"
           ref="fileBrowser"
           :resume="fileResume"
+          :record-source="fileResults"
+          @return-to-results="returnToResults"
           :resume-list="pausedBrowser?.scope === recordLinkScope ? pausedBrowser.settings : undefined"
           @resume-consumed="fileResume = null; pausedBrowser = undefined"
           @locate-source-file="locateSourceFile"
@@ -3295,6 +3332,10 @@ watch([() => ui.activeView, platformViewsHidden], ([view, hidden], [previous]) =
 .table-empty p { margin: 0 0 16px; }
 .table-empty__actions { display: flex; gap: 8px; align-items: center; }
 .table-summary {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 14px;
   flex: 0 0 26px;
   padding: 4px 12px;
   color: var(--vt-fg-muted);

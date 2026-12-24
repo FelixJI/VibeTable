@@ -241,6 +241,122 @@ describe("document workspace bridge integration", () => {
     expect(store.renewingGrants).toBe(false);
   });
 
+  describe("documents for the applied table query", () => {
+    const scopedQuery = (range = [10, 20], cursor: string | null = null) => ({
+      ...defaultDocumentQuery("报告", cursor, {
+        recordScope: {
+          tableId: "orders", keyword: "华北",
+          filters: [{ groupLogic: "OR", filters: [{ field: "amount", operator: "between", value: range }] }],
+        },
+      }),
+      limit: 1,
+    });
+    const recordSummary = { matchedRecords: 5, linkedRecords: 3, documentCount: 2 };
+    const first = { topologyRevision: 1, entries: [entry()], nextCursor: "more", recordSummary };
+    const other = entry({ documentId: "33333333-3333-4333-8333-333333333333", entryHandle: "other" });
+    const second = { ...first, entries: [other], nextCursor: null };
+    function setup(request: ReturnType<typeof vi.fn>) {
+      setHostBridgeForTesting({ request, on: vi.fn(() => () => {}) } as unknown as HostBridge);
+      const store = useDocumentWorkspaceStore();
+      store.setQuery("报告");
+      const service = useDocumentWorkspaceService();
+      const documents = createDocumentWorkspaceService(service.dispatch);
+      return {
+        store, refresh: service.refreshChangedDocuments,
+        list: (query = scopedQuery()) => documents.list({ kind: "global" }, query),
+      };
+    }
+
+    it("isolates nested filter edits, clears changed scopes immediately and ignores late results", async () => {
+      const late = lateDeferred<unknown>();
+      const plain = { entries: [entry()], nextCursor: null, topologyRevision: 2 };
+      const request = vi.fn().mockResolvedValueOnce(plain).mockResolvedValueOnce(first)
+        .mockReturnValueOnce(late.promise).mockResolvedValueOnce(second).mockResolvedValueOnce(plain);
+      const { store, list, refresh } = setup(request);
+      list(defaultDocumentQuery("报告"));
+      await flushPromises();
+      const range = [10, 20];
+      list(scopedQuery(range));
+      expect(store.entries).toEqual([]);
+      await flushPromises();
+      expect(store.recordSummary).toEqual(recordSummary);
+      store.selectAt(0);
+      range[1] = 50;
+      refresh();
+      expect(request.mock.calls[2]?.[1].query.recordScope).toEqual({
+        tableId: "orders", keyword: "华北",
+        filters: [{ groupLogic: "OR", filters: [{ field: "amount", operator: "between", value: [10, 20] }] }],
+      });
+      list(scopedQuery(range));
+      expect(store).toMatchObject({ entries: [], selectedHandles: [], recordSummary: null });
+      await flushPromises();
+      late.resolve(first);
+      await flushPromises();
+      expect(store.entries.map(item => item.entryHandle)).toEqual(["other"]);
+      expect(store.nextCursor).toBeNull();
+      list(defaultDocumentQuery("报告"));
+      expect(store).toMatchObject({ entries: [], recordSummary: null });
+      await flushPromises();
+      expect(store.listPhase).toBe("ready");
+    });
+
+    it.each([true, false])("reacquires the scoped range with fresh cursors (consistent summary: %s)", async consistent => {
+      const changed = { ...recordSummary, documentCount: 3 };
+      const request = vi.fn().mockResolvedValueOnce(first).mockResolvedValueOnce(second)
+        .mockResolvedValueOnce({ ...first, recordSummary: changed, nextCursor: "fresh" })
+        .mockResolvedValueOnce({ ...second, entries: [{ ...other, entryHandle: "renewed" }],
+          recordSummary: consistent ? changed : recordSummary });
+      const { store, list, refresh } = setup(request);
+      list();
+      await flushPromises();
+      list(scopedQuery(undefined, "more"));
+      await flushPromises();
+      expect(store.entries.map(item => item.entryHandle)).toEqual(["entry-1", "other"]);
+      store.selectAt(1);
+      refresh();
+      await flushPromises();
+      expect(request.mock.calls.slice(2).map(([, payload]) => payload.query)).toEqual([
+        scopedQuery(), scopedQuery(undefined, "fresh"),
+      ]);
+      if (consistent) {
+        expect(store).toMatchObject({ listPhase: "ready", primaryHandle: "renewed", recordSummary: changed });
+      } else {
+        expect(store).toMatchObject({ listPhase: "failed", entries: [], primaryHandle: null, recordSummary: null });
+      }
+    });
+
+    it.each([
+      { failure: "lost scope", query: defaultDocumentQuery("报告", "more") },
+      { failure: "changed predicate", query: scopedQuery([10, 30], "more") },
+      { failure: "stale cursor", query: scopedQuery(undefined, "expired") },
+      { failure: "missing summary", patch: { recordSummary: undefined } },
+      { failure: "changed scope counts", patch: { recordSummary: { ...recordSummary, linkedRecords: 2 } } },
+      { failure: "changed topology", patch: { topologyRevision: 2 } },
+      { failure: "duplicate document", patch: { entries: [entry({ entryHandle: "duplicate" })] } },
+      { failure: "cursor beyond total", patch: { nextCursor: "extra" } },
+      { failure: "host expiry" },
+    ])("discards incomplete results after $failure and retries the original scope", async ({ query, patch }) => {
+      const request = vi.fn().mockResolvedValueOnce(first);
+      if (patch) request.mockResolvedValueOnce({ ...second, ...patch });
+      else if (!query) request.mockRejectedValueOnce(new Error("列表已变化，请刷新"));
+      request.mockResolvedValueOnce(first);
+      const { store, list, refresh } = setup(request);
+      list();
+      await flushPromises();
+      store.selectAt(0);
+      list(query ?? scopedQuery(undefined, "more"));
+      await flushPromises();
+      expect(store).toMatchObject({
+        listPhase: "failed", entries: [], primaryHandle: null, nextCursor: null, recordSummary: null,
+      });
+      if (query) expect(request).toHaveBeenCalledTimes(1);
+      refresh();
+      await flushPromises();
+      expect(request.mock.calls.at(-1)?.[1].query).toEqual(scopedQuery());
+      expect(store).toMatchObject({ listPhase: "ready", recordSummary });
+    });
+  });
+
   it("ignores only a retired grant failure and keeps a current open failure visible", async () => {
     const open = lateDeferred<unknown>();
     const failure = new BridgeOperationError({ code: "DOCUMENT_HANDLE_INVALID", message: "失效的文件授权" });
