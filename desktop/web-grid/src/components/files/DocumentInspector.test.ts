@@ -368,6 +368,102 @@ describe("DocumentInspector record references", () => {
     }
   });
 
+  it("shows the whole impact before paging, and leaves and returns within the selected version scope", async () => {
+    const pinned = twentyFour().slice(0, 21).map(({ link }) =>
+      reference(link.linkId, { ...link, revisionId: "11111111-2222-4111-8111-111111111111" }));
+    const follow = [reference("also", { recordId: "r20", role: "supporting" }), reference("new", { recordId: "new" })];
+    const request = vi.fn(async (_method: string, params: RecordDocumentLinkByDocumentRequest) => {
+      const data = params.versionScope === "follow" ? follow : params.versionScope === "pinned" ? pinned : [...pinned, ...follow];
+      return {
+        items: data.slice(params.offset, params.offset + params.limit), total: data.length,
+        recordCount: 22, followCount: 2, pinnedCount: 21, followRecordCount: 2, pinnedRecordCount: 21,
+      };
+    });
+    setHostBridgeForTesting({ request } as unknown as HostBridge);
+    const wrapper = mountInspector();
+    const filter = (name: string) => wrapper.get(selector("reference-scope-" + name));
+    const links = () => wrapper.findAll(selector("document-reference")).map(row => row.attributes("data-link-id"));
+    try {
+      await wrapper.get(selector("document-references-toggle")).trigger("click");
+      await flushPromises();
+      expect(request).toHaveBeenCalledTimes(1);
+      expect(links()).toEqual(pinned.slice(0, 20).map(item => item.link.linkId));
+      expect(filter("all").text()).toContain("23");
+      expect(filter("follow").text()).toContain("2");
+      expect(filter("pinned").text()).toContain("21");
+      expect(wrapper.get(selector("reference-impact")).text()).toContain("22 条记录");
+      await filter("follow").trigger("click");
+      await flushPromises();
+      expect(links()).toEqual(["also", "new"]);
+      expect(wrapper.get(selector("reference-impact")).text()).toContain("2 条记录");
+      await filter("pinned").trigger("click");
+      await flushPromises();
+      await wrapper.get(selector("document-references-next")).trigger("click");
+      await flushPromises();
+      expect(links()).toEqual(["link-20"]);
+      await wrapper.get(selector("document-reference-locate")).trigger("click");
+      const page = anchorOf("link-20", 20, { versionScope: "pinned" });
+      expect(wrapper.emitted("locateRecord")).toEqual([["articles", "r20", page]]);
+      await wrapper.setProps({ referencePage: page, canChooseRecord: true });
+      await flushPromises();
+      expect(current(wrapper)).toEqual(["link-20"]);
+      expect(filter("pinned").attributes("aria-pressed")).toBe("true");
+      await wrapper.get(selector("document-reference-add")).trigger("click");
+      expect(wrapper.emitted("chooseRecord")).toEqual([[{
+        workspaceScope: scope, documentId: entry.documentId, linkId: null, offset: 20, versionScope: "pinned",
+      }]]);
+      await filter("all").trigger("click");
+      await flushPromises();
+      expect(current(wrapper)).toEqual([]);
+      expect(request.mock.calls.map(([, payload]) => [payload.versionScope, payload.offset])).toEqual([
+        [undefined, 0], ["follow", 0], ["pinned", 0], ["pinned", 20], ["pinned", 20], [undefined, 0],
+      ]);
+    } finally { wrapper.unmount(); }
+  });
+
+  it("keeps an empty scope distinct from a failed read, an old reply and an incomplete total", async () => {
+    const pin = reference("fixed", { revisionId: "11111111-2222-4111-8111-111111111111" });
+    const all = { items: [pin], total: 1, recordCount: 1, followCount: 0, pinnedCount: 1, followRecordCount: 0, pinnedRecordCount: 1 };
+    let late!: (value: RecordDocumentLinkByDocumentResult) => void;
+    const request = vi.fn().mockRejectedValueOnce(new Error("unreadable"))
+      .mockResolvedValueOnce(all)
+      .mockImplementationOnce(() => new Promise(resolve => { late = resolve; }))
+      .mockResolvedValueOnce(all)
+      .mockResolvedValueOnce({ ...all, total: 0, items: [] })
+      .mockResolvedValueOnce({ ...all, total: 0, items: [], pinnedCount: null })
+      .mockResolvedValueOnce({ items: [reference("legacy")], total: 1 });
+    setHostBridgeForTesting({ request } as unknown as HostBridge);
+    const wrapper = mountInspector();
+    const click = async (name: string) => {
+      await wrapper.get(selector(name)).trigger("click");
+      await flushPromises();
+    };
+    try {
+      await click("document-references-toggle");
+      expect(wrapper.get(selector("document-references-error")).text()).toContain("unreadable");
+      expect(wrapper.find(selector("reference-impact")).exists()).toBe(false);
+      await click("document-references-refresh");
+      await click("reference-scope-follow");
+      await click("reference-scope-pinned");
+      late({ ...all, total: 0, items: [] });
+      await flushPromises();
+      expect(wrapper.get(selector("document-reference")).attributes("data-link-id")).toBe("fixed");
+      expect(wrapper.get(selector("reference-scope-pinned")).attributes("aria-pressed")).toBe("true");
+      await click("reference-scope-follow");
+      expect(wrapper.get(selector("document-references-empty")).text()).toContain("跟随");
+      expect(wrapper.get(selector("reference-scope-pinned")).text()).toContain("1");
+      await click("document-references-refresh");
+      expect(wrapper.find(selector("document-references-error")).exists()).toBe(true);
+      expect(wrapper.find(selector("reference-impact")).exists()).toBe(false);
+      expect(wrapper.find(selector("document-references-empty")).exists()).toBe(false);
+      await wrapper.setProps({ entry: { ...entry, documentId: "other" } });
+      await flushPromises();
+      expect(request.mock.lastCall?.[1]).toEqual({ documentId: "other", offset: 0, limit: 20 });
+      expect(wrapper.get(selector("document-reference")).attributes("data-link-id")).toBe("legacy");
+      expect(wrapper.find(selector("reference-impact")).exists()).toBe(false);
+    } finally { wrapper.unmount(); }
+  });
+
   it("returns straight to the page it left from, marks the exact link and stays pageable and collapsible", async () => {
     const bridge = pagedBridge(twentyFour);
     const wrapper = returnInspector(anchorOf("link-22", 20));
@@ -599,7 +695,7 @@ describe("DocumentInspector record references", () => {
     });
     try {
       const bounds = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
-        if (this.classList.contains("document-references")) return new DOMRect(0, 100, 300, 200);
+        if (this.classList.contains("reference-list")) return new DOMRect(0, 100, 300, 200);
         if (this.getAttribute("aria-current") === "true") return new DOMRect(0, 350, 300, 30);
         return new DOMRect();
       });
@@ -607,7 +703,8 @@ describe("DocumentInspector record references", () => {
       await wrapper.setProps({ referencePage: anchorOf("link-22", 20) });
       await flushPromises();
       expect(current(wrapper)).toEqual(["link-22"]);
-      const section = wrapper.get(selector("document-references")).element;
+      expect(wrapper.get(selector("document-references")).element.scrollTop).toBe(0);
+      const section = wrapper.get(selector("reference-list")).element;
       // The row sits below the container's visible area by exactly 80px.
       expect(section.scrollTop).toBe(80);
       expect(document.activeElement).toBe(focused);
