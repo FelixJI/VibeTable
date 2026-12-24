@@ -395,6 +395,64 @@ func restoreRelativeTarget(root string, relative string) (string, error) {
 	return target, nil
 }
 
+// A previous process may have exited without closing SQLite. Its WAL is
+// part of the outgoing database, even when the next main file has the same
+// path. Let SQLite recover it before either install or rollback changes files.
+func prepareRestoreDatabaseMove(ctx context.Context, database string) error {
+	pending, err := hasRestoreDatabaseJournal(database)
+	if err != nil || !pending {
+		return err
+	}
+	info, err := os.Lstat(database)
+	if err != nil || !info.Mode().IsRegular() {
+		return errors.Join(errors.New("restore.database_invalid"), err)
+	}
+	db, err := sql.Open("sqlite", database)
+	if err != nil {
+		return err
+	}
+	var busy, frames, checkpointed int
+	checkpointErr := db.QueryRowContext(ctx, "PRAGMA wal_checkpoint(TRUNCATE)").Scan(
+		&busy, &frames, &checkpointed,
+	)
+	if err := errors.Join(checkpointErr, db.Close()); err != nil {
+		return err
+	}
+	if busy != 0 {
+		return errors.New("restore.database_busy")
+	}
+	return requireStandaloneRestoreDatabase(database)
+}
+
+func requireStandaloneRestoreDatabase(database string) error {
+	pending, err := hasRestoreDatabaseJournal(database)
+	if err != nil {
+		return err
+	}
+	if pending {
+		return errors.New("restore.database_journal_present")
+	}
+	return nil
+}
+
+func hasRestoreDatabaseJournal(database string) (bool, error) {
+	found := false
+	for _, suffix := range []string{"-wal", "-shm", "-journal"} {
+		info, err := os.Lstat(database + suffix)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return false, err
+		}
+		if !info.Mode().IsRegular() {
+			return false, errors.New("restore.database_invalid")
+		}
+		found = true
+	}
+	return found, nil
+}
+
 func verifySQLiteDatabase(path string) error {
 	db, err := sql.Open("sqlite", path)
 	if err != nil {
@@ -627,6 +685,9 @@ func ApplyPendingSnapshotRestore(
 	if err := verifyRestoreStaging(paths, journal); err != nil {
 		return false, err
 	}
+	if err := prepareRestoreDatabaseMove(ctx, filepath.Join(paths.data, "data.db")); err != nil {
+		return false, err
+	}
 	rollback := restoreRollbackRoot(paths, journal.OperationID)
 	if err := os.MkdirAll(filepath.Dir(rollback), 0o700); err != nil {
 		return false, err
@@ -726,6 +787,9 @@ func verifyRestoreStaging(
 	journal pendingSnapshotRestore,
 ) error {
 	staging := restoreStagingRoot(paths, journal.OperationID)
+	if err := requireStandaloneRestoreDatabase(filepath.Join(staging, "data.db")); err != nil {
+		return err
+	}
 	if hash, _, err := hashRestoreFile(
 		filepath.Join(staging, "data.db"),
 	); err != nil || hash != journal.DatabaseHash {
@@ -861,6 +925,23 @@ func rollbackPendingSnapshotRestore(
 	paths workspacePaths,
 	journal pendingSnapshotRestore,
 ) error {
+	rollback := restoreRollbackRoot(paths, journal.OperationID)
+	previousDatabase := filepath.Join(rollback, "data.db")
+	liveDatabase := filepath.Join(paths.data, "data.db")
+	previous, statErr := os.Lstat(previousDatabase)
+	if statErr == nil {
+		if !previous.Mode().IsRegular() {
+			return errors.New("restore.database_invalid")
+		}
+		if err := requireStandaloneRestoreDatabase(previousDatabase); err != nil {
+			return err
+		}
+		if err := prepareRestoreDatabaseMove(ctx, liveDatabase); err != nil {
+			return err
+		}
+	} else if !errors.Is(statErr, os.ErrNotExist) {
+		return statErr
+	}
 	var rollbackErrors []error
 	store, err := filehistory.OpenPersistentHeadStore(
 		filepath.Join(paths.topology, "filehistory-head.db"),
@@ -919,16 +1000,8 @@ func rollbackPendingSnapshotRestore(
 	} else {
 		rollbackErrors = append(rollbackErrors, err)
 	}
-	rollback := restoreRollbackRoot(paths, journal.OperationID)
-	if _, err := os.Lstat(filepath.Join(rollback, "data.db")); err == nil {
-		_ = os.Remove(filepath.Join(paths.data, "data.db"))
-		rollbackErrors = append(
-			rollbackErrors,
-			os.Rename(
-				filepath.Join(rollback, "data.db"),
-				filepath.Join(paths.data, "data.db"),
-			),
-		)
+	if statErr == nil {
+		rollbackErrors = append(rollbackErrors, os.Rename(previousDatabase, liveDatabase))
 	}
 	if _, err := os.Lstat(filepath.Join(rollback, "files")); err == nil {
 		_ = os.RemoveAll(paths.files)
