@@ -187,10 +187,14 @@ function renewGrants(documentId?: string, revisionId?: string): void {
   } else emit("refreshDocuments");
 }
 
+// Older hosts omit the destination. Only offer their folder choice when it is visible.
+const retryFolder = computed(() => store.importFailure?.importFolder ?? (locatingMaterial.value ? null : folder.value));
+
 function retryImport(): void {
   const error = store.importFailure;
-  if (!error || store.listPending) return;
-  service.importFiles(props.scope, error.code === "DOCUMENT_FOLDER_IMPORT_FAILED" ? "folder" : undefined, folder.value);
+  const destination = retryFolder.value;
+  if (!error || store.listPending || destination === null) return;
+  service.importFiles(props.scope, error.code === "DOCUMENT_FOLDER_IMPORT_FAILED" ? "folder" : undefined, destination);
 }
 
 function retryLocation(): void {
@@ -206,7 +210,6 @@ function retryFailed(): void {
     return renewGrants();
   }
   if (materialTarget.value) return renewGrants(materialTarget.value.documentId, materialTarget.value.revisionId);
-  if (store.importFailure && !store.failure) return retryImport();
   requestList();
 }
 const selectedCount = computed(() => store.selectedHandles.length);
@@ -690,16 +693,19 @@ watch(
     <div v-if="locatingMaterial && !locatedEntry" class="file-empty">
       <span v-if="locatingPending" role="status">{{ t("history.loading") }}</span>
       <template v-else>
-        <span role="alert">{{ store.lastError || t("recordLinks.documentUnavailable") }}</span>
+        <span role="alert">{{ store.failure?.message || t("recordLinks.documentUnavailable") }}</span>
         <NButton size="small" data-testid="material-retry" @click="retryFailed">{{ t("files.retry") }}</NButton>
       </template>
     </div>
     <div v-else-if="store.failure && store.entries.length" class="file-error" role="alert">
       <span>{{ store.failure.message }}</span><NButton text size="tiny" @click="retryFailed">{{ t("files.retry") }}</NButton>
     </div>
-    <div v-if="store.importFailure && (store.entries.length || locatingFile)" class="file-error" role="alert">
-      <span>{{ store.importFailure.message }}</span>
-      <NButton text size="tiny" :disabled="store.listPending" @click="retryImport">{{ t("files.retryImport") }}</NButton>
+    <div v-if="store.importFailure" class="file-error" role="alert">
+      <span>{{ store.importFailure.message }}
+        <span v-if="retryFolder !== null" class="import-target">{{ t("files.importTarget") }} <bdi>{{ retryFolder || t("files.folder.root") }}</bdi></span>
+        <span v-else>{{ t("files.importTargetUnknown") }}</span>
+      </span>
+      <NButton v-if="retryFolder !== null" text size="tiny" :disabled="store.listPending" @click="retryImport">{{ t("files.retryImport") }}</NButton>
     </div>
     <div v-if="!locatingMaterial" class="file-selection-actions" :inert="store.renewingGrants || undefined">
       <template v-if="session.fileHistoryEnabled">
@@ -754,8 +760,8 @@ watch(
           <strong role="alert">{{ store.failure?.message || t("files.location.missing") }}</strong>
           <NButton size="small" data-testid="file-location-retry" @click="retryLocation">{{ t("files.retryLocation") }}</NButton>
         </div>
-        <div v-else-if="store.phase === 'failed' && store.entries.length === 0" class="file-empty">
-          <span><NIcon :size="22"><Files /></NIcon></span><strong>{{ t("files.failed") }}</strong><p>{{ store.lastError }}</p><NButton size="small" @click="retryFailed">{{ t("files.retry") }}</NButton>
+        <div v-else-if="store.failure && store.entries.length === 0" class="file-empty">
+          <span><NIcon :size="22"><Files /></NIcon></span><strong>{{ t("files.failed") }}</strong><p>{{ store.failure.message }}</p><NButton size="small" @click="retryFailed">{{ t("files.retry") }}</NButton>
         </div>
         <div v-else-if="store.entries.length === 0" class="file-empty">
           <span><NIcon :size="22"><Files /></NIcon></span>
@@ -1043,6 +1049,8 @@ watch(
 .external-drop-zone span { display: grid; place-items: center; width: 48px; height: 48px; margin-bottom: 10px; border-radius: 50%; background: var(--vt-bg); box-shadow: var(--vt-shadow-1); }
 .external-drop-zone strong { font-size: var(--vt-font-label); font-weight: 600; }
 .external-drop-zone p { margin: 4px 0 0; color: var(--vt-fg-muted); font-size: var(--vt-font-caption); }
+.import-target { display: block; overflow-wrap: anywhere; }
+.import-target bdi { white-space: break-spaces; }
 .file-error { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 34px; padding: 5px 12px; color: var(--vt-color-danger-600); border-bottom: 1px solid color-mix(in srgb, var(--vt-color-danger-500) 28%, var(--vt-border)); background: color-mix(in srgb, var(--vt-color-danger-500) 7%, var(--vt-bg)); font-size: var(--vt-font-caption); }
 .file-list-pane { flex: 1; min-width: 0; overflow: auto; }
 .file-pagination { display: flex; justify-content: center; padding: 10px 12px 16px; }

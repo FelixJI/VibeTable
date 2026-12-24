@@ -2724,6 +2724,8 @@ export interface DocumentActionCompletedPayload {
 
 export interface DocumentOperationFailedPayload extends NativeDocumentOperationOrigin {
   readonly retryImport?: boolean;
+  /** Workspace-relative request destination. Empty means root, omitted means unknown. */
+  readonly importFolder?: string;
   readonly message: string;
   readonly code?: string | null;
 }

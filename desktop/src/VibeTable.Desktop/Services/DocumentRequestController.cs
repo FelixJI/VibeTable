@@ -107,8 +107,9 @@ public sealed class DocumentRequestController
         {
             if (imported > 0) PostWorkspaceChanged("import", imported, originId);
             if (folder)
-                PostFailure($"已导入 {imported} 项。{(exception is DocumentFileOperationException known ? known.Message : "文件夹导入未完成。")}", "DOCUMENT_FOLDER_IMPORT_FAILED", originId);
-            else PostFailure(exception, "DOCUMENT_IMPORT_FAILED", originId);
+                PostFailure($"已导入 {imported} 项。{(exception is DocumentFileOperationException known ? known.Message : "文件夹导入未完成。")}", "DOCUMENT_FOLDER_IMPORT_FAILED", originId,
+                    importFolder: destinationFolder);
+            else PostFailure(exception, "DOCUMENT_IMPORT_FAILED", originId, destinationFolder);
         }
     }
 
@@ -119,7 +120,7 @@ public sealed class DocumentRequestController
         {
             PostFailure(
                 "拖入请求没有携带有效的原生文件对象。",
-                "DOCUMENT_DROP_OBJECTS_MISSING", originId);
+                "DOCUMENT_DROP_OBJECTS_MISSING", originId, importFolder: destinationFolder);
             return;
         }
         IWorkspaceDocumentCommands? workspace = RequireWorkspace(originId);
@@ -144,7 +145,7 @@ public sealed class DocumentRequestController
         {
             if (imported > 0)
                 PostWorkspaceChanged("import", imported, originId);
-            PostFailure(exception, "DOCUMENT_IMPORT_FAILED", originId);
+            PostFailure(exception, "DOCUMENT_IMPORT_FAILED", originId, destinationFolder);
         }
     }
 
@@ -226,7 +227,7 @@ public sealed class DocumentRequestController
             "document.workspaceChanged",
             new DocumentWorkspaceChangedPayload(reason, affectedCount, originId));
 
-    private void PostFailure(Exception exception, string fallbackCode, string? originId)
+    private void PostFailure(Exception exception, string fallbackCode, string? originId, string? importFolder = null)
     {
         string message = exception switch
         {
@@ -240,13 +241,13 @@ public sealed class DocumentRequestController
             DocumentCapabilityException value => value.Code,
             _ => fallbackCode,
         };
-        PostFailure(message, code, originId, retryImport: fallbackCode == "DOCUMENT_IMPORT_FAILED");
+        PostFailure(message, code, originId, retryImport: fallbackCode == "DOCUMENT_IMPORT_FAILED", importFolder: importFolder);
     }
 
-    private void PostFailure(string message, string code, string? originId, bool retryImport = false)
+    private void PostFailure(string message, string code, string? originId, bool retryImport = false, string? importFolder = null)
         => _reply.PostNotification(
             "document.operationFailed",
-            new DocumentOperationFailedPayload(message, code, originId, retryImport));
+            new DocumentOperationFailedPayload(message, code, originId, retryImport, importFolder));
 
     private Task RejectUnknownAsync(RoutedWebRequest request)
     {

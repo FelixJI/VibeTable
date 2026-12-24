@@ -161,6 +161,8 @@ export const messages: Record<string, string> = {
   "files.failed": "Could not load files",
   "files.retry": "Retry",
   "files.retryImport": "Retry import",
+  "files.importTarget": "Import into",
+  "files.importTargetUnknown": "The destination is unknown. Return to the file list and choose a folder before importing again.",
   "files.retryLocation": "Locate again",
   "files.loadMore": "Load more",
   "files.listLabel": "File list",

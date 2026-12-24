@@ -410,7 +410,7 @@ export function useDocumentWorkspaceService(): {
   });
   const unsubscribeFailed = bridge.on("document.operationFailed", (payload) => {
     if (!ownsNotification(payload.originId)) return;
-    store.setOperationFailed(payload.message, payload.code ?? null, payload.retryImport);
+    store.setOperationFailed(payload.message, payload.code ?? null, payload.retryImport, payload.importFolder);
   });
 
   if (getCurrentScope()) {

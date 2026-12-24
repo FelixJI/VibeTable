@@ -14,6 +14,7 @@ interface DocumentFailure {
   readonly message: string;
   readonly code: string | null;
   readonly retryImport: boolean;
+  readonly importFolder?: string;
 }
 
 /** Last settled host-side report export for the current comparison session. */
@@ -178,8 +179,8 @@ export const useDocumentWorkspaceStore = defineStore("documentWorkspace", () => 
     failure.value = { message, code, retryImport: retry };
   }
 
-  function setOperationFailed(message: string, code: string | null = null, retry = false): void {
-    const error = { message, code, retryImport: retry };
+  function setOperationFailed(message: string, code: string | null = null, retry = false, importFolder?: string): void {
+    const error = { message, code, retryImport: retry, ...(importFolder !== undefined ? { importFolder } : {}) };
     if (retry || code === "DOCUMENT_FOLDER_IMPORT_FAILED" || code === "DOCUMENT_SOURCE_TOO_LARGE"
       || code === "DOCUMENT_IMPORT_FAILED" || code === "DOCUMENT_DROP_OBJECTS_MISSING") {
       importFailure.value = error;

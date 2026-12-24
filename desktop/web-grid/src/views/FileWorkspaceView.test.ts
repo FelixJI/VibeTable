@@ -224,6 +224,35 @@ describe("FileWorkspaceView", () => {
     recordAvailable: true, revision: "rev-" + i,
   }));
 
+  it.each(["交接区/甲  组", "", undefined])("never retries into an implicit material destination (%s)", async destination => {
+    const store = useDocumentWorkspaceStore();
+    const wrapper = mount(FileWorkspaceView, { props: { workspaceScope: "scope:1" } });
+    try {
+      wrapper.getComponent(DocumentInspector).vm.$emit("locateMaterial", "source", "original");
+      await flushPromises();
+      store.setEntries([source("new")]);
+      store.selectAt(0);
+      await wrapper.setProps({ confirmedDocumentId: "source", sourceRevisionId: "original" });
+      expect(wrapper.find(".destination-folder").exists()).toBe(false);
+      store.setOperationFailed("仅导入 1 项", "DOCUMENT_FOLDER_IMPORT_FAILED", false, destination);
+      await flushPromises();
+      const alert = wrapper.get(".file-error");
+      expect(alert.text()).toContain("仅导入 1 项");
+      const imports = () => wrapper.emitted("intent")?.map(args => args[0]).filter(
+        req => (req as { type: string }).type === "document.importRequested") ?? [];
+      if (destination === undefined) {
+        expect(alert.find("button").exists()).toBe(false);
+        expect(imports()).toHaveLength(0);
+      } else {
+        await alert.get("button").trigger("click");
+        expect.soft(imports()).toMatchObject([{ mode: "folder", ...(destination ? { folder: destination } : {}) }]);
+        expect(alert.text()).toContain(destination || "工作区根目录");
+      }
+    } finally {
+      wrapper.unmount();
+    }
+  });
+
   it("preserves a manually opened material page only through renewal of the same target", async () => {
     const store = useDocumentWorkspaceStore();
     const items = materialReferences();

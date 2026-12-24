@@ -6643,6 +6643,20 @@ describe("WorkspaceView", () => {
     expect(wrapper.find('[data-link-id="stale"]').exists()).toBe(false);
   });
 
+  it("keeps the reported drop destination when the current folder is different", async () => {
+    const { wrapper, posted, emit } = await returnToFileReference("visible");
+    emit({ type: "document.operationFailed", payload: {
+      message: "导入未完成", retryImport: true, code: "filehistory.path_conflict", importFolder: "原目录",
+    } });
+    await flushPromises();
+    const alert = wrapper.get(".file-error");
+    await alert.get("button").trigger("click");
+    const imports = posted.filter(item => item.type === "document.importRequested");
+    expect(imports.map(item => item.payload)).toEqual([expect.objectContaining({ folder: "原目录" })]);
+    expect(imports[0]!.payload).not.toHaveProperty("mode");
+    expect(alert.text()).toContain("原目录");
+  });
+
   it.each(["folder", "drop", "lookup-failed", "leave"])("preserves an unfinished import across automatic location (%s)", async mode => {
     const { wrapper, posted, emit, list, anchor, deliverNext } = await returnToFileReference("visible");
     const dropped = mode === "drop";

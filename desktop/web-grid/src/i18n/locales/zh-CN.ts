@@ -161,6 +161,8 @@ export const messages: Record<string, string> = {
   "files.failed": "无法读取文件列表",
   "files.retry": "重试",
   "files.retryImport": "重试导入",
+  "files.importTarget": "导入到",
+  "files.importTargetUnknown": "无法确认导入目录，请返回文件列表选择目录后再导入。",
   "files.retryLocation": "重试定位",
   "files.loadMore": "加载更多",
   "files.listLabel": "文件列表",
