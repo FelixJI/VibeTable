@@ -5101,6 +5101,44 @@ describe("WorkspaceView", () => {
     expect(panel.props()).toMatchObject({ show: true, row: null });
   });
 
+  it("binds the content record to its page revision across unrelated edits and Lookup labels", async () => {
+    const { bridge } = makeRecordingBridge();
+    setHostBridgeForTesting(bridge);
+    const workspace = useWorkspaceStore();
+    workspace.setOpened([{ collection: "items" }], { items: "文章" });
+    workspace.selectTable("items");
+    useUiStore().navigate("tables");
+    const table = useTableStore();
+    const revision = { databaseSessionId: "pocketbase", schemaRevision: "s", dataRevision: 1 };
+    const row = { rowKey: "target", name: "甲" };
+    const page = {
+      table: "items", revision, offset: 0, limit: 2, totalRows: 2, mode: "remote" as const,
+      columns: [{ name: "name", title: "标题", dataType: "text" as const, editable: true, nullable: true }],
+      rows: [row, { rowKey: "other", name: "旧" }],
+    };
+    table.setDatasetReady(page);
+    const wrapper = mountView();
+    await flushPromises();
+    wrapper.getComponent(GridHost).vm.$emit("selectionChange", { scope: "row", rowKey: row.rowKey });
+    await flushPromises();
+    const panel = wrapper.getComponent(ContentRecordPanel);
+    const later = { ...revision, dataRevision: 3 };
+    table.applyCellEdit({ rowKey: "other", column: "name", storedValue: "新", currentRow: {}, revision: later });
+    table.applyLookupQueryResult({
+      contract: "vibetable.lookup-query.v1", collection: "items", requestGeneration: 1,
+      schemaRevision: "s", permissionRevision: "p", lookupRevision: "l", columns: [], groups: [],
+      rows: [{ id: "target", __vibetableRelationLabels: { owner: "新标签" } }],
+      offset: 0, limit: 2, totalRows: 2, filteredRows: 2,
+      snapshot: { snapshotId: "labels", digest: "labels", databaseId: "db", table: "items",
+        schemaRevision: "s", dataRevision: 3, normalizedQuery: {} },
+    }, { labelsOnly: true });
+    await flushPromises();
+    expect(panel.props()).toMatchObject({ row: { ...row, __vibetableRelationLabels: { owner: "新标签" } }, rowRevision: revision });
+    table.setDatasetReady({ ...page, revision: later });
+    await flushPromises();
+    expect(panel.props()).toMatchObject({ row, rowRevision: later });
+  });
+
   it("never offers the previous record to either document entry after a multi-row selection", async () => {
     const { bridge } = makeRecordingBridge();
     setHostBridgeForTesting(bridge);
