@@ -108,7 +108,7 @@ const locatedEntry = computed(() => {
       entry.status !== "active" || !entry.capabilities.includes("history")) return null;
   return entry;
 });
-const replacingGrants = computed(() => store.renewingGrants && store.phase === "loading");
+const replacingGrants = computed(() => store.renewingGrants && store.listPending);
 const locatingPending = computed(() => store.phase !== "failed" && (store.renewingGrants || store.phase === "loading"));
 function exitLocation(): void {
   emit("exitLocation");

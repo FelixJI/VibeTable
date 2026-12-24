@@ -541,18 +541,27 @@ describe("FileWorkspaceView", () => {
     wrapper.unmount();
   });
 
-  it.each(["success", "failure"])("disables manual refresh only while replacing visible grants (%s)", async outcome => {
+  it.each(["success", "failure", "partial import"])("disables manual refresh only while replacing visible grants (%s)", async outcome => {
     const original = entry({ documentId: "11111111-1111-4111-8111-111111111111",
       entryHandle: "old", displayName: "交接.txt", capabilities: ["open"] });
     const page = (handle: string) => ({ topologyRevision: 1, nextCursor: null, entries: [{ ...original, entryHandle: handle }] });
+    const handlers = new Map<string, (payload: never) => void>();
+    const notify = vi.fn();
+    let retire!: () => void;
     let settle!: () => void;
-    const request = vi.fn()
-      .mockResolvedValueOnce(page("old"))
-      .mockReturnValueOnce(new Promise((resolve, reject) => {
-        settle = () => outcome === "failure" ? reject(new Error("读取失败")) : resolve(page("auto"));
-      }))
-      .mockResolvedValueOnce(page("manual"));
-    setHostBridgeForTesting({ request, on: vi.fn(() => () => {}) } as unknown as HostBridge);
+    const request = vi.fn().mockResolvedValueOnce(page("old"));
+    if (outcome === "partial import") {
+      request.mockReturnValueOnce(new Promise(resolve => { retire = () => resolve(page("retired")); }));
+    }
+    request.mockReturnValueOnce(new Promise((resolve, reject) => {
+      settle = () => outcome === "failure" ? reject(new Error("读取失败")) : resolve(page("auto"));
+    })).mockResolvedValueOnce(page("manual"));
+    setHostBridgeForTesting({ request, notify,
+      on: (type: string, handler: (payload: never) => void) => {
+        handlers.set(type, handler);
+        return () => handlers.delete(type);
+      },
+    } as unknown as HostBridge);
     const scope = effectScope();
     const service = scope.run(() => useDocumentWorkspaceService())!;
     useDocumentWorkspaceStore().setQuery("交接");
@@ -562,22 +571,37 @@ describe("FileWorkspaceView", () => {
       const refresh = wrapper.get<HTMLButtonElement>('[data-testid="document-refresh"]');
       expect(refresh.element.disabled).toBe(false);
       service.refreshChangedDocuments();
+      if (outcome === "partial import") {
+        // The host publishes the successfully imported files before reporting the failure.
+        service.dispatch({ type: "document.importRequested", scope: { kind: "global" } });
+        const { originId } = notify.mock.lastCall![1];
+        handlers.get("document.workspaceChanged")!({ reason: "import", affectedCount: 1, originId } as never);
+        handlers.get("document.operationFailed")!({
+          message: "部分文件导入失败", code: "DOCUMENT_IMPORT_FAILED", originId, retryImport: true,
+        } as never);
+        retire();
+      }
       await flushPromises();
+      const reads = outcome === "partial import" ? 3 : 2;
       expect(wrapper.get('[data-testid="document-row-old"]').element.closest("[inert]")).not.toBeNull();
       expect(refresh.element.disabled).toBe(true);
       refresh.element.click();
-      expect(request).toHaveBeenCalledTimes(2);
+      expect(request).toHaveBeenCalledTimes(reads);
       settle();
       await flushPromises();
       expect(refresh.element.disabled).toBe(false);
       if (outcome === "failure") {
         expect(wrapper.get('[data-testid="document-row-old"]').element.closest("[inert]")).not.toBeNull();
       } else expect(wrapper.find('[data-testid="document-row-auto"]').exists()).toBe(true);
+      if (outcome === "partial import") {
+        expect(wrapper.get(".file-error").text()).toContain("部分文件导入失败");
+        expect(useDocumentWorkspaceStore().retryImport).toBe(true);
+      }
       refresh.element.click();
       await flushPromises();
-      expect(request).toHaveBeenCalledTimes(3);
-      expect(request.mock.calls[2]).toEqual(request.mock.calls[0]);
-      expect(request.mock.calls[2]?.[1].query.filters).toEqual([{ field: "displayName", operator: "contains", value: "交接" }]);
+      expect(request).toHaveBeenCalledTimes(reads + 1);
+      expect(request.mock.calls[reads]).toEqual(request.mock.calls[0]);
+      expect(request.mock.calls[reads]?.[1].query.filters).toEqual([{ field: "displayName", operator: "contains", value: "交接" }]);
       expect(wrapper.get('[data-testid="document-row-manual"]').element.closest("[inert]")).toBeNull();
     } finally {
       wrapper.unmount();
