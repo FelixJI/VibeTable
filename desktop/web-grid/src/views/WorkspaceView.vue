@@ -771,8 +771,8 @@ const referenceRestore = shallowRef<{
 // An exact query can cancel the preset query before it ever delivers a page.
 // The host sends no cancellation receipt for an uncorrelated notification.
 const ordinaryRequest = shallowRef<
-  | { table: string; initial: true; awaitingScope: string }
-  | { table: string; initial: boolean; awaitingScope?: never; load: number; page: number }
+  | { table: string; initial: true; awaitingScope: string; moreGroups?: never }
+  | { table: string; initial: boolean; awaitingScope?: never; load: number; page: number; moreGroups: boolean }
 >();
 // Only a cursor reopen keeps the previous dataset during a foreground load.
 // It starts in the service, outside the preset controller.
@@ -789,6 +789,10 @@ const pendingViewRequest = computed(() => {
 const awaitingPresentation = computed(() => workspaceSession.hasOpenWorkspace && !!workspace.currentTable
   && tableStore.datasetReady && !presetViewController.presentationQueryReady.value && !referenceRead.value);
 const pendingOrdinaryPage = computed(() => awaitingPresentation.value || reopeningCursor.value || !!pendingViewRequest.value);
+// A continuation belongs to the same grouping. Keep its scroll container
+// mounted while the next page arrives, but retire it on a change of scope.
+const continuingGroups = computed(() => !awaitingPresentation.value && !reopeningCursor.value
+  && pendingViewRequest.value?.moreGroups === true);
 // The initial unfiltered dataset supplies the schema but is not a result of a
 // saved filter. Keep it off screen even if another query supersedes that filter.
 // Keep an already open table selectable during its first layout restore.
@@ -1065,6 +1069,7 @@ const presetViewController = createPresetViewController({
     ordinaryRequest.value = initialDataset ? undefined : {
       table, load: tableStore.loadGeneration, page: tableStore.pageGeneration,
       initial: initialView || awaitingInitialFilter.value,
+      moreGroups: (query.groupOffset ?? 0) > 0,
     };
     tableService.requestViewQuery(table, query);
   },
@@ -2330,7 +2335,8 @@ watch([() => ui.activeView, platformViewsHidden], ([view, hidden], [previous]) =
               </NButton>
             </section>
             <ViewGroupPanel
-              v-if="workspace.currentTable && !fieldManagementOpen && !pendingOrdinaryPage && !referenceGridTable"
+              v-if="workspace.currentTable && !fieldManagementOpen && !referenceGridTable && (!pendingOrdinaryPage || continuingGroups)"
+              :loading-more="continuingGroups && !tableStore.error"
               :rows="tableStore.viewGroups"
               :groups="viewQuery.groups"
               :summaries="viewQuery.summaries"

@@ -106,6 +106,8 @@ export const messages: Record<string, string> = {
   "views.field.endDate": "结束日期字段（可选）",
   "views.field.title": "标题字段（可选）",
   "views.field.group": "分组字段",
+  "views.groupsLoaded": "按全部命中记录统计 · 已加载 {count} 个组合，还有更多",
+  "views.groupsTotal": "按全部命中记录统计 · 共 {count} 个组合",
   "views.field.cover": "封面字段（可选）",
   "views.recordFallback": "记录 {id}",
   "views.calendar.summary": "当前加载的 {count} 条记录",

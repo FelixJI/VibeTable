@@ -7572,9 +7572,26 @@ describe("WorkspaceView", () => {
     expect(wrapper.find(more).exists()).toBe(false);
     await receiveGroupPage(0);
     expect(disabled()).toBe(false);
+    const panel = () => wrapper.get('[data-testid="view-group-results"]');
+    panel().element.scrollTop = 1200;
     await wrapper.get(more).trigger("click");
     await flushPromises();
+    expect(disabled()).toBe(true);
+    expect(panel().element.scrollTop).toBe(1200);
+    expect(wrapper.get<HTMLButtonElement>(more).element.disabled).toBe(true);
+    emit({ type: "operation.failed", payload: {
+      operation: "query", code: "QUERY_FAILED", message: "读取失败", windowRequestId: latest().windowRequestId,
+    } });
+    await flushPromises();
+    expect(wrapper.get<HTMLButtonElement>(more).element.disabled).toBe(false);
+    expect(disabled()).toBe(true);
+    const failed = latest().windowRequestId;
+    await wrapper.get(more).trigger("click");
+    await flushPromises();
+    expect(latest().windowRequestId).not.toBe(failed);
     await receiveGroupPage(100);
+    expect(panel().element.scrollTop).toBe(1200);
+    expect(disabled()).toBe(false);
     expect(wrapper.findAll(".group-key")).toHaveLength(101);
     expect(wrapper.find(more).exists()).toBe(false);
     expect(wrapper.get('[data-testid="table-summary"]').text()).toBe("命中 101 行 · 全表 102 行");

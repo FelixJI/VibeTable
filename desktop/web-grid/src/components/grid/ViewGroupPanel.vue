@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from "vue";
 import { NButton } from "naive-ui";
-import { getLocale } from "@/i18n";
+import { getLocale, t } from "@/i18n";
 import { formatNumberDisplay } from "@/number/numberDisplay";
 import type { ColumnSchema, GroupCondition, SummaryCondition, ViewGroupRow } from "@/contracts";
 
@@ -11,6 +11,7 @@ const props = defineProps<{
   summaries: readonly SummaryCondition[];
   columns: readonly ColumnSchema[];
   hasMore: boolean;
+  loadingMore?: boolean;
   collapsedKeys?: readonly string[];
 }>();
 const emit = defineEmits<{ more: []; toggle: [key: string] }>();
@@ -78,7 +79,7 @@ function summaryLabel(row: ViewGroupRow): string {
   <section v-if="rows.length" class="view-groups" aria-label="权威分组结果" data-testid="view-group-results">
     <div class="view-groups__heading">
       <strong>分组概览</strong>
-      <span>完整筛选结果 · 已加载 {{ rows.length }} 个组合</span>
+      <span role="status">{{ t(hasMore ? "views.groupsLoaded" : "views.groupsTotal", { count: rows.length }) }}</span>
     </div>
     <ol v-if="groups.length < 2">
       <li v-for="(row, index) in rows" :key="`${index}:${JSON.stringify(row.key)}`">
@@ -104,7 +105,8 @@ function summaryLabel(row: ViewGroupRow): string {
         </ol>
       </li>
     </ol>
-    <NButton v-if="hasMore" size="tiny" quaternary data-testid="view-group-more" @click="emit('more')">
+    <NButton v-if="hasMore" size="small" quaternary data-testid="view-group-more"
+      :disabled="loadingMore" :loading="loadingMore" @click="emit('more')">
       加载更多分组
     </NButton>
   </section>

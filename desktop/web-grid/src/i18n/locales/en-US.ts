@@ -106,6 +106,8 @@ export const messages: Record<string, string> = {
   "views.field.endDate": "End date field (optional)",
   "views.field.title": "Title field (optional)",
   "views.field.group": "Group field",
+  "views.groupsLoaded": "All matching rows · {count} groups loaded, more available",
+  "views.groupsTotal": "All matching rows · {count} groups in total",
   "views.field.cover": "Cover field (optional)",
   "views.recordFallback": "Record {id}",
   "views.calendar.summary": "{count} currently loaded records",
