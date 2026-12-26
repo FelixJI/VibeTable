@@ -184,6 +184,8 @@ function fakeBridge(resultFor?: (payload: WorkspaceV2RequestPayload) => unknown)
       };
     } else if (payload.method === "fileHistory.queryDocuments") {
       result = { documents: [], nextCursor: null, topologyRevision: 0 };
+    } else if (payload.method === "fileHistory.pathChanges") {
+      result = { items: [], nextCursor: "", incomplete: false };
     } else if (payload.method === "fileHistory.listPendingChanges") {
       result = { changes: [] };
     } else if (payload.method === "retention.get") {
@@ -742,6 +744,24 @@ describe("workspace v2 production host adapter", () => {
       "snapshot.previewRestore",
       "snapshot.applyRestore",
     ]);
+  });
+
+  it("checks the path history capability even when a host can still read trees", async () => {
+    const fake = fakeBridge();
+    const { port } = createWorkspaceV2HostAdapter(fake.bridge);
+    const base = ["workspace.session.v2", "fileHistory.tree.v2"];
+    const configure = fake.handlers.get("workspace.v2.bootstrap")!;
+    const request = {
+      method: "fileHistory.pathChanges", params: { documentId: "", keyword: "旧收据", cursor: "" },
+    } as const;
+    configure({ ...bootstrap(), capabilities: [...base, "fileHistory.pathChanges.v2"] });
+    await vi.waitFor(() => expect(fake.request).toHaveBeenCalledTimes(2));
+    await port.request(request);
+    expect(fake.request.mock.calls.at(-1)?.[1]).toMatchObject(request);
+
+    configure({ ...bootstrap(), capabilities: base });
+    await expect(port.request(request)).rejects.toMatchObject({ code: "workspace.capability_unavailable" });
+    expect(fake.request.mock.calls.filter(([, msg]) => msg.method === request.method)).toHaveLength(1);
   });
 
   it("fails closed before sending methods whose production capability is absent", async () => {

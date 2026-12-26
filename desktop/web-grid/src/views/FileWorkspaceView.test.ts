@@ -184,6 +184,24 @@ describe("FileWorkspaceView", () => {
       } finally { wrapper.unmount(); }
     });
 
+    it("identifies a removal at the original path without implying a move on recovery", async () => {
+      const { wrapper, request, body } = openHistory();
+      try {
+        await flushPromises();
+        const item = { ...change, previousPath: change.currentPath, nextPath: change.currentPath, changeKind: "reactivation" };
+        request.mockResolvedValueOnce({ ...page, items: [item] });
+        await wrapper.get(inspect).trigger("click");
+        await flushPromises();
+        const row = body.get('[data-testid="path-change"]');
+        expect(row.text()).toContain("删除前位置");
+        expect(row.text()).toContain("后已恢复");
+        expect(row.text()).not.toContain("变为");
+        expect(row.text()).not.toContain("位置发生变化");
+        expect(row.findAll("bdi").map(node => node.text())).toEqual([item.previousPath]);
+        expect(body.get('[data-testid="path-current"]').text()).toBe(change.currentPath);
+      } finally { wrapper.unmount(); }
+    });
+
     it("drops obsolete searches on typing, errors and a new workspace", async () => {
       const { wrapper, request, body } = openHistory();
       try {

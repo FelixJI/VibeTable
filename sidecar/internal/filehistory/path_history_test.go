@@ -478,3 +478,187 @@ func verifyPathRestore(t *testing.T, deleted bool) {
 		t.Fatal(found, err)
 	}
 }
+
+// Publish through the same head and audit boundary as a snapshot installer,
+// then reopen so subsequent changes use the restored effective revision.
+func (f *pathHistoryFixture) installSnapshot(t *testing.T, root objectrepo.ManifestID) time.Time {
+	t.Helper()
+	var publishedAt time.Time
+	_, err := f.coordinator.Write(t.Context(), f.token, func(ctx context.Context, intent writecoordinator.WriteIntent) error {
+		staged, err := f.service.StageSnapshotRestore(ctx, intent, root)
+		if err != nil {
+			return err
+		}
+		publishedAt = staged.Audit.OccurredAt
+		_, err = f.store.CompareAndSwapWithAudit(ctx, staged.PreviousHead, staged.NextHead, staged.Audit)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.publish(t)
+	f.service, err = OpenCurrent(t.Context(), f.probe, f.coordinator, f.store, WithAuditLedger(f.ledger))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return publishedAt
+}
+
+func TestPathHistoryRestoringTombstoneKeepsLastActivePath(t *testing.T) {
+	f := newPathHistory(t)
+	ctx := t.Context()
+	a := f.add(t, testDocumentOne, "原址.txt")
+	deleted, err := f.service.Delete(ctx, f.token, testDocumentOne, &a.Revision.RevisionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.installSnapshot(t, a.Root)
+	active, err := f.service.Inspect(testDocumentOne)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.service.Rename(ctx, f.token, testDocumentOne, "迁入.txt", &active.EffectiveRevisionID); err != nil {
+		t.Fatal(err)
+	}
+	removedAt := f.installSnapshot(t, deleted.Root)
+	f.installSnapshot(t, a.Root)
+	current, err := f.service.Inspect(testDocumentOne)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.add(t, testDocumentTwo, "迁入.txt")
+	f.publish(t)
+	f.probe.opens = 0
+	found, err := f.service.PathHistory(ctx, PathHistoryRequest{Keyword: "迁入"})
+	if err != nil || found.Incomplete || len(found.Items) != 1 || found.NextCursor != "" {
+		t.Fatal("last active path", found, err)
+	}
+	change := found.Items[0]
+	if change.DocumentID != testDocumentOne || change.EffectiveRevisionID != current.EffectiveRevisionID ||
+		change.PreviousPath != "迁入.txt" || change.NextPath != "原址.txt" || change.CurrentPath != "原址.txt" ||
+		change.ChangeKind != "reactivation" || !change.ChangedAt.Equal(removedAt) {
+		t.Fatal(change)
+	}
+	// The first removal and same-path restoration are distinct from the rename.
+	all, err := f.service.PathHistory(ctx, PathHistoryRequest{DocumentID: testDocumentOne})
+	if err != nil || all.Incomplete || len(all.Items) != 3 || !reflect.DeepEqual(all.Items[0], change) ||
+		all.Items[1].ChangeKind != "change" || all.Items[1].PreviousPath != "原址.txt" || all.Items[1].NextPath != "迁入.txt" ||
+		all.Items[2].ChangeKind != "reactivation" || all.Items[2].PreviousPath != "原址.txt" || all.Items[2].NextPath != "原址.txt" ||
+		f.probe.opens != 0 {
+		t.Fatal(all, err, f.probe.opens)
+	}
+}
+
+func TestPathHistoryDoesNotPromoteTombstonePathAcrossPages(t *testing.T) {
+	f := newPathHistory(t)
+	ctx := t.Context()
+	c := f.add(t, testDocumentOne, "登记.txt")
+	// Only the other branch ever had this file active at the tombstone path.
+	branch, err := Open(ctx, f.repository, f.coordinator, c.Root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := branch.Rename(ctx, f.token, testDocumentOne, "仅墓碑.txt", &c.Revision.RevisionID); err != nil {
+		t.Fatal(err)
+	}
+	deleted, err := branch.Delete(ctx, f.token, testDocumentOne, &c.Revision.RevisionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.move(t, c, "归档.txt")
+	removedAt := f.installSnapshot(t, deleted.Root)
+	f.installSnapshot(t, deleted.Root)
+	// Put the active-to-deleted boundary just beyond the first audit window.
+	for i := range 124 {
+		if err := f.service.Organize(ctx, f.token, fmt.Sprintf("其他/%03d", i), nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.installSnapshot(t, c.Root)
+	unproven, err := f.service.PathHistory(ctx, PathHistoryRequest{Keyword: "仅墓碑"})
+	if err != nil || unproven.Incomplete || len(unproven.Items) != 0 {
+		t.Fatal("invented former path", unproven, err)
+	}
+	found, err := f.service.PathHistory(ctx, PathHistoryRequest{Keyword: "归档"})
+	if err != nil || found.Incomplete || len(found.Items) != 1 || !found.Items[0].ChangedAt.Equal(removedAt) ||
+		found.Items[0].PreviousPath != "归档.txt" || found.Items[0].NextPath != "登记.txt" || found.Items[0].CurrentPath != "登记.txt" {
+		t.Fatal("last active path before restoration at a third location", found, err)
+	}
+	restored, err := f.service.Inspect(testDocumentOne)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.service.Rename(ctx, f.token, testDocumentOne, "归档.txt", &restored.EffectiveRevisionID); err != nil {
+		t.Fatal(err)
+	}
+	f.publish(t)
+	f.probe.opens = 0
+	f.probe.reads = 0
+	req := PathHistoryRequest{DocumentID: testDocumentOne}
+	page, err := f.service.PathHistory(ctx, req)
+	if err != nil || page.Incomplete || page.NextCursor == "" || len(page.Items) != 1 ||
+		page.Items[0].PreviousPath != "登记.txt" || page.Items[0].ChangeKind != "change" || f.probe.reads > 32 {
+		t.Fatal("newer rename", page, err, f.probe.reads)
+	}
+	req.Cursor = page.NextCursor
+	f.probe.reads = 0
+	last, err := f.service.PathHistory(ctx, req)
+	if err != nil || last.Incomplete || last.NextCursor != "" || len(last.Items) != 2 ||
+		last.Items[0].ChangeKind != "reactivation" || !last.Items[0].ChangedAt.Equal(removedAt) ||
+		last.Items[0].PreviousPath != "归档.txt" || last.Items[0].NextPath != "归档.txt" || last.Items[0].CurrentPath != "归档.txt" ||
+		last.Items[1].ChangeKind != "change" || last.Items[1].PreviousPath != "登记.txt" || last.Items[1].NextPath != "归档.txt" ||
+		f.probe.reads > 32 || f.probe.opens != 0 {
+		t.Fatal("removal and original rename", last, err, f.probe.reads, f.probe.opens)
+	}
+}
+
+func TestPathHistorySplitsSamePathReactivationsByDocument(t *testing.T) {
+	f := newPathHistory(t)
+	var ids []string
+	for i := range 52 {
+		id := fmt.Sprintf("22222222-2222-4222-8222-%012d", i)
+		f.add(t, id, fmt.Sprintf("退回/%02d.txt", i))
+		ids = append(ids, id)
+	}
+	active := f.service.Root()
+	removedAt := f.installSnapshot(t, "")
+	f.installSnapshot(t, active)
+	f.probe.opens = 0
+	req := PathHistoryRequest{Keyword: "退回"}
+	for page, size := range []int{50, 2} {
+		f.probe.reads = 0
+		res, err := f.service.PathHistory(t.Context(), req)
+		if err != nil || res.Incomplete || len(res.Items) != size || (res.NextCursor == "") != (page == 1) ||
+			f.probe.reads > 32 || f.probe.opens != 0 {
+			t.Fatal(page, res, err, f.probe.reads, f.probe.opens)
+		}
+		for i, item := range res.Items {
+			if item.DocumentID != ids[50*page+i] || item.ChangeKind != "reactivation" || !item.ChangedAt.Equal(removedAt) ||
+				item.PreviousPath != item.CurrentPath || item.NextPath != item.CurrentPath {
+				t.Fatal(page, i, item)
+			}
+		}
+		req.Cursor = res.NextCursor
+	}
+}
+
+func TestPathHistoryKeepsMissingProbeIncompleteAfterNarrowing(t *testing.T) {
+	f := newPathHistory(t)
+	a := f.add(t, testDocumentOne, "草案.txt")
+	f.move(t, a, "发布.txt")
+	for i := range 4 {
+		if err := f.service.Organize(t.Context(), f.token, fmt.Sprintf("目录/%d", i), nil); err != nil {
+			t.Fatal(err)
+		}
+		if i == 0 {
+			f.probe.missing = f.service.Root()
+		}
+	}
+	f.publish(t)
+	// R3 is missing, but R4 and R2 agree, and R1 -> R2 still proves the rename.
+	res, err := f.service.PathHistory(t.Context(), PathHistoryRequest{Keyword: "草案"})
+	if err != nil || !res.Incomplete || res.NextCursor != "" || len(res.Items) != 1 ||
+		res.Items[0].PreviousPath != "草案.txt" || res.Items[0].NextPath != "发布.txt" {
+		t.Fatal(res, err)
+	}
+}
