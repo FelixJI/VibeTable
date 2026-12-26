@@ -3,7 +3,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { mount, flushPromises, type DOMWrapper } from "@vue/test-utils";
 import { createPinia, getActivePinia, setActivePinia, type Pinia } from "pinia";
 import { defineComponent, h, watch } from "vue";
-import { NDropdown, NMessageProvider } from "naive-ui";
+import { NDropdown, NMessageProvider, NSelect } from "naive-ui";
 
 import WorkspaceView from "./WorkspaceView.vue";
 import GridHost from "@/components/grid/GridHost.vue";
@@ -7803,7 +7803,7 @@ describe("WorkspaceView", () => {
     return { wrapper, schema, queries, scrollTo, posted, emit, page, returnB, refreshOrders };
   }
 
-  async function returnToFileReference(origin: "browser" | "pinned" | "visible", history = false) {
+  async function returnToFileReference(origin: "browser" | "pinned" | "visible", history = false, linked = false) {
     const { wrapper, posted, emit, returnB } = await startOrderSearch();
     await returnB();
     const documentId = "11111111-1111-4111-8111-111111111111";
@@ -7827,6 +7827,11 @@ describe("WorkspaceView", () => {
       } });
       await flushPromises();
     };
+    if (linked) {
+      const filter = wrapper.findAllComponents(NSelect).find(item => item.attributes("data-testid") === "file-reference-filter")!;
+      filter.vm.$emit("update:value", "linked");
+      await flushPromises();
+    }
     await deliver("original", first);
     if (origin !== "pinned") await wrapper.get('[data-testid="document-row-original"]').trigger("click");
     if (history) await wrapper.findAll(".inspector-tabs button")[1]!.trigger("click");
@@ -7912,15 +7917,20 @@ describe("WorkspaceView", () => {
     expect(alert.text()).toContain("原目录");
   });
 
-  it.each(["folder", "drop", "lookup-failed", "leave"])("preserves an unfinished import across automatic location (%s)", async mode => {
-    const { wrapper, posted, emit, list, anchor, deliverNext } = await returnToFileReference("visible");
+  it.each([
+    "folder", "drop", "lookup-failed", "leave", "linked", "linked-retry", "linked-leave",
+  ])("preserves an unfinished import across automatic location (%s)", async mode => {
+    const linked = mode.startsWith("linked");
+    const { wrapper, posted, emit, list, anchor, deliverNext } = await returnToFileReference("visible", false, linked);
     const dropped = mode === "drop";
     const imports = () => posted.filter(item => item.type === "document.importRequested");
     emit({ type: "document.workspaceChanged", payload: { reason: "import", affectedCount: 1 } });
     await flushPromises();
     const refresh = list();
+    if (linked) expect(refresh.payload).toMatchObject({ query: { referenceState: "linked" } });
     emit({ type: "document.operationFailed", payload: {
       message: "已导入 1 项，另有一项未完成", retryImport: dropped,
+      ...(linked ? { importFolder: "原目录" } : {}),
       code: dropped ? "filehistory.path_conflict" : "DOCUMENT_FOLDER_IMPORT_FAILED",
     } });
     await flushPromises();
@@ -7933,7 +7943,8 @@ describe("WorkspaceView", () => {
     expect(directed.payload).toMatchObject({ query: { filters: [{ field: "documentId", value: anchor.documentId }] } });
     const retryImport = () => wrapper.get<HTMLButtonElement>(".file-error button");
     expect(retryImport().element.disabled).toBe(true);
-    if (mode === "lookup-failed") {
+    if (linked) expect(wrapper.get(".import-target").text()).toContain("原目录");
+    if (mode === "lookup-failed" || mode === "linked-retry") {
       emit({ type: "document.listLoaded", requestId: directed.requestId, payload: { entries: null } });
       await flushPromises();
       expect(wrapper.get(".file-error").text()).toContain("已导入 1 项");
@@ -7949,7 +7960,7 @@ describe("WorkspaceView", () => {
     expect(useDocumentWorkspaceStore().primaryHandle).toBe("new");
     expect(wrapper.get(".file-error").text()).toContain("已导入 1 项");
     expect(wrapper.find('[data-testid="file-location-retry"]').exists()).toBe(false);
-    if (mode === "leave") {
+    if (mode === "leave" || mode === "linked-leave") {
       await wrapper.get('[data-testid="file-location-return"]').trigger("click");
       await flushPromises();
       expect(wrapper.text()).not.toContain("已导入 1 项");
@@ -7962,6 +7973,7 @@ describe("WorkspaceView", () => {
     expect(imports()).toHaveLength(1);
     if (dropped) expect(imports()[0]!.payload).not.toHaveProperty("mode", "folder");
     else expect(imports()[0]!.payload).toMatchObject({ mode: "folder" });
+    if (linked) expect(imports()[0]!.payload).toMatchObject({ folder: "原目录" });
     expect(list().requestId).toBe(page);
   });
 

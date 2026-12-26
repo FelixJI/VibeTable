@@ -229,8 +229,11 @@ export function useDocumentWorkspaceService(): {
           const term = store.query.trim();
           lastListTerm = term;
           const isCurrent = () => generation === listGeneration && term === store.query.trim();
-          if (referenceScopeChanged || store.listPhase !== "loading") {
-            store.beginLoad({ clearPage: referenceScopeChanged });
+          const continuingLoad = store.listPhase === "loading";
+          if (referenceScopeChanged || !continuingLoad) {
+            // A filtered return can continue by document ID. Clear stale grants
+            // without undoing the view's decision to keep a partial import.
+            store.beginLoad({ clearPage: referenceScopeChanged, continueLookup: continuingLoad });
           }
           if (intent.query.cursor === null) {
             store.nextCursor = null;
