@@ -23,6 +23,7 @@ const props = defineProps<{
   activeId: string | null;
   loading: boolean;
   dirty: boolean;
+  captureDisabled?: boolean;
   fieldsActive?: boolean;
   workspaceKey?: string;
   error?: string | null;
@@ -120,13 +121,13 @@ const createConfigurationMissing = computed(() => (
   (isTemporalView.value && !dateField.value)
   || (viewKind.value === "kanban" && !groupField.value)
 ));
-const options = [
-  { label: t("views.action.save"), key: "save" },
+const options = computed(() => [
+  { label: t("views.action.save"), key: "save", disabled: props.captureDisabled },
   { label: t("views.action.duplicate"), key: "duplicate" },
   { label: t("views.action.rename"), key: "rename" },
   { label: t("views.action.default"), key: "default" },
   { label: t("views.action.delete"), key: "delete" },
-];
+]);
 
 /** Existing view names (same collection) for the duplicate-name guard. */
 const takenViewNames = computed(() =>
@@ -156,7 +157,7 @@ const nameConflict = computed(() => {
 });
 
 function open(kind: typeof dialog.value, view: PresetEntry | null = null): void {
-  if (props.loading || (view && view.collection !== props.collection)) return;
+  if (props.loading || (kind === "create" && props.captureDisabled) || (view && view.collection !== props.collection)) return;
   dialog.value = kind;
   target.value = view;
   input.value = kind === "rename"
@@ -176,13 +177,14 @@ function open(kind: typeof dialog.value, view: PresetEntry | null = null): void 
 
 function menu(key: string, view: PresetEntry): void {
   if (props.loading || view.collection !== props.collection) return;
-  if (key === "save") emit("save", view);
+  if (key === "save" && !props.captureDisabled) emit("save", view);
   else if (key === "default") emit("setDefault", view);
   else if (key === "duplicate" || key === "rename" || key === "delete") open(key, view);
 }
 
 function confirm(): void {
   if (props.loading || (target.value && target.value.collection !== props.collection)) return;
+  if (dialog.value === "create" && props.captureDisabled) return;
   if (dialog.value === "delete" && target.value) emit("delete", target.value);
   else {
     const name = input.value.trim();
@@ -231,7 +233,7 @@ function confirm(): void {
         </NDropdown>
       </div>
     </div>
-    <NButton size="tiny" quaternary :disabled="loading || !collection" data-testid="view-create" @click="open('create')">
+    <NButton size="tiny" quaternary :disabled="loading || captureDisabled || !collection" data-testid="view-create" @click="open('create')">
       <template #icon><NIcon><Plus /></NIcon></template>{{ t("views.create") }}
     </NButton>
     <div class="view-import-group" role="group" :aria-label="t('views.importData')">
@@ -291,7 +293,7 @@ function confirm(): void {
           <small v-if="viewKind === 'kanban' && !groupFields?.length" class="view-kind-hint">{{ t("views.kind.noGroupFields") }}</small>
         </template>
       </div>
-      <template #footer><div class="dialog-actions"><NButton @click="dialog = null">{{ t("common.cancel") }}</NButton><NButton :type="dialog === 'delete' ? 'error' : 'primary'" :disabled="dialog !== 'delete' && (!input.trim() || nameConflict || (dialog === 'create' && createConfigurationMissing))" data-testid="view-dialog-confirm" @click="confirm">{{ t("common.confirm") }}</NButton></div></template>
+      <template #footer><div class="dialog-actions"><NButton @click="dialog = null">{{ t("common.cancel") }}</NButton><NButton :type="dialog === 'delete' ? 'error' : 'primary'" :disabled="dialog !== 'delete' && (!input.trim() || nameConflict || (dialog === 'create' && (captureDisabled || createConfigurationMissing)))" data-testid="view-dialog-confirm" @click="confirm">{{ t("common.confirm") }}</NButton></div></template>
     </NModal>
     </nav>
   </div>

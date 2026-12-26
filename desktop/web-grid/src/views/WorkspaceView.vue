@@ -2175,6 +2175,7 @@ watch([() => ui.activeView, platformViewsHidden], ([view, hidden], [previous]) =
                 :views="presetViews.presets"
                 :active-id="presetViews.activePresetId"
                 :loading="presetViews.loading"
+                :capture-disabled="!tableStore.schema"
                 :dirty="presetViews.dirty"
                 :fields-active="fieldManagementOpen"
                 :workspace-key="workspaceSession.activeWorkspaceId ?? ''"

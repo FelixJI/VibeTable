@@ -4815,16 +4815,17 @@ describe("WorkspaceView", () => {
     return { wrapper, posted, emit, columns };
   }
 
-  it.each(["sidebar", "recovery", "rejected", "unfiltered"])(
+  it.each(["sidebar", "recovery", "rejected", "unfiltered", "second search"])(
     "keeps the newest editable query when a same-table read overlaps another action (%s)", async action => {
-      const { wrapper, posted, emit, columns } = await mountOrdersForRefresh(action !== "unfiltered");
+      const unfiltered = action === "unfiltered" || action === "second search";
+      const { wrapper, posted, emit, columns } = await mountOrdersForRefresh(!unfiltered);
       const store = useTableStore();
       if (action === "sidebar") {
         await wrapper.get('.table-select[aria-current="page"]').trigger("click");
       } else {
         fireKey("r", { ctrlKey: true });
         await flushPromises();
-        if (action === "unfiltered") {
+        if (unfiltered) {
           expect(posted.some(item => item.type === "table.selected")).toBe(true);
           wrapper.getComponent({ name: "ViewQueryControls" }).vm.$emit("keywordChange", "家庭");
         } else {
@@ -4859,18 +4860,31 @@ describe("WorkspaceView", () => {
           payload: withSchema ? { ...page, editSchema } : page });
       }
       await flushPromises();
+      const secondSearch = action === "second search";
+      const newest = secondSearch ? { ...page, rows: [{ rowKey: "office", name: "单位" }] } : page;
+      if (secondSearch) {
+        wrapper.getComponent({ name: "ViewQueryControls" }).vm.$emit("keywordChange", "单位");
+        await flushPromises();
+        const next = posted.filter(item => item.type === "table.queryRequested").at(-1)!;
+        expect(next.payload).toMatchObject({ query: { keyword: "单位" } });
+        emit({ type: next.requestId ? "table.pageLoaded" : "table.datasetReady", requestId: next.requestId,
+          payload: { ...newest, editSchema } });
+        await flushPromises();
+        expect(store.allRows).toEqual(newest.rows);
+      }
       emit({ type: recovery ? "table.pageLoaded" : "table.datasetReady",
         requestId: recovery ? reads[0]!.requestId : undefined,
         payload: { ...page, rows: [{ rowKey: "other", name: "单位" }], filteredRows: 504, editSchema } });
       await flushPromises();
       expect(store.loading).toBe(false);
-      expect(useViewQueryStore().search).toBe("家庭");
+      expect(useViewQueryStore().search).toBe(secondSearch ? "单位" : "家庭");
       if (action === "rejected") {
         expect(store.error).toBeTruthy();
         expect(store.datasetReady).toBe(false);
         expect(store.allRows).toEqual([]);
       } else {
-        expect(store.allRows).toEqual(page.rows);
+        expect(store.allRows).toEqual(newest.rows);
+        expect(wrapper.get('[data-testid="table-summary"]').text()).toBe("命中 1 行 · 全表 504 行");
         expect(store.editSchema).toEqual(editSchema.columns);
         expect(store.datasetReady).toBe(true);
       }

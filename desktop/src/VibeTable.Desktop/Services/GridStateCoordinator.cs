@@ -60,8 +60,8 @@ public sealed class GridStateCoordinator
 
     private QuerySnapshot? _activeSnapshot;
     private int _lastDataRevision;
-    // Only one continuation per query. An old gateway call may still be
-    // unwinding cancellation when the replacement query needs its own page.
+    // One continuation per generation. A query starts a generation when
+    // scheduled and another when its first page replaces the visible data.
     private int _cursorGeneration;
 
     /// <summary>
@@ -183,7 +183,14 @@ public sealed class GridStateCoordinator
         queryToken = default;
         if (string.IsNullOrWhiteSpace(cursor) || _queryCts is not { } query) return false;
         queryToken = query.Token;
-        return Interlocked.Exchange(ref _cursorGeneration, generation) != generation;
+        int owner = Volatile.Read(ref _cursorGeneration);
+        while (owner != generation && !IsStale(generation))
+        {
+            int observed = Interlocked.CompareExchange(ref _cursorGeneration, generation, owner);
+            if (observed == owner) return true;
+            owner = observed;
+        }
+        return false;
     }
 
     /// <summary>
@@ -243,10 +250,7 @@ public sealed class GridStateCoordinator
             // window instead of flashing operation.failed at the user.
             page = await TryFetchNotifyPageAsync(read, generation, token)
                 .ConfigureAwait(true);
-            if (page is null || IsStale(generation) || token.IsCancellationRequested)
-            {
-                return;
-            }
+            if (page is null) return;
         }
         else
         {
@@ -268,17 +272,20 @@ public sealed class GridStateCoordinator
             {
                 if (IsStale(generation) || token.IsCancellationRequested)
                 {
-                    completion.TrySetCanceled(token);
+                    CompleteAsCanceled(completion, token);
                     return;
                 }
                 completion.TrySetException(ex);
                 return;
             }
-            if (IsStale(generation) || token.IsCancellationRequested)
-            {
-                completion.TrySetCanceled(token);
-                return;
-            }
+        }
+        // During debounce the renderer can still request the previous page's
+        // cursor. Retire those reads only when this query wins publication.
+        if (token.IsCancellationRequested
+            || Interlocked.CompareExchange(ref _generation, generation + 1, generation) != generation)
+        {
+            CompleteAsCanceled(completion, token);
+            return;
         }
         if (completion is not null)
         {
@@ -316,6 +323,7 @@ public sealed class GridStateCoordinator
             {
                 await Task.Delay(NotifyRecoveryRetryDelay, _timeProvider, token)
                     .ConfigureAwait(true);
+                if (IsStale(generation)) throw;
             }
         }
     }
@@ -426,7 +434,7 @@ public sealed class GridStateCoordinator
                     .ConfigureAwait(true);
             if (page is null || IsStale(generation) || token.IsCancellationRequested)
             {
-                completion?.TrySetCanceled(token);
+                CompleteAsCanceled(completion, token);
                 return;
             }
             if (completion is not null)
@@ -446,7 +454,7 @@ public sealed class GridStateCoordinator
         {
             if (IsStale(generation) || token.IsCancellationRequested)
             {
-                completion?.TrySetCanceled(token);
+                CompleteAsCanceled(completion, token);
                 return;
             }
             if (completion is not null)
@@ -536,6 +544,12 @@ public sealed class GridStateCoordinator
 
         return false;
     }
+
+    // Publishing a first page retires cursors without canceling the query
+    // itself. The controller suppresses only cancellations with a canceled token.
+    private static void CompleteAsCanceled(
+        TaskCompletionSource<TablePage>? completion, CancellationToken token)
+        => completion?.TrySetCanceled(token.IsCancellationRequested ? token : new CancellationToken(canceled: true));
 
     private bool IsStale(int generation)
         => Volatile.Read(ref _generation) != generation;

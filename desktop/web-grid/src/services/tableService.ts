@@ -65,8 +65,10 @@ export function useTableService(refreshProjection?: (reason: ProjectionRefresh) 
   let initialized = false;
   let disposed = false;
   let queryReloadGeneration = 0;
-  // Old selection broadcasts have no query identity. A correlated view
-  // refresh owns its result, even after completion, until the next notify.
+  let pendingReload: number | null = null;
+  // An ordinary query can retire an earlier query, but not an in-flight
+  // table selection. The two host reads have independent lifetimes.
+  let selectionOutstanding = false;
   let ownsViewWindow = false;
   let writeRecoveryLoad: number | null = null;
   let stopQueryReloadWatcher: (() => void) | null = null;
@@ -125,6 +127,7 @@ export function useTableService(refreshProjection?: (reason: ProjectionRefresh) 
   }
 
   function startLoadWatchdogCycle(table: string): void {
+    selectionOutstanding = true;
     loadWatchdogRetries = 0;
     rearmLoadWatchdog(table);
   }
@@ -228,6 +231,7 @@ export function useTableService(refreshProjection?: (reason: ProjectionRefresh) 
       // this table's floor and permanently reject the current table's pages
       // when the other table's data revision happens to be higher.
       if (ownsViewWindow || payload.table !== workspaceStore.currentTable) return;
+      selectionOutstanding = false;
       if (acceptWindow(payload, false)) completeLoad();
     }));
     unsubscribe.push(bridge.on("table.windowLoaded", (payload: TablePage) => {
@@ -309,6 +313,7 @@ export function useTableService(refreshProjection?: (reason: ProjectionRefresh) 
 
   function retireRealtime(): void {
     retireQueryReloads();
+    selectionOutstanding = false;
     realtimeGeneration += 1;
     realtime.reset();
     taskTracker.reset();
@@ -394,8 +399,8 @@ export function useTableService(refreshProjection?: (reason: ProjectionRefresh) 
 
   function requestViewQuery(table: string, query: TableQuery): void {
     if (table !== workspaceStore.currentTable) return;
-    if (!tableStore.datasetReady && (ownsViewWindow || (tableStore.loading && hasViewQuery(query)))) {
-      // A new filter can also overtake an unfiltered table.selected broadcast.
+    if ((ownsViewWindow && (selectionOutstanding || !tableStore.datasetReady))
+      || (!tableStore.datasetReady && tableStore.loading && hasViewQuery(query))) {
       void reloadCurrentQuery(undefined, query);
       return;
     }
@@ -404,6 +409,7 @@ export function useTableService(refreshProjection?: (reason: ProjectionRefresh) 
   }
 
   function loadNextWindow(): void {
+    if (pendingReload === queryReloadGeneration) return;
     const cursor = tableStore.beginNextWindow();
     if (!cursor) return;
     bridge.notify("table.cursorRequested", { cursor });
@@ -442,12 +448,17 @@ export function useTableService(refreshProjection?: (reason: ProjectionRefresh) 
     const refreshView = !!refreshQuery || (!override && ownsViewWindow && !tableStore.datasetReady);
     const queryKey = queryFingerprint(viewQuery);
     const requestGeneration = ++queryReloadGeneration;
+    // Scheduling a replacement cancels any prior cursor without a reply.
+    // Keep the old page scrollable again if the replacement is rejected.
+    tableStore.cancelNextWindow();
+    pendingReload = requestGeneration;
     if (refreshView) {
       // A correlated read has its own timeout and confirms pending writes.
       disarmLoadWatchdog();
       writeRecoveryLoad = null;
       ownsViewWindow = true;
-      if (!tableStore.loading) tableStore.beginLoad();
+      // Later keyword changes reuse the confirmed page until their own reply.
+      if (!tableStore.loading && (!tableStore.datasetReady || tableStore.error)) tableStore.beginLoad();
     }
     const loadGeneration = tableStore.loadGeneration;
     const confirmWriteRefresh = history.captureWriteRefresh();
@@ -498,6 +509,8 @@ export function useTableService(refreshProjection?: (reason: ProjectionRefresh) 
         tableStore.setError(t("status.viewRefreshFailed"));
       }
       return stillCurrent() ? "failed" : "retired";
+    } finally {
+      if (pendingReload === requestGeneration) pendingReload = null;
     }
   }
 

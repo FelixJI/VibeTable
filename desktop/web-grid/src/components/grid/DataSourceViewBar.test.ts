@@ -257,6 +257,25 @@ describe("DataSourceViewBar", () => {
     expect(wrapper.get('[data-testid="table-import-management"]').attributes("disabled")).toBeUndefined();
   });
 
+  it("blocks capture while columns are unavailable but still allows changing the preset", async () => {
+    const view = { id: "home", collection: "orders", name: "家庭", scope: "personal" as const,
+      revision: "r1", emittedEvents: [], view: { layout: "table", filters: [], sorts: [], search: "家庭", visibleFields: [] } };
+    const wrapper = mount(DataSourceViewBar, {
+      props: { collection: "orders", views: [view], activeId: null, loading: false, dirty: false },
+    });
+    const menu = wrapper.findAllComponents(NDropdown)[0]!;
+    await wrapper.setProps({ captureDisabled: true });
+    expect(menu.props("options")?.find(item => item.key === "save")?.disabled).toBe(true);
+    menu.vm.$emit("select", "save");
+    expect(wrapper.emitted("save")).toBeUndefined();
+    expect(wrapper.get('[data-testid="view-create"]').attributes("disabled")).toBeDefined();
+    await wrapper.get('[data-testid="view-tab-home"]').trigger("click");
+    expect(wrapper.emitted("switch")).toEqual([[view]]);
+    await wrapper.setProps({ captureDisabled: false });
+    menu.vm.$emit("select", "save");
+    expect(wrapper.emitted("save")).toEqual([[view]]);
+  });
+
   it("prefills a unique duplicate name and blocks same-table duplicate view names", async () => {
     const views = [
       { id: "v1", collection: "orders", name: "本月待办", scope: "personal" as const,

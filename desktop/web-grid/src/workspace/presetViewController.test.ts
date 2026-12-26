@@ -448,6 +448,54 @@ describe("presetViewController", () => {
     scope.stop();
   });
 
+  it.each(["switch", "reset"])("uses only the chosen preset after a failed filtered refresh (%s)", async action => {
+    const first = preset("home", "orders", true);
+    const second = preset("office", "orders");
+    const home = { ...first, view: { ...first.view, search: "家庭", visibleFields: ["title"] } };
+    const office = { ...second, view: { ...second.view, search: "单位", visibleFields: ["title"] } };
+    const service: PresetServicePort = {
+      listPresets: vi.fn(async () => ({ collection: "orders", presets: [home, office] })),
+      savePreset: vi.fn(async (collection, name, view) => ({ ...office, collection, name, view })),
+      deletePreset: vi.fn(async () => undefined),
+    };
+    const deps = dependencies(service);
+    const schema = [idColumn, column("title", "标题")];
+    deps.table.schema = schema;
+    deps.grid.current.value = gridStub([gridColumn("id", false), gridColumn("title", true)], []);
+    const scope = effectScope();
+    const controller = scope.run(() => createPresetViewController(deps))!;
+    try {
+      deps.workspace.selectTable("orders");
+      await flushPromises();
+      expect(deps.query.search).toBe("家庭");
+      deps.executeQuery.mockClear();
+      deps.table.beginLoad();
+      deps.table.setError("read failed");
+      await flushPromises();
+
+      if (action === "switch") {
+        await controller.dispatch({ type: "view.switch", view: office });
+        await controller.dispatch({ type: "view.save", view: office });
+        expect(service.savePreset).not.toHaveBeenCalled();
+      } else {
+        await controller.dispatch({ type: "view.reset" });
+      }
+      await flushPromises();
+      const keyword = action === "switch" ? "单位" : "";
+      expect(deps.query.search).toBe(keyword);
+      expect(deps.executeQuery).toHaveBeenCalledTimes(1);
+      expect(deps.executeQuery.mock.calls[0]?.[1].keyword ?? "").toBe(keyword);
+
+      deps.table.schema = schema;
+      await flushPromises();
+      expect(deps.query.search).toBe(keyword);
+      expect(deps.query.visibleFields).toEqual(["title"]);
+      expect(deps.executeQuery).toHaveBeenCalledTimes(1);
+    } finally {
+      scope.stop();
+    }
+  });
+
   it("schema 未知时切换旧预设在 schema 回来后保留旧隐藏并让新增字段可见", async () => {
     const gridRef = ref<DataSourceViewGrid | null>(null);
     const applied: Array<Array<{ readonly field: string; readonly visible: boolean }>> = [];

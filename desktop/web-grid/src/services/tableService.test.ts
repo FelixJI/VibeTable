@@ -1066,6 +1066,33 @@ describe("tableService realtime product wiring", () => {
     }
   });
 
+  it.each(["success", "failure"])("does not send the old cursor during a recovery read (%s)", async outcome => {
+    const harness = correlatedBridgeHarness();
+    setHostBridgeForTesting(harness.bridge);
+    openWorkspaceEpoch(1);
+    useWorkspaceStore().selectTable("orders");
+    const table = useTableStore();
+    table.setDatasetReady({ ...dataset(12), querySnapshot: querySnapshot(12), nextCursor: "old", hasMore: true });
+    const service = useTableService();
+    service.init();
+    try {
+      // A new host query cancels a previously issued cursor without a reply.
+      if (outcome === "failure") service.loadNextWindow();
+      const reload = service.reloadCurrentQuery();
+      const request = harness.lastRequest();
+      service.loadNextWindow();
+      if (outcome === "failure") harness.fail(request, "unavailable");
+      else harness.reply(request, { ...dataset(12), nextCursor: "new", hasMore: true });
+      await expect(reload).resolves.toBe(outcome === "failure" ? "failed" : "applied");
+      service.loadNextWindow();
+      expect(harness.notifications("table.cursorRequested").map(message => message.payload))
+        .toEqual(outcome === "failure" ? [{ cursor: "old" }, { cursor: "old" }] : [{ cursor: "new" }]);
+    } finally {
+      service.dispose();
+      harness.stop();
+    }
+  });
+
   it("reopens the current canonical query after query.cursor_stale", () => {
     const harness = bridgeHarness({ action: "none" });
     setHostBridgeForTesting(harness.bridge);

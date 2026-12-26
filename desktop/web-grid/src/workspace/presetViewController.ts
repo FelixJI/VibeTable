@@ -44,7 +44,7 @@ type ViewQueryPort = Pick<ViewQueryStore,
   | "filters" | "sorts" | "groups" | "summaries" | "collapsedGroupKeys"
   | "search" | "visibleFields" | "toQuery" | "replace" | "reset"
   | "updateRuntime" | "updateDefinition" | "toggleGroup">;
-type TablePort = Pick<TableStore, "allRows" | "schema" | "viewGroups">;
+type TablePort = Pick<TableStore, "allRows" | "schema" | "viewGroups" | "loading" | "error">;
 type UiPort = Pick<UiStore, "density" | "setDensity">;
 type WorkspacePort = Pick<WorkspaceStore, "currentTable">;
 export type PresetServicePort = Pick<PresetService,
@@ -143,7 +143,7 @@ export function createPresetViewController(
   const presentedView = ref<PresetView | null>(null);
   const presentationError = ref("");
   const presentationQueryReady = ref(false);
-  let pendingRestore: { view: PresetView; local: GridState | null } | null = null;
+  let pendingRestore: { view: PresetView; local: GridState | null; requested?: boolean } | null = null;
   let initializing = true;
   let forcedRemote = false;
   let legacyCozy = false;
@@ -295,7 +295,7 @@ export function createPresetViewController(
     const schema = dependencies.table.schema;
     if (!schema || !pendingRestore) return;
     trackedSchemaFields = new Set(schema.map(column => column.name));
-    const { view: baseline, local } = pendingRestore;
+    const { view: baseline, local, requested } = pendingRestore;
     pendingRestore = null;
     const state = local ? reconcileState(local, schema) : null;
     const view: PresetView = state ? {
@@ -305,7 +305,7 @@ export function createPresetViewController(
       visibleFields: [...state.columns.filter(column => column.visible !== false).map(column => column.name), ...defaultVisibleFields(state.newlyAdded)],
     } : baseline;
     initializing = false;
-    await applyView(view);
+    await applyView(view, requested);
   }
 
   function requestAuthoritative(groupOffset = 0): void {
@@ -316,7 +316,7 @@ export function createPresetViewController(
     presentationQueryReady.value = true;
   }
 
-  async function applyView(view: PresetView): Promise<void> {
+  async function applyView(view: PresetView, requested = false): Promise<void> {
     const collection = dependencies.workspace.currentTable;
     if (!collection) return;
     // 带列布局的视图可能与当前 schema 脱节：用同一 reconcileState 语义
@@ -326,7 +326,14 @@ export function createPresetViewController(
     // beginLoad 期间完整视图也没有列布局；此时应用并保存会把保留网格
     // 按空 visibleFields 捕获为全隐藏。所有视图等待 schema 后再应用。
     if (!schema) {
-      pendingRestore = { view, local: null };
+      const restart = !!presentedView.value && (dependencies.table.loading || !!dependencies.table.error);
+      pendingRestore = { view, local: null, requested: restart };
+      if (restart) {
+        // 旧刷新可能已失败。先按新视图读取，等该页带回真实列后再对齐布局。
+        dependencies.query.replace(collection, view, []);
+        requestAuthoritative();
+        presentationQueryReady.value = false;
+      }
       return;
     }
     if (view.columns?.length) {
@@ -360,13 +367,13 @@ export function createPresetViewController(
     dependencies.query.replace(collection, view, schemaFields, schema);
     if (view.kind && view.kind !== "table") {
       pendingView.value = null;
-      requestAuthoritative();
-      return;
+    } else {
+      pendingView.value = view;
+      await restoreGrid();
+      if (generation !== loadGeneration || collection !== dependencies.workspace.currentTable) return;
     }
-    pendingView.value = view;
-    await restoreGrid();
-    if (generation !== loadGeneration || collection !== dependencies.workspace.currentTable) return;
-    requestAuthoritative();
+    if (requested) presentationQueryReady.value = true;
+    else requestAuthoritative();
   }
 
   async function loadCollection(collection: string, preserveActive = false, restoreLocal = false): Promise<void> {
@@ -446,6 +453,8 @@ export function createPresetViewController(
   async function save(view: PresetEntry): Promise<PresetEntry | null> {
     const collection = dependencies.workspace.currentTable;
     if (!collection || view.collection !== collection) return null;
+    // 切换目标已激活，旧布局尚未被新列替换。首次加载时仍需保留原有的脏视图保存和冲突处理。
+    if (pendingRestore && presentedView.value) return null;
     const generation = loadGeneration;
     const saved = await persist(collection, view.name, {
       ...captureCurrent(view.view.isDefault),
@@ -466,7 +475,7 @@ export function createPresetViewController(
     const previous = dependencies.presets.presets.find(
       item => item.view.isDefault && item.id !== view.id,
     );
-    const source = view.id === dependencies.presets.activePresetId
+    const source = !pendingRestore && view.id === dependencies.presets.activePresetId
       ? captureCurrent(true)
       : { ...view.view, isDefault: true };
     const saved = await persistTracked(view.collection, view.name, source, saveTarget(view));
@@ -674,7 +683,7 @@ export function createPresetViewController(
       }
       case "view.create": {
         const collection = dependencies.workspace.currentTable;
-        if (!collection) return;
+        if (!collection || pendingRestore) return;
         const view: PresetView = {
           ...captureTable(false),
           kind: intent.request.kind,
@@ -710,7 +719,7 @@ export function createPresetViewController(
         return;
       }
       case "view.rename": {
-        const source = intent.view.id === dependencies.presets.activePresetId
+        const source = !pendingRestore && intent.view.id === dependencies.presets.activePresetId
           ? { ...captureCurrent(intent.view.view.isDefault), isDefault: intent.view.view.isDefault }
           : intent.view.view;
         const saved = await persist(
