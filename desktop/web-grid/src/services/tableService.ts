@@ -2,7 +2,7 @@ import { t } from "@/i18n";
 import { BridgeOperationError } from "@/bridge/hostBridge";
 import { useHostBridge } from "./bridgeContext";
 import { isSelectionReadFailure } from "./errorRouter";
-import { nextTick, watch } from "vue";
+import { nextTick, shallowRef, watch } from "vue";
 import { useWorkspaceStore } from "@/stores/workspaceStore";
 import {
   registerWorkspaceEpochReset,
@@ -52,6 +52,7 @@ export function useTableService(refreshProjection?: (reason: ProjectionRefresh) 
   selectTable: (name: string) => void;
   refresh: (options?: TableRefreshOptions) => void;
   requestViewQuery: (table: string, query: TableQuery) => void;
+  isQueryPending: () => boolean;
   loadNextWindow: () => void;
   reloadCurrentQuery: (override?: { query: TableQuery; isCurrent: () => boolean }) => Promise<TableQueryReloadResult>;
 } {
@@ -67,13 +68,13 @@ export function useTableService(refreshProjection?: (reason: ProjectionRefresh) 
   let initialized = false;
   let disposed = false;
   let queryReloadGeneration = 0;
-  let pendingReload: { generation: number; settlesQuery: boolean } | null = null;
+  const pendingReload = shallowRef<{ generation: number; settlesQuery: boolean } | null>(null);
   // The first page from this selection or one of its watchdog retries wins.
   // Keep the ID after that page for the separately delivered edit schema.
   let selectionRequestId: string | undefined;
   let selectionPhase: "idle" | "initial" | "refresh" | "reloading" | "closed" = "idle";
   type WindowOperation = "query" | "query.cursor";
-  let pendingWindow: { id: string; operation: WindowOperation } | null = null;
+  const pendingWindow = shallowRef<{ id: string; operation: WindowOperation } | null>(null);
   let writeRecoveryLoad: number | null = null;
   let stopQueryReloadWatcher: (() => void) | null = null;
   let realtimeGeneration = 0;
@@ -106,20 +107,20 @@ export function useTableService(refreshProjection?: (reason: ProjectionRefresh) 
   // be enqueued before a newer request but arrive after it, even for A→B→A.
   function startWindow(operation: WindowOperation): string {
     const id = crypto.randomUUID();
-    pendingWindow = { id, operation };
+    pendingWindow.value = { id, operation };
     return id;
   }
 
   function takeWindow(id: string, operation: WindowOperation): boolean {
-    if (pendingWindow?.id !== id || pendingWindow.operation !== operation) return false;
-    pendingWindow = null;
+    if (pendingWindow.value?.id !== id || pendingWindow.value.operation !== operation) return false;
+    pendingWindow.value = null;
     return true;
   }
 
   function retireQueryReloads(): void {
     queryReloadGeneration += 1;
-    pendingWindow = null;
-    pendingReload = null;
+    pendingWindow.value = null;
+    pendingReload.value = null;
     selectionPhase = "idle";
     selectionRequestId = undefined;
   }
@@ -463,8 +464,12 @@ export function useTableService(refreshProjection?: (reason: ProjectionRefresh) 
     bridge.notify("table.queryRequested", { table, query, windowRequestId: startWindow("query") });
   }
 
+  function isQueryPending(): boolean {
+    return pendingReload.value?.generation === queryReloadGeneration || pendingWindow.value?.operation === "query";
+  }
+
   function loadNextWindow(): void {
-    if (pendingReload?.generation === queryReloadGeneration || pendingWindow?.operation === "query") return;
+    if (isQueryPending()) return;
     const cursor = tableStore.beginNextWindow();
     if (!cursor) return;
     bridge.notify("table.cursorRequested", { cursor, windowRequestId: startWindow("query.cursor") });
@@ -506,15 +511,15 @@ export function useTableService(refreshProjection?: (reason: ProjectionRefresh) 
     // A recovery may take over a pending search or a stale-cursor reopen
     // while its old rows are still present. Its terminal reply must settle
     // that read, even if another recovery takes over before it replies.
-    const settlesQuery = !override && (pendingWindow?.operation === "query"
-      || (pendingReload?.generation === queryReloadGeneration && pendingReload.settlesQuery));
+    const settlesQuery = !override && (pendingWindow.value?.operation === "query"
+      || (pendingReload.value?.generation === queryReloadGeneration && pendingReload.value.settlesQuery));
     const queryKey = queryFingerprint(viewQuery);
     const requestGeneration = ++queryReloadGeneration;
     // Scheduling a replacement cancels any prior cursor without a reply.
     // Keep the old page scrollable again if the replacement is rejected.
     tableStore.cancelNextWindow();
-    pendingWindow = null;
-    pendingReload = { generation: requestGeneration, settlesQuery };
+    pendingWindow.value = null;
+    pendingReload.value = { generation: requestGeneration, settlesQuery };
     if (refreshView) {
       // A correlated read has its own timeout and confirms pending writes.
       disarmLoadWatchdog();
@@ -576,7 +581,7 @@ export function useTableService(refreshProjection?: (reason: ProjectionRefresh) 
       }
       return failRead();
     } finally {
-      if (pendingReload?.generation === requestGeneration) pendingReload = null;
+      if (pendingReload.value?.generation === requestGeneration) pendingReload.value = null;
     }
   }
 
@@ -623,7 +628,7 @@ export function useTableService(refreshProjection?: (reason: ProjectionRefresh) 
     }
   }
 
-  return { init, dispose, selectTable, refresh, requestViewQuery, loadNextWindow, reloadCurrentQuery };
+  return { init, dispose, selectTable, refresh, requestViewQuery, isQueryPending, loadNextWindow, reloadCurrentQuery };
 }
 
 /** Only the first two can be deferred. A correlated page is already in the store. */

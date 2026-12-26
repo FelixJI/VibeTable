@@ -7589,6 +7589,7 @@ describe("WorkspaceView", () => {
     await wrapper.get(more).trigger("click");
     await flushPromises();
     expect(latest().windowRequestId).not.toBe(failed);
+    expect(wrapper.get<HTMLButtonElement>(more).element.disabled).toBe(true);
     await receiveGroupPage(100);
     expect(panel().element.scrollTop).toBe(1200);
     expect(disabled()).toBe(false);

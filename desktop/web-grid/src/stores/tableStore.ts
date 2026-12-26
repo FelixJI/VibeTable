@@ -120,6 +120,25 @@ export const useTableStore = defineStore("table", () => {
     return true;
   }
 
+  // A group offset is relative to the previous result, not to the latest
+  // mutation receipt. A local edit can advance revision while the old groups
+  // are still visible. Reject that tail so the service reopens from zero.
+  function continuesViewGroups(page: DatasetReadyPayload): boolean {
+    const previous = pages.value[0];
+    if (!previous || !hasMoreViewGroups.value || page.groupOffset !== viewGroups.value.length) return false;
+    const source = previous.querySnapshot;
+    const next = page.querySnapshot;
+    return previous.table === page.table
+      && previous.revision?.databaseSessionId === page.revision?.databaseSessionId
+      && previous.revision?.schemaRevision === page.revision?.schemaRevision
+      && previous.revision?.dataRevision === page.revision?.dataRevision
+      && source?.databaseId === next?.databaseId
+      && source?.table === next?.table
+      && source?.schemaRevision === next?.schemaRevision
+      && source?.dataRevision === next?.dataRevision
+      && (source?.clockPeriod ?? null) === (next?.clockPeriod ?? null);
+  }
+
   /**
    * Handle `table.datasetReady`. The payload extends `TablePage` and carries
    * the authoritative full dataset; accumulated incremental pages are replaced
@@ -131,7 +150,7 @@ export const useTableStore = defineStore("table", () => {
     const incoming = payload.revision;
     // A refresh can finish after a newer edit/undo has already committed.
     // Never let that older snapshot roll the rendered rows and revision back.
-    if (isBelowRevisionFloor(incoming)) {
+    if (isBelowRevisionFloor(incoming) || ((payload.groupOffset ?? 0) > 0 && !continuesViewGroups(payload))) {
       loading.value = false;
       return false;
     }

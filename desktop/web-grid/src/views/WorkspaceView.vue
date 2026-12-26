@@ -2336,7 +2336,7 @@ watch([() => ui.activeView, platformViewsHidden], ([view, hidden], [previous]) =
             </section>
             <ViewGroupPanel
               v-if="workspace.currentTable && !fieldManagementOpen && !referenceGridTable && (!pendingOrdinaryPage || continuingGroups)"
-              :loading-more="continuingGroups && !tableStore.error"
+              :loading-more="continuingGroups && tableService.isQueryPending()"
               :rows="tableStore.viewGroups"
               :groups="viewQuery.groups"
               :summaries="viewQuery.summaries"

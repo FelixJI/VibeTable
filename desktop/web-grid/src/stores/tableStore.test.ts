@@ -250,6 +250,31 @@ describe("tableStore", () => {
     expect(s.hasMoreViewGroups).toBe(false);
   });
 
+  it.each(["database", "schema", "table", "period", "offset"])(
+    "does not splice an incompatible group continuation (%s)", change => {
+      const s = useTableStore();
+      const snapshot = { ...cursorSnapshot(8), clockPeriod: "2026-01-01" };
+      const first = {
+        ...makeDatasetReady([{ rowKey: 1 }]), querySnapshot: snapshot,
+        groupRows: [{ key: ["east"], count: 1, summaries: [] }], groupOffset: 0, hasMoreGroups: true,
+      };
+      expect(s.setDatasetReady(first)).toBe(true);
+      expect(s.setDatasetReady({
+        ...first, groupOffset: change === "offset" ? 2 : 1, hasMoreGroups: false,
+        table: change === "table" ? "other" : first.table,
+        groupRows: [{ key: ["west"], count: 1, summaries: [] }],
+        querySnapshot: {
+          ...snapshot,
+          ...(change === "database" && { databaseId: "another" }),
+          ...(change === "schema" && { schemaRevision: "next" }),
+          ...(change === "period" && { clockPeriod: "2026-01-02" }),
+        },
+      })).toBe(false);
+      expect(s.viewGroups).toEqual(first.groupRows);
+      expect(s.hasMoreViewGroups).toBe(true);
+    },
+  );
+
   it("rejects a stale datasetReady that would overwrite a newer committed row", () => {
     const s = useTableStore();
     const revision = {
