@@ -316,13 +316,15 @@ public sealed class WorkspaceTableRequestController
         using var linkedCancellation = epochLease is null ? null
             : CancellationTokenSource.CreateLinkedTokenSource(windowToken, epochLease.CancellationToken);
         CancellationToken sessionToken = linkedCancellation?.Token ?? windowToken;
+        string? selectionRequestId = GetString(request.Payload, "selectionRequestId");
+        if (string.IsNullOrWhiteSpace(selectionRequestId)) selectionRequestId = null;
         bool waitingForWrites = true;
         try
         {
             if (MutationReads is not null)
                 await MutationReads.WaitAsync(request, sessionToken).ConfigureAwait(false);
             waitingForWrites = false;
-            await _workspace.SelectTableWithSchemaAsync(table, sessionToken)
+            await _workspace.SelectTableWithSchemaAsync(table, sessionToken, selectionRequestId)
                 .ConfigureAwait(false);
         }
         catch (Exception) when (sessionToken.IsCancellationRequested
@@ -347,7 +349,8 @@ public sealed class WorkspaceTableRequestController
                 request.RequestId,
                 "本地数据服务暂不可用，请稍后重试。",
                 "BACKEND_UNAVAILABLE",
-                request.Type);
+                request.Type,
+                selectionRequestId);
             return;
         }
     }

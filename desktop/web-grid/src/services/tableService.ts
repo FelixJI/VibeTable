@@ -20,6 +20,7 @@ import type {
   TablePage,
   TablePageLoadedPayload,
   TableQuery,
+  TableSelectedPayload,
   TaskChangedEvent,
 } from "@/contracts";
 import {
@@ -67,8 +68,9 @@ export function useTableService(refreshProjection?: (reason: ProjectionRefresh) 
   let disposed = false;
   let queryReloadGeneration = 0;
   let pendingReload: { generation: number; settlesQuery: boolean } | null = null;
-  // Only the first selection page can fill a load. A watchdog retry has no
-  // request ID and must not replace a later cursor, query result or error.
+  // The first page from this selection or one of its watchdog retries wins.
+  // Keep the ID after that page for the separately delivered edit schema.
+  let selectionRequestId: string | undefined;
   let selectionPhase: "idle" | "initial" | "refresh" | "reloading" | "closed" = "idle";
   type WindowOperation = "query" | "query.cursor";
   let pendingWindow: { id: string; operation: WindowOperation } | null = null;
@@ -89,7 +91,6 @@ export function useTableService(refreshProjection?: (reason: ProjectionRefresh) 
   // the last user-selected table must be restored from the rebuilt catalog.
   let lastSelectedTable: string | null = null;
   let loadWatchdogTimer: ReturnType<typeof setTimeout> | null = null;
-  let loadWatchdogTable: string | null = null;
   let loadWatchdogRetries = 0;
   const loadWatchdogTimeoutMs = 3_000;
   const maxLoadWatchdogRetries = 5;
@@ -120,6 +121,12 @@ export function useTableService(refreshProjection?: (reason: ProjectionRefresh) 
     pendingWindow = null;
     pendingReload = null;
     selectionPhase = "idle";
+    selectionRequestId = undefined;
+  }
+
+  function ownsSelection(id?: string): boolean {
+    // Standalone schema reads and older hosts do not carry selection IDs.
+    return id == null || id === selectionRequestId;
   }
 
   function acceptsSelectionPage(): boolean {
@@ -147,33 +154,33 @@ export function useTableService(refreshProjection?: (reason: ProjectionRefresh) 
       clearTimeout(loadWatchdogTimer);
       loadWatchdogTimer = null;
     }
-    loadWatchdogTable = null;
     loadWatchdogRetries = 0;
   }
 
   function startLoadWatchdogCycle(table: string, origin: "initial" | "refresh"): void {
     selectionPhase = origin;
+    selectionRequestId = crypto.randomUUID();
+    const request = { table, selectionRequestId };
     loadWatchdogRetries = 0;
-    rearmLoadWatchdog(table);
+    rearmLoadWatchdog(request);
+    bridge.notify("table.selected", request);
   }
 
-  function rearmLoadWatchdog(table: string): void {
+  function rearmLoadWatchdog(request: TableSelectedPayload): void {
     if (loadWatchdogTimer !== null) clearTimeout(loadWatchdogTimer);
-    loadWatchdogTable = table;
     loadWatchdogTimer = setTimeout(() => {
       loadWatchdogTimer = null;
-      const supervised = loadWatchdogTable;
       if (
-        supervised === null
+        request.selectionRequestId !== selectionRequestId
         || !tableStore.loading
-        || workspaceStore.currentTable !== supervised
+        || workspaceStore.currentTable !== request.table
         || loadWatchdogRetries >= maxLoadWatchdogRetries
       ) {
         return;
       }
       loadWatchdogRetries += 1;
-      bridge.notify("table.selected", { table: supervised });
-      rearmLoadWatchdog(supervised);
+      rearmLoadWatchdog(request);
+      bridge.notify("table.selected", request);
     }, loadWatchdogTimeoutMs);
   }
 
@@ -242,7 +249,8 @@ export function useTableService(refreshProjection?: (reason: ProjectionRefresh) 
     unsubscribe.push(bridge.on("table.pageLoaded", (payload: TablePageLoadedPayload) => {
       // A late page from a superseded table selection must not replace the
       // current table's schema or raise its revision floor.
-      if (!acceptsSelectionPage() || payload.table !== workspaceStore.currentTable) return;
+      if (!ownsSelection(payload.selectionRequestId) || !acceptsSelectionPage()
+        || payload.table !== workspaceStore.currentTable) return;
       const accepted = tableStore.appendPage(payload);
       if (!accepted) {
         retryStaleSnapshot();
@@ -259,7 +267,7 @@ export function useTableService(refreshProjection?: (reason: ProjectionRefresh) 
       if (payload.table !== workspaceStore.currentTable) return;
       if (payload.windowRequestId != null) {
         if (!takeWindow(payload.windowRequestId, "query")) return;
-      } else if (!acceptsSelectionPage()) return;
+      } else if (!ownsSelection(payload.selectionRequestId) || !acceptsSelectionPage()) return;
       if (!acceptWindow(payload, false)) return;
       completeLoad();
     }));
@@ -276,7 +284,7 @@ export function useTableService(refreshProjection?: (reason: ProjectionRefresh) 
     }));
     unsubscribe.push(bridge.on("operation.failed", (payload) => {
       if (isSelectionReadFailure(payload)) {
-        if (selectionPhase === "initial" || selectionPhase === "refresh") {
+        if (ownsSelection(payload.operationId) && (selectionPhase === "initial" || selectionPhase === "refresh")) {
           tableStore.setError(payload.message, "query");
         }
         return;
@@ -301,7 +309,7 @@ export function useTableService(refreshProjection?: (reason: ProjectionRefresh) 
       // EditSchemaResult only carries schemaRevision; the full MutationRevision
       // (with real databaseSessionId/dataRevision) arrives later via
       // datasetReady, whose handler overrides this placeholder revision.
-      if (payload.table !== workspaceStore.currentTable) return;
+      if (payload.table !== workspaceStore.currentTable || !ownsSelection(payload.selectionRequestId)) return;
       // The first selection posts its schema separately. It can still fill
       // a missing, matching schema after a query has taken over the rows.
       if (!acceptsSelectionPage() && (tableStore.editSchema !== null
@@ -409,7 +417,6 @@ export function useTableService(refreshProjection?: (reason: ProjectionRefresh) 
     tableStore.beginLoad();
     writeRecoveryLoad = history.writeUncertain ? tableStore.loadGeneration : null;
     startLoadWatchdogCycle(name, "initial");
-    bridge.notify("table.selected", { table: name });
   }
 
   function refresh(options: TableRefreshOptions = {}): void {
@@ -441,7 +448,6 @@ export function useTableService(refreshProjection?: (reason: ProjectionRefresh) 
     }
     writeRecoveryLoad = history.writeUncertain ? tableStore.loadGeneration : null;
     startLoadWatchdogCycle(current, "refresh");
-    bridge.notify("table.selected", { table: current });
   }
 
   function requestViewQuery(table: string, query: TableQuery): void {

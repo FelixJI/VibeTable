@@ -566,7 +566,7 @@ describe("tableService realtime product wiring", () => {
     });
     await vi.waitFor(() => expect(harness.notify).toHaveBeenCalledWith(
       "table.selected",
-      { table: "orders" },
+      { table: "orders", selectionRequestId: expect.any(String) },
     ));
     expect(useRealtimeStore().lastInvalidation?.action).toBe("refresh-data");
     service.dispose();
@@ -714,7 +714,7 @@ describe("tableService realtime product wiring", () => {
     ));
     await vi.waitFor(() => expect(harness.notify).toHaveBeenCalledWith(
       "table.selected",
-      { table: "orders" },
+      { table: "orders", selectionRequestId: expect.any(String) },
     ));
     service.dispose();
   });
@@ -812,6 +812,71 @@ describe("tableService realtime product wiring", () => {
     service.dispose();
   });
 
+  it.each(["before", "between", "after", "failure"])(
+    "owns a fresh unfiltered selection when its predecessor retries (%s)", async order => {
+      vi.useFakeTimers();
+      const harness = correlatedBridgeHarness();
+      setHostBridgeForTesting(harness.bridge);
+      openWorkspaceEpoch(1);
+      const table = useTableStore();
+      const service = useTableService();
+      service.init();
+      const selected = () => harness.notifications("table.selected").map(message =>
+        (message.payload as { selectionRequestId: string }).selectionRequestId);
+      const page = (id: string, version: number, keys: string[]) => ({
+        ...dataset(version), selectionRequestId: id, totalRows: keys.length, filteredRows: keys.length,
+        rows: keys.map(rowKey => ({ rowKey })),
+      });
+      const schema = editableWindow(12).editSchema;
+      try {
+        service.selectTable("orders");
+        await vi.advanceTimersByTimeAsync(3_001);
+        const [first, retry] = selected();
+        const old = page(first!, 11, ["0001", "0005"]);
+        harness.emit("table.datasetReady", old);
+        harness.emit("table.editSchemaLoaded", { ...schema, selectionRequestId: first });
+        expect(table.allRows).toEqual(old.rows);
+
+        service.refresh();
+        const current = selected()[2]!;
+        const latest = page(current, 12, ["0001", "0005", "0007"]);
+        const deliverRetry = () => {
+          harness.emit("table.datasetReady", { ...old, selectionRequestId: retry });
+          harness.emit("table.editSchemaLoaded", { ...schema, selectionRequestId: retry, columns: [] });
+        };
+        if (order === "failure") {
+          const failure = { operation: "table.selected", code: "BACKEND_UNAVAILABLE", message: "unavailable" };
+          harness.emit("operation.failed", { ...failure, operationId: retry });
+          expect(table.error).toBeNull();
+          expect(table.loading).toBe(true);
+          harness.emit("operation.failed", { ...failure, operationId: current });
+          expect(table.error).toBe(failure.message);
+        } else {
+          if (order === "before") deliverRetry();
+          harness.emit("table.datasetReady", latest);
+          if (order === "between") deliverRetry();
+          harness.emit("table.editSchemaLoaded", { ...schema, selectionRequestId: current });
+          if (order === "after") deliverRetry();
+          expect(table.allRows).toEqual(latest.rows);
+          expect(table.pages[0]?.filteredRows).toBe(3);
+          expect(table.revision).toEqual(latest.revision);
+          expect(table.editSchema).toEqual(schema.columns);
+          expect(table.loading).toBe(false);
+          expect(table.error).toBeNull();
+        }
+        expect(selected()).toHaveLength(3);
+        expect(first).toEqual(expect.any(String));
+        expect(retry).toBe(first);
+        expect(current).toEqual(expect.any(String));
+        expect(current).not.toBe(first);
+      } finally {
+        service.dispose();
+        harness.stop();
+        vi.useRealTimers();
+      }
+    },
+  );
+
   it.each(["filter", "record", "rejection", "next page"])("ignores a late repeated selection after %s", async kind => {
     vi.useFakeTimers();
     const harness = correlatedBridgeHarness();
@@ -898,7 +963,7 @@ describe("tableService realtime product wiring", () => {
       // backend pipeline failed during the sidecar session recycle.
       expect(harness.notify).toHaveBeenCalledWith(
         "table.selected",
-        { table: "orders" },
+        { table: "orders", selectionRequestId: expect.any(String) },
       );
       expect(table.loading).toBe(true);
       harness.notify.mockClear();
@@ -906,7 +971,7 @@ describe("tableService realtime product wiring", () => {
       await vi.advanceTimersByTimeAsync(3_100);
       expect(harness.notify).toHaveBeenCalledWith(
         "table.selected",
-        { table: "orders" },
+        { table: "orders", selectionRequestId: expect.any(String) },
       );
       expect(table.loading).toBe(true);
 
@@ -942,7 +1007,7 @@ describe("tableService realtime product wiring", () => {
     });
     expect(harness.notify).toHaveBeenCalledWith(
       "table.selected",
-      { table: "orders" },
+      { table: "orders", selectionRequestId: expect.any(String) },
     );
     service.dispose();
   });
@@ -970,7 +1035,7 @@ describe("tableService realtime product wiring", () => {
 
     expect(harness.notify).toHaveBeenCalledWith(
       "table.selected",
-      { table: "orders" },
+      { table: "orders", selectionRequestId: expect.any(String) },
     );
     service.dispose();
   });
@@ -1044,7 +1109,7 @@ describe("tableService realtime product wiring", () => {
         views: [],
         displayNames: {},
       });
-      expect(harness.notify).toHaveBeenCalledWith("table.selected", { table: "orders" });
+      expect(harness.notify).toHaveBeenCalledWith("table.selected", { table: "orders", selectionRequestId: expect.any(String) });
 
       harness.notify.mockClear();
       await vi.advanceTimersByTimeAsync(3_100);
@@ -1229,7 +1294,7 @@ describe("tableService realtime product wiring", () => {
     expect(table.loading).toBe(true);
     expect(harness.notify).toHaveBeenCalledWith(
       "table.selected",
-      { table: "orders" },
+      { table: "orders", selectionRequestId: expect.any(String) },
     );
     service.dispose();
   });
@@ -1273,7 +1338,7 @@ describe("tableService realtime product wiring", () => {
 
     expect(harness.notify).not.toHaveBeenCalledWith(
       "table.selected",
-      { table: "orders" },
+      { table: "orders", selectionRequestId: expect.any(String) },
     );
     expect(table.error).toBe(null);
     expect(table.loading).toBe(false);
@@ -1324,7 +1389,7 @@ describe("tableService realtime product wiring", () => {
     expect(useRealtimeStore().activeTask).toBeNull();
     expect(useRealtimeStore().latestTask?.state).toBe("succeeded");
     expect(harness.notify).toHaveBeenCalledTimes(1);
-    expect(harness.notify).toHaveBeenCalledWith("table.selected", { table: "orders" });
+    expect(harness.notify).toHaveBeenCalledWith("table.selected", { table: "orders", selectionRequestId: expect.any(String) });
     service.dispose();
   });
 

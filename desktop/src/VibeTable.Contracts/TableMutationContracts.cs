@@ -30,7 +30,12 @@ public sealed record EditSchemaResult(
     string RowKeyKind,
     bool RowKeyStable,
     bool Editable,
-    IReadOnlyList<ColumnEditSchema> Columns);
+    IReadOnlyList<ColumnEditSchema> Columns)
+{
+    /// <summary>Matches the initial dataset notification for this renderer selection.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? SelectionRequestId { get; init; }
+}
 
 /// <summary>
 /// Revision-matched schema and initial cursor window returned by one

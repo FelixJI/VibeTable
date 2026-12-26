@@ -160,6 +160,7 @@ export type TableMode = "remote";
  */
 export interface TablePage {
   readonly windowRequestId?: string;
+  readonly selectionRequestId?: string;
   readonly table: string;
   readonly columns: readonly ColumnSchema[];
   readonly rows: ReadonlyArray<Record<string, unknown>>;
@@ -224,6 +225,8 @@ export interface DatabaseOpenRequestedPayload {
 /** Payload produced by the web layer for `table.selected`. */
 export interface TableSelectedPayload {
   readonly table: string;
+  /** A selection and its watchdog retries share a single load. */
+  readonly selectionRequestId: string;
 }
 
 // ---------------------------------------------------------------------------
@@ -338,6 +341,7 @@ export interface ColumnEditSchema {
 /** Result of `table.getEditSchema`. Mirrors `EditSchemaResult`. */
 export interface EditSchemaResult {
   readonly table: string;
+  readonly selectionRequestId?: string;
   readonly schemaRevision: string;
   readonly rowKeyKind: "primary_key" | "rowid" | "mapped_view" | "none";
   readonly rowKeyStable: boolean;

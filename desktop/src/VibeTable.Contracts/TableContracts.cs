@@ -146,6 +146,10 @@ public sealed record TablePage(
     string? NextCursor = null,
     bool HasMore = false)
 {
+    /// <summary>Matches the separate edit schema notification for this renderer selection.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? SelectionRequestId { get; init; }
+
     /// <summary>Renderer's notification token, never part of a persisted query or cursor.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? WindowRequestId { get; init; }
