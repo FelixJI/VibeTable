@@ -6042,7 +6042,7 @@ describe("WorkspaceView", () => {
     await flushPromises();
     await wrapper.get('[data-testid="document-references-toggle"]').trigger("click");
     const references = posted.find(message => message.type === "recordDocumentLink.listByDocument")!;
-    expect(references.payload).toEqual({ documentId, offset: 0, limit: 20 });
+    expect(references.payload).toEqual({ documentId, offset: 0, limit: 20, versionScope: "all" });
     emit({ type: references.type, requestId: references.requestId, payload: empty ? { total: 0, items: [] } : { total: 1, items: [{
       link: { contractVersion: "1.0", linkId: "linked-customer", tableId: "customers", recordId: "target-row", documentId, role: "source", order: 0 },
       revision: "link-rev", recordAvailable: true,
@@ -6559,7 +6559,7 @@ describe("WorkspaceView", () => {
     reply("document.listRequested", { entries: [original], nextCursor: null, topologyRevision: 1 }, "document.listLoaded");
     await flushPromises();
     const following = action === "follow";
-    expect(last(read).payload).toEqual({ documentId, offset: 0, limit: 20, ...(following ? {} : { versionScope: "pinned" }) });
+    expect(last(read).payload).toEqual({ documentId, offset: 0, limit: 20, versionScope: following ? "all" : "pinned" });
     const observed = following ? { followCount: 1, followRecordCount: 1 } : { pinnedCount: 1, pinnedRecordCount: 1 };
     reply(read, action === "cancel" ? empty : {
       ...empty, ...observed, recordCount: 1, items: [{ link, revision: "saved", recordAvailable: true }], total: 1,
@@ -7344,7 +7344,7 @@ describe("WorkspaceView", () => {
       await flushPromises();
       expect(files.primaryHandle).toBe("fresh");
       expect(links()).toHaveLength(linkReads + 1);
-      expect(links().at(-1)!.payload).toEqual({ documentId: previous.documentId, offset: 0, limit: 20 });
+      expect(links().at(-1)!.payload).toEqual({ documentId: previous.documentId, offset: 0, limit: 20, versionScope: "all" });
       emit({ type: "recordDocumentLink.listByDocument", requestId: links().at(-1)!.requestId, payload: { total: 0, items: [] } });
       await flushPromises();
       expect(wrapper.find('[data-testid="document-reference-moved"]').exists()).toBe(true);

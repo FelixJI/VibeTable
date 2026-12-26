@@ -141,7 +141,7 @@ describe("DocumentInspector record references", () => {
       await toggle();
       await flushPromises();
       expect(postMessage).toHaveBeenLastCalledWith(expect.objectContaining({
-        type: "recordDocumentLink.listByDocument", payload: { documentId: entry.documentId, offset: 0, limit: 20 },
+        type: "recordDocumentLink.listByDocument", payload: { documentId: entry.documentId, offset: 0, limit: 20, versionScope: "all" },
       }));
       const rows = wrapper.findAll(selector("document-reference"));
       expect(rows).toHaveLength(20);
@@ -151,7 +151,7 @@ describe("DocumentInspector record references", () => {
       await wrapper.get(selector("document-references-next")).trigger("click");
       await flushPromises();
       expect(postMessage).toHaveBeenLastCalledWith(expect.objectContaining({
-        payload: { documentId: entry.documentId, offset: 20, limit: 20 },
+        payload: { documentId: entry.documentId, offset: 20, limit: 20, versionScope: "all" },
       }));
       const [missing, target] = wrapper.findAll(selector("document-reference"));
       expect(missing!.get(selector("document-reference-unavailable")).text()).toContain("记录已失效");
@@ -416,7 +416,7 @@ describe("DocumentInspector record references", () => {
       await flushPromises();
       expect(current(wrapper)).toEqual([]);
       expect(request.mock.calls.map(([, payload]) => [payload.versionScope, payload.offset])).toEqual([
-        [undefined, 0], ["follow", 0], ["pinned", 0], ["pinned", 20], ["pinned", 20], [undefined, 0],
+        ["all", 0], ["follow", 0], ["pinned", 0], ["pinned", 20], ["pinned", 20], ["all", 0],
       ]);
     } finally { wrapper.unmount(); }
   });
@@ -458,7 +458,7 @@ describe("DocumentInspector record references", () => {
       expect(wrapper.find(selector("document-references-empty")).exists()).toBe(false);
       await wrapper.setProps({ entry: { ...entry, documentId: "other" } });
       await flushPromises();
-      expect(request.mock.lastCall?.[1]).toEqual({ documentId: "other", offset: 0, limit: 20 });
+      expect(request.mock.lastCall?.[1]).toEqual({ documentId: "other", offset: 0, limit: 20, versionScope: "all" });
       expect(wrapper.get(selector("document-reference")).attributes("data-link-id")).toBe("legacy");
       expect(wrapper.find(selector("reference-impact")).exists()).toBe(false);
     } finally { wrapper.unmount(); }

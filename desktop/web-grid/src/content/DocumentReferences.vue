@@ -98,7 +98,7 @@ async function readPage(nextOffset: number, anchor?: ReferencePageAnchor): Promi
     const documentId = props.documentId;
     const scope = versionScope.value;
     const load = (start: number) => service.listLinksByDocument({
-      documentId, offset: start, limit: pageSize, ...(scope ? { versionScope: scope } : {}),
+      documentId, offset: start, limit: pageSize, versionScope: scope ?? "all",
     });
     let page = await load(nextOffset);
     if (request !== generation) return;

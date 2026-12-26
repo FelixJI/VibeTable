@@ -154,7 +154,7 @@ class RecordDocumentLinkByDocumentRequest(V2Model):
     document_id: Annotated[str, Field(min_length=1)]
     offset: Annotated[int, Field(ge=0, le=2147483647)]
     limit: Annotated[int, Field(ge=1, le=100)]
-    version_scope: Literal["follow", "pinned", None] = Field(
+    version_scope: Literal["all", "follow", "pinned", None] = Field(
         default=None, exclude_if=lambda value: value is None
     )
 

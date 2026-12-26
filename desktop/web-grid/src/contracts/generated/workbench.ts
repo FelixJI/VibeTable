@@ -109,7 +109,7 @@ export interface RecordDocumentLinkByDocumentRequest {
   readonly documentId: string;
   readonly offset: number;
   readonly limit: number;
-  readonly versionScope?: "follow" | "pinned" | null;
+  readonly versionScope?: "all" | "follow" | "pinned" | null;
 }
 
 export interface RecordDocumentLinkByDocumentResult {

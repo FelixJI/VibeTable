@@ -125,7 +125,7 @@ def test_computed_cell_envelope_accepts_only_public_states(state: str) -> None:
 def test_version_scope_preserves_old_requests_and_rejects_unknown_scopes() -> None:
     request = generated_workbench.RecordDocumentLinkByDocumentRequest
     payload = {"documentId": "file", "offset": 0, "limit": 20}
-    for version in (None, "follow", "pinned"):
+    for version in (None, "all", "follow", "pinned"):
         decoded = request.model_validate({**payload, "versionScope": version})
         wire = payload if version is None else {**payload, "versionScope": version}
         assert decoded.model_dump(by_alias=True) == wire

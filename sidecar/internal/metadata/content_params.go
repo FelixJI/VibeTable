@@ -104,7 +104,7 @@ func decodeLinksByDocument(values map[string]json.RawMessage) (workbench.RecordD
 }
 
 func validDocumentLinkPage(request workbench.RecordDocumentLinkByDocumentRequest) bool {
-	return (request.VersionScope == nil || *request.VersionScope == "follow" || *request.VersionScope == "pinned") &&
+	return (request.VersionScope == nil || *request.VersionScope == "all" || *request.VersionScope == "follow" || *request.VersionScope == "pinned") &&
 		request.DocumentId != "" && request.Offset >= 0 && request.Offset <= maxDocumentLinkOffset &&
 		request.Limit >= 1 && request.Limit <= 100
 }

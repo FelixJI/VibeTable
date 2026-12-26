@@ -54,6 +54,15 @@ const (
 )
 
 func readLinkImpact(ctx context.Context, tx core.App, request workbench.RecordDocumentLinkByDocumentRequest, result *workbench.RecordDocumentLinkByDocumentResult) (string, error) {
+	// Existing callers only ask for the original page and total. Keep their
+	// wire shape and indexed count without scanning or grouping by record.
+	if request.VersionScope == nil {
+		params := dbx.Params{"documentId": request.DocumentId}
+		if err := tx.DB().NewQuery(`SELECT COUNT(*)` + documentLinksWhere).WithContext(ctx).Bind(params).Row(&result.Total); err != nil {
+			return "", linkReadError(ctx)
+		}
+		return documentLinksPage, nil
+	}
 	var records, follow, pinned, followRecords, pinnedRecords, invalid int64
 	params := dbx.Params{"documentId": request.DocumentId, "revisionPattern": revisionPattern}
 	err := tx.DB().NewQuery(documentLinkImpact).WithContext(ctx).Bind(params).
@@ -63,7 +72,7 @@ func readLinkImpact(ctx context.Context, tx core.App, request workbench.RecordDo
 	}
 	result.RecordCount, result.FollowCount, result.PinnedCount = &records, &follow, &pinned
 	result.FollowRecordCount, result.PinnedRecordCount = &followRecords, &pinnedRecords
-	if request.VersionScope == nil {
+	if *request.VersionScope == "all" {
 		result.Total = follow + pinned
 		return documentLinksPage, nil
 	}

@@ -208,6 +208,9 @@ func TestContentLinkTupleConflictsPreserveLegacyDuplicates(t *testing.T) {
 	if err != nil || page.Total != 3 || len(page.Items) != 3 || page.Items[1].Link.LinkId != "legacy" || !page.Items[1].RecordAvailable || page.Items[2].Revision != ordered.Revision {
 		t.Fatalf("legacy references = %+v, %v", page, err)
 	}
+	if page.RecordCount != nil || page.FollowCount != nil || page.PinnedCount != nil || page.FollowRecordCount != nil || page.PinnedRecordCount != nil {
+		t.Fatal("an unscoped legacy read must not opt into impact fields")
+	}
 	if err := pb.ResetBootstrapState(); err != nil {
 		t.Fatal(err)
 	}
@@ -273,7 +276,7 @@ func (s countedContentSource) DescribeQueryTable(ctx context.Context, app core.A
 
 func TestDocumentLinkVersionScopeIsClosed(t *testing.T) {
 	const method = "recordDocumentLink.listByDocument"
-	for _, field := range []string{"", `,"versionScope":null`, `,"versionScope":"follow"`, `,"versionScope":"pinned"`} {
+	for _, field := range []string{"", `,"versionScope":null`, `,"versionScope":"all"`, `,"versionScope":"follow"`, `,"versionScope":"pinned"`} {
 		if _, err := DecodeContentParams(method, json.RawMessage(`{"documentId":"original","offset":0,"limit":20`+field+`}`)); err != nil {
 			t.Errorf("scope %q: %v", field, err)
 		}
@@ -352,10 +355,11 @@ func TestContentLinksByDocumentBatchesStablePagesAndKeepsMissingRecords(t *testi
 		}
 	}
 	defer func() { db.QueryLogFunc = previous }()
+	allScope := "all"
 	for _, offset := range []int64{0, 100, 200, matching} {
 		clear(reads)
 		linkQueries, rowQueries = 0, 0
-		page, err := service.ListLinksByDocument(ctx, workbench.RecordDocumentLinkByDocumentRequest{DocumentId: base.DocumentId, Offset: offset, Limit: 100})
+		page, err := service.ListLinksByDocument(ctx, workbench.RecordDocumentLinkByDocumentRequest{DocumentId: base.DocumentId, Offset: offset, Limit: 100, VersionScope: &allScope})
 		if err != nil || page.Total != matching || len(page.Items) != min(int(matching-offset), 100) || page.Items == nil {
 			t.Fatalf("offset %d: total %d, size %d, error %v", offset, page.Total, len(page.Items), err)
 		}
@@ -473,14 +477,15 @@ func TestDocumentLinkVersionCountsSpanFilteredPages(t *testing.T) {
 		}
 	}
 
-	follow, pinned := "follow", "pinned"
+	unfiltered, follow, pinned := "all", "follow", "pinned"
 	all := counts{records: 4, follow: 3, pinned: 4, followRecords: 2, pinnedRecords: 3}
-	check(document, nil, 0, 7, all, "a", "b")
-	check(document, nil, 2, 7, all, "c", "d")
+	check(document, &unfiltered, 0, 7, all, "a", "b")
+	check(document, &unfiltered, 2, 7, all, "c", "d")
 	check(document, &follow, 0, 3, all, "a", "c")
 	check(document, &follow, 1, 3, all, "c", "e")
 	check(document, &pinned, 0, 4, all, "b", "d")
 	check(document, &pinned, 2, 4, all, "f", "g")
 	check(document, &pinned, 4, 4, all)
 	check(other, &pinned, 0, 0, counts{records: 1, follow: 1, followRecords: 1})
+	check("unreferenced", &unfiltered, 0, 0, counts{})
 }

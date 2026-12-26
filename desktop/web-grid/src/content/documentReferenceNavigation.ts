@@ -2,7 +2,7 @@ import type { RecordDocumentLinkByDocumentRequest } from "@/contracts/generated/
 import type { FileDocumentFilter, FileDocumentQuery } from "@/contracts/workspaceV2Bridge";
 import type { InspectorTab } from "@/stores/documentWorkspaceStore";
 
-export type ReferenceVersionScope = NonNullable<RecordDocumentLinkByDocumentRequest["versionScope"]>;
+export type ReferenceVersionScope = Exclude<RecordDocumentLinkByDocumentRequest["versionScope"], "all" | null | undefined>;
 
 // A return trip must acquire new file grants and reread links for the same workspace.
 export type ReferencePageAnchor = {

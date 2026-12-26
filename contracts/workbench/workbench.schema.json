@@ -221,7 +221,7 @@
           "documentId": {"type": "string", "minLength": 1},
           "offset": {"type": "integer", "minimum": 0, "maximum": 2147483647},
           "limit": {"type": "integer", "minimum": 1, "maximum": 100},
-          "versionScope": {"type": ["string", "null"], "enum": ["follow", "pinned", null], "default": null}
+          "versionScope": {"type": ["string", "null"], "enum": ["all", "follow", "pinned", null], "default": null}
         }
       },
       "RecordDocumentLinkByDocumentResult": {

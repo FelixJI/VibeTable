@@ -114,7 +114,7 @@ internal static class ProductDataRpcRegistry
             && (p.TryGetProperty("versionScope", out var scope)
                 ? HasExactProperties(p, "documentId", "offset", "limit", "versionScope")
                     && (scope.ValueKind == JsonValueKind.Null
-                        || scope.ValueKind == JsonValueKind.String && scope.GetString() is "follow" or "pinned")
+                        || scope.ValueKind == JsonValueKind.String && scope.GetString() is "all" or "follow" or "pinned")
                 : HasExactProperties(p, "documentId", "offset", "limit"))
             && HasStrings(p, "documentId")
             && p.GetProperty("offset") is { ValueKind: JsonValueKind.Number } offset

@@ -415,7 +415,7 @@ describe("FileWorkspaceView", () => {
       await wrapper.setProps({ confirmedDocumentId: "source", sourceRevisionId: "original" });
       await flushPromises();
       expect(request).toHaveBeenCalledWith("recordDocumentLink.listByDocument",
-        { documentId: "source", offset: 20, limit: 20 });
+        { documentId: "source", offset: 20, limit: 20, versionScope: "all" });
       store.renewingGrants = true;
       store.beginLoad();
       await flushPromises();
