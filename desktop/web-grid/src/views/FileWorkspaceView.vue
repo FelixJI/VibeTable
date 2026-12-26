@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeMount, onBeforeUnmount, ref, shallowRef, watch } from "vue";
-import type { FileReferenceOrigin, ReferencePageAnchor } from "@/content/documentReferenceNavigation";
+import type { FileListSettings, FileReferenceOrigin, ReferencePageAnchor } from "@/content/documentReferenceNavigation";
 import { NAlert, NButton, NIcon, NInput, NModal, NSelect } from "naive-ui";
 import { FileQuestion, FilePlus2, Files, ListFilter, Pin, RefreshCw, Search } from "@lucide/vue";
 import DocumentList from "@/components/files/DocumentList.vue";
@@ -35,6 +35,7 @@ const props = withDefaults(defineProps<{
   locatingFile?: boolean;
   historyReadFailed?: boolean;
   resume?: FileReferenceOrigin | null;
+  resumeList?: FileListSettings;
   confirmedDocumentId?: string | null;
   sourceRevisionId?: string | null;
   requestedRevisionId?: string | null;
@@ -89,12 +90,13 @@ const dropFeedback = ref(false);
 const resume = props.resume?.page.workspaceScope === props.workspaceScope ? props.resume : null;
 const returnPage = shallowRef(resume?.page ?? null);
 let browserReturn: "list" | "references" | null = resume && !resume.location ? "list" : null;
-if (resume) store.setQuery(resume.query);
-const filtersOpen = ref(resume?.filtersOpen ?? false);
-const filterLogic = ref<"and" | "or">(resume?.logic ?? "and");
-const metadataFilters = ref<readonly FileDocumentFilter[]>(resume?.filters ?? []);
+const listSettings = resume ?? props.resumeList;
+if (listSettings) store.setQuery(listSettings.query);
+const filtersOpen = ref(listSettings?.filtersOpen ?? false);
+const filterLogic = ref<"and" | "or">(listSettings?.logic ?? "and");
+const metadataFilters = ref<readonly FileDocumentFilter[]>(listSettings?.filters ?? []);
 type ReferenceScope = NonNullable<FileDocumentQuery["referenceState"]> | "all";
-const referenceScope = ref<ReferenceScope>(resume?.referenceState ?? "all");
+const referenceScope = ref<ReferenceScope>(listSettings?.referenceState ?? "all");
 const referenceOptions = computed(() => [
   { label: t("files.references.all"), value: "all" },
   { label: t("files.references.linked"), value: "linked" },
@@ -103,7 +105,7 @@ const referenceOptions = computed(() => [
 const hasQuery = computed(() => !!store.query.trim() || metadataFilters.value.length > 0 || referenceScope.value !== "all");
 let dropFeedbackTimer: ReturnType<typeof setTimeout> | null = null;
 const queryTimer = shallowRef<ReturnType<typeof setTimeout> | null>(null);
-const compactView = ref(resume?.compact ?? false);
+const compactView = ref(listSettings?.compact ?? false);
 const inspectorWidth = ref(420);
 const fileBody = ref<HTMLElement | null>(null);
 function resizeInspector(width: number): void {
@@ -387,7 +389,17 @@ const {
   renameTarget, renameError, canRename, startRename, renameFile,
   cutEntries, transferBusy, transferMessage, transfer, openWith,
 } = useFileTransfers(() => locatingMaterial.value || store.renewingGrants);
-if (resume) browsingFolder.value = resume.folder;
+if (listSettings) browsingFolder.value = listSettings.folder;
+
+function browserSettings(): FileListSettings {
+  return {
+    folder: browsingFolder.value, query: store.query,
+    filters: metadataFilters.value.map(filter => ({ ...filter })), logic: filterLogic.value,
+    filtersOpen: filtersOpen.value, compact: compactView.value,
+    ...(referenceScope.value === "all" ? {} : { referenceState: referenceScope.value }),
+  };
+}
+defineExpose({ browserSettings });
 
 const canChooseRecord = computed(() => store.singleSelectedEntry === locatedEntry.value && store.phase === "ready"
   && !store.renewingGrants && locatedEntry.value?.status === "active");
@@ -397,12 +409,7 @@ function fileOrigin(page: ReferencePageAnchor): FileReferenceOrigin | null {
   const location = props.confirmedDocumentId === page.documentId
     ? { revisionId: props.sourceRevisionId ?? null, material: locatingMaterial.value }
     : null;
-  return {
-    page, location, folder: browsingFolder.value, query: store.query, tab: store.inspectorTab,
-    filters: metadataFilters.value.map(filter => ({ ...filter })), logic: filterLogic.value,
-    filtersOpen: filtersOpen.value, compact: compactView.value,
-    ...(referenceScope.value === "all" ? {} : { referenceState: referenceScope.value }),
-  };
+  return { ...browserSettings(), page, location, tab: store.inspectorTab };
 }
 
 function openReference(tableId: string, recordId: string, page: ReferencePageAnchor): void {
@@ -622,8 +629,8 @@ function onExternalDrop(event: DragEvent): void {
 
 // Clear the previous list selection before a child can preview its retired host grant.
 onBeforeMount(() => {
+  if (listSettings) emit("resumeConsumed");
   if (resume) {
-    emit("resumeConsumed");
     if (resume.location?.material && resume.location.revisionId) {
       materialTarget.value = { documentId: resume.page.documentId, revisionId: resume.location.revisionId };
     }

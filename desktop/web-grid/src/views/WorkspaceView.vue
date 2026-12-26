@@ -20,7 +20,7 @@
  * PastePanel component stays free of service knowledge.
  */
 import { computed, onBeforeUnmount, onMounted, provide, ref, shallowRef, watch } from "vue";
-import type { FileReferenceOrigin, SourceDocument } from "@/content/documentReferenceNavigation";
+import type { FileListSettings, FileReferenceOrigin, SourceDocument } from "@/content/documentReferenceNavigation";
 import type { RecordDocumentLinkSnapshot } from "@/contracts/generated/workbench";
 import { useMessage } from "naive-ui";
 import { NButton, NDropdown, NIcon, NModal } from "naive-ui";
@@ -646,9 +646,9 @@ const isForegroundOverlayOpen = (): boolean =>
   || importPreviewing.value
   || plugins.actionOpen;
 
-const canExecuteGridCommand = (): boolean =>
-  ui.activeView === "tables" && activeViewKind.value === "table"
-  && !retiringLocatedRow.value && !ui.activePluginApp
+const canExecuteGridCommand = (command: "refresh" | "grid" = "grid"): boolean =>
+  ui.activeView === "tables" && activeViewKind.value === "table" && !ui.activePluginApp
+  && (!gridRowsSuspended.value || (command === "refresh" && awaitingInitialFilter.value && !referenceGridTable.value))
   // Without workspace-session v2 there is no session state to gate on; the
   // view check above is the legacy context.
   && (!workspaceSession.enabled
@@ -752,6 +752,8 @@ const referenceQueryReady = ref(false);
 const referenceGridTable = ref<string | null>(null);
 const sourceFile = shallowRef<{ recordId: string; origin: FileReferenceOrigin } | null>(null);
 const fileResume = shallowRef<FileReferenceOrigin | null>(null);
+const fileBrowser = ref<InstanceType<typeof FileWorkspaceView> | null>(null);
+const pausedBrowser = shallowRef<{ scope: string; settings: FileListSettings }>();
 const fileLink = shallowRef<{
   readonly origin: FileReferenceOrigin;
   readonly source: SourceDocument;
@@ -762,19 +764,27 @@ const canLinkFromFile = computed(() => !workspaceSession.enabled
 // The requested record can differ from the temporary page still on screen.
 type DisplacedPage = { rowKey: string } | { unconfirmedPage: number };
 const referenceRead = shallowRef<{ itemId: string; displaced?: DisplacedPage; withdrawing: boolean } | null>(null);
-const referenceRestore = shallowRef<{ restoreFrom: DisplacedPage; pending: boolean } | null>(null);
+const referenceRestore = shallowRef<{
+  restoreFrom: DisplacedPage;
+  pending: boolean;
+  awaitingScope?: string;
+} | null>(null);
 // An exact query can cancel the preset query before it ever delivers a page.
 // The host sends no cancellation receipt for an uncorrelated notification.
-const ordinaryRequest = shallowRef<{ table: string; load: number; page: number }>();
+const ordinaryRequest = shallowRef<{ table: string; load: number; page: number; initial: boolean }>();
 // Only a cursor reopen keeps the previous dataset during a foreground load.
 // It starts in the service, outside the preset controller.
 const reopeningCursor = computed(() => tableStore.datasetReady && tableStore.loading);
-const pendingOrdinaryPage = computed(() => {
-  if (reopeningCursor.value) return true;
+const pendingViewRequest = computed(() => {
   const request = ordinaryRequest.value;
-  return !!request && request.table === workspace.currentTable
-    && request.load === tableStore.loadGeneration && request.page === tableStore.pageGeneration;
+  return request && request.table === workspace.currentTable
+    && request.load === tableStore.loadGeneration && request.page === tableStore.pageGeneration ? request : undefined;
 });
+const pendingOrdinaryPage = computed(() => reopeningCursor.value || !!pendingViewRequest.value);
+// The initial unfiltered dataset supplies the schema but is not a result of a
+// saved filter. Keep it off screen even if another query supersedes that filter.
+const awaitingInitialFilter = computed(() => pendingViewRequest.value?.initial === true);
+const exportRangeUnconfirmed = computed(() => referenceGridTable.value !== null || pendingOrdinaryPage.value);
 const fileRecordPageBlocked = computed(() => !!fileLink.value
   && (pendingOrdinaryPage.value || tableStore.loading || !!tableStore.error));
 function displacedPage(): DisplacedPage | undefined {
@@ -788,7 +798,8 @@ const retiringRowKey = computed(() => {
   const page = retiringPage.value;
   return page && "rowKey" in page ? page.rowKey : undefined;
 });
-const retiringLocatedRow = computed(() => {
+const gridRowsSuspended = computed(() => {
+  if (awaitingInitialFilter.value) return true;
   const page = retiringPage.value;
   if (!page) return false;
   if ("unconfirmedPage" in page) return page.unconfirmedPage === tableStore.pageGeneration;
@@ -1031,7 +1042,10 @@ const presetViewController = createPresetViewController({
     // Clearing a later filter, however, still needs a new authoritative page.
     const initialDataset = initialView && ordinaryRequest.value?.load !== tableStore.loadGeneration
       && !hasViewQuery(query);
-    ordinaryRequest.value = initialDataset ? undefined : { table, load: tableStore.loadGeneration, page: tableStore.pageGeneration };
+    ordinaryRequest.value = initialDataset ? undefined : {
+      table, load: tableStore.loadGeneration, page: tableStore.pageGeneration,
+      initial: initialView || awaitingInitialFilter.value,
+    };
     tableService.requestViewQuery(table, query);
   },
   refreshLookups: () => { void authoritativeLookups.refresh(); },
@@ -1266,7 +1280,7 @@ function clearRecordSelection(): void {
 function onGridSelection(payload: Parameters<typeof onHistorySelection>[0]): void {
   // Column rebuilds can replay the retired one-record window after a
   // failed restore. A replacement row can already be selected meanwhile.
-  if (payload.scope !== "table" && retiringLocatedRow.value) return;
+  if (payload.scope !== "table" && gridRowsSuspended.value) return;
   if (fileRecordPageBlocked.value && payload.rowKey !== undefined) return;
   if (payload.rowKey !== undefined && retiringRowKey.value === String(payload.rowKey)) return;
   // A deferred layout can invalidate a range even while the grid is hidden.
@@ -1775,6 +1789,7 @@ function refreshReferencePage(reason: ProjectionRefresh): boolean {
     clearReferenceGrid(false);
     return false;
   }
+  if (referenceRestore.value?.awaitingScope) return true;
   if (referenceRestore.value) {
     // The user already left the one-record page. Retry only the current view,
     // even if the previous attempt failed while the old row was still visible.
@@ -1876,12 +1891,30 @@ watch(() => workspace.currentTable, table => {
   dismissLocationNotice();
   if (table !== referenceGridTable.value) clearReferenceGrid(false);
 }, { flush: "sync" });
-watch(recordLinkScope, () => {
+watch(recordLinkScope, (scope, previous) => {
+  // Preserve only the query, never entries or grants. A rejected switch can
+  // visit the workspace center before the user returns to the same session.
+  if (previous && workspaceSession.isTransitioning && fileBrowser.value) {
+    pausedBrowser.value = { scope: previous, settings: fileBrowser.value.browserSettings() };
+  } else if (scope && pausedBrowser.value?.scope !== scope) pausedBrowser.value = undefined;
   fileResume.value = null;
   ordinaryRequest.value = undefined;
   workspaceSearchNavigation.retire();
-  clearReferenceGrid(false);
-  if (recordLinkScope.value === null) {
+  // Switching drops the preset and its query before it replaces the grid.
+  // Quarantine the previous page until a new session or a confirmed ordinary
+  // query takes over, including an unfiltered preset after a cancelled switch.
+  if (previous && workspaceSession.isTransitioning && referenceGridTable.value !== null
+    && referenceGridTable.value === workspace.currentTable) {
+    sourceFile.value = null;
+    clearRecordSelection();
+    dismissLocationNotice();
+    referenceRead.value = null;
+    referenceRestore.value = {
+      restoreFrom: { unconfirmedPage: tableStore.pageGeneration }, pending: true, awaitingScope: previous,
+    };
+    authoritativeLookups.setQueryOverride(null);
+  } else if (!scope || referenceRestore.value?.awaitingScope !== scope) clearReferenceGrid(false);
+  if (scope === null) {
     void lookupProvenance.dispatch({ type: "scope.retire" });
   }
 }, { flush: "sync" });
@@ -1990,7 +2023,15 @@ const openPluginApplication = (pluginId: string, actionId: string): Promise<bool
 
 const unregisterWorkspaceEpochReset = registerWorkspaceEpochReset(
   "workspace-view-v1-consumers",
-  ({ nextWorkspaceId }) => {
+  ({ previousWorkspaceId, previousSessionEpoch, nextWorkspaceId, nextSessionEpoch }) => {
+    // A rejected switch may reopen the origin at a new epoch. Only its
+    // browser settings survive. Closing or entering another workspace clears them.
+    const paused = pausedBrowser.value;
+    const target = workspaceSession.targetWorkspaceId;
+    pausedBrowser.value = paused && nextWorkspaceId && nextWorkspaceId === previousWorkspaceId
+      && target && target !== nextWorkspaceId && paused.scope === `${previousWorkspaceId}:${previousSessionEpoch}`
+      ? { scope: `${nextWorkspaceId}:${nextSessionEpoch}`, settings: paused.settings }
+      : undefined;
     retireRendererRecovery();
     void structuredCellDialogs.dispatch({ type: "attachment.close" });
     void structuredCellDialogs.dispatch({ type: "json.close" });
@@ -2120,7 +2161,7 @@ watch([() => ui.activeView, platformViewsHidden], ([view, hidden], [previous]) =
             size="tiny"
             secondary
             data-testid="grid-menu-copy"
-            :disabled="retiringLocatedRow"
+            :disabled="gridRowsSuspended"
             :title="t('workspace.clipboard.menu.copy')"
             @pointerdown="guardClipboardPointer"
             @click="dispatchMenuClipboard('menu.copy')"
@@ -2129,7 +2170,7 @@ watch([() => ui.activeView, platformViewsHidden], ([view, hidden], [previous]) =
             size="tiny"
             secondary
             data-testid="grid-menu-paste"
-            :disabled="retiringLocatedRow"
+            :disabled="gridRowsSuspended"
             :title="t('workspace.clipboard.menu.paste')"
             @pointerdown="guardClipboardPointer"
             @click="dispatchMenuClipboard('menu.paste')"
@@ -2200,8 +2241,8 @@ watch([() => ui.activeView, platformViewsHidden], ([view, hidden], [previous]) =
                 :workspace-key="workspaceSession.activeWorkspaceId ?? ''"
                 :error="presetViews.error"
                 :import-disabled="dataIoBusy || !canImportTableData"
-                :export-disabled="dataIoBusy || !canExportTableData || referenceGridTable !== null"
-                @export-data="referenceGridTable === null && exportTableData($event)"
+                :export-disabled="dataIoBusy || !canExportTableData || exportRangeUnconfirmed"
+                @export-data="!exportRangeUnconfirmed && exportTableData($event)"
                 :date-fields="dateFieldOptions"
                 :title-fields="titleFieldOptions"
                 :group-fields="groupFieldOptions"
@@ -2356,9 +2397,9 @@ watch([() => ui.activeView, platformViewsHidden], ([view, hidden], [previous]) =
               </div>
               <GridHost
                 ref="gridHost"
-                v-show="activeViewKind === 'table' && !fieldManagementOpen && !retiringLocatedRow"
-                :inert="retiringLocatedRow || undefined"
-                :suspend-rows="retiringLocatedRow"
+                v-show="activeViewKind === 'table' && !fieldManagementOpen && !gridRowsSuspended"
+                :inert="gridRowsSuspended || undefined"
+                :suspend-rows="gridRowsSuspended"
                 :on-cell-edited="onCellEdited"
                 :insert-row-disabled="insertRowDisabled"
                 @selection-change="onGridSelection"
@@ -2375,10 +2416,17 @@ watch([() => ui.activeView, platformViewsHidden], ([view, hidden], [previous]) =
                 @create-field="workspace.currentTable && fieldSettingsService.openCreate(workspace.currentTable, 'text')"
                 @insert-first-row="requestInsertRow"
               />
+              <div v-if="awaitingInitialFilter && !referenceGridTable && !fieldManagementOpen" class="reference-actions" role="status">
+                <template v-if="tableStore.error">
+                  <small>{{ tableStore.error }}</small>
+                  <NButton size="small" @click="refreshContentRow">{{ t("recordLinks.retryView") }}</NButton>
+                </template>
+                <small v-else>{{ t("recordLinks.restoringView") }}</small>
+              </div>
               <RecordCalendarView
                 v-show="!fieldManagementOpen"
                 @open-record="openRecordDetails"
-                v-if="activeViewKind === 'calendar' && activePresetView"
+                v-else-if="activeViewKind === 'calendar' && activePresetView"
                 :rows="projectedPresetRows"
                 :schema="tableStore.schema ?? []"
                 :view="activePresetView"
@@ -2419,7 +2467,7 @@ watch([() => ui.activeView, platformViewsHidden], ([view, hidden], [previous]) =
                 :relations="relationLookup.schema?.normalizedRelations ?? []"
               />
             </template>
-            <div v-if="workspace.currentTable && tableStore.datasetReady && !fieldManagementOpen && !retiringLocatedRow"
+            <div v-if="workspace.currentTable && tableStore.datasetReady && !fieldManagementOpen && !gridRowsSuspended"
               class="table-summary" data-testid="table-summary">
               {{ tableRowSummary }}
             </div>
@@ -2461,13 +2509,16 @@ watch([() => ui.activeView, platformViewsHidden], ([view, hidden], [previous]) =
         <!-- A workspace transition retires the exact file lookup before its old page.
              Reopen the browser from its query only once the active session is known. -->
         <FileWorkspaceView
-          v-if="!platformViewsHidden && ui.activeView === 'files' && !workspaceSession.isTransitioning"
+          v-if="!platformViewsHidden && ui.activeView === 'files'
+            && !workspaceSession.isTransitioning && !workspaceSessionUi.activationPending.value"
           :locating-file="workspaceSearchNavigation.locatingFile.value"
           :requested-revision-id="workspaceSearchNavigation.requestedRevisionId.value"
           :confirmed-document-id="workspaceSearchNavigation.confirmedDocumentId.value"
           :source-revision-id="workspaceSearchNavigation.sourceRevisionId.value"
+          ref="fileBrowser"
           :resume="fileResume"
-          @resume-consumed="fileResume = null"
+          :resume-list="pausedBrowser?.scope === recordLinkScope ? pausedBrowser.settings : undefined"
+          @resume-consumed="fileResume = null; pausedBrowser = undefined"
           @locate-source-file="locateSourceFile"
           :workspace-scope="recordLinkScope"
           @locate-record="locateDocumentReference"
