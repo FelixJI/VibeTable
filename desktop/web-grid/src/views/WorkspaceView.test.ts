@@ -7589,6 +7589,120 @@ describe("WorkspaceView", () => {
     },
   );
 
+  it.each(["reselect", "reload-schema", "locate during refresh"])(
+    "keeps a displaced page hidden until the preset survives a new load (%s)", async action => {
+      const { wrapper, posted, emit, columns, revision, present, filters } = await showFileReferences("customers", true);
+      const cancel = delayedSwitch();
+      const table = useTableStore();
+      const page = { table: "customers", columns, revision, offset: 0, mode: "remote", totalRows: 7, limit: 500 };
+      const rows = Array.from({ length: 7 }, (_, i) => ({ rowKey: "row-" + i, name: "0" + (i + 1) }));
+      const latest = () => posted.filter(message => message.type === "table.queryRequested").at(-1)!;
+      const reconcile = async (reload: boolean) => {
+        emit({ type: "data.changed", payload: {
+          contractVersion: "2.0", topic: "data.changed", eventId: "external", sequence: 1,
+          occurredAt: "2026-09-09T01:00:00Z", schemaRevision: reload ? "s2" : "s", dataRevision: "data_0002",
+          changeSetId: "external", tableId: "customers", recordIds: ["ordinary-row"], operation: "update",
+        } });
+        await flushPromises();
+        const message = posted.filter(item => item.type === "events.reconcile").at(-1)!;
+        emit({ type: "events.reconcile", requestId: message.requestId, payload: {
+          action: reload ? "reload-schema" : "refresh-data",
+        } });
+        await flushPromises();
+      };
+      const interrupted = action === "locate during refresh";
+      if (interrupted) await reconcile(false);
+      await wrapper.get('[data-testid="document-reference-locate"]').trigger("click");
+      await flushPromises();
+      const prior = latest();
+      expect(prior.requestId).toBeTruthy();
+      if (interrupted) {
+        expect(prior.payload).toMatchObject({ includeEditSchema: true, query: { filters } });
+        expect(table.schema).toBeNull();
+      } else {
+        const target = { rowKey: "target-row", name: "05" };
+        mockTabulatorRef.current.getRows = () => [{
+          getIndex: () => target.rowKey, getData: () => target, getElement: () => document.createElement("div"),
+          scrollTo: async () => {},
+        }];
+        emit({ type: "table.pageLoaded", requestId: prior.requestId, payload: {
+          ...page, rows: [target], filteredRows: 1, limit: 1,
+        } });
+        await flushPromises();
+        expect(wrapper.get('[data-testid="table-summary"]').text()).toBe("定位 1 行 · 全表 7 行");
+      }
+
+      const session = useWorkspaceSessionStore();
+      wrapper.getComponent(WorkspaceSwitcher).vm.$emit("switch", session.workspaces[1]!.workspaceId);
+      await flushPromises();
+      cancel();
+      await flushPromises();
+      await wrapper.get('.workspace-catalog button[aria-label$="Workspace 1"]').trigger("click");
+      await flushPromises();
+      if (action === "reselect") {
+        await wrapper.get('[data-table-id="customers"] .table-select').trigger("click");
+        await flushPromises();
+      } else if (action === "reload-schema") await reconcile(true);
+      else {
+        emit({ type: "table.pageLoaded", requestId: prior.requestId, payload: {
+          ...page, rows: [{ rowKey: "ordinary-row", name: "普通记录" }], filteredRows: 1,
+          editSchema: { table: "customers", schemaRevision: "s", columns: [] },
+        } });
+        await flushPromises();
+        expect(table.schema).toBeNull();
+      }
+      const selects = posted.filter(message => message.type === "table.selected");
+      expect(selects).toHaveLength(1);
+      let { selectionRequestId } = selects[0]!.payload as { selectionRequestId: string };
+      expect(selectionRequestId).toBeTruthy();
+      if (interrupted) {
+        emit({ type: "operation.failed", payload: {
+          operation: "table.selected", code: "BACKEND_UNAVAILABLE", message: "补读失败", selectionRequestId,
+        } });
+        await flushPromises();
+        expect(table.error).toBe("补读失败");
+        expect(wrapper.getComponent(DataSourceViewBar).props("exportDisabled")).toBe(true);
+        await wrapper.get(".reference-actions button").trigger("click");
+        await flushPromises();
+        const retry = posted.filter(message => message.type === "table.selected").at(-1)!;
+        const payload = retry.payload as { selectionRequestId: string };
+        expect(payload.selectionRequestId).toBeTruthy();
+        expect(payload.selectionRequestId).not.toBe(selectionRequestId);
+        emit({ type: "table.datasetReady", payload: { ...page, selectionRequestId, rows, filteredRows: 7 } });
+        await flushPromises();
+        expect(table.schema).toBeNull();
+        selectionRequestId = payload.selectionRequestId;
+      }
+      const current = { ...page, revision: {
+        ...revision, dataRevision: 2, schemaRevision: action === "reload-schema" ? "s2" : "s",
+      } };
+      emit({ type: "table.datasetReady", payload: { ...current, selectionRequestId, rows, filteredRows: 7 } });
+      await flushPromises();
+      const guarded = () => {
+        expect(wrapper.getComponent(DataSourceViewBar).props("exportDisabled")).toBe(true);
+        expect(wrapper.getComponent(GridHost).props("suspendRows")).toBe(true);
+        expect(wrapper.find('[data-testid="table-summary"]').exists()).toBe(false);
+      };
+      expect(table.allRows).toEqual(rows);
+      guarded();
+      await present("customers", [{
+        id: "three", collection: "customers", name: "03", scope: "personal", revision: "v1", emittedEvents: [],
+        view: { layout: "table", filters: [], sorts: [], visibleFields: ["name"], search: "03", isDefault: true },
+      }]);
+      guarded();
+      const query = latest().payload as TableQueryRequestedPayload;
+      expect(query.query.keyword).toBe("03");
+      expect(query.windowRequestId).toBeTruthy();
+      emit({ type: "table.datasetReady", payload: {
+        ...current, windowRequestId: query.windowRequestId, rows: [rows[2]], filteredRows: 1,
+      } });
+      await flushPromises();
+      expect(table.allRows).toEqual([rows[2]]);
+      expect(wrapper.get('[data-testid="table-summary"]').text()).toBe("命中 1 行 · 全表 7 行");
+      expect(wrapper.getComponent(DataSourceViewBar).props("exportDisabled")).toBe(false);
+    },
+  );
+
   it("keeps a displaced page out of export after a rejected workspace switch", async () => {
     const { wrapper, posted, emit, request, columns, revision, present } = await startFileReference("customers", true);
     const cancel = delayedSwitch();

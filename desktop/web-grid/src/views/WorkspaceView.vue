@@ -767,7 +767,6 @@ const referenceRead = shallowRef<{ itemId: string; displaced?: DisplacedPage; wi
 const referenceRestore = shallowRef<{
   restoreFrom: DisplacedPage;
   pending: boolean;
-  awaitingScope?: string;
 } | null>(null);
 // An exact query can cancel the preset query before it ever delivers a page.
 // The host sends no cancellation receipt for an uncorrelated notification.
@@ -1044,7 +1043,11 @@ const presetViewController = createPresetViewController({
     // ordinary query current even while the exact-row override pauses Lookup.
     authoritativeLookups.recordQuery(query);
     if (referenceRead.value || referenceRestore.value || (!initialView && lookupProvenance.isLocatingRecord())) {
-      if (clearReferenceGrid(true, query)) return;
+      if (clearReferenceGrid(true, query)) {
+        // The correlated restoration now guards the page through failure and retry.
+        ordinaryRequest.value = undefined;
+        return;
+      }
     }
     // The first unfiltered preset already matches the host's initial dataset.
     // Clearing a later filter, however, still needs a new authoritative page.
@@ -1798,7 +1801,7 @@ function refreshReferencePage(reason: ProjectionRefresh): boolean {
     clearReferenceGrid(false);
     return false;
   }
-  if (referenceRestore.value?.awaitingScope) return true;
+  if (ordinaryRequest.value?.awaitingScope) return true;
   if (referenceRestore.value) {
     // The user already left the one-record page. Retry only the current view,
     // even if the previous attempt failed while the old row was still visible.
@@ -1908,34 +1911,32 @@ watch(recordLinkScope, (scope, previous) => {
     pausedBrowser.value = { scope: previous, settings: fileBrowser.value.browserSettings() };
   } else if (scope && pausedBrowser.value?.scope !== scope) pausedBrowser.value = undefined;
   fileResume.value = null;
-  // A cancelled switch reloads presentation even in the same session. The
-  // retained page (or an old query still in flight) belongs to the previous
-  // controls. Only the new preset's query can start confirming this page.
+  workspaceSearchNavigation.retire();
+  // A cancelled switch reloads the preset, even in the same session. The
+  // table owns this wait: reselecting it or reloading its schema can retire
+  // a located row before the ordinary view has issued a single query.
   const table = workspace.currentTable;
-  if (previous && workspaceSession.isTransitioning && table && referenceGridTable.value === null) {
+  if (previous && workspaceSession.isTransitioning && table) {
     ordinaryRequest.value = { table, initial: true, awaitingScope: previous };
+    if (referenceGridTable.value === table) {
+      sourceFile.value = null;
+      clearRecordSelection();
+      dismissLocationNotice();
+      referenceRead.value = null;
+      referenceRestore.value = {
+        restoreFrom: { unconfirmedPage: tableStore.pageGeneration }, pending: true,
+      };
+      authoritativeLookups.setQueryOverride(null);
+    } else clearReferenceGrid(false);
   } else if (!scope || ordinaryRequest.value?.awaitingScope !== scope) {
     ordinaryRequest.value = undefined;
+    clearReferenceGrid(false);
   } else if (!tableStore.schema) {
-    // The interrupted query lost ownership when the presentation reset.
-    // Bootstrap the columns again so the reloaded preset can issue its query.
+    // An interrupted load lost its query when the presentation reset.
+    // Retire any waiting location so it cannot consume the column reload.
+    clearReferenceGrid(false);
     tableService.refresh({ preserveHistory: true });
   }
-  workspaceSearchNavigation.retire();
-  // Switching drops the preset and its query before it replaces the grid.
-  // Quarantine the previous page until a new session or a confirmed ordinary
-  // query takes over, including an unfiltered preset after a cancelled switch.
-  if (previous && workspaceSession.isTransitioning && referenceGridTable.value !== null
-    && referenceGridTable.value === workspace.currentTable) {
-    sourceFile.value = null;
-    clearRecordSelection();
-    dismissLocationNotice();
-    referenceRead.value = null;
-    referenceRestore.value = {
-      restoreFrom: { unconfirmedPage: tableStore.pageGeneration }, pending: true, awaitingScope: previous,
-    };
-    authoritativeLookups.setQueryOverride(null);
-  } else if (!scope || referenceRestore.value?.awaitingScope !== scope) clearReferenceGrid(false);
   if (scope === null) {
     void lookupProvenance.dispatch({ type: "scope.retire" });
   }
