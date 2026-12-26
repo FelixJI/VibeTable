@@ -1124,6 +1124,8 @@ const resultFiles = computed(() => {
 const fileResults = shallowRef<RecordFileSource | null>(null);
 function openResultFiles(): void {
   if (!resultFiles.value) return;
+  // An explicit table result supersedes a browser paused by a cancelled switch.
+  pausedBrowser.value = undefined;
   fileResults.value = resultFiles.value;
   ui.navigate("files");
 }

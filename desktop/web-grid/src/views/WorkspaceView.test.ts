@@ -8170,6 +8170,57 @@ describe("WorkspaceView", () => {
     },
   );
 
+  it("prefers an explicit result over a file list waiting to resume after cancellation", async () => {
+    const { wrapper, posted, emit, columns } = await mountOrdersForRefresh(false);
+    useWorkspaceStore().setOpened([{ collection: "orders" }, { collection: "acceptance" }], {
+      orders: "订单", acceptance: "验收清单",
+    });
+    const session = useWorkspaceSessionStore();
+    session.configureCapabilities(["workspace.session.v2", "fileHistory.tree.v2"]);
+    const cancel = delayedSwitch();
+    const lists = () => posted.filter(item => item.type === "document.listRequested");
+    const open = async (table: string, keyword: string) => {
+      useViewQueryStore().search = keyword;
+      await flushPromises();
+      useTableStore().setDatasetReady({
+        table, columns, mode: "remote", rows: [], offset: 0, limit: 500, totalRows: 2, filteredRows: 0,
+        querySnapshot: { snapshotId: "q-" + keyword, digest: "d", table, databaseId: "db",
+          schemaRevision: "s", dataRevision: 7, normalizedQuery: { keyword } },
+      });
+      await flushPromises();
+      expect(useViewQueryStore().toQuery().keyword).toBe(keyword);
+      const link = wrapper.get('[data-testid="table-result-files"]');
+      expect(link.attributes("disabled")).toBeUndefined();
+      await link.trigger("click");
+      await flushPromises();
+      expect(lists().at(-1)?.payload).toMatchObject({ query: { recordScope: { tableId: table, keyword } } });
+      expect(wrapper.get('[data-testid="file-record-source"]').text()).toContain(keyword);
+    };
+    await open("orders", "陈工");
+    wrapper.getComponent(WorkspaceSwitcher).vm.$emit("switch", session.workspaces[1]!.workspaceId);
+    await flushPromises();
+    cancel();
+    await flushPromises();
+    expect(wrapper.find('[data-testid="workspace-center"]').exists()).toBe(true);
+    await wrapper.get('[data-testid="nav-tables"]').trigger("click");
+    await flushPromises();
+    expect(lists()).toHaveLength(1);
+    wrapper.getComponent(AppToolbar).vm.$emit("selectTable", "acceptance");
+    await flushPromises();
+    const preset = posted.filter(item => item.type === "preset.list").at(-1)!;
+    const layout = posted.filter(item => item.type === "gridState.get").at(-1)!;
+    emit({ type: "preset.list", requestId: preset.requestId, payload: { collection: "acceptance", presets: [] } });
+    emit({ type: "gridState.get", requestId: layout.requestId, payload: { state: null, revision: null, conflict: false } });
+    await flushPromises();
+    useTableStore().setDatasetReady({
+      table: "acceptance", columns, mode: "remote", rows: [], offset: 0, limit: 500, totalRows: 2,
+    });
+    await flushPromises();
+    await open("acceptance", "北馆");
+    expect(lists()).toHaveLength(2);
+    expect(wrapper.get('[data-testid="file-record-source"]').text()).not.toContain("陈工");
+  });
+
   it("keeps the table predicate when a rejected switch reopens a result file list", async () => {
     const { wrapper, posted, columns } = await mountOrdersForRefresh(false);
     const session = useWorkspaceSessionStore();
