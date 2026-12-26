@@ -153,6 +153,7 @@ public sealed class WorkspaceRequestDispatcher :
         _gridController = new GridRequestController(
             coordinator, _reply, () => _workspaceSessionToken, sessionEnvelopeFilter);
         _tableController.MutationReads = _mutationReads;
+        _tableController.Grid = coordinator;
         _gridController.MutationReads = _mutationReads;
         _documentController = new DocumentBrowseRequestController(
             _reply,

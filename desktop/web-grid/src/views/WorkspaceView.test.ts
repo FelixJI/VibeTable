@@ -4784,7 +4784,7 @@ describe("WorkspaceView", () => {
     expect(posted.some((p) => p.type === "table.deleteRowsRequested")).toBe(false);
   });
 
-  it.each(["settled", "pending", "failed"])("keeps the record range and edit definitions after Ctrl+R on filtered results (%s)", async state => {
+  async function mountOrdersForRefresh(filtered = true) {
     configureWorkspaceEpochPair();
     enableGridPresentation();
     const { bridge, posted, emit } = makeRecordingBridge();
@@ -4809,9 +4809,96 @@ describe("WorkspaceView", () => {
     emit({ type: "preset.list", requestId: preset.requestId, payload: { collection: "orders", presets: [] } });
     emit({ type: "gridState.get", requestId: layout.requestId, payload: { state: null, revision: null, conflict: false } });
     await flushPromises();
-    wrapper.getComponent({ name: "ViewQueryControls" }).vm.$emit("keywordChange", "家庭");
+    if (filtered) wrapper.getComponent({ name: "ViewQueryControls" }).vm.$emit("keywordChange", "家庭");
     await flushPromises();
     posted.length = 0;
+    return { wrapper, posted, emit, columns };
+  }
+
+  it.each(["sidebar", "recovery", "rejected", "unfiltered"])(
+    "keeps the newest editable query when a same-table read overlaps another action (%s)", async action => {
+      const { wrapper, posted, emit, columns } = await mountOrdersForRefresh(action !== "unfiltered");
+      const store = useTableStore();
+      if (action === "sidebar") {
+        await wrapper.get('.table-select[aria-current="page"]').trigger("click");
+      } else {
+        fireKey("r", { ctrlKey: true });
+        await flushPromises();
+        if (action === "unfiltered") {
+          expect(posted.some(item => item.type === "table.selected")).toBe(true);
+          wrapper.getComponent({ name: "ViewQueryControls" }).vm.$emit("keywordChange", "家庭");
+        } else {
+          emit({ type: "realtime.recovered", payload: {
+            contractVersion: "2.0", topic: "realtime.recovered", activeFormulaTasks: [], terminalNotifications: [],
+          } });
+        }
+      }
+      await flushPromises();
+      const reads = posted.filter(item => item.type === "table.queryRequested");
+      const recovery = action === "recovery" || action === "rejected";
+      expect(reads).toHaveLength(recovery ? 2 : 1);
+      const latest = reads.at(-1)!;
+      const page = {
+        table: "orders", columns, rows: [{ rowKey: "kept", name: "家庭" }], totalRows: 504, filteredRows: 1,
+        offset: 0, limit: 500, mode: "remote",
+        revision: { databaseSessionId: "pocketbase", schemaRevision: "schema_0001", dataRevision: 12 },
+      };
+      const editSchema = {
+        table: "orders", schemaRevision: "schema_0001", rowKeyKind: "primary_key", rowKeyStable: true,
+        editable: true, columns: [{
+          name: "name", storageName: "name", dataType: "text", editable: true,
+          nullable: true, primaryKey: false, editor: { kind: "text" }, validation: [],
+        }],
+      };
+      if (action === "rejected") {
+        emit({ type: "operation.failed", requestId: latest.requestId,
+          payload: { operation: "query", code: "QUERY_FAILED", message: "read failed" } });
+      } else {
+        const withSchema = (latest.payload as { includeEditSchema?: boolean }).includeEditSchema;
+        emit({ type: latest.requestId ? "table.pageLoaded" : "table.datasetReady", requestId: latest.requestId,
+          payload: withSchema ? { ...page, editSchema } : page });
+      }
+      await flushPromises();
+      emit({ type: recovery ? "table.pageLoaded" : "table.datasetReady",
+        requestId: recovery ? reads[0]!.requestId : undefined,
+        payload: { ...page, rows: [{ rowKey: "other", name: "单位" }], filteredRows: 504, editSchema } });
+      await flushPromises();
+      expect(store.loading).toBe(false);
+      expect(useViewQueryStore().search).toBe("家庭");
+      if (action === "rejected") {
+        expect(store.error).toBeTruthy();
+        expect(store.datasetReady).toBe(false);
+        expect(store.allRows).toEqual([]);
+      } else {
+        expect(store.allRows).toEqual(page.rows);
+        expect(store.editSchema).toEqual(editSchema.columns);
+        expect(store.datasetReady).toBe(true);
+      }
+      expect(latest.payload).toMatchObject({ table: "orders", query: { keyword: "家庭" }, includeEditSchema: true });
+    },
+  );
+
+  it("does not label a previous zero as the pending or rejected query's match count", async () => {
+    const { wrapper, emit, columns } = await mountOrdersForRefresh();
+    const store = useTableStore();
+    store.setDatasetReady({
+      table: "orders", columns, rows: [], totalRows: 7, filteredRows: 0, offset: 0, limit: 500, mode: "remote",
+      revision: { databaseSessionId: "pocketbase", schemaRevision: "schema_0001", dataRevision: 12 },
+    });
+    await flushPromises();
+    const summary = () => wrapper.get('[data-testid="table-summary"]').text();
+    expect(summary()).toBe("命中 0 行 · 全表 7 行");
+    wrapper.getComponent({ name: "ViewQueryControls" }).vm.$emit("keywordChange", "03");
+    await flushPromises();
+    expect(summary()).toBe("全表 7 行");
+    emit({ type: "operation.failed", payload: { operation: "query", code: "QUERY_FAILED", message: "read failed" } });
+    await flushPromises();
+    expect(store.error).toBeTruthy();
+    expect(summary()).toBe("全表 7 行");
+  });
+
+  it.each(["settled", "pending", "failed"])("keeps the record range and edit definitions after Ctrl+R on filtered results (%s)", async state => {
+    const { wrapper, posted, emit, columns } = await mountOrdersForRefresh();
     fireKey("r", { ctrlKey: true });
     await flushPromises();
     const request = posted.find(item => item.type === "table.queryRequested" && item.requestId);

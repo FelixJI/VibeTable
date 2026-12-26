@@ -17,6 +17,7 @@ public sealed class WorkspaceTableRequestController
         TimeSpan.FromMilliseconds(25);
 
     internal TableMutationReadBarrier? MutationReads { get; set; }
+    internal GridStateCoordinator? Grid { get; set; }
     private readonly TableWorkspaceService _workspace;
     private readonly WorkspaceSessionEnvelopeFilter? _sessionEnvelopeFilter;
     private readonly IDatabasePicker _picker;
@@ -303,12 +304,14 @@ public sealed class WorkspaceTableRequestController
             return;
         }
         using var requestLease = epochLease;
-        if (_sessionEnvelopeFilter is null) MutationReads?.RetireReads();
-        else if (!_sessionEnvelopeFilter.TryUseCurrent(epochLease, () =>
+        bool BeginSelection()
         {
             MutationReads?.RetireReads();
+            Grid?.BeginTableSelection();
             return true;
-        })) return;
+        }
+        if (_sessionEnvelopeFilter is null) BeginSelection();
+        else if (!_sessionEnvelopeFilter.TryUseCurrent(epochLease, BeginSelection)) return;
         CancellationToken windowToken = _sessionToken();
         using var linkedCancellation = epochLease is null ? null
             : CancellationTokenSource.CreateLinkedTokenSource(windowToken, epochLease.CancellationToken);

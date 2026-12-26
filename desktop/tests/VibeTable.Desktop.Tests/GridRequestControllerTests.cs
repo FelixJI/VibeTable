@@ -158,6 +158,51 @@ public sealed class GridRequestControllerTests
     }
 
     [TestMethod]
+    public async Task ReselectingTheTableStartsANewCursorEvenWhileTheOldWindowIsInFlight()
+    {
+        var old = new TaskCompletionSource<TablePage>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var next = new TablePage("records", [], [], 500, 500, 501, "remote");
+        var gateway = new FakeTableRpcGateway
+        {
+            ListTablesResult = new TableSummary(["records"], [], TestDisplayNames.For("records")),
+            CursorFetchOverride = (cursor, _) => cursor == "old" ? old.Task : Task.FromResult(next),
+        };
+        var first = new TablePage("records", [], [], 0, 500, 501, "remote",
+            NextCursor: "old", HasMore: true);
+        gateway.CursorOpenResults["records"] = first;
+        gateway.SelectionProjectionResults["records"] = new TableSelectionProjection(
+            first with { NextCursor = "new" },
+            new EditSchemaResult("records", "s", "pocketbase-record-id", true, true, []));
+        var workspace = new TableWorkspaceService(gateway);
+        await workspace.RefreshKnownTablesAsync(CancellationToken.None);
+        var selected = new List<TableNotification>();
+        workspace.Notification += selected.Add;
+        var time = new ManualTimeProvider();
+        var sink = new FakeWebReplySink();
+        var coordinator = new GridStateCoordinator(gateway, n => TableNotificationPresenter.Post(sink, n), time);
+        using var dispatcher = new WorkspaceRequestDispatcher(workspace, new FakeDatabasePicker(null), sink, coordinator);
+        Task Send(string type, object payload) => dispatcher.DispatchAsyncForTesting(
+            new RoutedWebRequest(type, null, JsonSerializer.SerializeToElement(payload), string.Empty));
+
+        var query = Send("table.queryRequested", new { table = "records", query = new { limit = 500 } });
+        time.Advance(TimeSpan.FromMilliseconds(GridStateCoordinator.QueryDebounceMs));
+        await query.WaitAsync(TimeSpan.FromSeconds(2));
+        var pending = Send("table.cursorRequested", new { cursor = "old" });
+        CollectionAssert.AreEqual(new[] { "old" }, gateway.CursorFetchCalls);
+        await Send("table.selected", new { table = "records" });
+        Assert.AreEqual("new", selected.Single(item => item.Type == "table.datasetReady").Page?.NextCursor);
+        await Send("table.cursorRequested", new { cursor = "new" }).WaitAsync(TimeSpan.FromSeconds(2));
+        old.SetResult(first);
+        await pending.WaitAsync(TimeSpan.FromSeconds(2));
+
+        CollectionAssert.AreEqual(new[] { "old", "new" }, gateway.CursorFetchCalls);
+        var reply = sink.Replies.Single(item => item.Type == "table.windowLoaded");
+        Assert.AreEqual(500, JsonSerializer.SerializeToElement(reply.Payload, JsonSerializerOptions.Web)
+            .GetProperty("offset").GetInt32());
+        Assert.IsFalse(sink.Replies.Any(item => item.Type == "operation.failed"));
+    }
+
+    [TestMethod]
     public async Task CursorNotificationRetainsTransientRecoveryThroughController()
     {
         var gateway = new FakeTableRpcGateway();

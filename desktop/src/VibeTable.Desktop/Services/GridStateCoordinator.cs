@@ -122,14 +122,23 @@ public sealed class GridStateCoordinator
         return completion.Task.WaitAsync(token);
     }
 
+    // table.selected obtains its first window from TableWorkspaceService, not
+    // ScheduleQuery. Its cursor must supersede an in-flight read just the same.
+    internal void BeginTableSelection() => BeginQuery(CancellationToken.None, out _);
+
+    private CancellationToken BeginQuery(CancellationToken cancellationToken, out int generation)
+    {
+        generation = Interlocked.Increment(ref _generation);
+        CancelQuery();
+        _queryCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        return _queryCts.Token;
+    }
+
     private CancellationToken ScheduleQuery(
         string table, JsonElement query, TaskCompletionSource<TablePage>? completion,
         CancellationToken cancellationToken, bool notifyRecovery = false, bool includeEditSchema = false)
     {
-        int generation = Interlocked.Increment(ref _generation);
-        CancelQuery();
-        _queryCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        var token = _queryCts.Token;
+        var token = BeginQuery(cancellationToken, out int generation);
         JsonElement stableQuery = query.Clone();
         Task<TablePage> Read(CancellationToken readToken)
             => FetchQueryPageAsync(table, stableQuery, readToken, includeEditSchema);

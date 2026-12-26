@@ -804,7 +804,9 @@ const tableRowSummary = computed(() => {
     }
     return t("toolbar.totalRowCount", { count });
   }
-  if (matches == null) return t("toolbar.totalRowCount", { count });
+  if (matches == null || pendingOrdinaryPage.value || tableStore.error) {
+    return t("toolbar.totalRowCount", { count });
+  }
   return matches === count
     ? t("toolbar.rowCount", { count })
     : t("toolbar.matchedRowCount", { matches, count });

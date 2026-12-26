@@ -335,8 +335,15 @@ export function useTableService(refreshProjection?: (reason: ProjectionRefresh) 
 
   function selectTable(name: string): void {
     if (!name) return;
-    retireQueryReloads();
     lastSelectedTable = name;
+    // Re-selecting the active table does not re-run preset initialization.
+    // Keep its current predicates, including while a link write is pending.
+    if (name === workspaceStore.currentTable) {
+      workspaceStore.selectTable(name);
+      refresh();
+      return;
+    }
+    retireQueryReloads();
     pendingDataChange = null;
     refreshAfterLoad = null;
     staleSnapshotRetries = 0;
@@ -376,11 +383,7 @@ export function useTableService(refreshProjection?: (reason: ProjectionRefresh) 
     if (!options.preserveHistory) history.clear();
     tableStore.beginLoad();
     if (hasViewQuery(viewQueryStore.toQuery())) {
-      // A selection always opens the unfiltered first page. Refresh a live
-      // view through its own correlated read, including the edit definition.
-      // This read owns a bridge timeout and already confirms pending writes.
-      disarmLoadWatchdog();
-      writeRecoveryLoad = null;
+      // A selection always opens the unfiltered first page.
       void reloadCurrentQuery(undefined, viewQueryStore.toQuery());
       return;
     }
@@ -391,10 +394,8 @@ export function useTableService(refreshProjection?: (reason: ProjectionRefresh) 
 
   function requestViewQuery(table: string, query: TableQuery): void {
     if (table !== workspaceStore.currentTable) return;
-    if (ownsViewWindow && !tableStore.datasetReady) {
-      // An edit to the filters can overtake the read or fix an invalid
-      // condition. It must still finish the load with a usable edit schema.
-      if (!tableStore.loading) tableStore.beginLoad();
+    if (!tableStore.datasetReady && (ownsViewWindow || (tableStore.loading && hasViewQuery(query)))) {
+      // A new filter can also overtake an unfiltered table.selected broadcast.
       void reloadCurrentQuery(undefined, query);
       return;
     }
@@ -436,10 +437,18 @@ export function useTableService(refreshProjection?: (reason: ProjectionRefresh) 
     const viewQuery = viewQueryStore.toQuery();
     // A one-record navigation read does not replace the user's saved view query.
     const query = override?.query ?? refreshQuery ?? viewQuery;
-    const refreshView = !!refreshQuery;
+    // A reconnect can supersede a refresh after the edit schema was cleared.
+    // The replacement read inherits both the schema and load completion.
+    const refreshView = !!refreshQuery || (!override && ownsViewWindow && !tableStore.datasetReady);
     const queryKey = queryFingerprint(viewQuery);
     const requestGeneration = ++queryReloadGeneration;
-    if (refreshView) ownsViewWindow = true;
+    if (refreshView) {
+      // A correlated read has its own timeout and confirms pending writes.
+      disarmLoadWatchdog();
+      writeRecoveryLoad = null;
+      ownsViewWindow = true;
+      if (!tableStore.loading) tableStore.beginLoad();
+    }
     const loadGeneration = tableStore.loadGeneration;
     const confirmWriteRefresh = history.captureWriteRefresh();
     const writeHistoryIsCurrent = history.captureGeneration();
