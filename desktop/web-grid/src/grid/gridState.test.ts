@@ -67,6 +67,22 @@ describe("reconcileState", () => {
     expect(reconciled.filters[0]).toMatchObject({ field: "amount" });
   });
 
+  it("restores grouped relation and JSON paths after reopening, pruning only deleted roots", () => {
+    const place = { field: "place.name", operator: "eq", value: "north" } as const;
+    const detail = { field: "detail.address.name", operator: "eq", value: "quay" } as const;
+    const removed = { field: "removed.name", operator: "eq", value: "south" } as const;
+    const saved: GridState = { filters: [
+      { groupLogic: "OR", filters: [place, removed, detail] },
+      { groupLogic: "AND", filters: [removed] },
+    ] };
+
+    const restored = reconcileState(saved, [
+      { ...col("place"), kind: "relation" },
+      { ...col("detail"), dataType: "json" },
+    ]);
+    expect(restored.filters).toEqual([{ groupLogic: "OR", filters: [place, detail] }]);
+  });
+
   it("normalizes a whitespace keyword to null", () => {
     const saved: GridState = { columns: [], keyword: "   " };
     const reconciled = reconcileState(saved, []);

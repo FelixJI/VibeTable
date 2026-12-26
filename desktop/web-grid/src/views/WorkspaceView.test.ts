@@ -3369,6 +3369,60 @@ describe("WorkspaceView", () => {
     expect(posted.filter(item => item.type === "document.listRequested").at(-1)?.payload).not.toHaveProperty("query.recordScope");
   });
 
+  it.each(["edit", "relation path", "relation id", "unchanged"])(
+    "only reuses a current result window on return from files (%s)", async scenario => {
+      const { wrapper, posted, emit, columns } = await mountOrdersForRefresh(false);
+      useWorkspaceSessionStore().configureCapabilities(["workspace.session.v2", "fileHistory.tree.v2"]);
+      const table = useTableStore();
+      const query = useViewQueryStore();
+      const through = scenario === "relation path";
+      const direct = scenario === "relation id";
+      const field = through ? "place.name" : direct ? "place" : "name";
+      const value = direct ? "north-id" : "北馆";
+      query.filters = [{ filters: [{ field, operator: "eq", value }] }];
+      const revision = { databaseSessionId: "pocketbase", schemaRevision: "schema_0001", dataRevision: 11 };
+      const page = {
+        table: "orders", mode: "remote" as const, offset: 0, limit: 500, totalRows: 2, filteredRows: 1,
+        columns: [...columns, { ...columns[0]!, name: "place", kind: "relation" as const }],
+        rows: [{ rowKey: "A", name: "北馆", place: "north-id" }], revision,
+        querySnapshot: { snapshotId: "q", digest: "d", databaseId: "db", table: "orders",
+          schemaRevision: revision.schemaRevision, dataRevision: 11, normalizedQuery: { filters: query.filters } },
+      };
+      table.setDatasetReady(page);
+      await flushPromises();
+      if (scenario === "edit") {
+        // The receipt can advance the store before realtime sees that same revision.
+        table.applyCellEdit({ rowKey: "A", column: "name", storedValue: "南馆",
+          currentRow: {}, revision: { ...revision, dataRevision: 12 } });
+      }
+      await wrapper.get('[data-testid="table-result-files"]').trigger("click");
+      await flushPromises();
+      const reads = () => posted.filter(item => item.type === "table.queryRequested");
+      const before = reads().length;
+      await wrapper.get('[data-testid="file-record-return"]').trigger("click");
+      await flushPromises();
+      const grid = wrapper.getComponent(GridHost);
+      if (direct || scenario === "unchanged") {
+        expect(reads()).toHaveLength(before);
+        expect(grid.props("suspendRows")).toBe(false);
+        return;
+      }
+      expect(reads()).toHaveLength(before + 1);
+      expect(reads().at(-1)?.payload).toMatchObject({ table: "orders", query: query.toQuery() });
+      expect(grid.props("suspendRows")).toBe(true);
+      expect(wrapper.find('[data-testid="table-summary"]').exists()).toBe(false);
+      const { windowRequestId } = reads().at(-1)!.payload as TableQueryRequestedPayload;
+      const rows = through ? [{ rowKey: "B", name: "南馆", place: "south-id" }] : [];
+      emit({ type: "table.datasetReady", payload: {
+        ...page, windowRequestId, rows, filteredRows: rows.length, revision: table.revision!,
+        querySnapshot: { ...page.querySnapshot, snapshotId: "new", dataRevision: table.revision!.dataRevision },
+      } });
+      await flushPromises();
+      expect(grid.props("suspendRows")).toBe(false);
+      expect(table.allRows).toEqual(rows);
+    },
+  );
+
   it("opens the field identified by a column menu and routes history to the clicked cell or row", async () => {
     const { bridge, posted } = makeRecordingBridge();
     setHostBridgeForTesting(bridge);

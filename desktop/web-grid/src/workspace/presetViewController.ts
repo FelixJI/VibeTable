@@ -44,7 +44,7 @@ type ViewQueryPort = Pick<ViewQueryStore,
   | "filters" | "sorts" | "groups" | "summaries" | "collapsedGroupKeys"
   | "search" | "visibleFields" | "toQuery" | "replace" | "reset"
   | "updateRuntime" | "updateDefinition" | "toggleGroup">;
-type TablePort = Pick<TableStore, "allRows" | "schema" | "viewGroups" | "loading" | "error">;
+type TablePort = Pick<TableStore, "allRows" | "schema" | "viewGroups" | "loading" | "error" | "pages" | "revision">;
 type UiPort = Pick<UiStore, "density" | "setDensity">;
 type WorkspacePort = Pick<WorkspaceStore, "currentTable">;
 export type PresetServicePort = Pick<PresetService,
@@ -309,6 +309,26 @@ export function createPresetViewController(
     };
   }
 
+  function needsFreshWindow(query: TableQuery): boolean {
+    const { pages, revision, schema } = dependencies.table;
+    // Local receipts replace cells and advance revision without recomputing
+    // membership, ordering or totals for the original query window.
+    const accepted = pages[0]?.querySnapshot ?? pages[0]?.revision;
+    if (accepted && revision && (accepted.dataRevision !== revision.dataRevision
+      || accepted.schemaRevision !== revision.schemaRevision)) return true;
+
+    // Target edits do not advance the source revision. Only a path through
+    // the relation needs a target read, not a predicate on its stored ID.
+    function dependsOnTarget(filter: FilterExpression): boolean {
+      if ("filters" in filter) return filter.filters.some(dependsOnTarget);
+      const dot = filter.field.indexOf(".");
+      if (dot < 1) return false;
+      const root = filter.field.slice(0, dot);
+      return schema?.find(column => column.name === root)?.kind === "relation";
+    }
+    return query.filters?.some(dependsOnTarget) ?? false;
+  }
+
   async function restoreQuery(collection: string, query: TableQuery, beforeReplace?: () => void): Promise<void> {
     if (collection !== dependencies.workspace.currentTable) return;
     if (initializing) {
@@ -317,8 +337,14 @@ export function createPresetViewController(
       return;
     }
     const fields = queryFields(query);
-    // Preserve the scroll position on an ordinary round trip.
-    if (JSON.stringify(fields) === JSON.stringify(queryFields(dependencies.query.toQuery()))) return;
+    if (JSON.stringify(fields) === JSON.stringify(queryFields(dependencies.query.toQuery()))) {
+      // Keep the ordinary window and its scroll position when it is current.
+      if (needsFreshWindow(query)) {
+        beforeReplace?.();
+        requestAuthoritative();
+      }
+      return;
+    }
     beforeReplace?.();
     await applyView({ ...captureCurrent(), ...fields }, { saveResult: true });
   }
@@ -337,8 +363,6 @@ export function createPresetViewController(
       visibleFields: [...state.columns.filter(column => column.visible !== false).map(column => column.name), ...defaultVisibleFields(state.newlyAdded)],
     } : baseline;
     const query = openingQuery;
-    openingQuery = null;
-    initializing = false;
     if (query) await applyView({ ...view, ...queryFields(query) }, { saveResult: true });
     else await applyView(view, options);
   }
@@ -354,6 +378,10 @@ export function createPresetViewController(
   async function applyView(view: PresetView, { requested = false, saveResult = false }: ViewOptions = {}): Promise<void> {
     const collection = dependencies.workspace.currentTable;
     if (!collection) return;
+    // Applying a view consumes the opening intent. An explicit reset after a
+    // failed read must also supersede it before a later retry can run.
+    openingQuery = null;
+    initializing = false;
     // 带列布局的视图可能与当前 schema 脱节：用同一 reconcileState 语义
     // 对照，已知列保持原可见性、新增列默认可见、已删列剪退；对当前
     // schema 捕获的视图幂等。无列布局保持既有 visibleFields 语义。
@@ -438,7 +466,6 @@ export function createPresetViewController(
         pendingRestore = { view: baseline, local: matches ? local : null };
         await restoreLoaded();
       } else {
-        initializing = false;
         await applyView(baseline);
         if (generation !== loadGeneration || dependencies.workspace.currentTable !== collection) return;
         savePresentation();
@@ -798,7 +825,9 @@ export function createPresetViewController(
         return;
       case "view.reload": {
         const collection = dependencies.workspace.currentTable;
-        if (collection) await loadCollection(collection, true);
+        // A retry during a file return still owns the pending query and
+        // device layout. Consume them once through the normal open path.
+        if (collection) await loadCollection(collection, true, openingQuery !== null);
         return;
       }
     }

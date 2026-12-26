@@ -136,6 +136,35 @@ describe("presetViewController", () => {
     scope.stop();
   });
 
+  it("honors an explicit reset instead of reviving an interrupted file return", async () => {
+    const service: PresetServicePort = {
+      listPresets: vi.fn(async () => ({ collection: "orders", presets: [] }))
+        .mockRejectedValueOnce(new Error("preset read failed")),
+      savePreset: vi.fn(async () => { throw new Error("unexpected preset write"); }),
+      deletePreset: vi.fn(async () => undefined),
+    };
+    const deps = dependencies(service);
+    deps.table.schema = [column("title", "标题")];
+    deps.grid.current.value = gridStub([gridColumn("title", true)], []);
+    const scope = effectScope();
+    const controller = scope.run(() => createPresetViewController(deps))!;
+    try {
+      deps.workspace.selectTable("orders");
+      await controller.restoreQuery("orders", { keyword: "陈工" });
+      await flushPromises();
+      expect(deps.presets.error).toBe("preset read failed");
+      await controller.dispatch({ type: "view.reset" });
+      expect(controller.presentationLoading.value).toBe(false);
+      await controller.dispatch({ type: "view.reload" });
+      expect(deps.query.search).toBe("");
+      await controller.dispatch({ type: "keyword.changed", keyword: "徐工" });
+      expect(deps.executeQuery).toHaveBeenLastCalledWith("orders", expect.objectContaining({ keyword: "徐工" }));
+      expect(service.savePreset).not.toHaveBeenCalled();
+    } finally {
+      scope.stop();
+    }
+  });
+
   it("当前列表的真实错误仍显示", async () => {
     const request = deferred<PresetsResult>();
     const service: PresetServicePort = {
@@ -648,12 +677,15 @@ describe("presetViewController", () => {
     }
   });
 
-  it.each(["current", "opening", "late grid", "late schema"])("persists a restored result query on this device only (%s)", async timing => {
+  it.each(["current", "opening", "late grid", "late schema", "failed preset read"])("persists a restored result query on this device only (%s)", async timing => {
     const service: PresetServicePort = {
       listPresets: vi.fn(async () => ({ collection: "orders", presets: [] })),
       savePreset: vi.fn(async () => { throw new Error("unexpected preset write"); }),
       deletePreset: vi.fn(async () => undefined),
     };
+    if (timing === "failed preset read") {
+      vi.mocked(service.listPresets).mockRejectedValueOnce(new Error("preset read failed"));
+    }
     const deps = dependencies(service);
     deps.table.schema = [column("title", "标题")];
     const grid = gridStub([gridColumn("title", true)], []);
@@ -682,6 +714,13 @@ describe("presetViewController", () => {
       }
       await controller.restoreQuery("orders", query);
       await flushPromises();
+      if (timing === "failed preset read") {
+        expect(deps.presets.error).toBe("preset read failed");
+        expect(deps.executeQuery).not.toHaveBeenCalled();
+        await controller.dispatch({ type: "view.reload" });
+        expect(deps.presets.error).toBeNull();
+        expect(deps.executeQuery).toHaveBeenCalledExactlyOnceWith("orders", expect.objectContaining(query));
+      }
       if (timing === "late grid") deps.grid.current.value = grid;
       if (timing === "late schema") deps.table.schema = [column("title", "标题")];
       await flushPromises();
@@ -690,6 +729,10 @@ describe("presetViewController", () => {
       expect(saved).toMatchObject(query);
       await controller.dispatch({ type: "presentation.reload" });
       expect(deps.query.toQuery()).toMatchObject(query);
+      await controller.dispatch({ type: "keyword.changed", keyword: "新查找" });
+      await controller.flush();
+      await controller.dispatch({ type: "presentation.reload" });
+      expect(deps.query.search).toBe("新查找");
       expect(service.savePreset).not.toHaveBeenCalled();
     } finally {
       scope.stop();
