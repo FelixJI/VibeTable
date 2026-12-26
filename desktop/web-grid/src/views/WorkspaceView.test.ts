@@ -5898,6 +5898,71 @@ describe("WorkspaceView", () => {
     return { wrapper, posted, emit, columns, revision, viewQuery, filters, sorts, schema, present, workspace, documentId };
   }
 
+  it.each(["current", "before result", "after result", "write"])(
+    "scopes selection failures while choosing a record (%s)", async timing => {
+      const { wrapper, posted, emit, columns, revision, viewQuery } = await showFileReferences("customers", true, true);
+      viewQuery.replace("customers", { layout: "table", search: "", columns: [{ name: "name" }], visibleFields: ["name"], filters: [], sorts: [] }, ["name"]);
+      await wrapper.get('[data-testid="document-reference-add"]').trigger("click");
+      await flushPromises();
+      posted.length = 0;
+      fireKey("r", { ctrlKey: true });
+      await flushPromises();
+      expect(posted.some(item => item.type === "table.selected")).toBe(true);
+      const table = useTableStore();
+      const fail = async () => {
+        emit({ type: "operation.failed", payload: {
+          operation: "table.selected", message: "服务不可用",
+          code: timing === "write" ? "WRITE_TERMINAL_UNCONFIRMED" : "BACKEND_UNAVAILABLE",
+        } });
+        await flushPromises();
+      };
+      if (timing === "current") {
+        await fail();
+        expect(table.error).toBe("服务不可用");
+        expect(table.loading).toBe(false);
+      }
+      for (const keyword of ["0007", "0005"]) {
+        wrapper.getComponent({ name: "ViewQueryControls" }).vm.$emit("keywordChange", keyword);
+        await flushPromises();
+        const read = posted.filter(item => item.type === "table.queryRequested").at(-1)!;
+        expect(read.payload).toMatchObject({ query: { keyword } });
+        const first = keyword === "0007";
+        if (first && timing === "before result") {
+          await fail();
+          expect.soft(table.loading).toBe(true);
+        }
+        const page = {
+          table: "customers", columns, revision, offset: 0, limit: 500, totalRows: 1001, filteredRows: 1,
+          rows: [{ rowKey: keyword, name: "铺位 " + keyword }], mode: "remote",
+        };
+        if (first) {
+          expect(read.requestId).toBeTruthy();
+          emit({ type: "table.pageLoaded", requestId: read.requestId, payload: {
+            ...page, editSchema: { table: "customers", schemaRevision: "s", columns: [] },
+          } });
+        } else {
+          const { windowRequestId } = read.payload as TableQueryRequestedPayload;
+          expect(windowRequestId).toBeTruthy();
+          emit({ type: "table.datasetReady", payload: { ...page, windowRequestId } });
+        }
+        await flushPromises();
+        if (first && (timing === "after result" || timing === "write")) await fail();
+        expect(table.pages[0]?.rows).toEqual(page.rows);
+        wrapper.getComponent(GridHost).vm.$emit("selectionChange", { scope: "cell", rowKey: keyword, field: "name" });
+        await flushPromises();
+        const disabled = wrapper.get('[data-testid="file-record-confirm"]').attributes("disabled");
+        if (timing === "write") {
+          expect(table.error).toBe("服务不可用");
+          expect(disabled).toBeDefined();
+        } else {
+          expect.soft(table.error).toBeNull();
+          expect.soft(wrapper.get('[data-testid="table-summary"]').text()).toBe("命中 1 行 · 全表 1001 行");
+          expect.soft(disabled).toBeUndefined();
+        }
+      }
+    },
+  );
+
   it.each(["ordered", "returned to same term", "late failure"])(
     "accepts only the last ordinary query when choosing a record (%s)", async order => {
       const { wrapper, posted, emit, columns, revision } = await showFileReferences("customers", true, true);

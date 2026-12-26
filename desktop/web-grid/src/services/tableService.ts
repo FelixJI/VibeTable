@@ -1,6 +1,7 @@
 import { t } from "@/i18n";
 import { BridgeOperationError } from "@/bridge/hostBridge";
 import { useHostBridge } from "./bridgeContext";
+import { isSelectionReadFailure } from "./errorRouter";
 import { nextTick, watch } from "vue";
 import { useWorkspaceStore } from "@/stores/workspaceStore";
 import {
@@ -80,9 +81,8 @@ export function useTableService(refreshProjection?: (reason: ProjectionRefresh) 
   let staleSnapshotRetries = 0;
   const maxStaleSnapshotRetries = 3;
   // `table.selected` is a fire-and-forget notify whose failure path posts
-  // `operation.failed` without any load-scoped handler: a load that dies
-  // inside a sidecar-crash session recycle would leave the grid in a
-  // permanent loading state with no retry. Supervise the notify instead.
+  // `operation.failed` without a request ID. Only a pending selection owns
+  // its read failure. Also supervise loads lost during a session recycle.
   // A sidecar-crash session recycle rotates the renderer session epoch: all
   // stores are cleared while the host rebuilds the runtime. Realtime backlog
   // replayed before the host re-attaches the notification gateway is lost, so
@@ -275,6 +275,12 @@ export function useTableService(refreshProjection?: (reason: ProjectionRefresh) 
       }
     }));
     unsubscribe.push(bridge.on("operation.failed", (payload) => {
+      if (isSelectionReadFailure(payload)) {
+        if (selectionPhase === "initial" || selectionPhase === "refresh") {
+          tableStore.setError(payload.message, "query");
+        }
+        return;
+      }
       if (payload.operation === "query" && payload.windowRequestId != null) {
         if (takeWindow(payload.windowRequestId, "query")) tableStore.setError(payload.message, "query");
         return;
@@ -402,8 +408,8 @@ export function useTableService(refreshProjection?: (reason: ProjectionRefresh) 
     history.clear();
     tableStore.beginLoad();
     writeRecoveryLoad = history.writeUncertain ? tableStore.loadGeneration : null;
-    bridge.notify("table.selected", { table: name });
     startLoadWatchdogCycle(name, "initial");
+    bridge.notify("table.selected", { table: name });
   }
 
   function refresh(options: TableRefreshOptions = {}): void {
@@ -434,8 +440,8 @@ export function useTableService(refreshProjection?: (reason: ProjectionRefresh) 
       return;
     }
     writeRecoveryLoad = history.writeUncertain ? tableStore.loadGeneration : null;
-    bridge.notify("table.selected", { table: current });
     startLoadWatchdogCycle(current, "refresh");
+    bridge.notify("table.selected", { table: current });
   }
 
   function requestViewQuery(table: string, query: TableQuery): void {
