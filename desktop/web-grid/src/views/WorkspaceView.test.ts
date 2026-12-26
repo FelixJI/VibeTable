@@ -4431,7 +4431,7 @@ describe("WorkspaceView", () => {
     expect(workspace.currentTable).toBe("users");
     expect(posted).toContainEqual({
       type: "table.selected",
-      payload: { table: "users" },
+      payload: { table: "users", selectionRequestId: expect.any(String) },
       requestId: undefined,
     });
   });
