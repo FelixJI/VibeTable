@@ -20,8 +20,7 @@ export interface SourceDocument {
 }
 
 // This is a one-trip view snapshot, never a file grant or a copy of the listed records.
-export interface FileReferenceOrigin {
-  readonly page: ReferencePageAnchor;
+export interface FileListSettings {
   readonly folder: string;
   readonly query: string;
   readonly filters: readonly FileDocumentFilter[];
@@ -29,6 +28,10 @@ export interface FileReferenceOrigin {
   readonly logic: "and" | "or";
   readonly filtersOpen: boolean;
   readonly compact: boolean;
+}
+
+export interface FileReferenceOrigin extends FileListSettings {
+  readonly page: ReferencePageAnchor;
   readonly tab: InspectorTab;
   readonly location: { readonly revisionId: string | null; readonly material: boolean } | null;
 }

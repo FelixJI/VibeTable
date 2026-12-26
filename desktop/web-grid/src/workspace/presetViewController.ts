@@ -103,6 +103,7 @@ interface FieldOption {
 export interface PresetViewController {
   readonly presentationError: Readonly<Ref<string>>;
   readonly presentationLoading: ComputedRef<boolean>;
+  readonly presentationQueryReady: Readonly<Ref<boolean>>;
   readonly canLocateRecord: ComputedRef<boolean>;
   readonly frozenFields: ComputedRef<readonly string[]>;
   restoreGrid(): Promise<void>;
@@ -649,6 +650,7 @@ export function createPresetViewController(
         return;
       }
       case "groups.loadMore":
+        if (!presentationQueryReady.value || applying) return;
         requestAuthoritative(dependencies.table.viewGroups.length);
         return;
       case "group.toggle":
@@ -769,6 +771,7 @@ export function createPresetViewController(
   return {
     presentationError,
     presentationLoading,
+    presentationQueryReady,
     canLocateRecord,
     frozenFields,
     restoreGrid,

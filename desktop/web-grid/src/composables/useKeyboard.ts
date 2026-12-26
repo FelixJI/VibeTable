@@ -4,7 +4,7 @@ import { useKeyboardStore } from "@/stores/keyboardStore";
 
 export interface UseKeyboardOptions {
   /** Whether table-scoped actions are valid in the currently visible view. */
-  isTableContext?: () => boolean;
+  isTableContext?: (command: "refresh" | "grid") => boolean;
   /** Foreground modal/drawer; when true table-scoped commands are suppressed. */
   isForegroundOverlay?: () => boolean;
   /** Selector of the grid root so grid-internal DOM selections stay usable. */
@@ -125,8 +125,9 @@ export function useKeyboard(opts: UseKeyboardOptions): void {
 
     const inInput = isFocusInInput();
     const inTextSelection = isPlainTextSelection(opts.gridRootSelector ?? ".tabulator");
+    const refresh = matchesShortcut(e, "Ctrl+R");
     const tableContext = !(opts.isForegroundOverlay?.() ?? false)
-      && (opts.isTableContext?.() ?? true);
+      && (opts.isTableContext?.(refresh ? "refresh" : "grid") ?? true);
 
     // Inside a form field, ignore everything except Escape (which must
     // bubble so modals/panels can close). A plain static text selection
@@ -148,7 +149,7 @@ export function useKeyboard(opts: UseKeyboardOptions): void {
       opts.onRedo?.();
       return;
     }
-    if (tableContext && matchesShortcut(e, "Ctrl+R")) {
+    if (tableContext && refresh) {
       e.preventDefault();
       kb.fire("refresh");
       opts.onRefresh?.();

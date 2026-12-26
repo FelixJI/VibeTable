@@ -8,6 +8,7 @@ import type {
   DataChangedEvent,
   DatasetReadyPayload,
   TablePage,
+  TableQueryRequestedPayload,
   TaskChangedEvent,
 } from "@/contracts";
 import { setHostBridgeForTesting } from "./bridgeContext";
@@ -1298,6 +1299,79 @@ describe("tableService realtime product wiring", () => {
     );
     service.dispose();
   });
+
+  it.each(["empty tail", "local edit", "failed restart"])(
+    "reopens grouped results when the continuation has a new revision (%s)", async change => {
+      const harness = correlatedBridgeHarness();
+      setHostBridgeForTesting(harness.bridge);
+      openWorkspaceEpoch(1);
+      useWorkspaceStore().selectTable("orders");
+      const query = useViewQueryStore();
+      query.search = "03";
+      query.groups = [{ field: "status" }];
+      const table = useTableStore();
+      const rows = Array.from({ length: 101 }, (_, index) => ({
+        rowKey: index + 1, status: "03-" + String(index + 1).padStart(3, "0"),
+      }));
+      const group = ({ status }: typeof rows[number]) => ({ key: [status], count: 1, summaries: [] });
+      table.setDatasetReady({
+        ...dataset(12), rows, totalRows: 102, filteredRows: 101, groupOffset: 0,
+        groupRows: rows.slice(0, 100).map(group), hasMoreGroups: true,
+      });
+      const service = useTableService();
+      service.init();
+      try {
+        const next = change === "local edit" ? [...rows.slice(1), { rowKey: 1, status: "03-102" }] : rows.slice(2);
+        const current = { ...editableWindow(13), rows: next, totalRows: 102, filteredRows: next.length };
+        if (change === "local edit") {
+          table.applyCellEdit({
+            rowKey: 1, column: "status", storedValue: "03-102", currentRow: next.at(-1)!,
+            revision: current.revision!,
+          });
+          expect(table.revision?.dataRevision).toBe(13);
+        }
+        service.requestViewQuery("orders", query.toQuery(100));
+        const sent = harness.notifications("table.queryRequested")[0]!;
+        const { windowRequestId } = sent.payload as TableQueryRequestedPayload;
+        harness.emit("table.datasetReady", {
+          ...current, windowRequestId, groupRows: next.slice(100).map(group), groupOffset: 100, hasMoreGroups: false,
+        });
+        expect(table.viewGroups).toEqual([]);
+        expect(table.datasetReady).toBe(false);
+        const restart = harness.lastRequest();
+        expect(restart).toMatchObject({
+          type: "table.queryRequested", payload: { table: "orders", query: query.toQuery(0), includeEditSchema: true },
+        });
+        if (change === "failed restart") {
+          harness.fail(restart, "读取失败");
+          await flushPromises();
+          expect(table.error).toBeTruthy();
+          expect(table.viewGroups).toEqual([]);
+          expect(table.datasetReady).toBe(false);
+          return;
+        }
+        harness.reply(restart, {
+          ...current, groupOffset: 0, groupRows: next.slice(0, 100).map(group), hasMoreGroups: next.length > 100,
+        });
+        await flushPromises();
+        if (next.length > 100) {
+          service.requestViewQuery("orders", query.toQuery(100));
+          const retry = harness.notifications("table.queryRequested").at(-1)!.payload as TableQueryRequestedPayload;
+          harness.emit("table.datasetReady", {
+            ...current, windowRequestId: retry.windowRequestId, groupRows: next.slice(100).map(group),
+            groupOffset: 100, hasMoreGroups: false,
+          });
+        }
+        expect(table.viewGroups).toEqual(next.map(group));
+        expect(table.hasMoreViewGroups).toBe(false);
+        expect(table.pages[0]?.filteredRows).toBe(next.length);
+        expect(table.error).toBeNull();
+      } finally {
+        service.dispose();
+        harness.stop();
+      }
+    },
+  );
 
   it("fails closed after bounded stale-snapshot retries", () => {
     const harness = bridgeHarness({ action: "none" });

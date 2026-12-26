@@ -1078,6 +1078,51 @@ describe("FileWorkspaceView", () => {
     }
   });
 
+  it("distinguishes loaded results from a selection when another page arrives", async () => {
+    const first = entry({ documentId: "11111111-1111-4111-8111-111111111111", entryHandle: "first",
+      displayName: "报告.txt", relativePath: "甲/报告.txt" });
+    const last = entry({ documentId: "22222222-2222-4222-8222-222222222222", entryHandle: "last",
+      displayName: "报告.txt", relativePath: "乙/报告.txt" });
+    const request = vi.fn()
+      .mockResolvedValueOnce({ topologyRevision: 1, entries: [first], nextCursor: "more" })
+      .mockResolvedValueOnce({ topologyRevision: 1, entries: [last], nextCursor: null });
+    setHostBridgeForTesting({ request, on: vi.fn(() => () => {}) } as unknown as HostBridge);
+    const scope = effectScope();
+    const service = scope.run(() => useDocumentWorkspaceService())!;
+    const wrapper = mount(FileWorkspaceView, { attrs: { onIntent: service.dispatch } });
+    const store = useDocumentWorkspaceStore();
+    const summary = '[data-testid="file-result-summary"]';
+    const selectAll = () => wrapper.get('[data-testid="document-row-first"]')
+      .trigger("keydown", { ctrlKey: true, key: "a" });
+    try {
+      await flushPromises();
+      expect(wrapper.get(summary).text()).toBe("已加载 1 项 · 还有更多");
+      await selectAll();
+      expect(wrapper.get(".selection-count").text()).toBe("已选择 1 项");
+      await wrapper.get('[data-testid="document-load-more"]').trigger("click");
+      await flushPromises();
+      expect(wrapper.get(summary).text()).toBe("已加载 2 项");
+      expect(wrapper.get(".selection-count").text()).toBe("已选择 1 项");
+      expect(store.selectedHandles).toEqual(["first"]);
+      await selectAll();
+      expect(wrapper.get(".selection-count").text()).toBe("已选择 2 项");
+      expect(store.selectedHandles).toEqual(["first", "last"]);
+      expect(request.mock.calls.filter(([type]) => type === "document.listRequested")).toHaveLength(2);
+      store.setQuery("其他");
+      await wrapper.vm.$nextTick();
+      expect(wrapper.find(summary).exists()).toBe(false);
+      store.beginLoad();
+      store.setFailed("读取失败");
+      await flushPromises();
+      expect(wrapper.find(summary).exists()).toBe(false);
+      expect(wrapper.text()).toContain("读取失败");
+    } finally {
+      wrapper.unmount();
+      scope.stop();
+      setHostBridgeForTesting(null);
+    }
+  });
+
   it("keeps a 101-file selection visible but inoperable until all its grants are refreshed", async () => {
     const first = Array.from({ length: 100 }, (_, i) => entry({
       documentId: "11111111-1111-4111-8111-" + String(i).padStart(12, "0"),

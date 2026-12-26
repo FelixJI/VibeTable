@@ -21,6 +21,10 @@ describe("ViewGroupPanel", () => {
     expect(wrapper.text()).toContain("金额 合计: 12345");
     await wrapper.get('[data-testid="view-group-more"]').trigger("click");
     expect(wrapper.emitted("more")).toHaveLength(1);
+    expect(wrapper.get(".view-groups__heading").text()).toContain("已加载 1 个组合，还有更多");
+    await wrapper.setProps({ hasMore: false });
+    expect(wrapper.get(".view-groups__heading").text()).toContain("共 1 个组合");
+    expect(wrapper.find('[data-testid="view-group-more"]').exists()).toBe(false);
   });
 
   it("renders a collapsible two-level tree and emits a stable persisted key", async () => {

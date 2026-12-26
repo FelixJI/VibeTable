@@ -4281,11 +4281,18 @@ describe("WorkspaceView", () => {
     const controls = wrapper.getComponent({ name: "ViewQueryControls" });
     controls.vm.$emit("change", { filters: [], summaries: [], visibleFields: ["region", "status"], groups: ["region", "status"].map(field => ({ field, direction: "asc", bucket: "value" })) });
     await flushPromises();
-    table.viewGroups = [
-      { key: ["华北", "草稿"], count: 2, summaries: [] },
-      { key: ["华北", "已完成"], count: 3, summaries: [] },
-    ];
-    table.hasMoreViewGroups = true;
+    const first = posted.filter(item => item.type === "table.queryRequested").at(-1)!.payload as TableQueryRequestedPayload;
+    expect(first.windowRequestId).toBeTruthy();
+    emit({ type: "table.datasetReady", payload: {
+      table: "orders", columns: table.schema, offset: 0, limit: 500, mode: "remote", totalRows: 5, filteredRows: 5,
+      windowRequestId: first.windowRequestId,
+      rows: Array.from({ length: 5 }, (_, id) => ({ rowKey: id, region: "华北", status: id < 2 ? "草稿" : "已完成" })),
+      groupRows: [
+        { key: ["华北", "草稿"], count: 2, summaries: [] },
+        { key: ["华北", "已完成"], count: 3, summaries: [] },
+      ],
+      hasMoreGroups: true,
+    } });
     await flushPromises();
     const toggle = wrapper.get(".group-toggle");
     await toggle.trigger("click");
@@ -5065,6 +5072,29 @@ describe("WorkspaceView", () => {
     },
   );
 
+  it("withholds the unfiltered bootstrap rows until the first saved query is applied", async () => {
+    const { wrapper, columns } = await mountOrdersForRefresh(false, [{
+      id: "third", name: "03", collection: "orders", scope: "personal", revision: "p", emittedEvents: [],
+      view: { layout: "table", filters: [], sorts: [], search: "03", visibleFields: ["name"], isDefault: true },
+    }]);
+    const grid = wrapper.getComponent(GridHost);
+    const bar = wrapper.getComponent(DataSourceViewBar);
+    expect(useViewQueryStore().search).toBe("03");
+    expect(bar.props("exportDisabled")).toBe(true);
+    expect(wrapper.find('[data-testid="table-summary"]').exists()).toBe(false);
+    expect(grid.props("suspendRows")).toBe(true);
+    expect(wrapper.get('[data-testid="grid-menu-copy"]').attributes("disabled")).toBeDefined();
+    useTableStore().setDatasetReady({
+      table: "orders", columns, rows: [{ rowKey: "third", name: "03" }], totalRows: 7, filteredRows: 1,
+      offset: 0, limit: 500, mode: "remote",
+      revision: { databaseSessionId: "pocketbase", schemaRevision: "schema_0001", dataRevision: 12 },
+    });
+    await flushPromises();
+    expect(grid.props("suspendRows")).toBe(false);
+    expect(wrapper.get('[data-testid="table-summary"]').text()).toBe("命中 1 行 · 全表 7 行");
+    expect(bar.props("exportDisabled")).toBe(false);
+  });
+
   it("does not label a previous zero as the pending or rejected query's match count", async () => {
     const { wrapper, emit, columns } = await mountOrdersForRefresh();
     const store = useTableStore();
@@ -5074,14 +5104,18 @@ describe("WorkspaceView", () => {
     });
     await flushPromises();
     const summary = () => wrapper.get('[data-testid="table-summary"]').text();
+    const exportGuard = () => wrapper.getComponent(DataSourceViewBar).props("exportDisabled");
+    expect(exportGuard()).toBe(false);
     expect(summary()).toBe("命中 0 行 · 全表 7 行");
     wrapper.getComponent({ name: "ViewQueryControls" }).vm.$emit("keywordChange", "03");
     await flushPromises();
     expect(summary()).toBe("全表 7 行");
+    expect.soft(exportGuard()).toBe(true);
     emit({ type: "operation.failed", payload: { operation: "query", code: "QUERY_FAILED", message: "read failed" } });
     await flushPromises();
     expect(store.error).toBeTruthy();
     expect(summary()).toBe("全表 7 行");
+    expect(exportGuard()).toBe(true);
   });
 
   it.each(["settled", "pending", "failed"])("keeps the record range and edit definitions after Ctrl+R on filtered results (%s)", async state => {
@@ -7330,7 +7364,525 @@ describe("WorkspaceView", () => {
     }
   });
 
-  it("opens only the requested file, retries that identity and restores the browser query on return", async () => {
+  function delayedSwitch() {
+    let reject!: (reason: Error) => void;
+    const pending = new Promise<never>((_, fail) => { reject = fail; });
+    setWorkspaceV2UiPort({ request: vi.fn().mockImplementation(({ method }: { method: string }) => {
+      if (method === "workspace.switch") return pending;
+      if (method === "fileHistory.folders") return Promise.resolve({ folders: ["A", "B"] });
+      throw new Error("unexpected request " + method);
+    }) });
+    return () => reject(new Error("switch cancelled"));
+  }
+
+  it.each(["same session", "reopened origin"])("keeps the full browser query when a workspace switch is cancelled (%s)", async outcome => {
+    const { session } = configureWorkspaceEpochPair();
+    session.configureCapabilities(["workspace.session.v2", "fileHistory.tree.v2"]);
+    const { bridge, posted } = makeRecordingBridge();
+    setHostBridgeForTesting(bridge);
+    const cancel = delayedSwitch();
+    useDocumentWorkspaceStore().setQuery("notes");
+    useUiStore().navigate("files");
+    const wrapper = mountView();
+    await flushPromises();
+    const lists = () => posted.filter(item => item.type === "document.listRequested");
+    const pick = () => wrapper.findAllComponents(NSelect);
+    pick().find(item => item.classes().includes("destination-folder"))!.vm.$emit("update:value", "A");
+    await flushPromises();
+    const filters = wrapper.getComponent({ name: "FileListFilters" });
+    filters.vm.$emit("change", [{ field: "extension", operator: "eq", value: "txt" }]);
+    filters.vm.$emit("logic", "or");
+    pick().find(item => item.attributes("data-testid") === "file-reference-filter")!.vm.$emit("update:value", "linked");
+    await flushPromises();
+    const before = lists().at(-1)!;
+    expect(before.payload).toMatchObject({ query: {
+      folder: "A", referenceState: "linked", logic: "or",
+      filters: [{ value: "notes" }, { field: "extension", value: "txt" }],
+    } });
+    const count = lists().length;
+    wrapper.getComponent(WorkspaceSwitcher).vm.$emit("switch", session.workspaces[1]!.workspaceId);
+    await flushPromises();
+    expect(wrapper.find(".file-selection-actions").exists()).toBe(false);
+    expect(lists()).toHaveLength(count);
+    if (outcome === "reopened origin") {
+      expect(session.applySession({
+        contractVersion: "2.0", workspaceId: session.workspaces[0]!.workspaceId, sessionEpoch: 2,
+        state: "openedWritable", openMode: "writable", writable: true, provisional: false, phase: "idle", errorCode: null,
+      })).toBe(true);
+    }
+    cancel();
+    await flushPromises();
+    if (wrapper.find('[data-testid="workspace-center"]').exists()) {
+      expect(lists()).toHaveLength(count);
+      await wrapper.get('.workspace-catalog button[aria-label$="Workspace 1"]').trigger("click");
+      await flushPromises();
+    } else expect(outcome).toBe("reopened origin");
+    expect(lists()).toHaveLength(count + 1);
+    expect(lists().at(-1)!.payload).toEqual(before.payload);
+    expect(wrapper.get('[data-testid="file-reference-filter"]').text()).toContain("有记录引用");
+    expect(wrapper.getComponent({ name: "FileListFilters" }).props("logic")).toBe("or");
+  });
+
+  async function searchThirdOrder() {
+    const { wrapper, posted, emit, columns } = await mountOrdersForRefresh(false);
+    const cancel = delayedSwitch();
+    const rows = Array.from({ length: 7 }, (_, i) => ({ rowKey: "row-" + i, name: "0" + (i + 1) }));
+    const page = { table: "orders", columns, offset: 0, limit: 500, mode: "remote" as const, totalRows: 7,
+      revision: { databaseSessionId: "pocketbase", schemaRevision: "schema_0001", dataRevision: 12 } };
+    useTableStore().setDatasetReady({ ...page, rows, filteredRows: rows.length });
+    await flushPromises();
+    wrapper.getComponent({ name: "ViewQueryControls" }).vm.$emit("keywordChange", "03");
+    await flushPromises();
+    const latest = () => posted.filter(x => x.type === "table.queryRequested").at(-1)!.payload as TableQueryRequestedPayload;
+    const { windowRequestId } = latest();
+    expect(latest()).toMatchObject({ query: { keyword: "03" } });
+    const receiveSearch = async () => {
+      emit({ type: "table.datasetReady", payload: { ...page, windowRequestId, rows: [rows[2]], filteredRows: 1 } });
+      await flushPromises();
+    };
+    const disabled = () => wrapper.getComponent(DataSourceViewBar).props("exportDisabled");
+    const checkGuarded = () => {
+      expect(disabled()).toBe(true);
+      expect(wrapper.getComponent(GridHost).props("suspendRows")).toBe(true);
+      expect(wrapper.find('[data-testid="table-summary"]').exists()).toBe(false);
+    };
+    const switchBack = async () => {
+      const session = useWorkspaceSessionStore();
+      wrapper.getComponent(WorkspaceSwitcher).vm.$emit("switch", session.workspaces[1]!.workspaceId);
+      await flushPromises();
+      checkGuarded();
+      cancel();
+      await flushPromises();
+      await wrapper.get('.workspace-catalog button[aria-label$="Workspace 1"]').trigger("click");
+      await flushPromises();
+    };
+    const reconcile = async () => {
+      emit({ type: "data.changed", payload: {
+        contractVersion: "2.0", topic: "data.changed", eventId: "update", sequence: 1,
+        occurredAt: "2026-09-09T01:00:00Z", schemaRevision: "schema_0001", dataRevision: "data_0013",
+        changeSetId: "external", tableId: "orders", recordIds: ["row-1"], operation: "update",
+      } });
+      await flushPromises();
+      const reconcile = posted.filter(item => item.type === "events.reconcile").at(-1)!;
+      emit({ type: "events.reconcile", requestId: reconcile.requestId, payload: { action: "refresh-data" } });
+      await flushPromises();
+    };
+    return { wrapper, posted, emit, rows, page, latest, windowRequestId, receiveSearch, switchBack, reconcile,
+      disabled, checkGuarded };
+  }
+
+  function restoreOrders(emit: (message: unknown) => void, posted: Outbound[], grouped = false) {
+    const preset = posted.filter(x => x.type === "preset.list").at(-1)!;
+    const layout = posted.filter(x => x.type === "gridState.get").at(-1)!;
+    const saved: PresetEntry = {
+      id: "three", changeSetId: "default", name: "03", collection: "orders", scope: "personal",
+      revision: "v1", emittedEvents: [],
+      view: { kind: "table", layout: "table", filters: [], sorts: [], visibleFields: ["name"], search: "03", isDefault: true,
+        groups: grouped ? [{ field: "name", direction: "asc", bucket: "value" }] : [] },
+    };
+    emit({ type: "preset.list", requestId: preset.requestId, payload: { collection: "orders", presets: [saved] } });
+    emit({ type: "gridState.get", requestId: layout.requestId, payload: { state: null, revision: null, conflict: false } });
+  }
+
+  it("guards the remembered table across a new epoch until its preset confirms the export range", async () => {
+    const { wrapper, posted, emit, columns } = await mountOrdersForRefresh(false);
+    const cancel = delayedSwitch();
+    const rows = Array.from({ length: 7 }, (_, i) => ({ rowKey: "row-" + i, name: "0" + (i + 1) }));
+    const page = { table: "orders", columns, offset: 0, limit: 500, mode: "remote", totalRows: 7,
+      revision: { databaseSessionId: "pocketbase", schemaRevision: "schema_0001", dataRevision: 12 } };
+    const selection = () => (posted.filter(x => x.type === "table.selected").at(-1)!.payload as {
+      selectionRequestId: string;
+    }).selectionRequestId;
+    const receiveAll = async () => {
+      const selectionRequestId = selection();
+      emit({ type: "table.datasetReady", payload: { ...page, selectionRequestId, rows, filteredRows: 7 } });
+      emit({ type: "table.editSchemaLoaded", payload: { table: "orders", selectionRequestId,
+        schemaRevision: page.revision.schemaRevision, columns: [] } });
+      await flushPromises();
+      expect(useTableStore().allRows).toEqual(rows);
+    };
+    const receiveThree = async () => {
+      const query = posted.filter(x => x.type === "table.queryRequested").at(-1)!.payload as TableQueryRequestedPayload;
+      expect(query.query.keyword).toBe("03");
+      expect(query.windowRequestId).toBeTruthy();
+      emit({ type: "table.datasetReady", payload: {
+        ...page, windowRequestId: query.windowRequestId, rows: [rows[2]], filteredRows: 1,
+      } });
+      await flushPromises();
+      expect(wrapper.get('[data-testid="table-summary"]').text()).toBe("命中 1 行 · 全表 7 行");
+      expect(wrapper.getComponent(DataSourceViewBar).props("exportDisabled")).toBe(false);
+    };
+    await wrapper.get('[data-table-id="orders"] .table-select').trigger("click");
+    await receiveAll();
+    const first = selection();
+    wrapper.getComponent({ name: "ViewQueryControls" }).vm.$emit("keywordChange", "03");
+    await flushPromises();
+    await receiveThree();
+
+    const session = useWorkspaceSessionStore();
+    wrapper.getComponent(WorkspaceSwitcher).vm.$emit("switch", session.workspaces[1]!.workspaceId);
+    await flushPromises();
+    expect(session.applySession({
+      contractVersion: "2.0", workspaceId: session.workspaces[0]!.workspaceId, sessionEpoch: 2,
+      state: "openedWritable", openMode: "writable", writable: true, provisional: false, phase: "idle", errorCode: null,
+    })).toBe(true);
+    emit({ type: "database.opened", payload: { tables: ["orders"], views: [], displayNames: { orders: "订单" } } });
+    cancel();
+    await flushPromises();
+    expect(selection()).not.toBe(first);
+    await receiveAll();
+    expect(wrapper.getComponent(DataSourceViewBar).props("exportDisabled")).toBe(true);
+    expect(wrapper.getComponent(GridHost).props("suspendRows")).toBe(true);
+    expect(wrapper.find('[data-testid="table-summary"]').exists()).toBe(false);
+    restoreOrders(emit, posted);
+    await flushPromises();
+    expect(wrapper.getComponent(DataSourceViewBar).props("exportDisabled")).toBe(true);
+    await receiveThree();
+  });
+
+  it("withdraws old groups until a restored preset can page the matching groups", async () => {
+    const { wrapper, posted, emit, page, latest, receiveSearch, switchBack, checkGuarded, disabled } = await searchThirdOrder();
+    await receiveSearch();
+    const groups = [{ field: "name", direction: "asc", bucket: "value" }];
+    const rows = Array.from({ length: 101 }, (_, i) => ({ rowKey: "id" + i, name: "03-" + String(i + 1).padStart(3, "0") }));
+    wrapper.getComponent({ name: "ViewQueryControls" }).vm.$emit("change", {
+      filters: [], summaries: [], visibleFields: ["name"], groups,
+    });
+    await flushPromises();
+    const receiveGroupPage = async (offset: number) => {
+      const request = latest();
+      expect(request.query).toMatchObject({ keyword: "03", groups, groupOffset: offset, groupLimit: 100 });
+      emit({ type: "table.datasetReady", payload: {
+        ...page, rows, totalRows: 102, filteredRows: 101, windowRequestId: request.windowRequestId, groupOffset: offset,
+        groupRows: rows.slice(offset, offset + 100).map(row => ({ key: [row.name], count: 1, summaries: [] })),
+        hasMoreGroups: offset === 0,
+      } });
+      await flushPromises();
+    };
+    await receiveGroupPage(0);
+    const more = '[data-testid="view-group-more"]';
+    expect(wrapper.find(more).exists()).toBe(true);
+    await switchBack();
+    checkGuarded();
+    expect(wrapper.find(more).exists()).toBe(false);
+    expect(wrapper.find('[data-testid="view-group-results"]').exists()).toBe(false);
+    restoreOrders(emit, posted, true);
+    await flushPromises();
+    checkGuarded();
+    expect(wrapper.find(more).exists()).toBe(false);
+    await receiveGroupPage(0);
+    expect(disabled()).toBe(false);
+    const panel = () => wrapper.get('[data-testid="view-group-results"]');
+    panel().element.scrollTop = 1200;
+    await wrapper.get(more).trigger("click");
+    await flushPromises();
+    expect(disabled()).toBe(true);
+    expect(panel().element.scrollTop).toBe(1200);
+    expect(wrapper.get<HTMLButtonElement>(more).element.disabled).toBe(true);
+    emit({ type: "operation.failed", payload: {
+      operation: "query", code: "QUERY_FAILED", message: "读取失败", windowRequestId: latest().windowRequestId,
+    } });
+    await flushPromises();
+    expect(wrapper.get<HTMLButtonElement>(more).element.disabled).toBe(false);
+    expect(disabled()).toBe(true);
+    const failed = latest().windowRequestId;
+    await wrapper.get(more).trigger("click");
+    await flushPromises();
+    expect(latest().windowRequestId).not.toBe(failed);
+    expect(wrapper.get<HTMLButtonElement>(more).element.disabled).toBe(true);
+    await receiveGroupPage(100);
+    expect(panel().element.scrollTop).toBe(1200);
+    expect(disabled()).toBe(false);
+    expect(wrapper.findAll(".group-key")).toHaveLength(101);
+    expect(wrapper.find(more).exists()).toBe(false);
+    expect(wrapper.get('[data-testid="table-summary"]').text()).toBe("命中 101 行 · 全表 102 行");
+  });
+
+  it("restarts an interrupted schema refresh before restoring a cancelled switch", async () => {
+    const { wrapper, posted, emit, rows, page, latest, receiveSearch, switchBack, reconcile, disabled, checkGuarded }
+      = await searchThirdOrder();
+    await receiveSearch();
+    const editSchema = { table: "orders", schemaRevision: "schema_0001", columns: [
+      { name: "name", storageName: "name", dataType: "text", nullable: false, editable: true,
+        primaryKey: false, editor: { kind: "text" } },
+    ] };
+    emit({ type: "table.editSchemaLoaded", payload: editSchema });
+    await flushPromises();
+    await reconcile();
+    const previous = posted.filter(x => x.type === "table.queryRequested").at(-1)!;
+    expect(previous.requestId).toBeTruthy();
+    expect(previous.payload).toMatchObject({ query: { keyword: "03" }, includeEditSchema: true });
+    expect(useTableStore().schema).toBeNull();
+    expect(useTableStore().schemaRevision).toBe("schema_0001");
+    expect(disabled()).toBe(true);
+    await switchBack();
+    expect(disabled()).toBe(true);
+    const saved: PresetEntry = {
+      id: "three", changeSetId: "default", name: "03", collection: "orders", scope: "personal",
+      revision: "v1", emittedEvents: [],
+      view: { kind: "table", layout: "table", filters: [], sorts: [], visibleFields: ["name"], search: "03", isDefault: true },
+    };
+    const preset = posted.filter(x => x.type === "preset.list").at(-1)!;
+    const layout = posted.filter(x => x.type === "gridState.get").at(-1)!;
+    emit({ type: "preset.list", requestId: preset.requestId, payload: { collection: "orders", presets: [saved] } });
+    emit({ type: "gridState.get", requestId: layout.requestId, payload: { state: null, revision: null, conflict: false } });
+    const filtered = { ...page, revision: { ...page.revision, dataRevision: 13 }, rows: [rows[2]], filteredRows: 1 };
+    emit({ type: "table.pageLoaded", requestId: previous.requestId, payload: { ...filtered, editSchema } });
+    await flushPromises();
+    expect(useTableStore().schema).toBeNull();
+    expect(disabled()).toBe(true);
+    const selections = posted.filter(x => x.type === "table.selected");
+    expect(selections).toHaveLength(1);
+    const { selectionRequestId } = selections[0]!.payload as { selectionRequestId: string };
+    expect(selectionRequestId).toBeTruthy();
+    emit({ type: "table.datasetReady", payload: {
+      ...page, revision: filtered.revision, selectionRequestId, rows, filteredRows: rows.length,
+    } });
+    await flushPromises();
+    checkGuarded();
+    const restored = latest();
+    expect(restored.query.keyword).toBe("03");
+    expect(restored.windowRequestId).toBeTruthy();
+    emit({ type: "table.datasetReady", payload: { ...filtered, windowRequestId: restored.windowRequestId } });
+    await flushPromises();
+    expect(wrapper.get('[data-testid="table-summary"]').text()).toBe("命中 1 行 · 全表 7 行");
+    expect(disabled()).toBe(false);
+  });
+
+  it.each(["before switching", "while reopening", "before a failed restore", "before Ctrl+R", "before reconciliation"])(
+    "quarantines the ordinary search page delivered %s until the restored view replies", async arrival => {
+      const { wrapper, posted, emit, rows, page, latest, windowRequestId, receiveSearch, switchBack, reconcile,
+        disabled, checkGuarded } = await searchThirdOrder();
+      if (arrival !== "while reopening") {
+        await receiveSearch();
+        expect(wrapper.get('[data-testid="table-summary"]').text()).toBe("命中 1 行 · 全表 7 行");
+        expect(disabled()).toBe(false);
+      }
+      await switchBack();
+      if (arrival === "while reopening") await receiveSearch();
+      checkGuarded();
+
+      if (arrival === "before Ctrl+R" || arrival === "before reconciliation") {
+        if (arrival === "before Ctrl+R") fireKey("r", { ctrlKey: true });
+        else await reconcile();
+        await flushPromises();
+        const selection = posted.filter(item => item.type === "table.selected").at(-1)!;
+        const { selectionRequestId } = selection.payload as { selectionRequestId: string };
+        expect(selectionRequestId).toBeTruthy();
+        page.revision.dataRevision = 13;
+        emit({ type: "table.datasetReady", payload: { ...page, selectionRequestId, rows, filteredRows: rows.length } });
+        await flushPromises();
+        expect(useTableStore().allRows).toEqual(rows);
+        checkGuarded();
+      }
+
+      const preset = () => posted.filter(x => x.type === "preset.list").at(-1)!;
+      const layout = posted.filter(x => x.type === "gridState.get").at(-1)!;
+      emit({ type: "gridState.get", requestId: layout.requestId, payload: { state: null, revision: null, conflict: false } });
+      if (arrival === "while reopening") {
+        const failed = preset().requestId;
+        emit({ type: "operation.failed", requestId: failed,
+          payload: { operation: "preset.list", code: "BACKEND_UNAVAILABLE", message: "预设不可用" } });
+        await flushPromises();
+        checkGuarded();
+        await wrapper.get('[data-testid="view-reload"]').trigger("click");
+        await flushPromises();
+        expect(preset().requestId).not.toBe(failed);
+        checkGuarded();
+      }
+      emit({ type: "preset.list", requestId: preset().requestId, payload: { collection: "orders", presets: [] } });
+      await flushPromises();
+      const restore = latest();
+      expect(restore.windowRequestId).toBeTruthy();
+      expect(restore.windowRequestId).not.toBe(windowRequestId);
+      expect(restore.query).toMatchObject({ filters: [], sorts: [] });
+      expect(restore.query.keyword).toBeFalsy();
+      checkGuarded();
+      if (arrival === "before a failed restore") {
+        emit({ type: "operation.failed", payload: {
+          operation: "query", code: "QUERY_FAILED", message: "读取失败", windowRequestId: restore.windowRequestId,
+        } });
+        await flushPromises();
+        checkGuarded();
+        expect(useTableStore().error).toBe("读取失败");
+        await wrapper.get(".reference-actions button").trigger("click");
+        await flushPromises();
+        const retry = posted.filter(x => x.type === "table.selected").at(-1);
+        expect(retry).toBeDefined();
+        expect(disabled()).toBe(true);
+        emit({ type: "table.datasetReady", payload: { ...page, rows, filteredRows: rows.length } });
+      } else {
+        emit({ type: "table.datasetReady", payload: {
+          ...page, windowRequestId: restore.windowRequestId, rows, filteredRows: rows.length,
+        } });
+      }
+      await flushPromises();
+      expect(useTableStore().allRows).toEqual(rows);
+      expect(wrapper.getComponent(GridHost).props("suspendRows")).toBe(false);
+      expect(disabled()).toBe(false);
+    },
+  );
+
+  it.each(["reselect", "reload-schema", "locate during refresh"])(
+    "keeps a displaced page hidden until the preset survives a new load (%s)", async action => {
+      const { wrapper, posted, emit, columns, revision, present, filters } = await showFileReferences("customers", true);
+      const cancel = delayedSwitch();
+      const table = useTableStore();
+      const page = { table: "customers", columns, revision, offset: 0, mode: "remote", totalRows: 7, limit: 500 };
+      const rows = Array.from({ length: 7 }, (_, i) => ({ rowKey: "row-" + i, name: "0" + (i + 1) }));
+      const latest = () => posted.filter(message => message.type === "table.queryRequested").at(-1)!;
+      const reconcile = async (reload: boolean) => {
+        emit({ type: "data.changed", payload: {
+          contractVersion: "2.0", topic: "data.changed", eventId: "external", sequence: 1,
+          occurredAt: "2026-09-09T01:00:00Z", schemaRevision: reload ? "s2" : "s", dataRevision: "data_0002",
+          changeSetId: "external", tableId: "customers", recordIds: ["ordinary-row"], operation: "update",
+        } });
+        await flushPromises();
+        const message = posted.filter(item => item.type === "events.reconcile").at(-1)!;
+        emit({ type: "events.reconcile", requestId: message.requestId, payload: {
+          action: reload ? "reload-schema" : "refresh-data",
+        } });
+        await flushPromises();
+      };
+      const interrupted = action === "locate during refresh";
+      if (interrupted) await reconcile(false);
+      await wrapper.get('[data-testid="document-reference-locate"]').trigger("click");
+      await flushPromises();
+      const prior = latest();
+      expect(prior.requestId).toBeTruthy();
+      if (interrupted) {
+        expect(prior.payload).toMatchObject({ includeEditSchema: true, query: { filters } });
+        expect(table.schema).toBeNull();
+      } else {
+        const target = { rowKey: "target-row", name: "05" };
+        mockTabulatorRef.current.getRows = () => [{
+          getIndex: () => target.rowKey, getData: () => target, getElement: () => document.createElement("div"),
+          scrollTo: async () => {},
+        }];
+        emit({ type: "table.pageLoaded", requestId: prior.requestId, payload: {
+          ...page, rows: [target], filteredRows: 1, limit: 1,
+        } });
+        await flushPromises();
+        expect(wrapper.get('[data-testid="table-summary"]').text()).toBe("定位 1 行 · 全表 7 行");
+      }
+
+      const session = useWorkspaceSessionStore();
+      wrapper.getComponent(WorkspaceSwitcher).vm.$emit("switch", session.workspaces[1]!.workspaceId);
+      await flushPromises();
+      cancel();
+      await flushPromises();
+      await wrapper.get('.workspace-catalog button[aria-label$="Workspace 1"]').trigger("click");
+      await flushPromises();
+      if (action === "reselect") {
+        await wrapper.get('[data-table-id="customers"] .table-select').trigger("click");
+        await flushPromises();
+      } else if (action === "reload-schema") await reconcile(true);
+      else {
+        emit({ type: "table.pageLoaded", requestId: prior.requestId, payload: {
+          ...page, rows: [{ rowKey: "ordinary-row", name: "普通记录" }], filteredRows: 1,
+          editSchema: { table: "customers", schemaRevision: "s", columns: [] },
+        } });
+        await flushPromises();
+        expect(table.schema).toBeNull();
+      }
+      const selects = posted.filter(message => message.type === "table.selected");
+      expect(selects).toHaveLength(1);
+      let { selectionRequestId } = selects[0]!.payload as { selectionRequestId: string };
+      expect(selectionRequestId).toBeTruthy();
+      if (interrupted) {
+        emit({ type: "operation.failed", payload: {
+          operation: "table.selected", code: "BACKEND_UNAVAILABLE", message: "补读失败", selectionRequestId,
+        } });
+        await flushPromises();
+        expect(table.error).toBe("补读失败");
+        expect(wrapper.getComponent(DataSourceViewBar).props("exportDisabled")).toBe(true);
+        await wrapper.get(".reference-actions button").trigger("click");
+        await flushPromises();
+        const retry = posted.filter(message => message.type === "table.selected").at(-1)!;
+        const payload = retry.payload as { selectionRequestId: string };
+        expect(payload.selectionRequestId).toBeTruthy();
+        expect(payload.selectionRequestId).not.toBe(selectionRequestId);
+        emit({ type: "table.datasetReady", payload: { ...page, selectionRequestId, rows, filteredRows: 7 } });
+        await flushPromises();
+        expect(table.schema).toBeNull();
+        selectionRequestId = payload.selectionRequestId;
+      }
+      const current = { ...page, revision: {
+        ...revision, dataRevision: 2, schemaRevision: action === "reload-schema" ? "s2" : "s",
+      } };
+      emit({ type: "table.datasetReady", payload: { ...current, selectionRequestId, rows, filteredRows: 7 } });
+      await flushPromises();
+      const guarded = () => {
+        expect(wrapper.getComponent(DataSourceViewBar).props("exportDisabled")).toBe(true);
+        expect(wrapper.getComponent(GridHost).props("suspendRows")).toBe(true);
+        expect(wrapper.find('[data-testid="table-summary"]').exists()).toBe(false);
+      };
+      expect(table.allRows).toEqual(rows);
+      guarded();
+      await present("customers", [{
+        id: "three", collection: "customers", name: "03", scope: "personal", revision: "v1", emittedEvents: [],
+        view: { layout: "table", filters: [], sorts: [], visibleFields: ["name"], search: "03", isDefault: true },
+      }]);
+      guarded();
+      const query = latest().payload as TableQueryRequestedPayload;
+      expect(query.query.keyword).toBe("03");
+      expect(query.windowRequestId).toBeTruthy();
+      emit({ type: "table.datasetReady", payload: {
+        ...current, windowRequestId: query.windowRequestId, rows: [rows[2]], filteredRows: 1,
+      } });
+      await flushPromises();
+      expect(table.allRows).toEqual([rows[2]]);
+      expect(wrapper.get('[data-testid="table-summary"]').text()).toBe("命中 1 行 · 全表 7 行");
+      expect(wrapper.getComponent(DataSourceViewBar).props("exportDisabled")).toBe(false);
+    },
+  );
+
+  it("keeps a displaced page out of export after a rejected workspace switch", async () => {
+    const { wrapper, posted, emit, request, columns, revision, present } = await startFileReference("customers", true);
+    const cancel = delayedSwitch();
+    const target = { rowKey: "target-row", name: "05" };
+    mockTabulatorRef.current.getRows = () => [{
+      getIndex: () => target.rowKey, getData: () => target, getElement: () => document.createElement("div"), scrollTo: async () => {},
+    }];
+    const page = { table: "customers", columns, revision, offset: 0, mode: "remote", totalRows: 7, filteredRows: 1 };
+    emit({ type: "table.pageLoaded", requestId: request.requestId, payload: { ...page, rows: [target], limit: 1 } });
+    await flushPromises();
+    const summary = () => wrapper.get('[data-testid="table-summary"]').text();
+    const disabled = () => wrapper.getComponent(DataSourceViewBar).props("exportDisabled");
+    expect(summary()).toBe("定位 1 行 · 全表 7 行");
+    expect(disabled()).toBe(true);
+    const session = useWorkspaceSessionStore();
+    wrapper.getComponent(WorkspaceSwitcher).vm.$emit("switch", session.workspaces[1]!.workspaceId);
+    await flushPromises();
+    expect(wrapper.find('[data-testid="table-summary"]').exists()).toBe(false);
+    expect(wrapper.getComponent(GridHost).props("suspendRows")).toBe(true);
+    expect(disabled()).toBe(true);
+    cancel();
+    await flushPromises();
+    await wrapper.get('.workspace-catalog button[aria-label$="Workspace 1"]').trigger("click");
+    await flushPromises();
+    expect(wrapper.find('[data-testid="table-summary"]').exists()).toBe(false);
+    expect(wrapper.getComponent(GridHost).props("suspendRows")).toBe(true);
+    expect(disabled()).toBe(true);
+    await present("customers");
+    expect(wrapper.find('[data-testid="table-summary"]').exists()).toBe(false);
+    expect(wrapper.getComponent(GridHost).props("suspendRows")).toBe(true);
+    expect(disabled()).toBe(true);
+    const restore = posted.filter(message => message.type === "table.queryRequested" && message.requestId).at(-1)!;
+    expect(restore.requestId).not.toBe(request.requestId);
+    expect(restore.payload).toMatchObject({ table: "customers", query: { filters: [], sorts: [] } });
+    const rows = Array.from({ length: 7 }, (_, index) => ({ rowKey: "row-" + index, name: String(index) }));
+    mockTabulatorRef.current.getRows = () => [];
+    emit({ type: "table.pageLoaded", requestId: restore.requestId,
+      payload: { ...page, limit: 500, rows, filteredRows: 7 } });
+    await flushPromises();
+    expect(useTableStore().allRows).toEqual(rows);
+    expect(disabled()).toBe(false);
+    expect(summary()).not.toContain("定位");
+  });
+
+  it.each(["return", "cancelled", "completed"])("opens only the requested file, retries that identity and restores the browser query (%s)", async state => {
+    const pair = state === "return" ? null : configureWorkspaceEpochPair();
     const { bridge, posted, emit } = makeRecordingBridge();
     setHostBridgeForTesting(bridge);
     const documents = useDocumentWorkspaceStore();
@@ -7372,6 +7924,31 @@ describe("WorkspaceView", () => {
     await flushPromises();
     expect(documents.primaryHandle).toBe("selected");
     expect(wrapper.get('[data-testid="file-location"]').text()).toContain("notes.txt");
+    if (pair) {
+      const summary = '[data-testid="file-result-summary"]';
+      expect(wrapper.find(summary).exists()).toBe(false);
+      expect(pair.session.beginSwitch(pair.session.workspaces[1]!.workspaceId)).toBe(true);
+      await flushPromises();
+      expect(wrapper.find(summary).exists()).toBe(false);
+      expect(wrapper.find(".file-selection-actions").exists()).toBe(false);
+      expect(reads()).toHaveLength(2);
+      if (state === "cancelled") pair.session.failSwitch("cancelled");
+      else expect(pair.rotate()).toBe(true);
+      await flushPromises();
+      expect(wrapper.find(summary).exists()).toBe(false);
+      expect(reads()).toHaveLength(3);
+      expect(reads()[2]!.payload).toMatchObject({ query: {
+        filters: state === "cancelled"
+          ? [{ field: "displayName", operator: "contains", value: "previous" }]
+          : [{ field: "status", operator: "eq", value: "active" }],
+      } });
+      emit({ type: "document.listLoaded", requestId: reads()[2]!.requestId,
+        payload: { entries: [], nextCursor: null, topologyRevision: 5 } });
+      await flushPromises();
+      expect(wrapper.get(summary).text()).toBe("已加载 0 项");
+      expect(documents.primaryHandle).toBeNull();
+      return;
+    }
     await wrapper.get('[data-testid="file-location-return"]').trigger("click");
     await flushPromises();
     expect(reads()).toHaveLength(3);
