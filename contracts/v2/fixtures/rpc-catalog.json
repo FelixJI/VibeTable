@@ -62,7 +62,8 @@
     "conflict.inspect",
     "conflict.preview",
     "conflict.apply",
-    "fileHistory.rename"
+    "fileHistory.rename",
+    "fileHistory.previewMoves"
   ],
   "eventTopics": [
     "workspace.session.changed",
@@ -5982,24 +5983,53 @@
           "entries": {
             "type": "array",
             "items": {
-              "type": "object",
-              "additionalProperties": false,
-              "required": [
-                "documentId",
-                "expectedRevisionId",
-                "expectedPath"
-              ],
-              "properties": {
-                "documentId": {
-                  "type": "string"
+              "oneOf": [
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "documentId",
+                    "expectedRevisionId",
+                    "expectedPath"
+                  ],
+                  "properties": {
+                    "documentId": {
+                      "type": "string"
+                    },
+                    "expectedRevisionId": {
+                      "type": "string"
+                    },
+                    "expectedPath": {
+                      "type": "string"
+                    }
+                  }
                 },
-                "expectedRevisionId": {
-                  "type": "string"
-                },
-                "expectedPath": {
-                  "type": "string"
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "documentId",
+                    "expectedRevisionId",
+                    "expectedPath",
+                    "targetName"
+                  ],
+                  "properties": {
+                    "documentId": {
+                      "type": "string"
+                    },
+                    "expectedRevisionId": {
+                      "type": "string"
+                    },
+                    "expectedPath": {
+                      "type": "string"
+                    },
+                    "targetName": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  }
                 }
-              }
+              ]
             }
           }
         }
@@ -8823,6 +8853,170 @@
           "scope": "workspace",
           "operationId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
           "sequence": 62,
+          "workspaceId": "11111111-1111-4111-8111-111111111111",
+          "sessionEpoch": 7
+        },
+        "error": {
+          "code": "file_history.request_invalid",
+          "message": "request is invalid",
+          "details": {
+            "path": "params"
+          },
+          "retryable": false
+        }
+      }
+    },
+    {
+      "method": "fileHistory.previewMoves",
+      "scope": "workspace",
+      "paramsModel": "OrganizeFilesParams",
+      "resultModel": "PreviewMovesResult",
+      "paramsSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "folder",
+          "entries"
+        ],
+        "properties": {
+          "folder": {
+            "type": "string"
+          },
+          "entries": {
+            "type": "array",
+            "items": {
+              "oneOf": [
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "documentId",
+                    "expectedRevisionId",
+                    "expectedPath"
+                  ],
+                  "properties": {
+                    "documentId": {
+                      "type": "string"
+                    },
+                    "expectedRevisionId": {
+                      "type": "string"
+                    },
+                    "expectedPath": {
+                      "type": "string"
+                    }
+                  }
+                },
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "documentId",
+                    "expectedRevisionId",
+                    "expectedPath",
+                    "targetName"
+                  ],
+                  "properties": {
+                    "documentId": {
+                      "type": "string"
+                    },
+                    "expectedRevisionId": {
+                      "type": "string"
+                    },
+                    "expectedPath": {
+                      "type": "string"
+                    },
+                    "targetName": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        }
+      },
+      "resultSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "targets"
+        ],
+        "properties": {
+          "targets": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "documentId",
+                "duplicate",
+                "occupied"
+              ],
+              "properties": {
+                "documentId": {
+                  "type": "string"
+                },
+                "duplicate": {
+                  "type": "boolean"
+                },
+                "occupied": {
+                  "type": "boolean"
+                }
+              }
+            }
+          }
+        }
+      },
+      "request": {
+        "jsonrpc": "2.0",
+        "id": "v2-063",
+        "method": "fileHistory.previewMoves",
+        "wire": {
+          "scope": "workspace",
+          "operationId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+          "sequence": 63,
+          "workspaceId": "11111111-1111-4111-8111-111111111111",
+          "sessionEpoch": 7
+        },
+        "params": {
+          "folder": "文档",
+          "entries": [
+            {
+              "documentId": "22222222-2222-4222-8222-222222222222",
+              "expectedRevisionId": "33333333-3333-4333-8333-333333333333",
+              "expectedPath": "季度规划.docx"
+            }
+          ]
+        }
+      },
+      "success": {
+        "jsonrpc": "2.0",
+        "id": "v2-063",
+        "wire": {
+          "scope": "workspace",
+          "operationId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+          "sequence": 63,
+          "workspaceId": "11111111-1111-4111-8111-111111111111",
+          "sessionEpoch": 7
+        },
+        "result": {
+          "targets": [
+            {
+              "documentId": "22222222-2222-4222-8222-222222222222",
+              "duplicate": false,
+              "occupied": true
+            }
+          ]
+        }
+      },
+      "error": {
+        "jsonrpc": "2.0",
+        "id": "v2-063",
+        "wire": {
+          "scope": "workspace",
+          "operationId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+          "sequence": 63,
           "workspaceId": "11111111-1111-4111-8111-111111111111",
           "sessionEpoch": 7
         },

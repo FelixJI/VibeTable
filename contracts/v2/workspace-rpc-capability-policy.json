@@ -42,6 +42,7 @@
     {"method": "fileHistory.applyPendingChange", "capabilityId": "file-history", "audience": "rendererPublic"},
     {"method": "fileHistory.folders", "capabilityId": "file-history", "audience": "rendererPublic"},
     {"method": "fileHistory.organize", "capabilityId": "file-history", "audience": "rendererPublic"},
+    {"method": "fileHistory.previewMoves", "capabilityId": "file-history", "audience": "rendererPublic"},
     {"method": "fileHistory.rename", "capabilityId": "file-history", "audience": "rendererPublic"},
     {"method": "fileHistory.unlink", "capabilityId": "file-history", "audience": "rendererPublic"},
     {"method": "fileHistory.relink", "capabilityId": "file-history", "audience": "rendererPublic"},

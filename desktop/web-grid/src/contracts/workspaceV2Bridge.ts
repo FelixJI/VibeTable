@@ -63,6 +63,10 @@ export interface FileMoveEntry {
   readonly expectedPath: string;
 }
 
+export interface FileOrganizeEntry extends FileMoveEntry {
+  readonly targetName?: string;
+}
+
 export interface WorkspaceV2RpcParams {
   readonly "workspace.list": Readonly<Record<string, never>>;
   readonly "workspace.create": {
@@ -197,7 +201,8 @@ export interface WorkspaceV2RpcParams {
     readonly expectedEffectiveRevisionId: string | null;
   };
   readonly "fileHistory.folders": Readonly<Record<string, never>>;
-  readonly "fileHistory.organize": { readonly folder: string; readonly entries: readonly FileMoveEntry[] };
+  readonly "fileHistory.organize": { readonly folder: string; readonly entries: readonly FileOrganizeEntry[] };
+  readonly "fileHistory.previewMoves": { readonly folder: string; readonly entries: readonly FileOrganizeEntry[] };
   readonly "fileHistory.rename": { readonly renameTo: string; readonly entry: FileMoveEntry };
   readonly "fileHistory.unlink": {
     readonly documentId: string;
@@ -501,6 +506,9 @@ export interface WorkspaceV2RpcResultMap {
   };
   readonly "fileHistory.folders": { readonly folders: readonly string[] };
   readonly "fileHistory.organize": { readonly count: number };
+  readonly "fileHistory.previewMoves": {
+    readonly targets: readonly { readonly documentId: string; readonly duplicate: boolean; readonly occupied: boolean }[];
+  };
   readonly "fileHistory.rename": { readonly count: number };
   readonly "fileHistory.unlink": FileDocumentV2;
   readonly "fileHistory.relink": FileDocumentV2;
@@ -1447,6 +1455,22 @@ function parseResult<M extends WorkspaceV2RpcMethod>(
     };
   } else if (method === "fileHistory.folders") {
     parsed = { folders: parseFileFolders(source) };
+  } else if (method === "fileHistory.previewMoves") {
+    exact(source, ["targets"], "file move preview");
+    if (!Array.isArray(source.targets) || source.targets.length === 0 || source.targets.length > 500) {
+      throw new Error("expected a non-empty bounded file move preview");
+    }
+    parsed = {
+      targets: source.targets.map(item => {
+        const target = object(item, "file move target");
+        exact(target, ["documentId", "duplicate", "occupied"], "file move target");
+        return {
+          documentId: text(target.documentId, "documentId"),
+          duplicate: bool(target.duplicate, "duplicate"),
+          occupied: bool(target.occupied, "occupied"),
+        };
+      }),
+    };
   } else if (method === "fileHistory.organize" || method === "fileHistory.rename") {
     exact(source, ["count"], "file organization result");
     parsed = { count: integer(source.count, "count") };
