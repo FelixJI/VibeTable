@@ -74,7 +74,7 @@ export function useFileTransfers(blocked: () => boolean) {
   const movePlan = shallowRef<MovePlan | null>(null);
   const moveError = ref("");
   const recheck = ref(0);
-  let cutVersion = 0;
+  let pendingCut: readonly FileMoveEntry[] | null = null;
   const transferBusy = ref(false);
   const transferMessage = ref("");
   const folderLoadFailed = ref(false);
@@ -199,7 +199,7 @@ export function useFileTransfers(blocked: () => boolean) {
   }
 
   function clearCut(): void {
-    cutVersion++;
+    pendingCut = null;
     cutEntries.value = [];
     movePlan.value = null;
     moveError.value = "";
@@ -288,32 +288,54 @@ export function useFileTransfers(blocked: () => boolean) {
     }, names ? "move" : "transfer");
   }
 
+  function cutSelection(handles: string[]): FileMoveEntry[] {
+    const selected = new Set(handles);
+    return store.entries.flatMap(item =>
+      selected.has(item.entryHandle) && item.effectiveRevisionId && item.capabilities.includes("unlink")
+        ? [{ documentId: item.documentId, expectedRevisionId: item.effectiveRevisionId, expectedPath: item.relativePath }]
+        : []);
+  }
+
+  async function requestCut(handles: string[], current: () => boolean): Promise<void> {
+    const entries = cutSelection(handles);
+    if (!session.writable || entries.length !== handles.length) return selectionExpired();
+    pendingCut = entries;
+    try {
+      const result = await useHostBridge().request("document.transferRequested", { action: "cut", handles });
+      if (!current() || pendingCut !== entries || !session.writable) return;
+      if (transferCount(result) !== entries.length) return selectionExpired();
+      cutEntries.value = entries;
+      transferMessage.value = t("files.transfer.cutDone", { count: entries.length });
+    } catch (error) {
+      if (pendingCut === entries) throw error;
+    } finally {
+      if (pendingCut === entries) pendingCut = null;
+    }
+  }
+
   function transfer(action: Transfer, entry?: DocumentEntry): void {
     const handles = action === "paste" ? [] : entry && !store.selectedHandles.includes(entry.entryHandle)
       ? [entry.entryHandle] : [...store.selectedHandles];
     if (action !== "paste" && !handles.length) return;
+    // A shortcut or context menu can replace a cut before its acknowledgement.
+    // Never queue a later clipboard write or arm the superseded selection.
+    if (pendingCut && (action === "cut" || action === "copy")) {
+      const next = action === "cut" ? cutSelection(handles) : [];
+      if (next.length === handles.length && next.length === pendingCut.length && pendingCut.every((item, i) =>
+        item.documentId === next[i]?.documentId && item.expectedRevisionId === next[i]?.expectedRevisionId
+        && item.expectedPath === next[i]?.expectedPath)) return;
+      clearCut();
+      transferMessage.value = t("files.transfer.cutReplaced");
+      return;
+    }
     // The clipboard check and the move must belong to the same destination
     // and workspace, even if focus or the session changes during the check.
     const destination = folder.value;
     void run(async current => {
-      const bridge = useHostBridge();
       // A failed replacement must never leave an older move armed.
       if (action === "copy" || action === "cut") clearCut();
-      if (action === "cut") {
-        const version = cutVersion;
-        const selected = new Set(handles);
-        const entries = store.entries.flatMap(item =>
-          selected.has(item.entryHandle) && item.effectiveRevisionId && item.capabilities.includes("unlink")
-            ? [{ documentId: item.documentId, expectedRevisionId: item.effectiveRevisionId, expectedPath: item.relativePath }]
-            : []);
-        if (!session.writable || entries.length !== handles.length) return selectionExpired();
-        const result = await bridge.request("document.transferRequested", { action, handles });
-        if (!current() || version !== cutVersion || !session.writable) return;
-        if (transferCount(result) !== entries.length) return selectionExpired();
-        cutEntries.value = entries;
-        transferMessage.value = t("files.transfer.cutDone", { count: entries.length });
-        return;
-      }
+      if (action === "cut") return requestCut(handles, current);
+      const bridge = useHostBridge();
       if (action === "paste" && cutEntries.value.length) {
         const pending = cutEntries.value;
         const result = await bridge.request("document.transferRequested", { action: "checkCut", handles: [] });

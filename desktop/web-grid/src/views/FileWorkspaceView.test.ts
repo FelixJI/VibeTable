@@ -1222,6 +1222,59 @@ describe("FileWorkspaceView", () => {
     } finally { wrapper.unmount(); }
   });
 
+  it.each(["shortcut", "context menu", "copy", "only select", "repeat"])(
+    "handles another selection while the first cut is waiting (%s)", async action => {
+      const session = useWorkspaceSessionStore();
+      session.configureCapabilities(["workspace.session.v2", "fileHistory.tree.v2"]);
+      session.activeWorkspaceId = "11111111-1111-4111-8111-111111111111";
+      session.writable = true;
+      let finish!: (value: { count: number }) => void;
+      const delayed = new Promise<{ count: number }>(resolve => { finish = resolve; });
+      const clipboard = vi.spyOn(useHostBridge(), "request").mockReturnValueOnce(delayed).mockResolvedValue({ count: 1 });
+      const request = vi.fn().mockImplementation(async ({ method }) => method === "fileHistory.folders" ? { folders: [] } : { count: 1 });
+      setWorkspaceV2UiPort({ request });
+      useDocumentWorkspaceStore().setEntries(["a", "b"].map(id => entry({
+        documentId: id, entryHandle: id, displayName: id + ".txt", relativePath: "in/" + id + ".txt",
+        capabilities: ["unlink", "dragOut"], effectiveRevisionId: "rev-" + id,
+      })));
+      const wrapper = mount(FileWorkspaceView, { attachTo: document.body });
+      const row = (id: string) => wrapper.get('[data-testid="document-row-' + id + '"]');
+      const shortcut = (key: string) => wrapper.trigger("keydown", { ctrlKey: true, key });
+      try {
+        await flushPromises();
+        await row("a").trigger("click");
+        await shortcut("x");
+        expect(clipboard.mock.calls[0]?.[1]).toEqual({ action: "cut", handles: ["a"] });
+        if (action !== "repeat") await row("b").trigger("click");
+        if (action === "context menu") {
+          await row("b").trigger("contextmenu", { clientX: 20, clientY: 30 });
+          await flushPromises();
+          await contextMenuItem("剪切").trigger("click");
+        } else if (action !== "only select") {
+          await shortcut(action === "copy" ? "c" : "x");
+        }
+        finish({ count: 1 });
+        await flushPromises();
+        const replacing = action !== "only select" && action !== "repeat";
+        expect(clipboard).toHaveBeenCalledTimes(1);
+        if (replacing) {
+          expect(wrapper.find('[data-testid="file-move-review"]').exists()).toBe(false);
+          expect(wrapper.text()).toContain("重新剪切");
+          await shortcut("x");
+          await flushPromises();
+          expect(clipboard.mock.calls.at(-1)?.[1]).toEqual({ action: "cut", handles: ["b"] });
+        }
+        expect(wrapper.find('[data-testid="file-move-review"]').exists()).toBe(true);
+        await shortcut("v");
+        await flushPromises();
+        const id = replacing ? "b" : "a";
+        expect(request.mock.calls.filter(([q]) => q.method === "fileHistory.organize").map(([q]) => q.params.entries)).toEqual([[
+          { documentId: id, expectedRevisionId: "rev-" + id, expectedPath: "in/" + id + ".txt" },
+        ]]);
+      } finally { wrapper.unmount(); }
+    },
+  );
+
   it("does not move an earlier selection after a subsequent cut loses its revision", async () => {
     const session = useWorkspaceSessionStore();
     session.configureCapabilities(["workspace.session.v2", "fileHistory.tree.v2"]);

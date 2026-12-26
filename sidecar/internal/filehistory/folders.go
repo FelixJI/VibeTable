@@ -303,6 +303,10 @@ func (service *Service) organize(ctx context.Context, token writecoordinator.Tok
 				doc.TopologyRevision++
 				documents[doc.DocumentID] = doc
 				changed = true
+			} else if service.materializer != nil && !renameOnly {
+				if err := service.materializer.verifyStationarySource(doc); err != nil {
+					return err
+				}
 			}
 		}
 		if !changed {

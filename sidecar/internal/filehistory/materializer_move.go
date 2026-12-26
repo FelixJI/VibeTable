@@ -95,22 +95,50 @@ func moveSlot(transaction string, index int, name string) string {
 	return filepath.Join(transaction, fmt.Sprintf("move-%06d-%s", index, name))
 }
 
+func (m *Materializer) moveSource(relative string) (string, error) {
+	source, err := m.targetPath(relative)
+	if err != nil {
+		return "", err
+	}
+	info, err := safeLstat(source, m.filesRoot)
+	if err != nil || !info.Mode().IsRegular() {
+		return "", errors.Join(ErrPathStale, err)
+	}
+	return source, nil
+}
+
+// Selected files already at their destination have no journal operation.
+// Check those originals too, without reconciling unrelated working files.
+func (m *Materializer) verifyStationarySource(doc Document) error {
+	revision := revisionByID(doc, doc.EffectiveRevisionID)
+	if revision == nil {
+		return ErrStateCorrupt
+	}
+	source, err := m.moveSource(doc.RelativePath)
+	if err != nil {
+		return err
+	}
+	if err := verifyMoveContents(source, materializerOperation{Size: revision.Size, ContentHash: revision.ContentHash}); err != nil {
+		return errors.Join(ErrPathStale, err)
+	}
+	return nil
+}
+
 func (m *Materializer) stageMove(transaction string, index int, op materializerOperation) error {
 	if err := m.checkMoveDestination(op.Path, false); err != nil {
 		return err
 	}
-	source, err := m.targetPath(op.MoveFrom)
+	source, err := m.moveSource(op.MoveFrom)
 	if err != nil {
 		return err
-	}
-	info, err := safeLstat(source, m.filesRoot)
-	if err != nil || !info.Mode().IsRegular() {
-		return errors.Join(ErrPathStale, err)
 	}
 	// A retained hard link identifies this exact working file without equating
 	// two different files with identical bytes. Unsupported volumes fail closed.
 	stage := moveSlot(transaction, index, "stage")
 	if err := os.Link(source, stage); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return errors.Join(ErrPathStale, err)
+		}
 		return errors.Join(ErrExclusiveMoveUnavailable, err)
 	}
 	if err := verifyMoveContents(stage, op); err != nil {
@@ -128,10 +156,6 @@ func verifyMoveContents(path string, op materializerOperation) error {
 }
 
 func (m *Materializer) applyMove(transaction string, index int, op materializerOperation) error {
-	source, err := m.targetPath(op.MoveFrom)
-	if err != nil {
-		return err
-	}
 	target, err := m.targetPath(op.Path)
 	if err != nil {
 		return err
@@ -142,12 +166,16 @@ func (m *Materializer) applyMove(transaction string, index int, op materializerO
 	if err := ensureSafeParent(m.filesRoot, target); err != nil {
 		return err
 	}
-	if _, err := safeLstat(source, m.filesRoot); err != nil {
+	source, err := m.moveSource(op.MoveFrom)
+	if err != nil {
 		return err
 	}
 	claim := moveSlot(transaction, index, "claim")
 	stage := moveSlot(transaction, index, "stage")
 	if err := moveExclusive(source, claim); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return errors.Join(ErrPathStale, err)
+		}
 		return err
 	}
 	claimed, err := os.Lstat(claim)
