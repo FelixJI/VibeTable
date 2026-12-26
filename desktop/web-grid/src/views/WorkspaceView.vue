@@ -1021,10 +1021,12 @@ const presetViewController = createPresetViewController({
     // A refresh can clear the dataset while the user can still change the
     // current view. Only the initial preset must precede a waiting navigation.
     const initialView = workspaceSession.hasOpenWorkspace && !presetViewController.canLocateRecord.value;
+    // A refresh or reconnect can take over a pending restoration. Keep the
+    // ordinary query current even while the exact-row override pauses Lookup.
+    authoritativeLookups.recordQuery(query);
     if (referenceRead.value || referenceRestore.value || (!initialView && lookupProvenance.isLocatingRecord())) {
       if (clearReferenceGrid(true, query)) return;
     }
-    authoritativeLookups.recordQuery(query);
     // The first unfiltered preset already matches the host's initial dataset.
     // Clearing a later filter, however, still needs a new authoritative page.
     const initialDataset = initialView && ordinaryRequest.value?.load !== tableStore.loadGeneration

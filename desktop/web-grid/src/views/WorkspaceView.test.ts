@@ -50,6 +50,7 @@ import type {
   PresetEntry,
   RelationTargetRef,
   TableQueryRequestedPayload,
+  WebPayloadMap,
   WebPluginActionDescription,
 } from "@/contracts";
 
@@ -6789,6 +6790,82 @@ describe("WorkspaceView", () => {
 
     return { wrapper, posted, emit, request, columns, revision, viewQuery, filters, sorts, schema, selectsBeforeClick, present };
   }
+
+  it.each(["reselect", "recover", "restore", "clear"])(
+    "projects the changed view when an exact row restoration is handled by %s", async action => {
+      const { wrapper, posted, emit, request, columns, revision, schema } = await startFileReference(action === "recover" ? "customers" : "orders", true);
+      const table = useTableStore();
+      const relations = useRelationLookupStore();
+      const install = () => relations.acceptContext(relations.generation, schema("customers"), [{
+        lookupId: "customers.amount", collection: "customers", fieldKey: "amount", displayName: "Amount",
+        path: [{ relationId: "customers.contract" }], source: { kind: "target_field", fieldRef: "contracts.amount" },
+        outputType: "decimal", revision: 1, state: "valid", diagnostics: [], dependencies: [],
+      }], { contract: "vibetable.relation-capabilities.v1", relationReadV1: true,
+        relationEditV1: true, lookupQueryV1: true });
+      install();
+      const element = document.createElement("div");
+      mockTabulatorRef.current.getRows = () => table.allRows.map(row => ({
+        getIndex: () => row.rowKey, getData: () => row, scrollTo: async () => {}, getElement: () => element,
+      }));
+      const page = { table: "customers", columns, revision, offset: 0, totalRows: 1001, filteredRows: 1, mode: "remote" as const };
+      emit({ type: "table.pageLoaded", requestId: request.requestId, payload: {
+        ...page, limit: 1, rows: [{ rowKey: "target-row", name: "0951" }],
+      } });
+      await flushPromises();
+      const lookups = () => posted.filter(item => item.type === "lookup.query");
+      expect(lookups().at(-1)?.payload).toMatchObject({ query: { filters: [{ value: "target-row" }], limit: 1 } });
+      const read = () => posted.filter(item => item.type === "table.queryRequested").at(-1)!;
+      posted.length = 0;
+      const clear = action === "clear";
+      wrapper.getComponent({ name: "ViewQueryControls" }).vm.$emit("keywordChange", clear ? "" : "0007");
+      await flushPromises();
+      const first = read();
+      expect(first.payload).toMatchObject({ query: { limit: 500 } });
+      if (!clear) expect(first.payload).toMatchObject({ query: { keyword: "0007" } });
+      expect(lookups()).toHaveLength(0);
+      if (action === "reselect" || clear) {
+        wrapper.getComponent(AppToolbar).vm.$emit("selectTable", "customers");
+      } else if (action === "recover") {
+        emit({ type: "realtime.recovered", payload: {
+          contractVersion: "2.0", topic: "realtime.recovered", activeFormulaTasks: [], terminalNotifications: [],
+        } });
+      }
+      await flushPromises();
+      const current = read();
+      if (clear) {
+        expect(posted.at(-1)?.type).toBe("table.selected");
+        const rows = Array.from({ length: 500 }, (_, i) => ({ rowKey: String(i), name: String(i) }));
+        emit({ type: "table.datasetReady", payload: {
+          ...page, rows, limit: 500, filteredRows: 1001, nextCursor: "more", hasMore: true,
+        } });
+        await flushPromises();
+        expect(lookups().length).toBeGreaterThan(0);
+        for (const projection of lookups()) {
+          const { query } = projection.payload as WebPayloadMap["lookup.query"];
+          expect(query.keyword ?? "").toBe("");
+          expect(query.limit).toBe(500);
+        }
+        expect(table.allRows).toEqual(rows);
+        expect(table.nextCursor).toBe("more");
+        return;
+      }
+      if (action !== "restore") expect(current.requestId).not.toBe(first.requestId);
+      expect(current.payload).toMatchObject({ query: { keyword: "0007" } });
+      const result = { ...page, rows: [{ rowKey: "seven", name: "0007" }], limit: 500,
+        ...(action === "reselect" ? { editSchema: { table: "customers", schemaRevision: "s", columns: [] } } : {}),
+      };
+      if (action === "recover") install();
+      emit({ type: "table.pageLoaded", requestId: current.requestId, payload: result });
+      await flushPromises();
+      if (action !== "restore") emit({ type: "table.pageLoaded", requestId: first.requestId, payload: result });
+      await flushPromises();
+      expect(table.allRows).toEqual(result.rows);
+      expect(lookups().length).toBeGreaterThan(0);
+      for (const projection of lookups()) {
+        expect(projection.payload).toMatchObject({ query: { keyword: "0007", limit: 500 } });
+      }
+    },
+  );
 
   it("retires the source file as soon as a different same-table target starts waiting for schema", async () => {
     const { wrapper, posted } = await startFileReference("customers");
