@@ -261,6 +261,7 @@ export async function runCalculationChainJourney(page, recorder, runtime, helper
     // keeps numeric authority. waitForFunction runs in the browser and cannot
     // call Node helpers, so the expected display text is prepared here.
     const displayValues = values.map(row => row.map(calculationChainDisplayText));
+    await drainCorrelatedQueryReloads(page);
     await selectTable(page, name);
     await chooseTableAction(page, "refresh");
     await drainCorrelatedQueryReloads(page);
@@ -297,6 +298,17 @@ export async function runCalculationChainJourney(page, recorder, runtime, helper
   sources[0].amount += 3;
   await editor.fill(String(sources[0].amount));
   await editor.press("Enter");
+  // The downstream oracle can be current while the filtered source is still
+  // reloading after the edit. Check the source before switching away from it.
+  const edited = sources[0];
+  await waitForQueryPage(page, { tableId: source.tableId, query }, payload =>
+    payload?.rows?.some(row => row[source.field.physicalName] === edited.marker
+      && row[amount.physicalName] === edited.amount));
+  await waitForStableGridState(page, { expectedRows: 1, matchingCell: sourceCell, expectedMatchingCells: 1 });
+  await drainCorrelatedQueryReloads(page);
+  const editedRows = await gridRows(source.field.physicalName, [amount.physicalName]);
+  recorder.check("the edited source stays filtered and shows its committed amount before switching tables",
+    isDeepStrictEqual(editedRows, [[edited.marker, calculationChainDisplayText(edited.amount)]]), { editedRows });
   await verifyChain("source value UI edit");
   await selectTable(page, summaryName);
   await openFieldSettingsFromHeader(page, doubled.identity.physicalName);
