@@ -772,6 +772,8 @@ const pendingOrdinaryPage = computed(() => {
     && request.load === tableStore.loadGeneration && request.page === tableStore.pageGeneration
     ? request : undefined;
 });
+const fileRecordPageBlocked = computed(() => !!fileLink.value
+  && (!!pendingOrdinaryPage.value || tableStore.loading || !!tableStore.error));
 function displacedPage(): DisplacedPage | undefined {
   const previous = referenceRestore.value?.restoreFrom ?? referenceRead.value?.displaced;
   if (previous) return previous;
@@ -1056,7 +1058,7 @@ const visibleRecordColumns = computed(() => {
 const tableGridVisible = computed(() => tableSurfaceVisible.value && activeViewKind.value === "table");
 const recordDocumentsEnabled = computed(() => !!workspace.currentTable && !!recordLinkScope.value
   && tableGridVisible.value && !tableStore.loading && contentRow.value !== null
-  && (!fileLink.value || !pendingOrdinaryPage.value));
+  && !fileRecordPageBlocked.value);
 watch(activeViewKind, kind => {
   if (kind !== "table") clearRecordSelection();
 }, { flush: "sync" });
@@ -1259,7 +1261,7 @@ function onGridSelection(payload: Parameters<typeof onHistorySelection>[0]): voi
   // Column rebuilds can replay the retired one-record window after a
   // failed restore. A replacement row can already be selected meanwhile.
   if (payload.scope !== "table" && retiringLocatedRow.value) return;
-  if (fileLink.value && pendingOrdinaryPage.value && payload.rowKey !== undefined) return;
+  if (fileRecordPageBlocked.value && payload.rowKey !== undefined) return;
   if (payload.rowKey !== undefined && retiringRowKey.value === String(payload.rowKey)) return;
   // A deferred layout can invalidate a range even while the grid is hidden.
   if (payload.scope !== "table") {

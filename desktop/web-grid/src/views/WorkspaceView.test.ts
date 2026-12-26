@@ -5991,6 +5991,82 @@ describe("WorkspaceView", () => {
     expect(wrapper.getComponent(ContentRecordPanel).props("row")).toMatchObject({ rowKey: "current" });
   });
 
+  it.each(["search", "cursor", "nested recovery"])("settles a rejected recovery that replaced a %s read", async kind => {
+    const { wrapper, posted, emit, columns, revision } = await showFileReferences("customers", true, true);
+    await wrapper.get('[data-testid="document-reference-add"]').trigger("click");
+    await flushPromises();
+    const grid = wrapper.getComponent(GridHost);
+    const table = useTableStore();
+    const reads = () => posted.filter(item => item.type === "table.queryRequested");
+    const search = wrapper.getComponent({ name: "ViewQueryControls" });
+    const confirm = wrapper.get('[data-testid="file-record-confirm"]');
+    const first = {
+      table: "customers", columns, revision, offset: 0, limit: 500, totalRows: 1001, filteredRows: 700,
+      mode: "remote", nextCursor: "more", hasMore: true, rows: [{ rowKey: "old", name: "铺位 04" }],
+    };
+    posted.length = 0;
+    search.vm.$emit("keywordChange", "铺位");
+    await flushPromises();
+    const initial = reads().at(-1)!.payload as TableQueryRequestedPayload;
+    emit({ type: "table.datasetReady", payload: { ...first, windowRequestId: initial.windowRequestId } });
+    await flushPromises();
+    if (kind === "cursor") {
+      grid.vm.$emit("windowBoundary");
+      await flushPromises();
+      const cursor = posted.find(item => item.type === "table.cursorRequested")!.payload;
+      expect(cursor).toMatchObject({ cursor: "more", windowRequestId: expect.any(String) });
+      emit({ type: "operation.failed", payload: {
+        operation: "query.cursor", code: "query.cursor_stale", message: "expired",
+        windowRequestId: (cursor as { windowRequestId: string }).windowRequestId,
+      } });
+      expect(table.loading).toBe(true);
+    } else search.vm.$emit("keywordChange", "铺位 05");
+    await flushPromises();
+    const previous = reads().at(-1)!.payload as TableQueryRequestedPayload;
+    expect(previous.windowRequestId).not.toBe(initial.windowRequestId);
+    const recover = async () => {
+      emit({ type: "realtime.recovered", payload: {
+        contractVersion: "2.0", topic: "realtime.recovered", activeFormulaTasks: [], terminalNotifications: [],
+      } });
+      await flushPromises();
+      return reads().at(-1)!.requestId;
+    };
+    const before = kind === "nested recovery" ? await recover() : undefined;
+    const recovery = await recover();
+    expect(recovery).toBeTruthy();
+    const count = reads().length;
+    emit({ type: "operation.failed", requestId: recovery,
+      payload: { operation: "query", code: "QUERY_FAILED", message: "disconnected" } });
+    await flushPromises();
+    expect(table.loading).toBe(false);
+    expect(table.error).toBeTruthy();
+    if (before) emit({ type: "table.pageLoaded", requestId: before, payload: first });
+    emit({ type: "table.datasetReady", payload: { ...first, windowRequestId: previous.windowRequestId } });
+    grid.vm.$emit("selectionChange", { scope: "cell", rowKey: "old", field: "name" });
+    await flushPromises();
+    expect(table.error).toBeTruthy();
+    expect(confirm.attributes("disabled")).toBeDefined();
+    expect(wrapper.get('[data-testid="table-summary"]').text()).toBe("全表 1001 行");
+    expect(reads()).toHaveLength(count);
+    fireKey("r", { ctrlKey: true });
+    await flushPromises();
+    const retry = reads().at(-1)!;
+    expect(reads()).toHaveLength(count + 1);
+    expect(retry.requestId).toBeTruthy();
+    expect(retry.payload).toMatchObject({ query: { keyword: kind === "cursor" ? "铺位" : "铺位 05" } });
+    const rows = [{ rowKey: "current", name: "铺位 05" }];
+    emit({ type: "table.pageLoaded", requestId: retry.requestId, payload: {
+      ...first, rows, filteredRows: 1, hasMore: false, nextCursor: null,
+    } });
+    await flushPromises();
+    expect(table.allRows).toEqual(rows);
+    expect(table.error).toBeNull();
+    grid.vm.$emit("selectionChange", { scope: "cell", rowKey: "current", field: "name" });
+    await flushPromises();
+    expect(confirm.attributes("disabled")).toBeUndefined();
+    expect(wrapper.get('[data-testid="table-summary"]').text()).toBe("命中 1 行 · 全表 1001 行");
+  });
+
   it("starts from the one highlighted file after Ctrl toggling a lookalike", async () => {
     const { wrapper, documentId } = await showFileReferences("customers", true, true);
     const files = useDocumentWorkspaceStore();

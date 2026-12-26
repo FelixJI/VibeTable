@@ -812,7 +812,7 @@ describe("tableService realtime product wiring", () => {
     service.dispose();
   });
 
-  it.each(["filter", "record"])("ignores a late repeated selection after confirming the %s window", async kind => {
+  it.each(["filter", "record", "rejection", "next page"])("ignores a late repeated selection after %s", async kind => {
     vi.useFakeTimers();
     const harness = correlatedBridgeHarness();
     setHostBridgeForTesting(harness.bridge);
@@ -825,15 +825,32 @@ describe("tableService realtime product wiring", () => {
       service.selectTable("orders");
       await vi.advanceTimersByTimeAsync(3_001);
       expect(harness.notifications("table.selected")).toHaveLength(2);
-      const original = { ...dataset(12), rows: [{ rowKey: "other" }, { rowKey: "kept" }], totalRows: 2, filteredRows: 2 };
+      const original = {
+        ...dataset(12), rows: [{ rowKey: "other" }, { rowKey: "kept" }], totalRows: kind === "next page" ? 3 : 2, filteredRows: kind === "next page" ? 3 : 2,
+        ...(kind === "next page" ? { querySnapshot: querySnapshot(12), nextCursor: "more", hasMore: true } : {}),
+      };
       harness.emit("table.datasetReady", original);
       const kept = { ...original, rows: [{ rowKey: "kept" }], filteredRows: 1 };
-      if (kind === "filter") {
+      let expected = kept.rows;
+      if (kind === "next page") {
+        service.loadNextWindow();
+        const next = harness.notifications("table.cursorRequested").at(-1)!;
+        const { windowRequestId } = next.payload as { windowRequestId: string };
+        const more = { ...original, rows: [{ rowKey: "next" }], hasMore: false, nextCursor: null, windowRequestId };
+        harness.emit("table.windowLoaded", more);
+        expected = [...original.rows, ...more.rows];
+      } else if (kind === "filter" || kind === "rejection") {
         query.search = "家庭";
         service.requestViewQuery("orders", query.toQuery());
         const first = harness.notifications("table.queryRequested").at(-1)!;
         const { windowRequestId } = first.payload as { windowRequestId: string };
-        harness.emit("table.datasetReady", { ...kept, windowRequestId });
+        if (kind === "rejection") {
+          harness.emit("operation.failed", {
+            operation: "query", code: "query.field.unknown", message: "unknown field", windowRequestId,
+          });
+          expect(table.error).toBe("unknown field");
+          expected = original.rows;
+        } else harness.emit("table.datasetReady", { ...kept, windowRequestId });
       } else {
         const reading = service.reloadCurrentQuery({
           query: { filters: [{ field: "id", operator: "eq", value: "kept" }], limit: 1 }, isCurrent: () => true,
@@ -841,9 +858,11 @@ describe("tableService realtime product wiring", () => {
         harness.reply(harness.lastRequest(), kept);
         await expect(reading).resolves.toBe("applied");
       }
-      expect(table.allRows).toEqual(kept.rows);
+      expect(table.allRows).toEqual(expected);
       const confirmed = table.pageGeneration;
       harness.emit("table.datasetReady", original);
+      expect(table.error).toBe(kind === "rejection" ? "unknown field" : null);
+      expect(table.allRows).toEqual(expected);
       const schema = editableWindow(12).editSchema;
       harness.emit("table.editSchemaLoaded", { ...schema, schemaRevision: "older" });
       expect(table.editSchema).toBeNull();
@@ -851,12 +870,13 @@ describe("tableService realtime product wiring", () => {
       harness.emit("table.editSchemaLoaded", schema);
       harness.emit("table.editSchemaLoaded", { ...schema, columns: [] });
       expect(table.editSchema).toEqual(editableWindow(12).editSchema.columns);
-      expect(table.allRows).toEqual(kept.rows);
+      expect(table.allRows).toEqual(expected);
       expect(table.pageGeneration).toBe(confirmed);
       query.search = "";
       service.refresh();
       harness.emit("table.datasetReady", original);
       expect(table.allRows).toEqual(original.rows);
+      expect(table.error).toBeNull();
     } finally {
       service.dispose();
       harness.stop();

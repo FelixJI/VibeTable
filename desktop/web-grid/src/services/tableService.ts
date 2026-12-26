@@ -65,11 +65,10 @@ export function useTableService(refreshProjection?: (reason: ProjectionRefresh) 
   let initialized = false;
   let disposed = false;
   let queryReloadGeneration = 0;
-  let pendingReload: number | null = null;
-  // A selection and a view query can both produce datasetReady. A superseded
-  // selection may still publish after the replacement query has completed.
-  let pendingSelection: "initial" | "refresh" | null = null;
-  let ownsViewWindow = false;
+  let pendingReload: { generation: number; settlesQuery: boolean } | null = null;
+  // Only the first selection page can fill a load. A watchdog retry has no
+  // request ID and must not replace a later cursor, query result or error.
+  let selectionPhase: "idle" | "initial" | "refresh" | "reloading" | "closed" = "idle";
   type WindowOperation = "query" | "query.cursor";
   let pendingWindow: { id: string; operation: WindowOperation } | null = null;
   let writeRecoveryLoad: number | null = null;
@@ -119,7 +118,16 @@ export function useTableService(refreshProjection?: (reason: ProjectionRefresh) 
   function retireQueryReloads(): void {
     queryReloadGeneration += 1;
     pendingWindow = null;
-    ownsViewWindow = false;
+    pendingReload = null;
+    selectionPhase = "idle";
+  }
+
+  function acceptsSelectionPage(): boolean {
+    return selectionPhase !== "closed" && selectionPhase !== "reloading";
+  }
+
+  function needsRefreshSchema(): boolean {
+    return selectionPhase === "refresh" || selectionPhase === "reloading";
   }
 
   function observeCurrentQuery(): void {
@@ -144,7 +152,7 @@ export function useTableService(refreshProjection?: (reason: ProjectionRefresh) 
   }
 
   function startLoadWatchdogCycle(table: string, origin: "initial" | "refresh"): void {
-    pendingSelection = origin;
+    selectionPhase = origin;
     loadWatchdogRetries = 0;
     rearmLoadWatchdog(table);
   }
@@ -170,7 +178,7 @@ export function useTableService(refreshProjection?: (reason: ProjectionRefresh) 
   }
 
   function completeLoad(): void {
-    pendingSelection = null;
+    selectionPhase = "closed";
     disarmLoadWatchdog();
     if (refreshAfterLoad) {
       const options = refreshAfterLoad;
@@ -234,7 +242,7 @@ export function useTableService(refreshProjection?: (reason: ProjectionRefresh) 
     unsubscribe.push(bridge.on("table.pageLoaded", (payload: TablePageLoadedPayload) => {
       // A late page from a superseded table selection must not replace the
       // current table's schema or raise its revision floor.
-      if (ownsViewWindow || pendingWindow?.operation === "query" || payload.table !== workspaceStore.currentTable) return;
+      if (!acceptsSelectionPage() || payload.table !== workspaceStore.currentTable) return;
       const accepted = tableStore.appendPage(payload);
       if (!accepted) {
         retryStaleSnapshot();
@@ -251,11 +259,8 @@ export function useTableService(refreshProjection?: (reason: ProjectionRefresh) 
       if (payload.table !== workspaceStore.currentTable) return;
       if (payload.windowRequestId != null) {
         if (!takeWindow(payload.windowRequestId, "query")) return;
-      } else if (ownsViewWindow || pendingWindow?.operation === "query") return;
+      } else if (!acceptsSelectionPage()) return;
       if (!acceptWindow(payload, false)) return;
-      // A watchdog retry can still publish the unfiltered selection after
-      // the first selection and a subsequent search have both completed.
-      if (payload.windowRequestId != null) ownsViewWindow = true;
       completeLoad();
     }));
     unsubscribe.push(bridge.on("table.windowLoaded", (payload: TablePage) => {
@@ -293,7 +298,7 @@ export function useTableService(refreshProjection?: (reason: ProjectionRefresh) 
       if (payload.table !== workspaceStore.currentTable) return;
       // The first selection posts its schema separately. It can still fill
       // a missing, matching schema after a query has taken over the rows.
-      if (ownsViewWindow && (tableStore.editSchema !== null
+      if (!acceptsSelectionPage() && (tableStore.editSchema !== null
         || tableStore.revision?.schemaRevision !== payload.schemaRevision)) return;
       tableStore.setEditSchema(payload.columns, {
         databaseSessionId: "",
@@ -350,7 +355,6 @@ export function useTableService(refreshProjection?: (reason: ProjectionRefresh) 
 
   function retireRealtime(): void {
     retireQueryReloads();
-    pendingSelection = null;
     realtimeGeneration += 1;
     realtime.reset();
     taskTracker.reset();
@@ -436,18 +440,19 @@ export function useTableService(refreshProjection?: (reason: ProjectionRefresh) 
 
   function requestViewQuery(table: string, query: TableQuery): void {
     if (table !== workspaceStore.currentTable) return;
-    if (pendingSelection || (!tableStore.datasetReady
-      && (ownsViewWindow || (tableStore.loading && hasViewQuery(query))))) {
+    if (selectionPhase === "initial" || needsRefreshSchema()
+      || (!tableStore.datasetReady && tableStore.loading && hasViewQuery(query))) {
       void reloadCurrentQuery(undefined, query);
       return;
     }
     queryReloadGeneration += 1;
+    selectionPhase = "closed";
     tableStore.cancelNextWindow();
     bridge.notify("table.queryRequested", { table, query, windowRequestId: startWindow("query") });
   }
 
   function loadNextWindow(): void {
-    if (pendingReload === queryReloadGeneration || pendingWindow?.operation === "query") return;
+    if (pendingReload?.generation === queryReloadGeneration || pendingWindow?.operation === "query") return;
     const cursor = tableStore.beginNextWindow();
     if (!cursor) return;
     bridge.notify("table.cursorRequested", { cursor, windowRequestId: startWindow("query.cursor") });
@@ -457,7 +462,7 @@ export function useTableService(refreshProjection?: (reason: ProjectionRefresh) 
     const schema = page.editSchema;
     if ((requireSchema && !schema)
       || (schema && (schema.table !== page.table || schema.schemaRevision !== page.revision?.schemaRevision))) {
-      tableStore.setError(t("status.viewRefreshFailed"));
+      tableStore.setError(t("status.viewRefreshFailed"), "query");
       return false;
     }
     if (!tableStore.setDatasetReady(page)) {
@@ -485,23 +490,31 @@ export function useTableService(refreshProjection?: (reason: ProjectionRefresh) 
     // The replacement read inherits both the schema and load completion.
     // A first selection can still supply its edit schema separately when a
     // reconnect drains queued events. Replacing a refresh must restore both.
-    const refreshView = !!refreshQuery || (!override
-      && (pendingSelection === "refresh" || (ownsViewWindow && !tableStore.datasetReady)));
+    const refreshView = !!refreshQuery || (!override && needsRefreshSchema());
+    // A recovery may take over a pending search or a stale-cursor reopen
+    // while its old rows are still present. Its terminal reply must settle
+    // that read, even if another recovery takes over before it replies.
+    const settlesQuery = !override && (pendingWindow?.operation === "query"
+      || (pendingReload?.generation === queryReloadGeneration && pendingReload.settlesQuery));
     const queryKey = queryFingerprint(viewQuery);
     const requestGeneration = ++queryReloadGeneration;
     // Scheduling a replacement cancels any prior cursor without a reply.
     // Keep the old page scrollable again if the replacement is rejected.
     tableStore.cancelNextWindow();
     pendingWindow = null;
-    pendingReload = requestGeneration;
+    pendingReload = { generation: requestGeneration, settlesQuery };
     if (refreshView) {
       // A correlated read has its own timeout and confirms pending writes.
       disarmLoadWatchdog();
       writeRecoveryLoad = null;
-      ownsViewWindow = true;
+      selectionPhase = "reloading";
       // Later keyword changes reuse the confirmed page until their own reply.
       if (!tableStore.loading && (!tableStore.datasetReady || tableStore.error)) tableStore.beginLoad();
     }
+    const failRead = () => {
+      if (refreshView || settlesQuery) tableStore.setError(t("status.viewRefreshFailed"), "query");
+      return "failed" as const;
+    };
     const loadGeneration = tableStore.loadGeneration;
     const confirmWriteRefresh = history.captureWriteRefresh();
     const writeHistoryIsCurrent = history.captureGeneration();
@@ -527,16 +540,14 @@ export function useTableService(refreshProjection?: (reason: ProjectionRefresh) 
       // complete revision-bound window. setDatasetReady also installs groups,
       // cursor state, and datasetReady atomically rather than only replacing
       // the visible page.
-      if (page.table !== table || !page.revision) {
-        if (refreshView) tableStore.setError(t("status.viewRefreshFailed"));
-        return "failed";
-      }
-      if (refreshView ? !acceptWindow(page, true) : !tableStore.setDatasetReady(page)) return "failed";
+      if (page.table !== table || !page.revision) return failRead();
+      if (refreshView) {
+        if (!acceptWindow(page, true)) return "failed";
+      } else if (!tableStore.setDatasetReady(page)) return failRead();
       // A correlated page may complete an earlier notify-based table load.
       // Preserve its queued data reconciliation/deferred refresh semantics;
       // the latter can synchronously retire this acknowledgement by starting
       // a newer load, so only report applied after revalidating the store.
-      ownsViewWindow = true;
       completeLoad();
       if (!stillCurrent() || !tableStore.datasetReady) return "retired";
       // A failed or superseded recovery leaves the located page visible and export guarded.
@@ -544,16 +555,16 @@ export function useTableService(refreshProjection?: (reason: ProjectionRefresh) 
       if (!override && page.revision.databaseSessionId) confirmWriteRefresh();
       return "applied";
     } catch (error) {
-      if (stillCurrent() && writeHistoryIsCurrent() && error instanceof BridgeOperationError
+      if (!stillCurrent()) return "retired";
+      if (writeHistoryIsCurrent() && error instanceof BridgeOperationError
         && error.code === "WRITE_TERMINAL_UNCONFIRMED") {
         history.markWriteUncertain();
         tableStore.setError(error.message);
-      } else if (refreshView && stillCurrent()) {
-        tableStore.setError(t("status.viewRefreshFailed"));
+        return "failed";
       }
-      return stillCurrent() ? "failed" : "retired";
+      return failRead();
     } finally {
-      if (pendingReload === requestGeneration) pendingReload = null;
+      if (pendingReload?.generation === requestGeneration) pendingReload = null;
     }
   }
 
