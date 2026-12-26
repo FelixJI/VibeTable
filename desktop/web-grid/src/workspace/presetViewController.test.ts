@@ -3,7 +3,7 @@ import { createPinia, setActivePinia } from "pinia";
 import { effectScope, ref } from "vue";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { PresetEntry, PresetsResult } from "@/contracts";
+import type { GridState, PresetEntry, PresetsResult } from "@/contracts";
 import type { HostBridge } from "@/bridge/hostBridge";
 import type { DataSourceViewGrid } from "@/grid/dataSourceViewState";
 import type { GridPresentationService } from "@/services/gridPresentationService";
@@ -643,6 +643,54 @@ describe("presetViewController", () => {
       expect(savePreset).toHaveBeenLastCalledWith("orders", home.name, expect.objectContaining({
         ...home.view, search: "第二版",
       }), { id: home.id, revision: "new" });
+    } finally {
+      scope.stop();
+    }
+  });
+
+  it.each(["current", "opening", "late grid", "late schema"])("persists a restored result query on this device only (%s)", async timing => {
+    const service: PresetServicePort = {
+      listPresets: vi.fn(async () => ({ collection: "orders", presets: [] })),
+      savePreset: vi.fn(async () => { throw new Error("unexpected preset write"); }),
+      deletePreset: vi.fn(async () => undefined),
+    };
+    const deps = dependencies(service);
+    deps.table.schema = [column("title", "标题")];
+    const grid = gridStub([gridColumn("title", true)], []);
+    if (timing !== "late grid") deps.grid.current.value = grid;
+    let saved: GridState = { keyword: "临时" };
+    const local: GridPresentationService = {
+      read: async () => ({ state: saved, revision: "layout-1", conflict: false }),
+      save: async (_table, state) => {
+        saved = state;
+        return { state, revision: "layout-2", conflict: false };
+      },
+    };
+    deps.presentation = { service: local, identity: ref("device-1") };
+    const scope = effectScope();
+    const controller = scope.run(() => createPresetViewController(deps))!;
+    try {
+      deps.workspace.selectTable("orders");
+      if (timing === "current" || timing === "late schema") {
+        await flushPromises();
+        expect(deps.query.search).toBe("临时");
+      }
+      const query = { keyword: "移交", filters: [{ field: "title", operator: "eq" as const, value: "移交单" }] };
+      if (timing === "late schema") {
+        deps.table.beginLoad();
+        await flushPromises();
+      }
+      await controller.restoreQuery("orders", query);
+      await flushPromises();
+      if (timing === "late grid") deps.grid.current.value = grid;
+      if (timing === "late schema") deps.table.schema = [column("title", "标题")];
+      await flushPromises();
+      expect(deps.query.toQuery()).toMatchObject(query);
+      await controller.flush();
+      expect(saved).toMatchObject(query);
+      await controller.dispatch({ type: "presentation.reload" });
+      expect(deps.query.toQuery()).toMatchObject(query);
+      expect(service.savePreset).not.toHaveBeenCalled();
     } finally {
       scope.stop();
     }

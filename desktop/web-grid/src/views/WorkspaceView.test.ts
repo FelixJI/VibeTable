@@ -6327,8 +6327,9 @@ describe("WorkspaceView", () => {
       .toMatchObject({ table: "orders", query });
   });
 
-  it("returns to the original results after changing a search to find another record for the file", async () => {
-    const { wrapper, posted, documentId, viewQuery, filters, sorts } = await showFileReferences("customers", true, true);
+  async function startFileRecordSearch() {
+    const context = await showFileReferences("customers", true, true);
+    const { wrapper, documentId, viewQuery, filters, sorts } = context;
     const files = wrapper.getComponent(FileWorkspaceView);
     const workspaceScope = files.props("workspaceScope")!;
     const before = viewQuery.toQuery();
@@ -6339,6 +6340,60 @@ describe("WorkspaceView", () => {
       tab: "preview" as const, location: null, page: { workspaceScope, documentId, linkId: null, offset: 0 },
     });
     await flushPromises();
+    return { ...context, before, scope };
+  }
+
+  it.each(["different", "pending", "confirmed"])(
+    "only exposes confirmed rows on return from a temporary record search (%s)", async state => {
+      const { wrapper, posted, emit, columns, revision, filters, before } = await startFileRecordSearch();
+      const requests = () => posted.filter(item => item.type === "table.queryRequested");
+      const changeFilters = async (next: typeof filters) => {
+        wrapper.getComponent({ name: "ViewQueryControls" }).vm.$emit("change", {
+          filters: next, summaries: [], visibleFields: ["name"], groups: [],
+        });
+        await flushPromises();
+      };
+      const respond = async (filtered: boolean) => {
+        const { windowRequestId } = requests().at(-1)!.payload as TableQueryRequestedPayload;
+        const rows = [{ rowKey: "ordinary-row", name: "普通记录" }];
+        if (!filtered) rows.push({ rowKey: "other-row", name: "无关" });
+        emit({ type: "table.datasetReady", payload: {
+          table: "customers", columns, revision, rows, mode: "remote", offset: 0, limit: 500,
+          totalRows: 2, filteredRows: rows.length, windowRequestId,
+        } });
+        await flushPromises();
+      };
+      await changeFilters([]);
+      await respond(false);
+      if (state !== "different") await changeFilters(filters);
+      if (state === "confirmed") await respond(true);
+      await wrapper.get('[data-testid="file-record-cancel"]').trigger("click");
+      await flushPromises();
+      const previous = requests().length;
+      await wrapper.get('[data-testid="file-record-return"]').trigger("click");
+      await flushPromises();
+      expect(requests()).toHaveLength(previous + (state === "different" ? 1 : 0));
+      expect(requests().at(-1)?.payload).toMatchObject({ query: before });
+      const grid = wrapper.getComponent(GridHost);
+      const toolbar = wrapper.getComponent(AppToolbar);
+      if (state !== "confirmed") {
+        grid.vm.$emit("selectionChange", { scope: "cell", rowKey: "other-row", field: "name" });
+        await flushPromises();
+        expect(toolbar.props("recordDocumentsEnabled")).toBe(false);
+        expect(grid.props("suspendRows")).toBe(true);
+        expect(wrapper.find('[data-testid="table-summary"]').exists()).toBe(false);
+        await respond(true);
+      }
+      expect(grid.props("suspendRows")).toBe(false);
+      grid.vm.$emit("selectionChange", { scope: "cell", rowKey: "ordinary-row", field: "name" });
+      await flushPromises();
+      expect(toolbar.props("recordDocumentsEnabled")).toBe(true);
+      expect(wrapper.getComponent(ContentRecordPanel).props("row")).toMatchObject({ rowKey: "ordinary-row" });
+    },
+  );
+
+  it("returns to the original results after changing a search to find another record for the file", async () => {
+    const { wrapper, posted, viewQuery, before, scope } = await startFileRecordSearch();
     wrapper.getComponent({ name: "ViewQueryControls" }).vm.$emit("keywordChange", "暂查别处");
     await flushPromises();
     expect(viewQuery.search).toBe("暂查别处");
@@ -6353,6 +6408,52 @@ describe("WorkspaceView", () => {
     expect(posted.filter(item => item.type === "table.queryRequested").at(-1)?.payload)
       .toMatchObject({ table: "customers", query: before });
     expect(posted.some(item => item.type === "recordDocumentLink.commit")).toBe(false);
+  });
+
+  it("keeps a failed return closed and lets a newer search supersede the retry", async () => {
+    const { wrapper, posted, emit, columns, revision, before } = await startFileRecordSearch();
+    const latest = () => posted.filter(item => item.type === "table.queryRequested").at(-1)!;
+    const search = async (word: string) => {
+      wrapper.getComponent({ name: "ViewQueryControls" }).vm.$emit("keywordChange", word);
+      await flushPromises();
+    };
+    await search("临时");
+    await wrapper.get('[data-testid="file-record-cancel"]').trigger("click");
+    await flushPromises();
+    await wrapper.get('[data-testid="file-record-return"]').trigger("click");
+    await flushPromises();
+    expect(latest().payload).toMatchObject({ query: before });
+    emit({ type: "operation.failed", payload: {
+      operation: "query", code: "QUERY_FAILED", message: "读取失败",
+      windowRequestId: (latest().payload as TableQueryRequestedPayload).windowRequestId,
+    } });
+    await flushPromises();
+    expect(wrapper.getComponent(GridHost).props("suspendRows")).toBe(true);
+    expect(wrapper.get(".reference-actions").text()).toContain("读取失败");
+    await wrapper.get(".reference-actions button").trigger("click");
+    await flushPromises();
+    const retry = latest();
+    expect(retry.payload).toMatchObject({ query: before, includeEditSchema: true });
+    await search("最新");
+    const newer = latest();
+    expect(newer.payload).toMatchObject({ query: { keyword: "最新" }, includeEditSchema: true });
+    expect(newer.requestId).not.toBe(retry.requestId);
+    const page = {
+      table: "customers", columns, revision, mode: "remote", offset: 0, limit: 500, totalRows: 2,
+      editSchema: { table: "customers", schemaRevision: "s", columns: [] },
+    };
+    emit({ type: "table.pageLoaded", requestId: newer.requestId, payload: {
+      ...page, rows: [], filteredRows: 0,
+    } });
+    await flushPromises();
+    emit({ type: "table.pageLoaded", requestId: retry.requestId, payload: {
+      ...page, rows: [{ rowKey: "ordinary-row", name: "普通记录" }], filteredRows: 1,
+    } });
+    await flushPromises();
+    expect(useViewQueryStore().search).toBe("最新");
+    expect(wrapper.getComponent(GridHost).props("suspendRows")).toBe(false);
+    expect(wrapper.get('[data-testid="table-summary"]').text()).toBe("命中 0 行 · 全表 2 行");
+    expect(useTableStore().allRows).toEqual([]);
   });
 
   it("cannot page or link the previous result while its replacement is pending", async () => {

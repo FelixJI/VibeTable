@@ -1136,9 +1136,21 @@ function returnToResults(source: RecordFileSource): void {
   }
   if (table !== workspace.currentTable) onSelect(table);
   else ui.navigate("tables");
+  // The search used to choose a record can still be on screen, even when
+  // the controls already show the original conditions. Retain an earlier
+  // session guard and leave a confirmed round trip (including scroll) alone.
+  function waitForResults(): void {
+    if (awaitingInitialFilter.value) return;
+    ordinaryRequest.value = {
+      table, initial: true, load: tableStore.loadGeneration, page: tableStore.pageGeneration, moreGroups: false,
+    };
+    gridHost.value?.clearCellSelection();
+    clearRecordSelection();
+  }
+  if (pendingOrdinaryPage.value) waitForResults();
   void presetViewController.restoreQuery(table, {
     ...source.ordering, keyword: source.scope.keyword, filters: source.scope.filters,
-  });
+  }, waitForResults);
 }
 
 const recordDocumentsEnabled = computed(() => !!workspace.currentTable && !!recordLinkScope.value

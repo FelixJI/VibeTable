@@ -107,7 +107,7 @@ export interface PresetViewController {
   readonly canLocateRecord: ComputedRef<boolean>;
   readonly frozenFields: ComputedRef<readonly string[]>;
   restoreGrid(): Promise<void>;
-  restoreQuery(collection: string, query: TableQuery): Promise<void>;
+  restoreQuery(collection: string, query: TableQuery, beforeReplace?: () => void): Promise<void>;
   flush(): Promise<void>;
   readonly activeView: ComputedRef<PresetView | null>;
   readonly activeKind: ComputedRef<NonNullable<PresetView["kind"]>>;
@@ -141,11 +141,12 @@ export interface PresetViewDependencies {
 export function createPresetViewController(
   dependencies: PresetViewDependencies,
 ): PresetViewController {
-  const pendingView = ref<PresetView | null>(null);
+  type ViewOptions = { requested?: boolean; saveResult?: boolean };
+  const pendingView = ref<{ view: PresetView; saveResult: boolean } | null>(null);
   const presentedView = ref<PresetView | null>(null);
   const presentationError = ref("");
   const presentationQueryReady = ref(false);
-  let pendingRestore: { view: PresetView; local: GridState | null; requested?: boolean } | null = null;
+  let pendingRestore: ({ view: PresetView; local: GridState | null } & ViewOptions) | null = null;
   let initializing = true;
   let openingQuery: TableQuery | null = null;
   let forcedRemote = false;
@@ -281,17 +282,22 @@ export function createPresetViewController(
 
   async function restoreGrid(): Promise<void> {
     const grid = dependencies.grid.current.value;
-    const view = pendingView.value ?? presentedView.value;
+    const pending = pendingView.value;
+    const view = pending?.view ?? presentedView.value;
     if (!grid || grid.initialized === false || !view || initializing) return;
     const generation = loadGeneration;
     applying = true;
     try {
       await applyDataSourceView(grid, view, dependencies.table.schema ?? []);
       await nextTick();
-      if (generation === loadGeneration) pendingView.value = null;
+      if (generation !== loadGeneration || pending !== pendingView.value || grid !== dependencies.grid.current.value) return;
+      pendingView.value = null;
     } catch (error) {
       if (generation === loadGeneration) presentationError.value = error instanceof Error ? error.message : String(error);
     } finally { if (generation === loadGeneration) applying = false; }
+    // A temporary search was already persisted. Replace it only after this
+    // grid owns the restored layout, even if columns or the grid arrived late.
+    if (generation === loadGeneration && pending?.saveResult) savePresentation();
   }
 
   // Return to the authored conditions and ordering. Reuse the current
@@ -303,23 +309,25 @@ export function createPresetViewController(
     };
   }
 
-  async function restoreQuery(collection: string, query: TableQuery): Promise<void> {
+  async function restoreQuery(collection: string, query: TableQuery, beforeReplace?: () => void): Promise<void> {
     if (collection !== dependencies.workspace.currentTable) return;
     if (initializing) {
+      beforeReplace?.();
       openingQuery = query;
       return;
     }
     const fields = queryFields(query);
     // Preserve the scroll position on an ordinary round trip.
     if (JSON.stringify(fields) === JSON.stringify(queryFields(dependencies.query.toQuery()))) return;
-    await applyView({ ...captureCurrent(), ...fields });
+    beforeReplace?.();
+    await applyView({ ...captureCurrent(), ...fields }, { saveResult: true });
   }
 
   async function restoreLoaded(): Promise<void> {
     const schema = dependencies.table.schema;
     if (!schema || !pendingRestore) return;
     trackedSchemaFields = new Set(schema.map(column => column.name));
-    const { view: baseline, local, requested } = pendingRestore;
+    const { view: baseline, local, ...options } = pendingRestore;
     pendingRestore = null;
     const state = local ? reconcileState(local, schema) : null;
     const view: PresetView = state ? {
@@ -331,8 +339,8 @@ export function createPresetViewController(
     const query = openingQuery;
     openingQuery = null;
     initializing = false;
-    if (query) await applyView({ ...view, ...queryFields(query) });
-    else await applyView(view, requested);
+    if (query) await applyView({ ...view, ...queryFields(query) }, { saveResult: true });
+    else await applyView(view, options);
   }
 
   function requestAuthoritative(groupOffset = 0): void {
@@ -343,7 +351,7 @@ export function createPresetViewController(
     presentationQueryReady.value = true;
   }
 
-  async function applyView(view: PresetView, requested = false): Promise<void> {
+  async function applyView(view: PresetView, { requested = false, saveResult = false }: ViewOptions = {}): Promise<void> {
     const collection = dependencies.workspace.currentTable;
     if (!collection) return;
     // 带列布局的视图可能与当前 schema 脱节：用同一 reconcileState 语义
@@ -354,7 +362,7 @@ export function createPresetViewController(
     // 按空 visibleFields 捕获为全隐藏。所有视图等待 schema 后再应用。
     if (!schema) {
       const restart = !!presentedView.value && (dependencies.table.loading || !!dependencies.table.error);
-      pendingRestore = { view, local: null, requested: restart };
+      pendingRestore = { view, local: null, requested: restart, saveResult };
       if (restart) {
         // 旧刷新可能已失败。先按新视图读取，等该页带回真实列后再对齐布局。
         dependencies.query.replace(collection, view, []);
@@ -394,8 +402,9 @@ export function createPresetViewController(
     dependencies.query.replace(collection, view, schemaFields, schema);
     if (view.kind && view.kind !== "table") {
       pendingView.value = null;
+      if (saveResult) savePresentation();
     } else {
-      pendingView.value = view;
+      pendingView.value = { view, saveResult };
       await restoreGrid();
       if (generation !== loadGeneration || collection !== dependencies.workspace.currentTable) return;
     }
