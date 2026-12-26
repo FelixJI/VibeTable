@@ -268,14 +268,28 @@ public sealed class WorkspaceDocumentOsAdapter : IWorkspaceDocumentCommands, IDi
         }
         string? destination = await _filePicker.PickFileAsync(DocumentFilePickPurpose.ExportFolder, null, CancellationToken.None).ConfigureAwait(false);
         if (destination is null) return 0;
-        if (IsWithin(binding.Root, destination))
-            throw new DocumentFileOperationException("请选择工作区以外的导出目录。", "DOCUMENT_EXPORT_CONFLICT");
+        string directory = ValidateExportDirectory(binding.Root, destination);
         string[] paths = handles.Select(ResolveDragOutPath).ToArray();
         var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        if (paths.Any(path => !names.Add(Path.GetFileName(path)) || File.Exists(Path.Combine(destination, Path.GetFileName(path)))))
-            throw new DocumentFileOperationException("目标中存在同名文件，请分开导出或选择其他文件夹。", "DOCUMENT_EXPORT_CONFLICT");
-        foreach (string path in paths)
-            File.Copy(path, Path.Combine(destination, Path.GetFileName(path)), overwrite: false);
+        if (paths.Any(path => !names.Add(Path.GetFileName(path))))
+            throw new DocumentFileOperationException(
+                "所选文件中有同名项，请分开导出。", "DOCUMENT_EXPORT_DUPLICATE");
+        if (names.Any(name => Path.Exists(Path.Combine(directory, name))))
+            throw new DocumentFileOperationException(
+                "目标中已有同名文件或文件夹，请选择其他文件夹。", "DOCUMENT_EXPORT_OCCUPIED");
+
+        // A target can still arrive after preflight. Never overwrite or remove
+        // files in the user's folder, including copies already handed off.
+        try
+        {
+            foreach (string path in paths)
+                File.Copy(path, Path.Combine(directory, Path.GetFileName(path)), overwrite: false);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            throw new DocumentFileOperationException(
+                "导出中断，部分文件可能已写入。请先核对目标文件夹。", "DOCUMENT_EXPORT_INTERRUPTED");
+        }
         return paths.Length;
     }
 

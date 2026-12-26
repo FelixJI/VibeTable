@@ -10,7 +10,7 @@ import { useWorkspaceSessionStore } from "@/stores/workspaceSessionStore";
 // DocumentBrowseRequestController.TransferAsync accepts at most 500 handles per request.
 export const MAX_TRANSFER_FILES = 500;
 export type Transfer = "copy" | "cut" | "export" | "paste";
-type Operation = "transfer" | "createFolder" | "rename" | "move";
+type Operation = "transfer" | "export" | "createFolder" | "rename" | "move";
 
 export interface MovePlan {
   readonly folder: string;
@@ -25,6 +25,19 @@ export function isMoveSourceInvalid(error: unknown): boolean {
 
 function transferError(error: unknown, context: Operation): string {
   const code = error instanceof Error && "code" in error ? error.code : "";
+  if (context === "export") {
+    switch (code) {
+      case "DOCUMENT_EXPORT_DUPLICATE": return t("files.transfer.exportDuplicate");
+      case "DOCUMENT_EXPORT_OCCUPIED": return t("files.transfer.exportOccupied");
+      case "DOCUMENT_EXPORT_CONFLICT": return t("files.transfer.exportConflict");
+      case "DOCUMENT_EXPORT_INTERRUPTED": return t("files.transfer.exportInterrupted");
+      case "DOCUMENT_MISSING":
+      case "DOCUMENT_HANDLE_INVALID":
+      case "DOCUMENT_CAPABILITY_DENIED":
+      case "DOCUMENT_SESSION_STALE": return t("files.transfer.exportSourceUnavailable");
+      default: return t("files.transfer.exportUnknown");
+    }
+  }
   if (context === "createFolder") {
     if (code === "filehistory.path_conflict") return t("files.folder.nameConflict");
     if (code === "filehistory.path_invalid") return t("files.folder.invalidName");
@@ -126,7 +139,10 @@ export function useFileTransfers(blocked: () => boolean) {
   ): Promise<void> {
     if (transferBusy.value || blocked() || (movePlan.value && context !== "move")) return;
     const epoch = owner;
-    const feedback = { createFolder: folderFailure, rename: renameError, transfer: transferMessage, move: moveError }[context];
+    const feedback = {
+      createFolder: folderFailure, rename: renameError,
+      transfer: transferMessage, export: transferMessage, move: moveError,
+    }[context];
     transferBusy.value = true;
     feedback.value = "";
     try {
@@ -389,8 +405,12 @@ export function useFileTransfers(blocked: () => boolean) {
       const result = await bridge.request("document.transferRequested", { action, handles, folder: destination });
       if (!current()) return;
       const count = transferCount(result);
+      if (action === "export" && count > 0 && count !== handles.length) {
+        transferMessage.value = t("files.transfer.exportUnknown");
+        return;
+      }
       if (count) transferMessage.value = t(`files.transfer.${action}Done`, { count });
-    });
+    }, action === "export" ? "export" : "transfer");
   }
 
   function openWith(entryHandle: string): void {
