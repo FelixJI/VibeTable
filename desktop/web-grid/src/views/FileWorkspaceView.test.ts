@@ -1222,6 +1222,94 @@ describe("FileWorkspaceView", () => {
     } finally { wrapper.unmount(); }
   });
 
+  it.each([
+    ["review", "cut"], ["review", "copy"], ["review", "menu"], ["review", "select only"],
+    ["paste", "cut"], ["paste", "late failure"],
+  ])("keeps the right cut while checking ownership for %s (%s)", async (stage, action) => {
+    const { wrapper, clipboard, shortcut, moves } = await cutBatch(["东/一.txt", "西/二.txt", "北/三.txt"]);
+    try {
+      let resolve!: (value: { count: number }) => void;
+      let reject!: (error: Error) => void;
+      const check = new Promise<{ count: number }>((ok, fail) => { resolve = ok; reject = fail; });
+      clipboard.mockReturnValueOnce(check);
+      if (stage === "paste") await shortcut("v");
+      else await wrapper.get('[data-testid="file-move-review"]').trigger("click");
+      expect(clipboard.mock.calls.at(-1)?.[1]).toEqual({ action: "checkCut", handles: [] });
+
+      const store = useDocumentWorkspaceStore();
+      store.setEntries([entry({
+        documentId: "other", entryHandle: "another", displayName: "其他.txt", relativePath: "其他.txt",
+        effectiveRevisionId: "rev-other", capabilities: ["unlink", "dragOut"],
+      })]);
+      await flushPromises();
+      const other = wrapper.get('[data-testid="document-row-another"]');
+      await other.trigger("click");
+      if (action === "menu") {
+        await other.trigger("contextmenu", { clientX: 20, clientY: 30 });
+        await flushPromises();
+        await contextMenuItem("剪切").trigger("click");
+      } else if (action !== "select only") {
+        await shortcut(action === "copy" ? "c" : "x");
+      }
+      if (action === "late failure") reject(Error("late check"));
+      else resolve({ count: 1 });
+      await flushPromises();
+      expect(clipboard).toHaveBeenCalledTimes(2);
+      expect(moves()).toHaveLength(0);
+      const dialog = document.querySelector('[data-testid="file-move-dialog"]');
+      if (action === "select only") {
+        expect(dialog?.textContent).toContain("东/一.txt");
+        expect(dialog?.textContent).not.toContain("其他.txt");
+        return;
+      }
+      expect(dialog).toBeNull();
+      expect(wrapper.find('[data-testid="file-move-review"]').exists()).toBe(false);
+      expect(wrapper.text()).toContain("重新剪切");
+      await shortcut("v");
+      await flushPromises();
+      expect(clipboard.mock.calls.at(-1)?.[1]).toMatchObject({ action: "paste" });
+      expect(moves()).toHaveLength(0);
+    } finally { wrapper.unmount(); }
+  });
+
+  it("keeps the result of a move already sent when another cut is attempted", async () => {
+    const { wrapper, clipboard, shortcut, request, moves } = await cutBatch(["东/一.txt", "西/二.txt", "北/三.txt"]);
+    try {
+      let finish!: (value: { count: number }) => void;
+      request.mockReturnValueOnce(new Promise(r => { finish = r; }));
+      await shortcut("v");
+      await flushPromises();
+      expect(moves()).toHaveLength(1);
+      await shortcut("x");
+      finish({ count: 3 });
+      await flushPromises();
+      expect(clipboard).toHaveBeenCalledTimes(2);
+      expect(wrapper.text()).toContain("已移动 3 项");
+      expect(wrapper.find('[data-testid="file-move-review"]').exists()).toBe(false);
+    } finally { wrapper.unmount(); }
+  });
+
+  it("explains an occupied destination folder and keeps the cut for another folder", async () => {
+    const { wrapper, request, shortcut, dialog, submit, moves } = await cutBatch(["东/一.txt", "西/二.txt", "北/三.txt"]);
+    try {
+      const occupied = Object.assign(Error("internal"), { code: "filehistory.path_conflict" });
+      request.mockRejectedValueOnce(occupied).mockRejectedValueOnce(occupied);
+      await shortcut("v");
+      await flushPromises();
+      expect(submit().element.disabled).toBe(true);
+      expect(dialog().get('[role="alert"]').text()).toMatch(/目标目录.*占用.*取消.*其他目录/);
+      const first = moves()[0]![0].params;
+      document.querySelector<HTMLButtonElement>('[data-testid="file-move-cancel"]')!.click();
+      await flushPromises();
+      wrapper.findAllComponents(NSelect).find(s => s.classes().includes("destination-folder"))!.vm.$emit("update:value", "");
+      await flushPromises();
+      await shortcut("v");
+      await flushPromises();
+      expect(moves().map(([q]) => q.params)).toEqual([first, { ...first, folder: "" }]);
+      expect(wrapper.text()).toContain("已移动 3 项");
+    } finally { wrapper.unmount(); }
+  });
+
   it.each(["shortcut", "context menu", "copy", "only select", "repeat"])(
     "handles another selection while the first cut is waiting (%s)", async action => {
       const session = useWorkspaceSessionStore();

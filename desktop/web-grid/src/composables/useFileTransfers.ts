@@ -271,9 +271,8 @@ export function useFileTransfers(blocked: () => boolean) {
       plan.folder === folder.value && session.writable && session.fileHistoryEnabled && !blocked();
     if (!matches()) return;
     void run(async current => {
-      const result = await useHostBridge().request("document.transferRequested", { action: "checkCut", handles: [] });
-      if (!current() || !matches()) return;
-      const owned = transferCount(result);
+      const owned = await cutRequest(plan.entries);
+      if (owned === null || !current() || !matches()) return;
       if (owned === 0) {
         clearCut();
         transferMessage.value = t("files.move.clipboardChanged");
@@ -296,28 +295,40 @@ export function useFileTransfers(blocked: () => boolean) {
         : []);
   }
 
-  async function requestCut(handles: string[], current: () => boolean): Promise<void> {
-    const entries = cutSelection(handles);
-    if (!session.writable || entries.length !== handles.length) return selectionExpired();
+  // Both the initial cut and a later ownership check can be superseded.
+  // Stop tracking before organize: once sent, the move must keep its receipt.
+  async function cutRequest(
+    entries: readonly FileMoveEntry[], handles?: string[],
+  ): Promise<number | null> {
     pendingCut = entries;
     try {
-      const result = await useHostBridge().request("document.transferRequested", { action: "cut", handles });
-      if (!current() || pendingCut !== entries || !session.writable) return;
-      if (transferCount(result) !== entries.length) return selectionExpired();
-      cutEntries.value = entries;
-      transferMessage.value = t("files.transfer.cutDone", { count: entries.length });
+      const result = await useHostBridge().request("document.transferRequested", handles
+        ? { action: "cut", handles }
+        : { action: "checkCut", handles: [] });
+      return pendingCut === entries ? transferCount(result) : null;
     } catch (error) {
       if (pendingCut === entries) throw error;
+      return null;
     } finally {
       if (pendingCut === entries) pendingCut = null;
     }
+  }
+
+  async function requestCut(handles: string[], current: () => boolean): Promise<void> {
+    const entries = cutSelection(handles);
+    if (!session.writable || entries.length !== handles.length) return selectionExpired();
+    const count = await cutRequest(entries, handles);
+    if (!current() || count === null || !session.writable) return;
+    if (count !== entries.length) return selectionExpired();
+    cutEntries.value = entries;
+    transferMessage.value = t("files.transfer.cutDone", { count: entries.length });
   }
 
   function transfer(action: Transfer, entry?: DocumentEntry): void {
     const handles = action === "paste" ? [] : entry && !store.selectedHandles.includes(entry.entryHandle)
       ? [entry.entryHandle] : [...store.selectedHandles];
     if (action !== "paste" && !handles.length) return;
-    // A shortcut or context menu can replace a cut before its acknowledgement.
+    // A shortcut or context menu can replace a cut while the host is checking it.
     // Never queue a later clipboard write or arm the superseded selection.
     if (pendingCut && (action === "cut" || action === "copy")) {
       const next = action === "cut" ? cutSelection(handles) : [];
@@ -338,9 +349,8 @@ export function useFileTransfers(blocked: () => boolean) {
       const bridge = useHostBridge();
       if (action === "paste" && cutEntries.value.length) {
         const pending = cutEntries.value;
-        const result = await bridge.request("document.transferRequested", { action: "checkCut", handles: [] });
-        if (!current() || pending !== cutEntries.value || blocked() || destination !== folder.value) return;
-        const owned = transferCount(result);
+        const owned = await cutRequest(pending);
+        if (owned === null || !current() || pending !== cutEntries.value || blocked() || destination !== folder.value) return;
         if (owned === 1) {
           if (!session.writable) return selectionExpired();
           const names = pending.map(item => basenameOf(item.expectedPath));
