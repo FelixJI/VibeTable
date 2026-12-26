@@ -233,7 +233,7 @@ def _generate_python(definitions: list[tuple[str, JsonObject]]) -> str:
             prefix = f"    {_snake(field)}: "
             if len(prefix) + len(annotation) <= 100:
                 lines.append(prefix + annotation)
-            elif annotation.startswith("Literal["):
+            elif annotation.startswith("Literal[") and annotation.endswith("]"):
                 values = annotation[len("Literal[") : -1].split(", ")
                 lines.append(prefix + "Literal[")
                 lines.extend(f"        {value}," for value in values)

@@ -27,6 +27,7 @@ const props = defineProps<{
   requestedRevisionId?: string | null;
   revisionTree?: FileRevisionTreeProjection | null;
   referencePage?: ReferencePageAnchor | null;
+  referencePending?: boolean;
   historyLoading?: boolean;
   historyReadFailed?: boolean;
   diffPhase?: DocumentDiffPhase;
@@ -197,7 +198,7 @@ async function moveTab(event: KeyboardEvent, currentTab: InspectorTab): Promise<
             @click="toggleReferences">{{ t("recordLinks.references") }}</NButton>
           <NButton v-if="canChooseRecord && !readOnly" size="tiny" type="primary" secondary
             data-testid="document-reference-add"
-            @click="emit('chooseRecord', { workspaceScope, documentId: entry.documentId, linkId: null, offset: referenceList?.offset ?? 0 })">
+            @click="emit('chooseRecord', { workspaceScope, documentId: entry.documentId, linkId: null, ...(referenceList?.position ?? { offset: 0 }) })">
             {{ t("recordLinks.chooseRecord") }}
           </NButton>
           <NButton size="tiny" data-testid="material-groups-toggle" aria-haspopup="dialog" :aria-expanded="!!materialAnchor"
@@ -207,7 +208,7 @@ async function moveTab(event: KeyboardEvent, currentTab: InspectorTab): Promise<
     </header>
     <DocumentReferences v-if="referencesExpanded && workspaceScope && referenceDocumentId" ref="referenceList"
       :key="workspaceScope" :entry="entry" :revision-tree="revisionTree" :workspace-scope="workspaceScope"
-      :document-id="referenceDocumentId" :reference-page="referencesPage"
+      :document-id="referenceDocumentId" :reference-page="referencesPage" :pending="referencePending"
       @reference-settled="emit('referenceSettled', $event)"
       @locate-record="(tableId, recordId, anchor) => emit('locateRecord', tableId, recordId, anchor)" />
 

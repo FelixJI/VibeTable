@@ -92,6 +92,23 @@ public sealed class ProductDataRpcRegistryTests
     }
 
     [TestMethod]
+    public void VersionScopeOnlyNarrowsBusinessReferences()
+    {
+        Assert.IsTrue(ProductDataRpcRegistry.TryGet("recordDocumentLink.listByDocument", out var links));
+        Assert.IsTrue(ProductDataRpcRegistry.TryGet("materialGroup.listByDocument", out var materials));
+        foreach (string? versionScope in new string?[] { null, "all", "follow", "pinned", "fixed", "" })
+        {
+            var payload = JsonSerializer.SerializeToElement(new { documentId = "original", offset = 0, limit = 20, versionScope });
+            Assert.AreEqual(versionScope is null or "all" or "follow" or "pinned", links.IsValidPayload(payload));
+            Assert.IsFalse(materials.IsValidPayload(payload));
+        }
+        Assert.IsFalse(links.IsValidPayload(JsonSerializer.SerializeToElement(
+            new { documentId = "original", offset = 0, limit = 20, versionScope = "follow", extra = true })));
+        Assert.IsFalse(links.IsValidPayload(JsonSerializer.SerializeToElement(
+            new { documentId = "original", offset = 0, limit = 20, versionScope = 1 })));
+    }
+
+    [TestMethod]
     public void MaterialGroupPinsDistinctRevisionsAndRequiresConfirmationOnlyForSeparateSignedEvidence()
     {
         Assert.IsTrue(ProductDataRpcRegistry.TryGet("materialGroup.commit", out var commit));

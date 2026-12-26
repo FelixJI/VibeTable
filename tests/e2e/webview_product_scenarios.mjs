@@ -10173,11 +10173,17 @@ async function checkLinkedVersions(page, recorder, runtime, document, pinned, fo
   const observe = async (card, bytes, fixed) => {
     const operationId = crypto.randomUUID();
     await fs.writeFile(control("document-open-arm.txt"), operationId, "utf8");
+    // The test host replaces the previous receipt before replying. On Windows
+    // even a reader of that old receipt can prevent the replacement.
+    await beginBridgeMessageCapture(page, ["document.actionCompleted", "operation.failed"]);
     await card.getByTestId("content-link-open-content").click();
-    const observed = await waitForJsonFile(control("document-open-result.json"),
-      (result) => result?.operationId === operationId);
+    const reply = await waitForCapturedBridgeMessage(page, 30_000);
+    if (reply.type !== "document.actionCompleted" || reply.payload?.action !== "open") {
+      throw new Error(`Linked document open failed: ${JSON.stringify(reply)}`);
+    }
+    const observed = JSON.parse(await fs.readFile(control("document-open-result.json"), "utf8"));
     recorder.check(fixed ? "pinned evidence opens the immutable original bytes" : "following evidence opens the effective bytes",
-      observed.action === "open" && observed.readOnly === true
+      observed.operationId === operationId && observed.action === "open" && observed.readOnly === true
         && Buffer.from(observed.bytesBase64, "base64").equals(bytes),
       { fixed, readOnly: observed.readOnly, expectedLength: bytes.length });
   };

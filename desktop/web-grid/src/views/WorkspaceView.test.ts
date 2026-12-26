@@ -6042,7 +6042,7 @@ describe("WorkspaceView", () => {
     await flushPromises();
     await wrapper.get('[data-testid="document-references-toggle"]').trigger("click");
     const references = posted.find(message => message.type === "recordDocumentLink.listByDocument")!;
-    expect(references.payload).toEqual({ documentId, offset: 0, limit: 20 });
+    expect(references.payload).toEqual({ documentId, offset: 0, limit: 20, versionScope: "all" });
     emit({ type: references.type, requestId: references.requestId, payload: empty ? { total: 0, items: [] } : { total: 1, items: [{
       link: { contractVersion: "1.0", linkId: "linked-customer", tableId: "customers", recordId: "target-row", documentId, role: "source", order: 0 },
       revision: "link-rev", recordAvailable: true,
@@ -6522,6 +6522,54 @@ describe("WorkspaceView", () => {
     await flushPromises();
     expect(confirm.attributes("disabled")).toBeUndefined();
     expect(wrapper.get('[data-testid="table-summary"]').text()).toBe("命中 1 行 · 全表 1001 行");
+  });
+
+  it.each(["cancel", "follow", "pinned"])("returns from adding to a pinned list (%s)", async action => {
+    const { wrapper, documentId, posted, emit } = await showFileReferences("customers", true, true);
+    const original = useDocumentWorkspaceStore().primaryEntry!;
+    const last = (type: string) => posted.filter(item => item.type === type).at(-1)!;
+    const reply = (type: string, payload: unknown, response = type) =>
+      emit({ type: response, requestId: last(type).requestId, payload });
+    const read = "recordDocumentLink.listByDocument";
+    const pin = "12345678-1234-4123-8123-111111111111";
+    const empty = { total: 0, items: [], recordCount: 0, followCount: 0, pinnedCount: 0, followRecordCount: 0, pinnedRecordCount: 0 };
+    const click = async (testId: string) => {
+      await wrapper.get(`[data-testid="${testId}"]`).trigger("click");
+      await flushPromises();
+    };
+    await click("document-references-refresh");
+    reply(read, empty);
+    await flushPromises();
+    await click("reference-scope-pinned");
+    expect(last(read).payload).toMatchObject({ versionScope: "pinned" });
+    reply(read, empty);
+    await flushPromises();
+    await click("document-reference-add");
+    const link = { contractVersion: "1.0", linkId: "new-use", tableId: "customers", recordId: "ordinary-row",
+      documentId, role: "reference", revisionId: action === "pinned" ? pin : null, order: 0 };
+    if (action === "cancel") await click("file-record-cancel");
+    else {
+      wrapper.getComponent(GridHost).vm.$emit("selectionChange", { scope: "cell", rowKey: "ordinary-row", field: "name" });
+      await flushPromises();
+      await click("file-record-confirm");
+      wrapper.getComponent(ContentRecordPanel).vm.$emit("linked", { link, revision: "saved" });
+      await flushPromises();
+    }
+    expect(useUiStore().activeView).toBe("files");
+    reply("document.listRequested", { entries: [original], nextCursor: null, topologyRevision: 1 }, "document.listLoaded");
+    await flushPromises();
+    const following = action === "follow";
+    expect(last(read).payload).toEqual({ documentId, offset: 0, limit: 20, versionScope: following ? "all" : "pinned" });
+    const observed = following ? { followCount: 1, followRecordCount: 1 } : { pinnedCount: 1, pinnedRecordCount: 1 };
+    reply(read, action === "cancel" ? empty : {
+      ...empty, ...observed, recordCount: 1, items: [{ link, revision: "saved", recordAvailable: true }], total: 1,
+    });
+    await flushPromises();
+    expect(wrapper.get('[aria-pressed="true"][data-testid^="reference-scope-"]').attributes("data-testid"))
+      .toBe(following ? "reference-scope-all" : "reference-scope-pinned");
+    const marked = wrapper.find('[data-testid="document-reference"][aria-current="true"]');
+    if (action === "cancel") expect(marked.exists()).toBe(false);
+    else expect(marked.attributes("data-link-id")).toBe(link.linkId);
   });
 
   it("starts from the one highlighted file after Ctrl toggling a lookalike", async () => {
@@ -7296,7 +7344,7 @@ describe("WorkspaceView", () => {
       await flushPromises();
       expect(files.primaryHandle).toBe("fresh");
       expect(links()).toHaveLength(linkReads + 1);
-      expect(links().at(-1)!.payload).toEqual({ documentId: previous.documentId, offset: 0, limit: 20 });
+      expect(links().at(-1)!.payload).toEqual({ documentId: previous.documentId, offset: 0, limit: 20, versionScope: "all" });
       emit({ type: "recordDocumentLink.listByDocument", requestId: links().at(-1)!.requestId, payload: { total: 0, items: [] } });
       await flushPromises();
       expect(wrapper.find('[data-testid="document-reference-moved"]').exists()).toBe(true);

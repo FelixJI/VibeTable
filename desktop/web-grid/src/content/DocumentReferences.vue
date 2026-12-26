@@ -5,9 +5,10 @@ import type { RecordDocumentReference } from "@/contracts/generated/workbench";
 import { t } from "@/i18n";
 import type { FileRevisionTreeProjection } from "@/contracts/workspaceV2Bridge";
 import type { DocumentEntry } from "@/stores/documentWorkspaceStore";
-import type { ReferencePageAnchor } from "./documentReferenceNavigation";
+import type { ReferencePageAnchor, ReferenceVersionScope } from "./documentReferenceNavigation";
+import { referenceImpact, sameReferenceImpact } from "./referenceImpact";
 import { useContentModelService } from "./contentModelService";
-import { hasFollowMimeMismatch, linkVersions, supportsLinkContent } from "./linkVersions";
+import { hasFollowMimeMismatch, hasRevisionGrant, linkVersions, supportsLinkContent } from "./linkVersions";
 
 const props = defineProps<{
   documentId: string;
@@ -15,6 +16,7 @@ const props = defineProps<{
   workspaceScope: string;
   revisionTree?: FileRevisionTreeProjection | null;
   referencePage?: ReferencePageAnchor | null;
+  pending?: boolean;
 }>();
 const emit = defineEmits<{
   locateRecord: [tableId: string, recordId: string, anchor: ReferencePageAnchor];
@@ -23,7 +25,20 @@ const emit = defineEmits<{
 const service = useContentModelService();
 const pageSize = 20;
 const offset = ref(0);
-defineExpose({ offset });
+const versionScope = ref<ReferenceVersionScope>();
+const position = computed(() => versionScope.value
+  ? { offset: offset.value, versionScope: versionScope.value }
+  : { offset: offset.value });
+defineExpose({ position });
+const impact = shallowRef<ReturnType<typeof referenceImpact>>(null);
+const scopes = ["all", "follow", "pinned"] as const;
+const showScopes = ref(false);
+function selectScope(scope: typeof scopes[number]): void {
+  const next = scope === "all" ? undefined : scope;
+  if (next === versionScope.value) return;
+  versionScope.value = next;
+  void readPage(0);
+}
 const total = ref(0);
 const items = shallowRef<readonly RecordDocumentReference[]>([]);
 const versions = computed(() => linkVersions(items.value, () => props.entry ?? undefined, () => props.revisionTree));
@@ -33,6 +48,7 @@ const failure = ref<string | null>(null);
 // both, so manual paging never replays the mark or the notice.
 const currentLinkId = ref<string | null>(null);
 const moved = ref(false);
+const expired = shallowRef<{ linkId: string; useChanged: boolean } | null>(null);
 const section = ref<HTMLElement | null>(null);
 let generation = 0;
 let appliedAnchor: ReferencePageAnchor | null = null;
@@ -44,7 +60,7 @@ function anchorOffset(value: number): number {
 }
 
 function pageAnchor({ linkId, tableId, recordId }: RecordDocumentReference["link"]): ReferencePageAnchor {
-  return { workspaceScope: props.workspaceScope, documentId: props.documentId, linkId, tableId, recordId, offset: offset.value };
+  return { workspaceScope: props.workspaceScope, documentId: props.documentId, linkId, tableId, recordId, ...position.value };
 }
 
 // The names are a read-time plain-text projection. Blank or malformed values
@@ -71,9 +87,52 @@ const rows = computed(() => items.value.map(item => {
   };
 }));
 
+const opening = shallowRef<{ item: RecordDocumentReference } | null>(null);
+const openFailure = shallowRef<{ item: RecordDocumentReference; message: string } | null>(null);
+
+function retireOpen(): void {
+  opening.value = null;
+  openFailure.value = null;
+}
+
+watch([() => props.pending, () => props.entry?.entryHandle, () => props.entry?.effectiveRevisionId],
+  retireOpen, { flush: "sync" });
+
+async function openReference(item: RecordDocumentReference, index: number): Promise<void> {
+  const entry = props.entry;
+  if (!entry || props.pending || loading.value || opening.value || expired.value || item.recordAvailable !== true) return;
+  const request = generation;
+  const ticket = { item };
+  const current = () => request === generation && opening.value === ticket;
+  opening.value = ticket;
+  openFailure.value = null;
+  try {
+    await service.openReference(item, entry, offset.value + index, versionScope.value ?? "all", current, page => {
+      if (page && sameReferenceImpact(page, total.value, impact.value)) return;
+      // Drop the entire stale snapshot. Retain only the scope and offset for
+      // explicit refresh, and the ID to associate any open error with its use.
+      expired.value = { linkId: item.link.linkId, useChanged: page === null };
+      items.value = [];
+      total.value = 0;
+      impact.value = null;
+      currentLinkId.value = null;
+      moved.value = false;
+    });
+  } catch (error) {
+    if (!current()) return;
+    const hint = t(item.link.revisionId == null ? "recordLinks.openFailed" : "recordLinks.openPinnedFailed");
+    openFailure.value = { item, message: `${hint} ${error instanceof Error ? error.message : String(error)}` };
+  } finally {
+    if (current()) opening.value = null;
+  }
+}
+
 async function readPage(nextOffset: number, anchor?: ReferencePageAnchor): Promise<void> {
   const request = ++generation;
+  retireOpen();
   loading.value = true;
+  expired.value = null;
+  impact.value = null;
   failure.value = null;
   offset.value = nextOffset;
   currentLinkId.value = null;
@@ -81,7 +140,10 @@ async function readPage(nextOffset: number, anchor?: ReferencePageAnchor): Promi
   let loaded = false;
   try {
     const documentId = props.documentId;
-    const load = (start: number) => service.listLinksByDocument({ documentId, offset: start, limit: pageSize });
+    const scope = versionScope.value;
+    const load = (start: number) => service.listLinksByDocument({
+      documentId, offset: start, limit: pageSize, versionScope: scope ?? "all",
+    });
     let page = await load(nextOffset);
     if (request !== generation) return;
     if (anchor?.linkId && anchor.locateCreated) {
@@ -108,6 +170,8 @@ async function readPage(nextOffset: number, anchor?: ReferencePageAnchor): Promi
       await readPage(Math.max(0, Math.floor((page.total - 1) / pageSize) * pageSize), anchor);
       return;
     }
+    impact.value = referenceImpact(page, scope);
+    showScopes.value = impact.value !== null;
     items.value = page.items;
     total.value = page.total;
     loaded = true;
@@ -149,7 +213,7 @@ watch([section, currentLinkId], ([container, linkId]) => {
   // Scroll only the list container so the row is visible; focus stays put.
   const bounds = container.getBoundingClientRect();
   const target = row.getBoundingClientRect();
-  if (target.top < bounds.top) container.scrollTop += target.top - bounds.top;
+  if (target.top < bounds.top || target.height > bounds.height) container.scrollTop += target.top - bounds.top;
   else if (target.bottom > bounds.bottom) container.scrollTop += target.bottom - bounds.bottom;
 }, { flush: "post" });
 
@@ -160,29 +224,56 @@ watch([() => props.workspaceScope, () => props.documentId], () => { generation +
 watch([() => props.workspaceScope, () => props.documentId, () => props.referencePage], () => {
   items.value = [];
   total.value = 0;
+  showScopes.value = false;
   const anchor = props.referencePage;
   if (anchor && anchor !== appliedAnchor && anchor.workspaceScope === props.workspaceScope && anchor.documentId === props.documentId) {
     appliedAnchor = anchor;
+    versionScope.value = anchor.versionScope;
     void readPage(anchorOffset(anchor.offset), anchor);
     return;
   }
+  versionScope.value = undefined;
   void readPage(0);
 }, { immediate: true });
 onBeforeUnmount(() => { generation += 1; });
 </script>
 
 <template>
-  <section v-if="entry" ref="section" class="document-references" :aria-label="t('recordLinks.references')" data-testid="document-references">
-    <p v-if="moved" role="status" class="reference-moved" data-testid="document-reference-moved">{{ t("recordLinks.referenceMoved") }}</p>
-    <p v-if="loading" role="status">{{ t("recordLinks.loading") }}</p>
-    <p v-else-if="failure" role="alert" data-testid="document-references-error">{{ t("recordLinks.readFailed") }} {{ failure }}</p>
-    <p v-else-if="total === 0" data-testid="document-references-empty">{{ t("recordLinks.noReferences") }}</p>
-    <template v-else>
-      <p role="status" data-testid="document-references-count">
+  <section v-if="entry" class="document-references" :aria-label="t('recordLinks.references')" data-testid="document-references">
+    <div v-if="showScopes || versionScope" class="reference-scopes" role="group" :aria-label="t('recordLinks.versionScope')">
+      <button v-for="scope in scopes" :key="scope" type="button" :data-testid="'reference-scope-' + scope"
+        :aria-pressed="scope === (versionScope ?? 'all')" @click="selectScope(scope)">
+        {{ t(`recordLinks.scope.${scope}`) }} <b v-if="impact">{{ impact[scope] }}</b>
+      </button>
+    </div>
+    <p v-if="impact" class="reference-impact" data-testid="reference-impact" role="status">
+      {{ versionScope === "follow" ? t("recordLinks.impactFollow", { count: impact.followRecordCount })
+        : versionScope === "pinned" ? t("recordLinks.impactPinned", { count: impact.pinnedRecordCount })
+        : t("recordLinks.impactAll", { count: impact.recordCount, follow: impact.followRecordCount }) }}
+    </p>
+    <div class="reference-pager">
+      <span v-if="!failure && !loading && total" role="status" data-testid="document-references-count">
         {{ t("recordLinks.range", { first: offset + 1, last: offset + items.length, total }) }}
+      </span>
+      <NButton v-if="offset > 0 && !expired" size="tiny" data-testid="document-references-prev" :disabled="loading"
+        @click="readPage(Math.max(0, offset - pageSize))">{{ t("recordLinks.previous") }}</NButton>
+      <NButton v-if="offset + pageSize < total" size="tiny" data-testid="document-references-next" :disabled="loading"
+        @click="readPage(offset + pageSize)">{{ t("recordLinks.next") }}</NButton>
+      <NButton size="tiny" data-testid="document-references-refresh" :disabled="loading" @click="readPage(offset)">{{ t("recordLinks.refresh") }}</NButton>
+    </div>
+    <div ref="section" class="reference-list" data-testid="reference-list">
+      <p v-if="moved" role="status" class="reference-moved" data-testid="document-reference-moved">{{ t("recordLinks.referenceMoved") }}</p>
+      <p v-if="loading" role="status">{{ t("recordLinks.loading") }}</p>
+      <p v-else-if="failure" role="alert" data-testid="document-references-error">{{ t("recordLinks.readFailed") }} {{ failure }}</p>
+      <div v-else-if="expired" data-testid="document-reference" :data-link-id="expired.linkId">
+        <p v-if="openFailure" class="open-failure" data-testid="document-reference-open-error" role="alert">{{ openFailure.message }}</p>
+        <p v-if="!expired.useChanged || !openFailure" class="reference-moved" role="status">{{ t("recordLinks.referencesOutdated") }}</p>
+      </div>
+      <p v-else-if="total === 0" data-testid="document-references-empty">
+        {{ versionScope === "follow" ? t("recordLinks.noFollow") : versionScope === "pinned" ? t("recordLinks.noPinned") : t("recordLinks.noReferences") }}
       </p>
-      <ul>
-        <li v-for="row in rows" :key="row.item.link.linkId" data-testid="document-reference"
+      <ul v-else>
+        <li v-for="(row, index) in rows" :key="row.item.link.linkId" data-testid="document-reference"
           :data-link-id="row.item.link.linkId" :data-table-id="row.item.link.tableId"
           :data-record-id="row.item.link.recordId" :data-role="row.item.link.role"
           :data-mode="row.item.link.revisionId == null ? 'follow' : 'revision'" :data-revision-id="row.item.link.revisionId"
@@ -200,6 +291,10 @@ onBeforeUnmount(() => { generation += 1; });
             <small v-else-if="hasFollowMimeMismatch(entry, row.item.link.revisionId)" data-testid="document-reference-mime-mismatch">
               {{ t("recordLinks.followMimeMismatch") }}
             </small>
+            <small v-else-if="row.available && !hasRevisionGrant(entry)">{{ t("recordLinks.noRevisionGrant") }}</small>
+            <small v-if="openFailure?.item === row.item" class="open-failure" data-testid="document-reference-open-error" role="alert">
+              {{ openFailure.message }}
+            </small>
             <details class="reference-identity" :open="row.showIdentity" data-testid="document-reference-identity">
               <summary>{{ t("recordLinks.referenceShowIds") }}</summary>
               <dl class="reference-ids" data-testid="document-reference-ids">
@@ -208,38 +303,57 @@ onBeforeUnmount(() => { generation += 1; });
               </dl>
             </details>
           </div>
-          <NButton size="tiny" data-testid="document-reference-locate" :disabled="!row.available"
-            @click="emit('locateRecord', row.item.link.tableId, row.item.link.recordId, pageAnchor(row.item.link))">{{ t("recordLinks.locateRecord") }}</NButton>
+          <div class="reference-actions">
+            <NButton size="tiny" data-testid="document-reference-locate" :disabled="!row.available"
+              @click="emit('locateRecord', row.item.link.tableId, row.item.link.recordId, pageAnchor(row.item.link))">{{ t("recordLinks.locateRecord") }}</NButton>
+            <NButton v-if="row.available && hasRevisionGrant(entry) && supportsLinkContent(entry)
+                && !hasFollowMimeMismatch(entry, row.item.link.revisionId)" size="tiny" secondary
+              data-testid="document-reference-open" :disabled="pending || !!opening" :loading="opening?.item === row.item"
+              @click="openReference(row.item, index)">
+              {{ t(row.item.link.revisionId == null ? "recordLinks.openEffective" : "recordLinks.openPin") }}
+            </NButton>
+          </div>
         </li>
       </ul>
-    </template>
-    <footer>
-      <NButton v-if="offset > 0" size="tiny" data-testid="document-references-prev" :disabled="loading"
-        @click="readPage(Math.max(0, offset - pageSize))">{{ t("recordLinks.previous") }}</NButton>
-      <NButton v-if="offset + pageSize < total" size="tiny" data-testid="document-references-next" :disabled="loading"
-        @click="readPage(offset + pageSize)">{{ t("recordLinks.next") }}</NButton>
-      <NButton size="tiny" data-testid="document-references-refresh" :disabled="loading" @click="readPage(offset)">{{ t("recordLinks.refresh") }}</NButton>
-    </footer>
+    </div>
   </section>
 </template>
 
 <style scoped>
-.document-references { flex: 0 1 auto; max-height: 42%; overflow: auto; padding: 8px 16px; border-bottom: 1px solid var(--vt-border); }
+.document-references {
+  display: flex; flex: 0 1 auto; flex-direction: column; max-height: 46%; overflow: auto;
+  padding: 8px 16px; border-bottom: 1px solid var(--vt-border);
+}
+.reference-scopes { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; }
+.reference-scopes button {
+  padding: 4px; border: 1px solid var(--vt-border); border-radius: var(--vt-radius-md);
+  background: transparent; font: inherit; font-size: var(--vt-font-caption); color: var(--vt-fg-secondary);
+  cursor: pointer; overflow-wrap: anywhere;
+}
+.reference-scopes button:hover { background: var(--vt-color-primary-50); }
+.reference-scopes button[aria-pressed="true"] {
+  font-weight: 600; color: var(--vt-fg); background: var(--vt-color-primary-50); border-color: var(--vt-color-primary-500);
+}
+.reference-scopes button:focus-visible { outline: 2px solid var(--vt-color-primary-500); outline-offset: 1px; }
+.reference-impact { color: var(--vt-fg); font-size: var(--vt-font-caption); }
+.reference-pager { display: flex; align-items: center; flex-wrap: wrap; gap: 5px; }
+.reference-pager span { margin-right: auto; color: var(--vt-fg-secondary); font-size: var(--vt-font-caption); }
+.reference-list { overflow: auto; min-height: min(66px, 10vh); overflow-wrap: anywhere; }
 .document-references p { margin: 4px 0; }
 .document-references ul { display: grid; gap: 5px; margin: 5px 0; padding: 0; list-style: none; }
 .document-references li { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; padding: 7px 8px; border: 1px solid var(--vt-border); border-radius: var(--vt-radius-md); }
 .document-references li[aria-current="true"] { border-color: var(--vt-color-primary-500); }
-.document-references li > .n-button { flex: none; margin-top: 1px; }
+.reference-actions { display: grid; flex: none; gap: 5px; margin-top: 1px; }
 .reference-moved { color: var(--vt-color-warning); }
 .reference-body { display: grid; flex: 1 1 auto; gap: 1px; min-width: 0; overflow-wrap: anywhere; }
 .reference-title { font-weight: 550; color: var(--vt-fg); }
 .reference-unavailable { font-weight: 500; color: var(--vt-color-danger); }
 .document-references li small { color: var(--vt-fg-secondary); font-size: var(--vt-font-caption); }
+.document-references .open-failure { color: var(--vt-color-danger); }
 .reference-summary { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
 .reference-identity { margin-top: 2px; font-size: var(--vt-font-caption); color: var(--vt-fg-secondary); }
 .reference-identity summary { cursor: pointer; width: fit-content; }
 .reference-ids { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 0 6px; margin: 2px 0 0; }
 .reference-ids dt { color: var(--vt-fg-muted); }
 .reference-ids dd { margin: 0; color: var(--vt-fg-secondary); user-select: text; }
-.document-references footer { display: flex; gap: 5px; }
 </style>

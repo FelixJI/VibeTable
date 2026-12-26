@@ -1,11 +1,15 @@
+import type { RecordDocumentLinkByDocumentRequest } from "@/contracts/generated/workbench";
 import type { FileDocumentFilter, FileDocumentQuery } from "@/contracts/workspaceV2Bridge";
 import type { InspectorTab } from "@/stores/documentWorkspaceStore";
+
+export type ReferenceVersionScope = Exclude<RecordDocumentLinkByDocumentRequest["versionScope"], "all" | null | undefined>;
 
 // A return trip must acquire new file grants and reread links for the same workspace.
 export type ReferencePageAnchor = {
   readonly workspaceScope: string;
   readonly documentId: string;
   readonly offset: number;
+  readonly versionScope?: ReferenceVersionScope;
 } & ({
   readonly linkId: string;
   readonly tableId: string;

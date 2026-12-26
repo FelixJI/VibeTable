@@ -11,10 +11,12 @@ import type {
   RecordDocumentLinkByDocumentRequest,
   RecordDocumentLinkByDocumentResult,
   RecordDocumentLinkListResult,
+  RecordDocumentReference,
   RecordDocumentLinkRepairRequest,
   RecordDocumentLinkSnapshot,
 } from "@/contracts/generated/workbench";
 import type { DocumentBridgeEntry, DocumentListLoadedPayload, FileRevisionV2, MutationReceipt } from "@/contracts";
+import type { DocumentEntry } from "@/contracts/documentListPage";
 import type { FileDocumentQuery } from "@/contracts/workspaceV2Bridge";
 import { requestWorkspaceV2UiAction } from "@/services/workspaceV2UiPort";
 import { t } from "@/i18n";
@@ -45,6 +47,20 @@ export function useContentModelService() {
     return checked(bridge.request("document.listRequested", {
       scope: { kind: "global" }, authority: "workspace", query,
     }) as Promise<DocumentListLoadedPayload>);
+  }
+
+  function listLinksByDocument(request: RecordDocumentLinkByDocumentRequest): Promise<RecordDocumentLinkByDocumentResult> {
+    return checked(bridge.request("recordDocumentLink.listByDocument", request));
+  }
+
+  async function openVersion(entryHandle: string, documentId: string, revisionId: string, follow: boolean): Promise<void> {
+    const result = await checked(bridge.request("document.openRequested", {
+      entryHandle, mode: follow ? "effective" : "revision", documentId, revisionId,
+    }));
+    if (!result || typeof result !== "object" || !("action" in result) || result.action !== "open" ||
+        !("entryHandle" in result) || result.entryHandle !== entryHandle) {
+      throw new Error(t("recordLinks.openUnconfirmed"));
+    }
   }
 
   return {
@@ -98,9 +114,7 @@ export function useContentModelService() {
         tableId, recordId,
       }) as Promise<RecordDocumentLinkListResult>);
     },
-    listLinksByDocument(request: RecordDocumentLinkByDocumentRequest): Promise<RecordDocumentLinkByDocumentResult> {
-      return checked(bridge.request("recordDocumentLink.listByDocument", request));
-    },
+    listLinksByDocument,
     listMaterialGroups(request: MaterialGroupByDocumentRequest): Promise<MaterialGroupByDocumentResult> {
       return checked(bridge.request("materialGroup.listByDocument", request));
     },
@@ -147,6 +161,44 @@ export function useContentModelService() {
       }
       return tree.revisions;
     },
+    // The file browser already holds a grant. Running another global file
+    // search here would revoke the handles of the list the reader is using.
+    async openReference(
+      expected: RecordDocumentReference, entry: DocumentEntry, offset: number,
+      versionScope: NonNullable<RecordDocumentLinkByDocumentRequest["versionScope"]>,
+      isCurrent: () => boolean,
+      onRecheck: (page: RecordDocumentLinkByDocumentResult | null) => void,
+    ): Promise<void> {
+      const { link } = expected;
+      const { documentId, entryHandle } = entry;
+      if (expected.recordAvailable !== true || !link.linkId?.trim() || !workspaceUuid.test(documentId) ||
+          link.documentId !== documentId || !entryHandle?.trim()) {
+        throw new Error(t("recordLinks.documentUnavailable"));
+      }
+      if (!hasRevisionGrant(entry)) throw new Error(t("recordLinks.noRevisionGrant"));
+      if (!supportsLinkContent(entry)) throw new Error(t("recordLinks.unsupported"));
+      if (hasFollowMimeMismatch(entry, link.revisionId)) throw new Error(t("recordLinks.followMimeMismatch"));
+      const revisionId = link.revisionId ?? entry.effectiveRevisionId;
+      if (!revisionId || !workspaceUuid.test(revisionId)) throw new Error(t("recordLinks.revisionUnavailable"));
+
+      // Recheck just this position. A different link at the same offset
+      // can point to the same file with a different purpose or version.
+      const page = await listLinksByDocument({ documentId, offset, limit: 1, versionScope });
+      if (!isCurrent()) return;
+      const item = page?.items?.[0];
+      const fresh = item?.link;
+      if (!Array.isArray(page?.items) || page.items.length !== 1 || item?.recordAvailable !== true ||
+          !expected.revision || item.revision !== expected.revision || !fresh ||
+          fresh.linkId !== link.linkId || fresh.documentId !== documentId ||
+          fresh.tableId !== link.tableId || fresh.recordId !== link.recordId ||
+          fresh.role !== link.role || (fresh.revisionId ?? null) !== (link.revisionId ?? null)) {
+        onRecheck(null);
+        throw new Error(t("recordLinks.referenceChanged"));
+      }
+      // The chosen use may still be exact even if other uses changed.
+      onRecheck(page);
+      await openVersion(entryHandle, documentId, revisionId, link.revisionId == null);
+    },
     async openLink(link: RecordDocumentLink | MaterialMember, isCurrent: () => boolean): Promise<DocumentBridgeEntry | null> {
       const { documentId } = link;
       if (!workspaceUuid.test(documentId)) throw new Error(t("recordLinks.documentUnavailable"));
@@ -170,14 +222,7 @@ export function useContentModelService() {
       const revisionId = link.revisionId ?? document.effectiveRevisionId;
       if (typeof revisionId !== "string" || !workspaceUuid.test(revisionId)) throw new Error(t("recordLinks.revisionUnavailable"));
       if (hasFollowMimeMismatch(document, link.revisionId)) throw new FollowMimeMismatchError(document);
-      const { entryHandle } = document;
-      const result = await checked(bridge.request("document.openRequested", {
-        entryHandle, mode: link.revisionId == null ? "effective" : "revision", documentId, revisionId,
-      }));
-      if (!result || typeof result !== "object" || !("action" in result) || result.action !== "open" ||
-          !("entryHandle" in result) || result.entryHandle !== entryHandle) {
-        throw new Error(t("recordLinks.openUnconfirmed"));
-      }
+      await openVersion(document.entryHandle, documentId, revisionId, link.revisionId == null);
       return document;
     },
     commitLink(

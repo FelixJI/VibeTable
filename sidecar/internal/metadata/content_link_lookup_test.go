@@ -208,6 +208,9 @@ func TestContentLinkTupleConflictsPreserveLegacyDuplicates(t *testing.T) {
 	if err != nil || page.Total != 3 || len(page.Items) != 3 || page.Items[1].Link.LinkId != "legacy" || !page.Items[1].RecordAvailable || page.Items[2].Revision != ordered.Revision {
 		t.Fatalf("legacy references = %+v, %v", page, err)
 	}
+	if page.RecordCount != nil || page.FollowCount != nil || page.PinnedCount != nil || page.FollowRecordCount != nil || page.PinnedRecordCount != nil {
+		t.Fatal("an unscoped legacy read must not opt into impact fields")
+	}
 	if err := pb.ResetBootstrapState(); err != nil {
 		t.Fatal(err)
 	}
@@ -269,6 +272,20 @@ type countedContentSource struct {
 func (s countedContentSource) DescribeQueryTable(ctx context.Context, app core.App, table string) (query.TableDescriptor, error) {
 	s.reads[table]++
 	return s.contentFixtureSource.DescribeQueryTable(ctx, app, table)
+}
+
+func TestDocumentLinkVersionScopeIsClosed(t *testing.T) {
+	const method = "recordDocumentLink.listByDocument"
+	for _, field := range []string{"", `,"versionScope":null`, `,"versionScope":"all"`, `,"versionScope":"follow"`, `,"versionScope":"pinned"`} {
+		if _, err := DecodeContentParams(method, json.RawMessage(`{"documentId":"original","offset":0,"limit":20`+field+`}`)); err != nil {
+			t.Errorf("scope %q: %v", field, err)
+		}
+	}
+	for _, field := range []string{`,"versionScope":"fixed"`, `,"versionScope":0`, `,"versionScope":""`, `,"version_scope":"follow"`, `,"versionScope":"follow","extra":true`} {
+		if _, err := DecodeContentParams(method, json.RawMessage(`{"documentId":"original","offset":0,"limit":20`+field+`}`)); err == nil {
+			t.Errorf("accepted %s", field)
+		}
+	}
 }
 
 func TestContentLinksByDocumentBatchesStablePagesAndKeepsMissingRecords(t *testing.T) {
@@ -338,10 +355,11 @@ func TestContentLinksByDocumentBatchesStablePagesAndKeepsMissingRecords(t *testi
 		}
 	}
 	defer func() { db.QueryLogFunc = previous }()
+	allScope := "all"
 	for _, offset := range []int64{0, 100, 200, matching} {
 		clear(reads)
 		linkQueries, rowQueries = 0, 0
-		page, err := service.ListLinksByDocument(ctx, workbench.RecordDocumentLinkByDocumentRequest{DocumentId: base.DocumentId, Offset: offset, Limit: 100})
+		page, err := service.ListLinksByDocument(ctx, workbench.RecordDocumentLinkByDocumentRequest{DocumentId: base.DocumentId, Offset: offset, Limit: 100, VersionScope: &allScope})
 		if err != nil || page.Total != matching || len(page.Items) != min(int(matching-offset), 100) || page.Items == nil {
 			t.Fatalf("offset %d: total %d, size %d, error %v", offset, page.Total, len(page.Items), err)
 		}
@@ -369,4 +387,134 @@ func TestContentLinksByDocumentBatchesStablePagesAndKeepsMissingRecords(t *testi
 	if err != nil || len(plan) != 1 || !strings.Contains(plan[0].Detail, "USING INDEX idx_record_document_links_document") {
 		t.Fatalf("document lookup did not use its paging index: %+v, %v", plan, err)
 	}
+	plan = nil
+	err = pb.DB().NewQuery(`EXPLAIN QUERY PLAN ` + documentLinkImpact).
+		Bind(dbx.Params{"documentId": base.DocumentId, "revisionPattern": revisionPattern}).All(&plan)
+	if err != nil || !strings.Contains(fmt.Sprint(plan), "USING INDEX idx_record_document_links_document") ||
+		!strings.Contains(fmt.Sprint(plan), "USING INDEX idx_record_document_links_ambiguous") ||
+		strings.Contains(fmt.Sprint(plan), "SCAN vibetable_record_document_links") {
+		t.Fatalf("impact summary scanned unrelated documents: %+v, %v", plan, err)
+	}
+}
+
+func TestImpactRejectsBothSidesOfAmbiguousDocumentIdentity(t *testing.T) {
+	pb, service := contentFixture(t)
+	const legacy = "77777777-7777-4777-8777-777777777777"
+	const current = "88888888-8888-4888-8888-888888888888"
+	seedLegacyLink(t, pb, "old", fmt.Sprintf(`{"contract_version":"1.0","link_id":"old","table_id":"articles","record_id":"removed","document_id":%q,"documentId":%q,"role":"source","order":0}`, legacy, current))
+	scope := "all"
+	for _, document := range []string{legacy, current} {
+		t.Run(document, func(t *testing.T) {
+			_, err := service.ListLinksByDocument(t.Context(), workbench.RecordDocumentLinkByDocumentRequest{
+				DocumentId: document, Limit: 1, VersionScope: &scope,
+			})
+			assertContentCode(t, err, "record_document_link.read_failed")
+		})
+	}
+	// An ambiguous link must not invalidate an unrelated document.
+	created, err := service.CommitLink(t.Context(), contentLinkRequest())
+	if err != nil {
+		t.Fatal(err)
+	}
+	page, err := service.ListLinksByDocument(t.Context(), workbench.RecordDocumentLinkByDocumentRequest{
+		DocumentId: created.Link.DocumentId, Limit: 1, VersionScope: &scope,
+	})
+	if err != nil || page.Total != 1 || len(page.Items) != 1 || page.Items[0].Link.LinkId != created.Link.LinkId {
+		t.Fatalf("unrelated document: %+v, %v", page, err)
+	}
+}
+
+func TestDocumentLinkCountsDoNotHideAmbiguousHistory(t *testing.T) {
+	pb, service := contentFixture(t)
+	link := contentLinkRequest().Link
+	raw, err := json.Marshal(link)
+	if err != nil {
+		t.Fatal(err)
+	}
+	follow := "follow"
+	request := workbench.RecordDocumentLinkByDocumentRequest{
+		DocumentId: link.DocumentId, Limit: 1, VersionScope: &follow,
+	}
+	for i, field := range []string{
+		`"recordId":"r","revisionId":""`, `"recordId":"r","revisionId":"old"`,
+		`"recordId":"r","revisionId":null,"revision_id":"11111111-1111-4111-8111-111111111111"`,
+		`"recordId":"r","record_id":"record-2"`, `"recordId":[]`,
+	} {
+		id := fmt.Sprintf("other-%d", i)
+		doc := fmt.Sprintf("22222222-2222-4222-8222-22222222222%d", i)
+		payload := strings.ReplaceAll(string(raw), link.DocumentId, doc)
+		seedLegacyLink(t, pb, "first-"+id, strings.ReplaceAll(payload, link.LinkId, "first-"+id))
+		payload = strings.ReplaceAll(payload, link.LinkId, id)
+		seedLegacyLink(t, pb, id, strings.Replace(payload, `"recordId":"record-1"`, field, 1))
+		request.DocumentId = doc
+		if _, err := service.ListLinksByDocument(t.Context(), request); err == nil {
+			t.Errorf("unverified link was counted or filtered out: %s", field)
+		}
+	}
+}
+
+func TestDocumentLinkVersionCountsSpanFilteredPages(t *testing.T) {
+	pb, service := contentFixture(t)
+	document := contentLinkRequest().Link.DocumentId
+	const other = "33333333-3333-4333-8333-333333333333"
+	const revision = "11111111-1111-4111-8111-111111111111"
+	const pin = `,"revisionId":"` + revision + `"`
+	seed := func(doc, id, table, record, role, field string) {
+		t.Helper()
+		seedLegacyLink(t, pb, id, fmt.Sprintf(
+			`{"contractVersion":"1.0","linkId":%q,"tableId":%q,"recordId":%q,"documentId":%q,"role":%q,"order":0%s}`,
+			id, table, record, doc, role, field))
+	}
+	// The same row counts once overall and once in each applicable scope.
+	seed(document, "a", "articles", "record-1", "reference", "")
+	seed(document, "b", "articles", "record-1", "source", pin)
+	seed(document, "c", "notes", "record-1", "reference", `,"revisionId":null`)
+	seedLegacyLink(t, pb, "d", fmt.Sprintf(
+		`{"contract_version":"1.0","link_id":"d","table_id":"articles","record_id":"deleted","document_id":%q,"revision_id":%q,"role":"reference","order":0}`,
+		document, revision))
+	seed(document, "e", "notes", "record-1", "source", "")
+	seed(document, "f", "articles", "deleted", "source", pin)
+	seed(document, "g", "articles", "record-2", "reference", pin)
+	seed(other, "aa", "notes", "record-2", "reference", "")
+
+	type counts struct{ records, follow, pinned, followRecords, pinnedRecords int64 }
+	check := func(doc string, scope *string, offset, total int64, want counts, ids ...string) {
+		t.Helper()
+		page, err := service.ListLinksByDocument(t.Context(), workbench.RecordDocumentLinkByDocumentRequest{
+			DocumentId: doc, VersionScope: scope, Offset: offset, Limit: 2,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if page.RecordCount == nil || page.FollowCount == nil || page.PinnedCount == nil ||
+			page.FollowRecordCount == nil || page.PinnedRecordCount == nil {
+			t.Fatalf("missing version counts: %+v", page)
+		}
+		got := counts{*page.RecordCount, *page.FollowCount, *page.PinnedCount, *page.FollowRecordCount, *page.PinnedRecordCount}
+		if got != want || page.Total != total {
+			t.Fatalf("counts %+v, total %d, want %+v, total %d", got, page.Total, want, total)
+		}
+		var found []string
+		for _, item := range page.Items {
+			found = append(found, item.Link.LinkId)
+			if item.Link.LinkId == "d" && (item.RecordAvailable || item.Link.RevisionId == nil || *item.Link.RevisionId != revision) {
+				t.Fatalf("legacy pin on missing record: %+v", item)
+			}
+		}
+		if page.Items == nil || !reflect.DeepEqual(found, ids) {
+			t.Fatalf("offset %d: got %+v, want links %v", offset, page.Items, ids)
+		}
+	}
+
+	unfiltered, follow, pinned := "all", "follow", "pinned"
+	all := counts{records: 4, follow: 3, pinned: 4, followRecords: 2, pinnedRecords: 3}
+	check(document, &unfiltered, 0, 7, all, "a", "b")
+	check(document, &unfiltered, 2, 7, all, "c", "d")
+	check(document, &follow, 0, 3, all, "a", "c")
+	check(document, &follow, 1, 3, all, "c", "e")
+	check(document, &pinned, 0, 4, all, "b", "d")
+	check(document, &pinned, 2, 4, all, "f", "g")
+	check(document, &pinned, 4, 4, all)
+	check(other, &pinned, 0, 0, counts{records: 1, follow: 1, followRecords: 1})
+	check("unreferenced", &unfiltered, 0, 0, counts{})
 }

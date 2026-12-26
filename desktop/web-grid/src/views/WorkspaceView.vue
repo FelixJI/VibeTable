@@ -1749,9 +1749,13 @@ function finishFileLink(saved?: RecordDocumentLinkSnapshot): void {
     || saved.link.documentId !== origin.page.documentId)) return;
   contentPanel.value = null;
   fileLink.value = null;
+  // A newly saved use may belong outside the list the reader left.
+  const { versionScope, documentId, workspaceScope } = origin.page;
+  const mode = saved?.link.revisionId == null ? "follow" : "pinned";
+  const page = versionScope && mode !== versionScope ? { documentId, workspaceScope, offset: 0 } : origin.page;
   resumeFile(saved
     ? { ...origin, page: {
-      ...origin.page, linkId: saved.link.linkId, tableId: saved.link.tableId,
+      ...page, linkId: saved.link.linkId, tableId: saved.link.tableId,
       recordId: saved.link.recordId, locateCreated: true,
     } }
     : origin);

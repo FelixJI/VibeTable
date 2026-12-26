@@ -141,7 +141,7 @@ describe("DocumentInspector record references", () => {
       await toggle();
       await flushPromises();
       expect(postMessage).toHaveBeenLastCalledWith(expect.objectContaining({
-        type: "recordDocumentLink.listByDocument", payload: { documentId: entry.documentId, offset: 0, limit: 20 },
+        type: "recordDocumentLink.listByDocument", payload: { documentId: entry.documentId, offset: 0, limit: 20, versionScope: "all" },
       }));
       const rows = wrapper.findAll(selector("document-reference"));
       expect(rows).toHaveLength(20);
@@ -151,7 +151,7 @@ describe("DocumentInspector record references", () => {
       await wrapper.get(selector("document-references-next")).trigger("click");
       await flushPromises();
       expect(postMessage).toHaveBeenLastCalledWith(expect.objectContaining({
-        payload: { documentId: entry.documentId, offset: 20, limit: 20 },
+        payload: { documentId: entry.documentId, offset: 20, limit: 20, versionScope: "all" },
       }));
       const [missing, target] = wrapper.findAll(selector("document-reference"));
       expect(missing!.get(selector("document-reference-unavailable")).text()).toContain("记录已失效");
@@ -171,6 +171,212 @@ describe("DocumentInspector record references", () => {
       wrapper.unmount();
       bridge.stop();
     }
+  });
+
+  describe("opening a reference in place", () => {
+    const latest = "44444444-4444-4444-8444-444444444444";
+    const older = "33333333-3333-4333-8333-333333333333";
+    const selected: DocumentEntry = {
+      ...entry, capabilities: ["history", "diff"], effectiveRevisionId: latest, versionLabel: "V3",
+    };
+    const pin = reference("source", { role: "source", revisionId: older });
+    const open = selector("document-reference-open");
+    const problem = selector("document-reference-open-error");
+
+    it("uses the visible grant and exact pin or effective pointer, keeping the original page and marker", async () => {
+      const items = [pin, reference("current-pin", { revisionId: latest }), reference("follow", { revisionId: null })];
+      const request = vi.fn(async (type: string, payload: { offset: number; limit: number }) => {
+        if (type === "document.openRequested") return { action: "open", entryHandle: selected.entryHandle };
+        if (type !== "recordDocumentLink.listByDocument") throw new Error(type);
+        return { items: items.slice(payload.offset - 20, payload.offset - 20 + payload.limit), total: 23 };
+      });
+      setHostBridgeForTesting({ request } as unknown as HostBridge);
+      const wrapper = returnInspector(anchorOf(pin.link.linkId, 20), scope, selected);
+      await flushPromises();
+      expect(request).toHaveBeenCalledTimes(1);
+      const buttons = wrapper.findAll(open);
+      expect(buttons).toHaveLength(3);
+      for (const [index, button] of buttons.entries()) {
+        await button.trigger("click");
+        await flushPromises();
+        const revisionId = items[index]!.link.revisionId;
+        expect(request.mock.calls.at(-2)).toEqual(["recordDocumentLink.listByDocument", {
+          documentId: selected.documentId, offset: 20 + index, limit: 1, versionScope: "all",
+        }]);
+        expect(request.mock.calls.at(-1)).toEqual(["document.openRequested", {
+          entryHandle: selected.entryHandle, documentId: selected.documentId,
+          revisionId: revisionId ?? latest, mode: revisionId ? "revision" : "effective",
+        }]);
+        expect(wrapper.find(problem).exists()).toBe(false);
+        expect(current(wrapper)).toEqual([pin.link.linkId]);
+      }
+      expect(request).toHaveBeenCalledTimes(7);
+      expect(wrapper.emitted("locateRecord")).toBeUndefined();
+      expect(wrapper.get(selector("document-references-count")).text()).toContain("21–23");
+      wrapper.unmount();
+    });
+
+    const allPinned = {
+      items: [pin, reference("other", { revisionId: latest })], total: 2,
+      recordCount: 1, followCount: 0, pinnedCount: 2, followRecordCount: 0, pinnedRecordCount: 1,
+    };
+    function expectRetired(wrapper: ReturnType<typeof returnInspector>) {
+      expect(current(wrapper)).toEqual([]);
+      for (const id of ["reference-impact", "document-references-count", "document-references-prev", "document-references-next",
+        "document-reference-title", "document-reference-locate", "document-reference-open", "document-references-empty"]) {
+        expect(wrapper.find(selector(id)).exists(), id).toBe(false);
+      }
+      expect(wrapper.findAll(".reference-scopes b")).toHaveLength(0);
+    }
+
+    it.each([
+      ["another role changed to follow", { pinnedCount: 1, followCount: 1, followRecordCount: 1 }],
+      ["only the number of affected records changed", { recordCount: 2, pinnedRecordCount: 2 }],
+      ["counts disappeared", { followCount: null }],
+    ] as const)("opens a verified pin but retires outdated impact when %s", async (_case, changes) => {
+      const request = vi.fn().mockResolvedValueOnce(allPinned)
+        .mockResolvedValueOnce({ ...allPinned, items: [pin], ...changes })
+        .mockResolvedValueOnce({ action: "open", entryHandle: selected.entryHandle })
+        .mockRejectedValueOnce(new Error("offline")).mockResolvedValueOnce(allPinned);
+      setHostBridgeForTesting({ request } as unknown as HostBridge);
+      const wrapper = returnInspector(anchorOf("source"), scope, selected);
+      try {
+        await flushPromises();
+        expect(current(wrapper)).toEqual(["source"]);
+        expect(wrapper.get(selector("reference-scope-follow")).text()).toContain("0");
+        await wrapper.get(open).trigger("click");
+        await flushPromises();
+        expect(request).toHaveBeenCalledTimes(3);
+        expect(request.mock.calls[1]).toMatchObject(["recordDocumentLink.listByDocument", { limit: 1, offset: 0 }]);
+        expect(request.mock.calls[2]).toEqual(["document.openRequested", {
+          documentId: entry.documentId, entryHandle: selected.entryHandle, mode: "revision", revisionId: older,
+        }]);
+        expectRetired(wrapper);
+        expect(wrapper.find(problem).exists()).toBe(false);
+        await wrapper.setProps({ referencePending: true });
+        await wrapper.setProps({ referencePending: false });
+        expect(wrapper.text()).toContain("刷新引用列表");
+        await wrapper.get(selector("document-references-refresh")).trigger("click");
+        await flushPromises();
+        expect(wrapper.get(selector("document-references-error")).text()).toContain("offline");
+        expectRetired(wrapper);
+        await wrapper.get(selector("document-references-refresh")).trigger("click");
+        await flushPromises();
+        expect(wrapper.findAll(open)).toHaveLength(2);
+        expect(current(wrapper)).toEqual([]);
+      } finally { wrapper.unmount(); }
+    });
+
+
+    it("reports the missing open acknowledgement alongside an outdated count, without a second open", async () => {
+      const request = vi.fn().mockResolvedValueOnce(allPinned)
+        .mockResolvedValueOnce({ ...allPinned, items: [pin], pinnedCount: 1, followCount: 1, followRecordCount: 1 })
+        .mockResolvedValueOnce({ action: "open", entryHandle: "different" });
+      setHostBridgeForTesting({ request } as unknown as HostBridge);
+      const wrapper = returnInspector(anchorOf("source"), scope, selected);
+      try {
+        await flushPromises();
+        await wrapper.get(open).trigger("click");
+        await flushPromises();
+        expect(request).toHaveBeenCalledTimes(3);
+        expectRetired(wrapper);
+        expect(wrapper.get(problem).text()).toContain(t("recordLinks.openUnconfirmed"));
+        expect(wrapper.text()).toContain("刷新引用列表");
+      } finally { wrapper.unmount(); }
+    });
+
+    it("invalidates the last marked page on unlink and returns to a valid page on explicit refresh", async () => {
+      const counts = {
+        total: 21, pinnedCount: 21, pinnedRecordCount: 21, recordCount: 21, followCount: 0, followRecordCount: 0,
+      };
+      const fewer = { ...counts, total: 20, pinnedCount: 20, pinnedRecordCount: 20, recordCount: 20, items: [] };
+      const remaining = Array.from({ length: 20 }, (_, i) => reference("fixed-" + i, { recordId: "other-" + i, revisionId: latest }));
+      const request = vi.fn().mockResolvedValueOnce({ ...counts, items: [pin] }).mockResolvedValueOnce(fewer)
+        .mockResolvedValueOnce(fewer).mockResolvedValueOnce({ ...fewer, items: remaining });
+      setHostBridgeForTesting({ request } as unknown as HostBridge);
+      const wrapper = returnInspector(anchorOf("source", 20, { versionScope: "pinned" }), scope, selected);
+      try {
+        await flushPromises();
+        expect(current(wrapper)).toEqual(["source"]);
+        await wrapper.get(open).trigger("click");
+        await flushPromises();
+        expect(request).toHaveBeenCalledTimes(2);
+        expect(wrapper.get(problem).text()).toContain(t("recordLinks.referenceChanged"));
+        expectRetired(wrapper);
+        await wrapper.get(selector("document-references-refresh")).trigger("click");
+        await flushPromises();
+        expect(request.mock.calls.map(([type, p]) => [type, p.versionScope, p.offset, p.limit])).toEqual(
+          [[20, 20], [20, 1], [20, 20], [0, 20]].map(([offset, limit]) => ["recordDocumentLink.listByDocument", "pinned", offset, limit]));
+        expect(wrapper.get(selector("document-references-count")).text()).toContain("1–20");
+        expect(wrapper.findAll(open)).toHaveLength(20);
+        expect(current(wrapper)).toEqual([]);
+      } finally { wrapper.unmount(); }
+    });
+
+    it.each([
+      ["removed", []], ["moved", [reference("other")]],
+      ["reassigned", [reference("source", { ...pin.link, recordId: "other" })]],
+      ["new role", [reference("source", { ...pin.link, role: "output" })]],
+      ["switched to follow", [reference("source", { ...pin.link, revisionId: null })]],
+      ["new revision", [{ ...pin, revision: "next" }]], ["missing record", [{ ...pin, recordAvailable: false }]],
+    ] as const)("refuses a stale use (%s) and reports a missing open acknowledgement", async (_case, replacement) => {
+      const result = { items: [pin], total: 1 };
+      const request = vi.fn().mockResolvedValueOnce(result)
+        .mockResolvedValueOnce({ items: replacement, total: replacement.length })
+        .mockResolvedValueOnce(result)
+        .mockResolvedValueOnce(result).mockResolvedValueOnce({ action: "open", entryHandle: "another-file" })
+        .mockResolvedValueOnce(result).mockResolvedValueOnce({ action: "open", entryHandle: selected.entryHandle });
+      setHostBridgeForTesting({ request } as unknown as HostBridge);
+      const wrapper = returnInspector(anchorOf("source"), scope, selected);
+      await flushPromises();
+      await wrapper.get(open).trigger("click");
+      await flushPromises();
+      expect(wrapper.get(problem).text()).toContain(t("recordLinks.referenceChanged"));
+      expect(request).toHaveBeenCalledTimes(2);
+      expectRetired(wrapper);
+      await wrapper.get(selector("document-references-refresh")).trigger("click");
+      await flushPromises();
+      expect(request.mock.calls.at(-1)).toMatchObject(["recordDocumentLink.listByDocument", { offset: 0, limit: 20 }]);
+      await wrapper.get(open).trigger("click");
+      await flushPromises();
+      expect(wrapper.get(problem).text()).toContain(t("recordLinks.openUnconfirmed"));
+      expect(request).toHaveBeenCalledTimes(5);
+      expect(request.mock.calls.at(-1)).toMatchObject(["document.openRequested", { mode: "revision", revisionId: older }]);
+      await wrapper.get(open).trigger("click");
+      await flushPromises();
+      expect(wrapper.find(problem).exists()).toBe(false);
+      expect(request).toHaveBeenCalledTimes(7);
+      expect(request.mock.calls.at(-1)).toMatchObject(["document.openRequested", { mode: "revision", revisionId: older }]);
+      wrapper.unmount();
+    });
+
+    it.each(["close", "new grant", "workspace", "new search", "refresh"])(
+      "retires an unfinished check on %s", async action => {
+        const result = { items: [pin], total: 1 };
+        let finish!: (value: typeof result) => void;
+        const request = vi.fn().mockResolvedValueOnce(result)
+          .mockImplementationOnce(() => new Promise<typeof result>(resolve => { finish = resolve; }))
+          .mockResolvedValue(result);
+        setHostBridgeForTesting({ request } as unknown as HostBridge);
+        const wrapper = returnInspector(anchorOf("source"), scope, selected);
+        await flushPromises();
+        await wrapper.get(open).trigger("click");
+        expect(wrapper.get(open).attributes("disabled")).toBeDefined();
+        if (action === "close") await wrapper.get(selector("document-references-toggle")).trigger("click");
+        if (action === "workspace") await wrapper.setProps({ workspaceScope: "workspace-a:2" });
+        if (action === "new grant") await wrapper.setProps({ entry: { ...selected, entryHandle: "new" } });
+        if (action === "new search") {
+          await wrapper.setProps({ referencePending: true });
+          await wrapper.setProps({ referencePending: false });
+        }
+        if (action === "refresh") await wrapper.get(selector("document-references-refresh")).trigger("click");
+        finish(result);
+        await flushPromises();
+        expect(request.mock.calls.map(call => call[0])).not.toContain("document.openRequested");
+        expect(wrapper.find(problem).exists()).toBe(false);
+        wrapper.unmount();
+      },
+    );
   });
 
   it("warns only following references when the effective MIME conflicts with the PDF extension", async () => {
@@ -366,6 +572,102 @@ describe("DocumentInspector record references", () => {
       wrapper.unmount();
       paging.stop();
     }
+  });
+
+  it("shows the whole impact before paging, and leaves and returns within the selected version scope", async () => {
+    const pinned = twentyFour().slice(0, 21).map(({ link }) =>
+      reference(link.linkId, { ...link, revisionId: "11111111-2222-4111-8111-111111111111" }));
+    const follow = [reference("also", { recordId: "r20", role: "supporting" }), reference("new", { recordId: "new" })];
+    const request = vi.fn(async (_method: string, params: RecordDocumentLinkByDocumentRequest) => {
+      const data = params.versionScope === "follow" ? follow : params.versionScope === "pinned" ? pinned : [...pinned, ...follow];
+      return {
+        items: data.slice(params.offset, params.offset + params.limit), total: data.length,
+        recordCount: 22, followCount: 2, pinnedCount: 21, followRecordCount: 2, pinnedRecordCount: 21,
+      };
+    });
+    setHostBridgeForTesting({ request } as unknown as HostBridge);
+    const wrapper = mountInspector();
+    const filter = (name: string) => wrapper.get(selector("reference-scope-" + name));
+    const links = () => wrapper.findAll(selector("document-reference")).map(row => row.attributes("data-link-id"));
+    try {
+      await wrapper.get(selector("document-references-toggle")).trigger("click");
+      await flushPromises();
+      expect(request).toHaveBeenCalledTimes(1);
+      expect(links()).toEqual(pinned.slice(0, 20).map(item => item.link.linkId));
+      expect(filter("all").text()).toContain("23");
+      expect(filter("follow").text()).toContain("2");
+      expect(filter("pinned").text()).toContain("21");
+      expect(wrapper.get(selector("reference-impact")).text()).toContain("22 条记录");
+      await filter("follow").trigger("click");
+      await flushPromises();
+      expect(links()).toEqual(["also", "new"]);
+      expect(wrapper.get(selector("reference-impact")).text()).toContain("2 条记录");
+      await filter("pinned").trigger("click");
+      await flushPromises();
+      await wrapper.get(selector("document-references-next")).trigger("click");
+      await flushPromises();
+      expect(links()).toEqual(["link-20"]);
+      await wrapper.get(selector("document-reference-locate")).trigger("click");
+      const page = anchorOf("link-20", 20, { versionScope: "pinned" });
+      expect(wrapper.emitted("locateRecord")).toEqual([["articles", "r20", page]]);
+      await wrapper.setProps({ referencePage: page, canChooseRecord: true });
+      await flushPromises();
+      expect(current(wrapper)).toEqual(["link-20"]);
+      expect(filter("pinned").attributes("aria-pressed")).toBe("true");
+      await wrapper.get(selector("document-reference-add")).trigger("click");
+      expect(wrapper.emitted("chooseRecord")).toEqual([[{
+        workspaceScope: scope, documentId: entry.documentId, linkId: null, offset: 20, versionScope: "pinned",
+      }]]);
+      await filter("all").trigger("click");
+      await flushPromises();
+      expect(current(wrapper)).toEqual([]);
+      expect(request.mock.calls.map(([, payload]) => [payload.versionScope, payload.offset])).toEqual([
+        ["all", 0], ["follow", 0], ["pinned", 0], ["pinned", 20], ["pinned", 20], ["all", 0],
+      ]);
+    } finally { wrapper.unmount(); }
+  });
+
+  it("keeps an empty scope distinct from a failed read, an old reply and an incomplete total", async () => {
+    const pin = reference("fixed", { revisionId: "11111111-2222-4111-8111-111111111111" });
+    const all = { items: [pin], total: 1, recordCount: 1, followCount: 0, pinnedCount: 1, followRecordCount: 0, pinnedRecordCount: 1 };
+    let late!: (value: RecordDocumentLinkByDocumentResult) => void;
+    const request = vi.fn().mockRejectedValueOnce(new Error("unreadable"))
+      .mockResolvedValueOnce(all)
+      .mockImplementationOnce(() => new Promise(resolve => { late = resolve; }))
+      .mockResolvedValueOnce(all)
+      .mockResolvedValueOnce({ ...all, total: 0, items: [] })
+      .mockResolvedValueOnce({ ...all, total: 0, items: [], pinnedCount: null })
+      .mockResolvedValueOnce({ items: [reference("legacy")], total: 1 });
+    setHostBridgeForTesting({ request } as unknown as HostBridge);
+    const wrapper = mountInspector();
+    const click = async (name: string) => {
+      await wrapper.get(selector(name)).trigger("click");
+      await flushPromises();
+    };
+    try {
+      await click("document-references-toggle");
+      expect(wrapper.get(selector("document-references-error")).text()).toContain("unreadable");
+      expect(wrapper.find(selector("reference-impact")).exists()).toBe(false);
+      await click("document-references-refresh");
+      await click("reference-scope-follow");
+      await click("reference-scope-pinned");
+      late({ ...all, total: 0, items: [] });
+      await flushPromises();
+      expect(wrapper.get(selector("document-reference")).attributes("data-link-id")).toBe("fixed");
+      expect(wrapper.get(selector("reference-scope-pinned")).attributes("aria-pressed")).toBe("true");
+      await click("reference-scope-follow");
+      expect(wrapper.get(selector("document-references-empty")).text()).toContain("跟随");
+      expect(wrapper.get(selector("reference-scope-pinned")).text()).toContain("1");
+      await click("document-references-refresh");
+      expect(wrapper.find(selector("document-references-error")).exists()).toBe(true);
+      expect(wrapper.find(selector("reference-impact")).exists()).toBe(false);
+      expect(wrapper.find(selector("document-references-empty")).exists()).toBe(false);
+      await wrapper.setProps({ entry: { ...entry, documentId: "other" } });
+      await flushPromises();
+      expect(request.mock.lastCall?.[1]).toEqual({ documentId: "other", offset: 0, limit: 20, versionScope: "all" });
+      expect(wrapper.get(selector("document-reference")).attributes("data-link-id")).toBe("legacy");
+      expect(wrapper.find(selector("reference-impact")).exists()).toBe(false);
+    } finally { wrapper.unmount(); }
   });
 
   it("returns straight to the page it left from, marks the exact link and stays pageable and collapsible", async () => {
@@ -599,7 +901,7 @@ describe("DocumentInspector record references", () => {
     });
     try {
       const bounds = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
-        if (this.classList.contains("document-references")) return new DOMRect(0, 100, 300, 200);
+        if (this.classList.contains("reference-list")) return new DOMRect(0, 100, 300, 200);
         if (this.getAttribute("aria-current") === "true") return new DOMRect(0, 350, 300, 30);
         return new DOMRect();
       });
@@ -607,7 +909,8 @@ describe("DocumentInspector record references", () => {
       await wrapper.setProps({ referencePage: anchorOf("link-22", 20) });
       await flushPromises();
       expect(current(wrapper)).toEqual(["link-22"]);
-      const section = wrapper.get(selector("document-references")).element;
+      expect(wrapper.get(selector("document-references")).element.scrollTop).toBe(0);
+      const section = wrapper.get(selector("reference-list")).element;
       // The row sits below the container's visible area by exactly 80px.
       expect(section.scrollTop).toBe(80);
       expect(document.activeElement).toBe(focused);

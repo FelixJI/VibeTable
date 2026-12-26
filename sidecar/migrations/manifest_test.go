@@ -9,23 +9,23 @@ import (
 	"github.com/pocketbase/pocketbase/core"
 )
 
-const expectedMigrationManifestHash = "385fc7ad80ea370af21ba227690410198aacf0386c1d61babd5d3bd6b06e02ca"
+const expectedMigrationManifestHash = "bc31c1aee81c1264d64f2983cc6b6e249915865cfe2c2c450116404efef2f2b5"
 
 func TestManifestIsValidAndHashIsStableShape(t *testing.T) {
 	manifest, err := LoadManifest()
 	if err != nil {
 		t.Fatalf("LoadManifest(): %v", err)
 	}
-	if manifest.SchemaVersion != 22 || len(manifest.Migrations) != 21 {
+	if manifest.SchemaVersion != 23 || len(manifest.Migrations) != 22 {
 		t.Fatalf("unexpected manifest: %#v", manifest)
 	}
 	if hash := Hash(); hash != expectedMigrationManifestHash {
 		t.Fatalf("manifest hash = %q, want %q", hash, expectedMigrationManifestHash)
 	}
 	last := manifest.Migrations[len(manifest.Migrations)-1]
-	if last.ID != 2026122401 || last.Name != "record_link_audit_index" ||
-		last.Source != "2026122401_record_link_audit_index.go" ||
-		last.SHA256 != "9af7da1fef464b064088435206d7a72ac06e4e38e6d3167d3805629c70c16d94" {
+	if last.ID != 2026122601 || last.Name != "ambiguous_document_link_index" ||
+		last.Source != "2026122601_ambiguous_document_link_index.go" ||
+		last.SHA256 != "976172521836fcf23828fc701724207562692ebf2ce3e0f99cb18fe2779aecb8" {
 		t.Fatalf("unexpected pinned latest migration entry: %#v", last)
 	}
 }

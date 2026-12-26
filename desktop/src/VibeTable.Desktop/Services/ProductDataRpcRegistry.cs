@@ -111,7 +111,11 @@ internal static class ProductDataRpcRegistry
             && HasStrings(p, "tableId", "recordId"),
             (g, p, t) => g.ListRecordDocumentLinksAsync(p, t)),
         new("recordDocumentLink.listByDocument", p => Safe(p)
-            && HasExactProperties(p, "documentId", "offset", "limit")
+            && (p.TryGetProperty("versionScope", out var scope)
+                ? HasExactProperties(p, "documentId", "offset", "limit", "versionScope")
+                    && (scope.ValueKind == JsonValueKind.Null
+                        || scope.ValueKind == JsonValueKind.String && scope.GetString() is "all" or "follow" or "pinned")
+                : HasExactProperties(p, "documentId", "offset", "limit"))
             && HasStrings(p, "documentId")
             && p.GetProperty("offset") is { ValueKind: JsonValueKind.Number } offset
             && offset.TryGetInt32(out int start) && start >= 0

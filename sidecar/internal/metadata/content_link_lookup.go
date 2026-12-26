@@ -17,7 +17,81 @@ import (
 const linkDocumentSQL = `(CASE WHEN json_valid(payload_json) THEN COALESCE(json_extract(payload_json, '$.documentId'), json_extract(payload_json, '$.document_id')) END)`
 
 const documentLinksWhere = ` FROM vibetable_record_document_links WHERE ` + linkDocumentSQL + ` = {:documentId}`
-const documentLinksPage = `SELECT payload_json` + documentLinksWhere + ` ORDER BY logical_id LIMIT {:limit} OFFSET {:offset}`
+const documentLinksOrder = ` ORDER BY logical_id LIMIT {:limit} OFFSET {:offset}`
+const documentLinksPage = `SELECT payload_json` + documentLinksWhere + documentLinksOrder
+const linkRevisionSQL = `COALESCE(json_extract(payload_json, '$.revisionId'), json_extract(payload_json, '$.revision_id'))`
+
+// A damaged row with two identities is only visible under the first in
+// documentLinksWhere. Check the other via the partial index in 2026122601.
+const ambiguousLegacyDocument = `EXISTS (
+		SELECT 1 FROM vibetable_record_document_links
+		WHERE CASE WHEN json_valid(payload_json) THEN json_type(payload_json, '$.documentId') IS NOT NULL AND json_type(payload_json, '$.document_id') IS NOT NULL END
+			AND json_extract(payload_json, '$.document_id') = {:documentId}
+	)`
+
+// Group on both stable keys before counting. A record with several roles can
+// belong to both scopes, even if the record itself is no longer available.
+// Check the keys and pinned revision before filtering out any damaged links.
+const documentLinkImpact = `WITH links AS (
+	SELECT COALESCE(json_extract(payload_json, '$.tableId'), json_extract(payload_json, '$.table_id')) AS t,
+		COALESCE(json_extract(payload_json, '$.recordId'), json_extract(payload_json, '$.record_id')) AS r,
+		` + linkRevisionSQL + ` AS pin,
+		COALESCE(json_type(payload_json, '$.tableId'), json_type(payload_json, '$.table_id')) IS NOT 'text'
+		OR COALESCE(json_type(payload_json, '$.recordId'), json_type(payload_json, '$.record_id')) IS NOT 'text'
+		OR (json_type(payload_json, '$.documentId') IS NOT NULL AND json_type(payload_json, '$.document_id') IS NOT NULL)
+		OR (json_type(payload_json, '$.tableId') IS NOT NULL AND json_type(payload_json, '$.table_id') IS NOT NULL)
+		OR (json_type(payload_json, '$.recordId') IS NOT NULL AND json_type(payload_json, '$.record_id') IS NOT NULL)
+		OR (json_type(payload_json, '$.revisionId') IS NOT NULL AND json_type(payload_json, '$.revision_id') IS NOT NULL) AS invalid_keys
+	` + documentLinksWhere + `
+), by_record AS (
+	SELECT COUNT(*) - COUNT(pin) AS following, COUNT(pin) AS pinned,
+		MAX(invalid_keys OR t = '' OR r = ''
+			OR (pin IS NOT NULL AND pin NOT GLOB {:revisionPattern})) AS invalid
+	FROM links GROUP BY t, r
+)
+SELECT COUNT(*), COALESCE(SUM(following), 0), COALESCE(SUM(pinned), 0),
+	COUNT(*) FILTER (WHERE following > 0), COUNT(*) FILTER (WHERE pinned > 0),
+	COUNT(*) FILTER (WHERE invalid) OR ` + ambiguousLegacyDocument + `
+FROM by_record`
+
+// The same lower-case revision grammar as contentDocumentID, for SQLite GLOB.
+const (
+	hex3            = "[0-9a-f][0-9a-f][0-9a-f]"
+	hex4            = hex3 + "[0-9a-f]"
+	revisionPattern = hex4 + hex4 + "-" + hex4 + "-[1-5]" + hex3 + "-[89ab]" + hex3 + "-" + hex4 + hex4 + hex4
+)
+
+func readLinkImpact(ctx context.Context, tx core.App, request workbench.RecordDocumentLinkByDocumentRequest, result *workbench.RecordDocumentLinkByDocumentResult) (string, error) {
+	// Existing callers only ask for the original page and total. Keep their
+	// wire shape and indexed count without scanning or grouping by record.
+	if request.VersionScope == nil {
+		params := dbx.Params{"documentId": request.DocumentId}
+		if err := tx.DB().NewQuery(`SELECT COUNT(*)` + documentLinksWhere).WithContext(ctx).Bind(params).Row(&result.Total); err != nil {
+			return "", linkReadError(ctx)
+		}
+		return documentLinksPage, nil
+	}
+	var records, follow, pinned, followRecords, pinnedRecords, invalid int64
+	params := dbx.Params{"documentId": request.DocumentId, "revisionPattern": revisionPattern}
+	err := tx.DB().NewQuery(documentLinkImpact).WithContext(ctx).Bind(params).
+		Row(&records, &follow, &pinned, &followRecords, &pinnedRecords, &invalid)
+	if err != nil || invalid != 0 {
+		return "", linkReadError(ctx)
+	}
+	result.RecordCount, result.FollowCount, result.PinnedCount = &records, &follow, &pinned
+	result.FollowRecordCount, result.PinnedRecordCount = &followRecords, &pinnedRecords
+	if *request.VersionScope == "all" {
+		result.Total = follow + pinned
+		return documentLinksPage, nil
+	}
+	predicate := " IS NULL"
+	result.Total = follow
+	if *request.VersionScope == "pinned" {
+		predicate = " IS NOT NULL"
+		result.Total = pinned
+	}
+	return "SELECT payload_json" + documentLinksWhere + " AND " + linkRevisionSQL + predicate + documentLinksOrder, nil
+}
 
 // ReadDocumentReferences captures direct links and their existing audit revision
 // together. Missing records do not cancel links; labels and material groups are
@@ -71,18 +145,18 @@ func (service *ContentService) ListLinksByDocument(ctx context.Context, request 
 		return result, contentError("record_document_link.invalid_page", "Invalid document link page.")
 	}
 	err := service.store.app.RunInTransaction(func(tx core.App) error {
-		params := dbx.Params{"documentId": request.DocumentId}
-		if err := tx.DB().NewQuery(`SELECT COUNT(*)` + documentLinksWhere).WithContext(ctx).Bind(params).Row(&result.Total); err != nil {
-			return linkReadError(ctx)
+		pageQuery, err := readLinkImpact(ctx, tx, request, &result)
+		if err != nil {
+			return err
 		}
 		if request.Offset >= result.Total {
 			return ctx.Err()
 		}
-		params["limit"], params["offset"] = request.Limit, request.Offset
+		params := dbx.Params{"documentId": request.DocumentId, "limit": request.Limit, "offset": request.Offset}
 		var rows []struct {
 			Payload string `db:"payload_json"`
 		}
-		if err := tx.DB().NewQuery(documentLinksPage).WithContext(ctx).Bind(params).All(&rows); err != nil {
+		if err := tx.DB().NewQuery(pageQuery).WithContext(ctx).Bind(params).All(&rows); err != nil {
 			return linkReadError(ctx)
 		}
 		recordIDs := make(map[string]map[string]bool)
