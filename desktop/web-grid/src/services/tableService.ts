@@ -170,6 +170,7 @@ export function useTableService(refreshProjection?: (reason: ProjectionRefresh) 
   }
 
   function completeLoad(): void {
+    pendingSelection = null;
     disarmLoadWatchdog();
     if (refreshAfterLoad) {
       const options = refreshAfterLoad;
@@ -251,8 +252,11 @@ export function useTableService(refreshProjection?: (reason: ProjectionRefresh) 
       if (payload.windowRequestId != null) {
         if (!takeWindow(payload.windowRequestId, "query")) return;
       } else if (ownsViewWindow || pendingWindow?.operation === "query") return;
-      pendingSelection = null;
-      if (acceptWindow(payload, false)) completeLoad();
+      if (!acceptWindow(payload, false)) return;
+      // A watchdog retry can still publish the unfiltered selection after
+      // the first selection and a subsequent search have both completed.
+      if (payload.windowRequestId != null) ownsViewWindow = true;
+      completeLoad();
     }));
     unsubscribe.push(bridge.on("table.windowLoaded", (payload: TablePage) => {
       if (!tableStore.windowLoading || payload.table !== workspaceStore.currentTable) return;
@@ -286,7 +290,11 @@ export function useTableService(refreshProjection?: (reason: ProjectionRefresh) 
       // EditSchemaResult only carries schemaRevision; the full MutationRevision
       // (with real databaseSessionId/dataRevision) arrives later via
       // datasetReady, whose handler overrides this placeholder revision.
-      if (ownsViewWindow || payload.table !== workspaceStore.currentTable) return;
+      if (payload.table !== workspaceStore.currentTable) return;
+      // The first selection posts its schema separately. It can still fill
+      // a missing, matching schema after a query has taken over the rows.
+      if (ownsViewWindow && (tableStore.editSchema !== null
+        || tableStore.revision?.schemaRevision !== payload.schemaRevision)) return;
       tableStore.setEditSchema(payload.columns, {
         databaseSessionId: "",
         schemaRevision: payload.schemaRevision,
@@ -528,6 +536,7 @@ export function useTableService(refreshProjection?: (reason: ProjectionRefresh) 
       // Preserve its queued data reconciliation/deferred refresh semantics;
       // the latter can synchronously retire this acknowledgement by starting
       // a newer load, so only report applied after revalidating the store.
+      ownsViewWindow = true;
       completeLoad();
       if (!stillCurrent() || !tableStore.datasetReady) return "retired";
       // A failed or superseded recovery leaves the located page visible and export guarded.

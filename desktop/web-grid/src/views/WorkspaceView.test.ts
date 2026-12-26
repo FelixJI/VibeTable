@@ -4855,7 +4855,7 @@ describe("WorkspaceView", () => {
     }
   });
 
-it.each(["sidebar", "recovery", "rejected", "unfiltered", "second search", "all records", "unfiltered recovery"])(
+  it.each(["sidebar", "recovery", "rejected", "unfiltered", "second search", "all records", "unfiltered recovery"])(
     "keeps the newest editable query when a same-table read overlaps another action (%s)", async action => {
       const emptyFirst = action === "all records" || action === "unfiltered recovery";
       const unfiltered = action === "unfiltered" || action === "second search" || emptyFirst;
@@ -4913,9 +4913,10 @@ it.each(["sidebar", "recovery", "rejected", "unfiltered", "second search", "all 
         wrapper.getComponent({ name: "ViewQueryControls" }).vm.$emit("keywordChange", "单位");
         await flushPromises();
         const next = posted.filter(item => item.type === "table.queryRequested").at(-1)!;
-        expect(next.payload).toMatchObject({ query: { keyword: "单位" } });
-        emit({ type: next.requestId ? "table.pageLoaded" : "table.datasetReady", requestId: next.requestId,
-          payload: { ...newest, editSchema } });
+        expect(next.requestId).toBeUndefined();
+        expect(next.payload).toMatchObject({ query: { keyword: "单位" }, windowRequestId: expect.any(String) });
+        const { windowRequestId } = next.payload as { windowRequestId: string };
+        emit({ type: "table.datasetReady", payload: { ...newest, windowRequestId } });
         await flushPromises();
         expect(store.allRows).toEqual(newest.rows);
       }

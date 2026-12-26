@@ -812,6 +812,58 @@ describe("tableService realtime product wiring", () => {
     service.dispose();
   });
 
+  it.each(["filter", "record"])("ignores a late repeated selection after confirming the %s window", async kind => {
+    vi.useFakeTimers();
+    const harness = correlatedBridgeHarness();
+    setHostBridgeForTesting(harness.bridge);
+    openWorkspaceEpoch(1);
+    const table = useTableStore();
+    const query = useViewQueryStore();
+    const service = useTableService();
+    service.init();
+    try {
+      service.selectTable("orders");
+      await vi.advanceTimersByTimeAsync(3_001);
+      expect(harness.notifications("table.selected")).toHaveLength(2);
+      const original = { ...dataset(12), rows: [{ rowKey: "other" }, { rowKey: "kept" }], totalRows: 2, filteredRows: 2 };
+      harness.emit("table.datasetReady", original);
+      const kept = { ...original, rows: [{ rowKey: "kept" }], filteredRows: 1 };
+      if (kind === "filter") {
+        query.search = "家庭";
+        service.requestViewQuery("orders", query.toQuery());
+        const first = harness.notifications("table.queryRequested").at(-1)!;
+        const { windowRequestId } = first.payload as { windowRequestId: string };
+        harness.emit("table.datasetReady", { ...kept, windowRequestId });
+      } else {
+        const reading = service.reloadCurrentQuery({
+          query: { filters: [{ field: "id", operator: "eq", value: "kept" }], limit: 1 }, isCurrent: () => true,
+        });
+        harness.reply(harness.lastRequest(), kept);
+        await expect(reading).resolves.toBe("applied");
+      }
+      expect(table.allRows).toEqual(kept.rows);
+      const confirmed = table.pageGeneration;
+      harness.emit("table.datasetReady", original);
+      const schema = editableWindow(12).editSchema;
+      harness.emit("table.editSchemaLoaded", { ...schema, schemaRevision: "older" });
+      expect(table.editSchema).toBeNull();
+      expect(table.revision).toEqual(kept.revision);
+      harness.emit("table.editSchemaLoaded", schema);
+      harness.emit("table.editSchemaLoaded", { ...schema, columns: [] });
+      expect(table.editSchema).toEqual(editableWindow(12).editSchema.columns);
+      expect(table.allRows).toEqual(kept.rows);
+      expect(table.pageGeneration).toBe(confirmed);
+      query.search = "";
+      service.refresh();
+      harness.emit("table.datasetReady", original);
+      expect(table.allRows).toEqual(original.rows);
+    } finally {
+      service.dispose();
+      harness.stop();
+      vi.useRealTimers();
+    }
+  });
+
   it("re-issues table.selected when a load dies inside a session recycle", async () => {
     vi.useFakeTimers();
     try {
