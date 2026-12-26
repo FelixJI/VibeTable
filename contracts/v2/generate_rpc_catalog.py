@@ -1196,6 +1196,7 @@ RPC_REGISTRY: tuple[Rpc, ...] = (
         "FileDocumentQueryResult",
         {
             "folder": nullable_string(),
+            "referenceState": nullable_enum_string(None, "linked", "unlinked"),
             "logic": enum_string("and", "and", "or"),
             "filters": file_document_filter_array(),
             "sort": file_document_sort_array(),

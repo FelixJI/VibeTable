@@ -4197,6 +4197,7 @@
         "additionalProperties": false,
         "required": [
           "folder",
+          "referenceState",
           "logic",
           "filters",
           "sort",
@@ -4208,6 +4209,17 @@
             "type": [
               "string",
               "null"
+            ]
+          },
+          "referenceState": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "linked",
+              "unlinked",
+              null
             ]
           },
           "logic": {
@@ -4419,6 +4431,7 @@
         },
         "params": {
           "folder": null,
+          "referenceState": null,
           "logic": "and",
           "filters": [
             {

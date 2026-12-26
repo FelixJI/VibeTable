@@ -19,6 +19,49 @@ const linkDocumentSQL = `(CASE WHEN json_valid(payload_json) THEN COALESCE(json_
 const documentLinksWhere = ` FROM vibetable_record_document_links WHERE ` + linkDocumentSQL + ` = {:documentId}`
 const documentLinksPage = `SELECT payload_json` + documentLinksWhere + ` ORDER BY logical_id LIMIT {:limit} OFFSET {:offset}`
 
+// ReadDocumentReferences captures direct links and their existing audit revision
+// together. Missing records do not cancel links; labels and material groups are
+// deliberately outside this query.
+func ReadDocumentReferences(ctx context.Context, app core.App) (map[string]bool, int64, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, 0, err
+	}
+	var linked map[string]bool
+	var revision int64
+	err := app.RunInTransaction(func(tx core.App) error {
+		var err error
+		revision, err = currentMetadataRevision(ctx, tx, NamespaceRecordDocumentLinks)
+		if err != nil {
+			return err
+		}
+		var rows []struct {
+			ID        string `db:"document_id"`
+			Ambiguous bool   `db:"ambiguous"`
+		}
+		// The stored DTO accepts either spelling, never both. A damaged link must
+		// not move a document into the unreferenced list.
+		const statement = `SELECT DISTINCT ` + linkDocumentSQL + ` AS document_id,
+			json_type(payload_json, '$.documentId') IS NOT NULL AND
+			json_type(payload_json, '$.document_id') IS NOT NULL AS ambiguous
+			FROM vibetable_record_document_links`
+		if err := tx.DB().NewQuery(statement).WithContext(ctx).All(&rows); err != nil {
+			return err
+		}
+		linked = make(map[string]bool, len(rows))
+		for _, row := range rows {
+			if row.Ambiguous || !contentDocumentID.MatchString(row.ID) {
+				return linkReadError(ctx)
+			}
+			linked[row.ID] = true
+		}
+		return ctx.Err()
+	})
+	if err != nil {
+		return nil, 0, linkReadError(ctx)
+	}
+	return linked, revision, nil
+}
+
 func (service *ContentService) ListLinksByDocument(ctx context.Context, request workbench.RecordDocumentLinkByDocumentRequest) (workbench.RecordDocumentLinkByDocumentResult, error) {
 	result := workbench.RecordDocumentLinkByDocumentResult{Items: []workbench.RecordDocumentReference{}}
 	if err := ctx.Err(); err != nil {

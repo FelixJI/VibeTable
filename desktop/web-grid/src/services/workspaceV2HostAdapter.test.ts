@@ -6,6 +6,7 @@ import ConflictCenterView from "@/views/ConflictCenterView.vue";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createPinia, setActivePinia } from "pinia";
 import type { HostBridge } from "@/bridge/hostBridge";
+import { parseRpcContractCatalogV2 } from "@/contracts/workspaceV2";
 import {
   createWorkspaceV2HostAdapter,
 } from "@/services/workspaceV2HostAdapter";
@@ -302,6 +303,41 @@ describe("workspace v2 production host adapter", () => {
     expect(fake.request).toHaveBeenCalledTimes(2);
     const sequences = fake.request.mock.calls.map((call) => call[1].wire.sequence);
     expect(sequences[1]).toBeGreaterThan(sequences[0]);
+  });
+
+  it("sends complete document query params for hydration, legacy and filtered requests", async () => {
+    const fake = fakeBridge();
+    const { port } = createWorkspaceV2HostAdapter(fake.bridge);
+    fake.handlers.get("workspace.v2.bootstrap")!({
+      ...bootstrap(),
+      capabilities: ["workspace.session.v2", "fileHistory.tree.v2"],
+    });
+    await vi.waitFor(() => expect(fake.request).toHaveBeenCalledTimes(2));
+
+    const method = "fileHistory.queryDocuments";
+    const params = { logic: "and", filters: [], sort: [], limit: 50, cursor: null } as const;
+    await port.request({ method, params });
+    for (const referenceState of ["linked", "unlinked"] as const) {
+      await port.request({ method, params: { ...params, folder: "reports", referenceState } });
+    }
+
+    const catalog = JSON.parse(readFileSync(resolve(import.meta.dirname,
+      "../../../../contracts/v2/fixtures/rpc-catalog.json"), "utf8")) as {
+      rpcCases: { method: string; request: { params: unknown } }[];
+    };
+    const query = catalog.rpcCases.find(item => item.method === method)!;
+    const queries = fake.request.mock.calls.map(([, payload]) => payload)
+      .filter(payload => payload.method === method);
+    for (const payload of queries) {
+      query.request.params = payload.params;
+      expect(() => parseRpcContractCatalogV2(catalog)).not.toThrow();
+    }
+    expect(queries.map(payload => payload.params)).toMatchObject([
+      { folder: null, referenceState: null },
+      { ...params, folder: null, referenceState: null },
+      { ...params, folder: "reports", referenceState: "linked" },
+      { ...params, folder: "reports", referenceState: "unlinked" },
+    ]);
   });
 
   it.each(["direct", "mirrored"] as const)("hydrates %s repositories through conflict.list last", async (mode) => {

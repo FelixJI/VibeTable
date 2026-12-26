@@ -70,6 +70,83 @@ func TestExistingRowIDsRejectsInvalidBatchesBeforeLookingUpRecords(t *testing.T)
 	}
 }
 
+func TestReadDocumentReferencesUsesStoredLinksAndAuditRevision(t *testing.T) {
+	pb, service := contentFixture(t)
+	ctx := t.Context()
+	empty, initial, err := ReadDocumentReferences(ctx, pb)
+	if err != nil || empty == nil || len(empty) != 0 {
+		t.Fatalf("empty collection: %#v, %v", empty, err)
+	}
+	const legacy = "77777777-7777-4777-8777-777777777777"
+	for _, id := range []string{"one", "two"} {
+		seedLegacyLink(t, pb, id, fmt.Sprintf(`{"contract_version":"1.0","link_id":%q,"table_id":"articles","record_id":"removed","document_id":%q,"role":"source","order":0}`, id, legacy))
+	}
+	created, err := service.CommitLink(ctx, contentLinkRequest())
+	if err != nil {
+		t.Fatal(err)
+	}
+	linked, current, err := ReadDocumentReferences(ctx, pb)
+	if err != nil || current <= initial || !reflect.DeepEqual(linked, map[string]bool{legacy: true, created.Link.DocumentId: true}) {
+		t.Fatalf("legacy + current: %v at %d, %v", linked, current, err)
+	}
+	_, err = service.DeleteLink(ctx, workbench.RecordDocumentLinkDeleteRequest{LinkId: created.Link.LinkId, ExpectedRevision: created.Revision, IdempotencyKey: "remove-one"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	left, after, err := ReadDocumentReferences(ctx, pb)
+	if err != nil || after <= current || len(left) != 1 || !left[legacy] {
+		t.Fatalf("after removal: %v at %d, %v", left, after, err)
+	}
+
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	if _, _, err := ReadDocumentReferences(canceled, pb); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled read: %v", err)
+	}
+	seedLegacyLink(t, pb, "broken", `{"documentId":12}`)
+	if partial, _, err := ReadDocumentReferences(ctx, pb); err == nil || partial != nil {
+		t.Fatalf("malformed storage silently yielded %v, %v", partial, err)
+	}
+}
+
+func TestReadDocumentReferencesSkipsOtherTablesAuditHistory(t *testing.T) {
+	pb, _ := contentFixture(t)
+	var plan []struct{ Detail string }
+	if err := pb.DB().NewQuery("EXPLAIN QUERY PLAN " + metadataRevisionSQL).
+		Bind(dbx.Params{"table": metadataTableID(NamespaceRecordDocumentLinks)}).All(&plan); err != nil {
+		t.Fatal(err)
+	}
+	for _, step := range plan {
+		if strings.Contains(step.Detail, "SEARCH vibetable_audit_events") && strings.Contains(step.Detail, "idx_record_link_audit_revision") {
+			return
+		}
+	}
+	t.Fatalf("file reference lookup scans unrelated audit events: %+v", plan)
+}
+
+func TestReadDocumentReferencesRejectsAmbiguousOrInvalidDocumentIDs(t *testing.T) {
+	const id = "77777777-7777-4777-8777-777777777777"
+	for name, fields := range map[string]string{
+		"extra whitespace": fmt.Sprintf(`"document_id":%q`, id+" "),
+		"two identities":   fmt.Sprintf(`"document_id":%q,"documentId":"88888888-8888-4888-8888-888888888888"`, id),
+	} {
+		t.Run(name, func(t *testing.T) {
+			pb, service := contentFixture(t)
+			ctx := t.Context()
+			if _, err := service.CommitLink(ctx, contentLinkRequest()); err != nil {
+				t.Fatal(err)
+			}
+			payload := fmt.Sprintf(`{"contract_version":"1.0","link_id":"old","table_id":"articles","record_id":"removed",%s,"role":"source","order":0}`, fields)
+			seedLegacyLink(t, pb, "old", payload)
+			linked, _, err := ReadDocumentReferences(ctx, pb)
+			assertContentCode(t, err, "record_document_link.read_failed")
+			if linked != nil {
+				t.Fatalf("partial reference results for an ambiguous document: %v", linked)
+			}
+		})
+	}
+}
+
 func TestContentLinkTupleConflictsPreserveLegacyDuplicates(t *testing.T) {
 	pb, service := contentFixture(t)
 	ctx := t.Context()

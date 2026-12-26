@@ -1,4 +1,4 @@
-import type { FileDocumentFilter } from "@/contracts/workspaceV2Bridge";
+import type { FileDocumentFilter, FileDocumentQuery } from "@/contracts/workspaceV2Bridge";
 import type { InspectorTab } from "@/stores/documentWorkspaceStore";
 
 // A return trip must acquire new file grants and reread links for the same workspace.
@@ -25,6 +25,7 @@ export interface FileReferenceOrigin {
   readonly folder: string;
   readonly query: string;
   readonly filters: readonly FileDocumentFilter[];
+  readonly referenceState?: NonNullable<FileDocumentQuery["referenceState"]>;
   readonly logic: "and" | "or";
   readonly filtersOpen: boolean;
   readonly compact: boolean;

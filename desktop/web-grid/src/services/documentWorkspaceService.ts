@@ -223,12 +223,18 @@ export function useDocumentWorkspaceService(): {
       switch (intent.type) {
         case "document.listRequested": {
           const generation = ++listGeneration;
+          const referenceScopeChanged = (lastListQuery?.referenceState ?? null) !== (intent.query.referenceState ?? null);
           lastScope = intent.scope;
           lastListQuery = intent.query;
           const term = store.query.trim();
           lastListTerm = term;
           const isCurrent = () => generation === listGeneration && term === store.query.trim();
-          if (store.listPhase !== "loading") store.beginLoad();
+          const continuingLoad = store.listPhase === "loading";
+          if (referenceScopeChanged || !continuingLoad) {
+            // A filtered return can continue by document ID. Clear stale grants
+            // without undoing the view's decision to keep a partial import.
+            store.beginLoad({ clearPage: referenceScopeChanged, continueLookup: continuingLoad });
+          }
           if (intent.query.cursor === null) {
             store.nextCursor = null;
             if (intent.scope.kind === "global" && store.entries.length > 0) store.renewingGrants = true;
@@ -241,7 +247,10 @@ export function useDocumentWorkspaceService(): {
             payload = await readList(intent, pages, isCurrent);
           } catch (error) {
             if (isCurrent()) {
-              if (pages > 1) store.beginLoad({ clearPage: true });
+              if (pages > 1 || intent.query.referenceState) {
+                // Discard the invalid page without losing an import error reported during this read.
+                store.beginLoad({ clearPage: true, continueLookup: true });
+              }
               store.setFailed(error instanceof Error ? error.message : String(error));
             }
             return;
@@ -438,7 +447,7 @@ export function useDocumentWorkspaceService(): {
 export function defaultDocumentQuery(
   search = "",
   cursor: string | null = null,
-  options?: Pick<FileDocumentQuery, "logic" | "filters" | "folder">,
+  options?: Pick<FileDocumentQuery, "logic" | "filters" | "folder" | "referenceState">,
 ): FileDocumentQuery {
   const needle = search.trim();
   const filters: FileDocumentQuery["filters"] = [
@@ -447,6 +456,7 @@ export function defaultDocumentQuery(
   ];
   return {
     ...(options?.folder != null ? { folder: options.folder } : {}),
+    ...(options?.referenceState != null ? { referenceState: options.referenceState } : {}),
     logic: options?.logic ?? "and",
     filters: filters.length ? filters : [{ field: "status", operator: "eq", value: "active" }],
     sort: [{ field: "effectiveRevisionCreatedAt", direction: "desc" }],

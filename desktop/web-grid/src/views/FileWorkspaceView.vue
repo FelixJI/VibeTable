@@ -93,7 +93,14 @@ if (resume) store.setQuery(resume.query);
 const filtersOpen = ref(resume?.filtersOpen ?? false);
 const filterLogic = ref<"and" | "or">(resume?.logic ?? "and");
 const metadataFilters = ref<readonly FileDocumentFilter[]>(resume?.filters ?? []);
-const hasQuery = computed(() => !!store.query.trim() || metadataFilters.value.length > 0);
+type ReferenceScope = NonNullable<FileDocumentQuery["referenceState"]> | "all";
+const referenceScope = ref<ReferenceScope>(resume?.referenceState ?? "all");
+const referenceOptions = computed(() => [
+  { label: t("files.references.all"), value: "all" },
+  { label: t("files.references.linked"), value: "linked" },
+  { label: t("files.references.unlinked"), value: "unlinked" },
+]);
+const hasQuery = computed(() => !!store.query.trim() || metadataFilters.value.length > 0 || referenceScope.value !== "all");
 let dropFeedbackTimer: ReturnType<typeof setTimeout> | null = null;
 let queryTimer: ReturnType<typeof setTimeout> | null = null;
 const compactView = ref(resume?.compact ?? false);
@@ -211,7 +218,8 @@ function retryFailed(): void {
     return renewGrants();
   }
   if (materialTarget.value) return renewGrants(materialTarget.value.documentId, materialTarget.value.revisionId);
-  requestList();
+  // Inspecting a partially imported directory must not dismiss its separate retry.
+  requestList("retry");
 }
 const selectedCount = computed(() => store.selectedHandles.length);
 const currentRevisionTree = computed(() =>
@@ -292,24 +300,28 @@ function cancelPendingQuery(): void {
 function currentQuery(cursor: string | null = null): FileDocumentQuery {
   return defaultDocumentQuery(store.query, cursor, {
     folder: browsingFolder.value === "/" ? null : browsingFolder.value,
+    referenceState: referenceScope.value === "all" ? null : referenceScope.value,
     logic: filterLogic.value,
     filters: metadataFilters.value,
   });
 }
 
-function requestList(): void {
+function requestList(reason?: "retry"): void {
   if (locatingMaterial.value) return;
   retireReturn();
   if (props.locatingFile) return exitLocation();
-  loadBrowserPage();
+  loadBrowserPage(reason === "retry");
 }
 
-function loadBrowserPage(): void {
+function loadBrowserPage(keepImportFailure = false): void {
   cancelPendingQuery();
   store.clearSelection();
   store.nextCursor = null;
   // Opening record documents can revoke the previous page of file grants.
-  store.beginLoad({ clearPage: browserReturn === "list" });
+  store.beginLoad({
+    clearPage: browserReturn === "list" || referenceScope.value !== "all",
+    continueLookup: keepImportFailure,
+  });
   service.list(props.scope, currentQuery());
 }
 
@@ -325,6 +337,12 @@ function requestNextPage(): void {
   service.list(props.scope, currentQuery(store.nextCursor));
 }
 
+function changeReferenceScope(value: ReferenceScope): void {
+  if (value === referenceScope.value) return;
+  referenceScope.value = value;
+  requestList();
+}
+
 function changeFilters(next: readonly FileDocumentFilter[]): void {
   metadataFilters.value = next;
   requestList();
@@ -332,6 +350,7 @@ function changeFilters(next: readonly FileDocumentFilter[]): void {
 
 function resetQuery(): void {
   store.setQuery("");
+  referenceScope.value = "all";
   filterLogic.value = "and";
   changeFilters([]);
 }
@@ -382,6 +401,7 @@ function fileOrigin(page: ReferencePageAnchor): FileReferenceOrigin | null {
     page, location, folder: browsingFolder.value, query: store.query, tab: store.inspectorTab,
     filters: metadataFilters.value.map(filter => ({ ...filter })), logic: filterLogic.value,
     filtersOpen: filtersOpen.value, compact: compactView.value,
+    ...(referenceScope.value === "all" ? {} : { referenceState: referenceScope.value }),
   };
 }
 
@@ -429,6 +449,7 @@ watch([() => session.activeWorkspaceId, () => session.sessionEpoch], () => {
   materialTarget.value = null;
   filtersOpen.value = false;
   metadataFilters.value = [];
+  referenceScope.value = "all";
   filterLogic.value = "and";
   menu.value = null;
   unlinkTarget.value = null;
@@ -608,7 +629,10 @@ onBeforeMount(() => {
     }
   }
   if (props.locatingFile || locatingMaterial.value) store.beginLoad({ clearPage: true });
-  else loadBrowserPage();
+  else if (resume?.referenceState === "unlinked" && !resume.location && resume.page.linkId && resume.page.locateCreated) {
+    // The new link excludes this file from the browser query. Verify it by ID first.
+    locateOutsidePage(resume);
+  } else loadBrowserPage();
   // Only a freshly selected grant may consume this trip. Ignore the outgoing stale selection.
   if (resume) watch([() => store.primaryEntry?.documentId, () => store.renewingGrants, () => store.inspectorTab],
     ([current, renewing], [previous, wasRenewing, tab]) => {
@@ -669,6 +693,10 @@ watch(
       <span v-if="locatedEntry" class="material-path" :title="locatedEntry.relativePath">
         {{ locatedEntry.relativePath }}
       </span>
+      <span v-if="!locatingMaterial && referenceScope === 'unlinked' && confirmedReturnPage?.linkId
+        && confirmedReturnPage.locateCreated && confirmedReturnPage.documentId === locatedEntry?.documentId" role="status">
+        {{ t("files.references.created") }}
+      </span>
     </header>
     <header v-else class="file-toolbar">
       <div class="file-query-builder" data-testid="file-query-builder">
@@ -677,6 +705,10 @@ watch(
           :placeholder="t('files.search')" @update:value="store.setQuery" @keydown.enter="submitName">
           <template #prefix><NIcon :size="15"><Search /></NIcon></template>
         </NInput>
+        <NSelect size="small" class="reference-filter" data-testid="file-reference-filter"
+          :aria-label="t('files.references.label')" :value="referenceScope" :options="referenceOptions"
+          :node-props="option => ({ 'data-reference-state': option.value })"
+          @update:value="changeReferenceScope" />
         <NButton size="small" data-testid="file-filter-toggle" :aria-expanded="filtersOpen"
           :type="filtersOpen || metadataFilters.length ? 'primary' : 'default'" secondary @click="filtersOpen = !filtersOpen">
           <template #icon><NIcon :size="15"><ListFilter /></NIcon></template>
@@ -1048,9 +1080,10 @@ watch(
 .material-path { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .file-workspace { display: flex; flex-direction: column; height: 100%; min-width: 0; background: var(--vt-bg); }
 .file-toolbar { display: flex; flex-wrap: wrap; flex: 0 0 auto; align-items: center; gap: 10px 16px; padding: 12px 16px; border-bottom: 1px solid var(--vt-border); background: var(--vt-bg); }
-.file-search { flex: 1; min-width: 0; }
+.file-search { flex: 1 1 130px; min-width: 100px; }
+.reference-filter { flex: 0 0 130px; }
 .file-toolbar-actions { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 6px; margin-left: auto; }
-.file-query-builder { display: flex; align-items: center; gap: 8px; flex: 1 1 280px; max-width: 540px; min-width: 0; }
+.file-query-builder { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; flex: 1 1 360px; max-width: 620px; min-width: 0; }
 .selection-count { margin-left: auto; color: var(--vt-fg-muted); font-size: var(--vt-font-caption); }
 .destination-folder { max-width: min(240px, 100%); }
 .file-selection-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 7px 16px; background: var(--vt-bg-subtle); border-bottom: 1px solid var(--vt-border); }

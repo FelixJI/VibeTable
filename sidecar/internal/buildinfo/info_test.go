@@ -15,7 +15,7 @@ func TestCurrentContainsPinnedDependencies(t *testing.T) {
 	if info.CELVersion != "0.33.4" {
 		t.Fatalf("CEL version = %q", info.CELVersion)
 	}
-	if info.SchemaVersion != "21" {
+	if info.SchemaVersion != "22" {
 		t.Fatalf("schema version = %q", info.SchemaVersion)
 	}
 	if info.MigrationHash != "abc123" {

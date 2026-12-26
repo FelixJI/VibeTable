@@ -15,8 +15,8 @@
       "pocketBaseVersion": "0.40.6",
       "celVersion": "0.33.4",
       "contractVersion": "2.0",
-      "schemaVersion": "21",
-      "migrationHash": "9b3be90bfbb73005d58b540064e00584f7c3018899665bb956f8206af4fac18b",
+      "schemaVersion": "22",
+      "migrationHash": "385fc7ad80ea370af21ba227690410198aacf0386c1d61babd5d3bd6b06e02ca",
       "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
     }
   },

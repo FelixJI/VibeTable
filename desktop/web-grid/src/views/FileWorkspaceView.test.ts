@@ -8,7 +8,7 @@ import { useWorkspaceSessionStore } from "@/stores/workspaceSessionStore";
 import { setWorkspaceV2UiPort } from "@/services/workspaceV2UiPort";
 import FileWorkspaceView from "./FileWorkspaceView.vue";
 import { setHostBridgeForTesting, useHostBridge } from "@/services/bridgeContext";
-import type { HostBridge } from "@/bridge/hostBridge";
+import { createHostBridge, type HostBridge } from "@/bridge/hostBridge";
 import { parseDocumentDiffSessionResult, type DocumentDiffChange } from "@/contracts";
 import { useDocumentWorkspaceStore } from "@/stores/documentWorkspaceStore";
 import type { DocumentEntry } from "@/stores/documentWorkspaceStore";
@@ -162,6 +162,113 @@ describe("FileWorkspaceView", () => {
     store.selectAt(1);
     await flushPromises();
     expect(inspector.props("referencePage")).toBeNull();
+    wrapper.unmount();
+  });
+
+  it.each(["linked", "unlinked"] as const)("keeps the %s filter across a record round trip", async referenceState => {
+    const store = useDocumentWorkspaceStore();
+    const page = referenceState === "linked" ? fromReference.page
+      : { workspaceScope: "scope:1", documentId: "source", linkId: null, offset: 0 } as const;
+    const resume = { ...fromReference, page, referenceState };
+    const wrapper = mount(FileWorkspaceView, {
+      props: { workspaceScope: "scope:1", resume },
+      global: { stubs: { DocumentReferences: true } },
+    });
+    await flushPromises();
+    expect(wrapper.emitted("intent")![0]![0]).toMatchObject({ query: { referenceState, folder: "A" } });
+    store.setEntries([other(), source("renewed")]);
+    await flushPromises();
+    expect(store.primaryHandle).toBe("renewed");
+    expect(wrapper.emitted("locateSourceFile")).toBeUndefined();
+    const inspector = wrapper.getComponent(DocumentInspector);
+    if (page.linkId) {
+      inspector.vm.$emit("locateRecord", "t", "r23", page);
+      expect(wrapper.emitted("locateRecord")).toEqual([["t", "r23", resume]]);
+    } else {
+      inspector.vm.$emit("chooseRecord", page);
+      expect(wrapper.emitted("chooseRecord")).toEqual([[resume]]);
+    }
+    wrapper.unmount();
+  });
+
+  it("keeps the new link available for an exact retry when the unlinked list cannot be read", async () => {
+    const store = useDocumentWorkspaceStore();
+    store.setEntries([source("expired")]);
+    store.selectAt(0);
+    const resume = { ...fromReference, referenceState: "unlinked" as const,
+      page: { ...fromReference.page, offset: 0, locateCreated: true } };
+    const request = vi.spyOn(useHostBridge(), "request").mockRejectedValue(new Error("引用清单已过期"));
+    const scope = effectScope();
+    const service = scope.run(() => useDocumentWorkspaceService())!;
+    const wrapper = mount(FileWorkspaceView, {
+      props: { workspaceScope: "scope:1", resume },
+      attrs: { onIntent: service.dispatch },
+    });
+    try {
+      await flushPromises();
+      expect(wrapper.emitted("locateSourceFile")).toEqual([[resume]]);
+      expect(request).not.toHaveBeenCalled();
+      expect(store.entries).toHaveLength(0);
+      await wrapper.setProps({ locatingFile: true });
+      store.setFailed("定位失败");
+      await flushPromises();
+      expect(wrapper.getComponent(DocumentInspector).props("referencePage")).toBeNull();
+      await wrapper.get('[data-testid="file-location-retry"]').trigger("click");
+      expect(wrapper.emitted("retryLocation")).toHaveLength(1);
+      const items = materialReferences().slice(21, 23);
+      request.mockResolvedValueOnce({ items, total: items.length });
+      store.setEntries([source("fresh")]);
+      store.selectAt(0);
+      await wrapper.setProps({ confirmedDocumentId: "source" });
+      await flushPromises();
+      expect(request).toHaveBeenCalledWith("recordDocumentLink.listByDocument",
+        { documentId: "source", offset: 0, limit: 20 });
+      expect(wrapper.findAll('[data-testid="document-reference"][aria-current="true"]')
+        .map(row => row.attributes("data-link-id"))).toEqual(["link-23"]);
+
+      await wrapper.get('[data-testid="file-location-return"]').trigger("click");
+      await wrapper.setProps({ locatingFile: false, confirmedDocumentId: null });
+      await flushPromises();
+      expect(wrapper.text()).toContain("引用清单已过期");
+      expect(wrapper.getComponent(DocumentInspector).props("referencePage")).toBeNull();
+      expect(wrapper.emitted("locateSourceFile")).toHaveLength(1);
+    } finally {
+      wrapper.unmount();
+      scope.stop();
+    }
+  });
+
+  it("explains a new reference outside the unlinked list and returns to remaining files", async () => {
+    const store = useDocumentWorkspaceStore();
+    const resume = { ...fromReference, referenceState: "unlinked" as const,
+      page: { ...fromReference.page, locateCreated: true } };
+    const wrapper = mount(FileWorkspaceView, {
+      props: { workspaceScope: "scope:1", resume },
+      global: { stubs: { DocumentReferences: true } },
+    });
+    await flushPromises();
+    expect(wrapper.emitted("intent")).toBeUndefined();
+    expect(wrapper.emitted("locateSourceFile")).toEqual([[resume]]);
+    await wrapper.setProps({ locatingFile: true });
+    store.setEntries([source("renewed")]);
+    store.selectAt(0);
+    await flushPromises();
+    expect(wrapper.getComponent(DocumentInspector).props("referencePage")).toBeNull();
+    expect(wrapper.get('[data-testid="file-location"]').text()).not.toContain("无记录引用");
+    await wrapper.setProps({ confirmedDocumentId: "source" });
+    expect(wrapper.getComponent(DocumentInspector).props("referencePage")).toEqual(resume.page);
+    expect(wrapper.get('[data-testid="file-location"]').text()).toContain("无记录引用");
+    await wrapper.get('[data-testid="file-location-return"]').trigger("click");
+    expect(wrapper.emitted("intent")!.at(-1)![0]).toMatchObject({
+      query: { folder: "A", logic: "or", referenceState: "unlinked",
+        filters: [{ field: "displayName", value: "校准" }, ...fromReference.filters] },
+    });
+    await wrapper.setProps({ locatingFile: false, confirmedDocumentId: null });
+    store.setEntries([other()]);
+    await flushPromises();
+    expect(wrapper.emitted("locateSourceFile")).toHaveLength(1);
+    expect(store.primaryEntry).toBeNull();
+    expect(wrapper.get('[data-testid="file-reference-filter"]').text()).toContain("无记录引用");
     wrapper.unmount();
   });
 
@@ -803,6 +910,91 @@ describe("FileWorkspaceView", () => {
     expect(wrapper.text()).toContain("已粘贴 1 个文件");
     wrapper.unmount();
   });
+
+  it.each(["ordinary", "unlinked", "unlinked next page"])(
+    "keeps the partial folder import retry when the %s list fails", async mode => {
+      const postMessage = vi.fn();
+      let receive!: (event: { data: unknown }) => void;
+      const bridge = createHostBridge({ webview: {
+        postMessage, addEventListener: (_, listener) => { receive = listener; }, removeEventListener: vi.fn(),
+      } });
+      bridge.start();
+      setHostBridgeForTesting(bridge);
+      const scope = effectScope();
+      const service = scope.run(() => useDocumentWorkspaceService())!;
+      const wrapper = mount(FileWorkspaceView, { attrs: { onIntent: service.dispatch } });
+      const deliverPage = async () => {
+        receive({ data: { type: "document.listLoaded", requestId: postMessage.mock.lastCall![0].requestId,
+          payload: { topologyRevision: 1, nextCursor: "more", entries: [entry({
+            documentId: "11111111-1111-4111-8111-111111111111", entryHandle: "old", displayName: "交接.txt",
+            capabilities: ["open"],
+          })] } } });
+        await flushPromises();
+      };
+      try {
+        await deliverPage();
+        if (mode !== "ordinary") {
+          const filter = wrapper.findAllComponents(NSelect).find(item => item.attributes("data-testid") === "file-reference-filter")!;
+          filter.vm.$emit("update:value", "unlinked");
+          await deliverPage();
+        }
+        await wrapper.get('[data-testid="document-row-old"]').trigger("click");
+        service.dispatch({ type: "document.importRequested", scope: { kind: "global" }, mode: "folder", folder: "原目录" });
+        const { originId } = postMessage.mock.lastCall![0].payload;
+        receive({ data: { type: "document.workspaceChanged", payload: { reason: "import", affectedCount: 1, originId } } });
+        if (mode === "unlinked next page") {
+          await deliverPage();
+          await wrapper.get('[data-testid="document-load-more"]').trigger("click");
+        }
+        const list = postMessage.mock.lastCall![0];
+        expect(list.type).toBe("document.listRequested");
+        expect(list.payload.query.cursor).toBe(mode === "unlinked next page" ? "more" : null);
+        expect(list.payload.query.referenceState).toBe(mode === "ordinary" ? undefined : "unlinked");
+        receive({ data: { type: "document.operationFailed", payload: {
+          originId, code: "DOCUMENT_FOLDER_IMPORT_FAILED", message: "已导入 1 项。文件夹导入未完成。",
+          retryImport: false, importFolder: "原目录",
+        } } });
+        await flushPromises();
+        const importError = () => wrapper.findAll(".file-error").find(alert => alert.find(".import-target").exists())!;
+        expect(importError().get<HTMLButtonElement>("button").element.disabled).toBe(true);
+        receive({ data: { type: "operation.failed", requestId: list.requestId, payload: { message: "列表读取失败" } } });
+        await flushPromises();
+        expect(wrapper.text()).toContain("列表读取失败");
+        const oldRow = wrapper.find('[data-testid="document-row-old"]');
+        if (mode === "ordinary") expect(oldRow.element.closest("[inert]")).not.toBeNull();
+        else {
+          expect(oldRow.exists()).toBe(false);
+          expect(useDocumentWorkspaceStore().primaryEntry).toBeNull();
+          expect(wrapper.find('[data-testid="document-load-more"]').exists()).toBe(false);
+        }
+        expect(wrapper.text()).toContain("已导入 1 项");
+        expect(importError().text()).toContain("原目录");
+        if (mode !== "unlinked next page") {
+          // Inspect what arrived before choosing the files to retry.
+          await wrapper.findAll("button").find(button => button.text() === "重试")!.trigger("click");
+          expect(postMessage.mock.lastCall![0]).toMatchObject({ type: "document.listRequested", payload: list.payload });
+          await deliverPage();
+          expect(wrapper.text()).not.toContain("列表读取失败");
+          expect(wrapper.text()).toContain("已导入 1 项");
+          expect(importError().text()).toContain("原目录");
+          expect(postMessage.mock.calls.filter(([item]) => item.type === "document.importRequested")).toHaveLength(1);
+        }
+        await importError().get("button").trigger("click");
+        expect(postMessage.mock.lastCall![0]).toMatchObject({
+          type: "document.importRequested", payload: { mode: "folder", folder: "原目录", originId },
+        });
+        receive({ data: { type: "document.workspaceChanged", payload: { reason: "import", affectedCount: 1, originId } } });
+        await deliverPage();
+        expect(wrapper.text()).not.toContain("已导入 1 项");
+        expect(wrapper.find(".import-target").exists()).toBe(false);
+      } finally {
+        wrapper.unmount();
+        scope.stop();
+        bridge.stop();
+        setHostBridgeForTesting(null);
+      }
+    },
+  );
 
   it.each(["success", "failure", "partial import"])("disables manual refresh only while replacing visible grants (%s)", async outcome => {
     const original = entry({ documentId: "11111111-1111-4111-8111-111111111111",
@@ -1577,6 +1769,39 @@ describe("FileWorkspaceView", () => {
     expect(wrapper.emitted("intent")?.at(-1)?.[0]).toMatchObject({
       query: { cursor: null, filters: expect.arrayContaining([{ field: "displayName", operator: "contains", value: "收据" }]) },
     });
+    wrapper.unmount();
+  });
+
+  it("scopes the full query to direct references and never shows a previous list after a failed change", async () => {
+    const store = useDocumentWorkspaceStore();
+    store.setQuery("report");
+    const wrapper = mount(FileWorkspaceView);
+    const select = wrapper.findAllComponents(NSelect).find(item => item.attributes("data-testid") === "file-reference-filter")!;
+    const query = () => (wrapper.emitted("intent")!.at(-1)![0] as { query: unknown }).query;
+    expect(query()).not.toHaveProperty("referenceState");
+    store.setPage([entry({ entryHandle: "old", displayName: "report.txt", documentId: "one" })], "old-page", 1, false);
+    select.vm.$emit("update:value", "unlinked");
+    await wrapper.vm.$nextTick();
+    expect(query()).toMatchObject({
+      referenceState: "unlinked", cursor: null, filters: [{ field: "displayName", value: "report" }],
+    });
+    expect(store.entries).toHaveLength(0);
+    store.setFailed("无法读取记录引用");
+    await wrapper.vm.$nextTick();
+    expect(wrapper.get(".file-empty").text()).toContain("无法读取记录引用");
+    await wrapper.get(".file-empty button").trigger("click");
+    expect(query()).toMatchObject({ referenceState: "unlinked", cursor: null });
+    store.setPage([entry({ entryHandle: "fresh", displayName: "report.txt", documentId: "two" })], "page-two", 1, false);
+    await wrapper.vm.$nextTick();
+    await wrapper.get('[data-testid="document-load-more"]').trigger("click");
+    expect(query()).toMatchObject({ referenceState: "unlinked", cursor: "page-two" });
+    select.vm.$emit("update:value", "linked");
+    expect(query()).toMatchObject({ referenceState: "linked", cursor: null });
+    store.setEntries([]);
+    await wrapper.vm.$nextTick();
+    await wrapper.get(".file-empty button").trigger("click");
+    expect(select.props("value")).toBe("all");
+    expect(query()).not.toHaveProperty("referenceState");
     wrapper.unmount();
   });
 

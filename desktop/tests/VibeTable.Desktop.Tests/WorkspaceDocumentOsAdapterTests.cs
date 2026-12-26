@@ -67,11 +67,12 @@ public sealed partial class WorkspaceDocumentOsAdapterTests
         Assert.AreEqual("FILE_QUERY_INVALID", JsonSerializer.SerializeToElement(failure.Payload).GetProperty("code").GetString());
         Assert.IsNull(sent);
 
-        var query = DocumentQueryInput.Default with { Limit = 12, Cursor = "previous-page" };
+        var query = DocumentQueryInput.Default with { ReferenceState = "unlinked", Limit = 12, Cursor = "previous-page" };
         await controller.DispatchAsync(Request("document.listRequested", "continued",
             JsonSerializer.Serialize(new { authority = "workspace", scope = new { kind = "global" }, query })));
         Assert.AreEqual("document.listLoaded", sink.Replies.Last().Type);
         Assert.IsTrue(JsonElement.DeepEquals(JsonSerializer.SerializeToElement(query), sent!.Value));
+        Assert.AreEqual("unlinked", sent.Value.GetProperty("referenceState").GetString());
         var global = (DocumentListPayload)sink.Replies.Last().Payload!;
         Assert.AreEqual("next-page", global.NextCursor);
         Assert.AreEqual(17UL, global.TopologyRevision);

@@ -4,8 +4,10 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"io"
 	"reflect"
+	"slices"
 	"testing"
 
 	"github.com/pocketbase/pocketbase/core"
@@ -161,6 +163,7 @@ func (pair savedReferencePair) verifyArchive(t *testing.T, runtime *Runtime, ser
 			t.Fatalf("wrong %s content", member.Purpose)
 		}
 	}
+	pair.verifyReferenceFilter(t, runtime)
 	req := workbench.RecordDocumentLinkByDocumentRequest{DocumentId: pair.document, Limit: 10}
 	refs, err := service.ListLinksByDocument(ctx, req)
 	requireSnapshotRestore(t, err)
@@ -195,4 +198,32 @@ func (pair savedReferencePair) verifyArchive(t *testing.T, runtime *Runtime, ser
 	}
 	_, err = runtime.history.Inspect(pair.document)
 	requireSnapshotRestore(t, err)
+}
+
+func (pair savedReferencePair) verifyReferenceFilter(t *testing.T, runtime *Runtime) {
+	t.Helper()
+	var ids []string
+	for _, member := range pair.group.Group.Members {
+		ids = append(ids, member.DocumentId)
+	}
+	for _, state := range []string{"linked", "unlinked"} {
+		raw, err := json.Marshal(map[string]any{
+			"logic": "and", "limit": 10, "referenceState": state,
+			"filters": []filehistory.DocumentFilter{{Field: "documentId", Operator: "in", Value: ids}},
+		})
+		requireSnapshotRestore(t, err)
+		result, err := runtime.queryFileDocuments(t.Context(), nil, raw)
+		requireSnapshotRestore(t, err)
+		page := result.(filehistory.DocumentQueryResult)
+		var got []string
+		for _, document := range page.Documents {
+			got = append(got, document.DocumentID)
+		}
+		for _, id := range ids {
+			want := (id == pair.document) == (state == "linked")
+			if slices.Contains(got, id) != want {
+				t.Fatalf("restored %s material set for %s: %v", state, id, got)
+			}
+		}
+	}
 }
