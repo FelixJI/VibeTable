@@ -2458,8 +2458,10 @@ watch([() => ui.activeView, platformViewsHidden], ([view, hidden], [previous]) =
           @open-help="ui.openShortcuts"
           @workspace-v2-action="workspaceSessionUi.execute"
         />
+        <!-- A workspace transition retires the exact file lookup before its old page.
+             Reopen the browser from its query only once the active session is known. -->
         <FileWorkspaceView
-          v-if="!platformViewsHidden && ui.activeView === 'files'"
+          v-if="!platformViewsHidden && ui.activeView === 'files' && !workspaceSession.isTransitioning"
           :locating-file="workspaceSearchNavigation.locatingFile.value"
           :requested-revision-id="workspaceSearchNavigation.requestedRevisionId.value"
           :confirmed-document-id="workspaceSearchNavigation.confirmedDocumentId.value"

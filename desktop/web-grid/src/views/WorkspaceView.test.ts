@@ -7330,7 +7330,8 @@ describe("WorkspaceView", () => {
     }
   });
 
-  it("opens only the requested file, retries that identity and restores the browser query on return", async () => {
+  it.each(["return", "cancelled", "completed"])("opens only the requested file, retries that identity and restores the browser query (%s)", async state => {
+    const pair = state === "return" ? null : configureWorkspaceEpochPair();
     const { bridge, posted, emit } = makeRecordingBridge();
     setHostBridgeForTesting(bridge);
     const documents = useDocumentWorkspaceStore();
@@ -7372,6 +7373,31 @@ describe("WorkspaceView", () => {
     await flushPromises();
     expect(documents.primaryHandle).toBe("selected");
     expect(wrapper.get('[data-testid="file-location"]').text()).toContain("notes.txt");
+    if (pair) {
+      const summary = '[data-testid="file-result-summary"]';
+      expect(wrapper.find(summary).exists()).toBe(false);
+      expect(pair.session.beginSwitch(pair.session.workspaces[1]!.workspaceId)).toBe(true);
+      await flushPromises();
+      expect(wrapper.find(summary).exists()).toBe(false);
+      expect(wrapper.find(".file-selection-actions").exists()).toBe(false);
+      expect(reads()).toHaveLength(2);
+      if (state === "cancelled") pair.session.failSwitch("cancelled");
+      else expect(pair.rotate()).toBe(true);
+      await flushPromises();
+      expect(wrapper.find(summary).exists()).toBe(false);
+      expect(reads()).toHaveLength(3);
+      expect(reads()[2]!.payload).toMatchObject({ query: {
+        filters: state === "cancelled"
+          ? [{ field: "displayName", operator: "contains", value: "previous" }]
+          : [{ field: "status", operator: "eq", value: "active" }],
+      } });
+      emit({ type: "document.listLoaded", requestId: reads()[2]!.requestId,
+        payload: { entries: [], nextCursor: null, topologyRevision: 5 } });
+      await flushPromises();
+      expect(wrapper.get(summary).text()).toBe("已加载 0 项");
+      expect(documents.primaryHandle).toBeNull();
+      return;
+    }
     await wrapper.get('[data-testid="file-location-return"]').trigger("click");
     await flushPromises();
     expect(reads()).toHaveLength(3);
