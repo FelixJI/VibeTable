@@ -5991,6 +5991,87 @@ describe("WorkspaceView", () => {
     expect(wrapper.getComponent(ContentRecordPanel).props("row")).toMatchObject({ rowKey: "current" });
   });
 
+  it.each(["failed", "exit"])("restores a stale cursor reopen displaced by a file lookup (%s)", async outcome => {
+    const { wrapper, posted, emit, columns, revision } = await showFileReferences("customers", true);
+    useUiStore().navigate("tables");
+    await flushPromises();
+    const table = useTableStore();
+    const grid = wrapper.getComponent(GridHost);
+    const summary = '[data-testid="table-summary"]';
+    const exit = '[data-testid="document-reference-exit"]';
+    const reads = () => posted.filter(item => item.type === "table.queryRequested");
+    const first = {
+      table: "customers", columns, revision, offset: 0, limit: 500, totalRows: 1001, filteredRows: 700,
+      mode: "remote", nextCursor: "more", hasMore: true, rows: [{ rowKey: "old", name: "铺位 04" }],
+    };
+    posted.length = 0;
+    wrapper.getComponent({ name: "ViewQueryControls" }).vm.$emit("keywordChange", "铺位");
+    await flushPromises();
+    const initial = reads().at(-1)!.payload as TableQueryRequestedPayload;
+    emit({ type: "table.datasetReady", payload: { ...first, windowRequestId: initial.windowRequestId } });
+    await flushPromises();
+    expect(wrapper.get(summary).text()).toBe("命中 700 行 · 全表 1001 行");
+    grid.vm.$emit("windowBoundary");
+    await flushPromises();
+    const cursor = posted.find(item => item.type === "table.cursorRequested")!.payload;
+    useUiStore().navigate("files");
+    await flushPromises();
+    emit({ type: "operation.failed", payload: {
+      operation: "query.cursor", code: "query.cursor_stale", message: "expired",
+      windowRequestId: (cursor as { windowRequestId: string }).windowRequestId,
+    } });
+    await flushPromises();
+    expect(table.loading).toBe(true);
+    const reopen = reads().at(-1)!.payload as TableQueryRequestedPayload;
+    expect(reopen.windowRequestId).not.toBe(initial.windowRequestId);
+    wrapper.getComponent(FileWorkspaceView).vm.$emit("locateRecord", "customers", "951");
+    await flushPromises();
+    const exact = reads().at(-1)!;
+    expect(exact.requestId).toBeTruthy();
+    expect(exact.payload).toMatchObject({ query: { filters: [{ value: "951" }], limit: 1 } });
+    const count = reads().length;
+    if (outcome === "exit") {
+      await wrapper.get(exit).trigger("click");
+      emit({ type: "table.pageLoaded", requestId: exact.requestId, payload: {
+        ...first, rows: [{ rowKey: "951" }], limit: 1, filteredRows: 1, hasMore: false, nextCursor: null,
+      } });
+    } else {
+      emit({ type: "operation.failed", requestId: exact.requestId,
+        payload: { operation: "query", code: "BACKEND_UNAVAILABLE", message: "读取失败" } });
+    }
+    await flushPromises();
+    emit({ type: "table.datasetReady", payload: { ...first, windowRequestId: reopen.windowRequestId } });
+    await flushPromises();
+    expect(reads()).toHaveLength(count + 1);
+    expect(grid.attributes("inert")).toBeDefined();
+    expect(wrapper.getComponent(DataSourceViewBar).props("exportDisabled")).toBe(true);
+    let restore = reads().at(-1)!;
+    expect(restore.requestId).toBeTruthy();
+    expect(restore.payload).toMatchObject({ query: initial.query });
+    if (outcome === "failed") {
+      emit({ type: "operation.failed", requestId: restore.requestId,
+        payload: { operation: "query", code: "BACKEND_UNAVAILABLE", message: "恢复失败" } });
+      await flushPromises();
+      expect(table.loading).toBe(false);
+      expect(wrapper.get(exit).text()).toContain("重试");
+      expect(grid.attributes("inert")).toBeDefined();
+      await wrapper.get(exit).trigger("click");
+      await flushPromises();
+      expect(reads()).toHaveLength(count + 2);
+      restore = reads().at(-1)!;
+      expect(restore.payload).toMatchObject({ query: initial.query });
+    }
+    const rows = [{ rowKey: "current", name: "铺位 05" }];
+    emit({ type: "table.pageLoaded", requestId: restore.requestId, payload: { ...first, rows, filteredRows: 699 } });
+    await flushPromises();
+    expect(table.loading).toBe(false);
+    expect(table.allRows).toEqual(rows);
+    expect(table.error).toBeNull();
+    expect(grid.attributes("inert")).toBeUndefined();
+    expect(wrapper.getComponent(DataSourceViewBar).props("exportDisabled")).toBe(false);
+    expect(wrapper.get(summary).text()).toBe("命中 699 行 · 全表 1001 行");
+  });
+
   it.each(["search", "cursor", "nested recovery"])("settles a rejected recovery that replaced a %s read", async kind => {
     const { wrapper, posted, emit, columns, revision } = await showFileReferences("customers", true, true);
     await wrapper.get('[data-testid="document-reference-add"]').trigger("click");
@@ -6020,6 +6101,8 @@ describe("WorkspaceView", () => {
         windowRequestId: (cursor as { windowRequestId: string }).windowRequestId,
       } });
       expect(table.loading).toBe(true);
+      await flushPromises();
+      expect(wrapper.get('[data-testid="table-summary"]').text()).toBe("全表 1001 行");
     } else search.vm.$emit("keywordChange", "铺位 05");
     await flushPromises();
     const previous = reads().at(-1)!.payload as TableQueryRequestedPayload;

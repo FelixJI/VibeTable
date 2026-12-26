@@ -766,18 +766,21 @@ const referenceRestore = shallowRef<{ restoreFrom: DisplacedPage; pending: boole
 // An exact query can cancel the preset query before it ever delivers a page.
 // The host sends no cancellation receipt for an uncorrelated notification.
 const ordinaryRequest = shallowRef<{ table: string; load: number; page: number }>();
+// Only a cursor reopen keeps the previous dataset during a foreground load.
+// It starts in the service, outside the preset controller.
+const reopeningCursor = computed(() => tableStore.datasetReady && tableStore.loading);
 const pendingOrdinaryPage = computed(() => {
+  if (reopeningCursor.value) return true;
   const request = ordinaryRequest.value;
-  return request && request.table === workspace.currentTable
-    && request.load === tableStore.loadGeneration && request.page === tableStore.pageGeneration
-    ? request : undefined;
+  return !!request && request.table === workspace.currentTable
+    && request.load === tableStore.loadGeneration && request.page === tableStore.pageGeneration;
 });
 const fileRecordPageBlocked = computed(() => !!fileLink.value
-  && (!!pendingOrdinaryPage.value || tableStore.loading || !!tableStore.error));
+  && (pendingOrdinaryPage.value || tableStore.loading || !!tableStore.error));
 function displacedPage(): DisplacedPage | undefined {
   const previous = referenceRestore.value?.restoreFrom ?? referenceRead.value?.displaced;
   if (previous) return previous;
-  if (pendingOrdinaryPage.value) return { unconfirmedPage: pendingOrdinaryPage.value.page };
+  if (pendingOrdinaryPage.value) return { unconfirmedPage: tableStore.pageGeneration };
 }
 const retiringPage = computed(() => referenceRestore.value?.restoreFrom
   ?? (referenceRead.value?.withdrawing ? referenceRead.value.displaced : undefined));
@@ -1836,6 +1839,9 @@ function restoreOrdinaryPage(restoreFrom: DisplacedPage | undefined, query = vie
   void tableService.reloadCurrentQuery({ query, isCurrent }).then(result => {
     if (!isCurrent()) return;
     if (result !== "applied") {
+      if (reopeningCursor.value) {
+        tableStore.setError(t("recordLinks.restoreViewFailed"), "query");
+      }
       // Keep export guarded until the ordinary view has actually arrived.
       referenceRestore.value = { restoreFrom, pending: false };
       return;
