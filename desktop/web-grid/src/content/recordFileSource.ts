@@ -6,6 +6,7 @@ export interface RecordFileSource {
   readonly title: string;
   readonly fields: readonly string[];
   readonly scope: RecordDocumentScope;
+  readonly ordering?: Pick<TableQuery, "sorts" | "groups" | "summaries">;
 }
 
 // The table compiler fills both logic defaults and normalizes the connectors
@@ -59,5 +60,6 @@ export function recordFileSource(
   return {
     workspaceScope, title, fields: [...fields],
     scope: { tableId, keyword, filters: cloneGridQuery(filters) },
+    ordering: cloneGridQuery({ sorts: query.sorts, groups: query.groups, summaries: query.summaries }),
   };
 }

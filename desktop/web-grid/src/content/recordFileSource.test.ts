@@ -10,7 +10,9 @@ describe("record file sources", () => {
   };
   it("matches nested group defaults and snapshots all matching records, never just a page", () => {
     const values = [0, 1];
+    const sorts = [{ field: "amount", direction: "desc" as const }];
     const query: TableQuery = {
+      sorts, groups: [{ field: "sent" }], summaries: [{ field: "amount", function: "max" }],
       keyword: " today ", filters: [{ groupLogic: "OR", filters: [
         { field: "amount", operator: "in", value: values },
         { field: "sent", operator: "eq", value: false },
@@ -30,6 +32,11 @@ describe("record file sources", () => {
     expect(source({ ...base, normalizedQuery: { ...applied, filters: [] } })).toBeNull();
     const captured = source({ ...base, normalizedQuery: applied });
     expect(captured?.scope).toEqual({ tableId: "records", keyword: "today", filters: query.filters });
+    sorts.length = 0;
+    expect(captured?.ordering).toEqual({
+      sorts: [{ field: "amount", direction: "desc" }],
+      groups: [{ field: "sent" }], summaries: [{ field: "amount", function: "max" }],
+    });
     values.push(2);
     expect(captured?.scope.filters).toMatchObject([{ filters: [{ value: [0, 1] }, { value: false }] }]);
     expect(source({ ...base, normalizedQuery: applied })).toBeNull();

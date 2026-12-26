@@ -1128,8 +1128,17 @@ function openResultFiles(): void {
   ui.navigate("files");
 }
 function returnToResults(source: RecordFileSource): void {
-  if (source.workspaceScope !== recordLinkScope.value || source.scope.tableId !== workspace.currentTable) return;
-  ui.navigate("tables");
+  if (source.workspaceScope !== recordLinkScope.value || ui.activeView !== "files") return;
+  const table = source.scope.tableId;
+  if (!workspace.collections.some(item => item.collection === table)) {
+    message.warning(t("files.results.tableUnavailable"));
+    return;
+  }
+  if (table !== workspace.currentTable) onSelect(table);
+  else ui.navigate("tables");
+  void presetViewController.restoreQuery(table, {
+    ...source.ordering, keyword: source.scope.keyword, filters: source.scope.filters,
+  });
 }
 
 const recordDocumentsEnabled = computed(() => !!workspace.currentTable && !!recordLinkScope.value
@@ -1807,11 +1816,9 @@ function returnToSourceFile(): void {
 }
 
 function resumeFile(origin: FileReferenceOrigin): void {
-  // A detour to another table must not reapply a former table's predicate.
-  if (origin.recordSource && origin.recordSource.scope.tableId !== workspace.currentTable) {
-    const { recordSource: _retired, ...unscoped } = origin;
-    fileResume.value = unscoped;
-  } else fileResume.value = origin;
+  // The batch is a read against its own table. The record just visited
+  // may belong to a different table sharing the same original.
+  fileResume.value = origin;
   if (origin.location) {
     locateSourceFile(origin);
   } else ui.navigate("files");

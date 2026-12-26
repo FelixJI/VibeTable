@@ -304,6 +304,7 @@ export const messages: Record<string, string> = {
   "files.results.open": "查看关联原件",
   "files.results.hint": "按当前查询的全部记录跨目录查找原件",
   "files.results.pending": "请等待表格条件生效后再查看原件",
+  "files.results.tableUnavailable": "原表已删除或不可用。可退出当前范围，继续浏览文件。",
   "files.results.title": "{table} 的关联原件",
   "files.results.keyword": "搜索“{keyword}”",
   "files.results.fields": "筛选列 {fields}",

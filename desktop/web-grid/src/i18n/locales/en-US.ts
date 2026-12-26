@@ -304,6 +304,7 @@ export const messages: Record<string, string> = {
   "files.results.open": "View linked files",
   "files.results.hint": "Find originals across folders for all matching records",
   "files.results.pending": "Wait for the table query to finish",
+  "files.results.tableUnavailable": "The original table was deleted or is unavailable. Exit these results to browse files.",
   "files.results.title": "Linked files from {table}",
   "files.results.keyword": "Search “{keyword}”",
   "files.results.fields": "Filtered by {fields}",

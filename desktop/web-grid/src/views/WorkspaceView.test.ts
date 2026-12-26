@@ -3347,6 +3347,8 @@ describe("WorkspaceView", () => {
     await flushPromises();
     expect(open().attributes("disabled")).toBeUndefined();
     const applied = view.toQuery();
+    const reads = () => posted.filter(item => item.type === "table.queryRequested").length;
+    const initialReads = reads();
     await open().trigger("click");
     await flushPromises();
     const lists = posted.filter(item => item.type === "document.listRequested");
@@ -3359,6 +3361,7 @@ describe("WorkspaceView", () => {
     await flushPromises();
     expect(useUiStore().activeView).toBe("tables");
     expect(view.toQuery()).toEqual(applied);
+    expect(reads()).toBe(initialReads);
     expect(store.pages[0]!.filteredRows).toBe(0);
     useUiStore().navigate("files");
     await flushPromises();
@@ -6265,6 +6268,92 @@ describe("WorkspaceView", () => {
       expect(wrapper.getComponent(ContentRecordPanel).props("row")).toMatchObject({ rowKey: "seven" });
     },
   );
+
+  it.each(["present", "removed", "switched"])("returns from a shared original to its record results (%s)", async state => {
+    const { wrapper, posted, workspace, documentId, emit, revision, columns, present, schema } =
+      await showFileReferences("orders", true);
+    const files = wrapper.getComponent(FileWorkspaceView);
+    const workspaceScope = files.props("workspaceScope")!;
+    const filters = [{ field: "name", operator: "eq" as const, value: "陈工" }];
+    const scope = { tableId: "orders", keyword: "项目", filters };
+    const ordering = { sorts: [{ field: "name", direction: "desc" as const }] };
+    const source = { workspaceScope, title: "订单", fields: ["经办人"], scope, ordering };
+    const origin = {
+      recordSource: source, query: "说明", folder: "", filters: [], logic: "and" as const,
+      filtersOpen: false, compact: false, tab: "preview" as const, location: null,
+      page: { workspaceScope, documentId, tableId: "customers", recordId: "target-row", linkId: "linked-customer", offset: 0 },
+    };
+    files.vm.$emit("locateRecord", "customers", "target-row", origin);
+    await flushPromises();
+    useRelationLookupStore().schema = schema("customers");
+    const dataset = (table: string) => ({ table, columns, revision, rows: [{ rowKey: "target-row", name: "签收" }],
+      offset: 0, limit: 500, totalRows: 1, mode: "remote" });
+    emit({ type: "table.datasetReady", payload: dataset("customers") });
+    await present("customers");
+    expect(workspace.currentTable).toBe("customers");
+    await wrapper.get('[data-testid="document-reference-return"]').trigger("click");
+    await flushPromises();
+    const lastList = posted.filter(item => item.type === "document.listRequested").at(-1)!;
+    expect(lastList.payload).toMatchObject({ query: { recordScope: scope } });
+    expect(wrapper.get('[data-testid="file-record-source"]').text()).toContain("订单");
+    if (state === "removed") {
+      workspace.setCollections([{ collection: "customers" }, { collection: "replacement" }],
+        { customers: "客户", replacement: "订单" });
+    }
+    posted.length = 0;
+    await wrapper.get('[data-testid="file-record-return"]').trigger("click");
+    await flushPromises();
+    if (state === "removed") {
+      expect(workspace.currentTable).toBe("customers");
+      expect(useUiStore().activeView).toBe("files");
+      expect(posted.some(item => item.type === "table.selected")).toBe(false);
+      return;
+    }
+    expect(workspace.currentTable).toBe("orders");
+    expect(useUiStore().activeView).toBe("tables");
+    if (state === "switched") {
+      wrapper.getComponent(AppToolbar).vm.$emit("selectTable", "customers");
+      await flushPromises();
+      wrapper.getComponent(AppToolbar).vm.$emit("selectTable", "orders");
+      await flushPromises();
+    }
+    emit({ type: "table.datasetReady", payload: dataset("orders") });
+    await present("orders");
+    const view = useViewQueryStore();
+    const query = state === "present" ? { keyword: "项目", filters, ...ordering } : { filters: [], sorts: [] };
+    expect(view.toQuery()).toMatchObject(query);
+    expect(view.search).toBe(state === "present" ? "项目" : "");
+    expect(posted.filter(item => item.type === "table.queryRequested").at(-1)?.payload)
+      .toMatchObject({ table: "orders", query });
+  });
+
+  it("returns to the original results after changing a search to find another record for the file", async () => {
+    const { wrapper, posted, documentId, viewQuery, filters, sorts } = await showFileReferences("customers", true, true);
+    const files = wrapper.getComponent(FileWorkspaceView);
+    const workspaceScope = files.props("workspaceScope")!;
+    const before = viewQuery.toQuery();
+    const scope = { tableId: "customers", keyword: "", filters };
+    files.vm.$emit("chooseRecord", {
+      recordSource: { workspaceScope, title: "客户", fields: ["名称"], scope, ordering: { sorts } },
+      query: "", folder: "", filters: [], logic: "and" as const, filtersOpen: false, compact: false,
+      tab: "preview" as const, location: null, page: { workspaceScope, documentId, linkId: null, offset: 0 },
+    });
+    await flushPromises();
+    wrapper.getComponent({ name: "ViewQueryControls" }).vm.$emit("keywordChange", "暂查别处");
+    await flushPromises();
+    expect(viewQuery.search).toBe("暂查别处");
+    await wrapper.get('[data-testid="file-record-cancel"]').trigger("click");
+    await flushPromises();
+    expect(posted.filter(item => item.type === "document.listRequested").at(-1)?.payload)
+      .toMatchObject({ query: { recordScope: scope } });
+    posted.length = 0;
+    await wrapper.get('[data-testid="file-record-return"]').trigger("click");
+    await flushPromises();
+    expect(viewQuery.toQuery()).toEqual(before);
+    expect(posted.filter(item => item.type === "table.queryRequested").at(-1)?.payload)
+      .toMatchObject({ table: "customers", query: before });
+    expect(posted.some(item => item.type === "recordDocumentLink.commit")).toBe(false);
+  });
 
   it("cannot page or link the previous result while its replacement is pending", async () => {
     const { wrapper, posted, emit, columns, revision } = await showFileReferences("customers", true, true);

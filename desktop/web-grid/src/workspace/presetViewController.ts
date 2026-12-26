@@ -107,6 +107,7 @@ export interface PresetViewController {
   readonly canLocateRecord: ComputedRef<boolean>;
   readonly frozenFields: ComputedRef<readonly string[]>;
   restoreGrid(): Promise<void>;
+  restoreQuery(collection: string, query: TableQuery): Promise<void>;
   flush(): Promise<void>;
   readonly activeView: ComputedRef<PresetView | null>;
   readonly activeKind: ComputedRef<NonNullable<PresetView["kind"]>>;
@@ -146,6 +147,7 @@ export function createPresetViewController(
   const presentationQueryReady = ref(false);
   let pendingRestore: { view: PresetView; local: GridState | null; requested?: boolean } | null = null;
   let initializing = true;
+  let openingQuery: TableQuery | null = null;
   let forcedRemote = false;
   let legacyCozy = false;
   // 已知当前表字段集：schema 增量时区分新字段（默认可见，行 ID 除外）与
@@ -292,6 +294,27 @@ export function createPresetViewController(
     } finally { if (generation === loadGeneration) applying = false; }
   }
 
+  // Return to the authored conditions and ordering. Reuse the current
+  // presentation, without replaying old pagination or modifying a preset.
+  function queryFields(query: TableQuery) {
+    return {
+      search: query.keyword ?? "", filters: query.filters ?? [], sorts: query.sorts ?? [],
+      groups: query.groups ?? [], summaries: query.summaries ?? [],
+    };
+  }
+
+  async function restoreQuery(collection: string, query: TableQuery): Promise<void> {
+    if (collection !== dependencies.workspace.currentTable) return;
+    if (initializing) {
+      openingQuery = query;
+      return;
+    }
+    const fields = queryFields(query);
+    // Preserve the scroll position on an ordinary round trip.
+    if (JSON.stringify(fields) === JSON.stringify(queryFields(dependencies.query.toQuery()))) return;
+    await applyView({ ...captureCurrent(), ...fields });
+  }
+
   async function restoreLoaded(): Promise<void> {
     const schema = dependencies.table.schema;
     if (!schema || !pendingRestore) return;
@@ -305,8 +328,11 @@ export function createPresetViewController(
       search: state.keyword ?? "", density: state.density,
       visibleFields: [...state.columns.filter(column => column.visible !== false).map(column => column.name), ...defaultVisibleFields(state.newlyAdded)],
     } : baseline;
+    const query = openingQuery;
+    openingQuery = null;
     initializing = false;
-    await applyView(view, requested);
+    if (query) await applyView({ ...view, ...queryFields(query) });
+    else await applyView(view, requested);
   }
 
   function requestAuthoritative(groupOffset = 0): void {
@@ -559,6 +585,7 @@ export function createPresetViewController(
       presentationError.value = "";
       presentedView.value = null;
       pendingRestore = null;
+      openingQuery = null;
       pendingView.value = null;
       trackedSchemaFields = new Set();
       dependencies.presets.clearPresets(collection ?? "");
@@ -775,6 +802,7 @@ export function createPresetViewController(
     canLocateRecord,
     frozenFields,
     restoreGrid,
+    restoreQuery,
     flush: () => persistence?.flush() ?? Promise.resolve(),
     activeView,
     activeKind,
