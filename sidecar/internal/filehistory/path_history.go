@@ -269,17 +269,23 @@ func (r *pathHistoryReader) read(ctx context.Context, states map[string]pathStat
 		}
 		before, err := r.snapshot(ctx, r.index+step, states)
 		budget--
-		if err != nil && !errors.Is(err, objectrepo.ErrNotFound) {
-			return err
-		}
-		changed := !maps.Equal(states, before)
-		if step > 1 && (err != nil || changed) {
+		if err != nil {
+			if !errors.Is(err, objectrepo.ErrNotFound) {
+				return err
+			}
+			// A narrower probe may still prove a change, but cannot undo
+			// the missing evidence, even if a later step skips this root.
+			result.Incomplete = true
+			if step == 1 {
+				return nil
+			}
 			step /= 2
 			continue
 		}
-		if err != nil {
-			result.Incomplete = true
-			return nil
+		changed := !maps.Equal(states, before)
+		if step > 1 && changed {
+			step /= 2
+			continue
 		}
 		advanced := step
 		if changed {
@@ -310,9 +316,10 @@ func (r *pathHistoryReader) capture(after, before map[string]pathState, result *
 		if prior.topology > next.topology || prior.topology == next.topology && prior != next {
 			return ErrStateCorrupt
 		}
-		// A restored file can have a new path even when its previous
-		// location was a tombstone. A retired destination isn't a move.
-		if id > r.cursor.LastID && next.status == DocumentActive && prior.path != next.path &&
+		// A restored tombstone can name a path from a different branch.
+		// Only a published active state proves a former location.
+		if id > r.cursor.LastID && prior.status == DocumentActive &&
+			(next.status == DocumentDeleted || prior.path != next.path) &&
 			strings.Contains(strings.ToLower(prior.path), r.cursor.Keyword) {
 			ids = append(ids, id)
 		}
@@ -323,15 +330,17 @@ func (r *pathHistoryReader) capture(after, before map[string]pathState, result *
 			return r.more(result)
 		}
 		item := r.current[id]
-		kind := "change"
-		if before[id].status == DocumentDeleted {
-			kind = "reactivation"
+		kind, nextPath := "change", after[id].path
+		if after[id].status == DocumentDeleted {
+			// Record the removal time and the active location today. The
+			// reactivation itself may be many windows away, even at the same path.
+			kind, nextPath = "reactivation", item.path
 		} else if r.chain[r.index].snapshotRestore {
 			kind = "snapshotRestore"
 		}
 		result.Items = append(result.Items, PathChange{
 			DocumentID: id, EffectiveRevisionID: item.effective, CurrentPath: item.path,
-			PreviousPath: before[id].path, NextPath: after[id].path, ChangeKind: kind, ChangedAt: r.chain[r.index].at,
+			PreviousPath: before[id].path, NextPath: nextPath, ChangeKind: kind, ChangedAt: r.chain[r.index].at,
 		})
 		r.cursor.LastID = id
 	}

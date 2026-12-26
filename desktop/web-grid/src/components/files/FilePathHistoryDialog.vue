@@ -118,13 +118,20 @@ onBeforeUnmount(reset);
                 · {{ t(item.changeKind === "reactivation" ? "files.paths.reactivated" : "files.paths.snapshot") }}
               </span>
             </time>
-            <div class="step"><span>{{ t("files.paths.before") }}</span><bdi>{{ item.previousPath }}</bdi></div>
-            <div v-if="target || item.nextPath !== item.currentPath" class="step">
+            <div class="step">
+              <span>{{ t(item.changeKind === "reactivation" ? "files.paths.lastActive" : "files.paths.before") }}</span>
+              <bdi>{{ item.previousPath }}</bdi>
+            </div>
+            <div v-if="item.changeKind !== 'reactivation' && (target || item.nextPath !== item.currentPath)" class="step">
               <span><NIcon :size="12" aria-hidden="true"><ArrowDown /></NIcon>{{ t("files.paths.after") }}</span>
               <bdi>{{ item.nextPath }}</bdi>
             </div>
             <div v-if="!target" class="destination">
-              <div class="step"><span>{{ t("files.paths.current") }}</span><bdi>{{ item.currentPath }}</bdi></div>
+              <div class="step">
+                <span>{{ t("files.paths.current") }}</span>
+                <bdi v-if="item.changeKind === 'reactivation' && item.previousPath === item.currentPath">{{ t("files.paths.sameLocation") }}</bdi>
+                <bdi v-else>{{ item.currentPath }}</bdi>
+              </div>
               <NButton size="small" data-testid="path-locate" @click="emit('locate', item)">
                 {{ t("files.paths.locate") }}
               </NButton>
