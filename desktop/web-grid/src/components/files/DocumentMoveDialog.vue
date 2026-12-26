@@ -195,7 +195,7 @@ function confirm(): void {
 .move-destination strong, .move-path, .move-note, .move-suffix { white-space: pre-wrap; overflow-wrap: anywhere; }
 .move-input { display: flex; align-items: stretch; border: 1px solid var(--vt-border); border-radius: var(--vt-radius-md); overflow: hidden; }
 .move-input:has([aria-invalid=true]) { border-color: var(--vt-color-danger-600); }
-.move-input:focus-within { outline: 2px solid var(--vt-accent, #316cca); outline-offset: 1px; }
+.move-input:focus-within { outline: 2px solid var(--vt-focus-ring); outline-offset: 1px; }
 .move-input input { min-width: 0; flex: 1; padding: 6px 9px; font: inherit; background: var(--vt-bg); color: inherit; border: 0; outline: none; }
 .move-suffix { display: flex; align-items: center; padding: 0 8px; background: var(--vt-bg-sunken); max-width: 44%; }
 .move-editor { scroll-margin-top: 48px; }
