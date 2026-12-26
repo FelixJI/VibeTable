@@ -49,6 +49,7 @@ import type {
   PluginTaskSnapshot,
   PresetEntry,
   RelationTargetRef,
+  TableQueryRequestedPayload,
   WebPluginActionDescription,
 } from "@/contracts";
 
@@ -4196,7 +4197,9 @@ describe("WorkspaceView", () => {
     expect(queries).toHaveLength(2);
     expect(queries[0]!.requestId).toBeUndefined();
     expect(queries[1]!.requestId).toBeTruthy();
-    expect(queries[1]!.payload).toEqual(queries[0]!.payload);
+    expect(queries[0]!.payload).toEqual({
+      ...queries[1]!.payload as TableQueryRequestedPayload, windowRequestId: expect.stringMatching(/\S/),
+    });
     expect(queries[1]!.payload).toMatchObject({ table: "orders", query: {
       filters: [{ field: "status", operator: "eq", value: "signed" }],
     } });
@@ -4241,6 +4244,7 @@ describe("WorkspaceView", () => {
       type: "table.queryRequested",
       payload: {
         table: "orders",
+        windowRequestId: expect.stringMatching(/\S/),
         query: {
           filters: [{ field: "status", operator: "eq", value: "signed", logic: "AND" }],
           sorts: [{ field: "contract_price", direction: "desc", nullsLast: true }],
@@ -4824,13 +4828,14 @@ describe("WorkspaceView", () => {
       const read = posted.filter(item => item.type === "table.queryRequested").at(-1)!;
       expect(read.payload).toMatchObject({ query: { keyword: term } });
       expect(read.requestId).toBeUndefined();
+      return (read.payload as TableQueryRequestedPayload).windowRequestId;
     };
-    await search("0006");
+    const failedId = await search("0006");
     const message = "读取失败";
-    emit({ type: "operation.failed", payload: { operation: "query", code: "QUERY_FAILED", message } });
+    emit({ type: "operation.failed", payload: { operation: "query", code: "QUERY_FAILED", message, windowRequestId: failedId } });
     await flushPromises();
     expect(store.error).toBe(message);
-    await search("0007");
+    const windowRequestId = await search("0007");
     if (operation === "mutation") {
       // A write may fail with the same diagnostic text during the replacement read.
       emit({ type: "operation.failed", payload: { operation, code: "WRITE_FAILED", message } });
@@ -4838,7 +4843,7 @@ describe("WorkspaceView", () => {
     expect(store.error).toBe(message);
     const rows = [{ rowKey: "new", name: "0007" }];
     emit({ type: "table.datasetReady", payload: {
-      table: "orders", columns, rows, totalRows: 504, filteredRows: 1, offset: 0, limit: 500, mode: "remote",
+      table: "orders", columns, rows, windowRequestId, totalRows: 504, filteredRows: 1, offset: 0, limit: 500, mode: "remote",
       revision: { databaseSessionId: "pocketbase", schemaRevision: "schema_0001", dataRevision: 12 },
     } });
     await flushPromises();
@@ -5017,7 +5022,9 @@ it.each(["sidebar", "recovery", "rejected", "unfiltered", "second search", "all 
     const cleared = posted.filter(item => item.type === "table.queryRequested").at(-1)!;
     expect(cleared.requestId).toBeUndefined();
     expect(cleared.payload).toMatchObject({ table: "orders", query: { filters: [], sorts: [] } });
-    emit({ type: "table.datasetReady", payload: stale });
+    const { windowRequestId } = cleared.payload as TableQueryRequestedPayload;
+    expect(windowRequestId).toBeTruthy();
+    emit({ type: "table.datasetReady", payload: { ...stale, windowRequestId } });
     await flushPromises();
     expect(useTableStore().allRows).toEqual(stale.rows);
   });
@@ -5890,6 +5897,60 @@ it.each(["sidebar", "recovery", "rejected", "unfiltered", "second search", "all 
     return { wrapper, posted, emit, columns, revision, viewQuery, filters, sorts, schema, present, workspace, documentId };
   }
 
+  it.each(["ordered", "returned to same term", "late failure"])(
+    "accepts only the last ordinary query when choosing a record (%s)", async order => {
+      const { wrapper, posted, emit, columns, revision } = await showFileReferences("customers", true, true);
+      await wrapper.get('[data-testid="document-reference-add"]').trigger("click");
+      await flushPromises();
+      const table = useTableStore();
+      const page = {
+        table: "customers", columns, revision, offset: 0, limit: 500, totalRows: 1001, mode: "remote" as const,
+        rows: [{ rowKey: "five", name: "铺位 0005" }], filteredRows: 1,
+      };
+      table.setDatasetReady(page);
+      const read = async (keyword: string) => {
+        wrapper.getComponent({ name: "ViewQueryControls" }).vm.$emit("keywordChange", keyword);
+        await flushPromises();
+        const request = posted.filter(item => item.type === "table.queryRequested").at(-1)!;
+        expect(request.payload).toMatchObject({ query: { keyword } });
+        return (request.payload as TableQueryRequestedPayload).windowRequestId;
+      };
+      const first = await read(order === "returned to same term" ? "0007" : "000");
+      if (order === "returned to same term") await read("000");
+      const latest = await read("0007");
+      const summary = () => wrapper.get('[data-testid="table-summary"]').text();
+      const confirm = wrapper.get('[data-testid="file-record-confirm"]');
+      const choose = async (rowKey: string) => {
+        wrapper.getComponent(GridHost).vm.$emit("selectionChange", { scope: "cell", rowKey, field: "name" });
+        await flushPromises();
+      };
+      const epoch = table.pageGeneration;
+      if (order !== "late failure") {
+        emit({ type: "table.datasetReady", payload: { ...page, windowRequestId: first, filteredRows: 10 } });
+        await flushPromises();
+        await choose("five");
+        expect.soft(table.pageGeneration).toBe(epoch);
+        expect.soft(summary()).toBe("全表 1001 行");
+        expect.soft(confirm.attributes("disabled")).toBeDefined();
+      }
+      emit({ type: "table.datasetReady", payload: {
+        ...page, windowRequestId: latest, rows: [{ rowKey: "seven", name: "铺位 0007" }],
+      } });
+      await flushPromises();
+      if (order === "late failure") {
+        emit({ type: "operation.failed", payload: {
+          operation: "query", code: "query.field.unknown", message: "旧查询失败", windowRequestId: first,
+        } });
+      }
+      await choose("seven");
+      expect(table.error).toBeNull();
+      expect(summary()).toBe("命中 1 行 · 全表 1001 行");
+      expect(confirm.attributes("disabled")).toBeUndefined();
+      await confirm.trigger("click");
+      expect(wrapper.getComponent(ContentRecordPanel).props("row")).toMatchObject({ rowKey: "seven" });
+    },
+  );
+
   it("cannot page or link the previous result while its replacement is pending", async () => {
     const { wrapper, posted, emit, columns, revision } = await showFileReferences("customers", true, true);
     await wrapper.get('[data-testid="document-reference-add"]').trigger("click");
@@ -5904,8 +5965,9 @@ it.each(["sidebar", "recovery", "rejected", "unfiltered", "second search", "all 
     posted.length = 0;
     wrapper.getComponent({ name: "ViewQueryControls" }).vm.$emit("keywordChange", "铺位");
     await flushPromises();
-    expect(posted.find(item => item.type === "table.queryRequested")?.payload).toMatchObject({
-      query: { keyword: "铺位" },
+    const requested = posted.find(item => item.type === "table.queryRequested")!.payload;
+    expect(requested).toMatchObject({
+      query: { keyword: "铺位" }, windowRequestId: expect.stringMatching(/\S/),
     });
     grid.vm.$emit("windowBoundary");
     grid.vm.$emit("selectionChange", { scope: "cell", rowKey: "old", field: "name" });
@@ -5915,13 +5977,14 @@ it.each(["sidebar", "recovery", "rejected", "unfiltered", "second search", "all 
     expect(posted.some(item => item.type === "table.cursorRequested")).toBe(false);
     emit({ type: "table.datasetReady", payload: {
       ...initial, rows: [{ rowKey: "current", name: "铺位 05" }], nextCursor: "current-cursor",
+      windowRequestId: (requested as TableQueryRequestedPayload).windowRequestId,
     } });
     await flushPromises();
     grid.vm.$emit("windowBoundary");
     grid.vm.$emit("selectionChange", { scope: "cell", rowKey: "current", field: "name" });
     await flushPromises();
     expect(posted.filter(item => item.type === "table.cursorRequested").map(item => item.payload))
-      .toEqual([{ cursor: "current-cursor" }]);
+      .toEqual([{ cursor: "current-cursor", windowRequestId: expect.stringMatching(/\S/) }]);
     expect(confirm.attributes("disabled")).toBeUndefined();
     await confirm.trigger("click");
     expect(wrapper.getComponent(ContentRecordPanel).props("row")).toMatchObject({ rowKey: "current" });
@@ -6061,7 +6124,8 @@ it.each(["sidebar", "recovery", "rejected", "unfiltered", "second search", "all 
         wrapper.getComponent({ name: "ViewQueryControls" }).vm.$emit("keywordChange", "0005");
         await flushPromises();
         expect(calls("table.queryRequested").at(-1)?.payload).toMatchObject({ query: { keyword: "0005" } });
-        emit({ type: "table.datasetReady", payload: match });
+        const { windowRequestId } = calls("table.queryRequested").at(-1)!.payload as TableQueryRequestedPayload;
+        emit({ type: "table.datasetReady", payload: { ...match, windowRequestId } });
         await flushPromises();
       }
       wrapper.getComponent(GridHost).vm.$emit("selectionChange", { scope: "cell", rowKey: "ordinary-row", field: "name" });
@@ -6308,7 +6372,9 @@ it.each(["sidebar", "recovery", "rejected", "unfiltered", "second search", "all 
     expect(queries()).toHaveLength(3);
     const restore = queries()[2]!;
     expect(restore.requestId).toBeTruthy();
-    expect(restore.payload).toEqual(queries()[0]?.payload);
+    expect(queries()[0]?.payload).toEqual({
+      ...restore.payload as TableQueryRequestedPayload, windowRequestId: expect.stringMatching(/\S/),
+    });
     const grid = wrapper.getComponent(GridHost);
     expect(grid.attributes("inert")).toBeDefined();
     grid.vm.$emit("selectionChange", { scope: "row", rowKey: "A" });

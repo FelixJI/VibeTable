@@ -20,6 +20,8 @@ export function useErrorRouter(options: { onRealtimeFailure?: () => void } = {})
         options.onRealtimeFailure?.();
         return;
       }
+      // Only the window owner knows if a queued read failure still applies.
+      if (payload.windowRequestId != null && (payload.operation === "query" || payload.operation === "query.cursor")) return;
       if (payload.code === "query.cursor_stale") return;
       table.setError(payload.message, payload.operation);
     }));

@@ -204,7 +204,7 @@ export const useTableStore = defineStore("table", () => {
 
   /** Record an error and end loading. */
   function setError(message: string, operation?: string): void {
-    if (operation === "query") queryError.value = message;
+    if (operation === "query" || operation === "query.cursor") queryError.value = message;
     else error.value = message;
     loading.value = false;
   }

@@ -327,7 +327,7 @@ internal sealed class ProductWorkspaceController : IDisposable
 
 internal static class TableNotificationPresenter
 {
-    public static void Post(IWebReplySink reply, TableNotification notification)
+    public static void Post(IWebReplySink reply, TableNotification notification, string? windowRequestId = null)
     {
         ArgumentNullException.ThrowIfNull(reply);
         if (notification.MutationResult is not null)
@@ -336,7 +336,7 @@ internal static class TableNotificationPresenter
                 ? notification.MutationResult.Result
                 : ToWebMutationError(
                     notification.MutationResult.Error,
-                    notification.MutationResult.Kind);
+                    notification.MutationResult.Kind, windowRequestId);
             if (string.IsNullOrWhiteSpace(notification.RequestId))
                 reply.PostNotification(notification.Type, payload);
             else
@@ -347,7 +347,7 @@ internal static class TableNotificationPresenter
         reply.PostNotification(notification.Type, notification.Page);
     }
 
-    private static object? ToWebMutationError(MutationError? error, string operation)
+    private static object? ToWebMutationError(MutationError? error, string operation, string? windowRequestId)
     {
         if (error is null)
             return null;
@@ -361,6 +361,7 @@ internal static class TableNotificationPresenter
             ["conflictingRowKeys"] = error.Value.ConflictingRowKeys,
             ["fieldErrors"] = error.Value.FieldErrors,
         };
+        if (windowRequestId is not null) payload["windowRequestId"] = windowRequestId;
         if (error.Value.NotSubmitted) payload["notSubmitted"] = true;
         return payload;
     }

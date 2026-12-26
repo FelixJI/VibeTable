@@ -66,11 +66,12 @@ export function useTableService(refreshProjection?: (reason: ProjectionRefresh) 
   let disposed = false;
   let queryReloadGeneration = 0;
   let pendingReload: number | null = null;
-  // Selection and query notifications share datasetReady, but the host
-  // retires them independently. Once a query takes over a pending selection,
-  // only correlated replies are safe until the next selection cycle.
+  // A selection and a view query can both produce datasetReady. A superseded
+  // selection may still publish after the replacement query has completed.
   let pendingSelection: "initial" | "refresh" | null = null;
   let ownsViewWindow = false;
+  type WindowOperation = "query" | "query.cursor";
+  let pendingWindow: { id: string; operation: WindowOperation } | null = null;
   let writeRecoveryLoad: number | null = null;
   let stopQueryReloadWatcher: (() => void) | null = null;
   let realtimeGeneration = 0;
@@ -101,8 +102,23 @@ export function useTableService(refreshProjection?: (reason: ProjectionRefresh) 
     },
   );
 
+  // Notifications retain host debounce and transient recovery. A window can
+  // be enqueued before a newer request but arrive after it, even for A→B→A.
+  function startWindow(operation: WindowOperation): string {
+    const id = crypto.randomUUID();
+    pendingWindow = { id, operation };
+    return id;
+  }
+
+  function takeWindow(id: string, operation: WindowOperation): boolean {
+    if (pendingWindow?.id !== id || pendingWindow.operation !== operation) return false;
+    pendingWindow = null;
+    return true;
+  }
+
   function retireQueryReloads(): void {
     queryReloadGeneration += 1;
+    pendingWindow = null;
     ownsViewWindow = false;
   }
 
@@ -217,7 +233,7 @@ export function useTableService(refreshProjection?: (reason: ProjectionRefresh) 
     unsubscribe.push(bridge.on("table.pageLoaded", (payload: TablePageLoadedPayload) => {
       // A late page from a superseded table selection must not replace the
       // current table's schema or raise its revision floor.
-      if (ownsViewWindow || payload.table !== workspaceStore.currentTable) return;
+      if (ownsViewWindow || pendingWindow?.operation === "query" || payload.table !== workspaceStore.currentTable) return;
       const accepted = tableStore.appendPage(payload);
       if (!accepted) {
         retryStaleSnapshot();
@@ -231,7 +247,10 @@ export function useTableService(refreshProjection?: (reason: ProjectionRefresh) 
       // A late datasetReady for another table would adopt its revision into
       // this table's floor and permanently reject the current table's pages
       // when the other table's data revision happens to be higher.
-      if (ownsViewWindow || payload.table !== workspaceStore.currentTable) return;
+      if (payload.table !== workspaceStore.currentTable) return;
+      if (payload.windowRequestId != null) {
+        if (!takeWindow(payload.windowRequestId, "query")) return;
+      } else if (ownsViewWindow || pendingWindow?.operation === "query") return;
       pendingSelection = null;
       if (acceptWindow(payload, false)) completeLoad();
     }));
@@ -241,14 +260,23 @@ export function useTableService(refreshProjection?: (reason: ProjectionRefresh) 
       // query can have the same revisions and its own pending next window.
       const current = tableStore.pages[0]?.querySnapshot;
       if (current && payload.querySnapshot && current.snapshotId !== payload.querySnapshot.snapshotId) return;
+      if (payload.windowRequestId != null && !takeWindow(payload.windowRequestId, "query.cursor")) return;
       if (!tableStore.appendWindow(payload)) {
         retryStaleSnapshot();
       }
     }));
     unsubscribe.push(bridge.on("operation.failed", (payload) => {
+      if (payload.operation === "query" && payload.windowRequestId != null) {
+        if (takeWindow(payload.windowRequestId, "query")) tableStore.setError(payload.message, "query");
+        return;
+      }
       if (payload.operation !== "query.cursor" || !tableStore.windowLoading) return;
+      if (payload.windowRequestId != null && !takeWindow(payload.windowRequestId, "query.cursor")) return;
       tableStore.cancelNextWindow();
-      if (payload.code !== "query.cursor_stale") return;
+      if (payload.code !== "query.cursor_stale") {
+        if (payload.windowRequestId != null) tableStore.setError(payload.message, "query.cursor");
+        return;
+      }
       const table = workspaceStore.currentTable;
       if (!table) return;
       tableStore.beginCursorReopen();
@@ -405,15 +433,16 @@ export function useTableService(refreshProjection?: (reason: ProjectionRefresh) 
       void reloadCurrentQuery(undefined, query);
       return;
     }
-    ownsViewWindow = false;
-    bridge.notify("table.queryRequested", { table, query });
+    queryReloadGeneration += 1;
+    tableStore.cancelNextWindow();
+    bridge.notify("table.queryRequested", { table, query, windowRequestId: startWindow("query") });
   }
 
   function loadNextWindow(): void {
-    if (pendingReload === queryReloadGeneration) return;
+    if (pendingReload === queryReloadGeneration || pendingWindow?.operation === "query") return;
     const cursor = tableStore.beginNextWindow();
     if (!cursor) return;
-    bridge.notify("table.cursorRequested", { cursor });
+    bridge.notify("table.cursorRequested", { cursor, windowRequestId: startWindow("query.cursor") });
   }
 
   function acceptWindow(page: TablePage, requireSchema: boolean): boolean {
@@ -455,6 +484,7 @@ export function useTableService(refreshProjection?: (reason: ProjectionRefresh) 
     // Scheduling a replacement cancels any prior cursor without a reply.
     // Keep the old page scrollable again if the replacement is rejected.
     tableStore.cancelNextWindow();
+    pendingWindow = null;
     pendingReload = requestGeneration;
     if (refreshView) {
       // A correlated read has its own timeout and confirms pending writes.

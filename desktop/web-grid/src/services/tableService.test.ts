@@ -768,11 +768,12 @@ describe("tableService realtime product wiring", () => {
     expect(harness.notify).toHaveBeenCalledTimes(1);
     expect(harness.notify).toHaveBeenCalledWith(
       "table.cursorRequested",
-      { cursor: "opaque-window-2" },
+      { cursor: "opaque-window-2", windowRequestId: expect.stringMatching(/\S/) },
     );
 
+    const { windowRequestId } = harness.notify.mock.calls[0]![1] as { windowRequestId: string };
     harness.emit("table.windowLoaded", {
-      ...dataset(12),
+      ...dataset(12), windowRequestId,
       rows: [{ rowKey: 2 }],
       totalRows: 50_000,
       mode: "remote",
@@ -1085,8 +1086,18 @@ describe("tableService realtime product wiring", () => {
       else harness.reply(request, { ...dataset(12), nextCursor: "new", hasMore: true });
       await expect(reload).resolves.toBe(outcome === "failure" ? "failed" : "applied");
       service.loadNextWindow();
-      expect(harness.notifications("table.cursorRequested").map(message => message.payload))
-        .toEqual(outcome === "failure" ? [{ cursor: "old" }, { cursor: "old" }] : [{ cursor: "new" }]);
+      const windows = harness.notifications("table.cursorRequested").map(message => message.payload);
+      expect(windows).toEqual((outcome === "failure" ? ["old", "old"] : ["new"])
+        .map(cursor => ({ cursor, windowRequestId: expect.stringMatching(/\S/) })));
+      if (outcome === "failure") {
+        // An older read of the very same cursor may still fail or succeed.
+        const first = (windows[0] as { windowRequestId: string }).windowRequestId;
+        harness.emit("operation.failed", { operation: "query.cursor", code: "query.cursor_stale", windowRequestId: first });
+        harness.emit("table.windowLoaded", { ...dataset(12), windowRequestId: first, rows: [{ rowKey: "late" }] });
+        expect(table.windowLoading).toBe(true);
+        expect(table.allRows.some(row => row.rowKey === "late")).toBe(false);
+        expect(harness.notifications("table.queryRequested")).toEqual([]);
+      }
     } finally {
       service.dispose();
       harness.stop();
@@ -1119,7 +1130,7 @@ describe("tableService realtime product wiring", () => {
     expect(table.loading).toBe(true);
     expect(table.allRows).toEqual([{ rowKey: 1 }]);
     expect(harness.notify).toHaveBeenCalledWith("table.queryRequested", {
-      table: "orders",
+      table: "orders", windowRequestId: expect.stringMatching(/\S/),
       query: expect.objectContaining({
         filters: [],
         sorts: [],

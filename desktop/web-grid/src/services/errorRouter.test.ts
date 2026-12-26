@@ -6,6 +6,7 @@ import { useTableAdminStore } from "@/stores/tableAdminStore";
 import { useTableStore } from "@/stores/tableStore";
 import { usePasteStore } from "@/stores/pasteStore";
 import { useErrorRouter } from "./errorRouter";
+import { useTableService } from "./tableService";
 
 // Build a bridge with a controllable inbound shim.
 function makeShimBridge(): {
@@ -158,6 +159,49 @@ describe("errorRouter", () => {
     router.init();
     emit("operation.failed", { message: "load failed", code: "X" });
     expect(table.error).toBe("load failed");
+  });
+
+  it.each([false, true])("clears a cursor failure only on a replacement page (same-message write failure: %s)", withWrite => {
+    const { bridge, emit } = makeShimBridge();
+    setHostBridgeForTesting(bridge);
+    const table = useTableStore();
+    const service = useTableService();
+    const router = useErrorRouter();
+    service.init();
+    router.init();
+    try {
+      const sent = vi.spyOn(bridge, "notify");
+      const lastId = () => (sent.mock.calls.at(-1)![1] as { windowRequestId: string }).windowRequestId;
+      service.selectTable("users");
+      const page = {
+        table: "users", columns: [], rows: [{ rowKey: 1 }], totalRows: 2,
+        offset: 0, limit: 1, mode: "remote",
+        revision: { databaseSessionId: "session", schemaRevision: "s", dataRevision: 1 },
+      };
+      emit("table.datasetReady", { ...page, nextCursor: "next", hasMore: true });
+      service.loadNextWindow();
+      expect(table.windowLoading).toBe(true);
+      const message = "cursor invalid";
+      const cursorRead = lastId();
+      emit("operation.failed", { operation: "query.cursor", code: "query.cursor.invalid", message, windowRequestId: cursorRead });
+      expect(table.windowLoading).toBe(false);
+      expect(table.error).toBe(message);
+
+      service.requestViewQuery("users", { keyword: "new" });
+      expect(table.error).toBe(message);
+      if (withWrite) {
+        emit("operation.failed", { operation: "mutation", code: "WRITE_FAILED", message });
+      }
+      emit("table.datasetReady", { ...page, windowRequestId: lastId(), rows: [{ rowKey: 2 }], filteredRows: 1 });
+      emit("operation.failed", { operation: "query.cursor", code: "query.cursor.invalid", message, windowRequestId: cursorRead });
+      expect(table.allRows).toEqual([{ rowKey: 2 }]);
+      expect(table.pages[0]?.filteredRows).toBe(1);
+      expect(table.error).toBe(withWrite ? message : null);
+    } finally {
+      router.dispose();
+      service.dispose();
+      bridge.stop();
+    }
   });
 
   it("leaves query.cursor_stale to the cursor reopen controller", () => {

@@ -159,6 +159,7 @@ export type TableMode = "remote";
  * plus the hidden `rowKey`.
  */
 export interface TablePage {
+  readonly windowRequestId?: string;
   readonly table: string;
   readonly columns: readonly ColumnSchema[];
   readonly rows: ReadonlyArray<Record<string, unknown>>;
@@ -429,6 +430,7 @@ export interface DeleteRowsRequestedPayload {
 
 /** Payload for `operation.failed` (rejections). */
 export interface OperationFailedPayload {
+  readonly windowRequestId?: string;
   readonly message: string;
   readonly code?: string;
   readonly operation?: string;
@@ -2434,6 +2436,7 @@ export interface HostPluginChromePayload {
 
 /** Payload produced by the web layer for `table.queryRequested`. */
 export interface TableQueryRequestedPayload {
+  readonly windowRequestId?: string;
   readonly table: string;
   readonly includeEditSchema?: boolean;
   readonly query: TableQuery;
@@ -2473,6 +2476,7 @@ export interface QueryViewResult {
 }
 
 export interface TableCursorRequestedPayload {
+  readonly windowRequestId?: string;
   readonly cursor: string;
 }
 

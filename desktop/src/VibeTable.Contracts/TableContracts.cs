@@ -146,6 +146,10 @@ public sealed record TablePage(
     string? NextCursor = null,
     bool HasMore = false)
 {
+    /// <summary>Renderer's notification token, never part of a persisted query or cursor.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? WindowRequestId { get; init; }
+
     /// <summary>Included only for refreshes that request the same window's edit schema.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public EditSchemaResult? EditSchema { get; init; }

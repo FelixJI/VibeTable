@@ -9,6 +9,45 @@ namespace VibeTable.Desktop.Tests;
 public sealed class GridRequestControllerTests
 {
     [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task WindowNotificationsReturnTheRequestedWindowIdEvenOnFailure(bool fail)
+    {
+        var initial = new TablePage("records", [], [], 0, 100, 150, "remote",
+            NextCursor: "next", HasMore: true);
+        var gateway = new FakeTableRpcGateway();
+        gateway.CursorOpenOverride = (_, _, _) => fail
+            ? Task.FromException<TablePage>(new InvalidOperationException("Cannot read"))
+            : Task.FromResult(initial);
+        gateway.CursorFetchOverride = (_, _) =>
+            Task.FromException<TablePage>(new InvalidOperationException("Cannot continue"));
+        var time = new ManualTimeProvider();
+        var sink = new FakeWebReplySink();
+        var controller = new GridRequestController(new GridStateCoordinator(gateway, _ => { }, time), sink);
+        Task Send(string type, object payload) => controller.DispatchAsync(
+            new RoutedWebRequest(type, null, JsonSerializer.SerializeToElement(payload), string.Empty));
+
+        var request = Send("table.queryRequested", new { table = "records", query = new { }, windowRequestId = "first" });
+        time.Advance(TimeSpan.FromMilliseconds(GridStateCoordinator.QueryDebounceMs));
+        await request.WaitAsync(TimeSpan.FromSeconds(2));
+
+        var reply = sink.Replies.Single();
+        Assert.IsNull(reply.RequestId);
+        Assert.AreEqual(fail ? "operation.failed" : "table.datasetReady", reply.Type);
+        Assert.AreEqual("first", JsonSerializer.SerializeToElement(reply.Payload, JsonSerializerOptions.Web)
+            .GetProperty("windowRequestId").GetString());
+        if (fail) return;
+
+        await Send("table.cursorRequested", new { cursor = "next", windowRequestId = "second" })
+            .WaitAsync(TimeSpan.FromSeconds(2));
+        var error = sink.Replies.Last();
+        Assert.AreEqual("operation.failed", error.Type);
+        var payload = JsonSerializer.SerializeToElement(error.Payload, JsonSerializerOptions.Web);
+        Assert.AreEqual("query.cursor", payload.GetProperty("operation").GetString());
+        Assert.AreEqual("second", payload.GetProperty("windowRequestId").GetString());
+    }
+
+    [TestMethod]
     public async Task CorrelatedQueryReturnsOnePageWithoutDatasetBroadcast()
     {
         var gateway = new FakeTableRpcGateway();

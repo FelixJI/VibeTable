@@ -97,6 +97,9 @@ public sealed class GridRequestController
         string operation,
         bool correlate)
     {
+        // The renderer may already have issued a newer query by the time an
+        // accepted page or failure drains from the UI notification queue.
+        var windowRequestId = GetString(request.Payload, "windowRequestId");
         // Renderer notifications own the same epoch lifetime as correlated reads.
         // Drain must cancel a query while it is still waiting for its debounce.
         WorkspaceRequestEpochLease? lease = null;
@@ -123,7 +126,7 @@ public sealed class GridRequestController
                     TableNotificationPresenter.Post(_reply, new TableNotification
                     {
                         Type = notificationType,
-                        Page = page,
+                        Page = windowRequestId is null ? page : page with { WindowRequestId = windowRequestId },
                     });
             }
             catch (OperationCanceledException exception) when (
@@ -146,7 +149,7 @@ public sealed class GridRequestController
                     {
                         Type = "operation.failed",
                         MutationResult = new MutationOutcome(operation, false, error, null),
-                    });
+                    }, windowRequestId);
             }
         }
     }
