@@ -75,13 +75,17 @@ public sealed class GridRequestController
                 "QUERY_INVALID");
         }
 
+        bool includeEditSchema = TryGetProperty(request.Payload, "includeEditSchema", out var include)
+            && include.ValueKind == JsonValueKind.True;
+
         // Uncorrelated renderer queries keep the notify-path transient
         // recovery under the waitable lease; correlated requests stay
         // single-read with exactly one correlated reply.
         return CompleteReadAsync(
             request,
             async token => await _coordinator.RequestQueryAsync(
-                table, query, token, notifyRecovery: request.RequestId is null)
+                table, query, token, notifyRecovery: request.RequestId is null,
+                includeEditSchema: includeEditSchema)
                 .ConfigureAwait(false),
             "table.datasetReady", "query", correlate: true);
     }
@@ -93,6 +97,9 @@ public sealed class GridRequestController
         string operation,
         bool correlate)
     {
+        // The renderer may already have issued a newer query by the time an
+        // accepted page or failure drains from the UI notification queue.
+        var windowRequestId = GetString(request.Payload, "windowRequestId");
         // Renderer notifications own the same epoch lifetime as correlated reads.
         // Drain must cancel a query while it is still waiting for its debounce.
         WorkspaceRequestEpochLease? lease = null;
@@ -119,7 +126,7 @@ public sealed class GridRequestController
                     TableNotificationPresenter.Post(_reply, new TableNotification
                     {
                         Type = notificationType,
-                        Page = page,
+                        Page = windowRequestId is null ? page : page with { WindowRequestId = windowRequestId },
                     });
             }
             catch (OperationCanceledException exception) when (
@@ -142,7 +149,7 @@ public sealed class GridRequestController
                     {
                         Type = "operation.failed",
                         MutationResult = new MutationOutcome(operation, false, error, null),
-                    });
+                    }, windowRequestId);
             }
         }
     }

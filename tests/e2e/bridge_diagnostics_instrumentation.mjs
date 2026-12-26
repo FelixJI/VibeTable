@@ -246,7 +246,7 @@ export function installBridgeDiagnosticsInPage() {
           ? { catalogProjectKey: message.payload.projectKey } : {}),
         ...((message.type === "dashboard.listRequested" || message.type === "dashboard.manifestRequested"
           || message.type === "settings.readWorkCalendar" || message.type === "gridState.get"
-          || message.type === "lookup.query"
+          || message.type === "lookup.query" || message.type === "table.queryRequested"
           || message.type === "plugin.catalog.list" || message.type === "plugin.audit.list"
           || message.type === "plugin.audit.page"
           || message.type === "plugin.cleanup.listPending")

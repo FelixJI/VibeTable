@@ -55,6 +55,7 @@ type WorkspaceFileHistoryAction = WorkspaceV2UiAction<
 const emit = defineEmits<{
   intent: [intent: DocumentWorkspaceIntent];
   locateRecord: [tableId: string, recordId: string, origin?: FileReferenceOrigin];
+  chooseRecord: [origin: FileReferenceOrigin];
   resumeConsumed: [];
   locateSourceFile: [origin: FileReferenceOrigin];
   locateMaterial: [documentId: string, revisionId: string];
@@ -369,16 +370,29 @@ const {
 } = useFileTransfers(() => locatingMaterial.value || store.renewingGrants);
 if (resume) browsingFolder.value = resume.folder;
 
-function openReference(tableId: string, recordId: string, page: ReferencePageAnchor): void {
-  if (page.workspaceScope !== props.workspaceScope || page.documentId !== locatedEntry.value?.documentId) return;
+const canChooseRecord = computed(() => store.singleSelectedEntry === locatedEntry.value && store.phase === "ready"
+  && !store.renewingGrants && locatedEntry.value?.status === "active");
+
+function fileOrigin(page: ReferencePageAnchor): FileReferenceOrigin | null {
+  if (page.workspaceScope !== props.workspaceScope || page.documentId !== locatedEntry.value?.documentId) return null;
   const location = props.confirmedDocumentId === page.documentId
     ? { revisionId: props.sourceRevisionId ?? null, material: locatingMaterial.value }
     : null;
-  emit("locateRecord", tableId, recordId, {
+  return {
     page, location, folder: browsingFolder.value, query: store.query, tab: store.inspectorTab,
     filters: metadataFilters.value.map(filter => ({ ...filter })), logic: filterLogic.value,
     filtersOpen: filtersOpen.value, compact: compactView.value,
-  });
+  };
+}
+
+function openReference(tableId: string, recordId: string, page: ReferencePageAnchor): void {
+  const origin = fileOrigin(page);
+  if (origin) emit("locateRecord", tableId, recordId, origin);
+}
+
+function chooseRecord(page: ReferencePageAnchor): void {
+  const origin = fileOrigin(page);
+  if (origin && canChooseRecord.value) emit("chooseRecord", origin);
 }
 
 function locateOutsidePage(origin: FileReferenceOrigin): void {
@@ -825,6 +839,7 @@ watch(
         :busy="protection.busyOperation !== null"
         :workspace-scope="props.workspaceScope"
         :reference-page="confirmedReturnPage"
+        :can-choose-record="canChooseRecord"
         :read-only="session.enabled && (session.isTransitioning || !(session.writable || session.provisional))"
         :revision-tree="locatedEntry ? currentRevisionTree : null"
         :history-loading="historyTreeLoading"
@@ -844,6 +859,7 @@ watch(
         @tab="store.showInspector"
         @reference-settled="settledPage = $event"
         @locate-record="openReference"
+        @choose-record="chooseRecord"
         @refresh-documents="renewGrants()"
         @locate-material="renewGrants"
         @preview="onAction('preview', $event)"

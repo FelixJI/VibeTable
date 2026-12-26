@@ -144,4 +144,17 @@ public sealed record TablePage(
     int GroupLimit = 100,
     bool HasMoreGroups = false,
     string? NextCursor = null,
-    bool HasMore = false);
+    bool HasMore = false)
+{
+    /// <summary>Matches the separate edit schema notification for this renderer selection.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? SelectionRequestId { get; init; }
+
+    /// <summary>Renderer's notification token, never part of a persisted query or cursor.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? WindowRequestId { get; init; }
+
+    /// <summary>Included only for refreshes that request the same window's edit schema.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public EditSchemaResult? EditSchema { get; init; }
+}

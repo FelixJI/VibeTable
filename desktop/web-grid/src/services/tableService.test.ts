@@ -26,6 +26,126 @@ import { useHistoryStore } from "@/stores/historyStore";
 describe("tableService realtime product wiring", () => {
   beforeEach(() => setActivePinia(createPinia()));
 
+  it.each([false, true])("refreshes the current query with its edit schema (preserveHistory=%s)", async preserveHistory => {
+    const harness = correlatedBridgeHarness();
+    setHostBridgeForTesting(harness.bridge);
+    openWorkspaceEpoch(1);
+    useWorkspaceStore().selectTable("orders");
+    const query = useViewQueryStore();
+    query.search = "家庭";
+    query.filters = [{ groupLogic: "OR", filters: [
+      { field: "status", operator: "eq", value: "在保" },
+      { field: "status", operator: "eq", value: "续保" },
+    ] }];
+    query.sorts = [{ field: "name", direction: "desc" }];
+    query.groups = [{ field: "status" }];
+    query.summaries = [{ field: "amount", function: "sum" }];
+    const expected = query.toQuery();
+    const table = useTableStore();
+    table.setDatasetReady({ ...dataset(11), totalRows: 504, filteredRows: 501 });
+    const service = useTableService();
+    service.init();
+    try {
+      service.refresh({ preserveHistory });
+      expect(harness.notifications("table.selected")).toEqual([]);
+      const request = harness.lastRequest();
+      expect(request).toMatchObject({
+        type: "table.queryRequested", payload: { table: "orders", query: expected, includeEditSchema: true },
+      });
+      expect(table.loading).toBe(true);
+      expect(table.revision).toBeNull();
+      const page = {
+        ...editableWindow(12), totalRows: 504, filteredRows: 500,
+        rows: [{ rowKey: "kept", status: "在保" }],
+        groupRows: [{ key: ["在保"], count: 250, summaries: [1500] }],
+        nextCursor: "next", hasMore: true,
+      };
+      harness.reply(request, page);
+      await flushPromises();
+      expect(table.allRows).toEqual(page.rows);
+      expect(table.pages[0]?.filteredRows).toBe(500);
+      expect(table.viewGroups).toEqual(page.groupRows);
+      expect(table.nextCursor).toBe("next");
+      expect(table.editSchema).toEqual(page.editSchema.columns);
+      expect(table.revision).toEqual(page.revision);
+      expect(table.loading).toBe(false);
+    } finally {
+      service.dispose();
+      harness.stop();
+    }
+  });
+
+  it("does not let a delayed refresh win after a query change, table switch or newer refresh", async () => {
+    const harness = correlatedBridgeHarness();
+    setHostBridgeForTesting(harness.bridge);
+    openWorkspaceEpoch(1);
+    useWorkspaceStore().selectTable("orders");
+    const table = useTableStore();
+    const query = useViewQueryStore();
+    query.sorts = [{ field: "status", direction: "desc" }];
+    const service = useTableService();
+    service.init();
+    try {
+      service.refresh();
+      const first = harness.lastRequest();
+      expect(first.payload).toMatchObject({ query: { sorts: query.sorts } });
+      query.search = "pump";
+      service.refresh();
+      const second = harness.lastRequest();
+      const current = { ...editableWindow(14), rows: [{ rowKey: "pump" }] };
+      harness.reply(second, current);
+      await flushPromises();
+      harness.reply(first, editableWindow(15));
+      await flushPromises();
+      expect(table.allRows).toEqual(current.rows);
+
+      service.refresh();
+      const old = harness.lastRequest();
+      service.selectTable("invoices");
+      harness.emit("table.datasetReady", dataset(3, "invoices"));
+      harness.reply(old, editableWindow(16));
+      await flushPromises();
+      expect(table.pages[0]?.table).toBe("invoices");
+      expect(table.editSchema).toBeNull();
+    } finally {
+      service.dispose();
+      harness.stop();
+    }
+  });
+
+  it("surfaces invalid filters or an unrelated edit definition without falling back to all rows", async () => {
+    const harness = correlatedBridgeHarness();
+    setHostBridgeForTesting(harness.bridge);
+    openWorkspaceEpoch(1);
+    useWorkspaceStore().selectTable("orders");
+    const table = useTableStore();
+    useViewQueryStore().filters = [{ field: "status", operator: "eq", value: "paid" }];
+    const service = useTableService();
+    service.init();
+    try {
+      service.refresh();
+      harness.fail(harness.lastRequest(), "Unknown filter column");
+      await flushPromises();
+      expect(table.error).toBeTruthy();
+      expect(table.loading).toBe(false);
+      service.refresh();
+      const wrong = editableWindow(13);
+      harness.reply(harness.lastRequest(), {
+        ...wrong, editSchema: { ...wrong.editSchema, schemaRevision: "schema_0006" },
+      });
+      await flushPromises();
+      expect(table.editSchema).toBeNull();
+      expect(table.error).toBeTruthy();
+      expect(table.loading).toBe(false);
+      expect(table.datasetReady).toBe(false);
+      expect(table.allRows).toEqual([]);
+      expect(harness.notifications("table.selected")).toEqual([]);
+    } finally {
+      service.dispose();
+      harness.stop();
+    }
+  });
+
   it("returns applied only after the correlated page becomes the complete dataset window", async () => {
     const harness = correlatedBridgeHarness();
     setHostBridgeForTesting(harness.bridge);
@@ -446,7 +566,7 @@ describe("tableService realtime product wiring", () => {
     });
     await vi.waitFor(() => expect(harness.notify).toHaveBeenCalledWith(
       "table.selected",
-      { table: "orders" },
+      { table: "orders", selectionRequestId: expect.any(String) },
     ));
     expect(useRealtimeStore().lastInvalidation?.action).toBe("refresh-data");
     service.dispose();
@@ -594,7 +714,7 @@ describe("tableService realtime product wiring", () => {
     ));
     await vi.waitFor(() => expect(harness.notify).toHaveBeenCalledWith(
       "table.selected",
-      { table: "orders" },
+      { table: "orders", selectionRequestId: expect.any(String) },
     ));
     service.dispose();
   });
@@ -648,11 +768,12 @@ describe("tableService realtime product wiring", () => {
     expect(harness.notify).toHaveBeenCalledTimes(1);
     expect(harness.notify).toHaveBeenCalledWith(
       "table.cursorRequested",
-      { cursor: "opaque-window-2" },
+      { cursor: "opaque-window-2", windowRequestId: expect.stringMatching(/\S/) },
     );
 
+    const { windowRequestId } = harness.notify.mock.calls[0]![1] as { windowRequestId: string };
     harness.emit("table.windowLoaded", {
-      ...dataset(12),
+      ...dataset(12), windowRequestId,
       rows: [{ rowKey: 2 }],
       totalRows: 50_000,
       mode: "remote",
@@ -691,6 +812,143 @@ describe("tableService realtime product wiring", () => {
     service.dispose();
   });
 
+  it.each(["before", "between", "after", "failure"])(
+    "owns a fresh unfiltered selection when its predecessor retries (%s)", async order => {
+      vi.useFakeTimers();
+      const harness = correlatedBridgeHarness();
+      setHostBridgeForTesting(harness.bridge);
+      openWorkspaceEpoch(1);
+      const table = useTableStore();
+      const service = useTableService();
+      service.init();
+      const selected = () => harness.notifications("table.selected").map(message =>
+        (message.payload as { selectionRequestId: string }).selectionRequestId);
+      const page = (id: string, version: number, keys: string[]) => ({
+        ...dataset(version), selectionRequestId: id, totalRows: keys.length, filteredRows: keys.length,
+        rows: keys.map(rowKey => ({ rowKey })),
+      });
+      const schema = editableWindow(12).editSchema;
+      try {
+        service.selectTable("orders");
+        await vi.advanceTimersByTimeAsync(3_001);
+        const [first, retry] = selected();
+        const old = page(first!, 11, ["0001", "0005"]);
+        harness.emit("table.datasetReady", old);
+        harness.emit("table.editSchemaLoaded", { ...schema, selectionRequestId: first });
+        expect(table.allRows).toEqual(old.rows);
+
+        service.refresh();
+        const current = selected()[2]!;
+        const latest = page(current, 12, ["0001", "0005", "0007"]);
+        const deliverRetry = () => {
+          harness.emit("table.datasetReady", { ...old, selectionRequestId: retry });
+          harness.emit("table.editSchemaLoaded", { ...schema, selectionRequestId: retry, columns: [] });
+        };
+        if (order === "failure") {
+          const failure = { operation: "table.selected", code: "BACKEND_UNAVAILABLE", message: "unavailable" };
+          harness.emit("operation.failed", { ...failure, operationId: retry });
+          expect(table.error).toBeNull();
+          expect(table.loading).toBe(true);
+          harness.emit("operation.failed", { ...failure, operationId: current });
+          expect(table.error).toBe(failure.message);
+        } else {
+          if (order === "before") deliverRetry();
+          harness.emit("table.datasetReady", latest);
+          if (order === "between") deliverRetry();
+          harness.emit("table.editSchemaLoaded", { ...schema, selectionRequestId: current });
+          if (order === "after") deliverRetry();
+          expect(table.allRows).toEqual(latest.rows);
+          expect(table.pages[0]?.filteredRows).toBe(3);
+          expect(table.revision).toEqual(latest.revision);
+          expect(table.editSchema).toEqual(schema.columns);
+          expect(table.loading).toBe(false);
+          expect(table.error).toBeNull();
+        }
+        expect(selected()).toHaveLength(3);
+        expect(first).toEqual(expect.any(String));
+        expect(retry).toBe(first);
+        expect(current).toEqual(expect.any(String));
+        expect(current).not.toBe(first);
+      } finally {
+        service.dispose();
+        harness.stop();
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it.each(["filter", "record", "rejection", "next page"])("ignores a late repeated selection after %s", async kind => {
+    vi.useFakeTimers();
+    const harness = correlatedBridgeHarness();
+    setHostBridgeForTesting(harness.bridge);
+    openWorkspaceEpoch(1);
+    const table = useTableStore();
+    const query = useViewQueryStore();
+    const service = useTableService();
+    service.init();
+    try {
+      service.selectTable("orders");
+      await vi.advanceTimersByTimeAsync(3_001);
+      expect(harness.notifications("table.selected")).toHaveLength(2);
+      const original = {
+        ...dataset(12), rows: [{ rowKey: "other" }, { rowKey: "kept" }], totalRows: kind === "next page" ? 3 : 2, filteredRows: kind === "next page" ? 3 : 2,
+        ...(kind === "next page" ? { querySnapshot: querySnapshot(12), nextCursor: "more", hasMore: true } : {}),
+      };
+      harness.emit("table.datasetReady", original);
+      const kept = { ...original, rows: [{ rowKey: "kept" }], filteredRows: 1 };
+      let expected = kept.rows;
+      if (kind === "next page") {
+        service.loadNextWindow();
+        const next = harness.notifications("table.cursorRequested").at(-1)!;
+        const { windowRequestId } = next.payload as { windowRequestId: string };
+        const more = { ...original, rows: [{ rowKey: "next" }], hasMore: false, nextCursor: null, windowRequestId };
+        harness.emit("table.windowLoaded", more);
+        expected = [...original.rows, ...more.rows];
+      } else if (kind === "filter" || kind === "rejection") {
+        query.search = "家庭";
+        service.requestViewQuery("orders", query.toQuery());
+        const first = harness.notifications("table.queryRequested").at(-1)!;
+        const { windowRequestId } = first.payload as { windowRequestId: string };
+        if (kind === "rejection") {
+          harness.emit("operation.failed", {
+            operation: "query", code: "query.field.unknown", message: "unknown field", windowRequestId,
+          });
+          expect(table.error).toBe("unknown field");
+          expected = original.rows;
+        } else harness.emit("table.datasetReady", { ...kept, windowRequestId });
+      } else {
+        const reading = service.reloadCurrentQuery({
+          query: { filters: [{ field: "id", operator: "eq", value: "kept" }], limit: 1 }, isCurrent: () => true,
+        });
+        harness.reply(harness.lastRequest(), kept);
+        await expect(reading).resolves.toBe("applied");
+      }
+      expect(table.allRows).toEqual(expected);
+      const confirmed = table.pageGeneration;
+      harness.emit("table.datasetReady", original);
+      expect(table.error).toBe(kind === "rejection" ? "unknown field" : null);
+      expect(table.allRows).toEqual(expected);
+      const schema = editableWindow(12).editSchema;
+      harness.emit("table.editSchemaLoaded", { ...schema, schemaRevision: "older" });
+      expect(table.editSchema).toBeNull();
+      expect(table.revision).toEqual(kept.revision);
+      harness.emit("table.editSchemaLoaded", schema);
+      harness.emit("table.editSchemaLoaded", { ...schema, columns: [] });
+      expect(table.editSchema).toEqual(editableWindow(12).editSchema.columns);
+      expect(table.allRows).toEqual(expected);
+      expect(table.pageGeneration).toBe(confirmed);
+      query.search = "";
+      service.refresh();
+      harness.emit("table.datasetReady", original);
+      expect(table.allRows).toEqual(original.rows);
+      expect(table.error).toBeNull();
+    } finally {
+      service.dispose();
+      harness.stop();
+      vi.useRealTimers();
+    }
+  });
+
   it("re-issues table.selected when a load dies inside a session recycle", async () => {
     vi.useFakeTimers();
     try {
@@ -705,7 +963,7 @@ describe("tableService realtime product wiring", () => {
       // backend pipeline failed during the sidecar session recycle.
       expect(harness.notify).toHaveBeenCalledWith(
         "table.selected",
-        { table: "orders" },
+        { table: "orders", selectionRequestId: expect.any(String) },
       );
       expect(table.loading).toBe(true);
       harness.notify.mockClear();
@@ -713,7 +971,7 @@ describe("tableService realtime product wiring", () => {
       await vi.advanceTimersByTimeAsync(3_100);
       expect(harness.notify).toHaveBeenCalledWith(
         "table.selected",
-        { table: "orders" },
+        { table: "orders", selectionRequestId: expect.any(String) },
       );
       expect(table.loading).toBe(true);
 
@@ -749,7 +1007,7 @@ describe("tableService realtime product wiring", () => {
     });
     expect(harness.notify).toHaveBeenCalledWith(
       "table.selected",
-      { table: "orders" },
+      { table: "orders", selectionRequestId: expect.any(String) },
     );
     service.dispose();
   });
@@ -777,7 +1035,7 @@ describe("tableService realtime product wiring", () => {
 
     expect(harness.notify).toHaveBeenCalledWith(
       "table.selected",
-      { table: "orders" },
+      { table: "orders", selectionRequestId: expect.any(String) },
     );
     service.dispose();
   });
@@ -851,7 +1109,7 @@ describe("tableService realtime product wiring", () => {
         views: [],
         displayNames: {},
       });
-      expect(harness.notify).toHaveBeenCalledWith("table.selected", { table: "orders" });
+      expect(harness.notify).toHaveBeenCalledWith("table.selected", { table: "orders", selectionRequestId: expect.any(String) });
 
       harness.notify.mockClear();
       await vi.advanceTimersByTimeAsync(3_100);
@@ -864,6 +1122,122 @@ describe("tableService realtime product wiring", () => {
       service.dispose();
     } finally {
       vi.useRealTimers();
+    }
+  });
+
+  it.each([false, true])("ignores the previous cursor after a same-revision filter (loading next=%s)", next => {
+    const harness = correlatedBridgeHarness();
+    setHostBridgeForTesting(harness.bridge);
+    useWorkspaceStore().selectTable("orders");
+    const table = useTableStore();
+    const initial = { ...dataset(12), querySnapshot: querySnapshot(12), nextCursor: "all", hasMore: true };
+    table.setDatasetReady(initial);
+    const service = useTableService();
+    service.init();
+    try {
+      service.loadNextWindow();
+      const filtered = {
+        ...dataset(12), rows: [{ rowKey: "kept" }], filteredRows: next ? 501 : 1,
+        querySnapshot: { ...querySnapshot(12), snapshotId: "filtered", normalizedQuery: { keyword: "租赁" } },
+        nextCursor: next ? "matching" : null, hasMore: next,
+      };
+      harness.emit("table.datasetReady", filtered);
+      if (next) service.loadNextWindow();
+      harness.emit("table.windowLoaded", { ...initial, rows: [{ rowKey: "excluded" }], nextCursor: "unfiltered-3" });
+      expect(table.allRows).toEqual(filtered.rows);
+      expect(table.nextCursor).toBe(filtered.nextCursor);
+      expect(table.windowLoading).toBe(next);
+      if (next) {
+        harness.emit("table.windowLoaded", {
+          ...filtered, rows: [{ rowKey: "also-kept" }], nextCursor: null, hasMore: false,
+        });
+        expect(table.allRows.map(row => row.rowKey)).toEqual(["kept", "also-kept"]);
+        expect(table.windowLoading).toBe(false);
+      }
+      harness.emit("operation.failed", { operation: "query.cursor", code: "query.cursor_stale" });
+      expect(table.loading).toBe(false);
+      expect(harness.notifications("table.queryRequested")).toEqual([]);
+      expect(harness.notifications("table.selected")).toEqual([]);
+    } finally {
+      service.dispose();
+      harness.stop();
+    }
+  });
+
+  it("keeps a refreshed result separate from a late cursor with the same table revision", async () => {
+    const harness = correlatedBridgeHarness();
+    setHostBridgeForTesting(harness.bridge);
+    openWorkspaceEpoch(1);
+    useWorkspaceStore().selectTable("orders");
+    const table = useTableStore();
+    const original = { ...dataset(12), querySnapshot: querySnapshot(12), nextCursor: "all", hasMore: true };
+    table.setDatasetReady(original);
+    const service = useTableService();
+    service.init();
+    try {
+      service.loadNextWindow();
+      useViewQueryStore().search = "家庭";
+      service.refresh();
+      const filtered = {
+        ...editableWindow(12), rows: [{ rowKey: "kept" }],
+        querySnapshot: { ...querySnapshot(12), snapshotId: "filtered", normalizedQuery: { keyword: "家庭" } },
+        nextCursor: "matching", hasMore: true,
+      };
+      harness.reply(harness.lastRequest(), filtered);
+      await flushPromises();
+      service.loadNextWindow();
+      const late = { ...original, rows: [{ rowKey: "excluded" }], nextCursor: null, hasMore: false };
+      harness.emit("table.windowLoaded", late);
+      expect(table.allRows).toEqual(filtered.rows);
+      expect(table.windowLoading).toBe(true);
+      harness.emit("table.windowLoaded", { ...filtered, rows: [{ rowKey: "also-kept" }], nextCursor: null, hasMore: false });
+      expect(table.allRows.map(row => row.rowKey)).toEqual(["kept", "also-kept"]);
+      expect(table.windowLoading).toBe(false);
+      harness.emit("table.windowLoaded", late);
+      harness.emit("operation.failed", { operation: "query.cursor", code: "query.cursor_stale" });
+      expect(table.allRows.map(row => row.rowKey)).toEqual(["kept", "also-kept"]);
+      expect(table.loading).toBe(false);
+      expect(harness.notifications("table.queryRequested")).toEqual([]);
+    } finally {
+      service.dispose();
+      harness.stop();
+    }
+  });
+
+  it.each(["success", "failure"])("does not send the old cursor during a recovery read (%s)", async outcome => {
+    const harness = correlatedBridgeHarness();
+    setHostBridgeForTesting(harness.bridge);
+    openWorkspaceEpoch(1);
+    useWorkspaceStore().selectTable("orders");
+    const table = useTableStore();
+    table.setDatasetReady({ ...dataset(12), querySnapshot: querySnapshot(12), nextCursor: "old", hasMore: true });
+    const service = useTableService();
+    service.init();
+    try {
+      // A new host query cancels a previously issued cursor without a reply.
+      if (outcome === "failure") service.loadNextWindow();
+      const reload = service.reloadCurrentQuery();
+      const request = harness.lastRequest();
+      service.loadNextWindow();
+      if (outcome === "failure") harness.fail(request, "unavailable");
+      else harness.reply(request, { ...dataset(12), nextCursor: "new", hasMore: true });
+      await expect(reload).resolves.toBe(outcome === "failure" ? "failed" : "applied");
+      service.loadNextWindow();
+      const windows = harness.notifications("table.cursorRequested").map(message => message.payload);
+      expect(windows).toEqual((outcome === "failure" ? ["old", "old"] : ["new"])
+        .map(cursor => ({ cursor, windowRequestId: expect.stringMatching(/\S/) })));
+      if (outcome === "failure") {
+        // An older read of the very same cursor may still fail or succeed.
+        const first = (windows[0] as { windowRequestId: string }).windowRequestId;
+        harness.emit("operation.failed", { operation: "query.cursor", code: "query.cursor_stale", windowRequestId: first });
+        harness.emit("table.windowLoaded", { ...dataset(12), windowRequestId: first, rows: [{ rowKey: "late" }] });
+        expect(table.windowLoading).toBe(true);
+        expect(table.allRows.some(row => row.rowKey === "late")).toBe(false);
+        expect(harness.notifications("table.queryRequested")).toEqual([]);
+      }
+    } finally {
+      service.dispose();
+      harness.stop();
     }
   });
 
@@ -893,7 +1267,7 @@ describe("tableService realtime product wiring", () => {
     expect(table.loading).toBe(true);
     expect(table.allRows).toEqual([{ rowKey: 1 }]);
     expect(harness.notify).toHaveBeenCalledWith("table.queryRequested", {
-      table: "orders",
+      table: "orders", windowRequestId: expect.stringMatching(/\S/),
       query: expect.objectContaining({
         filters: [],
         sorts: [],
@@ -920,7 +1294,7 @@ describe("tableService realtime product wiring", () => {
     expect(table.loading).toBe(true);
     expect(harness.notify).toHaveBeenCalledWith(
       "table.selected",
-      { table: "orders" },
+      { table: "orders", selectionRequestId: expect.any(String) },
     );
     service.dispose();
   });
@@ -964,7 +1338,7 @@ describe("tableService realtime product wiring", () => {
 
     expect(harness.notify).not.toHaveBeenCalledWith(
       "table.selected",
-      { table: "orders" },
+      { table: "orders", selectionRequestId: expect.any(String) },
     );
     expect(table.error).toBe(null);
     expect(table.loading).toBe(false);
@@ -1015,7 +1389,7 @@ describe("tableService realtime product wiring", () => {
     expect(useRealtimeStore().activeTask).toBeNull();
     expect(useRealtimeStore().latestTask?.state).toBe("succeeded");
     expect(harness.notify).toHaveBeenCalledTimes(1);
-    expect(harness.notify).toHaveBeenCalledWith("table.selected", { table: "orders" });
+    expect(harness.notify).toHaveBeenCalledWith("table.selected", { table: "orders", selectionRequestId: expect.any(String) });
     service.dispose();
   });
 
@@ -1204,6 +1578,19 @@ function correlatedBridgeHarness() {
       return posted.filter((message) => message.type === type && !message.requestId);
     },
   };
+}
+
+function editableWindow(revision: number) {
+  return {
+    ...dataset(revision),
+    editSchema: {
+      table: "orders", schemaRevision: "schema_0007", rowKeyKind: "primary_key",
+      rowKeyStable: true, editable: true, columns: [{
+        name: "status", storageName: "status", dataType: "text", editable: true, nullable: true,
+        primaryKey: false, editor: { kind: "text" }, validation: [],
+      }],
+    },
+  } satisfies TablePage;
 }
 
 function dataset(revision: number, table = "orders"): DatasetReadyPayload {

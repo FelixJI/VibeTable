@@ -23,6 +23,7 @@ const props = defineProps<{
   busy: boolean;
   workspaceScope?: string | null;
   readOnly?: boolean;
+  canChooseRecord?: boolean;
   requestedRevisionId?: string | null;
   revisionTree?: FileRevisionTreeProjection | null;
   referencePage?: ReferencePageAnchor | null;
@@ -52,6 +53,7 @@ const availableTabs = computed<InspectorTab[]>(() =>
 const previewTabElement = ref<HTMLButtonElement | null>(null);
 const historyTabElement = ref<HTMLButtonElement | null>(null);
 const referencesExpanded = ref(false);
+const referenceList = ref<InstanceType<typeof DocumentReferences> | null>(null);
 // A return anchor is handed down only while it is pending: collapsing the list
 // drops it, so a later manual reopen starts from the first page.
 const referencesPage = shallowRef<ReferencePageAnchor | null>(null);
@@ -95,6 +97,7 @@ const emit = defineEmits<{
   tab: [tab: InspectorTab];
   referenceSettled: [anchor: ReferencePageAnchor];
   locateRecord: [tableId: string, recordId: string, anchor: ReferencePageAnchor];
+  chooseRecord: [page: ReferencePageAnchor];
   locateMaterial: [documentId: string, revisionId: string];
   refreshDocuments: [];
   preview: [entry: DocumentEntry];
@@ -192,12 +195,17 @@ async function moveTab(event: KeyboardEvent, currentTab: InspectorTab): Promise<
         <template v-if="workspaceScope">
           <NButton size="tiny" data-testid="document-references-toggle" :aria-expanded="referencesExpanded"
             @click="toggleReferences">{{ t("recordLinks.references") }}</NButton>
+          <NButton v-if="canChooseRecord && !readOnly" size="tiny" type="primary" secondary
+            data-testid="document-reference-add"
+            @click="emit('chooseRecord', { workspaceScope, documentId: entry.documentId, linkId: null, offset: referenceList?.offset ?? 0 })">
+            {{ t("recordLinks.chooseRecord") }}
+          </NButton>
           <NButton size="tiny" data-testid="material-groups-toggle" aria-haspopup="dialog" :aria-expanded="!!materialAnchor"
             @click="materialAnchor = { documentId: entry.documentId, relativePath: entry.relativePath }">{{ t("materials.title") }}</NButton>
         </template>
       </div>
     </header>
-    <DocumentReferences v-if="referencesExpanded && workspaceScope && referenceDocumentId"
+    <DocumentReferences v-if="referencesExpanded && workspaceScope && referenceDocumentId" ref="referenceList"
       :key="workspaceScope" :entry="entry" :revision-tree="revisionTree" :workspace-scope="workspaceScope"
       :document-id="referenceDocumentId" :reference-page="referencesPage"
       @reference-settled="emit('referenceSettled', $event)"

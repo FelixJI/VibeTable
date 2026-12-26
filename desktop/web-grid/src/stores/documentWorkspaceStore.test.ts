@@ -48,6 +48,47 @@ describe("documentWorkspaceStore", () => {
     expect(store.primaryHandle).toBe("a");
   });
 
+  it("inspects a selected file after Ctrl deselection and clears the last target", () => {
+    const store = useDocumentWorkspaceStore();
+    store.setEntries(entries);
+    store.selectAt(0);
+    store.selectAt(2, { toggle: true });
+    store.selectAt(2, { toggle: true });
+    expect(store.selectedHandles).toEqual(["a"]);
+    expect(store.primaryEntry?.documentId).toBe(entries[0]!.documentId);
+    store.selectAt(0, { toggle: true });
+    expect(store.selectedHandles).toEqual([]);
+    expect(store.primaryEntry).toBeNull();
+    store.selectAt(2, { range: true });
+    expect(store.selectedHandles).toEqual(["c"]);
+  });
+
+  it("keeps the active end of a backward range when another file is toggled off", () => {
+    const store = useDocumentWorkspaceStore();
+    store.setEntries(entries);
+    store.selectAt(2);
+    store.selectAt(0, { range: true });
+    store.selectAt(1, { toggle: true });
+    expect(store.selectedHandles).toEqual(["a", "c"]);
+    expect(store.primaryHandle).toBe("a");
+  });
+
+  it.each(["refresh", "remove"])("falls back to a remaining selection after %s", (operation) => {
+    const store = useDocumentWorkspaceStore();
+    store.setEntries(entries);
+    store.selectAt(0);
+    store.selectAt(2, { toggle: true });
+    store.showInspector("history");
+    if (operation === "refresh") {
+      store.setPage(entries.slice(0, 2).map(item => ({ ...item, entryHandle: "new-" + item.entryHandle })),
+        null, 2, false, true);
+    } else store.removeActiveDocument(entries[2]!.documentId);
+    expect(store.primaryEntry?.documentId).toBe(entries[0]!.documentId);
+    expect(store.inspectorTab).toBe("preview");
+    store.selectAt(1, { range: true });
+    expect(store.selectedHandles).toEqual(store.entries.map(item => item.entryHandle));
+  });
+
   it("keeps the cursor for whitespace changes but discards it when the file name changes", () => {
     const store = useDocumentWorkspaceStore();
     store.setQuery("report");

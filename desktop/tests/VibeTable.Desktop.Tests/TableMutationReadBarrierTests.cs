@@ -54,6 +54,18 @@ public sealed class TableMutationReadBarrierTests
         var reply = sink.Replies.Single(item => item.RequestId == "return-to-table");
         Assert.AreEqual("operation.failed", reply.Type);
         StringAssert.Contains(JsonSerializer.Serialize(reply.Payload), "WRITE_TERMINAL_UNCONFIRMED");
+
+        await dispatcher.DispatchAsyncForTesting(Request("a") with
+        {
+            Type = "table.selected",
+            RequestId = null,
+            Payload = JsonSerializer.SerializeToElement(new { table = "a", selectionRequestId = Guid.NewGuid() }),
+        });
+        var failure = sink.Replies.Single(item => item.RequestId is null);
+        Assert.AreEqual("operation.failed", failure.Type);
+        var payload = JsonSerializer.SerializeToElement(failure.Payload);
+        Assert.AreEqual("WRITE_TERMINAL_UNCONFIRMED", payload.GetProperty("code").GetString());
+        Assert.AreEqual("table.selected", payload.GetProperty("operation").GetString());
         Assert.HasCount(0, gateway.RawViewQueries);
     }
 

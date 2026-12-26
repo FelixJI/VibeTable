@@ -3,18 +3,22 @@ import type { DocumentBridgeEntry, FileRevisionV2 } from "@/contracts";
 import { t } from "@/i18n";
 import { revisionLabel } from "@/i18n/formatRevision";
 import { hasRevisionGrant, supportsLinkContent } from "./linkVersions";
+import type { SourceDocument } from "./documentReferenceNavigation";
 
 export function useLinkTarget(
   listRevisions: (document: DocumentBridgeEntry) => Promise<readonly FileRevisionV2[]>,
   rememberHistory: (document: DocumentBridgeEntry, revisions: readonly FileRevisionV2[]) => void,
+  source?: SourceDocument,
 ) {
   const selectedDocument = shallowRef<DocumentBridgeEntry | null>(null);
-  const mode = ref<"follow" | "revision">("follow");
+  const mode = ref<"follow" | "revision">(source?.revisionId ? "revision" : "follow");
   const modeOptions = computed(() => [
     { label: t("recordLinks.follow"), value: "follow" },
     { label: t("recordLinks.pin"), value: "revision" },
   ]);
-  const revisionId = ref<string | null>(null);
+  // File-list refreshes temporarily clear the grant. Remember only the
+  // user's intended pin, never permission to submit it.
+  const requestedRevision = ref<string | null>(source?.revisionId ?? null);
   const historyLoading = ref(false);
   const historyError = ref<string | null>(null);
   const revisions = shallowRef<readonly FileRevisionV2[]>([]);
@@ -29,18 +33,24 @@ export function useLinkTarget(
         current && t("workspaceV2.fileTree.effective"), item.createdAt].filter(Boolean).join(" · "),
     };
   }));
+  function availableRevision(id: string | null): string | null {
+    return revisionOptions.value.some(option => option.value === id && !option.disabled) ? id : null;
+  }
+
   const selectedRevision = computed({
-    get: () => revisionId.value,
+    get: () => availableRevision(requestedRevision.value),
     set: (value: string | null) => {
-      revisionId.value = revisionOptions.value.some(option => option.value === value && !option.disabled) ? value : null;
+      // Ignore stale menu events while a replacement history is loading.
+      if (historyLoading.value) return;
+      requestedRevision.value = availableRevision(value);
+      if (requestedRevision.value) historyError.value = null;
     },
   });
 
-  watch([selectedDocument, mode], async ([document, nextMode], _previous, onCleanup) => {
-    // Retire even an A → B → A selection; a pin always requires an explicit fresh choice.
+  watch([selectedDocument, mode], async ([document, nextMode], _, onCleanup) => {
     let retired = false;
     onCleanup(() => { retired = true; });
-    revisionId.value = null;
+    if (!source || (document && document.documentId !== source.documentId)) requestedRevision.value = null;
     revisions.value = [];
     historyLoading.value = false;
     historyError.value = null;
@@ -59,6 +69,7 @@ export function useLinkTarget(
       if (retired) return;
       revisions.value = result;
       rememberHistory(document, result);
+      if (requestedRevision.value && !selectedRevision.value) historyError.value = t("recordLinks.revisionUnavailable");
     } catch (error) {
       if (!retired) historyError.value = error instanceof Error ? error.message : String(error);
     } finally {
@@ -72,7 +83,7 @@ export function useLinkTarget(
     const { documentId } = document;
     if (mode.value === "follow") return { documentId, revisionId: null };
     if (!hasRevisionGrant(document) || !supportsLinkContent(document)) return null;
-    return revisionId.value ? { documentId, revisionId: revisionId.value } : null;
+    return selectedRevision.value ? { documentId, revisionId: selectedRevision.value } : null;
   });
   return {
     selectedDocument, mode, modeOptions, selectedRevision, revisionOptions, historyLoading, historyError, target,

@@ -159,6 +159,8 @@ export type TableMode = "remote";
  * plus the hidden `rowKey`.
  */
 export interface TablePage {
+  readonly windowRequestId?: string;
+  readonly selectionRequestId?: string;
   readonly table: string;
   readonly columns: readonly ColumnSchema[];
   readonly rows: ReadonlyArray<Record<string, unknown>>;
@@ -170,6 +172,8 @@ export interface TablePage {
   readonly filteredRows?: number | null;
   readonly querySnapshot?: QuerySnapshot | null;
   readonly revision?: MutationRevision | null;
+  /** Present when the query also refreshed the editable table definition. */
+  readonly editSchema?: EditSchemaResult;
   readonly groupRows?: readonly ViewGroupRow[] | null;
   readonly groupOffset?: number;
   readonly groupLimit?: number;
@@ -221,6 +225,8 @@ export interface DatabaseOpenRequestedPayload {
 /** Payload produced by the web layer for `table.selected`. */
 export interface TableSelectedPayload {
   readonly table: string;
+  /** A selection and its watchdog retries share a single load. */
+  readonly selectionRequestId: string;
 }
 
 // ---------------------------------------------------------------------------
@@ -335,6 +341,7 @@ export interface ColumnEditSchema {
 /** Result of `table.getEditSchema`. Mirrors `EditSchemaResult`. */
 export interface EditSchemaResult {
   readonly table: string;
+  readonly selectionRequestId?: string;
   readonly schemaRevision: string;
   readonly rowKeyKind: "primary_key" | "rowid" | "mapped_view" | "none";
   readonly rowKeyStable: boolean;
@@ -427,6 +434,7 @@ export interface DeleteRowsRequestedPayload {
 
 /** Payload for `operation.failed` (rejections). */
 export interface OperationFailedPayload {
+  readonly windowRequestId?: string;
   readonly message: string;
   readonly code?: string;
   readonly operation?: string;
@@ -2432,7 +2440,9 @@ export interface HostPluginChromePayload {
 
 /** Payload produced by the web layer for `table.queryRequested`. */
 export interface TableQueryRequestedPayload {
+  readonly windowRequestId?: string;
   readonly table: string;
+  readonly includeEditSchema?: boolean;
   readonly query: TableQuery;
 }
 
@@ -2470,6 +2480,7 @@ export interface QueryViewResult {
 }
 
 export interface TableCursorRequestedPayload {
+  readonly windowRequestId?: string;
   readonly cursor: string;
 }
 

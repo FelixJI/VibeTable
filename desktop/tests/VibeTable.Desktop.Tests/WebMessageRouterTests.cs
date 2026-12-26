@@ -400,6 +400,7 @@ public sealed class WebMessageRouterTests
         // dropped. Regression guard for the silent-trap bug where wiring the
         // outbound gate (without this entry) stranded every client-mode load.
         Assert.IsTrue(router.IsHostNotificationAllowed("table.datasetReady"));
+        Assert.IsTrue(router.IsHostNotificationAllowed("table.windowLoaded"));
         Assert.IsTrue(router.IsHostNotificationAllowed("operation.failed"));
         Assert.IsTrue(router.IsHostNotificationAllowed("data.changed"));
         Assert.IsTrue(router.IsHostNotificationAllowed("realtime.recovered"));

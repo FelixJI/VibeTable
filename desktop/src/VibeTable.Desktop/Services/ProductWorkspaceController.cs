@@ -327,7 +327,7 @@ internal sealed class ProductWorkspaceController : IDisposable
 
 internal static class TableNotificationPresenter
 {
-    public static void Post(IWebReplySink reply, TableNotification notification)
+    public static void Post(IWebReplySink reply, TableNotification notification, string? windowRequestId = null)
     {
         ArgumentNullException.ThrowIfNull(reply);
         if (notification.MutationResult is not null)
@@ -336,37 +336,18 @@ internal static class TableNotificationPresenter
                 ? notification.MutationResult.Result
                 : ToWebMutationError(
                     notification.MutationResult.Error,
-                    notification.MutationResult.Kind);
+                    notification.MutationResult.Kind, windowRequestId);
             if (string.IsNullOrWhiteSpace(notification.RequestId))
                 reply.PostNotification(notification.Type, payload);
             else
                 reply.PostResponse(notification.Type, notification.RequestId, payload);
             return;
         }
-        reply.PostNotification(
-            notification.Type,
-            new
-            {
-                table = notification.Page?.Table,
-                columns = notification.Page?.Columns,
-                rows = notification.Page?.Rows,
-                offset = notification.Page?.Offset,
-                limit = notification.Page?.Limit,
-                totalRows = notification.Page?.TotalRows,
-                mode = notification.Page?.Mode,
-                filteredRows = notification.Page?.FilteredRows,
-                querySnapshot = notification.Page?.QuerySnapshot,
-                revision = notification.Page?.Revision,
-                groupRows = notification.Page?.GroupRows,
-                groupOffset = notification.Page?.GroupOffset,
-                groupLimit = notification.Page?.GroupLimit,
-                hasMoreGroups = notification.Page?.HasMoreGroups,
-                nextCursor = notification.Page?.NextCursor,
-                hasMore = notification.Page?.HasMore,
-            });
+        // The WebView serializes notifications and correlated replies with the same web options.
+        reply.PostNotification(notification.Type, notification.Page);
     }
 
-    private static object? ToWebMutationError(MutationError? error, string operation)
+    private static object? ToWebMutationError(MutationError? error, string operation, string? windowRequestId)
     {
         if (error is null)
             return null;
@@ -380,6 +361,7 @@ internal static class TableNotificationPresenter
             ["conflictingRowKeys"] = error.Value.ConflictingRowKeys,
             ["fieldErrors"] = error.Value.FieldErrors,
         };
+        if (windowRequestId is not null) payload["windowRequestId"] = windowRequestId;
         if (error.Value.NotSubmitted) payload["notSubmitted"] = true;
         return payload;
     }

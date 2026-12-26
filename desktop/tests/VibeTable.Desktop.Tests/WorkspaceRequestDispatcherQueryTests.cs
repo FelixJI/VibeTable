@@ -785,7 +785,58 @@ public sealed class WorkspaceRequestDispatcherQueryTests
     }
 
     [TestMethod]
-    public async Task TableSelection_ReportsStableUnavailableAfterRecoveryDeadline()
+    public async Task TableSelection_QueuedPageAndSchemaKeepTheirSelectionRequestId()
+    {
+        var gateway = new FakeTableRpcGateway();
+        gateway.DatabaseOpenResults["db"] = new DatabaseOpenResult(
+            ["records"], [], TestDisplayNames.For("records"));
+        gateway.SelectionProjectionResults["records"] = Projection("records");
+        var workspace = new TableWorkspaceService(gateway);
+        await workspace.OpenDatabaseAsync("db");
+        var sink = new FakeWebReplySink();
+        workspace.Notification += notification => TableNotificationPresenter.Post(sink, notification);
+        using var dispatcher = new WorkspaceRequestDispatcher(
+            workspace, new FakeDatabasePicker(null), sink, NoDatabaseOpenRoute.Instance);
+
+        // Drain only after a retry, a new selection of the same table and a legacy request.
+        string first = Guid.NewGuid().ToString("D");
+        string?[] ids = [first, first, Guid.NewGuid().ToString("D"), null, ""];
+        foreach (string? id in ids)
+            await dispatcher.DispatchAsyncForTesting(SelectRecords(id));
+
+        var replies = sink.Replies;
+        Assert.HasCount(2 * ids.Length, replies);
+        for (int i = 0; i < ids.Length; i++)
+        {
+            Assert.AreEqual("table.datasetReady", replies[2 * i].Type);
+            Assert.AreEqual("table.editSchemaLoaded", replies[2 * i + 1].Type);
+            foreach (var reply in replies.GetRange(2 * i, 2))
+            {
+                Assert.IsNull(reply.RequestId);
+                var payload = JsonSerializer.SerializeToElement(reply.Payload, JsonSerializerOptions.Web);
+                if (string.IsNullOrEmpty(ids[i]))
+                    Assert.IsFalse(payload.TryGetProperty("selectionRequestId", out _));
+                else
+                    Assert.AreEqual(ids[i], payload.GetProperty("selectionRequestId").GetString());
+            }
+        }
+        Assert.IsFalse(gateway.RawViewQueries.Any(query =>
+            query.TryGetProperty("selectionRequestId", out _)));
+    }
+
+    private static RoutedWebRequest SelectRecords(string? selectionRequestId) => new(
+        "table.selected",
+        null,
+        selectionRequestId is null
+            ? JsonSerializer.SerializeToElement(new { table = "records" })
+            : JsonSerializer.SerializeToElement(new { table = "records", selectionRequestId }),
+        string.Empty);
+
+    [TestMethod]
+    [DataRow(null)]
+    [DataRow("65cae2f9-489d-4aa0-810f-b44474a6b5a2")]
+    public async Task TableSelection_ReportsStableUnavailableAfterRecoveryDeadline(
+        string? selectionRequestId)
     {
         var gateway = new FakeTableRpcGateway();
         gateway.DatabaseOpenResults["db"] = new DatabaseOpenResult(
@@ -824,20 +875,11 @@ public sealed class WorkspaceRequestDispatcherQueryTests
         var notifications = new List<TableNotification>();
         workspace.Notification += notifications.Add;
         var sink = new FakeWebReplySink();
-        var controller = new WorkspaceTableRequestController(
-            workspace,
-            new FakeDatabasePicker("local://configured"),
-            sink,
-            () => null,
-            NoDatabaseOpenRoute.Instance);
-        using var document = JsonDocument.Parse("""{"table":"records"}""");
+        using var dispatcher = new WorkspaceRequestDispatcher(
+            workspace, new FakeDatabasePicker(null), sink, NoDatabaseOpenRoute.Instance);
 
         Task recoveryScheduled = time.WaitForScheduledTimersAsync(2);
-        Task selection = controller.DispatchAsync(new RoutedWebRequest(
-            "table.selected",
-            null,
-            document.RootElement.Clone(),
-            string.Empty));
+        Task selection = dispatcher.DispatchAsyncForTesting(SelectRecords(selectionRequestId));
         await recoveryScheduled;
         time.Advance(TimeSpan.FromMilliseconds(25));
         await attemptStarted.Task;
@@ -852,6 +894,8 @@ public sealed class WorkspaceRequestDispatcherQueryTests
         JsonElement payload = JsonSerializer.SerializeToElement(failure.Payload);
         Assert.AreEqual("BACKEND_UNAVAILABLE", payload.GetProperty("code").GetString());
         Assert.AreEqual("table.selected", payload.GetProperty("operation").GetString());
+        Assert.IsNull(failure.RequestId);
+        Assert.AreEqual(selectionRequestId, payload.GetProperty("operationId").GetString());
 
         lateAttempt.SetResult(Projection("records"));
         await Task.Yield();

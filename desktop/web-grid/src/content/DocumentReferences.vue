@@ -23,6 +23,7 @@ const emit = defineEmits<{
 const service = useContentModelService();
 const pageSize = 20;
 const offset = ref(0);
+defineExpose({ offset });
 const total = ref(0);
 const items = shallowRef<readonly RecordDocumentReference[]>([]);
 const versions = computed(() => linkVersions(items.value, () => props.entry ?? undefined, () => props.revisionTree));
@@ -79,8 +80,29 @@ async function readPage(nextOffset: number, anchor?: ReferencePageAnchor): Promi
   moved.value = false;
   let loaded = false;
   try {
-    const page = await service.listLinksByDocument({ documentId: props.documentId, offset: nextOffset, limit: pageSize });
+    const documentId = props.documentId;
+    const load = (start: number) => service.listLinksByDocument({ documentId, offset: start, limit: pageSize });
+    let page = await load(nextOffset);
     if (request !== generation) return;
+    if (anchor?.linkId && anchor.locateCreated) {
+      const linkId = anchor.linkId;
+      // listByDocument is ordered by logical_id (the link ID). A new UUID may
+      // land on any page. Bound the search by the initial total even during edits.
+      let low = 0;
+      let high = Math.ceil(page.total / pageSize) - 1;
+      while (low <= high && !page.items.some(item => item.link.linkId === linkId)) {
+        const first = page.items[0]?.link.linkId;
+        const last = page.items.at(-1)?.link.linkId;
+        if (!first || linkId < first) high = Math.min(high, nextOffset / pageSize - 1);
+        else if (last && linkId > last) low = nextOffset / pageSize + 1;
+        else break;
+        if (low > high) break;
+        nextOffset = Math.floor((low + high) / 2) * pageSize;
+        page = await load(nextOffset);
+        if (request !== generation) return;
+      }
+      offset.value = nextOffset;
+    }
     if (nextOffset > 0 && nextOffset >= page.total) {
       // A concurrent unlink may have removed the last page.
       await readPage(Math.max(0, Math.floor((page.total - 1) / pageSize) * pageSize), anchor);
@@ -108,7 +130,9 @@ async function readPage(nextOffset: number, anchor?: ReferencePageAnchor): Promi
 // The anchored page is reread, never restored from memory. The mark goes to
 // the exact link only when this read still contains it; otherwise the reader
 // is told once that its position changed and no other link borrows the mark.
-function settle({ linkId, documentId, tableId, recordId }: ReferencePageAnchor): void {
+function settle(anchor: ReferencePageAnchor): void {
+  if (anchor.linkId === null) return;
+  const { linkId, documentId, tableId, recordId } = anchor;
   if (!items.value.some(({ link }) => link.linkId === linkId && link.documentId === documentId
     && link.tableId === tableId && link.recordId === recordId)) {
     moved.value = true;

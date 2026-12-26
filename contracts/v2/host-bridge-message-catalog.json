@@ -1731,7 +1731,7 @@
       "name": "table.cursorRequested",
       "family": "core",
       "status": "active",
-      "routerWeb": false,
+      "routerWeb": true,
       "routerHost": false,
       "bridgeWeb": true,
       "bridgeHost": false
@@ -1897,7 +1897,7 @@
       "family": "core",
       "status": "active",
       "routerWeb": false,
-      "routerHost": false,
+      "routerHost": true,
       "bridgeWeb": false,
       "bridgeHost": true
     },

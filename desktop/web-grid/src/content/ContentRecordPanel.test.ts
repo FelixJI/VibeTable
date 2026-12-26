@@ -299,6 +299,183 @@ describe("ContentRecordPanel", () => {
     vi.restoreAllMocks();
   });
 
+  it("does not offer file-origin confirmation when the target profile cannot be read", async () => {
+    const request = host({ failProfile: "无法读取记录设置", documents: () => [versioned] });
+    const panel = mountPanel({ documentsOnly: true, sourceDocument: { documentId: versioned.documentId, revisionId: null } });
+    await flushPromises();
+    expect(panel.text()).toContain("无法读取记录设置");
+    expect(panel.find('[data-testid="content-link-create"]').exists()).toBe(false);
+    expect(request).not.toHaveBeenCalledWith("recordDocumentLink.commit", expect.anything());
+    panel.unmount();
+  });
+
+  it.each([null, pinnedId])("links from the exact source document with revision %s after explicit confirmation", async revisionId => {
+    const other = { ...versioned, documentId: brokenDocument.documentId };
+    const request = host({ documents: () => [other, versioned] });
+    setWorkspaceV2UiPort({ request: vi.fn(async () => tree) as WorkspaceV2UiPort["request"] });
+    const sourceDocument = { documentId: versioned.documentId, revisionId };
+    const panel = mountPanel({ documentsOnly: true, sourceDocument, documents: [other] });
+    await flushPromises();
+    const { get, selector, choose } = linkControls(panel);
+    expect(get("source").text()).toContain(versioned.relativePath);
+    expect(panel.find(selector("document")).exists()).toBe(false);
+    expect(request).not.toHaveBeenCalledWith("recordDocumentLink.commit", expect.anything());
+    await choose("role", "source");
+    await Promise.all([get("create").trigger("click"), get("create").trigger("click")]);
+    await flushPromises();
+    const commits = request.mock.calls.filter(([type]) => type === "recordDocumentLink.commit");
+    expect(commits).toHaveLength(1);
+    const saved = commits[0]![1].link as RecordDocumentLinkSnapshot["link"];
+    expect(saved).toMatchObject({ documentId: versioned.documentId, tableId: "articles", recordId: "r1", role: "source" });
+    expect(saved.revisionId ?? null).toBe(revisionId);
+    expect(panel.emitted("linked")).toEqual([[{ link: saved, revision: "link-2" }]]);
+    panel.unmount();
+  });
+
+  it.each(["success", "failure"])("guards a sent file-origin write until its %s receipt", async result => {
+    const request = host({ documents: () => [versioned] });
+    const fallback = request.getMockImplementation()!;
+    let release!: () => void;
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    request.mockImplementation(async (method, payload) => {
+      if (method === "recordDocumentLink.commit") {
+        await pending;
+        if (result === "failure") throw new Error("write rejected");
+      }
+      return fallback(method, payload);
+    });
+    const sourceDocument = { documentId: versioned.documentId, revisionId: null };
+    const panel = mountPanel({ documentsOnly: true, sourceDocument });
+    await flushPromises();
+    const drawer = panel.getComponent(NDrawer);
+    const editor = panel.get('[data-testid="content-record-links"]');
+    const { get } = linkControls(panel);
+    try {
+      await get("create").trigger("click");
+      await flushPromises();
+      expect(request).toHaveBeenCalledWith("recordDocumentLink.commit", expect.anything());
+      expect(editor.attributes("aria-busy")).toBe("true");
+      await panel.get(".n-drawer-header__close").trigger("click");
+      await panel.get(".n-drawer-mask").trigger("click");
+      drawer.vm.$emit("update:show", false);
+      expect(panel.emitted("close")).toBeUndefined();
+      release();
+      await flushPromises();
+      expect(editor.attributes("aria-busy")).toBe("false");
+      if (result === "success") expect(panel.emitted("linked")).toHaveLength(1);
+      else {
+        expect(panel.emitted("linked")).toBeUndefined();
+        expect(get("error").text()).toContain("write rejected");
+      }
+      drawer.vm.$emit("update:show", false);
+      expect(panel.emitted("close")).toHaveLength(1);
+    } finally {
+      release();
+      panel.unmount();
+    }
+  });
+
+  it.each([pinnedId, null])("keeps the user's chosen pin after moving a file opened at %s", async revisionId => {
+    let available = versioned;
+    const request = host({ documents: () => [available] });
+    setWorkspaceV2UiPort({ request: vi.fn(async () => tree) as WorkspaceV2UiPort["request"] });
+    const sourceDocument = { documentId: versioned.documentId, revisionId };
+    const panel = mountPanel({ documentsOnly: true, sourceDocument });
+    await flushPromises();
+    const { choose, get, select } = linkControls(panel);
+    if (!revisionId) await choose("mode", "revision");
+    await choose("revision", effectiveId);
+    expect(select("revision").props("value")).toBe(effectiveId);
+    available = { ...versioned, relativePath: "moved/" + versioned.displayName };
+    await get("create").trigger("click");
+    await flushPromises();
+    expect(request).not.toHaveBeenCalledWith("recordDocumentLink.commit", expect.anything());
+    expect(get("error").text()).toContain("原文件已更改");
+    expect(get("source").text()).toContain(available.relativePath);
+    expect(select("revision").props("value")).toBe(effectiveId);
+    await get("create").trigger("click");
+    await flushPromises();
+    expect(request).toHaveBeenCalledWith("recordDocumentLink.commit", expect.objectContaining({
+      link: expect.objectContaining({ documentId: versioned.documentId, revisionId: effectiveId }),
+    }));
+    panel.unmount();
+  });
+
+  it.each(["refresh", "new grants", "missing pin", "read failure"])(
+    "keeps the explicitly chosen revision and role through %s", async change => {
+      const request = host({ documents: () => [versioned] });
+      let result = tree;
+      let fail = false;
+      setWorkspaceV2UiPort({ request: vi.fn(async () => {
+        if (fail) throw new Error("读取历史失败");
+        return result;
+      }) as WorkspaceV2UiPort["request"] });
+      const sourceDocument = { documentId: versioned.documentId, revisionId: effectiveId };
+      const panel = mountPanel({ documentsOnly: true, sourceDocument });
+      await flushPromises();
+      const { choose, get, select } = linkControls(panel);
+      expect(select("revision").props("value")).toBe(effectiveId);
+      await choose("revision", pinnedId);
+      await choose("role", "supporting");
+      if (change === "missing pin") result = { ...tree, revisions: tree.revisions.slice(1) };
+      fail = change === "read failure";
+      const refresh = () => panel.get('[data-testid="content-links-refresh"]').trigger("click");
+      if (change === "new grants") await panel.setProps({ documents: [{ ...versioned, entryHandle: "fresh" }] });
+      else await refresh();
+      await flushPromises();
+      if (fail || change === "missing pin") {
+        expect(get("history-error").text()).toContain(fail ? "读取历史失败" : "修订");
+        if (!fail) expect(select("revision").props("disabled")).toBe(false);
+        expect(get("create").attributes("disabled")).toBeDefined();
+        expect(select("revision").props("value")).toBeNull();
+        expect(request).not.toHaveBeenCalledWith("recordDocumentLink.commit", expect.anything());
+        fail = false;
+        result = tree;
+        await refresh();
+        await flushPromises();
+      }
+      expect(select("revision").props("value")).toBe(pinnedId);
+      expect(select("role").props("value")).toBe("supporting");
+      await get("create").trigger("click");
+      await flushPromises();
+      expect(request).toHaveBeenCalledWith("recordDocumentLink.commit", expect.objectContaining({
+        link: expect.objectContaining({ documentId: versioned.documentId, revisionId: pinnedId, role: "supporting" }),
+      }));
+      panel.unmount();
+    },
+  );
+
+  it.each(["missing revision", "substitute", "close"])("rejects stale file-origin confirmation on %s", async action => {
+    let available = [versioned];
+    const request = host({ documents: () => available });
+    setWorkspaceV2UiPort({ request: vi.fn(async () => ({ ...tree, revisions: tree.revisions.slice(1) })) as WorkspaceV2UiPort["request"] });
+    const sourceDocument = { documentId: versioned.documentId, revisionId: action === "missing revision" ? pinnedId : null };
+    const panel = mountPanel({ documentsOnly: true, sourceDocument });
+    await flushPromises();
+    const { get } = linkControls(panel);
+    expect(get("source").text()).toContain(versioned.relativePath);
+    if (action === "missing revision") {
+      expect(get("create").attributes("disabled")).toBeDefined();
+      expect(get("history-error").text()).toContain("修订");
+    } else if (action === "substitute") {
+      available = [{ ...versioned, documentId: brokenDocument.documentId }];
+      await get("create").trigger("click");
+      await flushPromises();
+      expect(get("error").text()).toContain("原文件");
+    } else {
+      let finish!: () => void;
+      const waiting = new Promise<void>(resolve => { finish = resolve; });
+      request.mockImplementationOnce(async () => { await waiting; return documentPage([versioned]); });
+      await get("create").trigger("click");
+      await panel.setProps({ show: false });
+      finish();
+      await flushPromises();
+    }
+    expect(request).not.toHaveBeenCalledWith("recordDocumentLink.commit", expect.anything());
+    expect(panel.emitted("linked")).toBeUndefined();
+    panel.unmount();
+  });
+
   it("opens linked documents with the chosen record above a long body and no editor controls", async () => {
     const request = host({ links: [link("source", activeDocument.documentId, "rev-1")] });
     const panel = mountPanel({ documentsOnly: true, row: {

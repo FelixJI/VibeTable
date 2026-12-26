@@ -45,10 +45,8 @@ public sealed class WebMessageRouter
     public const int MaxMessageBytes = 4 * 1024 * 1024;
 
     /// <summary>
-    /// The Phase A + B1 + B3 web request types (verbatim from
-    /// <c>desktop/web-grid/src/contracts.ts</c>). B3 adds
-    /// <c>table.queryRequested</c> (debounced remote query) and
-    /// <c>gridState.get</c> / <c>gridState.save</c> (Host-owned presentation).
+    /// The generated catalog covers both initial queries and subsequent
+    /// <c>table.cursorRequested</c> notifications from the renderer.
     /// </summary>
     private static readonly HashSet<string> WebRequestWhitelist = new(HostBridgeCatalog.RouterWebRequestTypes, StringComparer.Ordinal);
 

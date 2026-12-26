@@ -10573,6 +10573,31 @@ async function scenario18(page, recorder, _network, runtime) {
       && await page.locator('[data-testid="document-reference"][data-role="source"]').count() === 1,
     { reference, seededRecordId });
   await page.screenshot({ path: path.join(runtime.evidenceDir, "18-record-references.png") });
+  // Leave the table selection in place before starting from the file. The
+  // next trip must require a new selection even after a table refresh.
+  await page.getByTestId("document-reference-add").click();
+  const confirmTarget = page.getByTestId("file-record-confirm");
+  await confirmTarget.waitFor({ state: "visible", timeout: 30_000 });
+  await chooseTableAction(page, "refresh");
+  await waitForBridgeDiagnosticsToSettle(page);
+  await titleCell.waitFor({ state: "visible", timeout: 30_000 });
+  recorder.check("file-origin linking requires a new choice after refresh", !await confirmTarget.isEnabled());
+  await titleCell.click();
+  await confirmTarget.click();
+  await documentTarget.filter({ hasText: "清河项目 · 西区交接" }).waitFor({ state: "visible", timeout: 30_000 });
+  await page.getByTestId("content-link-source").filter({ hasText: "content-reference-b.json" })
+    .waitFor({ state: "visible", timeout: 30_000 });
+  await selectVisibleNOption(page, "content-link-role", "支持材料");
+  await page.getByTestId("content-link-create").click();
+  const createdReference = references.and(page.locator('[aria-current="true"][data-role="supporting"]'));
+  await createdReference.waitFor({ state: "visible", timeout: 30_000 });
+  const createdId = await createdReference.getAttribute("data-link-id");
+  recorder.check("the file opens its own new reference using the original historical revision",
+    !!createdId && await references.count() === 3
+      && await createdReference.getAttribute("data-table-id") === tableId
+      && await createdReference.getAttribute("data-record-id") === seededRecordId
+      && await createdReference.getAttribute("data-revision-id") === jsonDocument.effectiveRevisionId);
+
   await original.getByTestId("document-reference-locate").click();
   const located = page.locator('.tabulator-row.vt-row-selected[aria-selected="true"]')
     .filter({ hasText: "E2E content record edited" });
@@ -10587,7 +10612,9 @@ async function scenario18(page, recorder, _network, runtime) {
   recorder.check("returning from a following reference keeps the pinned source revision and the exact link",
     await original.getAttribute("data-link-id") === reference.link.linkId
       && await original.getAttribute("data-record-id") === seededRecordId
-      && await references.count() === 2);
+      && await references.count() === 3
+      && await references.and(page.locator('[data-role="supporting"]')).getAttribute("data-link-id") === createdId
+      && await references.and(page.locator('[data-role="source"]')).count() === 1);
   const afterFileReturn = await waitForBridgeDiagnosticsToSettle(page);
   recorder.check("returning to the file also finishes restoring the ordinary table query",
     !afterFileReturn.failures.length && !afterFileReturn.pending.length
@@ -10599,6 +10626,15 @@ async function scenario18(page, recorder, _network, runtime) {
   await recordDocuments.click();
   await documentTarget.filter({ hasText: "E2E content record edited" }).waitFor({ timeout: 30_000 });
   await sourceCard.waitFor({ state: "visible", timeout: 30_000 });
+  const addedCard = documentLinkCards(page, jsonDocument.documentId).and(page.locator('[data-role="supporting"]'));
+  await addedCard.waitFor({ state: "visible", timeout: 30_000 });
+  recorder.check("the record sees the same new role and pin without changing existing evidence",
+    await addedCard.getAttribute("data-testid") === `content-link-${createdId}`
+      && await addedCard.getAttribute("data-revision-id") === jsonDocument.effectiveRevisionId
+      && await documentLinkCards(page, jsonDocument.documentId).count() === 3);
+  await addedCard.getByTestId("content-link-delete").click();
+  await addedCard.waitFor({ state: "detached", timeout: 30_000 });
+
   recorder.check("the record reached from a file exposes the same target and both roles directly",
     (await documentTarget.innerText()).includes(seededRecordId)
       && await documentLinkCards(page, jsonDocument.documentId).count() === 2

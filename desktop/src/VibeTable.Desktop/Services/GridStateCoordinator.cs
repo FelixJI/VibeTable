@@ -60,7 +60,9 @@ public sealed class GridStateCoordinator
 
     private QuerySnapshot? _activeSnapshot;
     private int _lastDataRevision;
-    private bool _cursorFetchInFlight;
+    // One continuation per generation. A query starts a generation when
+    // scheduled and another when its first page replaces the visible data.
+    private int _cursorGeneration;
 
     /// <summary>
     /// Raised when a selection snapshot is produced (after loaded row keys are
@@ -107,7 +109,7 @@ public sealed class GridStateCoordinator
     /// </summary>
     public Task<TablePage> RequestQueryAsync(
         string table, JsonElement query, CancellationToken cancellationToken,
-        bool notifyRecovery = false)
+        bool notifyRecovery = false, bool includeEditSchema = false)
     {
         ArgumentException.ThrowIfNullOrEmpty(table);
         if (query.ValueKind != JsonValueKind.Object)
@@ -115,25 +117,33 @@ public sealed class GridStateCoordinator
         var completion = new TaskCompletionSource<TablePage>(
             TaskCreationOptions.RunContinuationsAsynchronously);
         CancellationToken token = ScheduleQuery(
-            table, query, completion, cancellationToken, notifyRecovery);
+            table, query, completion, cancellationToken, notifyRecovery, includeEditSchema);
         // A superseded debounce may never run; its caller must still complete.
         return completion.Task.WaitAsync(token);
     }
 
-    private CancellationToken ScheduleQuery(
-        string table, JsonElement query, TaskCompletionSource<TablePage>? completion,
-        CancellationToken cancellationToken, bool notifyRecovery = false)
+    // table.selected obtains its first window from TableWorkspaceService, not
+    // ScheduleQuery. Its cursor must supersede an in-flight read just the same.
+    internal void BeginTableSelection() => BeginQuery(CancellationToken.None, out _);
+
+    private CancellationToken BeginQuery(CancellationToken cancellationToken, out int generation)
     {
-        int generation = Interlocked.Increment(ref _generation);
+        generation = Interlocked.Increment(ref _generation);
         CancelQuery();
         _queryCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        var token = _queryCts.Token;
+        return _queryCts.Token;
+    }
+
+    private CancellationToken ScheduleQuery(
+        string table, JsonElement query, TaskCompletionSource<TablePage>? completion,
+        CancellationToken cancellationToken, bool notifyRecovery = false, bool includeEditSchema = false)
+    {
+        var token = BeginQuery(cancellationToken, out int generation);
         JsonElement stableQuery = query.Clone();
-        var state = (table, stableQuery, generation, token, completion, notifyRecovery);
+        Task<TablePage> Read(CancellationToken readToken)
+            => FetchQueryPageAsync(table, stableQuery, readToken, includeEditSchema);
         _queryDebounce = _timeProvider.CreateTimer(
-            _ => _ = ExecuteRawQueryAsync(
-                state.table, state.stableQuery, state.generation, state.token,
-                state.completion, state.notifyRecovery),
+            _ => _ = ExecuteRawQueryAsync(Read, generation, token, completion, notifyRecovery),
             null,
             TimeSpan.FromMilliseconds(QueryDebounceMs),
             Timeout.InfiniteTimeSpan);
@@ -149,27 +159,38 @@ public sealed class GridStateCoordinator
     public async Task<TablePage?> RequestNextWindowAsync(
         string cursor, CancellationToken cancellationToken, bool notifyRecovery = false)
     {
-        if (string.IsNullOrWhiteSpace(cursor) || _cursorFetchInFlight || _queryCts is null)
+        if (!TryStartWindow(cursor, out int generation, out CancellationToken queryToken))
             return null;
-        _cursorFetchInFlight = true;
         using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(
-            _queryCts.Token, cancellationToken);
+            queryToken, cancellationToken);
         var completion = new TaskCompletionSource<TablePage>(
             TaskCreationOptions.RunContinuationsAsynchronously);
         await FetchNextWindowAsync(
-            cursor, _generation, lifetime.Token, completion, notifyRecovery)
+            cursor, generation, lifetime.Token, completion, notifyRecovery)
             .ConfigureAwait(false);
         return await completion.Task.ConfigureAwait(false);
     }
 
     public void RequestNextWindow(string cursor)
     {
-        if (string.IsNullOrWhiteSpace(cursor) || _cursorFetchInFlight || _queryCts is null)
+        if (TryStartWindow(cursor, out int generation, out CancellationToken queryToken))
+            _ = FetchNextWindowAsync(cursor, generation, queryToken);
+    }
+
+    private bool TryStartWindow(string cursor, out int generation, out CancellationToken queryToken)
+    {
+        generation = Volatile.Read(ref _generation);
+        queryToken = default;
+        if (string.IsNullOrWhiteSpace(cursor) || _queryCts is not { } query) return false;
+        queryToken = query.Token;
+        int owner = Volatile.Read(ref _cursorGeneration);
+        while (owner != generation && !IsStale(generation))
         {
-            return;
+            int observed = Interlocked.CompareExchange(ref _cursorGeneration, generation, owner);
+            if (observed == owner) return true;
+            owner = observed;
         }
-        _cursorFetchInFlight = true;
-        _ = FetchNextWindowAsync(cursor, _generation, _queryCts.Token);
+        return false;
     }
 
     /// <summary>
@@ -217,7 +238,7 @@ public sealed class GridStateCoordinator
     // -------------------------------------------------------------------
 
     private async Task ExecuteRawQueryAsync(
-        string table, JsonElement query, int generation, CancellationToken token,
+        Func<CancellationToken, Task<TablePage>> read, int generation, CancellationToken token,
         TaskCompletionSource<TablePage>? completion, bool notifyRecovery = false)
     {
         TablePage? page;
@@ -227,12 +248,9 @@ public sealed class GridStateCoordinator
             // caller to reject; a transient transport failure (for example a
             // Sidecar generation rebinding) must recover within the bounded
             // window instead of flashing operation.failed at the user.
-            page = await TryFetchNotifyPageAsync(table, query, generation, token)
+            page = await TryFetchNotifyPageAsync(read, generation, token)
                 .ConfigureAwait(true);
-            if (page is null || IsStale(generation) || token.IsCancellationRequested)
-            {
-                return;
-            }
+            if (page is null) return;
         }
         else
         {
@@ -242,10 +260,8 @@ public sealed class GridStateCoordinator
                 // terminal failures still fault the completion so the caller
                 // that owns the reply surfaces them exactly once.
                 page = notifyRecovery
-                    ? await ReadWithNotifyRecoveryAsync(
-                        readToken => FetchQueryPageAsync(table, query, readToken),
-                        generation, token).ConfigureAwait(true)
-                    : await FetchQueryPageAsync(table, query, token).ConfigureAwait(true);
+                    ? await ReadWithNotifyRecoveryAsync(read, generation, token).ConfigureAwait(true)
+                    : await read(token).ConfigureAwait(true);
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested)
             {
@@ -256,17 +272,20 @@ public sealed class GridStateCoordinator
             {
                 if (IsStale(generation) || token.IsCancellationRequested)
                 {
-                    completion.TrySetCanceled(token);
+                    CompleteAsCanceled(completion, token);
                     return;
                 }
                 completion.TrySetException(ex);
                 return;
             }
-            if (IsStale(generation) || token.IsCancellationRequested)
-            {
-                completion.TrySetCanceled(token);
-                return;
-            }
+        }
+        // During debounce the renderer can still request the previous page's
+        // cursor. Retire those reads only when this query wins publication.
+        if (token.IsCancellationRequested
+            || Interlocked.CompareExchange(ref _generation, generation + 1, generation) != generation)
+        {
+            CompleteAsCanceled(completion, token);
+            return;
         }
         if (completion is not null)
         {
@@ -304,6 +323,7 @@ public sealed class GridStateCoordinator
             {
                 await Task.Delay(NotifyRecoveryRetryDelay, _timeProvider, token)
                     .ConfigureAwait(true);
+                if (IsStale(generation)) throw;
             }
         }
     }
@@ -322,13 +342,11 @@ public sealed class GridStateCoordinator
     /// already surfaced as operation.failed.
     /// </summary>
     private async Task<TablePage?> TryFetchNotifyPageAsync(
-        string table, JsonElement query, int generation, CancellationToken token)
+        Func<CancellationToken, Task<TablePage>> read, int generation, CancellationToken token)
     {
         try
         {
-            return await ReadWithNotifyRecoveryAsync(
-                readToken => FetchQueryPageAsync(table, query, readToken),
-                generation, token).ConfigureAwait(true);
+            return await ReadWithNotifyRecoveryAsync(read, generation, token).ConfigureAwait(true);
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
         {
@@ -350,11 +368,29 @@ public sealed class GridStateCoordinator
         }
     }
 
-    private async Task<TablePage> FetchQueryPageAsync(
+    private async Task<TablePage> OpenWindowWithEditSchemaAsync(
         string table, JsonElement query, CancellationToken token)
     {
+        var (page, schema) = await _gateway.OpenTableSelectionAsync(table, query, token)
+            .ConfigureAwait(true);
+        if (page.Table != table || schema.Table != table
+            || page.QuerySnapshot is not { } snapshot || snapshot.Table != table
+            || snapshot.SchemaRevision != schema.SchemaRevision
+            || page.Revision is not { } revision || revision.SchemaRevision != schema.SchemaRevision
+            || revision.DataRevision != snapshot.DataRevision)
+        {
+            throw new InvalidOperationException("The edit schema does not match the query window.");
+        }
+        return page with { EditSchema = schema };
+    }
+
+    private async Task<TablePage> FetchQueryPageAsync(
+        string table, JsonElement query, CancellationToken token, bool includeEditSchema)
+    {
         token.ThrowIfCancellationRequested();
-        Task<TablePage> windowTask = _gateway.OpenTableCursorRawAsync(table, query, token);
+        Task<TablePage> windowTask = includeEditSchema
+            ? OpenWindowWithEditSchemaAsync(table, query, token)
+            : _gateway.OpenTableCursorRawAsync(table, query, token);
         if (!HasViewAggregates(query))
         {
             return await windowTask.ConfigureAwait(true);
@@ -398,7 +434,7 @@ public sealed class GridStateCoordinator
                     .ConfigureAwait(true);
             if (page is null || IsStale(generation) || token.IsCancellationRequested)
             {
-                completion?.TrySetCanceled(token);
+                CompleteAsCanceled(completion, token);
                 return;
             }
             if (completion is not null)
@@ -418,7 +454,7 @@ public sealed class GridStateCoordinator
         {
             if (IsStale(generation) || token.IsCancellationRequested)
             {
-                completion?.TrySetCanceled(token);
+                CompleteAsCanceled(completion, token);
                 return;
             }
             if (completion is not null)
@@ -433,7 +469,7 @@ public sealed class GridStateCoordinator
         }
         finally
         {
-            _cursorFetchInFlight = false;
+            Interlocked.CompareExchange(ref _cursorGeneration, 0, generation);
         }
     }
 
@@ -508,6 +544,12 @@ public sealed class GridStateCoordinator
 
         return false;
     }
+
+    // Publishing a first page retires cursors without canceling the query
+    // itself. The controller suppresses only cancellations with a canceled token.
+    private static void CompleteAsCanceled(
+        TaskCompletionSource<TablePage>? completion, CancellationToken token)
+        => completion?.TrySetCanceled(token.IsCancellationRequested ? token : new CancellationToken(canceled: true));
 
     private bool IsStale(int generation)
         => Volatile.Read(ref _generation) != generation;

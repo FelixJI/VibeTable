@@ -407,25 +407,29 @@ public sealed class TableWorkspaceService
 
     internal async Task SelectTableWithSchemaAsync(
         string table,
-        CancellationToken sessionToken)
+        CancellationToken sessionToken,
+        string? selectionRequestId = null)
     {
-        OwnedSelection? selection = await SelectOwnedTableAsync(table, sessionToken)
+        OwnedSelection? selection = await SelectOwnedTableAsync(table, sessionToken, selectionRequestId)
             .ConfigureAwait(true);
         if (selection is not OwnedSelection owned || !Owns(owned.Ticket))
             return;
 
+        EditSchemaResult schema = owned.Projection.EditSchema;
         Emit(owned.Ticket.Generation, new TableNotification(
             Type: "table.editSchemaLoaded", Page: null,
             MutationResult: new MutationOutcome(
                 Kind: "editSchema",
                 Success: true,
                 Error: null,
-                Result: owned.Projection.EditSchema)));
+                Result: selectionRequestId is null
+                    ? schema : schema with { SelectionRequestId = selectionRequestId })));
     }
 
     private async Task<OwnedSelection?> SelectOwnedTableAsync(
         string table,
-        CancellationToken sessionToken)
+        CancellationToken sessionToken,
+        string? selectionRequestId = null)
     {
         if (string.IsNullOrEmpty(table))
         {
@@ -452,10 +456,7 @@ public sealed class TableWorkspaceService
         _selectCts = cts;
         var ticket = new SelectionTicket(table, generation, cts.Token);
 
-        TableSelectionProjection? projection = await FetchAsync(
-            table,
-            generation,
-            cts.Token)
+        TableSelectionProjection? projection = await FetchAsync(ticket, selectionRequestId)
             .ConfigureAwait(true);
         return projection is not null && Owns(ticket)
             ? new OwnedSelection(ticket, projection)
@@ -493,10 +494,10 @@ public sealed class TableWorkspaceService
     /// unavailable outcome at the controller boundary.
     /// </remarks>
     private async Task<TableSelectionProjection?> FetchAsync(
-        string table,
-        int generation,
-        CancellationToken ownershipToken)
+        SelectionTicket ticket,
+        string? selectionRequestId)
     {
+        var (table, generation, ownershipToken) = ticket;
         SelectionRecoveryWindow? recovery = null;
         Exception? lastFailure = null;
         try
@@ -572,10 +573,12 @@ public sealed class TableWorkspaceService
                     // Subscriber failures are deliberately outside the transient
                     // transport catch above. A consumer exception must not reopen
                     // the cursor and duplicate a dataset read.
+                    TablePage page = projection!.Page;
                     Emit(generation, new TableNotification
                     {
                         Type = "table.datasetReady",
-                        Page = projection!.Page,
+                        Page = selectionRequestId is null
+                            ? page : page with { SelectionRequestId = selectionRequestId },
                     });
                     return projection;
                 }

@@ -69,7 +69,9 @@ public sealed class TableNotificationPresenterTests
             JsonSerializer.SerializeToElement(sink.Replies[0].Payload)
                 .GetProperty("inserted")
                 .GetInt32());
-        JsonElement pagePayload = JsonSerializer.SerializeToElement(sink.Replies[1].Payload);
+        JsonElement pagePayload = JsonSerializer.SerializeToElement(
+            sink.Replies[1].Payload, JsonSerializerOptions.Web);
+        Assert.IsFalse(pagePayload.TryGetProperty("editSchema", out _));
         Assert.AreEqual(27, pagePayload.GetProperty("totalRows").GetInt32());
         Assert.AreEqual("remote", pagePayload.GetProperty("mode").GetString());
         Assert.IsFalse(pagePayload.TryGetProperty("loadedRows", out _));

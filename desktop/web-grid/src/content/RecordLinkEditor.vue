@@ -10,10 +10,12 @@ import type { DocumentEntry } from "@/stores/documentWorkspaceStore";
 import { ContentModelClientError, FollowMimeMismatchError, useContentModelService } from "./contentModelService";
 import { effectiveLabel, hasFollowMimeMismatch, hasRevisionGrant, linkVersions, supportsLinkContent } from "./linkVersions";
 import { useLinkTarget } from "./useLinkTarget";
+import type { SourceDocument } from "./documentReferenceNavigation";
 
 const props = defineProps<{
   tableId: string;
   recordId: string;
+  sourceDocument?: SourceDocument;
   documentLabels: Readonly<Record<string, string>>;
   fileProjection: readonly DocumentEntry[];
   revisionTrees?: Readonly<Record<string, FileRevisionTreeProjection>>;
@@ -21,11 +23,12 @@ const props = defineProps<{
 const emit = defineEmits<{
   openDocument: [documentId: string, revisionId?: string];
   menu: [open: boolean];
+  linked: [snapshot: RecordDocumentLinkSnapshot];
 }>();
 const service = useContentModelService();
 const {
   selectedDocument, mode, modeOptions, selectedRevision, revisionOptions, historyLoading, historyError, target,
-} = useLinkTarget(service.listRevisions, rememberHistory);
+} = useLinkTarget(service.listRevisions, rememberHistory, props.sourceDocument);
 const localTrees = shallowRef(new Map<string, FileRevisionTreeProjection>());
 
 function rememberHistory(document: Document, revisions: readonly FileRevisionV2[]): void {
@@ -43,6 +46,10 @@ const linksError = ref<string | null>(null);
 const fileStatusError = ref<string | null>(null);
 const operationError = ref<string | null>(null);
 const saving = ref(false);
+// Closing can still cancel the preflight read. Once sent, the write must
+// return its receipt or error before the user can dismiss this drawer.
+const sourceWritePending = ref(false);
+defineExpose({ sourceWritePending, operationError });
 const opening = ref<string | null>(null);
 const openError = ref<{ linkId: string; message: string } | null>(null);
 const versions = computed(() => linkVersions(
@@ -106,6 +113,14 @@ async function loadCandidates(cursor: string | null): Promise<void> {
   const needle = search.value.trim();
   const query = defaultDocumentQuery("", cursor);
   try {
+    if (props.sourceDocument) {
+      const current = () => !disposed && request === candidateRequest;
+      const original = await resolveSource(props.sourceDocument.documentId, current);
+      if (!current()) return;
+      if (!original) throw new Error(t("recordLinks.originalMissing"));
+      selectedDocument.value = original;
+      return;
+    }
     const page = await service.listDocuments(needle ? {
       ...query,
       logic: "or",
@@ -162,6 +177,8 @@ async function refreshLinks(): Promise<void> {
     return;
   }
   try {
+    // When confirming one source, only the relation keys are needed to detect duplicates.
+    if (props.sourceDocument) return;
     const resolved = await service.resolveDocuments(links.value.map(item => item.link.documentId), isCurrent);
     if (isCurrent()) documentsById.value = resolved;
   } catch (error) {
@@ -185,7 +202,7 @@ async function mutate(write: () => Promise<unknown>, clearSelection = false): Pr
   operationError.value = null;
   try {
     await write();
-    if (disposed) return;
+    if (disposed || props.sourceDocument) return;
     if (clearSelection) selectedDocument.value = null;
     await refreshLinks();
   } catch (error) {
@@ -216,8 +233,42 @@ async function mutate(write: () => Promise<unknown>, clearSelection = false): Pr
       operationError.value = errorText(error);
     }
   } finally {
+    sourceWritePending.value = false;
     if (!disposed) saving.value = false;
   }
+}
+
+async function resolveSource(documentId: string, current: () => boolean): Promise<Document | null> {
+  const document = (await service.resolveDocuments([documentId], current)).get(documentId);
+  return document?.documentId === documentId && document.status === "active" && available(document) ? document : null;
+}
+
+async function confirmSourceLink(link: RecordDocumentLink): Promise<void> {
+  const shown = selectedDocument.value;
+  if (!shown || props.sourceDocument?.documentId !== link.documentId) return;
+  const request = candidateRequest;
+  const current = () => !disposed && request === candidateRequest && selectedDocument.value === shown;
+  const fresh = await resolveSource(link.documentId, current);
+  if (!current()) return;
+  if (!fresh) {
+    selectedDocument.value = null;
+    throw new Error(t("recordLinks.originalMissing"));
+  }
+  if (targetChanged(shown, fresh)) {
+    selectedDocument.value = fresh;
+    throw new Error(t("recordLinks.originalChanged"));
+  }
+  sourceWritePending.value = true;
+  const saved = await service.commitLink(link);
+  if (disposed) return;
+  const result = saved?.link;
+  if (!saved?.revision || !result || result.linkId !== link.linkId || result.documentId !== link.documentId ||
+      result.tableId !== link.tableId || result.recordId !== link.recordId || result.role !== link.role ||
+      (result.revisionId ?? null) !== (link.revisionId ?? null)) {
+    selectedDocument.value = null;
+    throw new Error(t("recordLinks.unverified"));
+  }
+  emit("linked", saved);
 }
 
 function createLink(): void {
@@ -228,11 +279,12 @@ function createLink(): void {
   // The contract caps order at 10,000 and permits ties (resolved by linkId).
   // At capacity reuse the tail rank without rewriting historical links.
   const order = Math.min(10_000, links.value.reduce((next, { link }) => Math.max(next, link.order + 1), 0));
-  void mutate(() => service.commitLink({
+  const link: RecordDocumentLink = {
     contractVersion: "1.0", linkId: crypto.randomUUID(),
     tableId: props.tableId, recordId: props.recordId, documentId, role, order,
     ...(revisionId == null ? {} : { revisionId }),
-  }), true);
+  };
+  void mutate(() => props.sourceDocument ? confirmSourceLink(link) : service.commitLink(link), true);
 }
 
 function changeRole(item: RecordDocumentLinkSnapshot, role: Role): void {
@@ -362,9 +414,11 @@ void refreshLinks();
 </script>
 
 <template>
-  <section class="record-links" data-testid="content-record-links">
+  <section class="record-links" data-testid="content-record-links" :aria-busy="sourceWritePending">
     <header>
-      <div><strong>{{ t("recordLinks.title") }}</strong><small>{{ t("recordLinks.hint") }}</small></div>
+      <div><strong>{{ t("recordLinks.title") }}</strong>
+        <small>{{ t(sourceDocument ? "recordLinks.reviewHint" : "recordLinks.hint") }}</small>
+      </div>
       <NButton size="tiny" data-testid="content-links-refresh" :disabled="saving || linksLoading || opening !== null" @click="refresh">
         {{ t("recordLinks.refresh") }}
       </NButton>
@@ -376,7 +430,10 @@ void refreshLinks();
       <NButton size="tiny" :disabled="opening !== null" @click="loadCandidates(candidateCursor)">{{ t("files.retry") }}</NButton>
     </NAlert>
     <div class="link-create">
-      <NSelect :value="selectedDocument?.documentId ?? null" data-testid="content-link-document"
+      <strong v-if="sourceDocument" class="link-source" data-testid="content-link-source">
+        {{ selectedDocument?.relativePath ?? (candidateLoading ? t("recordLinks.loading") : t("recordLinks.originalMissing")) }}
+      </strong>
+      <NSelect v-else :value="selectedDocument?.documentId ?? null" data-testid="content-link-document"
         filterable remote clearable :options="documentOptions" :loading="candidateLoading" :disabled="saving || opening !== null"
         :node-props="option => ({ 'data-testid': 'content-link-document-option', 'data-document-id': option.value })"
         :aria-label="t('recordLinks.pick')" :placeholder="t('recordLinks.pick')"
@@ -387,7 +444,7 @@ void refreshLinks();
       <NSelect v-model:value="mode" data-testid="content-link-mode" :options="modeOptions"
         :node-props="option => ({ 'data-testid': 'content-link-mode-option', 'data-mode': option.value })"
         :disabled="saving || opening !== null" :aria-label="t('recordLinks.mode')" @update:show="updateMenu('mode-picker', $event)" />
-      <NButton data-testid="content-link-create" :disabled="blocked || !target" @click="createLink">
+      <NButton data-testid="content-link-create" :loading="sourceWritePending" :disabled="blocked || !target" @click="createLink">
         {{ t("recordLinks.create") }}
       </NButton>
     </div>
@@ -403,7 +460,7 @@ void refreshLinks();
     </NAlert>
     <template v-else-if="mode === 'revision' && selectedDocument">
       <NSelect :key="selectedDocument.documentId" v-model:value="selectedRevision" filterable data-testid="content-link-revision"
-        :loading="historyLoading" :disabled="saving || historyLoading || !!historyError" :options="revisionOptions"
+        :loading="historyLoading" :disabled="saving || historyLoading || !revisionOptions.length" :options="revisionOptions"
         :node-props="option => ({ 'data-testid': 'content-link-revision-option', 'data-revision-id': option.value })"
         :aria-label="t('recordLinks.pickRevision')" :placeholder="t('recordLinks.pickRevision')"
         @update:show="updateMenu('revision-picker', $event)" />
@@ -419,7 +476,7 @@ void refreshLinks();
     <NButton v-if="candidateCursor" size="tiny" data-testid="content-link-more-documents"
       :disabled="candidateLoading || saving || opening !== null" @click="loadCandidates(candidateCursor)">{{ t("files.loadMore") }}</NButton>
     <small v-if="linksLoading" role="status">{{ t("recordLinks.loading") }}</small>
-    <article v-for="item in links" :key="item.link.linkId" class="link-card"
+    <article v-for="item in sourceDocument ? [] : links" :key="item.link.linkId" class="link-card"
       :data-testid="`content-link-${item.link.linkId}`"
       :data-document-id="item.link.documentId" :data-role="item.link.role"
       :data-effective-revision-id="documentsById.get(item.link.documentId)?.effectiveRevisionId"
@@ -486,6 +543,7 @@ void refreshLinks();
 .record-links header small { display: block; }
 .record-links small { color: var(--vt-fg-muted); }
 .link-create { display: grid; grid-template-columns: minmax(0, 1fr) 120px 150px auto; gap: 6px; }
+.link-source { min-width: 0; overflow-wrap: anywhere; align-self: center; }
 .link-name small[data-has-update="true"] { color: var(--vt-color-primary-500); }
 .open-error { grid-column: 1 / -1; }
 .link-card { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(100px, auto); align-items: center; gap: 7px; padding: 8px 9px; border: 1px solid var(--vt-border); border-radius: 8px; }

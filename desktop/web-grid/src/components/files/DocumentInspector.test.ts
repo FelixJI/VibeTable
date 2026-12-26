@@ -18,7 +18,7 @@ const entry: DocumentEntry = {
 };
 const scope = "workspace-a:1";
 // The anchor a reader leaves with: the current page and the link they located.
-const anchorOf = (linkId: string, offset = 0, overrides: Partial<ReferencePageAnchor> = {}): ReferencePageAnchor => ({
+const anchorOf = (linkId: string, offset = 0, overrides: Partial<Extract<ReferencePageAnchor, { linkId: string }>> = {}): ReferencePageAnchor => ({
   workspaceScope: scope, documentId: entry.documentId, linkId, offset, tableId: "articles",
   recordId: linkId.startsWith("link-") ? "r" + linkId.slice(5) : "r1", ...overrides,
 });
@@ -350,6 +350,22 @@ describe("DocumentInspector record references", () => {
     expect(block.findAll("dd").map(value => value.text())).toEqual(["articles", "rec_1"]);
     expect(row.get(selector("document-reference-locate")).text()).toBe("Locate record");
     wrapper.unmount();
+  });
+
+  it("finds the newly committed reference beyond the original page without reading every page", async () => {
+    const rows = Array.from({ length: 549 }, (_, i) => reference(String(i).padStart(4, "0"), { recordId: "r" + i }));
+    const paging = pagedBridge(() => rows);
+    const wrapper = returnInspector(anchorOf("0448", 0, { locateCreated: true, recordId: "r448" }));
+    try {
+      await vi.waitFor(() => expect(current(wrapper)).toEqual(["0448"]));
+      expect(paging.offsets().length).toBeLessThanOrEqual(6);
+      await wrapper.get(selector("document-references-prev")).trigger("click");
+      await flushPromises();
+      expect(current(wrapper)).toEqual([]);
+    } finally {
+      wrapper.unmount();
+      paging.stop();
+    }
   });
 
   it("returns straight to the page it left from, marks the exact link and stays pageable and collapsible", async () => {
