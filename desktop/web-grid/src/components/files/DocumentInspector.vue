@@ -27,6 +27,7 @@ const props = defineProps<{
   requestedRevisionId?: string | null;
   revisionTree?: FileRevisionTreeProjection | null;
   referencePage?: ReferencePageAnchor | null;
+  referencePending?: boolean;
   historyLoading?: boolean;
   historyReadFailed?: boolean;
   diffPhase?: DocumentDiffPhase;
@@ -207,7 +208,7 @@ async function moveTab(event: KeyboardEvent, currentTab: InspectorTab): Promise<
     </header>
     <DocumentReferences v-if="referencesExpanded && workspaceScope && referenceDocumentId" ref="referenceList"
       :key="workspaceScope" :entry="entry" :revision-tree="revisionTree" :workspace-scope="workspaceScope"
-      :document-id="referenceDocumentId" :reference-page="referencesPage"
+      :document-id="referenceDocumentId" :reference-page="referencesPage" :pending="referencePending"
       @reference-settled="emit('referenceSettled', $event)"
       @locate-record="(tableId, recordId, anchor) => emit('locateRecord', tableId, recordId, anchor)" />
 

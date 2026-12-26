@@ -888,6 +888,7 @@ watch(
         :busy="protection.busyOperation !== null"
         :workspace-scope="props.workspaceScope"
         :reference-page="confirmedReturnPage"
+        :reference-pending="!!queryTimer || store.renewingGrants || store.listPhase !== 'ready' || session.isTransitioning"
         :can-choose-record="canChooseRecord"
         :read-only="session.enabled && (session.isTransitioning || !(session.writable || session.provisional))"
         :revision-tree="locatedEntry ? currentRevisionTree : null"
