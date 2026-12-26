@@ -137,6 +137,7 @@ public sealed class DocumentDiffWorkerSupervisorTests
         start.ArgumentList.Add("-NonInteractive");
         start.ArgumentList.Add("-Command");
         start.ArgumentList.Add("""
+            $ErrorActionPreference = 'Stop'
             $request = [Console]::In.ReadToEnd() | ConvertFrom-Json
             # File.Exists is the ready signal. Publish only after closing the writer.
             $marker = Join-Path $request.operationDirectory 'worker.pid'
