@@ -10577,6 +10577,25 @@ async function scenario18(page, recorder, _network, runtime) {
   const located = page.locator('.tabulator-row.vt-row-selected[aria-selected="true"]')
     .filter({ hasText: "E2E content record edited" });
   await located.waitFor({ state: "visible", timeout: 30_000 });
+  const beforeFileReturn = await readBridgeDiagnostics(page);
+  await page.getByTestId("document-reference-return").click();
+  const returnedRevision = page.getByTestId("file-revision-tree").locator(
+    `.tree-row.requested[data-revision-id="${jsonDocument.effectiveRevisionId}"]`,
+  );
+  await returnedRevision.waitFor({ state: "visible", timeout: 30_000 });
+  await original.and(page.locator('[aria-current="true"]')).waitFor({ state: "visible", timeout: 30_000 });
+  recorder.check("returning from a following reference keeps the pinned source revision and the exact link",
+    await original.getAttribute("data-link-id") === reference.link.linkId
+      && await original.getAttribute("data-record-id") === seededRecordId
+      && await references.count() === 2);
+  const afterFileReturn = await waitForBridgeDiagnosticsToSettle(page);
+  recorder.check("returning to the file also finishes restoring the ordinary table query",
+    !afterFileReturn.failures.length && !afterFileReturn.pending.length
+      && afterFileReturn.roundTrips.some(trip => trip.requestType === "table.queryRequested"
+        && trip.responseType === "table.pageLoaded"
+        && !beforeFileReturn.roundTrips.some(previous => previous.requestId === trip.requestId)));
+  await original.getByTestId("document-reference-locate").click();
+  await located.waitFor({ state: "visible", timeout: 30_000 });
   await recordDocuments.click();
   await documentTarget.filter({ hasText: "E2E content record edited" }).waitFor({ timeout: 30_000 });
   await sourceCard.waitFor({ state: "visible", timeout: 30_000 });

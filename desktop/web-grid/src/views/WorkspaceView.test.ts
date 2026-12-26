@@ -13,6 +13,7 @@ import ContentRecordPanel from "@/content/ContentRecordPanel.vue";
 import RecordDetailsDrawer from "@/components/grid/RecordDetailsDrawer.vue";
 import InsertRowDialog from "@/components/grid/InsertRowDialog.vue";
 import FileWorkspaceView from "./FileWorkspaceView.vue";
+import { useWorkspaceProtectionStore } from "@/stores/workspaceProtectionStore";
 import ManagedAttachmentCell from "@/components/attachments/ManagedAttachmentCell.vue";
 import AppToolbar from "@/components/layout/AppToolbar.vue";
 import WorkspaceSwitcher from "@/components/workspace/WorkspaceSwitcher.vue";
@@ -1838,6 +1839,91 @@ describe("WorkspaceView", () => {
     expect(lastList().requestId).not.toBe(previousList.requestId);
     expect(lastList().payload).toEqual(initial.payload);
     await deliver(file(first, "after-import"), file(target, "imported"));
+  });
+
+  it.each([
+    ["empty", "none"], ["cached", "none"], ["left", "none"], ["busy", "none"],
+    ["empty", "before"], ["cached", "before"], ["empty", "after"], ["cached", "after"],
+    ["switched", "before"],
+  ])("reports a failed browser history read only for the active file (%s, renewal %s)", async (mode, renewal) => {
+    const { bridge, posted, emit } = makeRecordingBridge();
+    setHostBridgeForTesting(bridge);
+    configureWorkspaceEpochPair();
+    let fail!: (cause: Error) => void;
+    const request = vi.fn(async (action: { method: string }): Promise<unknown> => action.method === "fileHistory.readTree"
+      ? new Promise<never>((_, reject) => { fail = reject; }) : { folders: [] });
+    setWorkspaceV2UiPort({ request } as unknown as WorkspaceV2UiPort);
+    useUiStore().navigate("files");
+    const wrapper = mountView();
+    await flushPromises();
+    const documents = useDocumentWorkspaceStore();
+    const protection = useWorkspaceProtectionStore();
+    const documentId = "11111111-1111-4111-8111-111111111111";
+    const effectiveRevisionId = "33333333-3333-4333-8333-333333333333";
+    documents.setEntries([{
+      documentId, entryHandle: "source", displayName: "复核.txt", relativePath: "复核.txt", extension: "txt",
+      mimeType: "text/plain", sizeBytes: 1, status: "active", availability: "available", effectiveRevisionId,
+      effectiveRevisionCreatedAt: "2026-08-12T00:00:00Z", formalVersion: 1, capabilities: ["history"],
+    }]);
+    documents.selectAt(0);
+    if (mode === "cached") protection.setFileTree({ documentId, effectiveRevisionId, revisions: [] });
+    if (mode === "busy") protection.beginOperation("fileHistory.listPendingChanges");
+    documents.showInspector("history");
+    await flushPromises();
+    const view = wrapper.getComponent(FileWorkspaceView);
+    const action = { method: "fileHistory.readTree" as const, params: { documentId } };
+    view.vm.$emit("workspaceV2Action", action);
+    await flushPromises();
+    const renew = async () => {
+      const active = documents.primaryEntry!;
+      const other = { ...active, documentId: "22222222-2222-4222-8222-222222222222", entryHandle: "other" };
+      emit({ type: "document.workspaceChanged", payload: { reason: "import", affectedCount: 1 } });
+      await flushPromises();
+      const list = posted.filter(item => item.type === "document.listRequested").at(-1)!;
+      emit({ type: "document.listLoaded", requestId: list.requestId, payload: {
+        entries: [other, { ...active, entryHandle: "renewed" }], nextCursor: null, topologyRevision: 2,
+      } });
+      await flushPromises();
+      expect(documents.primaryHandle).toBe("renewed");
+      expect(documents.inspectorTab).toBe("history");
+    };
+    if (renewal === "before") await renew();
+    if (mode === "switched") {
+      documents.selectAt(0);
+      documents.showInspector("history");
+      expect(documents.primaryHandle).toBe("other");
+    }
+    if (mode === "left") {
+      documents.showInspector("preview");
+      await flushPromises();
+      documents.showInspector("history");
+    }
+    if (mode !== "busy") {
+      expect(request).toHaveBeenCalledWith(action);
+      fail(new Error("read.failed"));
+    } else expect(request).not.toHaveBeenCalledWith(action);
+    await flushPromises();
+    const selector = '[data-testid="file-history-read-failed"]';
+    if (renewal === "after") {
+      expect(view.get(selector).text()).toContain("无法读取修订历史");
+      await renew();
+    }
+    if (mode === "left" || mode === "switched") {
+      expect(view.find(selector).exists()).toBe(false);
+      return;
+    }
+    expect(view.get(selector).text()).toContain("无法读取修订历史");
+    if (mode === "cached") {
+      expect(view.get(selector).text()).toContain("上次读取");
+      expect(view.getComponent({ name: "FileRevisionTree" }).props("busy")).toBe(true);
+    } else expect(view.text()).not.toContain("暂无版本记录");
+    if (mode !== "busy") {
+      request.mockResolvedValueOnce({ documentId, effectiveRevisionId, revisions: [] });
+      await view.get(selector + " button").trigger("click");
+      await flushPromises();
+      expect(request.mock.calls.filter(([item]) => item.method === "fileHistory.readTree")).toHaveLength(2);
+      expect(view.find(selector).exists()).toBe(false);
+    }
   });
 
   it("projects a successful unlink out of the active Content document set", async () => {
@@ -5015,6 +5101,44 @@ describe("WorkspaceView", () => {
     expect(panel.props()).toMatchObject({ show: true, row: null });
   });
 
+  it("binds the content record to its page revision across unrelated edits and Lookup labels", async () => {
+    const { bridge } = makeRecordingBridge();
+    setHostBridgeForTesting(bridge);
+    const workspace = useWorkspaceStore();
+    workspace.setOpened([{ collection: "items" }], { items: "文章" });
+    workspace.selectTable("items");
+    useUiStore().navigate("tables");
+    const table = useTableStore();
+    const revision = { databaseSessionId: "pocketbase", schemaRevision: "s", dataRevision: 1 };
+    const row = { rowKey: "target", name: "甲" };
+    const page = {
+      table: "items", revision, offset: 0, limit: 2, totalRows: 2, mode: "remote" as const,
+      columns: [{ name: "name", title: "标题", dataType: "text" as const, editable: true, nullable: true }],
+      rows: [row, { rowKey: "other", name: "旧" }],
+    };
+    table.setDatasetReady(page);
+    const wrapper = mountView();
+    await flushPromises();
+    wrapper.getComponent(GridHost).vm.$emit("selectionChange", { scope: "row", rowKey: row.rowKey });
+    await flushPromises();
+    const panel = wrapper.getComponent(ContentRecordPanel);
+    const later = { ...revision, dataRevision: 3 };
+    table.applyCellEdit({ rowKey: "other", column: "name", storedValue: "新", currentRow: {}, revision: later });
+    table.applyLookupQueryResult({
+      contract: "vibetable.lookup-query.v1", collection: "items", requestGeneration: 1,
+      schemaRevision: "s", permissionRevision: "p", lookupRevision: "l", columns: [], groups: [],
+      rows: [{ id: "target", __vibetableRelationLabels: { owner: "新标签" } }],
+      offset: 0, limit: 2, totalRows: 2, filteredRows: 2,
+      snapshot: { snapshotId: "labels", digest: "labels", databaseId: "db", table: "items",
+        schemaRevision: "s", dataRevision: 3, normalizedQuery: {} },
+    }, { labelsOnly: true });
+    await flushPromises();
+    expect(panel.props()).toMatchObject({ row: { ...row, __vibetableRelationLabels: { owner: "新标签" } }, rowRevision: revision });
+    table.setDatasetReady({ ...page, revision: later });
+    await flushPromises();
+    expect(panel.props()).toMatchObject({ row, rowRevision: later });
+  });
+
   it("never offers the previous record to either document entry after a multi-row selection", async () => {
     const { bridge } = makeRecordingBridge();
     setHostBridgeForTesting(bridge);
@@ -5532,6 +5656,22 @@ describe("WorkspaceView", () => {
     return { wrapper, posted, emit, request, columns, revision, viewQuery, filters, sorts, schema, selectsBeforeClick, present };
   }
 
+  it("retires the source file as soon as a different same-table target starts waiting for schema", async () => {
+    const { wrapper, posted } = await startFileReference("customers");
+    const back = '[data-testid="document-reference-return"]';
+    expect(wrapper.find(back).exists()).toBe(true);
+    const relation = useRelationLookupStore();
+    relation.schema = null;
+    relation.loading = true;
+    posted.length = 0;
+    wrapper.getComponent(GridHost).vm.$emit("lookupSource", {
+      collection: "customers", collectionLabel: "客户", itemId: "other", recordLabel: "另一份", fieldId: "", fieldLabel: "", value: null,
+    });
+    await flushPromises();
+    expect(posted.some(message => message.type === "table.queryRequested")).toBe(false);
+    expect(wrapper.find(back).exists()).toBe(false);
+  });
+
   it("tracks the latest same-table relation when a file lookup is replaced before rendering", async () => {
     const { wrapper, posted, emit, request, columns, revision } = await startFileReference("customers");
     const grid = wrapper.getComponent(GridHost);
@@ -5555,10 +5695,14 @@ describe("WorkspaceView", () => {
         rows: [{ rowKey, name: rowKey }], offset: 0, limit: 1, totalRows: 1, mode: "remote" } });
       await flushPromises();
     };
+    const returnToFile = () => wrapper.find('[data-testid="document-reference-return"]').exists();
+    expect(returnToFile()).toBe(true);
     const latest = await follow("related-row");
+    expect(returnToFile()).toBe(false);
     await loaded(latest, "related-row");
     expect(panel.props("row")).toMatchObject({ rowKey: "related-row" });
     await loaded(request, "target-row");
+    expect(returnToFile()).toBe(false);
     expect(panel.props("row")).toMatchObject({ rowKey: "related-row" });
     const next = await follow("next-row");
     grid.vm.$emit("selectionChange", { scope: "row", rowKey: "related-row" });
@@ -5879,6 +6023,34 @@ describe("WorkspaceView", () => {
       .toMatchObject({ collection: "customers", scope: "row", itemId: "target-row" });
     expect(posted.filter(item => item.type === "history.queryRequested").at(-1)?.payload).not.toHaveProperty("recordId", "ordinary-row");
     useRevisionHistoryStore().close();
+    if (initialTable === "orders") {
+      const files = useDocumentWorkspaceStore();
+      const previous = files.primaryEntry!;
+      const list = () => posted.filter(item => item.type === "document.listRequested");
+      const originalList = list().at(-1)!;
+      const links = () => posted.filter(item => item.type === "recordDocumentLink.listByDocument");
+      const linkReads = links().length;
+      await wrapper.get('[data-testid="document-reference-return"]').trigger("click");
+      await flushPromises();
+      expect(useUiStore().activeView).toBe("files");
+      expect(files.primaryEntry).toBeNull();
+      expect(links()).toHaveLength(linkReads);
+      const read = list().at(-1)!;
+      expect(read.requestId).not.toBe(originalList.requestId);
+      expect(read.payload).toEqual(originalList.payload);
+      expect(wrapper.getComponent(DataSourceViewBar).props("exportDisabled")).toBe(true);
+      emit({ type: "document.listLoaded", requestId: read.requestId, payload: { entries: [{
+        ...previous, entryHandle: "fresh", effectiveRevisionId: "22222222-2222-4222-8222-222222222222",
+      }], nextCursor: null, topologyRevision: 7 } });
+      await flushPromises();
+      expect(files.primaryHandle).toBe("fresh");
+      expect(links()).toHaveLength(linkReads + 1);
+      expect(links().at(-1)!.payload).toEqual({ documentId: previous.documentId, offset: 0, limit: 20 });
+      emit({ type: "recordDocumentLink.listByDocument", requestId: links().at(-1)!.requestId, payload: { total: 0, items: [] } });
+      await flushPromises();
+      expect(wrapper.find('[data-testid="document-reference-moved"]').exists()).toBe(true);
+      expect(wrapper.find('[aria-current="true"][data-testid="document-reference"]').exists()).toBe(false);
+    }
     if (initialTable === "customers") {
       expect(viewQuery.filters).toEqual(filters);
       expect(viewQuery.sorts).toEqual(sorts);
@@ -6413,6 +6585,269 @@ describe("WorkspaceView", () => {
     };
     return { wrapper, schema, queries, scrollTo, posted, emit, page, returnB, refreshOrders };
   }
+
+  async function returnToFileReference(origin: "browser" | "pinned" | "visible", history = false) {
+    const { wrapper, posted, emit, returnB } = await startOrderSearch();
+    await returnB();
+    const documentId = "11111111-1111-4111-8111-111111111111";
+    const first = "33333333-3333-4333-8333-333333333333";
+    const next = "44444444-4444-4444-8444-444444444444";
+    let failHistory!: (error: Error) => void;
+    const request = vi.fn(async (action: { method: string }): Promise<unknown> => action.method === "fileHistory.readTree"
+      ? new Promise<never>((_, reject) => { failHistory = reject; }) : { folders: [] });
+    setWorkspaceV2UiPort({ request } as unknown as WorkspaceV2UiPort);
+    if (origin === "pinned") wrapper.getComponent(ContentRecordPanel).vm.$emit("openDocument", documentId, first);
+    else useUiStore().navigate("files");
+    await flushPromises();
+    const list = () => posted.filter(item => item.type === "document.listRequested").at(-1)!;
+    const links = () => posted.filter(item => item.type === "recordDocumentLink.listByDocument");
+    const deliver = async (handle: string, revision: string) => {
+      emit({ type: "document.listLoaded", requestId: list().requestId, payload: {
+        entries: [{ documentId, entryHandle: handle, displayName: "来源.txt", relativePath: "来源.txt",
+          extension: "txt", mimeType: "text/plain", sizeBytes: 1, status: "active", availability: "available",
+          effectiveRevisionId: revision, effectiveRevisionCreatedAt: "2026-08-12T00:00:00Z",
+          formalVersion: 1, capabilities: ["history", "preview"] }], nextCursor: null, topologyRevision: 3,
+      } });
+      await flushPromises();
+    };
+    await deliver("original", first);
+    if (origin !== "pinned") await wrapper.get('[data-testid="document-row-original"]').trigger("click");
+    if (history) await wrapper.findAll(".inspector-tabs button")[1]!.trigger("click");
+    const inspector = wrapper.getComponent({ name: "DocumentInspector" });
+    const anchor = { workspaceScope: inspector.props("workspaceScope"), documentId,
+      tableId: "orders", recordId: "B", linkId: "link-23", offset: 20 };
+    inspector.vm.$emit("locateRecord", "orders", "B", anchor);
+    await flushPromises();
+    await wrapper.get('[data-testid="document-reference-return"]').trigger("click");
+    await flushPromises();
+    if (origin === "browser") {
+      emit({ type: "document.listLoaded", requestId: list().requestId, payload: {
+        entries: [], nextCursor: null, topologyRevision: 4,
+      } });
+      await flushPromises();
+    }
+    if (origin === "visible") await deliver("rebound", first);
+    else expect(list().payload).toMatchObject({ query: { filters: [{ field: "documentId", value: documentId }], limit: 1 } });
+    return { wrapper, posted, emit, list, links, anchor, first, request, failHistory: () => failHistory(new Error("read.failed")),
+      deliverNext: () => deliver("new", next) };
+  }
+
+  it.each([
+    "pending", "links-first", "history", "preview", "settled", "collapsed",
+  ])("follows a displaced return only until its first actionable page (%s)", async mode => {
+    const { wrapper, emit, list, links, anchor, deliverNext } = await returnToFileReference("visible", mode === "preview");
+    const firstRead = links()[0]!;
+    expect(firstRead.payload).toMatchObject({ documentId: anchor.documentId, offset: 20 });
+    const reply = async (requestId: typeof firstRead.requestId, linkId: string) => {
+      emit({ type: "recordDocumentLink.listByDocument", requestId, payload: { total: 21,
+        items: [{ link: { contractVersion: "1.0", linkId, tableId: "orders", recordId: "B",
+          documentId: anchor.documentId, role: "reference", order: 0 }, recordAvailable: true, revision: "rev" }],
+      } });
+      await flushPromises();
+    };
+    if (mode === "collapsed") await wrapper.get('[data-testid="document-references-toggle"]').trigger("click");
+    if (mode === "settled") await reply(firstRead.requestId, anchor.linkId);
+    if (mode === "preview" || mode === "history") {
+      expect(useDocumentWorkspaceStore().inspectorTab).not.toBe(mode);
+      await wrapper.findAll(".inspector-tabs button")[mode === "history" ? 1 : 0]!.trigger("click");
+      expect(useDocumentWorkspaceStore().inspectorTab).toBe(mode);
+    }
+    emit({ type: "document.workspaceChanged", payload: { reason: "import", affectedCount: 1 } });
+    await flushPromises();
+    const refresh = list();
+    if (mode === "links-first") {
+      await reply(firstRead.requestId, anchor.linkId);
+      expect(wrapper.get('[data-testid="document-reference"][aria-current="true"]').element.closest("[inert]")).not.toBeNull();
+    }
+    emit({ type: "document.listLoaded", requestId: refresh.requestId, payload: {
+      entries: [], nextCursor: null, topologyRevision: 4,
+    } });
+    await flushPromises();
+    if (mode === "settled" || mode === "collapsed") {
+      expect(list().requestId).toBe(refresh.requestId);
+      expect(useDocumentWorkspaceStore().primaryEntry).toBeNull();
+      return;
+    }
+    expect(list().payload).toMatchObject({ query: { filters: [{ field: "documentId", value: anchor.documentId }], limit: 1 } });
+    await deliverNext();
+    expect(useDocumentWorkspaceStore().primaryHandle).toBe("new");
+    expect(links().map(item => item.payload)).toEqual([20, 20].map(offset => expect.objectContaining({ offset })));
+    await reply(links()[1]!.requestId, anchor.linkId);
+    if (mode !== "links-first") await reply(firstRead.requestId, "stale");
+    expect(useDocumentWorkspaceStore().inspectorTab).toBe(mode === "history" ? "history" : "preview");
+    const marked = wrapper.get('[data-testid="document-reference"][aria-current="true"]');
+    expect(marked.attributes("data-link-id")).toBe(anchor.linkId);
+    expect(marked.element.closest("[inert]")).toBeNull();
+    expect(wrapper.find('[data-link-id="stale"]').exists()).toBe(false);
+  });
+
+  it("keeps the reported drop destination when the current folder is different", async () => {
+    const { wrapper, posted, emit } = await returnToFileReference("visible");
+    emit({ type: "document.operationFailed", payload: {
+      message: "导入未完成", retryImport: true, code: "filehistory.path_conflict", importFolder: "原目录",
+    } });
+    await flushPromises();
+    const alert = wrapper.get(".file-error");
+    await alert.get("button").trigger("click");
+    const imports = posted.filter(item => item.type === "document.importRequested");
+    expect(imports.map(item => item.payload)).toEqual([expect.objectContaining({ folder: "原目录" })]);
+    expect(imports[0]!.payload).not.toHaveProperty("mode");
+    expect(alert.text()).toContain("原目录");
+  });
+
+  it.each(["folder", "drop", "lookup-failed", "leave"])("preserves an unfinished import across automatic location (%s)", async mode => {
+    const { wrapper, posted, emit, list, anchor, deliverNext } = await returnToFileReference("visible");
+    const dropped = mode === "drop";
+    const imports = () => posted.filter(item => item.type === "document.importRequested");
+    emit({ type: "document.workspaceChanged", payload: { reason: "import", affectedCount: 1 } });
+    await flushPromises();
+    const refresh = list();
+    emit({ type: "document.operationFailed", payload: {
+      message: "已导入 1 项，另有一项未完成", retryImport: dropped,
+      code: dropped ? "filehistory.path_conflict" : "DOCUMENT_FOLDER_IMPORT_FAILED",
+    } });
+    await flushPromises();
+    expect(wrapper.get(".file-error").text()).toContain("已导入 1 项");
+    emit({ type: "document.listLoaded", requestId: refresh.requestId, payload: {
+      entries: [], nextCursor: null, topologyRevision: 4,
+    } });
+    await flushPromises();
+    const directed = list();
+    expect(directed.payload).toMatchObject({ query: { filters: [{ field: "documentId", value: anchor.documentId }] } });
+    const retryImport = () => wrapper.get<HTMLButtonElement>(".file-error button");
+    expect(retryImport().element.disabled).toBe(true);
+    if (mode === "lookup-failed") {
+      emit({ type: "document.listLoaded", requestId: directed.requestId, payload: { entries: null } });
+      await flushPromises();
+      expect(wrapper.get(".file-error").text()).toContain("已导入 1 项");
+      expect(retryImport().text()).toBe("重试导入");
+      const retryLocation = wrapper.get('[data-testid="file-location-retry"]');
+      expect(retryLocation.text()).toBe("重试定位");
+      await retryLocation.trigger("click");
+      await flushPromises();
+      expect(list().requestId).not.toBe(directed.requestId);
+      expect(imports()).toHaveLength(0);
+    }
+    await deliverNext();
+    expect(useDocumentWorkspaceStore().primaryHandle).toBe("new");
+    expect(wrapper.get(".file-error").text()).toContain("已导入 1 项");
+    expect(wrapper.find('[data-testid="file-location-retry"]').exists()).toBe(false);
+    if (mode === "leave") {
+      await wrapper.get('[data-testid="file-location-return"]').trigger("click");
+      await flushPromises();
+      expect(wrapper.text()).not.toContain("已导入 1 项");
+      expect(imports()).toHaveLength(0);
+      return;
+    }
+    const page = list().requestId;
+    expect(retryImport().element.disabled).toBe(false);
+    await retryImport().trigger("click");
+    expect(imports()).toHaveLength(1);
+    if (dropped) expect(imports()[0]!.payload).not.toHaveProperty("mode", "folder");
+    else expect(imports()[0]!.payload).toMatchObject({ mode: "folder" });
+    expect(list().requestId).toBe(page);
+  });
+
+  it("retries the confirmed exact query after a renewal failure without exiting to the browser", async () => {
+    const { wrapper, emit, list, anchor, deliverNext } = await returnToFileReference("browser");
+    await deliverNext();
+    emit({ type: "document.workspaceChanged", payload: { reason: "import", affectedCount: 1 } });
+    await flushPromises();
+    const failed = list();
+    emit({ type: "document.listLoaded", requestId: failed.requestId, payload: { entries: null } });
+    await flushPromises();
+    await wrapper.get('.file-error button').trigger("click");
+    await flushPromises();
+    expect(list().requestId).not.toBe(failed.requestId);
+    expect(list().payload).toMatchObject({ query: { filters: [{ field: "documentId", value: anchor.documentId }], limit: 1 } });
+    await deliverNext();
+    expect(useDocumentWorkspaceStore().primaryHandle).toBe("new");
+    expect(wrapper.find('[data-testid="file-location-return"]').exists()).toBe(true);
+  });
+
+  it.each(["browser", "pinned"] as const)("drops a failed exact return before an unrelated refresh and manual selection (%s)", async origin => {
+    const { wrapper, emit, list, links, deliverNext, anchor, request } = await returnToFileReference(origin);
+    const failed = list();
+    emit({ type: "document.listLoaded", requestId: failed.requestId, payload: { entries: null } });
+    await flushPromises();
+    expect(wrapper.find('[data-testid="file-location-retry"]').exists()).toBe(true);
+    emit({ type: "document.workspaceChanged", payload: { reason: "import", affectedCount: 1 } });
+    await flushPromises();
+    expect(list().requestId).not.toBe(failed.requestId);
+    await deliverNext();
+    expect(useDocumentWorkspaceStore().primaryHandle).toBeNull();
+    await wrapper.get('[data-testid="document-row-new"]').trigger("click");
+    await flushPromises();
+    expect.soft(links()).toHaveLength(0);
+    expect.soft(wrapper.get('[data-testid="document-references-toggle"]').attributes("aria-expanded")).toBe("false");
+    expect(request.mock.calls.some(([item]) => item.method === "fileHistory.readTree")).toBe(false);
+    const files = wrapper.getComponent(FileWorkspaceView);
+    files.getComponent({ name: "DocumentInspector" }).vm.$emit("locateRecord", "orders", "B", { ...anchor, offset: 0 });
+    expect(files.emitted("locateRecord")?.at(-1)?.[2]).toMatchObject({ location: null, tab: "preview" });
+  });
+
+  it.each(["active", "preview"])("reports only a current history failure after retrying a pinned return (%s)", async mode => {
+    const { wrapper, emit, list, links, deliverNext, first, failHistory, request } = await returnToFileReference("pinned");
+    emit({ type: "document.listLoaded", requestId: list().requestId, payload: { entries: null } });
+    await flushPromises();
+    await wrapper.get('[data-testid="file-location-retry"]').trigger("click");
+    await flushPromises();
+    await deliverNext();
+    expect(links().map(link => link.payload)).toEqual([expect.objectContaining({ offset: 20 })]);
+    const files = wrapper.getComponent(FileWorkspaceView);
+    expect(files.props("requestedRevisionId")).toBe(first);
+    expect(request.mock.calls.filter(([item]) => item.method === "fileHistory.readTree")).toHaveLength(1);
+    if (mode === "preview") await files.get('.inspector-tabs [role="tab"]').trigger("click");
+    failHistory();
+    await flushPromises();
+    expect(files.find('[data-testid="file-history-read-failed"]').exists()).toBe(mode === "active");
+    const warnings = Array.from(document.querySelectorAll(".n-message__content"))
+      .filter(item => item.textContent.includes("无法读取修订历史"));
+    expect(warnings).toHaveLength(mode === "active" ? 1 : 0);
+  });
+
+  it.each(["direct", "renewal"])("keeps a pinned file on its original revision despite a concurrent operation error (%s)", async mode => {
+    const { wrapper, posted, emit, returnB } = await startOrderSearch();
+    await returnB();
+    const documents = useDocumentWorkspaceStore();
+    const documentId = "11111111-1111-4111-8111-111111111111";
+    const first = "33333333-3333-4333-8333-333333333333";
+    const next = "44444444-4444-4444-8444-444444444444";
+    const request = vi.fn(async (action: { method: string }) => action.method === "fileHistory.readTree"
+      ? { documentId, effectiveRevisionId: next, revisions: [] } : { folders: [] });
+    setWorkspaceV2UiPort({ request } as unknown as WorkspaceV2UiPort);
+    wrapper.getComponent(ContentRecordPanel).vm.$emit("openDocument", documentId, first);
+    await flushPromises();
+    const list = () => posted.filter(item => item.type === "document.listRequested").at(-1)!;
+    const deliver = async (revision: string) => {
+      expect(list().payload).toMatchObject({ query: { filters: [{ field: "documentId", value: documentId }] } });
+      emit({ type: "document.listLoaded", requestId: list().requestId, payload: {
+        entries: [{ documentId, entryHandle: "handle-" + revision, displayName: "来源.txt", relativePath: "来源.txt",
+          extension: "txt", mimeType: "text/plain", sizeBytes: 1, status: "active", availability: "available",
+          effectiveRevisionId: revision, effectiveRevisionCreatedAt: "2026-08-12T00:00:00Z",
+          formalVersion: 1, capabilities: ["history", "open", "preview"] }], nextCursor: null, topologyRevision: 3,
+      } });
+      await flushPromises();
+    };
+    if (mode === "renewal") {
+      await deliver(first);
+      expect(documents.primaryEntry?.effectiveRevisionId).toBe(first);
+      expect(documents.inspectorTab).toBe("preview");
+    }
+    const old = list();
+    emit({ type: "document.workspaceChanged", payload: { reason: "import", affectedCount: 1 } });
+    await flushPromises();
+    expect(list().requestId).not.toBe(old.requestId);
+    emit({ type: "document.operationFailed", payload: { message: "部分导入失败", code: "DOCUMENT_IMPORT_FAILED", retryImport: true } });
+    await flushPromises();
+    expect(documents.listPending).toBe(true);
+    await deliver(next);
+    expect(documents.lastError).toBe("部分导入失败");
+    expect(documents.primaryEntry?.effectiveRevisionId).toBe(next);
+    expect(documents.inspectorTab).toBe("history");
+    expect(wrapper.getComponent(FileWorkspaceView).props("requestedRevisionId")).toBe(first);
+    expect(request.mock.calls.filter(([item]) => item.method === "fileHistory.readTree")).toHaveLength(1);
+  });
 
   it("opens the originally requested content once when a data refresh supersedes the first search read", async () => {
     const { wrapper, queries, scrollTo, emit, returnB, refreshOrders } = await startOrderSearch();

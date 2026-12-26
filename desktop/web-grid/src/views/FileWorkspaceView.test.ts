@@ -122,6 +122,268 @@ describe("FileWorkspaceView", () => {
     wrapper.unmount();
   });
 
+  const fromReference = {
+    page: { workspaceScope: "scope:1", documentId: "source", linkId: "link-23", tableId: "t", recordId: "r23", offset: 20 },
+    folder: "A", query: "校准", filters: [{ field: "extension", operator: "eq", value: "json" }],
+    logic: "or", filtersOpen: true, compact: true, tab: "history", location: null,
+  } as const;
+  const resumeFiles = () => mount(FileWorkspaceView, {
+    props: { workspaceScope: "scope:1", resume: fromReference },
+    global: { stubs: { DocumentReferences: true } },
+  });
+  const other = () => entry({ documentId: "other", entryHandle: "other-grant", displayName: "校准.json" });
+  const source = (handle: string) => entry({ documentId: "source", entryHandle: handle,
+    displayName: "校准-更名.json", relativePath: "A/校准-更名.json", capabilities: ["history"] });
+
+  it("resumes a record trip with the browser controls and a fresh matching grant only", async () => {
+    const store = useDocumentWorkspaceStore();
+    store.setEntries([source("expired")]);
+    store.selectAt(0);
+    const wrapper = resumeFiles();
+    await flushPromises();
+    expect(store.primaryEntry).toBeNull();
+    expect(wrapper.emitted("intent")).toHaveLength(1);
+    expect(wrapper.emitted("intent")![0]![0]).toMatchObject({ type: "document.listRequested", query: {
+      folder: "A", logic: "or", filters: [{ field: "displayName", value: "校准" }, ...fromReference.filters],
+    } });
+    expect(wrapper.get('[data-testid="file-filter-toggle"]').attributes("aria-expanded")).toBe("true");
+    expect(wrapper.get('button[aria-pressed="true"]').text()).toContain("详细");
+    store.setEntries([other(), source("new-grant")]);
+    await flushPromises();
+    expect(store.primaryHandle).toBe("new-grant");
+    expect(store.inspectorTab).toBe("history");
+    expect(wrapper.emitted("workspaceV2Action")).toContainEqual([{ method: "fileHistory.readTree", params: { documentId: "source" } }]);
+    const inspector = wrapper.getComponent(DocumentInspector);
+    expect(inspector.props("referencePage")).toEqual(fromReference.page);
+    inspector.vm.$emit("locateRecord", "orders", "record", fromReference.page);
+    expect(wrapper.emitted("locateRecord")).toEqual([["orders", "record", fromReference]]);
+    store.selectAt(0);
+    await flushPromises();
+    store.selectAt(1);
+    await flushPromises();
+    expect(inspector.props("referencePage")).toBeNull();
+    wrapper.unmount();
+  });
+
+  it("retires the old grant and a failed return before any unrelated list refresh", async () => {
+    const store = useDocumentWorkspaceStore();
+    store.setEntries([source("expired")]);
+    store.selectAt(0);
+    const wrapper = resumeFiles();
+    await flushPromises();
+    expect.soft(store.entries).toHaveLength(0);
+    expect.soft(wrapper.find('[data-testid="document-row-expired"]').exists()).toBe(false);
+    store.setFailed("offline");
+    await flushPromises();
+    expect.soft(wrapper.getComponent(DocumentInspector).props("referencePage")).toBeNull();
+    store.beginLoad();
+    store.setEntries([other(), source("fresh")]);
+    await flushPromises();
+    expect(store.primaryEntry).toBeNull();
+    expect(wrapper.emitted("locateSourceFile")).toBeUndefined();
+    wrapper.unmount();
+  });
+
+  it("falls back to exact document lookup without selecting a same-name replacement", async () => {
+    const store = useDocumentWorkspaceStore();
+    const wrapper = resumeFiles();
+    store.setEntries([other()]);
+    await flushPromises();
+    expect(store.primaryEntry).toBeNull();
+    expect(wrapper.emitted("locateSourceFile")).toEqual([[fromReference]]);
+    await wrapper.setProps({ locatingFile: true });
+    expect(wrapper.getComponent(DocumentInspector).props("referencePage")).toBeNull();
+    store.setEntries([source("fresh")]);
+    store.selectAt(0);
+    await wrapper.setProps({ confirmedDocumentId: "source" });
+    expect(wrapper.getComponent(DocumentInspector).props("referencePage")).toEqual(fromReference.page);
+    await wrapper.get('[data-testid="file-location-return"]').trigger("click");
+    expect(wrapper.emitted("intent")!.at(-1)![0]).toMatchObject({ query: { folder: "A", logic: "or" } });
+    store.setEntries([other()]);
+    await flushPromises();
+    expect(wrapper.emitted("locateSourceFile")).toHaveLength(1);
+    expect(store.primaryEntry).toBeNull();
+    wrapper.unmount();
+  });
+
+  it("retires a pending return when the workspace changes before the list arrives", async () => {
+    const store = useDocumentWorkspaceStore();
+    const wrapper = resumeFiles();
+    await wrapper.setProps({ workspaceScope: "scope:2" });
+    store.setEntries([source("another-workspace")]);
+    await flushPromises();
+    expect(store.primaryEntry).toBeNull();
+    expect(wrapper.emitted("locateSourceFile")).toBeUndefined();
+    expect(wrapper.getComponent(DocumentInspector).props("referencePage")).toBeNull();
+    wrapper.unmount();
+  });
+
+  const materialReferences = () => Array.from({ length: 24 }, (_, i) => ({
+    link: { contractVersion: "1.0", linkId: "link-" + (i + 1), documentId: "source",
+      tableId: "t", recordId: "r" + (i + 1), role: "reference", order: i },
+    recordAvailable: true, revision: "rev-" + i,
+  }));
+
+  it.each(["交接区/甲  组", "", undefined])("never retries into an implicit material destination (%s)", async destination => {
+    const store = useDocumentWorkspaceStore();
+    const wrapper = mount(FileWorkspaceView, { props: { workspaceScope: "scope:1" } });
+    try {
+      wrapper.getComponent(DocumentInspector).vm.$emit("locateMaterial", "source", "original");
+      await flushPromises();
+      store.setEntries([source("new")]);
+      store.selectAt(0);
+      await wrapper.setProps({ confirmedDocumentId: "source", sourceRevisionId: "original" });
+      expect(wrapper.find(".destination-folder").exists()).toBe(false);
+      store.setOperationFailed("仅导入 1 项", "DOCUMENT_FOLDER_IMPORT_FAILED", false, destination);
+      await flushPromises();
+      const alert = wrapper.get(".file-error");
+      expect(alert.text()).toContain("仅导入 1 项");
+      const imports = () => wrapper.emitted("intent")?.map(args => args[0]).filter(
+        req => (req as { type: string }).type === "document.importRequested") ?? [];
+      if (destination === undefined) {
+        expect(alert.find("button").exists()).toBe(false);
+        expect(imports()).toHaveLength(0);
+      } else {
+        await alert.get("button").trigger("click");
+        expect.soft(imports()).toMatchObject([{ mode: "folder", ...(destination ? { folder: destination } : {}) }]);
+        expect(alert.text()).toContain(destination || "工作区根目录");
+      }
+    } finally {
+      wrapper.unmount();
+    }
+  });
+
+  it("preserves a manually opened material page only through renewal of the same target", async () => {
+    const store = useDocumentWorkspaceStore();
+    const items = materialReferences();
+    const first = { items: items.slice(0, 20), total: 24 };
+    vi.spyOn(useHostBridge(), "request").mockResolvedValueOnce(first)
+      .mockResolvedValueOnce({ items: items.slice(20), total: 24 }).mockResolvedValue(first);
+    const wrapper = mount(FileWorkspaceView, { props: { workspaceScope: "scope:1" } });
+    try {
+      wrapper.getComponent(DocumentInspector).vm.$emit("locateMaterial", "source", "original");
+      await flushPromises();
+      store.setEntries([source("initial")]);
+      store.selectAt(0);
+      await wrapper.setProps({ confirmedDocumentId: "source", sourceRevisionId: "original" });
+      const toggle = () => wrapper.get('[data-testid="document-references-toggle"]').trigger("click");
+      const range = () => wrapper.get('[data-testid="document-references-count"]').text();
+      await toggle();
+      await flushPromises();
+      await wrapper.get('[data-testid="document-references-next"]').trigger("click");
+      await flushPromises();
+      expect(range()).toContain("21–24");
+      store.renewingGrants = true;
+      store.beginLoad();
+      await flushPromises();
+      expect(wrapper.find('[data-testid="document-references"]').exists()).toBe(false);
+      store.setPage([source("replacement")], null, 2, false, true);
+      await flushPromises();
+      expect(range()).toContain("21–24");
+      expect(wrapper.find('[aria-current="true"]').exists()).toBe(false);
+      await toggle();
+      await toggle();
+      await flushPromises();
+      expect(range()).toContain("1–20");
+    } finally { wrapper.unmount(); }
+  });
+
+  it.each(["success", "retry", "automatic"])("keeps the pending material page through renewal without replay after manual paging (%s)", async mode => {
+    const store = useDocumentWorkspaceStore();
+    const location = { material: true, revisionId: "original" };
+    const items = materialReferences();
+    let confirm!: () => void;
+    const held = new Promise<void>(resolve => { confirm = resolve; });
+    const request = vi.spyOn(useHostBridge(), "request")
+      .mockImplementationOnce(async () => { await held; return { items: items.slice(20), total: items.length }; })
+      .mockResolvedValue({ items: items.slice(0, 20), total: items.length });
+    const wrapper = mount(FileWorkspaceView, { props: {
+      workspaceScope: "scope:1", resume: { ...fromReference, location },
+    } });
+    const bind = (handle: string) => store.setPage([source(handle)], null, 1, false, true);
+    const marker = '[data-link-id="link-23"][aria-current="true"]';
+    try {
+      bind("initial");
+      store.selectAt(0);
+      await wrapper.setProps({ confirmedDocumentId: "source", sourceRevisionId: "original" });
+      await flushPromises();
+      expect(request).toHaveBeenCalledWith("recordDocumentLink.listByDocument",
+        { documentId: "source", offset: 20, limit: 20 });
+      store.renewingGrants = true;
+      store.beginLoad();
+      await flushPromises();
+      confirm();
+      await flushPromises();
+      expect(wrapper.find('[data-testid="document-references"]').exists()).toBe(false);
+      expect(wrapper.find(".inspector-heading").exists()).toBe(false);
+      if (mode !== "success") {
+        store.setFailed("renewal failed");
+        await flushPromises();
+        expect(wrapper.get('[data-testid="material-retry"]').isVisible()).toBe(true);
+        expect(wrapper.find('[data-testid="document-references"]').exists()).toBe(false);
+        if (mode === "retry") {
+          await wrapper.get('[data-testid="material-retry"]').trigger("click");
+          expect(wrapper.emitted("refreshDocuments")).toHaveLength(1);
+          expect(wrapper.emitted("locateMaterial")).toBeUndefined();
+        }
+        store.beginLoad();
+        await flushPromises();
+      }
+      bind("new");
+      await flushPromises();
+      expect(request).toHaveBeenCalledTimes(1);
+      expect(wrapper.findAll('[data-testid="document-reference"][aria-current="true"]')
+        .map(row => row.attributes("data-link-id"))).toEqual(["link-23"]);
+      await wrapper.get('[data-testid="document-references-prev"]').trigger("click");
+      await flushPromises();
+      store.renewingGrants = true;
+      store.beginLoad();
+      await flushPromises();
+      bind("again");
+      await flushPromises();
+      expect(request).toHaveBeenCalledTimes(2);
+      expect(wrapper.get('[data-testid="document-references-count"]').text()).toContain("1–20");
+      expect(wrapper.find(marker).exists()).toBe(false);
+    } finally { wrapper.unmount(); }
+  });
+
+  it("requires an explicit material retry after a failed lookup of the file already in preview", async () => {
+    const store = useDocumentWorkspaceStore();
+    const wrapper = mount(FileWorkspaceView, { props: { workspaceScope: "scope:1" } });
+    const listed = (handle: string) => ({ ...source(handle), effectiveRevisionId: "live" });
+    try {
+      store.setEntries([listed("old")]);
+      store.selectAt(0);
+      useWorkspaceProtectionStore().setFileTree({
+        documentId: "source", effectiveRevisionId: "live",
+        revisions: [fileRevision("source", "original"),
+          fileRevision("source", "live", { revisionOrdinal: 2, formalVersion: 2 })],
+      });
+      await flushPromises();
+      wrapper.getComponent(DocumentInspector).vm.$emit("locateMaterial", "source", "original");
+      await flushPromises();
+      store.setFailed("offline");
+      await flushPromises();
+      store.beginLoad();
+      store.setPage([listed("refreshed")], null, 2, false, true);
+      await flushPromises();
+      expect.soft(wrapper.find('[data-testid="material-summary"]').exists()).toBe(false);
+      expect.soft(wrapper.find('[data-testid="document-references-toggle"]').exists()).toBe(false);
+      await wrapper.get('[data-testid="material-retry"]').trigger("click");
+      store.setEntries([listed("confirmed")]);
+      store.selectAt(0);
+      // A matching document alone does not authorize another source revision.
+      await wrapper.setProps({ confirmedDocumentId: "source", sourceRevisionId: "live" });
+      expect(wrapper.find('[data-testid="material-summary"]').exists()).toBe(false);
+      await wrapper.setProps({ sourceRevisionId: "original" });
+      expect(wrapper.get('[data-testid="material-summary"]').text()).toContain("V1");
+      wrapper.getComponent(DocumentInspector).vm.$emit("locateRecord", "t", "r23", fromReference.page);
+      expect(wrapper.emitted("locateRecord")).toEqual([["t", "r23", expect.objectContaining({
+        location: { material: true, revisionId: "original" },
+      })]]);
+    } finally { wrapper.unmount(); }
+  });
+
   it("returns from a cross-folder material lookup to the original import destination and filters", async () => {
     const session = useWorkspaceSessionStore();
     session.configureCapabilities(["workspace.session.v2", "fileHistory.tree.v2"]);
@@ -151,6 +413,7 @@ describe("FileWorkspaceView", () => {
     store.setEntries([entry({ entryHandle: "result", documentId: "target", capabilities: ["history"],
       effectiveRevisionId: "live", displayName: "signed.pdf", relativePath: "B/signed.pdf" })]);
     store.selectAt(0);
+    await wrapper.setProps({ confirmedDocumentId: "target", sourceRevisionId: "revision" });
     await flushPromises();
     expect(wrapper.get('[data-testid="material-location"]').text()).toContain("B/signed.pdf");
     expect(wrapper.find('[data-testid="material-summary"]').exists()).toBe(false);

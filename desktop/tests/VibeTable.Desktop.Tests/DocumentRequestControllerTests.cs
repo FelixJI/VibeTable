@@ -207,7 +207,7 @@ public sealed class DocumentRequestControllerTests
 
         await controller.DispatchAsync(Request(
             "document.externalDropRequested",
-            """{"originId":"drop-origin"}"""));
+            """{"originId":"drop-origin","folder":"handoff/B"}"""));
 
         Assert.HasCount(2, commands.HostImports);
         Assert.AreEqual(
@@ -218,6 +218,7 @@ public sealed class DocumentRequestControllerTests
         Assert.AreEqual("DOCUMENT_SOURCE_INVALID", failure.Code);
         Assert.AreEqual("drop-origin", ReadString(sink.Replies[0].Payload, "originId"));
         Assert.AreEqual("drop-origin", ReadString(failure, "originId"));
+        Assert.AreEqual("handoff/B", ReadString(failure, "importFolder"));
     }
 
     [TestMethod]
@@ -248,6 +249,23 @@ public sealed class DocumentRequestControllerTests
         AssertFailure(sink.Replies[1], "BAD_PAYLOAD");
         Assert.AreEqual("operation.failed", sink.Replies[2].Type);
         Assert.AreEqual("UNKNOWN_TYPE", ReadString(sink.Replies[2].Payload, "code"));
+    }
+
+    [TestMethod]
+    [DataRow("""{"mode":"folder","folder":"handoff/A"}""", "handoff/A")]
+    [DataRow("""{"mode":"folder"}""", "")]
+    [DataRow("""{"folder":"other"}""", "other")]
+    public async Task ImportFailurePreservesTheRequestedWorkspaceFolder(string request, string expected)
+    {
+        var commands = new FakeDocumentCommands { FailImportAtCall = 1 };
+        var sink = new FakeWebReplySink();
+        var controller = Controller(sink, commands, []);
+
+        await controller.DispatchAsync(Request("document.importRequested", request));
+
+        var failure = sink.Replies.Single();
+        Assert.AreEqual("document.operationFailed", failure.Type);
+        Assert.AreEqual(expected, ReadString(failure.Payload, "importFolder"));
     }
 
     [TestMethod]
@@ -385,6 +403,8 @@ public sealed class DocumentRequestControllerTests
         {
             cancellationToken.ThrowIfCancellationRequested();
             PickerImports++;
+            if (FailImportAtCall == PickerImports)
+                throw ImportFailure ?? new InvalidOperationException("import failed");
             return Task.FromResult<WorkspaceDocumentImportResult?>(
                 new WorkspaceDocumentImportResult(Guid.NewGuid(), "document.txt"));
         }

@@ -20,6 +20,7 @@
  * PastePanel component stays free of service knowledge.
  */
 import { computed, onBeforeUnmount, onMounted, provide, ref, shallowRef, watch } from "vue";
+import type { FileReferenceOrigin } from "@/content/documentReferenceNavigation";
 import { useMessage } from "naive-ui";
 import { NButton, NDropdown, NIcon, NModal } from "naive-ui";
 import { FilePlus2 } from "@lucide/vue";
@@ -120,6 +121,7 @@ import {
 import { useWorkspaceProtectionStore } from "@/stores/workspaceProtectionStore";
 import {
   requestWorkspaceV2UiAction,
+  type WorkspaceV2UiAction,
 } from "@/services/workspaceV2UiPort";
 import { decideWorkspaceStartup } from "@/services/workspaceStartupPolicy";
 import { createStructuredCellDialogController } from "@/workspace/structuredCellDialogController";
@@ -231,8 +233,20 @@ watch([() => workspace.currentTable, recordLinkScope], () => {
   contentRowKey.value = null;
   contentPanel.value = null;
 }, { flush: "sync" });
-const contentRow = computed(() => contentRowKey.value === null ? null
-  : tableStore.allRows.find(row => row.rowKey === contentRowKey.value) ?? null);
+// A different row's mutation can advance tableStore.revision without
+// rereading this row. Keep the record bound to its own query window.
+const contentProjection = computed(() => {
+  const key = contentRowKey.value;
+  if (key !== null) {
+    for (const page of tableStore.pages) {
+      if (page.table !== workspace.currentTable) continue;
+      const row = page.rows.find(item => item.rowKey === key);
+      if (row) return { row, revision: page.revision };
+    }
+  }
+  return null;
+});
+const contentRow = computed(() => contentProjection.value?.row ?? null);
 // A reload can briefly clear the page. Only a completed query can retire a missing selection.
 watch([contentRow, () => tableStore.loading, contentRowKey], ([row, loading]) => {
   if (!loading && !row) contentRowKey.value = null;
@@ -734,6 +748,8 @@ function reportStructuredDialogError(error: unknown): void {
 
 const referenceQueryReady = ref(false);
 const referenceGridTable = ref<string | null>(null);
+const sourceFile = shallowRef<{ recordId: string; origin: FileReferenceOrigin } | null>(null);
+const fileResume = shallowRef<FileReferenceOrigin | null>(null);
 // The requested record can differ from the temporary page still on screen.
 type DisplacedPage = { rowKey: string } | { unconfirmedPage: number };
 const referenceRead = shallowRef<{ itemId: string; displaced?: DisplacedPage; withdrawing: boolean } | null>(null);
@@ -773,6 +789,7 @@ const lookupProvenance = createLookupProvenanceController({
   navigateTables: () => ui.navigate("tables"),
   exactQuery: {
     begin: itemId => {
+      if (sourceFile.value?.recordId !== itemId) sourceFile.value = null;
       // Re-reading the same located record after a save retains its read-only content.
       if (referenceRead.value?.itemId === itemId && String(contentRowKey.value) === itemId) return;
       // The ordinary page can stay mounted even if the first lookup fails.
@@ -1504,19 +1521,43 @@ function onSelect(name: string) {
   ui.navigate("tables");
 }
 
+// Returning to a browser page and locating a specific revision both read
+// history through the same protected operation, which can also decline as busy.
+const historyRead = shallowRef<{ documentId: string; failed: boolean } | null>(null);
+const historyReadFailed = computed(() => !!historyRead.value?.failed
+  && historyRead.value.documentId === documentWorkspace.primaryEntry?.documentId);
+watch([recordLinkScope, () => ui.activeView, platformViewsHidden, () => documentWorkspace.inspectorTab], () => {
+  historyRead.value = null;
+}, { flush: "sync" });
+// A list refresh replaces entries and then rebinds their handles. Observe the
+// settled document ID, so a transient missing handle cannot clear a real failure.
+watch(() => documentWorkspace.primaryEntry?.documentId, id => {
+  if (historyRead.value?.documentId !== id) historyRead.value = null;
+});
+
+async function executeFileAction(action: WorkspaceV2UiAction): Promise<boolean | null> {
+  if (action.method !== "fileHistory.readTree") return workspaceSessionUi.execute(action);
+  const read = { documentId: action.params.documentId, failed: historyReadFailed.value };
+  historyRead.value = read;
+  const loaded = await workspaceSessionUi.execute(action);
+  // The panel and the navigation warning belong to the very same read.
+  if (historyRead.value !== read || documentWorkspace.primaryEntry?.documentId !== read.documentId) return null;
+  historyRead.value = loaded ? null : { documentId: read.documentId, failed: true };
+  return loaded;
+}
+
 const workspaceSearchNavigation = createWorkspaceSearchNavigation({
   resolveHit: (hit) => workspaceSearch.resolveHit(hit),
   getDocuments: () => documentWorkspace.entries,
-  getDocumentPhase: () => documentWorkspace.phase,
+  getDocumentPhase: () => documentWorkspace.listPhase,
   dispatchDocument: (intent) => documentWorkspaceService.dispatch(intent),
   selectDocument: (index) => documentWorkspace.selectAt(index),
   showDocumentHistory: () => documentWorkspace.showInspector("history"),
-  readDocumentHistory: (documentId) => {
-    void workspaceSessionUi.execute({
-      method: "fileHistory.readTree",
-      params: { documentId },
-    });
-  },
+  readDocumentHistory: documentId => executeFileAction({
+    method: "fileHistory.readTree",
+    params: { documentId },
+  }),
+  warnHistoryFailed: () => message.warning(t("recordLinks.historyFailed")),
   setLookupNavigation: (target) => {
     if (target.source.collection !== referenceGridTable.value) clearReferenceGrid(false);
     fieldManagementOpen.value = false;
@@ -1531,6 +1572,7 @@ async function readLocatedRecord(
   primaryKey: string, itemId: string, isCurrent: () => boolean, mode: "reference" | "record",
 ) {
   const query = { filters: [{ field: primaryKey, operator: "eq" as const, value: itemId }], sorts: [], offset: 0, limit: 1 };
+  if (mode !== "reference") sourceFile.value = null;
   // Record search also installs a temporary one-record window. Use its
   // primary-key filter for Lookup projections until the user returns to the view.
   referenceGridTable.value = workspace.currentTable;
@@ -1560,11 +1602,31 @@ async function readLocatedRecord(
   return result;
 }
 
-function locateDocumentReference(tableId: string, recordId: string): void {
+function locateDocumentReference(tableId: string, recordId: string, origin?: FileReferenceOrigin): void {
   if (!recordLinkScope.value || ui.activeView !== "files") return;
+  if (origin && (origin.page.workspaceScope !== recordLinkScope.value
+    || origin.page.documentId !== documentWorkspace.primaryEntry?.documentId)) return;
   // A late restoration of the previous table must not cancel the new preset's navigation.
   if (tableId !== referenceGridTable.value) clearReferenceGrid(false);
+  sourceFile.value = origin ? { recordId, origin } : null;
   requestReferenceRow(tableId, recordId);
+}
+
+function locateSourceFile(origin: FileReferenceOrigin): void {
+  workspaceSearchNavigation.openDocument(
+    origin.page.documentId, origin.location?.revisionId, origin.location?.material, origin.tab,
+  );
+}
+
+function returnToSourceFile(): void {
+  const origin = sourceFile.value?.origin;
+  if (!origin || origin.page.workspaceScope !== recordLinkScope.value
+    || !referenceGridTable.value || workspace.currentTable !== referenceGridTable.value) return;
+  // Leaving Tables restores the original query and keeps its export guard until it succeeds.
+  fileResume.value = origin;
+  if (origin.location) {
+    locateSourceFile(origin);
+  } else ui.navigate("files");
 }
 
 function refreshReferencePage(dataOnly: boolean): boolean {
@@ -1618,6 +1680,7 @@ function locateLinkedDocument(documentId: string, revisionId?: string): void {
 // True when a correlated ordinary query now owns the page. A newer filter
 // replaces a pending restore without enabling export of the old single row.
 function clearReferenceGrid(restore = true, query?: TableQuery): boolean {
+  sourceFile.value = null;
   void lookupProvenance.dispatch({ type: "reference.retire" });
   if (restore && referenceRestore.value?.pending && !query) return true;
   if (referenceGridTable.value === null && referenceRestore.value === null) return false;
@@ -1672,6 +1735,7 @@ watch(() => workspace.currentTable, table => {
   if (table !== referenceGridTable.value) clearReferenceGrid(false);
 }, { flush: "sync" });
 watch(recordLinkScope, () => {
+  fileResume.value = null;
   ordinaryRequest = undefined;
   workspaceSearchNavigation.retire();
   clearReferenceGrid(false);
@@ -1873,6 +1937,7 @@ watch([() => ui.activeView, platformViewsHidden], ([view, hidden], [previous]) =
     workspaceSearch.retireResolution();
     workspaceSearchNavigation.retire();
   } else if (previous === "files" && (hidden || view !== "files")) {
+    fileResume.value = null;
     workspaceSearchNavigation.retire();
   }
 }, { flush: "sync" });
@@ -2115,6 +2180,10 @@ watch([() => ui.activeView, platformViewsHidden], ([view, hidden], [previous]) =
                 @create="workspace.currentTable && fieldSettingsService.openCreate(workspace.currentTable, 'text')"
               />
               <div v-if="referenceGridTable === workspace.currentTable && referenceGridTable !== null" class="reference-actions">
+                <NButton v-if="sourceFile" size="small" type="primary" secondary
+                  data-testid="document-reference-return" @click="returnToSourceFile">
+                  {{ t("recordLinks.returnToFile") }}
+                </NButton>
                 <NButton size="small" data-testid="document-reference-exit" :disabled="referenceRestore?.pending"
                   @click="clearReferenceGrid()">
                   {{ referenceRestore && !referenceRestore.pending ? t("recordLinks.retryView") : t("recordLinks.restoreView") }}
@@ -2232,6 +2301,11 @@ watch([() => ui.activeView, platformViewsHidden], ([view, hidden], [previous]) =
           v-if="!platformViewsHidden && ui.activeView === 'files'"
           :locating-file="workspaceSearchNavigation.locatingFile.value"
           :requested-revision-id="workspaceSearchNavigation.requestedRevisionId.value"
+          :confirmed-document-id="workspaceSearchNavigation.confirmedDocumentId.value"
+          :source-revision-id="workspaceSearchNavigation.sourceRevisionId.value"
+          :resume="fileResume"
+          @resume-consumed="fileResume = null"
+          @locate-source-file="locateSourceFile"
           :workspace-scope="recordLinkScope"
           @locate-record="locateDocumentReference"
           @locate-material="locateMaterial"
@@ -2239,7 +2313,8 @@ watch([() => ui.activeView, platformViewsHidden], ([view, hidden], [previous]) =
           @retry-location="workspaceSearchNavigation.retryLocation"
           @refresh-documents="documentWorkspaceService.refreshChangedDocuments"
           @intent="documentWorkspaceService.dispatch"
-          @workspace-v2-action="workspaceSessionUi.execute"
+          :history-read-failed="historyReadFailed"
+          @workspace-v2-action="executeFileAction"
         />
         <WorkspaceSearchView
           v-if="!platformViewsHidden && ui.activeView === 'search'"
@@ -2331,6 +2406,7 @@ watch([() => ui.activeView, platformViewsHidden], ([view, hidden], [previous]) =
       :primary-display-field-id="relationLookup.schema?.collection === workspace.currentTable ? relationLookup.schema?.primaryDisplayFieldId : undefined"
       :table-id="workspace.currentTable ?? ''"
       :row="tableGridVisible ? contentRow : null"
+      :row-revision="tableGridVisible ? contentProjection?.revision : null"
       :columns="visibleRecordColumns"
       :documents="documentWorkspace.entries"
       :document-labels="documentWorkspace.documentLabels"

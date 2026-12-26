@@ -4,8 +4,9 @@ import { createHostBridge, type HostBridge, type WebViewLike } from "@/bridge/ho
 import type {
   RecordDocumentLinkByDocumentRequest, RecordDocumentLinkByDocumentResult, RecordDocumentReference,
 } from "@/contracts/generated/workbench";
-import { setLocale } from "@/i18n";
+import { setLocale, t } from "@/i18n";
 import { setHostBridgeForTesting } from "@/services/bridgeContext";
+import type { ReferencePageAnchor } from "@/content/documentReferenceNavigation";
 import type { DocumentEntry } from "@/stores/documentWorkspaceStore";
 import DocumentInspector from "./DocumentInspector.vue";
 
@@ -15,6 +16,14 @@ const entry: DocumentEntry = {
   availability: "available", mimeType: "text/plain", sizeBytes: 1,
   effectiveRevisionCreatedAt: "2026-08-12T00:00:00Z", formalVersion: 1, status: "active", capabilities: [],
 };
+const scope = "workspace-a:1";
+// The anchor a reader leaves with: the current page and the link they located.
+const anchorOf = (linkId: string, offset = 0, overrides: Partial<ReferencePageAnchor> = {}): ReferencePageAnchor => ({
+  workspaceScope: scope, documentId: entry.documentId, linkId, offset, tableId: "articles",
+  recordId: linkId.startsWith("link-") ? "r" + linkId.slice(5) : "r1", ...overrides,
+});
+const current = (wrapper: { findAll: (selector: string) => Array<{ attributes: (name: string) => string | undefined }> }) =>
+  wrapper.findAll('[aria-current="true"]').map(row => row.attributes("data-link-id"));
 
 type ReferenceContext = Pick<RecordDocumentReference, "tableDisplayName" | "recordTitle" | "recordSummary">;
 function reference(
@@ -32,8 +41,37 @@ function reference(
 
 const selector = (name: string) => `[data-testid="${name}"]`;
 const mountInspector = () => mount(DocumentInspector, {
-  props: { entry, activeTab: "preview", busy: false, workspaceScope: "workspace-a:1" },
+  props: { entry, activeTab: "preview", busy: false, workspaceScope: scope },
 });
+const returnInspector = (referencePage: ReferencePageAnchor, workspaceScope = scope, document = entry) => mount(DocumentInspector, {
+  props: { entry: document, activeTab: "preview", busy: false, workspaceScope, referencePage },
+});
+// A real paging bridge: every request slices the live list, so removed links
+// change both page contents and the fallback page.
+function pagedBridge(data: () => readonly RecordDocumentReference[]) {
+  const listeners = new Set<(event: { readonly data: unknown }) => void>();
+  const postMessage = vi.fn((message: unknown) => {
+    const envelope = message as { type: string; requestId: string; payload: RecordDocumentLinkByDocumentRequest };
+    const { offset, limit } = envelope.payload;
+    const all = data();
+    const payload: RecordDocumentLinkByDocumentResult = { items: all.slice(offset, offset + limit), total: all.length };
+    queueMicrotask(() => {
+      for (const listener of listeners) {
+        listener({ data: { type: envelope.type, requestId: envelope.requestId, payload } });
+      }
+    });
+  });
+  const webview: WebViewLike = {
+    postMessage,
+    addEventListener: (_type, listener) => { listeners.add(listener); },
+    removeEventListener: (_type, listener) => { listeners.delete(listener); },
+  };
+  const bridge = createHostBridge({ webview, timeoutMs: 1_000 });
+  bridge.start();
+  setHostBridgeForTesting(bridge);
+  return { postMessage, offsets: () => postMessage.mock.calls.map(([message]) => (message as { payload: RecordDocumentLinkByDocumentRequest }).payload.offset), stop: () => bridge.stop() };
+}
+const twentyFour = () => Array.from({ length: 24 }, (_, index) => reference(`link-${index}`, { recordId: `r${index}` }));
 
 describe("DocumentInspector record references", () => {
   afterEach(() => {
@@ -120,7 +158,7 @@ describe("DocumentInspector record references", () => {
       expect(missing!.get(selector("document-reference-locate")).attributes("disabled")).toBeDefined();
       expect(wrapper.find(selector("document-references-next")).exists()).toBe(false);
       await target!.get(selector("document-reference-locate")).trigger("click");
-      expect(wrapper.emitted("locateRecord")).toEqual([["other", "r31"]]);
+      expect(wrapper.emitted("locateRecord")).toEqual([["other", "r31", anchorOf("different-table", 20, { tableId: "other", recordId: "r31" })]]);
       await wrapper.get(selector("document-references-prev")).trigger("click");
       await flushPromises();
       expect(wrapper.findAll(selector("document-reference"))).toHaveLength(20);
@@ -161,7 +199,7 @@ describe("DocumentInspector record references", () => {
     expect(rows[2]!.find(warning).exists()).toBe(false);
     expect(rows[2]!.attributes("data-revision-id")).toBe(revisionId);
     await rows[0]!.get(selector("document-reference-locate")).trigger("click");
-    expect(wrapper.emitted("locateRecord")).toEqual([["articles", "r1"]]);
+    expect(wrapper.emitted("locateRecord")).toEqual([["articles", "r1", anchorOf("legacy")]]);
     expect(request).toHaveBeenCalledTimes(1);
     wrapper.unmount();
   });
@@ -251,7 +289,7 @@ describe("DocumentInspector record references", () => {
     expect(missing!.get(selector("document-reference-locate")).attributes("disabled")).toBeDefined();
     expect(request).toHaveBeenCalledTimes(1);
     await two!.get(selector("document-reference-locate")).trigger("click");
-    expect(wrapper.emitted("locateRecord")).toEqual([["articles", "r2"]]);
+    expect(wrapper.emitted("locateRecord")).toEqual([["articles", "r2", anchorOf("two", 0, { recordId: "r2" })]]);
     wrapper.unmount();
   });
 
@@ -276,7 +314,7 @@ describe("DocumentInspector record references", () => {
     expect(first!.findAll("dd").map(value => value.text())).toEqual([tableId, "rec_0123456789abcdef"]);
     expect(second!.findAll("dd").map(value => value.text())).toEqual([tableId, "rec_fedcba9876543210"]);
     await second!.get(selector("document-reference-locate")).trigger("click");
-    expect(wrapper.emitted("locateRecord")).toEqual([[tableId, "rec_fedcba9876543210"]]);
+    expect(wrapper.emitted("locateRecord")).toEqual([[tableId, "rec_fedcba9876543210", anchorOf("b", 0, { tableId, recordId: "rec_fedcba9876543210" })]]);
 
     items = [reference("a", { tableId, recordId: "rec_0123456789abcdef" }, true,
       { tableDisplayName: "合同归档", recordTitle: "年度合同（已改名）" })];
@@ -312,5 +350,256 @@ describe("DocumentInspector record references", () => {
     expect(block.findAll("dd").map(value => value.text())).toEqual(["articles", "rec_1"]);
     expect(row.get(selector("document-reference-locate")).text()).toBe("Locate record");
     wrapper.unmount();
+  });
+
+  it("returns straight to the page it left from, marks the exact link and stays pageable and collapsible", async () => {
+    const bridge = pagedBridge(twentyFour);
+    const wrapper = returnInspector(anchorOf("link-22", 20));
+    try {
+      // Opening happens on return itself, before any read completes.
+      expect(wrapper.get(selector("document-references-toggle")).attributes("aria-expanded")).toBe("true");
+      await flushPromises();
+      // The anchored page is reread directly; the first page is never fetched or shown first.
+      expect(bridge.offsets()).toEqual([20]);
+      expect(wrapper.get(selector("document-references-count")).text()).toContain("21–24");
+      expect(wrapper.findAll(selector("document-reference")).map(row => row.attributes("data-link-id")))
+        .toEqual(["link-20", "link-21", "link-22", "link-23"]);
+      expect(current(wrapper)).toEqual(["link-22"]);
+      expect(wrapper.find(selector("document-reference-moved")).exists()).toBe(false);
+      // Leaving again carries the page actually on screen.
+      await wrapper.get('[data-link-id="link-23"]').get(selector("document-reference-locate")).trigger("click");
+      expect(wrapper.emitted("locateRecord")).toEqual([["articles", "r23", anchorOf("link-23", 20)]]);
+      // Manual paging afterwards is plain paging: no mark is replayed on the way back.
+      await wrapper.get(selector("document-references-prev")).trigger("click");
+      await flushPromises();
+      expect(wrapper.findAll(selector("document-reference"))).toHaveLength(20);
+      expect(current(wrapper)).toEqual([]);
+      await wrapper.get(selector("document-references-next")).trigger("click");
+      await flushPromises();
+      expect(wrapper.get(selector("document-references-count")).text()).toContain("21–24");
+      expect(current(wrapper)).toEqual([]);
+      // Collapsing drops the anchor; reopening is the ordinary first page.
+      await wrapper.get(selector("document-references-toggle")).trigger("click");
+      expect(wrapper.find(selector("document-references")).exists()).toBe(false);
+      await wrapper.get(selector("document-references-toggle")).trigger("click");
+      await flushPromises();
+      expect(bridge.offsets()).toEqual([20, 0, 20, 0]);
+      expect(wrapper.findAll(selector("document-reference"))).toHaveLength(20);
+      expect(current(wrapper)).toEqual([]);
+    } finally {
+      wrapper.unmount();
+      bridge.stop();
+    }
+  });
+
+  it.each(["collapse", "deselect"])("does not reopen a consumed return anchor after %s", async action => {
+    const bridge = pagedBridge(twentyFour);
+    const wrapper = returnInspector(anchorOf("link-22", 20));
+    try {
+      await flushPromises();
+      expect(current(wrapper)).toEqual(["link-22"]);
+      if (action === "collapse") {
+        await wrapper.get(selector("document-references-toggle")).trigger("click");
+        await wrapper.setProps({ entry: { ...entry, entryHandle: "reissued" } });
+        expect(wrapper.find(selector("document-references")).exists()).toBe(false);
+        expect(bridge.offsets()).toEqual([20]);
+        await wrapper.get(selector("document-references-toggle")).trigger("click");
+      } else {
+        await wrapper.setProps({ entry: null, referencePage: null });
+        await wrapper.setProps({ entry: { ...entry, entryHandle: "reissued" } });
+      }
+      await flushPromises();
+      expect(bridge.offsets()).toEqual([20, 0]);
+      expect(current(wrapper)).toEqual([]);
+    } finally {
+      wrapper.unmount();
+      bridge.stop();
+    }
+  });
+
+  it("does not transfer a return marker to a redirected business record", async () => {
+    const bridge = pagedBridge(() => [reference("one", { recordId: "replacement" })]);
+    const wrapper = returnInspector(anchorOf("one", 0, { tableId: "articles", recordId: "r1" }));
+    try {
+      await flushPromises();
+      expect(current(wrapper)).toEqual([]);
+      expect(wrapper.get(selector("document-reference-moved")).text()).toBe(t("recordLinks.referenceMoved"));
+    } finally {
+      wrapper.unmount();
+      bridge.stop();
+    }
+  });
+
+  it("warns when the requested revision cannot be confirmed outside the materials panel", async () => {
+    const wrapper = mount(DocumentInspector, {
+      props: { entry: { ...entry, capabilities: ["history"] }, activeTab: "history", busy: false,
+        workspaceScope: scope, requestedRevisionId: "missing", revisionTree: null, historyLoading: true },
+    });
+    expect(wrapper.text()).not.toContain(t("recordLinks.revisionUnavailable"));
+    await wrapper.setProps({ historyLoading: false });
+    expect(wrapper.text()).toContain(t("recordLinks.revisionUnavailable"));
+    wrapper.unmount();
+  });
+
+  it("tells the reader once that the link is no longer on its page, marks nothing else and drops the notice on paging", async () => {
+    const bridge = pagedBridge(() => twentyFour().filter(item => item.link.linkId !== "link-22"));
+    const wrapper = returnInspector(anchorOf("link-22", 20));
+    try {
+      await flushPromises();
+      expect(bridge.offsets()).toEqual([20]);
+      expect(wrapper.findAll(selector("document-reference")).map(row => row.attributes("data-link-id")))
+        .toEqual(["link-20", "link-21", "link-23"]);
+      expect(current(wrapper)).toEqual([]);
+      const notice = wrapper.get(selector("document-reference-moved"));
+      expect(notice.attributes("role")).toBe("status");
+      expect(notice.text()).toBe(t("recordLinks.referenceMoved"));
+      expect(wrapper.findAll(selector("document-reference-moved"))).toHaveLength(1);
+      expect(wrapper.find(selector("document-references-error")).exists()).toBe(false);
+      // A manual reread or paging ends that notice; the same page does not re-announce it.
+      await wrapper.get(selector("document-references-refresh")).trigger("click");
+      await flushPromises();
+      expect(wrapper.find(selector("document-reference-moved")).exists()).toBe(false);
+      await wrapper.get(selector("document-references-prev")).trigger("click");
+      await flushPromises();
+      await wrapper.get(selector("document-references-next")).trigger("click");
+      await flushPromises();
+      expect(bridge.offsets()).toEqual([20, 20, 0, 20]);
+      expect(wrapper.find(selector("document-reference-moved")).exists()).toBe(false);
+      expect(current(wrapper)).toEqual([]);
+    } finally {
+      wrapper.unmount();
+      bridge.stop();
+    }
+  });
+
+  it("falls back to the last valid page when the anchored page vanished, settling the link only if it is there", async () => {
+    let all = twentyFour().slice(0, 5);
+    const bridge = pagedBridge(() => all);
+    const wrapper = returnInspector(anchorOf("link-3", 20));
+    try {
+      await flushPromises();
+      expect(bridge.offsets()).toEqual([20, 0]);
+      expect(current(wrapper)).toEqual(["link-3"]);
+      expect(wrapper.find(selector("document-reference-moved")).exists()).toBe(false);
+      wrapper.unmount();
+      // A vanished page without the link lands on the fallback page and says so once.
+      all = twentyFour().filter(item => item.link.linkId !== "link-22");
+      const moved = returnInspector(anchorOf("link-22", 40));
+      try {
+        await flushPromises();
+        expect(bridge.offsets()).toEqual([20, 0, 40, 20]);
+        expect(moved.get(selector("document-references-count")).text()).toContain("21–23");
+        expect(current(moved)).toEqual([]);
+        expect(moved.get(selector("document-reference-moved")).text()).toBe(t("recordLinks.referenceMoved"));
+      } finally {
+        moved.unmount();
+      }
+    } finally {
+      wrapper.unmount();
+      bridge.stop();
+    }
+  });
+
+  it("keeps the read error without claiming the link moved, and a retry does not resurrect the anchor", async () => {
+    const request = vi.fn()
+      .mockRejectedValueOnce(new Error("boom"))
+      .mockResolvedValue({ items: [reference("only", { recordId: "r1" })], total: 21 });
+    setHostBridgeForTesting({ request } as unknown as HostBridge);
+    const wrapper = returnInspector(anchorOf("only", 20));
+    try {
+      await flushPromises();
+      expect(request.mock.calls.map(([, payload]) => payload.offset)).toEqual([20]);
+      expect(wrapper.get(selector("document-references-error")).text()).toContain("无法读取关联");
+      expect(wrapper.find(selector("document-reference-moved")).exists()).toBe(false);
+      await wrapper.get(selector("document-references-refresh")).trigger("click");
+      await flushPromises();
+      expect(request.mock.calls.map(([, payload]) => payload.offset)).toEqual([20, 20]);
+      expect(wrapper.find(selector("document-references-error")).exists()).toBe(false);
+      expect(wrapper.findAll(selector("document-reference")).map(row => row.attributes("data-link-id"))).toEqual(["only"]);
+      expect(current(wrapper)).toEqual([]);
+      expect(wrapper.find(selector("document-reference-moved")).exists()).toBe(false);
+    } finally {
+      wrapper.unmount();
+    }
+  });
+
+  it("ignores an anchor for another workspace or document and never replays a consumed one", async () => {
+    const pending: Array<(result: RecordDocumentLinkByDocumentResult) => void> = [];
+    const request = vi.fn((_method: string, _payload: RecordDocumentLinkByDocumentRequest) =>
+      new Promise<RecordDocumentLinkByDocumentResult>(resolve => pending.push(resolve)));
+    setHostBridgeForTesting({ request } as unknown as HostBridge);
+    const otherDocument = { ...entry, documentId: "22222222-2222-4222-8222-222222222222" };
+    // An anchor naming another document is inert: nothing opens, nothing is read,
+    // and switching the workspace while it is shown does not wake it up either.
+    const foreign = returnInspector(anchorOf("link-22", 20), scope, otherDocument);
+    await foreign.setProps({ workspaceScope: "workspace-b:2" });
+    await flushPromises();
+    // So is an anchor left in another workspace, even for the document being shown.
+    const elsewhere = returnInspector(anchorOf("link-22", 20, { workspaceScope: "workspace-b:2" }));
+    await flushPromises();
+    expect(elsewhere.find(selector("document-references")).exists()).toBe(false);
+    expect(foreign.find(selector("document-references")).exists()).toBe(false);
+    expect(request).not.toHaveBeenCalled();
+    elsewhere.unmount();
+    foreign.unmount();
+
+    const wrapper = returnInspector(anchorOf("link-22", 20));
+    try {
+      const calls = () => request.mock.calls.map(([, payload]) => [payload.documentId, payload.offset]);
+      expect(calls()).toEqual([[entry.documentId, 20]]);
+      // The anchored read is still in flight when the reader selects another document.
+      await wrapper.setProps({ entry: otherDocument });
+      expect(calls()).toEqual([[entry.documentId, 20], [otherDocument.documentId, 0]]);
+      pending[1]!({ items: [reference("other-doc", { documentId: otherDocument.documentId, recordId: "b1" })], total: 1 });
+      await flushPromises();
+      pending[0]!({ items: twentyFour().slice(20), total: 24 });
+      await flushPromises();
+      // The late anchored page is discarded: no foreign rows, no mark, no notice.
+      expect(wrapper.findAll(selector("document-reference")).map(row => row.attributes("data-link-id"))).toEqual(["other-doc"]);
+      expect(current(wrapper)).toEqual([]);
+      expect(wrapper.find(selector("document-reference-moved")).exists()).toBe(false);
+      // Returning to the original document does not replay the consumed anchor.
+      await wrapper.setProps({ entry });
+      expect(calls()).toEqual([[entry.documentId, 20], [otherDocument.documentId, 0], [entry.documentId, 0]]);
+      pending[2]!({ items: [reference("home", { recordId: "h1" })], total: 1 });
+      await flushPromises();
+      expect(current(wrapper)).toEqual([]);
+      // A workspace switch remounts the list on its first page without the old anchor.
+      await wrapper.setProps({ workspaceScope: "workspace-b:2" });
+      expect(calls()).toEqual([[entry.documentId, 20], [otherDocument.documentId, 0], [entry.documentId, 0], [entry.documentId, 0]]);
+      pending[3]!({ items: [reference("elsewhere", { recordId: "e1" })], total: 1 });
+      await flushPromises();
+      expect(wrapper.findAll(selector("document-reference")).map(row => row.attributes("data-link-id"))).toEqual(["elsewhere"]);
+      expect(current(wrapper)).toEqual([]);
+    } finally {
+      wrapper.unmount();
+    }
+  });
+
+  it("scrolls only the list container to the marked row and leaves focus alone", async () => {
+    const bridge = pagedBridge(twentyFour);
+    const wrapper = mount(DocumentInspector, {
+      attachTo: document.body, props: { entry, activeTab: "preview", busy: false, workspaceScope: scope },
+    });
+    try {
+      const bounds = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+        if (this.classList.contains("document-references")) return new DOMRect(0, 100, 300, 200);
+        if (this.getAttribute("aria-current") === "true") return new DOMRect(0, 350, 300, 30);
+        return new DOMRect();
+      });
+      const focused = document.body;
+      await wrapper.setProps({ referencePage: anchorOf("link-22", 20) });
+      await flushPromises();
+      expect(current(wrapper)).toEqual(["link-22"]);
+      const section = wrapper.get(selector("document-references")).element;
+      // The row sits below the container's visible area by exactly 80px.
+      expect(section.scrollTop).toBe(80);
+      expect(document.activeElement).toBe(focused);
+      expect(bridge.offsets()).toEqual([20]);
+      bounds.mockRestore();
+    } finally {
+      wrapper.unmount();
+      bridge.stop();
+    }
   });
 });

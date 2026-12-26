@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeMount, onBeforeUnmount, ref, watch } from "vue";
+import { computed, nextTick, onBeforeMount, onBeforeUnmount, ref, shallowRef, watch } from "vue";
+import type { FileReferenceOrigin, ReferencePageAnchor } from "@/content/documentReferenceNavigation";
 import { NAlert, NButton, NIcon, NInput, NModal, NSelect } from "naive-ui";
 import { FileQuestion, FilePlus2, Files, ListFilter, Pin, RefreshCw, Search } from "@lucide/vue";
 import DocumentList from "@/components/files/DocumentList.vue";
@@ -32,6 +33,10 @@ import { HOST_FILE_UPGRADE_GRANT } from "@/services/workspaceV2HostAdapter";
 const props = withDefaults(defineProps<{
   scope?: DocumentWorkspaceScope;
   locatingFile?: boolean;
+  historyReadFailed?: boolean;
+  resume?: FileReferenceOrigin | null;
+  confirmedDocumentId?: string | null;
+  sourceRevisionId?: string | null;
   requestedRevisionId?: string | null;
   workspaceScope?: string | null;
 }>(), {
@@ -49,7 +54,9 @@ type WorkspaceFileHistoryAction = WorkspaceV2UiAction<
 >;
 const emit = defineEmits<{
   intent: [intent: DocumentWorkspaceIntent];
-  locateRecord: [tableId: string, recordId: string];
+  locateRecord: [tableId: string, recordId: string, origin?: FileReferenceOrigin];
+  resumeConsumed: [];
+  locateSourceFile: [origin: FileReferenceOrigin];
   locateMaterial: [documentId: string, revisionId: string];
   exitLocation: [];
   retryLocation: [];
@@ -78,13 +85,17 @@ const pendingCandidates = ref<Record<string, string>>({});
 const dropDepth = ref(0);
 const dropActive = ref(false);
 const dropFeedback = ref(false);
-const filtersOpen = ref(false);
-const filterLogic = ref<"and" | "or">("and");
-const metadataFilters = ref<readonly FileDocumentFilter[]>([]);
+const resume = props.resume?.page.workspaceScope === props.workspaceScope ? props.resume : null;
+const returnPage = shallowRef(resume?.page ?? null);
+let browserReturn: "list" | "references" | null = resume && !resume.location ? "list" : null;
+if (resume) store.setQuery(resume.query);
+const filtersOpen = ref(resume?.filtersOpen ?? false);
+const filterLogic = ref<"and" | "or">(resume?.logic ?? "and");
+const metadataFilters = ref<readonly FileDocumentFilter[]>(resume?.filters ?? []);
 const hasQuery = computed(() => !!store.query.trim() || metadataFilters.value.length > 0);
 let dropFeedbackTimer: ReturnType<typeof setTimeout> | null = null;
 let queryTimer: ReturnType<typeof setTimeout> | null = null;
-const compactView = ref(false);
+const compactView = ref(resume?.compact ?? false);
 const inspectorWidth = ref(420);
 const fileBody = ref<HTMLElement | null>(null);
 function resizeInspector(width: number): void {
@@ -100,13 +111,24 @@ function dragDivider(event: PointerEvent): void {
 // controls intact, but never apply their hidden destination to a located file.
 const materialTarget = ref<{ documentId: string; revisionId: string } | null>(null);
 const locatingMaterial = computed(() => materialTarget.value !== null);
-const locatedEntry = computed(() => {
+// A pending exact lookup owns the retry, but only its successful selection
+// can restore the reference page, including after a browser-page miss.
+const confirmedReturnPage = computed(() => {
+  const page = returnPage.value;
+  if ((props.locatingFile || locatingMaterial.value) && props.confirmedDocumentId !== page?.documentId) return null;
+  return page;
+});
+const confirmedMaterialId = computed(() => {
   const target = materialTarget.value;
   const entry = store.primaryEntry;
-  if (!target) return entry;
-  if (store.renewingGrants || store.phase !== "ready" || entry?.documentId !== target.documentId ||
-      entry.status !== "active" || !entry.capabilities.includes("history")) return null;
-  return entry;
+  if (!target || props.confirmedDocumentId !== target.documentId || props.sourceRevisionId !== target.revisionId ||
+      entry?.documentId !== target.documentId || entry.status !== "active" ||
+      !entry.capabilities.includes("history")) return null;
+  return target.documentId;
+});
+const locatedEntry = computed(() => {
+  if (locatingMaterial.value && (!confirmedMaterialId.value || store.renewingGrants || store.listPhase !== "ready")) return null;
+  return store.primaryEntry;
 });
 const refreshButton = ref<InstanceType<typeof NButton> | null>(null);
 const replacingGrants = computed(() => store.renewingGrants && store.listPending);
@@ -134,8 +156,19 @@ watch(replacingGrants, (pending, _, onCleanup) => {
     });
   });
 });
-const locatingPending = computed(() => store.phase !== "failed" && (store.renewingGrants || store.phase === "loading"));
+const locatingPending = computed(() => store.listPhase !== "failed" && (store.renewingGrants || store.listPhase === "loading"));
+function retireReturn(): void {
+  browserReturn = null;
+  returnPage.value = null;
+}
+// A read that finishes during a refresh is still behind an inert file pane.
+// Finish after rendering a usable page. A displaced selection gets a new anchor first.
+const settledPage = shallowRef<ReferencePageAnchor | null>(null);
+watch([settledPage, () => store.renewingGrants], ([page, renewing]) => {
+  if (!renewing && page && page === returnPage.value) browserReturn = null;
+}, { flush: "post" });
 function exitLocation(): void {
+  retireReturn();
   emit("exitLocation");
   materialTarget.value = null;
   store.renewingGrants = true;
@@ -146,18 +179,38 @@ function renewGrants(documentId?: string, revisionId?: string): void {
   store.renewingGrants = true;
   if (documentId && revisionId) {
     cancelPendingQuery();
+    const retry = materialTarget.value?.documentId === documentId && materialTarget.value.revisionId === revisionId;
+    if (!retry) retireReturn();
     materialTarget.value = { documentId, revisionId };
-    store.beginLoad();
+    store.beginLoad({ clearPage: !retry });
     emit("locateMaterial", documentId, revisionId);
   } else emit("refreshDocuments");
 }
 
+// Older hosts omit the destination. Only offer their folder choice when it is visible.
+const retryFolder = computed(() => store.importFailure?.importFolder ?? (locatingMaterial.value ? null : folder.value));
+
+function retryImport(): void {
+  const error = store.importFailure;
+  const destination = retryFolder.value;
+  if (!error || store.listPending || destination === null) return;
+  service.importFiles(props.scope, error.code === "DOCUMENT_FOLDER_IMPORT_FAILED" ? "folder" : undefined, destination);
+}
+
+function retryLocation(): void {
+  if (store.importFailure) store.beginLoad({ continueLookup: true });
+  emit("retryLocation");
+}
+
 function retryFailed(): void {
+  // Retrying an interrupted renewal keeps the confirmed exact query and selection.
+  // An initial lookup failure still requires a new, explicit location request.
+  if (store.listPhase === "failed" && store.renewingGrants && props.confirmedDocumentId &&
+      props.confirmedDocumentId === store.primaryEntry?.documentId && (props.locatingFile || confirmedMaterialId.value)) {
+    return renewGrants();
+  }
   if (materialTarget.value) return renewGrants(materialTarget.value.documentId, materialTarget.value.revisionId);
-  if (store.lastErrorCode === "DOCUMENT_FOLDER_IMPORT_FAILED") service.importFiles(props.scope, "folder", folder.value);
-  else if (store.retryImport || ["DOCUMENT_SOURCE_TOO_LARGE", "DOCUMENT_IMPORT_FAILED", "DOCUMENT_DROP_OBJECTS_MISSING"].includes(store.lastErrorCode ?? "")) {
-    service.importFiles(props.scope, undefined, folder.value);
-  } else requestList();
+  requestList();
 }
 const selectedCount = computed(() => store.selectedHandles.length);
 const currentRevisionTree = computed(() =>
@@ -245,6 +298,7 @@ function currentQuery(cursor: string | null = null): FileDocumentQuery {
 
 function requestList(): void {
   if (locatingMaterial.value) return;
+  retireReturn();
   if (props.locatingFile) return exitLocation();
   loadBrowserPage();
 }
@@ -253,7 +307,8 @@ function loadBrowserPage(): void {
   cancelPendingQuery();
   store.clearSelection();
   store.nextCursor = null;
-  store.beginLoad();
+  // Opening record documents can revoke the previous page of file grants.
+  store.beginLoad({ clearPage: browserReturn === "list" });
   service.list(props.scope, currentQuery());
 }
 
@@ -281,8 +336,14 @@ function resetQuery(): void {
 }
 
 function select(index: number, options: { toggle: boolean; range: boolean }): void {
+  browserReturn = null;
   store.selectAt(index, options);
   store.showInspector("preview");
+}
+
+function selectAllVisible(): void {
+  browserReturn = null;
+  store.selectAllVisible();
 }
 
 function history(entry: DocumentEntry): void {
@@ -306,6 +367,44 @@ const {
   renameTarget, renameError, canRename, startRename, renameFile,
   cutEntries, transferBusy, transferMessage, transfer, openWith,
 } = useFileTransfers(() => locatingMaterial.value || store.renewingGrants);
+if (resume) browsingFolder.value = resume.folder;
+
+function openReference(tableId: string, recordId: string, page: ReferencePageAnchor): void {
+  if (page.workspaceScope !== props.workspaceScope || page.documentId !== locatedEntry.value?.documentId) return;
+  const location = props.confirmedDocumentId === page.documentId
+    ? { revisionId: props.sourceRevisionId ?? null, material: locatingMaterial.value }
+    : null;
+  emit("locateRecord", tableId, recordId, {
+    page, location, folder: browsingFolder.value, query: store.query, tab: store.inspectorTab,
+    filters: metadataFilters.value.map(filter => ({ ...filter })), logic: filterLogic.value,
+    filtersOpen: filtersOpen.value, compact: compactView.value,
+  });
+}
+
+function locateOutsidePage(origin: FileReferenceOrigin): void {
+  browserReturn = null;
+  // A displaced file may have started reading its references on the first
+  // grant. A new anchor lets the confirmed exact result restart that read.
+  returnPage.value = { ...origin.page };
+  store.beginLoad({ clearPage: true, continueLookup: true });
+  emit("locateSourceFile", origin);
+}
+
+// Restore from the fresh first page. A miss may mean the file moved or is on another page.
+watch(() => store.listPhase, phase => {
+  const page = returnPage.value;
+  if (browserReturn !== "list" || !page || !resume) return;
+  if (phase === "failed") return retireReturn();
+  if (phase !== "ready") return;
+  const index = store.entries.findIndex(entry => entry.documentId === page.documentId);
+  const entry = store.entries[index];
+  if (!entry) return locateOutsidePage(resume);
+  browserReturn = "references";
+  store.selectAt(index);
+  if (resume.tab === "history") history(entry);
+  else store.showInspector("preview");
+});
+watch(() => props.workspaceScope, retireReturn, { flush: "sync" });
 
 watch([browsingFolder, () => session.activeWorkspaceId, () => session.sessionEpoch],
   ([next, id, epoch], [previous, oldId, oldEpoch]) => {
@@ -488,8 +587,27 @@ function onExternalDrop(event: DragEvent): void {
 
 // Clear the previous list selection before a child can preview its retired host grant.
 onBeforeMount(() => {
-  if (props.locatingFile) store.beginLoad({ clearPage: true });
-  else requestList();
+  if (resume) {
+    emit("resumeConsumed");
+    if (resume.location?.material && resume.location.revisionId) {
+      materialTarget.value = { documentId: resume.page.documentId, revisionId: resume.location.revisionId };
+    }
+  }
+  if (props.locatingFile || locatingMaterial.value) store.beginLoad({ clearPage: true });
+  else loadBrowserPage();
+  // Only a freshly selected grant may consume this trip. Ignore the outgoing stale selection.
+  if (resume) watch([() => store.primaryEntry?.documentId, () => store.renewingGrants, () => store.inspectorTab],
+    ([current, renewing], [previous, wasRenewing, tab]) => {
+      if (!previous || previous === current) return;
+      // A background import can push the selection beyond the browser page
+      // before the requested reference has arrived. Never reselect after user navigation.
+      if (browserReturn === "references" && wasRenewing && !renewing && !current &&
+          store.listPhase === "ready" && previous === resume.page.documentId) {
+        // Losing the grant resets inspectorTab. Keep the last tab the user saw.
+        return locateOutsidePage({ ...resume, tab });
+      }
+      retireReturn();
+    });
 });
 onBeforeUnmount(() => {
   cancelFileDiff();
@@ -497,6 +615,7 @@ onBeforeUnmount(() => {
   cancelPendingQuery();
 });
 watch(() => store.query.trim(), (name) => {
+  retireReturn();
   cancelPendingQuery();
   if (!locatingMaterial.value && (name || store.phase !== "idle")) {
     queryTimer = setTimeout(requestList, 220);
@@ -574,12 +693,19 @@ watch(
     <div v-if="locatingMaterial && !locatedEntry" class="file-empty">
       <span v-if="locatingPending" role="status">{{ t("history.loading") }}</span>
       <template v-else>
-        <span role="alert">{{ store.lastError || t("recordLinks.documentUnavailable") }}</span>
+        <span role="alert">{{ store.failure?.message || t("recordLinks.documentUnavailable") }}</span>
         <NButton size="small" data-testid="material-retry" @click="retryFailed">{{ t("files.retry") }}</NButton>
       </template>
     </div>
-    <div v-else-if="store.phase === 'failed' && store.entries.length" class="file-error" role="alert">
-      <span>{{ store.lastError }}</span><NButton text size="tiny" @click="retryFailed">{{ t("files.retry") }}</NButton>
+    <div v-else-if="store.failure && store.entries.length" class="file-error" role="alert">
+      <span>{{ store.failure.message }}</span><NButton text size="tiny" @click="retryFailed">{{ t("files.retry") }}</NButton>
+    </div>
+    <div v-if="store.importFailure" class="file-error" role="alert">
+      <span>{{ store.importFailure.message }}
+        <span v-if="retryFolder !== null" class="import-target">{{ t("files.importTarget") }} <bdi>{{ retryFolder || t("files.folder.root") }}</bdi></span>
+        <span v-else>{{ t("files.importTargetUnknown") }}</span>
+      </span>
+      <NButton v-if="retryFolder !== null" text size="tiny" :disabled="store.listPending" @click="retryImport">{{ t("files.retryImport") }}</NButton>
     </div>
     <div v-if="!locatingMaterial" class="file-selection-actions" :inert="store.renewingGrants || undefined">
       <template v-if="session.fileHistoryEnabled">
@@ -626,16 +752,16 @@ watch(
         <p>{{ t("files.drop.hint") }}</p>
       </div>
       <main class="file-list-pane">
-        <div v-if="store.phase === 'loading' && store.entries.length === 0" class="file-skeleton" aria-busy="true">
+        <div v-if="store.listPhase === 'loading' && store.entries.length === 0" class="file-skeleton" aria-busy="true">
           <i v-for="index in 8" :key="index"></i>
         </div>
         <div v-else-if="locatingFile && !store.entries.length" class="file-empty">
           <span><NIcon :size="22"><FileQuestion /></NIcon></span>
-          <strong role="alert">{{ store.lastError || t("files.location.missing") }}</strong>
-          <NButton size="small" data-testid="file-location-retry" @click="emit('retryLocation')">{{ t("files.retry") }}</NButton>
+          <strong role="alert">{{ store.failure?.message || t("files.location.missing") }}</strong>
+          <NButton size="small" data-testid="file-location-retry" @click="retryLocation">{{ t("files.retryLocation") }}</NButton>
         </div>
-        <div v-else-if="store.phase === 'failed' && store.entries.length === 0" class="file-empty">
-          <span><NIcon :size="22"><Files /></NIcon></span><strong>{{ t("files.failed") }}</strong><p>{{ store.lastError }}</p><NButton size="small" @click="retryFailed">{{ t("files.retry") }}</NButton>
+        <div v-else-if="store.failure && store.entries.length === 0" class="file-empty">
+          <span><NIcon :size="22"><Files /></NIcon></span><strong>{{ t("files.failed") }}</strong><p>{{ store.failure.message }}</p><NButton size="small" @click="retryFailed">{{ t("files.retry") }}</NButton>
         </div>
         <div v-else-if="store.entries.length === 0" class="file-empty">
           <span><NIcon :size="22"><Files /></NIcon></span>
@@ -669,7 +795,7 @@ watch(
           :selected-handles="store.selectedHandles"
           :primary-handle="store.primaryHandle"
           @select="select"
-          @select-all="store.selectAllVisible"
+          @select-all="selectAllVisible"
           @open="onAction('open', $event)"
           @preview="onAction('preview', $event)"
           @rename="onAction('rename', $event)"
@@ -695,11 +821,14 @@ watch(
         :entry="locatedEntry"
         :active-tab="store.inspectorTab"
         :history-only="locatingMaterial"
+        :renewing-material-id="store.renewingGrants ? confirmedMaterialId : null"
         :busy="protection.busyOperation !== null"
         :workspace-scope="props.workspaceScope"
+        :reference-page="confirmedReturnPage"
         :read-only="session.enabled && (session.isTransitioning || !(session.writable || session.provisional))"
         :revision-tree="locatedEntry ? currentRevisionTree : null"
         :history-loading="historyTreeLoading"
+        :history-read-failed="historyReadFailed"
         :requested-revision-id="materialTarget?.revisionId ?? props.requestedRevisionId"
         :diff-phase="store.diffPhase"
         :diff-result="store.diffResult"
@@ -713,7 +842,8 @@ watch(
         :diff-document-path="store.primaryEntry?.relativePath ?? null"
         :copy-text="copyDiffLocation"
         @tab="store.showInspector"
-        @locate-record="(tableId, recordId) => emit('locateRecord', tableId, recordId)"
+        @reference-settled="settledPage = $event"
+        @locate-record="openReference"
         @refresh-documents="renewGrants()"
         @locate-material="renewGrants"
         @preview="onAction('preview', $event)"
@@ -919,6 +1049,8 @@ watch(
 .external-drop-zone span { display: grid; place-items: center; width: 48px; height: 48px; margin-bottom: 10px; border-radius: 50%; background: var(--vt-bg); box-shadow: var(--vt-shadow-1); }
 .external-drop-zone strong { font-size: var(--vt-font-label); font-weight: 600; }
 .external-drop-zone p { margin: 4px 0 0; color: var(--vt-fg-muted); font-size: var(--vt-font-caption); }
+.import-target { display: block; overflow-wrap: anywhere; }
+.import-target bdi { white-space: break-spaces; }
 .file-error { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 34px; padding: 5px 12px; color: var(--vt-color-danger-600); border-bottom: 1px solid color-mix(in srgb, var(--vt-color-danger-500) 28%, var(--vt-border)); background: color-mix(in srgb, var(--vt-color-danger-500) 7%, var(--vt-bg)); font-size: var(--vt-font-caption); }
 .file-list-pane { flex: 1; min-width: 0; overflow: auto; }
 .file-pagination { display: flex; justify-content: center; padding: 10px 12px 16px; }

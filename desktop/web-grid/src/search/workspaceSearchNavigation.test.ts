@@ -66,7 +66,8 @@ function harness(resolved: SearchHit | null) {
     dispatchDocument: vi.fn(),
     selectDocument: vi.fn(),
     showDocumentHistory: vi.fn(),
-    readDocumentHistory: vi.fn(),
+    readDocumentHistory: vi.fn(async () => true),
+    warnHistoryFailed: vi.fn(),
     setLookupNavigation: vi.fn(),
     navigate: vi.fn(),
     warnStale: vi.fn(),
@@ -136,6 +137,43 @@ describe("workspace search navigation", () => {
     } finally {
       setHostBridgeForTesting(null);
     }
+  });
+
+  it.each([
+    ["preview", null, false],
+    ["history", "revision-current", true],
+    ["preview", "revision-old", true],
+  ] as const)("returns to %s via document ID after a retry without losing revision %s", async (tab, revision, history) => {
+    const h = harness(null);
+    h.navigation.openDocument("document-1", revision, false, tab);
+    await nextTick();
+    h.phase.value = "failed";
+    await nextTick();
+    h.navigation.retryLocation();
+    await nextTick();
+    h.documents.value = [document()];
+    h.phase.value = "ready";
+    await nextTick();
+    expect(h.ports.selectDocument).toHaveBeenCalledWith(0);
+    expect(h.ports.showDocumentHistory).toHaveBeenCalledTimes(history ? 1 : 0);
+    expect(h.ports.readDocumentHistory).toHaveBeenCalledTimes(history ? 1 : 0);
+    expect(h.navigation.requestedRevisionId.value).toBe(history ? revision : null);
+  });
+
+  it.each([false, true])("reports a failed history read only on its own trip (retired: %s)", async retired => {
+    const h = harness(null);
+    let finish!: (ok: boolean) => void;
+    h.ports.readDocumentHistory.mockImplementationOnce(() => new Promise<boolean>(resolve => { finish = resolve; }));
+    h.navigation.openDocument("document-1", "revision-old", false, "preview");
+    await nextTick();
+    h.documents.value = [document()];
+    h.phase.value = "ready";
+    await nextTick();
+    expect(h.ports.showDocumentHistory).toHaveBeenCalledOnce();
+    if (retired) h.navigation.openDocument("document-1", "revision-current");
+    finish(false);
+    await Promise.resolve();
+    expect(h.ports.warnHistoryFailed).toHaveBeenCalledTimes(retired ? 0 : 1);
   });
 
   it("ignores retained entries until the targeted list is ready", async () => {
@@ -277,6 +315,31 @@ describe("workspace search navigation", () => {
     expect(h.ports.warnStale).toHaveBeenCalledOnce();
     expect(h.ports.selectDocument).not.toHaveBeenCalled();
     expect(h.ports.readDocumentHistory).not.toHaveBeenCalled();
+  });
+
+  it.each(["pinned", "following", "retired"])("checks the original revision after grant renewal (%s)", async mode => {
+    const h = harness(null);
+    h.navigation.openDocument("document-1", mode === "following" ? null : "V1", false, "preview");
+    await nextTick();
+    h.documents.value = [document("V1")];
+    h.phase.value = "ready";
+    await nextTick();
+    expect(h.ports.readDocumentHistory).not.toHaveBeenCalled();
+    if (mode === "retired") h.navigation.retire();
+    h.documents.value = [{ ...document("V1"), entryHandle: "same-revision" }];
+    await nextTick();
+    expect(h.ports.showDocumentHistory).not.toHaveBeenCalled();
+    h.phase.value = "loading";
+    await nextTick();
+    h.documents.value = [{ ...document("V2"), entryHandle: "revised" }];
+    h.phase.value = "ready";
+    await nextTick();
+    expect(h.navigation.requestedRevisionId.value).toBe(mode === "pinned" ? "V1" : null);
+    h.documents.value = [{ ...document("V2"), entryHandle: "renewed" }];
+    await nextTick();
+    expect(h.ports.selectDocument).toHaveBeenCalledOnce();
+    expect(h.ports.showDocumentHistory).toHaveBeenCalledTimes(mode === "pinned" ? 1 : 0);
+    expect(h.ports.readDocumentHistory.mock.calls).toEqual(mode === "pinned" ? [["document-1"]] : []);
   });
 
   it("keeps a current file on the effective revision", async () => {
