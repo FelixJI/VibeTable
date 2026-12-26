@@ -4788,7 +4788,7 @@ describe("WorkspaceView", () => {
     expect(posted.some((p) => p.type === "table.deleteRowsRequested")).toBe(false);
   });
 
-  async function mountOrdersForRefresh(filtered = true) {
+  async function mountOrdersForRefresh(filtered = true, presets: PresetEntry[] = []) {
     configureWorkspaceEpochPair();
     enableGridPresentation();
     const { bridge, posted, emit } = makeRecordingBridge();
@@ -4810,7 +4810,7 @@ describe("WorkspaceView", () => {
     await flushPromises();
     const preset = posted.find(item => item.type === "preset.list")!;
     const layout = posted.find(item => item.type === "gridState.get")!;
-    emit({ type: "preset.list", requestId: preset.requestId, payload: { collection: "orders", presets: [] } });
+    emit({ type: "preset.list", requestId: preset.requestId, payload: { collection: "orders", presets } });
     emit({ type: "gridState.get", requestId: layout.requestId, payload: { state: null, revision: null, conflict: false } });
     await flushPromises();
     if (filtered) wrapper.getComponent({ name: "ViewQueryControls" }).vm.$emit("keywordChange", "家庭");
@@ -4818,6 +4818,125 @@ describe("WorkspaceView", () => {
     posted.length = 0;
     return { wrapper, posted, emit, columns };
   }
+
+  it.each(["before failure", "after failure", "all records"])(
+    "retries the chosen preset when realtime recovery is waiting for its columns (%s)", async timing => {
+      const preset = (search: string): PresetEntry => ({
+        id: search, name: search, collection: "orders", scope: "personal", revision: "v1",
+        changeSetId: "change-" + search, emittedEvents: [],
+        view: { kind: "table", layout: "table", filters: [], sorts: [], visibleFields: ["name"], search, isDefault: search === "0005" },
+      });
+      const target = preset("0007");
+      const { wrapper, posted, emit, columns } = await mountOrdersForRefresh(false, [preset("0005"), target]);
+      const table = useTableStore();
+      const controls = wrapper.getComponent({ name: "ViewQueryControls" });
+      const reads = () => posted.filter(item => item.type === "table.queryRequested");
+      const recover = async () => {
+        emit({ type: "realtime.recovered", payload: {
+          contractVersion: "2.0", topic: "realtime.recovered", activeFormulaTasks: [], terminalNotifications: [],
+        } });
+        await flushPromises();
+      };
+      fireKey("r", { ctrlKey: true });
+      await flushPromises();
+      expect(reads().at(-1)?.payload).toMatchObject({ query: { keyword: "0005" } });
+      expect(table.schema).toBeNull();
+      const bar = wrapper.getComponent(DataSourceViewBar);
+      const reset = timing === "all records";
+      if (reset) bar.vm.$emit("reset");
+      else bar.vm.$emit("switch", target);
+      await flushPromises();
+      const failed = reads().at(-1)!;
+      expect(failed.payload).toMatchObject({ includeEditSchema: true });
+      expect((failed.payload as TableQueryRequestedPayload).query.keyword ?? "").toBe(reset ? "" : "0007");
+      expect(failed.requestId).toBeTruthy();
+      if (timing !== "after failure") await recover();
+      emit({ type: "operation.failed", requestId: reads()[0]!.requestId,
+        payload: { operation: "query", code: "QUERY_CANCELLED", message: "cancelled" } });
+      emit({ type: "operation.failed", requestId: failed.requestId,
+        payload: { operation: "query", code: "QUERY_FAILED", message: "offline" } });
+      await flushPromises();
+      if (timing === "after failure") await recover();
+      expect(table.error).toBeTruthy();
+      expect(table.loading).toBe(false);
+      expect(controls.props("disabled")).toBe(true);
+      expect(reads()).toHaveLength(2);
+      fireKey("r", { ctrlKey: true });
+      await flushPromises();
+      const keyword = reset ? "" : "0007";
+      const rows = [{ rowKey: "seven", name: "0007" }];
+      if (reset) rows.push({ rowKey: "five", name: "0005" });
+      const page = {
+        table: "orders", columns, rows, totalRows: reset ? rows.length : 504, filteredRows: rows.length,
+        offset: 0, limit: 500, mode: "remote",
+        revision: { databaseSessionId: "pocketbase", schemaRevision: "schema_0001", dataRevision: 12 },
+      };
+      if (reset) {
+        expect(posted.filter(item => item.type === "table.selected")).toHaveLength(1);
+        expect(reads()).toHaveLength(2);
+        expect(useViewQueryStore().search).toBe("");
+        emit({ type: "table.datasetReady", payload: page });
+      } else {
+        expect(posted.some(item => item.type === "table.selected")).toBe(false);
+        expect(reads()).toHaveLength(3);
+        const retry = reads()[2]!;
+        expect(retry.requestId).toBeTruthy();
+        expect(retry.payload).toMatchObject({ query: { keyword }, includeEditSchema: true });
+        emit({ type: "table.pageLoaded", requestId: retry.requestId, payload: {
+          ...page, editSchema: { table: "orders", schemaRevision: "schema_0001", columns: [] },
+        } });
+      }
+      await flushPromises();
+      expect(controls.props("disabled")).toBe(false);
+      expect(table.error).toBeNull();
+      expect(table.allRows).toEqual(rows);
+      // Only after the view has its columns can the deferred reconnect catch up.
+      expect(reads()).toHaveLength(reset ? 3 : 4);
+      const catchUp = reads().at(-1)!;
+      expect(catchUp.requestId).toBeTruthy();
+      expect((catchUp.payload as TableQueryRequestedPayload).query.keyword ?? "").toBe(keyword);
+      emit({ type: "table.pageLoaded", requestId: catchUp.requestId, payload: page });
+      await flushPromises();
+      expect(table.allRows).toEqual(rows);
+      expect(table.error).toBeNull();
+      expect(useViewQueryStore().search).toBe(keyword);
+      expect(wrapper.get('[data-testid="table-summary"]').text()).toBe(reset ? "2 行" : "命中 1 行 · 全表 504 行");
+    },
+  );
+
+  it("allows an explicit selection retry before the first schema during recovery", async () => {
+    configureWorkspaceEpochPair();
+    enableGridPresentation();
+    const { bridge, posted, emit } = makeRecordingBridge();
+    setHostBridgeForTesting(bridge);
+    const workspace = useWorkspaceStore();
+    workspace.setOpened([{ collection: "orders" }], { orders: "订单" });
+    useUiStore().navigate("tables");
+    const wrapper = mountView();
+    await flushPromises();
+    wrapper.getComponent(AppToolbar).vm.$emit("selectTable", "orders");
+    await flushPromises();
+    const selected = () => posted.filter(item => item.type === "table.selected");
+    expect(selected()).toHaveLength(1);
+    const preset = posted.find(item => item.type === "preset.list")!;
+    const layout = posted.find(item => item.type === "gridState.get")!;
+    emit({ type: "preset.list", requestId: preset.requestId, payload: { collection: "orders", presets: [] } });
+    emit({ type: "gridState.get", requestId: layout.requestId, payload: { state: null, revision: null, conflict: false } });
+    await flushPromises();
+    emit({ type: "realtime.recovered", payload: {
+      contractVersion: "2.0", topic: "realtime.recovered", activeFormulaTasks: [], terminalNotifications: [],
+    } });
+    emit({ type: "operation.failed", payload: {
+      operation: "table.selected", code: "BACKEND_UNAVAILABLE", message: "服务不可用",
+    } });
+    await flushPromises();
+    expect(useTableStore().error).toBe("服务不可用");
+    expect(selected()).toHaveLength(1);
+    wrapper.getComponent(AppToolbar).vm.$emit("refresh");
+    await flushPromises();
+    expect(selected()).toHaveLength(2);
+    expect(posted.some(item => item.type === "table.queryRequested")).toBe(false);
+  });
 
     it.each(["query", "mutation"])("clears only the replaced query error (last failure: %s)", async operation => {
     const { wrapper, posted, emit, columns } = await mountOrdersForRefresh(false);

@@ -1341,21 +1341,28 @@ function onRealtimeRecovered(): void {
   // Each consumer starts independently. The host never waits for these local
   // reads before continuing its realtime stream, and no combined "recovered"
   // acknowledgement is reported back across the bridge.
-  void recoverCurrentTableAndLookups(ticket);
+  startTableLookupRecovery(ticket);
 }
 
-async function recoverCurrentTableAndLookups(ticket: number): Promise<void> {
+// Only a recovery that starts a read can replace a manual refresh. A failed
+// selection or preset may need that refresh to supply the missing schema.
+function startTableLookupRecovery(ticket: number): boolean {
   const collection = workspace.currentTable;
   if (!collection) {
     // There is no rendered table page to reconcile. A later selection follows
     // the normal authoritative table/Relation/Lookup load path.
     if (ticket === recoveryGeneration) recoveryTableLookupDirty = false;
-    return;
+    return false;
   }
   // A real workspace restores its saved query asynchronously. Keep recovery
   // dirty until that notify read is queued, so it cannot cancel our correlated
   // read or make recovery use the pre-restoration filters.
-  if (workspaceSession.hasOpenWorkspace && presetViewController.presentationLoading.value) return;
+  if (workspaceSession.hasOpenWorkspace && presetViewController.presentationLoading.value) return false;
+  void recoverCurrentTableAndLookups(ticket, collection);
+  return true;
+}
+
+async function recoverCurrentTableAndLookups(ticket: number, collection: string): Promise<void> {
   const reloaded = await tableService.reloadCurrentQuery();
   if (ticket !== recoveryGeneration || !recoveryTableLookupDirty || reloaded !== "applied") return;
   // beginContext intentionally clears a relation edit draft. Recovery must
@@ -1375,9 +1382,7 @@ async function recoverCurrentTableAndLookups(ticket: number): Promise<void> {
 
 function resumeDirtyTableLookupRecovery(): boolean {
   if (!recoveryTableLookupDirty || relationLookup.draft || !workspace.currentTable) return false;
-  const ticket = ++recoveryGeneration;
-  void recoverCurrentTableAndLookups(ticket);
-  return true;
+  return startTableLookupRecovery(++recoveryGeneration);
 }
 
 function applyWorkspaceStartupPolicy(): void {
