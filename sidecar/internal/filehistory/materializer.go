@@ -53,14 +53,16 @@ type materializerOperation struct {
 }
 
 type materializedLeaf struct {
+	DocumentID  string
+	RevisionID  string
 	ObjectID    objectrepo.ObjectID
 	ContentHash string
 	Size        int64
 }
 
-// Materializer makes the authoritative effective leaf of every active
-// document visible under files/. Its journal is deliberately independent from
-// the topology head so startup can prove which side of the commit boundary won.
+// Materializer publishes changes to effective leaves under files/.
+// The journal is independent from the topology head so startup can prove
+// which side of the commit boundary won.
 type Materializer struct {
 	filesRoot   string
 	journalRoot string
@@ -279,7 +281,11 @@ func (materializer *Materializer) plan(
 	}
 	for _, relative := range paths {
 		newLeaf, newExists := nextLeaves[relative]
-		if !newExists {
+		// Unchanged leaves may have external edits or removals awaiting
+		// confirmation. Only a publication affecting this path can write it.
+		// A new revision (even the same bytes) still repairs its own target.
+		previous, existed := currentLeaves[relative]
+		if !newExists || (existed && previous == newLeaf) {
 			continue
 		}
 		key, _ := windowsPathKey(relative)
@@ -294,18 +300,15 @@ func (materializer *Materializer) plan(
 				return nil, matchErr
 			}
 			if matches {
-				oldLeaf, oldExists := currentLeaves[relative]
-				if !oldExists || oldLeaf != newLeaf {
-					// Matching disk bytes cannot replace proof of the referenced repository content.
-					reader, err := materializer.repository.Open(ctx, newLeaf.ObjectID)
-					if err != nil {
-						return nil, err
-					}
-					verifyErr := copyAndVerifyContent(io.Discard, reader, newLeaf.Size, newLeaf.ContentHash)
-					closeErr := reader.Close()
-					if err := errors.Join(verifyErr, closeErr); err != nil {
-						return nil, err
-					}
+				// Matching disk bytes cannot replace proof of the referenced repository content.
+				reader, err := materializer.repository.Open(ctx, newLeaf.ObjectID)
+				if err != nil {
+					return nil, err
+				}
+				verifyErr := copyAndVerifyContent(io.Discard, reader, newLeaf.Size, newLeaf.ContentHash)
+				closeErr := reader.Close()
+				if err := errors.Join(verifyErr, closeErr); err != nil {
+					return nil, err
 				}
 				continue
 			}
@@ -382,6 +385,7 @@ func activeLeaves(
 		}
 		seen[key] = struct{}{}
 		result[relative] = materializedLeaf{
+			DocumentID: document.DocumentID, RevisionID: revision.RevisionID,
 			ObjectID: revision.ObjectID, ContentHash: revision.ContentHash,
 			Size: revision.Size,
 		}

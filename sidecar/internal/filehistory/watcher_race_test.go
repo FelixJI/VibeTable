@@ -295,6 +295,93 @@ func TestWatcherImportAtReadBoundary(t *testing.T) {
 	}
 }
 
+// A different file accepted earlier in this scan cannot repair away bytes
+// that still await identification, or resurrect a file awaiting confirmation.
+func TestWatcherSavePreservesOtherExternalChanges(t *testing.T) {
+	for _, tracked := range []bool{false, true} {
+		name := "new"
+		if tracked {
+			name = "tracked"
+		}
+		t.Run(name, func(t *testing.T) {
+			ctx := t.Context()
+			fixture, root, _ := raceSetup(t)
+			const nested = "zzz/a.txt"
+			if err := os.Mkdir(filepath.Join(root, "zzz"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			save := func(path, content string) Document {
+				r, err := fixture.save(ctx, SaveRequest{
+					Token: fixture.token, DocumentID: uuid.NewString(), CreateOnly: true, Path: path,
+					Kind: RevisionFormal, Content: []byte(content),
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				return r.Document
+			}
+			var prior, imported Document
+			if tracked {
+				prior = save("a.txt", "initial")
+			}
+			gone := save("gone.txt", "gone")
+			if err := os.Remove(filepath.Join(root, "gone.txt")); err != nil {
+				t.Fatal(err)
+			}
+			raceWriteDisk(t, root, "solo")
+			seam := &raceSeam{}
+			seam.inject = func() {
+				imported = save(nested, "same")
+				if err := os.WriteFile(filepath.Join(root, "zzz", "a.txt"), []byte("edit"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := raceWatcher(t, fixture, root, seam).Rescan(ctx); err != nil {
+				t.Fatal(err)
+			}
+			assertMaterializedContent(t, root, nested, "edit")
+			if _, err := os.Lstat(filepath.Join(root, "gone.txt")); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("missing file was recreated: %v", err)
+			}
+			assertMaterializedContent(t, root, "a.txt", "solo")
+			if len(fixture.service.List()) != 3 {
+				t.Fatal("expected exactly three documents after the scan")
+			}
+			effective := raceEffective(t, fixture)
+			if effective.Kind != RevisionAutosave || effective.ContentHash != contentHash([]byte("solo")) ||
+				(tracked && (effective.DocumentID != prior.DocumentID || effective.ParentRevisionID == nil ||
+					*effective.ParentRevisionID != prior.EffectiveRevisionID)) ||
+				(!tracked && effective.ParentRevisionID != nil) {
+				t.Fatalf("unexpected ingestion: %#v", effective)
+			}
+			pending := map[string]Document{nested: imported, "gone.txt": gone}
+			for _, event := range seam.events {
+				if event.Path == "a.txt" && event.Mutated && event.Err == nil ||
+					filepath.Base(event.Path) == "zz-oversize.bin" && event.Err != nil {
+					continue
+				}
+				original, ok := pending[event.Path]
+				if !ok || event.Confirmation == nil || event.Mutated || event.Err != nil ||
+					len(event.Confirmation.CandidateDocumentIDs) != 1 ||
+					event.Confirmation.CandidateDocumentIDs[0] != original.DocumentID ||
+					event.Missing != (event.Path == "gone.txt") ||
+					(!event.Missing && (event.ObservedSize != 4 || event.ObservedContentHash != contentHash([]byte("edit")))) {
+					t.Fatalf("wrong confirmation: %#v", event)
+				}
+				doc, err := fixture.service.Inspect(original.DocumentID)
+				if err != nil || doc.RelativePath != event.Path || doc.Status != DocumentActive ||
+					doc.EffectiveRevisionID != original.EffectiveRevisionID || len(doc.Revisions) != 1 {
+					t.Fatalf("unconfirmed history changed: %#v, %v", doc, err)
+				}
+				delete(pending, event.Path)
+			}
+			if len(pending) != 0 {
+				t.Fatalf("missing confirmations: %v", pending)
+			}
+		})
+	}
+}
+
 // A file snapshot taken before a mid-scan formal commit must never replace
 // the racing revision as effective or materialize its stale bytes back over
 // the newly committed content.
