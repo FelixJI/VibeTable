@@ -148,6 +148,9 @@ class RecordDocumentReference(V2Model):
     record_summary: Annotated[str | None, Field(max_length=160)] = Field(
         default=None, exclude_if=lambda value: value is None
     )
+    record_detail: Annotated[str | None, Field(max_length=160)] = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
 
 class RecordDocumentLinkByDocumentRequest(V2Model):
@@ -155,6 +158,12 @@ class RecordDocumentLinkByDocumentRequest(V2Model):
     offset: Annotated[int, Field(ge=0, le=2147483647)]
     limit: Annotated[int, Field(ge=1, le=100)]
     version_scope: Literal["all", "follow", "pinned", None] = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    detail_table_id: Annotated[str | None, Field(min_length=1)] = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    detail_field_id: Annotated[str | None, Field(min_length=1)] = Field(
         default=None, exclude_if=lambda value: value is None
     )
 
@@ -175,6 +184,9 @@ class RecordDocumentLinkByDocumentResult(V2Model):
         default=None, exclude_if=lambda value: value is None
     )
     pinned_record_count: Annotated[int | None, Field(ge=0)] = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    detail_field_name: Annotated[str | None, Field(max_length=256)] = Field(
         default=None, exclude_if=lambda value: value is None
     )
 

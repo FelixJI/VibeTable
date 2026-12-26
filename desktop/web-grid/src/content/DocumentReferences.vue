@@ -5,7 +5,8 @@ import type { RecordDocumentReference } from "@/contracts/generated/workbench";
 import { t } from "@/i18n";
 import type { FileRevisionTreeProjection } from "@/contracts/workspaceV2Bridge";
 import type { DocumentEntry } from "@/stores/documentWorkspaceStore";
-import type { ReferencePageAnchor, ReferenceVersionScope } from "./documentReferenceNavigation";
+import ReferenceDetailPicker from "./ReferenceDetailPicker.vue";
+import type { ReferenceDetail, ReferencePageAnchor, ReferenceVersionScope } from "./documentReferenceNavigation";
 import { referenceImpact, sameReferenceImpact } from "./referenceImpact";
 import { useContentModelService } from "./contentModelService";
 import { hasFollowMimeMismatch, hasRevisionGrant, linkVersions, supportsLinkContent } from "./linkVersions";
@@ -26,9 +27,14 @@ const service = useContentModelService();
 const pageSize = 20;
 const offset = ref(0);
 const versionScope = ref<ReferenceVersionScope>();
-const position = computed(() => versionScope.value
-  ? { offset: offset.value, versionScope: versionScope.value }
-  : { offset: offset.value });
+const detail = shallowRef<ReferenceDetail>();
+const detailName = ref<string | null>(null);
+const choosingDetail = ref(false);
+const position = computed(() => ({
+  offset: offset.value,
+  ...(versionScope.value ? { versionScope: versionScope.value } : {}),
+  ...(detail.value ? { detail: detail.value } : {}),
+}));
 defineExpose({ position });
 const impact = shallowRef<ReturnType<typeof referenceImpact>>(null);
 const scopes = ["all", "follow", "pinned"] as const;
@@ -41,6 +47,12 @@ function selectScope(scope: typeof scopes[number]): void {
 }
 const total = ref(0);
 const items = shallowRef<readonly RecordDocumentReference[]>([]);
+const hasDetailTable = computed(() => items.value.some(item => item.link.tableId === detail.value?.tableId));
+
+function chooseDetail(next?: ReferenceDetail): void {
+  detail.value = next;
+  void readPage(offset.value);
+}
 const versions = computed(() => linkVersions(items.value, () => props.entry ?? undefined, () => props.revisionTree));
 const loading = ref(false);
 const failure = ref<string | null>(null);
@@ -84,6 +96,7 @@ const rows = computed(() => items.value.map(item => {
     tableLabel: table ?? t("recordLinks.referenceTableUnnamed"),
     title: title ?? t("recordLinks.referenceRecordUntitled"),
     summary: summary && summary !== title ? summary : null,
+    showDetail: available && item.link.tableId === detail.value?.tableId && !!detailName.value,
   };
 }));
 
@@ -132,6 +145,8 @@ async function readPage(nextOffset: number, anchor?: ReferencePageAnchor): Promi
   retireOpen();
   loading.value = true;
   expired.value = null;
+  choosingDetail.value = false;
+  detailName.value = null;
   impact.value = null;
   failure.value = null;
   offset.value = nextOffset;
@@ -141,8 +156,10 @@ async function readPage(nextOffset: number, anchor?: ReferencePageAnchor): Promi
   try {
     const documentId = props.documentId;
     const scope = versionScope.value;
+    const selected = detail.value;
     const load = (start: number) => service.listLinksByDocument({
       documentId, offset: start, limit: pageSize, versionScope: scope ?? "all",
+      ...(selected ? { detailTableId: selected.tableId, detailFieldId: selected.fieldId } : {}),
     });
     let page = await load(nextOffset);
     if (request !== generation) return;
@@ -173,6 +190,7 @@ async function readPage(nextOffset: number, anchor?: ReferencePageAnchor): Promi
     impact.value = referenceImpact(page, scope);
     showScopes.value = impact.value !== null;
     items.value = page.items;
+    detailName.value = selected ? displayText(page.detailFieldName) : null;
     total.value = page.total;
     loaded = true;
   } catch (error) {
@@ -229,10 +247,12 @@ watch([() => props.workspaceScope, () => props.documentId, () => props.reference
   if (anchor && anchor !== appliedAnchor && anchor.workspaceScope === props.workspaceScope && anchor.documentId === props.documentId) {
     appliedAnchor = anchor;
     versionScope.value = anchor.versionScope;
+    detail.value = anchor.detail;
     void readPage(anchorOffset(anchor.offset), anchor);
     return;
   }
   versionScope.value = undefined;
+  detail.value = undefined;
   void readPage(0);
 }, { immediate: true });
 onBeforeUnmount(() => { generation += 1; });
@@ -259,9 +279,20 @@ onBeforeUnmount(() => { generation += 1; });
         @click="readPage(Math.max(0, offset - pageSize))">{{ t("recordLinks.previous") }}</NButton>
       <NButton v-if="offset + pageSize < total" size="tiny" data-testid="document-references-next" :disabled="loading"
         @click="readPage(offset + pageSize)">{{ t("recordLinks.next") }}</NButton>
+      <NButton v-if="!loading && items.some(item => item.recordAvailable)" size="tiny" data-testid="reference-choose-detail"
+        :aria-expanded="choosingDetail" @click="choosingDetail = !choosingDetail">
+        {{ t(choosingDetail ? "common.cancel" : detail ? "recordLinks.detail.change" : "recordLinks.detail.choose") }}
+      </NButton>
+      <NButton v-if="detail" size="tiny" quaternary data-testid="reference-clear-detail" :disabled="loading"
+        @click="chooseDetail()">{{ t("recordLinks.detail.clear") }}</NButton>
       <NButton size="tiny" data-testid="document-references-refresh" :disabled="loading" @click="readPage(offset)">{{ t("recordLinks.refresh") }}</NButton>
     </div>
-    <div ref="section" class="reference-list" data-testid="reference-list">
+    <ReferenceDetailPicker v-if="choosingDetail" class="reference-list" :items="items" :selected="detail" @choose="chooseDetail" />
+    <div v-show="!choosingDetail" ref="section" class="reference-list" data-testid="reference-list">
+      <p v-if="detail && !loading && !failure && !detailName && hasDetailTable" role="status" data-testid="reference-detail-unavailable">
+        {{ t("recordLinks.detail.unavailable") }}
+      </p>
+      <p v-else-if="detail && !loading && !failure && total && !hasDetailTable" role="status">{{ t("recordLinks.detail.otherPage") }}</p>
       <p v-if="moved" role="status" class="reference-moved" data-testid="document-reference-moved">{{ t("recordLinks.referenceMoved") }}</p>
       <p v-if="loading" role="status">{{ t("recordLinks.loading") }}</p>
       <p v-else-if="failure" role="alert" data-testid="document-references-error">{{ t("recordLinks.readFailed") }} {{ failure }}</p>
@@ -279,7 +310,12 @@ onBeforeUnmount(() => { generation += 1; });
           :data-mode="row.item.link.revisionId == null ? 'follow' : 'revision'" :data-revision-id="row.item.link.revisionId"
           :aria-current="row.item.link.linkId === currentLinkId ? 'true' : undefined">
           <div class="reference-body">
-            <strong v-if="row.available" class="reference-title" data-testid="document-reference-title">{{ row.title }}</strong>
+            <div v-if="row.available" class="reference-heading">
+              <strong class="reference-title" data-testid="document-reference-title">{{ row.title }}</strong>
+              <small v-if="row.showDetail" class="reference-detail" data-testid="reference-detail-value">
+                {{ detailName }} · {{ displayText(row.item.recordDetail) ?? t("recordLinks.detail.blank") }}
+              </small>
+            </div>
             <strong v-else class="reference-title reference-unavailable" data-testid="document-reference-unavailable">
               {{ t("recordLinks.recordUnavailable") }}
             </strong>
@@ -346,9 +382,11 @@ onBeforeUnmount(() => { generation += 1; });
 .reference-actions { display: grid; flex: none; gap: 5px; margin-top: 1px; }
 .reference-moved { color: var(--vt-color-warning); }
 .reference-body { display: grid; flex: 1 1 auto; gap: 1px; min-width: 0; overflow-wrap: anywhere; }
+.reference-heading { display: flex; align-items: baseline; flex-wrap: wrap; gap: 1px 8px; }
 .reference-title { font-weight: 550; color: var(--vt-fg); }
 .reference-unavailable { font-weight: 500; color: var(--vt-color-danger); }
 .document-references li small { color: var(--vt-fg-secondary); font-size: var(--vt-font-caption); }
+.document-references li .reference-detail { color: var(--vt-fg); font-weight: 500; }
 .document-references .open-failure { color: var(--vt-color-danger); }
 .reference-summary { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
 .reference-identity { margin-top: 2px; font-size: var(--vt-font-caption); color: var(--vt-fg-secondary); }

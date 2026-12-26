@@ -140,6 +140,7 @@ public sealed record RecordDocumentReference
     [JsonPropertyName("tableDisplayName"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? TableDisplayName { get; init; }
     [JsonPropertyName("recordTitle"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? RecordTitle { get; init; }
     [JsonPropertyName("recordSummary"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? RecordSummary { get; init; }
+    [JsonPropertyName("recordDetail"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? RecordDetail { get; init; }
 }
 
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
@@ -149,6 +150,8 @@ public sealed record RecordDocumentLinkByDocumentRequest
     [JsonRequired, JsonPropertyName("offset")] public required long Offset { get; init; }
     [JsonRequired, JsonPropertyName("limit")] public required long Limit { get; init; }
     [JsonPropertyName("versionScope"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? VersionScope { get; init; }
+    [JsonPropertyName("detailTableId"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? DetailTableId { get; init; }
+    [JsonPropertyName("detailFieldId"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? DetailFieldId { get; init; }
 }
 
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
@@ -161,6 +164,7 @@ public sealed record RecordDocumentLinkByDocumentResult
     [JsonPropertyName("pinnedCount"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public long? PinnedCount { get; init; }
     [JsonPropertyName("followRecordCount"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public long? FollowRecordCount { get; init; }
     [JsonPropertyName("pinnedRecordCount"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public long? PinnedRecordCount { get; init; }
+    [JsonPropertyName("detailFieldName"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? DetailFieldName { get; init; }
 }
 
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]

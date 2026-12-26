@@ -210,7 +210,8 @@
           "recordAvailable": {"type": "boolean"},
           "tableDisplayName": {"type": ["string", "null"], "maxLength": 256, "default": null},
           "recordTitle": {"type": ["string", "null"], "maxLength": 160, "default": null},
-          "recordSummary": {"type": ["string", "null"], "maxLength": 160, "default": null}
+          "recordSummary": {"type": ["string", "null"], "maxLength": 160, "default": null},
+          "recordDetail": {"type": ["string", "null"], "maxLength": 160, "default": null}
         }
       },
       "RecordDocumentLinkByDocumentRequest": {
@@ -221,7 +222,9 @@
           "documentId": {"type": "string", "minLength": 1},
           "offset": {"type": "integer", "minimum": 0, "maximum": 2147483647},
           "limit": {"type": "integer", "minimum": 1, "maximum": 100},
-          "versionScope": {"type": ["string", "null"], "enum": ["all", "follow", "pinned", null], "default": null}
+          "versionScope": {"type": ["string", "null"], "enum": ["all", "follow", "pinned", null], "default": null},
+          "detailTableId": {"type": ["string", "null"], "minLength": 1, "default": null},
+          "detailFieldId": {"type": ["string", "null"], "minLength": 1, "default": null}
         }
       },
       "RecordDocumentLinkByDocumentResult": {
@@ -235,7 +238,8 @@
           "followCount": {"type": ["integer", "null"], "minimum": 0, "default": null},
           "pinnedCount": {"type": ["integer", "null"], "minimum": 0, "default": null},
           "followRecordCount": {"type": ["integer", "null"], "minimum": 0, "default": null},
-          "pinnedRecordCount": {"type": ["integer", "null"], "minimum": 0, "default": null}
+          "pinnedRecordCount": {"type": ["integer", "null"], "minimum": 0, "default": null},
+          "detailFieldName": {"type": ["string", "null"], "maxLength": 256, "default": null}
         }
       },
       "RecordDocumentLinkCommitRequest": {
