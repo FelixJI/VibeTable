@@ -225,13 +225,17 @@ export function useTableService(refreshProjection?: (reason: ProjectionRefresh) 
       completeLoad();
     }));
     unsubscribe.push(bridge.on("table.windowLoaded", (payload: TablePage) => {
-      if (payload.table !== workspaceStore.currentTable) return;
+      if (!tableStore.windowLoading || payload.table !== workspaceStore.currentTable) return;
+      // FetchCursor echoes the original selection snapshot. A different
+      // query can have the same revisions and its own pending next window.
+      const current = tableStore.pages[0]?.querySnapshot;
+      if (current && payload.querySnapshot && current.snapshotId !== payload.querySnapshot.snapshotId) return;
       if (!tableStore.appendWindow(payload)) {
         retryStaleSnapshot();
       }
     }));
     unsubscribe.push(bridge.on("operation.failed", (payload) => {
-      if (payload.operation !== "query.cursor") return;
+      if (payload.operation !== "query.cursor" || !tableStore.windowLoading) return;
       tableStore.cancelNextWindow();
       if (payload.code !== "query.cursor_stale") return;
       const table = workspaceStore.currentTable;

@@ -310,6 +310,40 @@ public sealed class GridStateCoordinatorTests
     }
 
     [TestMethod]
+    public async Task RequestNextWindow_SupersededReadCannotBlockOrReleaseTheNextQuery()
+    {
+        var first = new TaskCompletionSource<TablePage>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var current = new TaskCompletionSource<TablePage>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var gateway = new FakeTableRpcGateway
+        {
+            CursorFetchOverride = (cursor, _) => cursor == "all" ? first.Task : current.Task,
+        };
+        var time = new ManualTimeProvider();
+        var coordinator = NewCoordinator(gateway, timeProvider: time);
+        var page = SamplePage("contracts", 501);
+        gateway.CursorOpenResults["contracts"] = page;
+        using var query = JsonDocument.Parse("""{"limit":500}""");
+        using var filtered = JsonDocument.Parse("""{"keyword":"租赁","limit":500}""");
+
+        var opened = coordinator.RequestQueryAsync("contracts", query.RootElement, CancellationToken.None);
+        time.Advance(TimeSpan.FromMilliseconds(GridStateCoordinator.QueryDebounceMs));
+        await opened.WaitAsync(TimeSpan.FromSeconds(2));
+        var oldRead = coordinator.RequestNextWindowAsync("all", CancellationToken.None);
+        var replacement = coordinator.RequestQueryAsync("contracts", filtered.RootElement, CancellationToken.None);
+        time.Advance(TimeSpan.FromMilliseconds(GridStateCoordinator.QueryDebounceMs));
+        await replacement.WaitAsync(TimeSpan.FromSeconds(2));
+        var newRead = coordinator.RequestNextWindowAsync("matching", CancellationToken.None);
+        first.SetResult(page);
+        await Assert.ThrowsAsync<OperationCanceledException>(() => oldRead.WaitAsync(TimeSpan.FromSeconds(2)));
+        var repeated = coordinator.RequestNextWindowAsync("matching", CancellationToken.None);
+        current.SetResult(page);
+
+        Assert.AreSame(page, await newRead.WaitAsync(TimeSpan.FromSeconds(2)));
+        Assert.IsNull(await repeated.WaitAsync(TimeSpan.FromSeconds(2)));
+        CollectionAssert.AreEqual(new[] { "all", "matching" }, gateway.CursorFetchCalls);
+    }
+
+    [TestMethod]
     public void RequestNextWindow_FetchesOpaqueCursorAndEmitsBoundedWindow()
     {
         var gateway = new FakeTableRpcGateway();

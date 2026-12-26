@@ -60,7 +60,9 @@ public sealed class GridStateCoordinator
 
     private QuerySnapshot? _activeSnapshot;
     private int _lastDataRevision;
-    private bool _cursorFetchInFlight;
+    // Only one continuation per query. An old gateway call may still be
+    // unwinding cancellation when the replacement query needs its own page.
+    private int _cursorGeneration;
 
     /// <summary>
     /// Raised when a selection snapshot is produced (after loaded row keys are
@@ -149,27 +151,31 @@ public sealed class GridStateCoordinator
     public async Task<TablePage?> RequestNextWindowAsync(
         string cursor, CancellationToken cancellationToken, bool notifyRecovery = false)
     {
-        if (string.IsNullOrWhiteSpace(cursor) || _cursorFetchInFlight || _queryCts is null)
+        if (!TryStartWindow(cursor, out int generation, out CancellationToken queryToken))
             return null;
-        _cursorFetchInFlight = true;
         using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(
-            _queryCts.Token, cancellationToken);
+            queryToken, cancellationToken);
         var completion = new TaskCompletionSource<TablePage>(
             TaskCreationOptions.RunContinuationsAsynchronously);
         await FetchNextWindowAsync(
-            cursor, _generation, lifetime.Token, completion, notifyRecovery)
+            cursor, generation, lifetime.Token, completion, notifyRecovery)
             .ConfigureAwait(false);
         return await completion.Task.ConfigureAwait(false);
     }
 
     public void RequestNextWindow(string cursor)
     {
-        if (string.IsNullOrWhiteSpace(cursor) || _cursorFetchInFlight || _queryCts is null)
-        {
-            return;
-        }
-        _cursorFetchInFlight = true;
-        _ = FetchNextWindowAsync(cursor, _generation, _queryCts.Token);
+        if (TryStartWindow(cursor, out int generation, out CancellationToken queryToken))
+            _ = FetchNextWindowAsync(cursor, generation, queryToken);
+    }
+
+    private bool TryStartWindow(string cursor, out int generation, out CancellationToken queryToken)
+    {
+        generation = Volatile.Read(ref _generation);
+        queryToken = default;
+        if (string.IsNullOrWhiteSpace(cursor) || _queryCts is not { } query) return false;
+        queryToken = query.Token;
+        return Interlocked.Exchange(ref _cursorGeneration, generation) != generation;
     }
 
     /// <summary>
@@ -433,7 +439,7 @@ public sealed class GridStateCoordinator
         }
         finally
         {
-            _cursorFetchInFlight = false;
+            Interlocked.CompareExchange(ref _cursorGeneration, 0, generation);
         }
     }
 

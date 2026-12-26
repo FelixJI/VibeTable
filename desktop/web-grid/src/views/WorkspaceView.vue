@@ -765,14 +765,17 @@ const referenceRead = shallowRef<{ itemId: string; displaced?: DisplacedPage; wi
 const referenceRestore = shallowRef<{ restoreFrom: DisplacedPage; pending: boolean } | null>(null);
 // An exact query can cancel the preset query before it ever delivers a page.
 // The host sends no cancellation receipt for an uncorrelated notification.
-let ordinaryRequest: { table: string; load: number; page: number } | undefined;
+const ordinaryRequest = shallowRef<{ table: string; load: number; page: number }>();
+const pendingOrdinaryPage = computed(() => {
+  const request = ordinaryRequest.value;
+  return request && request.table === workspace.currentTable
+    && request.load === tableStore.loadGeneration && request.page === tableStore.pageGeneration
+    ? request : undefined;
+});
 function displacedPage(): DisplacedPage | undefined {
   const previous = referenceRestore.value?.restoreFrom ?? referenceRead.value?.displaced;
   if (previous) return previous;
-  if (ordinaryRequest && ordinaryRequest.table === workspace.currentTable
-    && ordinaryRequest.load === tableStore.loadGeneration && ordinaryRequest.page === tableStore.pageGeneration) {
-    return { unconfirmedPage: ordinaryRequest.page };
-  }
+  if (pendingOrdinaryPage.value) return { unconfirmedPage: pendingOrdinaryPage.value.page };
 }
 const retiringPage = computed(() => referenceRestore.value?.restoreFrom
   ?? (referenceRead.value?.withdrawing ? referenceRead.value.displaced : undefined));
@@ -996,9 +999,9 @@ const presetViewController = createPresetViewController({
     authoritativeLookups.recordQuery(query);
     // The first unfiltered preset already matches the host's initial dataset.
     // Clearing a later filter, however, still needs a new authoritative page.
-    const initialDataset = !referenceQueryReady.value && ordinaryRequest?.load !== tableStore.loadGeneration
+    const initialDataset = !referenceQueryReady.value && ordinaryRequest.value?.load !== tableStore.loadGeneration
       && !query.keyword && !query.filters?.length && !query.sorts?.length && !query.groups?.length && !query.summaries?.length;
-    ordinaryRequest = initialDataset ? undefined : { table, load: tableStore.loadGeneration, page: tableStore.pageGeneration };
+    ordinaryRequest.value = initialDataset ? undefined : { table, load: tableStore.loadGeneration, page: tableStore.pageGeneration };
     hostBridge.notify("table.queryRequested", { table, query });
   },
   refreshLookups: () => { void authoritativeLookups.refresh(); },
@@ -1030,7 +1033,8 @@ const visibleRecordColumns = computed(() => {
 });
 const tableGridVisible = computed(() => tableSurfaceVisible.value && activeViewKind.value === "table");
 const recordDocumentsEnabled = computed(() => !!workspace.currentTable && !!recordLinkScope.value
-  && tableGridVisible.value && !tableStore.loading && contentRow.value !== null);
+  && tableGridVisible.value && !tableStore.loading && contentRow.value !== null
+  && (!fileLink.value || !pendingOrdinaryPage.value));
 watch(activeViewKind, kind => {
   if (kind !== "table") clearRecordSelection();
 }, { flush: "sync" });
@@ -1233,6 +1237,7 @@ function onGridSelection(payload: Parameters<typeof onHistorySelection>[0]): voi
   // Column rebuilds can replay the retired one-record window after a
   // failed restore. A replacement row can already be selected meanwhile.
   if (payload.scope !== "table" && retiringLocatedRow.value) return;
+  if (fileLink.value && pendingOrdinaryPage.value && payload.rowKey !== undefined) return;
   if (payload.rowKey !== undefined && retiringRowKey.value === String(payload.rowKey)) return;
   // A deferred layout can invalidate a range even while the grid is hidden.
   if (payload.scope !== "table") {
@@ -1832,7 +1837,7 @@ watch(() => workspace.currentTable, table => {
 }, { flush: "sync" });
 watch(recordLinkScope, () => {
   fileResume.value = null;
-  ordinaryRequest = undefined;
+  ordinaryRequest.value = undefined;
   workspaceSearchNavigation.retire();
   clearReferenceGrid(false);
   if (recordLinkScope.value === null) {
@@ -2324,7 +2329,7 @@ watch([() => ui.activeView, platformViewsHidden], ([view, hidden], [previous]) =
                 @lookup-source="lookupProvenance.dispatch({ type: 'source.navigate', source: $event })"
 				@lookup-source-page="lookupProvenance.dispatch({ type: 'sources.open', page: $event })"
                 @view-query-change="presetViewController.dispatch({ type: 'runtime.changed', query: $event })"
-                @window-boundary="tableService.loadNextWindow"
+                @window-boundary="!pendingOrdinaryPage && tableService.loadNextWindow()"
                 @create-field="workspace.currentTable && fieldSettingsService.openCreate(workspace.currentTable, 'text')"
                 @insert-first-row="requestInsertRow"
               />

@@ -5614,6 +5614,43 @@ describe("WorkspaceView", () => {
     return { wrapper, posted, emit, columns, revision, viewQuery, filters, sorts, schema, present, workspace, documentId };
   }
 
+  it("cannot page or link the previous result while its replacement is pending", async () => {
+    const { wrapper, posted, emit, columns, revision } = await showFileReferences("customers", true, true);
+    await wrapper.get('[data-testid="document-reference-add"]').trigger("click");
+    await flushPromises();
+    const grid = wrapper.getComponent(GridHost);
+    const initial = {
+      table: "customers", columns, revision, rows: [{ rowKey: "old", name: "旧结果" }],
+      offset: 0, limit: 500, totalRows: 1001, mode: "remote" as const,
+      nextCursor: "old-cursor", hasMore: true,
+    };
+    useTableStore().setDatasetReady(initial);
+    posted.length = 0;
+    wrapper.getComponent({ name: "ViewQueryControls" }).vm.$emit("keywordChange", "铺位");
+    await flushPromises();
+    expect(posted.find(item => item.type === "table.queryRequested")?.payload).toMatchObject({
+      query: { keyword: "铺位" },
+    });
+    grid.vm.$emit("windowBoundary");
+    grid.vm.$emit("selectionChange", { scope: "cell", rowKey: "old", field: "name" });
+    await flushPromises();
+    const confirm = wrapper.get('[data-testid="file-record-confirm"]');
+    expect(confirm.attributes("disabled")).toBeDefined();
+    expect(posted.some(item => item.type === "table.cursorRequested")).toBe(false);
+    emit({ type: "table.datasetReady", payload: {
+      ...initial, rows: [{ rowKey: "current", name: "铺位 05" }], nextCursor: "current-cursor",
+    } });
+    await flushPromises();
+    grid.vm.$emit("windowBoundary");
+    grid.vm.$emit("selectionChange", { scope: "cell", rowKey: "current", field: "name" });
+    await flushPromises();
+    expect(posted.filter(item => item.type === "table.cursorRequested").map(item => item.payload))
+      .toEqual([{ cursor: "current-cursor" }]);
+    expect(confirm.attributes("disabled")).toBeUndefined();
+    await confirm.trigger("click");
+    expect(wrapper.getComponent(ContentRecordPanel).props("row")).toMatchObject({ rowKey: "current" });
+  });
+
   it("starts from the one highlighted file after Ctrl toggling a lookalike", async () => {
     const { wrapper, documentId } = await showFileReferences("customers", true, true);
     const files = useDocumentWorkspaceStore();

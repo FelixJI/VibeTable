@@ -867,6 +867,45 @@ describe("tableService realtime product wiring", () => {
     }
   });
 
+  it.each([false, true])("ignores the previous cursor after a same-revision filter (loading next=%s)", next => {
+    const harness = correlatedBridgeHarness();
+    setHostBridgeForTesting(harness.bridge);
+    useWorkspaceStore().selectTable("orders");
+    const table = useTableStore();
+    const initial = { ...dataset(12), querySnapshot: querySnapshot(12), nextCursor: "all", hasMore: true };
+    table.setDatasetReady(initial);
+    const service = useTableService();
+    service.init();
+    try {
+      service.loadNextWindow();
+      const filtered = {
+        ...dataset(12), rows: [{ rowKey: "kept" }], filteredRows: next ? 501 : 1,
+        querySnapshot: { ...querySnapshot(12), snapshotId: "filtered", normalizedQuery: { keyword: "租赁" } },
+        nextCursor: next ? "matching" : null, hasMore: next,
+      };
+      harness.emit("table.datasetReady", filtered);
+      if (next) service.loadNextWindow();
+      harness.emit("table.windowLoaded", { ...initial, rows: [{ rowKey: "excluded" }], nextCursor: "unfiltered-3" });
+      expect(table.allRows).toEqual(filtered.rows);
+      expect(table.nextCursor).toBe(filtered.nextCursor);
+      expect(table.windowLoading).toBe(next);
+      if (next) {
+        harness.emit("table.windowLoaded", {
+          ...filtered, rows: [{ rowKey: "also-kept" }], nextCursor: null, hasMore: false,
+        });
+        expect(table.allRows.map(row => row.rowKey)).toEqual(["kept", "also-kept"]);
+        expect(table.windowLoading).toBe(false);
+      }
+      harness.emit("operation.failed", { operation: "query.cursor", code: "query.cursor_stale" });
+      expect(table.loading).toBe(false);
+      expect(harness.notifications("table.queryRequested")).toEqual([]);
+      expect(harness.notifications("table.selected")).toEqual([]);
+    } finally {
+      service.dispose();
+      harness.stop();
+    }
+  });
+
   it("reopens the current canonical query after query.cursor_stale", () => {
     const harness = bridgeHarness({ action: "none" });
     setHostBridgeForTesting(harness.bridge);
