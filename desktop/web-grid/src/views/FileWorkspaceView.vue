@@ -15,7 +15,7 @@ import type { FileRevisionV2 } from "@/contracts/workspaceV2";
 import { useWorkspaceProtectionStore } from "@/stores/workspaceProtectionStore";
 import { t } from "@/i18n";
 import FileListFilters from "@/components/files/FileListFilters.vue";
-import { useFileTransfers, type Transfer } from "@/composables/useFileTransfers";
+import { MAX_TRANSFER_FILES, useFileTransfers, type Transfer } from "@/composables/useFileTransfers";
 import { formatBytes } from "@/i18n/formatBytes";
 import { formatRevisionTime, revisionLabel } from "@/i18n/formatRevision";
 import { useRevisionTimeFormat } from "@/composables/useSystemTimeZone";
@@ -225,6 +225,7 @@ function retryFailed(): void {
   requestList("retry");
 }
 const selectedCount = computed(() => store.selectedHandles.length);
+const overTransferLimit = computed(() => selectedCount.value > MAX_TRANSFER_FILES);
 const currentRevisionTree = computed(() =>
   store.primaryEntry ? protection.fileTrees[store.primaryEntry.documentId] ?? null : null);
 // Entering history always re-reads the tree while a cached projection may
@@ -367,6 +368,11 @@ function select(index: number, options: { toggle: boolean; range: boolean }): vo
 function selectAllVisible(): void {
   browserReturn = null;
   store.selectAllVisible();
+}
+
+function selectFirstBatch(): void {
+  browserReturn = null;
+  store.keepFirstSelected(MAX_TRANSFER_FILES);
 }
 
 function history(entry: DocumentEntry): void {
@@ -775,10 +781,17 @@ watch(
         </span>
         <span v-if="selectedCount" class="selection-count">{{ t("files.selected", { count: selectedCount }) }}</span>
       </div>
-      <NButton v-if="session.fileHistoryEnabled" size="tiny" :disabled="!session.writable || transferBusy || !selectedCount" @click="transfer('cut')">{{ t("files.transfer.cut") }}</NButton>
-      <NButton size="tiny" :disabled="transferBusy || !selectedCount" @click="transfer('copy')">{{ t("files.transfer.copy") }}</NButton>
+      <NButton v-if="session.fileHistoryEnabled" size="tiny" :disabled="!session.writable || transferBusy || !selectedCount || overTransferLimit" @click="transfer('cut')">{{ t("files.transfer.cut") }}</NButton>
+      <NButton size="tiny" :disabled="transferBusy || !selectedCount || overTransferLimit" @click="transfer('copy')">{{ t("files.transfer.copy") }}</NButton>
       <NButton size="tiny" :disabled="transferBusy" @click="transfer('paste')">{{ t("files.transfer.paste") }}</NButton>
-      <NButton size="tiny" :disabled="transferBusy || !selectedCount" @click="transfer('export')">{{ t("files.transfer.export") }}</NButton>
+      <NButton size="tiny" :disabled="transferBusy || !selectedCount || overTransferLimit" @click="transfer('export')">{{ t("files.transfer.export") }}</NButton>
+      <div v-if="overTransferLimit" class="transfer-limit">
+        <span role="status">{{ t("files.transfer.limit", { limit: MAX_TRANSFER_FILES, excess: selectedCount - MAX_TRANSFER_FILES }) }}</span>
+        <NButton data-testid="file-first-batch" size="tiny" secondary type="primary"
+          :disabled="transferBusy || store.renewingGrants" @click="selectFirstBatch">
+          {{ t("files.transfer.keepFirst", { limit: MAX_TRANSFER_FILES }) }}
+        </NButton>
+      </div>
       <span v-if="folderLoadFailed" role="alert">{{ t("files.folder.loadFailed") }}</span>
       <span role="status">{{ transferMessage }}</span>
       <NButton v-if="cutEntries.length" size="tiny" secondary type="primary" :disabled="transferBusy || !session.writable"
@@ -928,6 +941,7 @@ watch(
 
     <DocumentContextMenu v-if="menu" :entry="menu.entry" :x="menu.x" :y="menu.y"
       :can-rename="!locatingFile && canRename(menu.entry)"
+      :over-transfer-limit="overTransferLimit && store.selectedHandles.includes(menu.entry.entryHandle)"
       @action="(action, entry) => menu && onAction(action, entry)" @close="menu = null" />
     <DocumentMoveDialog v-if="movePlan" :plan="movePlan" :busy="transferBusy" :blocked="store.renewingGrants"
       :error="moveError" :recheck="recheck" @edit="moveError = ''" @cancel="movePlan = null"
@@ -1109,6 +1123,7 @@ watch(
 .destination-folder { max-width: min(240px, 100%); }
 .file-selection-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 7px 16px; background: var(--vt-bg-subtle); border-bottom: 1px solid var(--vt-border); }
 .file-selection-actions span { color: var(--vt-fg-secondary); }
+.transfer-limit { display: flex; flex: 1 0 100%; align-items: center; flex-wrap: wrap; gap: 6px 12px; font-size: var(--vt-font-caption); }
 .file-divider { flex: 0 0 6px; background: var(--vt-bg-subtle); cursor: col-resize; touch-action: none; }
 .file-divider:hover, .file-divider:focus-visible { background: var(--vt-focus-ring); }
 .file-body { position: relative; display: flex; flex: 1; min-height: 0; }

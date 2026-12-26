@@ -213,6 +213,8 @@ export const messages: Record<string, string> = {
   "files.preview.expand": "放大预览",
   "files.preview.excerpt": "仅显示开头的 16,384 个字符。",
   "files.importFolder": "导入文件夹",
+  "files.transfer.limit": "剪切、复制或导出每批最多 {limit} 项。请至少取消选择 {excess} 项。",
+  "files.transfer.keepFirst": "按列表顺序保留已选的前 {limit} 项",
   "files.transfer.copy": "复制",
   "files.transfer.paste": "粘贴",
   "files.transfer.export": "导出到…",

@@ -7,6 +7,8 @@ import { requestWorkspaceV2UiAction } from "@/services/workspaceV2UiPort";
 import { useDocumentWorkspaceStore, type DocumentEntry } from "@/stores/documentWorkspaceStore";
 import { useWorkspaceSessionStore } from "@/stores/workspaceSessionStore";
 
+// DocumentBrowseRequestController.TransferAsync accepts at most 500 handles per request.
+export const MAX_TRANSFER_FILES = 500;
 export type Transfer = "copy" | "cut" | "export" | "paste";
 type Operation = "transfer" | "createFolder" | "rename" | "move";
 
@@ -345,6 +347,7 @@ export function useFileTransfers(blocked: () => boolean) {
     void run(async current => {
       // A failed replacement must never leave an older move armed.
       if (action === "copy" || action === "cut") clearCut();
+      if (handles.length > MAX_TRANSFER_FILES) return;
       if (action === "cut") return requestCut(handles, current);
       const bridge = useHostBridge();
       if (action === "paste" && cutEntries.value.length) {

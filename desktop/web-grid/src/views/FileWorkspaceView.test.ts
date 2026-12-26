@@ -1363,6 +1363,177 @@ describe("FileWorkspaceView", () => {
     },
   );
 
+  async function largeFileSelection() {
+    const session = useWorkspaceSessionStore();
+    session.configureCapabilities(["workspace.session.v2", "fileHistory.tree.v2"]);
+    session.activeWorkspaceId = "11111111-1111-4111-8111-111111111111";
+    session.writable = true;
+    const request = vi.fn().mockResolvedValue({ folders: [] });
+    setWorkspaceV2UiPort({ request });
+    const transfer = vi.spyOn(useHostBridge(), "request").mockResolvedValue({ count: 1 });
+    const store = useDocumentWorkspaceStore();
+    const items = Array.from({ length: 503 }, (_, i) => entry({
+      documentId: "doc-" + i, entryHandle: "h" + i, displayName: "说明.txt", relativePath: i + "/说明.txt",
+      capabilities: ["dragOut", "unlink"], effectiveRevisionId: "rev-" + i,
+    }));
+    store.setEntries(items);
+    const wrapper = mount(FileWorkspaceView, { attachTo: document.body, global: { stubs: { DocumentList: true } } });
+    await flushPromises();
+    const button = (label: string) => wrapper.get(".file-selection-actions").findAll("button")
+      .find(item => item.text() === label)!;
+    const shortcut = (key: string) => wrapper.trigger("keydown", { ctrlKey: true, key });
+    const selectBatch = async () => {
+      // Start at the bottom and leave two gaps. The first selected row is outside the first batch.
+      store.selectAt(502);
+      store.selectAt(500, { toggle: true });
+      store.selectAt(0, { toggle: true, range: true });
+      store.selectAt(1, { toggle: true });
+      await flushPromises();
+      expect(store.selectedHandles).toHaveLength(501);
+    };
+    return { wrapper, store, items, request, transfer, shortcut, button, selectBatch };
+  }
+
+  it("a large transfer keeps a pending cut only until another clipboard action", async () => {
+    const { wrapper, store, transfer, shortcut, request, selectBatch } = await largeFileSelection();
+    try {
+      let finish!: (value: { count: number }) => void;
+      transfer.mockReturnValueOnce(new Promise<{ count: number }>(resolve => { finish = resolve; }));
+      store.selectAt(1);
+      await shortcut("x");
+      await selectBatch();
+      await shortcut("x");
+      finish({ count: 1 });
+      await flushPromises();
+      expect(wrapper.find('[data-testid="file-move-review"]').exists()).toBe(false);
+      expect(wrapper.text()).toContain("重新剪切");
+      await shortcut("v");
+      await flushPromises();
+      expect(transfer.mock.calls.map(([, payload]) => payload)).toEqual([
+        { action: "cut", handles: ["h1"] }, { action: "paste", handles: [], folder: "" },
+      ]);
+      expect(request.mock.calls.some(([q]) => q.method === "fileHistory.organize")).toBe(false);
+    } finally { wrapper.unmount(); }
+  });
+
+  it("a large transfer selection does not prevent pasting the existing cut", async () => {
+    const { wrapper, store, transfer, shortcut, request, selectBatch } = await largeFileSelection();
+    try {
+      store.selectAt(1);
+      await shortcut("x");
+      await flushPromises();
+      await selectBatch();
+      request.mockResolvedValueOnce({ count: 1 });
+      await shortcut("v");
+      await flushPromises();
+      expect(transfer.mock.calls.map(([, payload]) => payload)).toEqual([
+        { action: "cut", handles: ["h1"] }, { action: "checkCut", handles: [] },
+      ]);
+      expect(request).toHaveBeenLastCalledWith({
+        method: "fileHistory.organize",
+        params: { folder: "", entries: [{ documentId: "doc-1", expectedPath: "1/说明.txt", expectedRevisionId: "rev-1" }] },
+      });
+      expect(store.selectedHandles).toHaveLength(501);
+      expect(wrapper.text()).toContain("已移动 1 项");
+    } finally { wrapper.unmount(); }
+  });
+
+  it("a large transfer waits for renewed handles and resets the range anchor", async () => {
+    const { wrapper, store, items, transfer, selectBatch } = await largeFileSelection();
+    try {
+      await selectBatch();
+      const action = wrapper.get('[data-testid="file-first-batch"]');
+      store.renewingGrants = true;
+      await flushPromises();
+      expect(action.attributes("disabled")).toBeDefined();
+      await action.trigger("click");
+      expect(store.selectedHandles).toHaveLength(501);
+      const refreshed = items.map(item => ({ ...item, entryHandle: item.entryHandle + "-new" }));
+      store.setPage(refreshed, "next", 2, false, true);
+      store.renewingGrants = false;
+      await flushPromises();
+      await action.trigger("click");
+      expect(store.selectedHandles).toHaveLength(500);
+      expect(store.selectedHandles.every(handle => handle.endsWith("-new"))).toBe(true);
+      store.setPage([entry({ documentId: "added", displayName: "新页.txt", entryHandle: "fresh" })], null, 2, true);
+      expect(store.selectedHandles).toHaveLength(500);
+      expect(store.selectedHandles).not.toContain("fresh");
+      store.selectAt(2, { range: true });
+      expect(store.selectedHandles).toEqual(["h0-new", "h1-new", "h2-new"]);
+      expect(transfer).not.toHaveBeenCalled();
+    } finally { wrapper.unmount(); }
+  });
+
+  it("offers the first 500 selected files in list order before a large transfer", async () => {
+    const { wrapper, store, items, transfer, button, selectBatch } = await largeFileSelection();
+    try {
+      await selectBatch();
+      const bar = wrapper.get(".file-selection-actions");
+      expect(bar.text()).toContain("已选择 501 项");
+      expect(bar.text()).toContain("最多 500 项");
+      for (const label of ["剪切", "复制", "导出到…"]) expect(button(label).attributes("disabled")).toBeDefined();
+      expect(button("粘贴").attributes("disabled")).toBeUndefined();
+      const shrink = bar.get('[data-testid="file-first-batch"]');
+      expect(shrink.text()).toContain("前 500 项");
+      await shrink.trigger("click");
+      const expected = items.slice(0, 501).filter((_, i) => i !== 1).map(x => x.entryHandle);
+      expect(store.selectedHandles).toEqual(expected);
+      expect(expected).toContain(store.primaryHandle);
+      expect(store.entries).toHaveLength(503);
+      expect(transfer).not.toHaveBeenCalled();
+      expect(bar.text()).not.toContain("最多 500 项");
+      for (const label of ["剪切", "复制", "导出到…"]) expect(button(label).attributes("disabled")).toBeUndefined();
+      transfer.mockResolvedValueOnce({ count: 500 });
+      await button("导出到…").trigger("click");
+      await flushPromises();
+      expect(transfer).toHaveBeenCalledExactlyOnceWith("document.transferRequested", {
+        action: "export", handles: expected, folder: "",
+      });
+    } finally { wrapper.unmount(); }
+  });
+
+  it("limits a large transfer from the context menu only when it targets the selection", async () => {
+    const { wrapper, items, transfer, selectBatch } = await largeFileSelection();
+    try {
+      await selectBatch();
+      for (const index of [2, 1]) {
+        wrapper.getComponent({ name: "DocumentList" }).vm.$emit("context", items[index], { x: 20, y: 20 });
+        await flushPromises();
+        const menu = wrapper.getComponent(DocumentContextMenu);
+        await contextMenuItem("复制").trigger("click");
+        await flushPromises();
+        if (index === 2) {
+          expect(menu.emitted("action")).toBeUndefined();
+          expect(transfer).not.toHaveBeenCalled();
+          menu.vm.$emit("close");
+          await flushPromises();
+        }
+      }
+      expect(transfer).toHaveBeenCalledExactlyOnceWith("document.transferRequested", {
+        action: "copy", handles: ["h1"], folder: "",
+      });
+    } finally { wrapper.unmount(); }
+  });
+
+  it.each(["x", "c"])("a large transfer shortcut (%s) cannot leave a previous cut armed", async key => {
+    const { wrapper, store, transfer, request, shortcut, selectBatch } = await largeFileSelection();
+    try {
+      store.selectAt(1);
+      await shortcut("x");
+      await flushPromises();
+      await selectBatch();
+      expect(wrapper.find('[data-testid="file-move-review"]').exists()).toBe(true);
+      await shortcut(key);
+      await flushPromises();
+      await shortcut("v");
+      await flushPromises();
+      expect(transfer.mock.calls.map(([, payload]) => payload)).toEqual([
+        { action: "cut", handles: ["h1"] }, { action: "paste", handles: [], folder: "" },
+      ]);
+      expect(request.mock.calls.some(([q]) => q.method === "fileHistory.organize")).toBe(false);
+    } finally { wrapper.unmount(); }
+  });
+
   it("does not move an earlier selection after a subsequent cut loses its revision", async () => {
     const session = useWorkspaceSessionStore();
     session.configureCapabilities(["workspace.session.v2", "fileHistory.tree.v2"]);

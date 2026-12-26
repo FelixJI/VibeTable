@@ -213,6 +213,8 @@ export const messages: Record<string, string> = {
   "files.preview.expand": "Expand preview",
   "files.preview.excerpt": "Showing the first 16,384 characters.",
   "files.importFolder": "Import folder",
+  "files.transfer.limit": "Cut, copy or export up to {limit} items at a time. Deselect at least {excess}.",
+  "files.transfer.keepFirst": "Keep the first {limit} selected items in list order",
   "files.transfer.copy": "Copy",
   "files.transfer.paste": "Paste",
   "files.transfer.export": "Export to…",
