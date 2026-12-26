@@ -969,10 +969,24 @@ describe("FileWorkspaceView", () => {
         }
         expect(wrapper.text()).toContain("已导入 1 项");
         expect(importError().text()).toContain("原目录");
+        if (mode !== "unlinked next page") {
+          // Inspect what arrived before choosing the files to retry.
+          await wrapper.findAll("button").find(button => button.text() === "重试")!.trigger("click");
+          expect(postMessage.mock.lastCall![0]).toMatchObject({ type: "document.listRequested", payload: list.payload });
+          await deliverPage();
+          expect(wrapper.text()).not.toContain("列表读取失败");
+          expect(wrapper.text()).toContain("已导入 1 项");
+          expect(importError().text()).toContain("原目录");
+          expect(postMessage.mock.calls.filter(([item]) => item.type === "document.importRequested")).toHaveLength(1);
+        }
         await importError().get("button").trigger("click");
         expect(postMessage.mock.lastCall![0]).toMatchObject({
           type: "document.importRequested", payload: { mode: "folder", folder: "原目录", originId },
         });
+        receive({ data: { type: "document.workspaceChanged", payload: { reason: "import", affectedCount: 1, originId } } });
+        await deliverPage();
+        expect(wrapper.text()).not.toContain("已导入 1 项");
+        expect(wrapper.find(".import-target").exists()).toBe(false);
       } finally {
         wrapper.unmount();
         scope.stop();

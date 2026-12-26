@@ -218,7 +218,8 @@ function retryFailed(): void {
     return renewGrants();
   }
   if (materialTarget.value) return renewGrants(materialTarget.value.documentId, materialTarget.value.revisionId);
-  requestList();
+  // Inspecting a partially imported directory must not dismiss its separate retry.
+  requestList("retry");
 }
 const selectedCount = computed(() => store.selectedHandles.length);
 const currentRevisionTree = computed(() =>
@@ -305,19 +306,22 @@ function currentQuery(cursor: string | null = null): FileDocumentQuery {
   });
 }
 
-function requestList(): void {
+function requestList(reason?: "retry"): void {
   if (locatingMaterial.value) return;
   retireReturn();
   if (props.locatingFile) return exitLocation();
-  loadBrowserPage();
+  loadBrowserPage(reason === "retry");
 }
 
-function loadBrowserPage(): void {
+function loadBrowserPage(keepImportFailure = false): void {
   cancelPendingQuery();
   store.clearSelection();
   store.nextCursor = null;
   // Opening record documents can revoke the previous page of file grants.
-  store.beginLoad({ clearPage: browserReturn === "list" || referenceScope.value !== "all" });
+  store.beginLoad({
+    clearPage: browserReturn === "list" || referenceScope.value !== "all",
+    continueLookup: keepImportFailure,
+  });
   service.list(props.scope, currentQuery());
 }
 
