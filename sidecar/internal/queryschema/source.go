@@ -113,6 +113,15 @@ func (source *Source) DescribeRowLabels(ctx context.Context, app core.App, table
 		labels.Title = resolve(fields.TitleID, false)
 	}
 	labels.Summary = resolve(fields.SummaryID, false)
+	// A temporary choice is narrower than a configured content profile.
+	// Resolve only an exact active plain-text field ID, never a physical alias.
+	if fields.DetailID != "" {
+		if field, ok := table.Field(fields.DetailID); ok && field.Identity.FieldID == fields.DetailID &&
+			field.Lifecycle.State == v2.LifecycleActive && field.LogicalType == v2.LogicalText {
+			labels.Detail = field
+			selected[field.Identity.PhysicalName] = true
+		}
+	}
 	descriptor, _, err := source.describeSelectionTable(ctx, app, tableID, &table, selected)
 	return descriptor, labels, err
 }

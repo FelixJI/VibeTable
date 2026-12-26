@@ -274,6 +274,34 @@ func (s countedContentSource) DescribeQueryTable(ctx context.Context, app core.A
 	return s.contentFixtureSource.DescribeQueryTable(ctx, app, table)
 }
 
+func TestDocumentLinkDetailIsPairedAndClosed(t *testing.T) {
+	const method = "recordDocumentLink.listByDocument"
+	decode := func(fields string) error {
+		_, err := DecodeContentParams(method, json.RawMessage(`{"documentId":"original","offset":0,"limit":20,`+fields+`}`))
+		return err
+	}
+	for _, fields := range []string{
+		`"detailTableId":"cases","detailFieldId":"task"`,
+		`"detailTableId":null,"detailFieldId":null`,
+		`"detailTableId":"cases","detailFieldId":"task","versionScope":"pinned"`,
+	} {
+		if err := decode(fields); err != nil {
+			t.Errorf("rejected %s: %v", fields, err)
+		}
+	}
+	for _, fields := range []string{
+		`"detailFieldId":"task"`, `"detailTableId":"cases"`, `"detailTableId":null`,
+		`"detailTableId":"cases","detailFieldId":null`, `"detailTableId":" ","detailFieldId":"task"`,
+		`"detailTableId":"cases","detailFieldId":2`, `"detailTableId":{},"detailFieldId":"task"`,
+		`"detailTableId":"cases","detailFieldId":"task","extra":false`,
+		`"detailTableId":"cases","detailFieldId":"task","detailFieldId":"other"`,
+	} {
+		if decode(fields) == nil {
+			t.Errorf("accepted %s", fields)
+		}
+	}
+}
+
 func TestDocumentLinkVersionScopeIsClosed(t *testing.T) {
 	const method = "recordDocumentLink.listByDocument"
 	for _, field := range []string{"", `,"versionScope":null`, `,"versionScope":"all"`, `,"versionScope":"follow"`, `,"versionScope":"pinned"`} {

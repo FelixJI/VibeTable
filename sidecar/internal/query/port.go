@@ -605,23 +605,24 @@ func (port *Port) ExistingRowIDs(ctx context.Context, tableID string, rowIDs []s
 // RowLabelProjection describes the only fields eligible for a reference preview.
 // An empty field means no label is available. The primary key is always authoritative.
 type RowLabelProjection struct {
-	TableName      string
-	Title, Summary v2.FieldDefinition
+	TableName              string
+	Title, Summary, Detail v2.FieldDefinition
 }
 
 type RowLabelFields struct {
-	TitleID, SummaryID string
+	TitleID, SummaryID, DetailID string
 }
 
 const RowLabelLimit = 160
 
 type RowLabel struct {
-	Title, Summary string
+	Title, Summary, Detail string
 }
 
 type RowLabels struct {
-	TableName string
-	ByID      map[string]RowLabel
+	TableName       string
+	DetailFieldName string
+	ByID            map[string]RowLabel
 }
 
 // ReadRowLabels reads labels and availability in the caller's transaction. nil
@@ -661,7 +662,7 @@ func (port *Port) ReadRowLabels(ctx context.Context, tableID string, rowIDs []st
 	presence := descriptor.PresenceFields
 	descriptor.PresenceFields = map[string]string{}
 	columns := []string{quote(primaryKey)}
-	for _, field := range []v2.FieldDefinition{labels.Title, labels.Summary} {
+	for _, field := range []v2.FieldDefinition{labels.Title, labels.Summary, labels.Detail} {
 		name := field.Identity.PhysicalName
 		if name == "" || slices.Contains(descriptor.ProjectionFields, name) {
 			continue
@@ -697,11 +698,12 @@ func (port *Port) ReadRowLabels(ctx context.Context, tableID string, rowIDs []st
 	if err != nil {
 		return RowLabels{}, err
 	}
-	result := RowLabels{TableName: labels.TableName, ByID: make(map[string]RowLabel, len(rows))}
+	result := RowLabels{TableName: labels.TableName, DetailFieldName: labels.Detail.DisplayName, ByID: make(map[string]RowLabel, len(rows))}
 	for _, row := range rows {
 		result.ByID[fmt.Sprint(row[primaryKey])] = RowLabel{
 			Title:   labelValue(row, labels.Title),
 			Summary: labelValue(row, labels.Summary),
+			Detail:  labelValue(row, labels.Detail),
 		}
 	}
 	return result, nil
