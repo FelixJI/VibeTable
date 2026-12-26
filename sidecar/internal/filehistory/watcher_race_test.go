@@ -212,6 +212,89 @@ func TestWatcherStableReadCancellation(t *testing.T) {
 	})
 }
 
+// Both names are imported with the same bytes during one scan. The root
+// file was read before publication; the subdirectory is enumerated after it.
+func TestWatcherImportAtReadBoundary(t *testing.T) {
+	for _, edit := range []bool{false, true} {
+		name := "unchanged"
+		if edit {
+			name = "edited after import"
+		}
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			fixture, root, _ := raceSetup(t)
+			raceWriteDisk(t, root, "same")
+			if err := os.Mkdir(filepath.Join(root, "zzz"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			const nested = "zzz/a.txt"
+			target := filepath.Join(root, filepath.FromSlash(nested))
+			expected := "same"
+			imports := map[string]Document{}
+			seam := &raceSeam{}
+			seam.inject = func() {
+				if err := os.Rename(filepath.Join(root, "a.txt"), filepath.Join(filepath.Dir(root), "outside.txt")); err != nil {
+					t.Fatal(err)
+				}
+				for _, path := range []string{"a.txt", nested} {
+					result, err := fixture.save(ctx, SaveRequest{
+						Token: fixture.token, DocumentID: uuid.NewString(), CreateOnly: true,
+						Path: path, Kind: RevisionFormal, Content: []byte("same"),
+					})
+					if err != nil {
+						t.Fatal(err)
+					}
+					imports[path] = result.Document
+				}
+				if edit {
+					expected = "edit"
+					if err := os.WriteFile(target, []byte(expected), 0o600); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			watcher := raceWatcher(t, fixture, root, seam)
+			if err := watcher.Rescan(ctx); err != nil {
+				t.Fatal(err)
+			}
+			documents := fixture.service.List()
+			if !seam.fired || len(documents) != 2 || raceReadDisk(t, root) != "same" {
+				t.Fatalf("expected both imports, got %#v", documents)
+			}
+			for _, document := range documents {
+				original := imports[document.RelativePath]
+				if document.DocumentID != original.DocumentID || len(document.Revisions) != 1 ||
+					document.EffectiveRevisionID != original.EffectiveRevisionID {
+					t.Fatalf("scan changed the import: %#v", document)
+				}
+			}
+			if data, err := os.ReadFile(target); err != nil || string(data) != expected {
+				t.Fatalf("nested bytes = %q, err = %v", data, err)
+			}
+			want := map[string]string{"a.txt": "same"}
+			if edit {
+				want[nested] = expected
+			}
+			for _, event := range seam.events {
+				if filepath.Base(event.Path) == "zz-oversize.bin" && event.Err != nil {
+					continue
+				}
+				content, needed := want[event.Path]
+				if !needed || event.Err != nil || event.Mutated || event.Missing || event.Confirmation == nil ||
+					len(event.Confirmation.CandidateDocumentIDs) != 1 ||
+					event.Confirmation.CandidateDocumentIDs[0] != imports[event.Path].DocumentID ||
+					event.ObservedContentHash != contentHash([]byte(content)) {
+					t.Fatalf("unexpected scan event for %q: %#v", event.Path, event)
+				}
+				delete(want, event.Path)
+			}
+			if len(want) != 0 {
+				t.Fatalf("missing identity confirmation for %v", want)
+			}
+		})
+	}
+}
+
 // A file snapshot taken before a mid-scan formal commit must never replace
 // the racing revision as effective or materialize its stale bytes back over
 // the newly committed content.

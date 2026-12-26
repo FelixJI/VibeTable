@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/fsnotify/fsnotify"
+	"github.com/vibetable/vibetable/sidecar/internal/objectrepo"
 	"github.com/vibetable/vibetable/sidecar/internal/writecoordinator"
 )
 
@@ -239,10 +240,6 @@ func (watcher *Watcher) rescan(ctx context.Context, logger *slog.Logger) error {
 	// Capture the CAS basis before reading bytes so a newer revision cannot
 	// authorize a stale snapshot.
 	documents := watcher.ingestor.service.List()
-	onDisk, err := watcher.scanStableFiles(ctx)
-	if err != nil {
-		return err
-	}
 	activeByPath := make(map[string]Document, len(documents))
 	for _, document := range documents {
 		if document.Status == DocumentActive {
@@ -255,6 +252,10 @@ func (watcher *Watcher) rescan(ctx context.Context, logger *slog.Logger) error {
 			}
 			activeByPath[key] = document
 		}
+	}
+	onDisk, err := watcher.scanStableFiles(ctx, activeByPath)
+	if err != nil {
+		return err
 	}
 	paths := make([]string, 0, len(onDisk))
 	for relative := range onDisk {
@@ -277,12 +278,7 @@ func (watcher *Watcher) rescan(ctx context.Context, logger *slog.Logger) error {
 		document, tracked := activeByPath[key]
 		if tracked {
 			delete(activeByPath, key)
-			effective := revisionByID(
-				document, document.EffectiveRevisionID,
-			)
-			if effective != nil &&
-				effective.ContentHash == contentHash(content) &&
-				effective.Size == int64(len(content)) {
+			if matchesEffectiveContent(document, content) {
 				continue
 			}
 		}
@@ -364,12 +360,42 @@ func (watcher *Watcher) ReadStable(
 	if _, err := safeLstat(target, watcher.filesRoot); err != nil {
 		return nil, err
 	}
-	return watcher.stableRead(ctx, target)
+	return watcher.stableRead(ctx, target, nil)
+}
+
+// publishedFiles is private to one walk. Look only at the head seen while
+// reading a previously untracked file, never a later head from reconciliation.
+// Committed documents have unique paths (validatePaths). Use the exact spelling
+// here so an alias cannot suppress a real external identity conflict.
+type publishedFiles struct {
+	root   objectrepo.ManifestID
+	byPath map[string]Document
+}
+
+func (files *publishedFiles) refreshLocked(service *Service) {
+	if files.root == service.root {
+		return
+	}
+	files.root = service.root
+	files.byPath = make(map[string]Document, len(service.documents))
+	for _, document := range service.documents {
+		if document.Status == DocumentActive {
+			files.byPath[document.RelativePath] = document
+		}
+	}
+}
+
+func matchesEffectiveContent(document Document, content []byte) bool {
+	effective := revisionByID(document, document.EffectiveRevisionID)
+	return effective != nil && effective.Size == int64(len(content)) &&
+		effective.ContentHash == contentHash(content)
 }
 
 func (watcher *Watcher) scanStableFiles(
 	ctx context.Context,
+	activeByPath map[string]Document,
 ) (map[string][]byte, error) {
+	var published publishedFiles
 	result := map[string][]byte{}
 	err := filepath.WalkDir(watcher.filesRoot, func(
 		path string,
@@ -425,9 +451,23 @@ func (watcher *Watcher) scanStableFiles(
 			})
 			return nil
 		}
-		content, err := watcher.stableRead(ctx, path)
+		key, err := windowsPathKey(relative)
+		if err != nil {
+			return err
+		}
+		var atRead *publishedFiles
+		if _, tracked := activeByPath[key]; !tracked {
+			atRead = &published
+		}
+		content, err := watcher.stableRead(ctx, path, atRead)
 		if err != nil {
 			watcher.emit(WatchEvent{Path: relative, Err: err})
+			return nil
+		}
+		// A successful import can materialize a new file after List but
+		// before this read. Only its unchanged publication is a no-op.
+		// Never use that identity to authorize a write or clear a pending event.
+		if atRead != nil && matchesEffectiveContent(atRead.byPath[relative], content) {
 			return nil
 		}
 		result[relative] = content
@@ -439,6 +479,7 @@ func (watcher *Watcher) scanStableFiles(
 func (watcher *Watcher) stableRead(
 	ctx context.Context,
 	path string,
+	atRead *publishedFiles,
 ) ([]byte, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -452,6 +493,9 @@ func (watcher *Watcher) stableRead(
 	defer watcher.ingestor.service.mu.RUnlock()
 	if err := ctx.Err(); err != nil {
 		return nil, err
+	}
+	if atRead != nil {
+		atRead.refreshLocked(watcher.ingestor.service)
 	}
 	for attempt := 0; attempt < 3; attempt++ {
 		before, err := os.Stat(path)
