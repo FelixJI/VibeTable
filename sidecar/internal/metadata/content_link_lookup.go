@@ -21,6 +21,14 @@ const documentLinksOrder = ` ORDER BY logical_id LIMIT {:limit} OFFSET {:offset}
 const documentLinksPage = `SELECT payload_json` + documentLinksWhere + documentLinksOrder
 const linkRevisionSQL = `COALESCE(json_extract(payload_json, '$.revisionId'), json_extract(payload_json, '$.revision_id'))`
 
+// A damaged row with two identities is only visible under the first in
+// documentLinksWhere. Check the other via the partial index in 2026122601.
+const ambiguousLegacyDocument = `EXISTS (
+		SELECT 1 FROM vibetable_record_document_links
+		WHERE CASE WHEN json_valid(payload_json) THEN json_type(payload_json, '$.documentId') IS NOT NULL AND json_type(payload_json, '$.document_id') IS NOT NULL END
+			AND json_extract(payload_json, '$.document_id') = {:documentId}
+	)`
+
 // Group on both stable keys before counting. A record with several roles can
 // belong to both scopes, even if the record itself is no longer available.
 // Check the keys and pinned revision before filtering out any damaged links.
@@ -43,7 +51,7 @@ const documentLinkImpact = `WITH links AS (
 )
 SELECT COUNT(*), COALESCE(SUM(following), 0), COALESCE(SUM(pinned), 0),
 	COUNT(*) FILTER (WHERE following > 0), COUNT(*) FILTER (WHERE pinned > 0),
-	COUNT(*) FILTER (WHERE invalid)
+	COUNT(*) FILTER (WHERE invalid) OR ` + ambiguousLegacyDocument + `
 FROM by_record`
 
 // The same lower-case revision grammar as contentDocumentID, for SQLite GLOB.

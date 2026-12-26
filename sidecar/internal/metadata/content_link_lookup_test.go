@@ -390,8 +390,37 @@ func TestContentLinksByDocumentBatchesStablePagesAndKeepsMissingRecords(t *testi
 	plan = nil
 	err = pb.DB().NewQuery(`EXPLAIN QUERY PLAN ` + documentLinkImpact).
 		Bind(dbx.Params{"documentId": base.DocumentId, "revisionPattern": revisionPattern}).All(&plan)
-	if err != nil || !strings.Contains(fmt.Sprint(plan), "USING INDEX idx_record_document_links_document") {
+	if err != nil || !strings.Contains(fmt.Sprint(plan), "USING INDEX idx_record_document_links_document") ||
+		!strings.Contains(fmt.Sprint(plan), "USING INDEX idx_record_document_links_ambiguous") ||
+		strings.Contains(fmt.Sprint(plan), "SCAN vibetable_record_document_links") {
 		t.Fatalf("impact summary scanned unrelated documents: %+v, %v", plan, err)
+	}
+}
+
+func TestImpactRejectsBothSidesOfAmbiguousDocumentIdentity(t *testing.T) {
+	pb, service := contentFixture(t)
+	const legacy = "77777777-7777-4777-8777-777777777777"
+	const current = "88888888-8888-4888-8888-888888888888"
+	seedLegacyLink(t, pb, "old", fmt.Sprintf(`{"contract_version":"1.0","link_id":"old","table_id":"articles","record_id":"removed","document_id":%q,"documentId":%q,"role":"source","order":0}`, legacy, current))
+	scope := "all"
+	for _, document := range []string{legacy, current} {
+		t.Run(document, func(t *testing.T) {
+			_, err := service.ListLinksByDocument(t.Context(), workbench.RecordDocumentLinkByDocumentRequest{
+				DocumentId: document, Limit: 1, VersionScope: &scope,
+			})
+			assertContentCode(t, err, "record_document_link.read_failed")
+		})
+	}
+	// An ambiguous link must not invalidate an unrelated document.
+	created, err := service.CommitLink(t.Context(), contentLinkRequest())
+	if err != nil {
+		t.Fatal(err)
+	}
+	page, err := service.ListLinksByDocument(t.Context(), workbench.RecordDocumentLinkByDocumentRequest{
+		DocumentId: created.Link.DocumentId, Limit: 1, VersionScope: &scope,
+	})
+	if err != nil || page.Total != 1 || len(page.Items) != 1 || page.Items[0].Link.LinkId != created.Link.LinkId {
+		t.Fatalf("unrelated document: %+v, %v", page, err)
 	}
 }
 
