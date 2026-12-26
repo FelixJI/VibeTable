@@ -110,17 +110,7 @@ internal static class ProductDataRpcRegistry
             && HasExactProperties(p, "tableId", "recordId")
             && HasStrings(p, "tableId", "recordId"),
             (g, p, t) => g.ListRecordDocumentLinksAsync(p, t)),
-        new("recordDocumentLink.listByDocument", p => Safe(p)
-            && (p.TryGetProperty("versionScope", out var scope)
-                ? HasExactProperties(p, "documentId", "offset", "limit", "versionScope")
-                    && (scope.ValueKind == JsonValueKind.Null
-                        || scope.ValueKind == JsonValueKind.String && scope.GetString() is "all" or "follow" or "pinned")
-                : HasExactProperties(p, "documentId", "offset", "limit"))
-            && HasStrings(p, "documentId")
-            && p.GetProperty("offset") is { ValueKind: JsonValueKind.Number } offset
-            && offset.TryGetInt32(out int start) && start >= 0
-            && p.GetProperty("limit") is { ValueKind: JsonValueKind.Number } limit
-            && limit.TryGetInt32(out int count) && count is >= 1 and <= 100,
+        new("recordDocumentLink.listByDocument", IsDocumentReferencePage,
             (g, p, t) => g.ListRecordDocumentLinksByDocumentAsync(p, t)),
         new("recordDocumentLink.commit", p => Safe(p)
             && HasExactProperties(p, "link", "expectedRevision", "idempotencyKey")
@@ -270,6 +260,35 @@ internal static class ProductDataRpcRegistry
     internal static bool Contains(string type) => type is not null && ByType.ContainsKey(type);
     internal static bool TryGet(string type, out ProductDataRpcEndpoint endpoint)
         => ByType.TryGetValue(type, out endpoint!);
+
+    private static bool IsDocumentReferencePage(JsonElement payload)
+    {
+        if (!Safe(payload) || !HasString(payload, "documentId")
+            || !payload.TryGetProperty("offset", out var offset) || offset.ValueKind != JsonValueKind.Number
+            || !offset.TryGetInt32(out int start) || start < 0
+            || !payload.TryGetProperty("limit", out var limit) || limit.ValueKind != JsonValueKind.Number
+            || !limit.TryGetInt32(out int count) || count is < 1 or > 100)
+        {
+            return false;
+        }
+        int size = 3;
+        if (payload.TryGetProperty("versionScope", out var scope))
+        {
+            if (scope.ValueKind != JsonValueKind.Null
+                && (scope.ValueKind != JsonValueKind.String || scope.GetString() is not ("all" or "follow" or "pinned")))
+            {
+                return false;
+            }
+            size++;
+        }
+        if (payload.TryGetProperty("detailTableId", out _) || payload.TryGetProperty("detailFieldId", out _))
+        {
+            if (!HasPairedNullableStrings(payload, "detailTableId", "detailFieldId")) return false;
+            size += 2;
+        }
+        // Every counted key was required above. Reject extra or duplicate keys as well.
+        return payload.EnumerateObject().Count() == size;
+    }
 
     private static bool Safe(JsonElement payload)
     {

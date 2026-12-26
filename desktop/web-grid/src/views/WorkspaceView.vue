@@ -1918,7 +1918,9 @@ function finishFileLink(saved?: RecordDocumentLinkSnapshot): void {
   // A newly saved use may belong outside the list the reader left.
   const { versionScope, documentId, workspaceScope } = origin.page;
   const mode = saved?.link.revisionId == null ? "follow" : "pinned";
-  const page = versionScope && mode !== versionScope ? { documentId, workspaceScope, offset: 0 } : origin.page;
+  const page = versionScope && mode !== versionScope
+    ? { documentId, workspaceScope, offset: 0, ...(origin.page.detail ? { detail: origin.page.detail } : {}) }
+    : origin.page;
   resumeFile(saved
     ? { ...origin, page: {
       ...page, linkId: saved.link.linkId, tableId: saved.link.tableId,

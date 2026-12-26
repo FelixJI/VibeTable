@@ -103,6 +103,7 @@ export interface RecordDocumentReference {
   readonly tableDisplayName?: string | null;
   readonly recordTitle?: string | null;
   readonly recordSummary?: string | null;
+  readonly recordDetail?: string | null;
 }
 
 export interface RecordDocumentLinkByDocumentRequest {
@@ -110,6 +111,8 @@ export interface RecordDocumentLinkByDocumentRequest {
   readonly offset: number;
   readonly limit: number;
   readonly versionScope?: "all" | "follow" | "pinned" | null;
+  readonly detailTableId?: string | null;
+  readonly detailFieldId?: string | null;
 }
 
 export interface RecordDocumentLinkByDocumentResult {
@@ -120,6 +123,7 @@ export interface RecordDocumentLinkByDocumentResult {
   readonly pinnedCount?: number | null;
   readonly followRecordCount?: number | null;
   readonly pinnedRecordCount?: number | null;
+  readonly detailFieldName?: string | null;
 }
 
 export interface RecordDocumentLinkCommitRequest {

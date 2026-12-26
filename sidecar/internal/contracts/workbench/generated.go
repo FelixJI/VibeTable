@@ -104,13 +104,16 @@ type RecordDocumentReference struct {
 	TableDisplayName *string            `json:"tableDisplayName,omitempty"`
 	RecordTitle      *string            `json:"recordTitle,omitempty"`
 	RecordSummary    *string            `json:"recordSummary,omitempty"`
+	RecordDetail     *string            `json:"recordDetail,omitempty"`
 }
 
 type RecordDocumentLinkByDocumentRequest struct {
-	DocumentId   string  `json:"documentId"`
-	Offset       int64   `json:"offset"`
-	Limit        int64   `json:"limit"`
-	VersionScope *string `json:"versionScope,omitempty"`
+	DocumentId    string  `json:"documentId"`
+	Offset        int64   `json:"offset"`
+	Limit         int64   `json:"limit"`
+	VersionScope  *string `json:"versionScope,omitempty"`
+	DetailTableId *string `json:"detailTableId,omitempty"`
+	DetailFieldId *string `json:"detailFieldId,omitempty"`
 }
 
 type RecordDocumentLinkByDocumentResult struct {
@@ -121,6 +124,7 @@ type RecordDocumentLinkByDocumentResult struct {
 	PinnedCount       *int64                    `json:"pinnedCount,omitempty"`
 	FollowRecordCount *int64                    `json:"followRecordCount,omitempty"`
 	PinnedRecordCount *int64                    `json:"pinnedRecordCount,omitempty"`
+	DetailFieldName   *string                   `json:"detailFieldName,omitempty"`
 }
 
 type RecordDocumentLinkCommitRequest struct {
