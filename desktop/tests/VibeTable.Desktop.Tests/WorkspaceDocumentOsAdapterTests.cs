@@ -1055,9 +1055,12 @@ public sealed partial class WorkspaceDocumentOsAdapterTests
     }
 
     [STATestMethod(UseSTASynchronizationContext = true)]
-    [DataRow(false)]
-    [DataRow(true)]
-    public async Task QueuedListEntersTheGatewayBeforeTheNextVersionTreeRead(bool recover)
+    [DataRow(false, false)]
+    [DataRow(true, false)]
+    [DataRow(true, true)]
+    public async Task QueuedListEntersTheGatewayBeforeTheNextVersionTreeRead(
+        bool recover,
+        bool waitForReplacement)
     {
         using var directory = new TemporaryDirectory();
         var ui = SynchronizationContext.Current;
@@ -1091,7 +1094,10 @@ public sealed partial class WorkspaceDocumentOsAdapterTests
         var tree = new TaskCompletionSource<Task<WorkspaceV2ForwardResult>>(TaskCreationOptions.RunContinuationsAsynchronously);
         using var retired = Gateway(new AsyncRecordingHandler(async (_, token) =>
         {
-            await release.Task.WaitAsync(token);
+            // Fail inline to make DispatchAsync wait for a replacement,
+            // or fail after SetWorkspace to exercise immediate recovery.
+            if (!waitForReplacement)
+                await release.Task.WaitAsync(token);
             throw new HttpRequestException("retired generation");
         }));
         using var previous = Adapter(directory.Path, retired, [WorkspaceDocumentOsAdapter.QueryDocumentsMethod]);
@@ -1116,6 +1122,7 @@ public sealed partial class WorkspaceDocumentOsAdapterTests
         };
         Task second = controller.DispatchAsync(Request("document.listRequested", "queued",
             """{"authority":"workspace","scope":{"kind":"global"}}""", WorkspaceScope()));
+        Assert.IsFalse(second.IsCompleted);
         if (recover) controller.SetWorkspace(adapter);
         release.SetResult();
         await first.WaitAsync(timeout);
