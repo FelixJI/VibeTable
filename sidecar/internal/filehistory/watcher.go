@@ -302,7 +302,7 @@ func (watcher *Watcher) rescan(ctx context.Context, logger *slog.Logger) error {
 			// gained a tracked identity while the scan was running.
 			change.DocumentID = watcher.ingestor.newID()
 		}
-		result, err := watcher.ingestor.Ingest(ctx, change)
+		result, err := watcher.ingestor.ingest(ctx, change, observeFile)
 		if err != nil {
 			watcher.emit(WatchEvent{Path: relative, Err: err})
 			continue

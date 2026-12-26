@@ -113,9 +113,21 @@ func (materializer *Materializer) PrepareAndApply(
 	if materializer == nil {
 		return nil
 	}
-	operations, err := materializer.plan(ctx, current, next)
+	return materializer.prepareLeaves(ctx, intent, current, next, reconcileFiles)
+}
+
+func (materializer *Materializer) prepareLeaves(
+	ctx context.Context,
+	intent writecoordinator.WriteIntent,
+	current, next map[string]Document,
+	mode materializationMode,
+) error {
+	operations, err := materializer.plan(ctx, current, next, mode)
 	if err != nil {
 		return err
+	}
+	if mode == observeFile && len(operations) != 0 {
+		return ErrStateCorrupt
 	}
 	return materializer.prepare(ctx, intent, operations)
 }
@@ -248,6 +260,7 @@ func (materializer *Materializer) plan(
 	ctx context.Context,
 	current map[string]Document,
 	next map[string]Document,
+	mode materializationMode,
 ) ([]materializerOperation, error) {
 	currentLeaves, err := activeLeaves(current)
 	if err != nil {
@@ -299,8 +312,10 @@ func (materializer *Materializer) plan(
 			if matchErr != nil {
 				return nil, matchErr
 			}
-			if matches {
-				// Matching disk bytes cannot replace proof of the referenced repository content.
+			// A scan records an observation. Even if a newer edit or removal
+			// raced it, verify the captured object and never write it back.
+			if matches || mode == observeFile {
+				// Disk bytes cannot replace proof of the referenced repository content.
 				reader, err := materializer.repository.Open(ctx, newLeaf.ObjectID)
 				if err != nil {
 					return nil, err

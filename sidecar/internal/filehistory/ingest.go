@@ -204,6 +204,14 @@ func (ingestor *Ingestor) Ingest(
 	ctx context.Context,
 	change ExternalChange,
 ) (IngestResult, error) {
+	return ingestor.ingest(ctx, change, reconcileFiles)
+}
+
+func (ingestor *Ingestor) ingest(
+	ctx context.Context,
+	change ExternalChange,
+	mode materializationMode,
+) (IngestResult, error) {
 	if ingestor == nil || ingestor.service == nil ||
 		(change.Kind != ExternalStableSave &&
 			change.Kind != ExternalRename &&
@@ -263,7 +271,7 @@ func (ingestor *Ingestor) Ingest(
 			}
 			expected = stringPointer(document.EffectiveRevisionID)
 		}
-		result, err := ingestor.service.Save(ctx, SaveRequest{
+		result, err := ingestor.service.save(ctx, SaveRequest{
 			Token: change.Token, DocumentID: documentID,
 			Path:                      change.TargetPath,
 			ExpectedEffectiveRevision: expected,
@@ -272,7 +280,7 @@ func (ingestor *Ingestor) Ingest(
 			CreatedBy: change.CreatedBy,
 			DeviceID:  change.DeviceID,
 			Comment:   change.Comment,
-		})
+		}, mode)
 		if err != nil {
 			return IngestResult{}, err
 		}

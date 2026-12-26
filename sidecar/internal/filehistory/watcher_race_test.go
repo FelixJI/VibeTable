@@ -505,13 +505,70 @@ func TestWatcherRescanStillAutosavesTrueExternalChanges(t *testing.T) {
 	}
 }
 
-// The watcher snapshot is stale relative to a further mid-scan disk write;
-// the ingest of the stale bytes enters commit and its materializer apply
-// has already staged a transaction when the operation-receipt builder
-// (existing ctx seam) makes the publication fail. The failed ingest must
-// keep the old head, the old effective revision, and materialization
-// consistent with the last external bytes, and a follow-up rescan must
-// autosave the real external content.
+// The first stable observation remains history, never an instruction to
+// rewrite a later external edit or to recreate a subsequently removed file.
+func TestWatcherPreservesNewerDiskSave(t *testing.T) {
+	for _, removed := range []bool{false, true} {
+		name := "second save"
+		if removed {
+			name = "removed"
+		}
+		t.Run(name, func(t *testing.T) {
+			fixture, root, _ := raceSetup(t)
+			first := raceSaveFormal(t, fixture, uuid.NewString(), "orig")
+			raceWriteDisk(t, root, "ext1")
+			seam := &raceSeam{inject: func() {
+				if removed {
+					if err := os.Remove(filepath.Join(root, "a.txt")); err != nil {
+						t.Fatal(err)
+					}
+				} else {
+					raceWriteDisk(t, root, "ext2")
+				}
+			}}
+			watcher := raceWatcher(t, fixture, root, seam)
+			if err := watcher.Rescan(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			effective := raceEffective(t, fixture)
+			if effective.ContentHash != contentHash([]byte("ext1")) || effective.ParentRevisionID == nil || *effective.ParentRevisionID != first.RevisionID {
+				t.Fatalf("missing stable observation: %#v", effective)
+			}
+			if removed {
+				if _, err := os.Lstat(filepath.Join(root, "a.txt")); !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("removed file was recreated: %v", err)
+				}
+			} else {
+				assertMaterializedContent(t, root, "a.txt", "ext2")
+			}
+			seam.events = nil
+			if err := watcher.Rescan(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			latest := raceEffective(t, fixture)
+			if removed {
+				for _, event := range seam.events {
+					if event.Path == "a.txt" && event.Missing && event.Confirmation != nil &&
+						len(event.Confirmation.CandidateDocumentIDs) == 1 &&
+						event.Confirmation.CandidateDocumentIDs[0] == first.DocumentID &&
+						latest.RevisionID == effective.RevisionID {
+						return
+					}
+				}
+				t.Fatalf("missing change not confirmed: %#v", seam.events)
+			}
+			if latest.DocumentID != first.DocumentID || latest.ContentHash != contentHash([]byte("ext2")) ||
+				latest.ParentRevisionID == nil || *latest.ParentRevisionID != effective.RevisionID {
+				t.Fatalf("latest external edit lost: %#v", latest)
+			}
+			assertMaterializedContent(t, root, "a.txt", "ext2")
+		})
+	}
+}
+
+// A rejected receipt must leave the old head and the newest disk bytes
+// intact. The next scan should recover that newer edit, without requiring
+// the watcher to reinstall an earlier observation first.
 func TestWatcherIngestRollbackKeepsOldRootAndMaterializationConsistent(
 	t *testing.T,
 ) {
@@ -542,6 +599,9 @@ func TestWatcherIngestRollbackKeepsOldRootAndMaterializationConsistent(
 		ctx,
 		func(Publication) (protocolv2.OperationReceipt, error) {
 			builderCalled = true
+			if disk := raceReadDisk(t, filesRoot); disk != "ext2" {
+				t.Errorf("receipt observed rewritten external content %q", disk)
+			}
 			return protocolv2.OperationReceipt{},
 				errors.New("race-test receipt failure")
 		},

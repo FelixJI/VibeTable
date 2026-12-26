@@ -560,6 +560,18 @@ func (service *Service) Save(
 	ctx context.Context,
 	request SaveRequest,
 ) (SaveResult, error) {
+	mode := reconcileFiles
+	if request.CreateOnly {
+		mode = importNewFile
+	}
+	return service.save(ctx, request, mode)
+}
+
+func (service *Service) save(
+	ctx context.Context,
+	request SaveRequest,
+	mode materializationMode,
+) (SaveResult, error) {
 	if err := validateSaveRequest(request); err != nil {
 		return SaveResult{}, errors.New("filehistory.save_invalid")
 	}
@@ -705,10 +717,6 @@ func (service *Service) Save(
 			document.EffectiveRevisionID = revision.RevisionID
 			next[document.DocumentID] = document
 
-			mode := reconcileFiles
-			if request.CreateOnly {
-				mode = importNewFile
-			}
 			head, err := service.commitTopology(ctx, intent, next, service.folders, &objectrepo.ObjectInput{Name: "content", Content: request.Content}, mode)
 			if err != nil {
 				return err
@@ -2044,6 +2052,7 @@ const (
 	reconcileFiles materializationMode = iota
 	moveFiles
 	importNewFile
+	observeFile
 )
 
 func (service *Service) commitTopology(ctx context.Context, intent writecoordinator.WriteIntent, documents map[string]Document, folders []string, object *objectrepo.ObjectInput, mode materializationMode) (CurrentHead, error) {
@@ -2167,20 +2176,18 @@ func (service *Service) commitTopology(ctx context.Context, intent writecoordina
 	if err != nil {
 		return CurrentHead{}, err
 	}
-	if service.materializer != nil {
-		prepare := service.materializer.PrepareAndApply
+	if m := service.materializer; m != nil {
 		switch mode {
 		case moveFiles:
-			prepare = service.materializer.prepareMoves
+			err = m.prepareMoves(ctx, intent, service.documents, documents)
 		case importNewFile:
-			prepare = service.materializer.prepareImport
+			err = m.prepareImport(ctx, intent, service.documents, documents)
+		case reconcileFiles, observeFile:
+			err = m.prepareLeaves(ctx, intent, service.documents, documents, mode)
+		default:
+			return CurrentHead{}, ErrStateCorrupt
 		}
-		if err := prepare(
-			ctx,
-			intent,
-			service.documents,
-			documents,
-		); err != nil {
+		if err != nil {
 			return CurrentHead{}, err
 		}
 	}
