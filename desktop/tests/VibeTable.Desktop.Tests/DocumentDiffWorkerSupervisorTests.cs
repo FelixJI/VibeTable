@@ -138,7 +138,10 @@ public sealed class DocumentDiffWorkerSupervisorTests
         start.ArgumentList.Add("-Command");
         start.ArgumentList.Add("""
             $request = [Console]::In.ReadToEnd() | ConvertFrom-Json
-            [IO.File]::WriteAllText((Join-Path $request.operationDirectory 'worker.pid'), [string]$PID)
+            # File.Exists is the ready signal. Publish only after closing the writer.
+            $marker = Join-Path $request.operationDirectory 'worker.pid'
+            [IO.File]::WriteAllText($marker + '.partial', [string]$PID)
+            [IO.File]::Move($marker + '.partial', $marker)
             while ($true) { [Threading.Thread]::Sleep(1000) }
             """);
         Task<int> running = DocumentDiffWorkerSupervisor.RunAsync(start, root,
