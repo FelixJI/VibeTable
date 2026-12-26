@@ -1080,6 +1080,85 @@ describe("FileWorkspaceView", () => {
     } finally { wrapper.unmount(); }
   });
 
+  it.each(["clipboard", "destination", "workspace"])("checks ownership before manual review (%s)", async reason => {
+    const { wrapper, session, clipboard, request, moves } = await cutBatch();
+    try {
+      let release!: (result: { count: number }) => void;
+      clipboard.mockReturnValueOnce(new Promise(resolve => { release = resolve; }));
+      const review = '[data-testid="file-move-review"]';
+      const dialog = '[data-testid="file-move-dialog"]';
+      await wrapper.get(review).trigger("click");
+      await flushPromises();
+      expect(document.querySelector(dialog)).toBeNull();
+      if (reason === "workspace") session.sessionEpoch++;
+      if (reason === "destination") {
+        wrapper.findAllComponents(NSelect).find(s => s.classes().includes("destination-folder"))!.vm.$emit("update:value", "");
+      }
+      release({ count: reason === "clipboard" ? 0 : 1 });
+      await flushPromises();
+      expect(document.querySelector(dialog)).toBeNull();
+      expect(request.mock.calls.some(([message]) => message.method === "fileHistory.previewMoves")).toBe(false);
+      expect(moves()).toHaveLength(0);
+      expect(clipboard.mock.calls.map(([, payload]) => payload)).toEqual([
+        { action: "cut", handles: ["file-0", "file-1", "file-2"] }, { action: "checkCut", handles: [] },
+      ]);
+      if (reason === "clipboard") expect(wrapper.text()).toContain("剪贴板已变化");
+      expect(wrapper.find(review).exists()).toBe(reason === "destination");
+    } finally { wrapper.unmount(); }
+  });
+
+  it("allows manual review to retry a failed clipboard check without pasting external files", async () => {
+    const { wrapper, clipboard, dialog, moves } = await cutBatch();
+    try {
+      clipboard.mockRejectedValueOnce(Error("unavailable"));
+      const review = wrapper.get('[data-testid="file-move-review"]');
+      await review.trigger("click");
+      await flushPromises();
+      expect(document.querySelector('[data-testid="file-move-dialog"]')).toBeNull();
+      await review.trigger("click");
+      await flushPromises();
+      expect(dialog().text()).toContain("同批重名");
+      expect(clipboard.mock.calls.slice(1).map(([, payload]) => payload)).toEqual([
+        { action: "checkCut", handles: [] }, { action: "checkCut", handles: [] },
+      ]);
+      expect(moves()).toHaveLength(0);
+    } finally { wrapper.unmount(); }
+  });
+
+  it("moves distinct sharp-s and SS names without a needless review", async () => {
+    const { wrapper, shortcut, moves } = await cutBatch(["东/straße.txt", "西/STRASSE.txt", "北/报告.txt"]);
+    try {
+      await shortcut("v");
+      await flushPromises();
+      expect(moves()).toHaveLength(1);
+      expect(moves()[0]?.[0].params.entries).toMatchObject([
+        { expectedPath: "东/straße.txt" }, { expectedPath: "西/STRASSE.txt" }, { expectedPath: "北/报告.txt" },
+      ]);
+      expect(document.querySelector('[data-testid="file-move-dialog"]')).toBeNull();
+    } finally { wrapper.unmount(); }
+  });
+
+  it("keeps drafts and offers manual retry if a late conflict is already gone", async () => {
+    const { wrapper, shortcut, dialog, request, moves, submit, correct } = await cutBatch();
+    try {
+      await shortcut("v");
+      await flushPromises();
+      await correct();
+      request.mockRejectedValueOnce(Object.assign(Error("race"), { code: "filehistory.path_conflict" }));
+      await submit().trigger("click");
+      await flushPromises();
+      expect(moves()).toHaveLength(1);
+      expect(dialog().text()).toContain("原件未移动");
+      expect(dialog().text()).toContain("可以移动 3 项");
+      expect(dialog().text()).not.toContain("请修改重名项");
+      expect(submit().element.disabled).toBe(false);
+      await submit().trigger("click");
+      await flushPromises();
+      expect(moves()).toHaveLength(2);
+      expect(moves()[1]?.[0].params).toEqual(moves()[0]?.[0].params);
+    } finally { wrapper.unmount(); }
+  });
+
   it("keeps drafts after a late name conflict and discards the old warning after correcting it", async () => {
     const { wrapper, shortcut, dialog, request, moves, submit, correct } = await cutBatch();
     try {

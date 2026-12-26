@@ -229,7 +229,7 @@ export const messages: Record<string, string> = {
   "files.move.occupied": "Name already in use at destination",
   "files.move.checking": "Checking destination names…",
   "files.move.unavailable": "Could not check destination names. Check again.",
-  "files.move.changed": "A destination is now occupied. Nothing moved. Edit conflicting names and confirm again.",
+  "files.move.changed": "A destination was occupied on the last attempt. Nothing moved. Review the latest results.",
   "files.move.sourceChanged": "A source file changed or is missing. The move was canceled. Refresh the list, select the files and cut them again.",
   "files.move.clipboardChanged": "The clipboard changed. This move was canceled.",
   "files.move.problems": "{count} items need attention",

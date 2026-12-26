@@ -160,6 +160,18 @@ describe("DocumentRenameDialog", () => {
     expect(wrapper.emitted("rename")).toEqual([[" readme"]]);
   });
 
+  it("matches both lowercase sigmas literally with punctuation in the original name", async () => {
+    const wrapper = await mountDialog({ relativePath: "docs/κόσμος+$[1].txt" });
+    await type("κόσμοσ+$[1]");
+    expect(feedbackText()).toContain("仅改变大小写");
+    await press("Enter");
+    expect(wrapper.emitted("rename")).toBeUndefined();
+    await type("κόσμοσσ1");
+    expect(feedbackText()).toBeNull();
+    await press("Enter");
+    expect(wrapper.emitted("rename")).toEqual([["κόσμοσσ1.txt"]]);
+  });
+
   it("blocks an empty, unchanged or case-only name with clear feedback", async () => {
     const wrapper = await mountDialog({ relativePath: "docs/Report.pdf" });
     expect(feedbackText()).toBeNull();

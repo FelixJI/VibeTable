@@ -21,7 +21,9 @@ export function renameIssue(stem: string, suffix: string, original: string): str
   const device = (separator < 0 ? name : name.slice(0, separator)).replace(/ +$/, "").toUpperCase();
   if (RESERVED_DEVICE.test(device)) return "files.rename.invalid";
   if (suffixOf(name) !== suffix) return "files.rename.noNewExtension";
-  if (name.toLowerCase() === original.toLowerCase()) return "files.rename.caseOnly";
+  // Unicode simple case folding matches the sidecar's EqualFold, including σ and ς.
+  const literal = original.replace(/[.*+?$^{}()|[\]\\]/g, "\\$&");
+  if (new RegExp("^" + literal + "$", "iu").test(name)) return "files.rename.caseOnly";
   return null;
 }
 

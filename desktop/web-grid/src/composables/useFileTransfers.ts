@@ -39,6 +39,15 @@ function transferError(error: unknown, context: Operation): string {
   }
 }
 
+// Predict simple uppercase collisions without expanding one character into
+// several (e.g. ß into SS). The sidecar still checks every submitted name.
+function moveNameKey(name: string): string {
+  return Array.from(name, character => {
+    const upper = character.toUpperCase();
+    return upper.length === character.length ? upper : character;
+  }).join("");
+}
+
 function transferCount(value: unknown): number {
   if (!value || typeof value !== "object" || !("count" in value)
     || typeof value.count !== "number" || !Number.isSafeInteger(value.count) || value.count < 0) {
@@ -209,9 +218,7 @@ export function useFileTransfers(blocked: () => boolean) {
   }
 
   function reviewMove(): void {
-    if (movePlan.value || !cutEntries.value.length || transferBusy.value || blocked() || !session.writable) return;
-    moveError.value = "";
-    movePlan.value = { entries: cutEntries.value, folder: folder.value };
+    if (cutEntries.value.length) checkMove({ entries: cutEntries.value, folder: folder.value });
   }
 
   async function moveFiles(
@@ -254,7 +261,13 @@ export function useFileTransfers(blocked: () => boolean) {
   }
 
   function confirmMove(plan: MovePlan, names: readonly string[]): void {
-    const matches = () => movePlan.value === plan && plan.entries === cutEntries.value &&
+    checkMove(plan, names);
+  }
+
+  // The manual review button never falls back to pasting external files.
+  // Confirming an edited list must check ownership a second time.
+  function checkMove(plan: MovePlan, names?: readonly string[]): void {
+    const matches = () => movePlan.value === (names ? plan : null) && plan.entries === cutEntries.value &&
       plan.folder === folder.value && session.writable && session.fileHistoryEnabled && !blocked();
     if (!matches()) return;
     void run(async current => {
@@ -267,8 +280,12 @@ export function useFileTransfers(blocked: () => boolean) {
         return;
       }
       if (owned !== 1) throw Error(t("files.transfer.failed"));
-      await moveFiles(plan, names, current);
-    }, "move");
+      if (names) await moveFiles(plan, names, current);
+      else {
+        moveError.value = "";
+        movePlan.value = plan;
+      }
+    }, names ? "move" : "transfer");
   }
 
   function transfer(action: Transfer, entry?: DocumentEntry): void {
@@ -308,7 +325,7 @@ export function useFileTransfers(blocked: () => boolean) {
           const plan = { entries: pending, folder: destination };
           // Same-batch collisions cannot be fixed by choosing another folder.
           // The sidecar resolves all collisions, including on-disk aliases.
-          if (new Set(names.map(name => name.toUpperCase())).size < names.length) {
+          if (new Set(names.map(moveNameKey)).size < names.length) {
             movePlan.value = plan;
             return;
           }
