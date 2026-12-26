@@ -295,7 +295,7 @@ public sealed class DocumentBrowseRequestController
         var documents = RequireWorkspace(request);
         if (documents is null) return;
         string? action = GetString(request.Payload, "action");
-        if (action is not ("copy" or "export" or "paste" or "cut" or "checkCut") ||
+        if (action is not ("copy" or "export" or "exportFolders" or "paste" or "cut" or "checkCut") ||
             !TryGetProperty(request.Payload, "handles", out var array) || array.ValueKind != JsonValueKind.Array ||
             array.GetArrayLength() > 500 || (action is "paste" or "checkCut") != (array.GetArrayLength() == 0) ||
             array.EnumerateArray().Any(item => item.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(item.GetString())))

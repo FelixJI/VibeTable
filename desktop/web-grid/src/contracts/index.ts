@@ -2318,7 +2318,7 @@ export interface WebPayloadMap {
   "document.importRequested": DocumentImportRequestedPayload;
   "document.externalDropRequested": DocumentImportRequestedPayload;
   "document.dragOutRequested": DocumentOpaqueHandlePayload;
-  "document.transferRequested": { readonly action: "copy" | "export" | "paste" | "cut" | "checkCut"; readonly handles: readonly string[]; readonly folder?: string };
+  "document.transferRequested": { readonly action: "copy" | "export" | "exportFolders" | "paste" | "cut" | "checkCut"; readonly handles: readonly string[]; readonly folder?: string };
   "document.openRequested": DocumentHandlePayload & (
     | { readonly mode?: "chooseApplication"; readonly documentId?: never; readonly revisionId?: never }
     | { readonly mode: "revision" | "effective"; readonly documentId: string; readonly revisionId: string }
@@ -2726,12 +2726,15 @@ export interface DocumentListLoadedPayload {
   readonly topologyRevision: number;
 }
 
-export interface DocumentActionCompletedPayload {
+export type DocumentActionCompletedPayload = {
+  readonly action: WebPayloadMap["document.transferRequested"]["action"];
+  readonly count: number;
+} | {
   readonly entryHandle: string;
   readonly action: "open" | "preview" | "reveal";
   readonly paneId?: string;
   readonly paneExited?: boolean;
-}
+};
 
 export interface DocumentOperationFailedPayload extends NativeDocumentOperationOrigin {
   readonly retryImport?: boolean;

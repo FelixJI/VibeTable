@@ -227,6 +227,11 @@ function retryFailed(): void {
 const selectedCount = computed(() => store.selectedHandles.length);
 const selectionStatus = ref<HTMLElement | null>(null);
 const overTransferLimit = computed(() => selectedCount.value > MAX_TRANSFER_FILES);
+const hasNestedSelection = computed(() => {
+  if (!selectedCount.value) return false;
+  const selected = new Set(store.selectedHandles);
+  return store.entries.some(item => selected.has(item.entryHandle) && /[/\\]/.test(item.relativePath));
+});
 const currentRevisionTree = computed(() =>
   store.primaryEntry ? protection.fileTrees[store.primaryEntry.documentId] ?? null : null);
 // Entering history always re-reads the tree while a cached projection may
@@ -798,6 +803,10 @@ watch(
       <NButton size="tiny" :disabled="transferBusy || !selectedCount || overTransferLimit" @click="transfer('copy')">{{ t("files.transfer.copy") }}</NButton>
       <NButton size="tiny" :disabled="transferBusy" @click="transfer('paste')">{{ t("files.transfer.paste") }}</NButton>
       <NButton size="tiny" :disabled="exportBlocked || !selectedCount || overTransferLimit" @click="transfer('export')">{{ t("files.transfer.export") }}</NButton>
+      <NButton v-if="hasNestedSelection" size="tiny" :disabled="exportBlocked || overTransferLimit"
+        :title="t('files.transfer.exportFoldersHint')" @click="transfer('exportFolders')">
+        {{ t("files.transfer.exportFolders") }}
+      </NButton>
       <div v-if="overTransferLimit" class="transfer-limit">
         <span role="status">{{ t("files.transfer.limit", { limit: MAX_TRANSFER_FILES, excess: selectedCount - MAX_TRANSFER_FILES }) }}</span>
         <NButton data-testid="file-first-batch" size="tiny" secondary type="primary"
