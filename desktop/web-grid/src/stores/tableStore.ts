@@ -520,15 +520,31 @@ export const useTableStore = defineStore("table", () => {
       }
       rows.push(row);
     }
-    if (error.value === LOOKUP_STABLE_KEY_ERROR) error.value = null;
-    pages.value = [{
+    const projected = {
       ...currentPage,
       rows,
       offset: result.offset,
       limit: result.limit,
       totalRows: result.totalRows,
       filteredRows: result.filteredRows,
-    }];
+    };
+    // Lookup never supplies a continuation cursor. A complete view can
+    // replace all windows, but a partial projection can only reorder the
+    // current window's keys. Even an evicted window can have offset zero.
+    if (result.offset === 0 && rows.length === result.filteredRows) {
+      nextCursor.value = null;
+      hasMoreWindows.value = false;
+      windowLoading.value = false;
+      pages.value = [{ ...projected, nextCursor: null, hasMore: false }];
+    } else {
+      if (pages.value.length > 1 || hasMoreWindows.value) {
+        const keys = new Set(currentPage.rows.map(row => String(row.rowKey)));
+        if (result.offset !== currentPage.offset || rows.length !== currentPage.rows.length
+          || rows.some(row => !keys.delete(String(row.rowKey)))) return false;
+      }
+      pages.value = [projected, ...pages.value.slice(1)];
+    }
+    if (error.value === LOOKUP_STABLE_KEY_ERROR) error.value = null;
     rowCount.value = result.totalRows;
     lookupGroups.value = result.groups;
     return true;

@@ -625,6 +625,56 @@ it("keeps appended cursor windows instead of refreshing and replacing only the f
     expect(h.queryLookups).toHaveBeenCalledTimes(calls);
   } finally { h.scope.stop(); }
 });
+it.each(["after second", "after last", "after eviction", "different keys"] as const)(
+  "keeps the cursor chain intact when the first Lookup page arrives %s", async timing => {
+    const h = receiptHarness();
+    try {
+      const size = timing === "after eviction" ? 3001 : 1001;
+      const windowAt = (offset: number) => ({
+        ...h.table.pages[0]!, querySnapshot: result(1).snapshot, mode: "remote" as const,
+        offset, totalRows: size + 3, filteredRows: size,
+        rows: Array.from({ length: Math.min(500, size - offset) }, (_, i) => ({
+          rowKey: "id-" + (offset + i), price: offset + i,
+        })),
+        nextCursor: offset + 500 < size ? "cursor-" + (offset + 500) : null,
+        hasMore: offset + 500 < size,
+      });
+      const first = windowAt(0);
+      h.table.setDatasetReady(first);
+      await nextTick();
+      expect(h.queryLookups).toHaveBeenCalledTimes(1);
+      const append = (offset: number) => {
+        expect(h.table.beginNextWindow()).toBe("cursor-" + offset);
+        expect(h.table.appendWindow(windowAt(offset))).toBe(true);
+      };
+      append(500);
+      if (timing === "after last") append(1000);
+      if (timing === "after eviction") for (let i = 1000; i < 3000; i += 500) append(i);
+      const before = h.table.allRows.map(row => row.rowKey);
+      const projected = first.rows.map(row => ({ id: row.rowKey, price: -1 }));
+      if (timing === "different keys") projected[0]!.id = "id-950";
+      h.pending.resolve({
+        ...result(h.relations.generation), rows: projected, totalRows: size + 3, filteredRows: size,
+      });
+      await nextTick();
+      await Promise.resolve();
+      expect(h.table.allRows.map(row => row.rowKey)).toEqual(before);
+      const applied = timing === "after second" || timing === "after last";
+      expect(h.table.allRows[0]?.price).toBe(applied ? -1 : timing === "after eviction" ? 500 : 0);
+      expect(h.table.allRows.find(row => row.rowKey === "id-950")?.price).toBe(950);
+      if (timing === "after eviction") append(3000);
+      else if (timing !== "after last") append(1000);
+      const retained = timing === "after eviction" ? 1000 : 0;
+      expect(h.table.allRows.map(row => row.rowKey)).toEqual(
+        Array.from({ length: size - retained }, (_, i) => "id-" + (i + retained)),
+      );
+      expect(h.table.nextCursor).toBeNull();
+      expect(h.table.hasMoreWindows).toBe(false);
+      expect(h.queryLookups).toHaveBeenCalledTimes(1);
+    } finally { h.scope.stop(); }
+  },
+);
+
 it("label refresh has its own generation and preserves loaded windows with Lookup definitions", async () => {
   const h = receiptHarness(true);
   try {
@@ -659,5 +709,10 @@ it("label refresh has its own generation and preserves loaded windows with Looku
     viewRead.resolve({ ...result(h.relations.generation), rows: [{ rowKey: "view-result", price: 10 }] });
     await expect(viewRefresh).resolves.toBe(true);
     expect(h.table.allRows[0]?.rowKey).toBe("view-result");
+    expect(h.table.allRows).toHaveLength(1);
+    expect(h.table.pages).toHaveLength(1);
+    expect(h.table.pages[0]).toMatchObject({ nextCursor: null, hasMore: false });
+    expect(h.table.beginNextWindow()).toBeNull();
+    expect(h.table.hasMoreWindows).toBe(false);
   } finally { h.scope.stop(); }
 });
