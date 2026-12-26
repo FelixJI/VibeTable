@@ -625,7 +625,10 @@ onBeforeMount(() => {
     }
   }
   if (props.locatingFile || locatingMaterial.value) store.beginLoad({ clearPage: true });
-  else loadBrowserPage();
+  else if (resume?.referenceState === "unlinked" && !resume.location && resume.page.linkId && resume.page.locateCreated) {
+    // The new link excludes this file from the browser query. Verify it by ID first.
+    locateOutsidePage(resume);
+  } else loadBrowserPage();
   // Only a freshly selected grant may consume this trip. Ignore the outgoing stale selection.
   if (resume) watch([() => store.primaryEntry?.documentId, () => store.renewingGrants, () => store.inspectorTab],
     ([current, renewing], [previous, wasRenewing, tab]) => {

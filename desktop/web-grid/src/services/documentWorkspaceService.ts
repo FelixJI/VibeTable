@@ -244,7 +244,10 @@ export function useDocumentWorkspaceService(): {
             payload = await readList(intent, pages, isCurrent);
           } catch (error) {
             if (isCurrent()) {
-              if (pages > 1 || intent.query.referenceState) store.beginLoad({ clearPage: true });
+              if (pages > 1 || intent.query.referenceState) {
+                // Discard the invalid page without losing an import error reported during this read.
+                store.beginLoad({ clearPage: true, continueLookup: true });
+              }
               store.setFailed(error instanceof Error ? error.message : String(error));
             }
             return;
