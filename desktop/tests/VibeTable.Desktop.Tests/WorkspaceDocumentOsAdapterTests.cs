@@ -1054,6 +1054,91 @@ public sealed partial class WorkspaceDocumentOsAdapterTests
         Assert.AreEqual("q3.txt", entry.DisplayName);
     }
 
+    [STATestMethod(UseSTASynchronizationContext = true)]
+    [DataRow(false, false)]
+    [DataRow(true, false)]
+    [DataRow(true, true)]
+    public async Task QueuedListEntersTheGatewayBeforeTheNextVersionTreeRead(
+        bool recover,
+        bool waitForReplacement)
+    {
+        using var directory = new TemporaryDirectory();
+        var ui = SynchronizationContext.Current;
+        Assert.IsNotNull(ui);
+        int uiThread = Environment.CurrentManagedThreadId;
+        var timeout = TimeSpan.FromSeconds(5);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var sent = new List<ulong>();
+        using var handler = new AsyncRecordingHandler(async (request, token) =>
+        {
+            using JsonDocument body = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(token));
+            JsonElement root = body.RootElement;
+            ulong sequence = root.GetProperty("wire").GetProperty("sequence").GetUInt64();
+            sent.Add(sequence);
+            if (sent.Count == 1)
+                await release.Task.WaitAsync(token);
+            if (sent.Count > 1 && sequence <= sent[^2])
+                return Json(JsonSerializer.Serialize(new
+                {
+                    jsonrpc = "2.0", id = root.GetProperty("id").GetString(),
+                    wire = root.GetProperty("wire"),
+                    error = new { code = "workspace.sequence_stale", message = "stale", retryable = false },
+                }));
+            return RpcSuccess(root, root.GetProperty("method").GetString() == "fileHistory.readTree"
+                ? JsonSerializer.Serialize(new { effectiveRevisionId = RevisionId })
+                : DocumentQueryResult(FileDocumentSummary("report.txt", 3)));
+        });
+        var epochs = new FakeEpochLeaseSource(initialSequence: 100);
+        using var gateway = Gateway(handler);
+        using var adapter = Adapter(directory.Path, gateway, [WorkspaceDocumentOsAdapter.QueryDocumentsMethod], epochs);
+        var tree = new TaskCompletionSource<Task<WorkspaceV2ForwardResult>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var retired = Gateway(new AsyncRecordingHandler(async (_, token) =>
+        {
+            // Fail inline to make DispatchAsync wait for a replacement,
+            // or fail after SetWorkspace to exercise immediate recovery.
+            if (!waitForReplacement)
+                await release.Task.WaitAsync(token);
+            throw new HttpRequestException("retired generation");
+        }));
+        using var previous = Adapter(directory.Path, retired, [WorkspaceDocumentOsAdapter.QueryDocumentsMethod]);
+        var sink = new FakeWebReplySink();
+        var controller = new DocumentBrowseRequestController(sink);
+        controller.SetWorkspace(recover ? previous : adapter);
+        Task first = recover ? Task.CompletedTask : adapter.ListGlobalAsync(CancellationToken.None);
+        epochs.AfterCapture = () =>
+        {
+            // A version-tree request arrives on the UI dispatcher just after
+            // the waiting refresh gets its number. Only a worker can be
+            // preempted by this message before entering the gateway.
+            ui.Post(_ => tree.SetResult(gateway.ForwardAsync("read-tree", "fileHistory.readTree",
+                JsonSerializer.SerializeToElement(new
+                {
+                    scope = "workspace", workspaceId = WorkspaceId, sessionEpoch = 7,
+                    operationId = Guid.NewGuid(), sequence = 1124,
+                }), JsonSerializer.SerializeToElement(new { documentId = DocumentId }),
+                null, CancellationToken.None)), null);
+            if (Environment.CurrentManagedThreadId != uiThread)
+                tree.Task.WaitAsync(timeout).GetAwaiter().GetResult();
+        };
+        Task second = controller.DispatchAsync(Request("document.listRequested", "queued",
+            """{"authority":"workspace","scope":{"kind":"global"}}""", WorkspaceScope()));
+        Assert.IsFalse(second.IsCompleted);
+        if (recover) controller.SetWorkspace(adapter);
+        release.SetResult();
+        await first.WaitAsync(timeout);
+        WorkspaceV2ForwardResult history = await tree.Task.Unwrap().WaitAsync(timeout);
+        await second.WaitAsync(timeout);
+        var reply = sink.Replies.Single();
+        Assert.AreEqual("document.listLoaded", reply.Type, string.Join(", ", sent));
+        DocumentBridgeEntry entry = ((DocumentListPayload)reply.Payload!).Entries.Single();
+        Assert.IsNull(history.Error);
+        Assert.AreEqual(RevisionId, history.Result!.Value.GetProperty("effectiveRevisionId").GetGuid());
+        Assert.AreEqual(RevisionId.ToString("D"), entry.EffectiveRevisionId);
+        Assert.AreEqual("V3", entry.CurrentRevision);
+        CollectionAssert.AreEqual(recover ? new ulong[] { 101, 1124 } : [101, 102, 1124], sent);
+        Assert.AreEqual(recover ? 1 : 2, epochs.CompletedLeaseCount);
+    }
+
     [TestMethod]
     public async Task ConcurrentFirstPagesSerializeReadAndCapabilityPublication()
     {

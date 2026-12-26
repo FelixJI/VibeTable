@@ -126,7 +126,10 @@ public sealed class WorkspaceDocumentOsAdapter : IWorkspaceDocumentCommands, IDi
         WorkspaceDocumentBinding binding = RequireBinding();
         // The gateway orders HTTP exchanges; this gate also orders the
         // subsequent capability revocation and publication for each list.
-        await _listGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        // Resume queued reads on the caller's dispatcher. Acquiring the host
+        // sequence and entering the shared gateway must be one UI turn, or a
+        // later version-tree request can overtake the waiting list.
+        await _listGate.WaitAsync(cancellationToken);
         try
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
