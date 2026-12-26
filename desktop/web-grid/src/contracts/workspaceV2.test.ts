@@ -162,6 +162,17 @@ describe("workspace v2 strict contracts", () => {
     const entry = (organize.params.entries as object[])[0]!;
     rename.params = { renameTo: "季度规划.更新.docx", entry };
     expect(() => parseRpcContractCatalogV2(catalog)).not.toThrow();
+    const named = { ...entry, targetName: "季度规划.东.docx" };
+    organize.params = { folder: "文档", entries: [entry, named] };
+    expect(() => parseRpcContractCatalogV2(catalog)).not.toThrow();
+    for (const targetName of [null, "", 3]) {
+      organize.params.entries = [{ ...entry, targetName }];
+      expect(() => parseRpcContractCatalogV2(catalog)).toThrow();
+    }
+    organize.params.entries = [named];
+    rename.params.entry = named;
+    expect(() => parseRpcContractCatalogV2(catalog)).toThrow("does not match its closed schema");
+    rename.params.entry = entry;
     organize.params = { folder: "文档", entries: [] };
     expect(() => parseRpcContractCatalogV2(catalog)).not.toThrow();
     organize.params.renameTo = null;

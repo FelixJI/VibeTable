@@ -17,6 +17,7 @@ import (
 
 func (runtime *Runtime) registerFileHistoryHandlers() {
 	runtime.dispatcher.Register("fileHistory.folders", protocolv2.WorkspaceScope, runtime.listFileFolders)
+	runtime.dispatcher.Register("fileHistory.previewMoves", protocolv2.WorkspaceScope, runtime.previewMoves)
 	runtime.dispatcher.Register("fileHistory.organize", protocolv2.WorkspaceScope, runtime.organizeFiles)
 	runtime.dispatcher.Register("fileHistory.rename", protocolv2.WorkspaceScope, runtime.renameFile)
 	runtime.dispatcher.Register(
@@ -528,17 +529,50 @@ func (runtime *Runtime) listFileFolders(_ context.Context, _ json.RawMessage, pa
 	return map[string]any{"folders": runtime.history.Folders()}, nil
 }
 
+// Keep overrides out of the standalone rename source. An explicit null
+// or empty override is malformed, whereas omitting it keeps the basename.
+func decodeMoveRequest(wireRaw, paramsRaw json.RawMessage) (string, []filehistory.MoveEntry, error) {
+	var params struct {
+		Folder  *string `json:"folder"`
+		Entries []struct {
+			filehistory.MoveEntry
+			Name json.RawMessage `json:"targetName"`
+		} `json:"entries"`
+	}
+	_, err := decodeStrict[contractsv2.WorkspaceWireScope](wireRaw)
+	if err != nil || jsonv2.Unmarshal(paramsRaw, &params, jsonv2.RejectUnknownMembers(true)) != nil ||
+		params.Folder == nil || params.Entries == nil {
+		return "", nil, errors.New("file_history.request_invalid")
+	}
+	entries := make([]filehistory.MoveEntry, len(params.Entries))
+	for i, entry := range params.Entries {
+		entries[i] = entry.MoveEntry
+		if entry.Name != nil && (jsonv2.Unmarshal(entry.Name, &entries[i].TargetName) != nil || entries[i].TargetName == "") {
+			return "", nil, errors.New("file_history.request_invalid")
+		}
+	}
+	return *params.Folder, entries, nil
+}
+
+func (runtime *Runtime) previewMoves(_ context.Context, wireRaw, paramsRaw json.RawMessage) (any, error) {
+	folder, entries, err := decodeMoveRequest(wireRaw, paramsRaw)
+	if err != nil {
+		return nil, err
+	}
+	targets, err := runtime.history.PreviewMoves(folder, entries)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"targets": targets}, nil
+}
+
 func (runtime *Runtime) organizeFiles(ctx context.Context, wireRaw, paramsRaw json.RawMessage) (any, error) {
-	type organizeParams struct {
-		Folder  *string                 `json:"folder"`
-		Entries []filehistory.MoveEntry `json:"entries"`
+	folder, entries, err := decodeMoveRequest(wireRaw, paramsRaw)
+	if err != nil {
+		return nil, err
 	}
-	_, params, err := decodeFileHistoryRequest[organizeParams](wireRaw, paramsRaw)
-	if err != nil || params.Folder == nil || params.Entries == nil {
-		return nil, errors.New("file_history.request_invalid")
-	}
-	return runtime.applyFileOrganization(ctx, len(params.Entries), func(ctx context.Context, token writecoordinator.Token) error {
-		return runtime.history.Organize(ctx, token, *params.Folder, params.Entries)
+	return runtime.applyFileOrganization(ctx, len(entries), func(ctx context.Context, token writecoordinator.Token) error {
+		return runtime.history.Organize(ctx, token, folder, entries)
 	})
 }
 

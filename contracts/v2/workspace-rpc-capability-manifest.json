@@ -372,6 +372,12 @@
       "scope": "workspace",
       "capabilityId": "file-history",
       "audience": "rendererPublic"
+    },
+    {
+      "method": "fileHistory.previewMoves",
+      "scope": "workspace",
+      "capabilityId": "file-history",
+      "audience": "rendererPublic"
     }
   ]
 }

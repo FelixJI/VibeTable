@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/vibetable/vibetable/sidecar/internal/writecoordinator"
@@ -37,6 +38,148 @@ func TestOrganizeEmptyFolderSurvivesReopenAndSnapshot(t *testing.T) {
 	_, folders, err := loadDocumentsFromRoot(ctx, f.repository, f.token.WorkspaceID, staged.NextHead.Root)
 	if err != nil || !reflect.DeepEqual(folders, []string{"folder/empty"}) {
 		t.Fatalf("restored folders=%v err=%v", folders, err)
+	}
+}
+
+func TestPreviewMovesDistinguishesConflictsAndCannotAuthorizeOverwrite(t *testing.T) {
+	f := newTopologyFixture(t)
+	ctx := t.Context()
+	dir := f.materializer.filesRoot
+	east := f.importFile(t, testDocumentOne, "east/notes.TXT")
+	west := f.importFile(t, testDocumentTwo, "west/notes.txt")
+	a := MoveEntry{DocumentID: testDocumentOne, ExpectedRevisionID: east.Revision.RevisionID, ExpectedPath: east.Document.RelativePath}
+	b := MoveEntry{DocumentID: testDocumentTwo, ExpectedRevisionID: west.Revision.RevisionID, ExpectedPath: west.Document.RelativePath}
+	if err := f.service.Organize(ctx, f.token, "archive/notes.txt/subfolder", nil); err != nil {
+		t.Fatal(err)
+	}
+	before, revision := f.service.Head()
+	check := func(folder string, want []MoveTarget) {
+		t.Helper()
+		got, err := f.service.PreviewMoves(folder, []MoveEntry{a, b})
+		if err != nil || !reflect.DeepEqual(got, want) {
+			t.Fatalf("%s: got %+v (%v), want %+v", folder, got, err, want)
+		}
+	}
+	check("archive", []MoveTarget{
+		{DocumentID: testDocumentOne, Duplicate: true, Occupied: true},
+		{DocumentID: testDocumentTwo, Duplicate: true, Occupied: true},
+	})
+	check("", []MoveTarget{
+		{DocumentID: testDocumentOne, Duplicate: true},
+		{DocumentID: testDocumentTwo, Duplicate: true},
+	})
+	check("east", []MoveTarget{
+		{DocumentID: testDocumentOne, Duplicate: true},
+		{DocumentID: testDocumentTwo, Duplicate: true, Occupied: true},
+	})
+	a.TargetName, b.TargetName = "east.TXT", "west.txt"
+	check("archive", []MoveTarget{{DocumentID: testDocumentOne}, {DocumentID: testDocumentTwo}})
+	if err := os.MkdirAll(filepath.Join(dir, "archive"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "archive", "West.txt"), []byte("external"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.service.Organize(ctx, f.token, "archive", []MoveEntry{a, b}); !errors.Is(err, ErrPathConflict) {
+		t.Fatalf("late file: %v", err)
+	}
+	check("archive", []MoveTarget{{DocumentID: testDocumentOne}, {DocumentID: testDocumentTwo, Occupied: true}})
+	if after, current := f.service.Head(); after != before || revision != current {
+		t.Fatal("a preview or a rejected batch changed the topology")
+	}
+	assertMaterializedContent(t, dir, "archive/West.txt", "external")
+	assertMaterializedContent(t, dir, a.ExpectedPath, "first")
+	assertMaterializedContent(t, dir, b.ExpectedPath, "first")
+	if _, err := os.Stat(filepath.Join(dir, "archive", "east.TXT")); !os.IsNotExist(err) {
+		t.Fatalf("moved a partial batch: %v", err)
+	}
+	b.TargetName = "western.txt"
+	if err := f.service.Organize(ctx, f.token, "archive", []MoveEntry{a, b}); err != nil {
+		t.Fatal(err)
+	}
+	assertMaterializedContent(t, dir, "archive/West.txt", "external")
+	for _, entry := range []MoveEntry{a, b} {
+		doc, err := f.service.Inspect(entry.DocumentID)
+		if err != nil || doc.RelativePath != "archive/"+entry.TargetName || doc.EffectiveRevisionID != entry.ExpectedRevisionID {
+			t.Fatalf("wrong same-content target: %+v %v", doc, err)
+		}
+	}
+	if _, err := f.service.PreviewMoves("", []MoveEntry{a, b}); !errors.Is(err, ErrPathStale) {
+		t.Fatalf("retired source: %v", err)
+	}
+}
+
+func TestPreviewMovesMatchesPhysicalCaseAliases(t *testing.T) {
+	f := newTopologyFixture(t)
+	first := f.importFile(t, testDocumentOne, "east/report.txt")
+	second := f.importFile(t, testDocumentTwo, "west/report.txt")
+	a := MoveEntry{DocumentID: testDocumentOne, ExpectedRevisionID: first.Revision.RevisionID, ExpectedPath: first.Document.RelativePath, TargetName: "K.txt"}
+	b := MoveEntry{DocumentID: testDocumentTwo, ExpectedRevisionID: second.Revision.RevisionID, ExpectedPath: second.Document.RelativePath, TargetName: "K.txt"}
+	dir := f.materializer.filesRoot
+	if err := os.MkdirAll(filepath.Join(dir, "archive"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	targets, err := f.service.PreviewMoves("archive", []MoveEntry{a, b})
+	if err != nil || len(targets) != 2 || !targets[0].Duplicate || !targets[1].Duplicate {
+		t.Errorf("batch aliases must be flagged together: %+v %v", targets, err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "archive", "K.txt"), []byte("external"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	b.TargetName = "available.txt"
+	if err := f.service.Organize(t.Context(), f.token, "archive", []MoveEntry{a, b}); !errors.Is(err, ErrPathConflict) {
+		t.Fatalf("expected the physical alias to block commit: %v", err)
+	}
+	targets, err = f.service.PreviewMoves("archive", []MoveEntry{a, b})
+	if err != nil || len(targets) != 2 || !targets[0].Occupied || targets[1].Occupied || targets[0].Duplicate {
+		t.Errorf("preview disagrees with the exclusive move: %+v %v", targets, err)
+	}
+	assertMaterializedContent(t, dir, "archive/K.txt", "external")
+	assertMaterializedContent(t, dir, a.ExpectedPath, "first")
+	assertMaterializedContent(t, dir, b.ExpectedPath, "first")
+}
+
+func TestMoveNameCountsSuffixAndSupplementaryCharacters(t *testing.T) {
+	f := newTopologyFixture(t)
+	saved := f.importFile(t, testDocumentOne, "intake/report.txt")
+	entry := MoveEntry{DocumentID: testDocumentOne, ExpectedRevisionID: saved.Revision.RevisionID, ExpectedPath: saved.Document.RelativePath}
+	for _, stem := range []string{strings.Repeat("x", 251), strings.Repeat("📁", 125) + "图"} {
+		entry.TargetName = stem + ".txt"
+		if _, err := f.service.PreviewMoves("out", []MoveEntry{entry}); err != nil {
+			t.Errorf("rejected a valid 255-unit component: %v", err)
+		}
+		entry.TargetName = stem + "x.txt"
+		if _, err := f.service.PreviewMoves("out", []MoveEntry{entry}); !errors.Is(err, ErrPathInvalid) {
+			t.Errorf("preview accepted an overlong component: %v", err)
+		}
+		if err := f.service.Organize(t.Context(), f.token, "out", []MoveEntry{entry}); !errors.Is(err, ErrPathInvalid) {
+			t.Errorf("overlong component reached commit: %v", err)
+		}
+	}
+	assertMaterializedContent(t, f.materializer.filesRoot, entry.ExpectedPath, "first")
+}
+
+func TestPreviewMovesPreservesBatchSourceChecks(t *testing.T) {
+	f := newTopologyFixture(t)
+	saved := f.importFile(t, testDocumentOne, "intake/report.txt")
+	source := MoveEntry{DocumentID: testDocumentOne, ExpectedRevisionID: saved.Revision.RevisionID, ExpectedPath: "intake/report.txt"}
+	for _, tc := range []struct {
+		folder  string
+		entries []MoveEntry
+		want    error
+	}{
+		{"out", nil, ErrPathInvalid},
+		// A previously chosen destination may now contain a file in its path.
+		{"intake/report.txt/sub", []MoveEntry{source}, ErrPathConflict},
+		{"../out", []MoveEntry{source}, ErrPathInvalid},
+		{"out", make([]MoveEntry, 501), ErrResourceLimit},
+		{"out", []MoveEntry{source, source}, ErrRevisionConflict},
+		{"out", []MoveEntry{{DocumentID: testDocumentOne, ExpectedRevisionID: testClaimID, ExpectedPath: source.ExpectedPath}}, ErrRevisionConflict},
+		{"out", []MoveEntry{{DocumentID: testDocumentTwo, ExpectedRevisionID: testClaimID, ExpectedPath: source.ExpectedPath}}, ErrDocumentNotFound},
+	} {
+		if _, err := f.service.PreviewMoves(tc.folder, tc.entries); !errors.Is(err, tc.want) {
+			t.Fatalf("folder %s, %d sources: got %v want %v", tc.folder, len(tc.entries), err, tc.want)
+		}
 	}
 }
 
@@ -134,7 +277,7 @@ func TestOrganizeRejectsUntrackedPhysicalTargetsAndEditedSources(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			err = f.service.Organize(ctx, f.token, "b", []MoveEntry{{testDocumentOne, first.Revision.RevisionID, "a/report.txt"}})
+			err = f.service.Organize(ctx, f.token, "b", []MoveEntry{{DocumentID: testDocumentOne, ExpectedRevisionID: first.Revision.RevisionID, ExpectedPath: "a/report.txt"}})
 			if err == nil {
 				t.Fatal("expected conflict")
 			}
@@ -154,8 +297,67 @@ func TestOrganizeRejectsUntrackedPhysicalTargetsAndEditedSources(t *testing.T) {
 	}
 }
 
+func TestOrganizeChecksSelectedStationaryFilesOnly(t *testing.T) {
+	for _, scenario := range []string{"missing", "edited", "unrelated edit"} {
+		t.Run(scenario, func(t *testing.T) {
+			f := newTopologyFixture(t)
+			dir := f.materializer.filesRoot
+			fixed := f.importFile(t, testDocumentOne, "archive/report.txt")
+			incoming := f.importFile(t, testDocumentTwo, "source/report.txt")
+			batch := []MoveEntry{
+				{DocumentID: testDocumentTwo, ExpectedRevisionID: incoming.Revision.RevisionID, ExpectedPath: incoming.Document.RelativePath, TargetName: "later.txt"},
+				{DocumentID: testDocumentOne, ExpectedRevisionID: fixed.Revision.RevisionID, ExpectedPath: fixed.Document.RelativePath},
+			}
+			if scenario == "unrelated edit" {
+				batch = batch[:1]
+			}
+			targets, err := f.service.PreviewMoves("archive", batch)
+			if err != nil || len(targets) != len(batch) || targets[0].Duplicate || targets[0].Occupied {
+				t.Fatalf("clean preview: %+v, %v", targets, err)
+			}
+			source := filepath.Join(dir, fixed.Document.RelativePath)
+			if scenario == "missing" {
+				err = os.Rename(source, source+".saved")
+			} else {
+				err = os.WriteFile(source, []byte("later"), 0600)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			before, revision := f.service.Head()
+			err = f.service.Organize(t.Context(), f.token, "archive", batch)
+			if scenario == "unrelated edit" {
+				if err != nil {
+					t.Fatal(err)
+				}
+				assertMaterializedContent(t, dir, "archive/later.txt", "first")
+				assertMaterializedContent(t, dir, fixed.Document.RelativePath, "later")
+				return
+			}
+			if !errors.Is(err, ErrPathStale) {
+				t.Fatalf("changed selection: %v", err)
+			}
+			if after, current := f.service.Head(); after != before || current != revision {
+				t.Fatal("a rejected selection published a new head")
+			}
+			assertMaterializedContent(t, dir, incoming.Document.RelativePath, "first")
+			if _, err := os.Stat(filepath.Join(dir, "archive", "later.txt")); !os.IsNotExist(err) {
+				t.Fatalf("unexpected destination: %v", err)
+			}
+			if scenario == "missing" {
+				assertMaterializedContent(t, dir, fixed.Document.RelativePath+".saved", "first")
+				if _, err := os.Stat(source); !os.IsNotExist(err) {
+					t.Fatalf("recreated a removed file: %v", err)
+				}
+			} else {
+				assertMaterializedContent(t, dir, fixed.Document.RelativePath, "later")
+			}
+		})
+	}
+}
+
 func TestMoveRollbackRetainsLateOccupantAndUnarchivedSource(t *testing.T) {
-	for _, scenario := range []string{"late-target", "changed-source", "replaced-source", "replaced-published-target"} {
+	for _, scenario := range []string{"late-target", "changed-source", "missing-source", "replaced-source", "replaced-published-target"} {
 		t.Run(scenario, func(t *testing.T) {
 			f := newHistoryFixture(t)
 			root := t.TempDir()
@@ -182,6 +384,8 @@ func TestMoveRollbackRetainsLateOccupantAndUnarchivedSource(t *testing.T) {
 			switch scenario {
 			case "late-target":
 				err = os.WriteFile(target, []byte("first"), 0600)
+			case "missing-source":
+				err = os.Rename(source, source+".saved")
 			case "changed-source":
 				err = os.WriteFile(source, []byte("new content"), 0600)
 			case "replaced-source":
@@ -193,6 +397,9 @@ func TestMoveRollbackRetainsLateOccupantAndUnarchivedSource(t *testing.T) {
 				t.Fatal(err)
 			}
 			err = m.applyMove(stage, 0, op)
+			if scenario == "missing-source" && !errors.Is(err, ErrPathStale) {
+				t.Fatalf("source moved after stage: %v", err)
+			}
 			if scenario == "replaced-published-target" {
 				if err != nil {
 					t.Fatal(err)
@@ -208,6 +415,15 @@ func TestMoveRollbackRetainsLateOccupantAndUnarchivedSource(t *testing.T) {
 			}
 			if err = m.undoMove(stage, 0, op); err != nil {
 				t.Fatal(err)
+			}
+			if scenario == "missing-source" {
+				assertMaterializedContent(t, files, op.MoveFrom+".saved", "first")
+				for _, name := range []string{source, target} {
+					if _, err := os.Stat(name); !os.IsNotExist(err) {
+						t.Fatalf("unexpected file after rollback %s: %v", name, err)
+					}
+				}
+				return
 			}
 			if scenario == "late-target" {
 				assertMaterializedContent(t, files, op.Path, "first")
