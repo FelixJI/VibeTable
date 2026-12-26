@@ -4815,9 +4815,45 @@ describe("WorkspaceView", () => {
     return { wrapper, posted, emit, columns };
   }
 
-  it.each(["sidebar", "recovery", "rejected", "unfiltered", "second search"])(
+    it.each(["query", "mutation"])("clears only the replaced query error (last failure: %s)", async operation => {
+    const { wrapper, posted, emit, columns } = await mountOrdersForRefresh(false);
+    const store = useTableStore();
+    const search = async (term: string) => {
+      wrapper.getComponent({ name: "ViewQueryControls" }).vm.$emit("keywordChange", term);
+      await flushPromises();
+      const read = posted.filter(item => item.type === "table.queryRequested").at(-1)!;
+      expect(read.payload).toMatchObject({ query: { keyword: term } });
+      expect(read.requestId).toBeUndefined();
+    };
+    await search("0006");
+    const message = "读取失败";
+    emit({ type: "operation.failed", payload: { operation: "query", code: "QUERY_FAILED", message } });
+    await flushPromises();
+    expect(store.error).toBe(message);
+    await search("0007");
+    if (operation === "mutation") {
+      // A write may fail with the same diagnostic text during the replacement read.
+      emit({ type: "operation.failed", payload: { operation, code: "WRITE_FAILED", message } });
+    }
+    expect(store.error).toBe(message);
+    const rows = [{ rowKey: "new", name: "0007" }];
+    emit({ type: "table.datasetReady", payload: {
+      table: "orders", columns, rows, totalRows: 504, filteredRows: 1, offset: 0, limit: 500, mode: "remote",
+      revision: { databaseSessionId: "pocketbase", schemaRevision: "schema_0001", dataRevision: 12 },
+    } });
+    await flushPromises();
+    expect(store.allRows).toEqual(rows);
+    if (operation === "mutation") expect(store.error).toBe(message);
+    else {
+      expect(store.error).toBeNull();
+      expect(wrapper.get('[data-testid="table-summary"]').text()).toBe("命中 1 行 · 全表 504 行");
+    }
+  });
+
+it.each(["sidebar", "recovery", "rejected", "unfiltered", "second search", "all records", "unfiltered recovery"])(
     "keeps the newest editable query when a same-table read overlaps another action (%s)", async action => {
-      const unfiltered = action === "unfiltered" || action === "second search";
+      const emptyFirst = action === "all records" || action === "unfiltered recovery";
+      const unfiltered = action === "unfiltered" || action === "second search" || emptyFirst;
       const { wrapper, posted, emit, columns } = await mountOrdersForRefresh(!unfiltered);
       const store = useTableStore();
       if (action === "sidebar") {
@@ -4827,7 +4863,13 @@ describe("WorkspaceView", () => {
         await flushPromises();
         if (unfiltered) {
           expect(posted.some(item => item.type === "table.selected")).toBe(true);
-          wrapper.getComponent({ name: "ViewQueryControls" }).vm.$emit("keywordChange", "家庭");
+          if (action === "all records") {
+            await wrapper.get('[data-testid="view-all-records"]').trigger("click");
+          } else if (action === "unfiltered recovery") {
+            emit({ type: "realtime.recovered", payload: {
+              contractVersion: "2.0", topic: "realtime.recovered", activeFormulaTasks: [], terminalNotifications: [],
+            } });
+          } else wrapper.getComponent({ name: "ViewQueryControls" }).vm.$emit("keywordChange", "家庭");
         } else {
           emit({ type: "realtime.recovered", payload: {
             contractVersion: "2.0", topic: "realtime.recovered", activeFormulaTasks: [], terminalNotifications: [],
@@ -4857,10 +4899,10 @@ describe("WorkspaceView", () => {
       } else {
         const withSchema = (latest.payload as { includeEditSchema?: boolean }).includeEditSchema;
         emit({ type: latest.requestId ? "table.pageLoaded" : "table.datasetReady", requestId: latest.requestId,
-          payload: withSchema ? { ...page, editSchema } : page });
+          payload: { ...page, ...(emptyFirst ? { filteredRows: 504 } : {}), ...(withSchema ? { editSchema } : {}) } });
       }
       await flushPromises();
-      const secondSearch = action === "second search";
+      const secondSearch = action === "second search" || emptyFirst;
       const newest = secondSearch ? { ...page, rows: [{ rowKey: "office", name: "单位" }] } : page;
       if (secondSearch) {
         wrapper.getComponent({ name: "ViewQueryControls" }).vm.$emit("keywordChange", "单位");
@@ -4888,7 +4930,12 @@ describe("WorkspaceView", () => {
         expect(store.editSchema).toEqual(editSchema.columns);
         expect(store.datasetReady).toBe(true);
       }
-      expect(latest.payload).toMatchObject({ table: "orders", query: { keyword: "家庭" }, includeEditSchema: true });
+      if (emptyFirst) {
+        expect(latest.payload).toMatchObject({ table: "orders", query: { filters: [], sorts: [] }, includeEditSchema: true });
+        expect(latest.payload).not.toHaveProperty("query.keyword");
+      } else {
+        expect(latest.payload).toMatchObject({ table: "orders", query: { keyword: "家庭" }, includeEditSchema: true });
+      }
     },
   );
 

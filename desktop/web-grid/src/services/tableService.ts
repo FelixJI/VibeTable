@@ -66,9 +66,10 @@ export function useTableService(refreshProjection?: (reason: ProjectionRefresh) 
   let disposed = false;
   let queryReloadGeneration = 0;
   let pendingReload: number | null = null;
-  // An ordinary query can retire an earlier query, but not an in-flight
-  // table selection. The two host reads have independent lifetimes.
-  let selectionOutstanding = false;
+  // Selection and query notifications share datasetReady, but the host
+  // retires them independently. Once a query takes over a pending selection,
+  // only correlated replies are safe until the next selection cycle.
+  let pendingSelection: "initial" | "refresh" | null = null;
   let ownsViewWindow = false;
   let writeRecoveryLoad: number | null = null;
   let stopQueryReloadWatcher: (() => void) | null = null;
@@ -126,8 +127,8 @@ export function useTableService(refreshProjection?: (reason: ProjectionRefresh) 
     loadWatchdogRetries = 0;
   }
 
-  function startLoadWatchdogCycle(table: string): void {
-    selectionOutstanding = true;
+  function startLoadWatchdogCycle(table: string, origin: "initial" | "refresh"): void {
+    pendingSelection = origin;
     loadWatchdogRetries = 0;
     rearmLoadWatchdog(table);
   }
@@ -231,7 +232,7 @@ export function useTableService(refreshProjection?: (reason: ProjectionRefresh) 
       // this table's floor and permanently reject the current table's pages
       // when the other table's data revision happens to be higher.
       if (ownsViewWindow || payload.table !== workspaceStore.currentTable) return;
-      selectionOutstanding = false;
+      pendingSelection = null;
       if (acceptWindow(payload, false)) completeLoad();
     }));
     unsubscribe.push(bridge.on("table.windowLoaded", (payload: TablePage) => {
@@ -313,7 +314,7 @@ export function useTableService(refreshProjection?: (reason: ProjectionRefresh) 
 
   function retireRealtime(): void {
     retireQueryReloads();
-    selectionOutstanding = false;
+    pendingSelection = null;
     realtimeGeneration += 1;
     realtime.reset();
     taskTracker.reset();
@@ -362,7 +363,7 @@ export function useTableService(refreshProjection?: (reason: ProjectionRefresh) 
     tableStore.beginLoad();
     writeRecoveryLoad = history.writeUncertain ? tableStore.loadGeneration : null;
     bridge.notify("table.selected", { table: name });
-    startLoadWatchdogCycle(name);
+    startLoadWatchdogCycle(name, "initial");
   }
 
   function refresh(options: TableRefreshOptions = {}): void {
@@ -394,13 +395,13 @@ export function useTableService(refreshProjection?: (reason: ProjectionRefresh) 
     }
     writeRecoveryLoad = history.writeUncertain ? tableStore.loadGeneration : null;
     bridge.notify("table.selected", { table: current });
-    startLoadWatchdogCycle(current);
+    startLoadWatchdogCycle(current, "refresh");
   }
 
   function requestViewQuery(table: string, query: TableQuery): void {
     if (table !== workspaceStore.currentTable) return;
-    if ((ownsViewWindow && (selectionOutstanding || !tableStore.datasetReady))
-      || (!tableStore.datasetReady && tableStore.loading && hasViewQuery(query))) {
+    if (pendingSelection || (!tableStore.datasetReady
+      && (ownsViewWindow || (tableStore.loading && hasViewQuery(query))))) {
       void reloadCurrentQuery(undefined, query);
       return;
     }
@@ -445,7 +446,10 @@ export function useTableService(refreshProjection?: (reason: ProjectionRefresh) 
     const query = override?.query ?? refreshQuery ?? viewQuery;
     // A reconnect can supersede a refresh after the edit schema was cleared.
     // The replacement read inherits both the schema and load completion.
-    const refreshView = !!refreshQuery || (!override && ownsViewWindow && !tableStore.datasetReady);
+    // A first selection can still supply its edit schema separately when a
+    // reconnect drains queued events. Replacing a refresh must restore both.
+    const refreshView = !!refreshQuery || (!override
+      && (pendingSelection === "refresh" || (ownsViewWindow && !tableStore.datasetReady)));
     const queryKey = queryFingerprint(viewQuery);
     const requestGeneration = ++queryReloadGeneration;
     // Scheduling a replacement cancels any prior cursor without a reply.

@@ -22,6 +22,7 @@ export const usePresetVersionStore = defineStore("preset-versions", {
     comparison: null as VersionCompareResult | null,
     activePresetId: null as string | null,
     dirty: false,
+    editGeneration: 0,
   }),
   actions: {
     begin() {
@@ -50,6 +51,7 @@ export const usePresetVersionStore = defineStore("preset-versions", {
         ?? null;
       this.dirty = false;
     },
+    // 保存回执只更新列表和 revision，由控制器选择视图并确认当前编辑。
     upsertPreset(entry: PresetEntry) {
       this.loading = false;
       if (entry.view.isDefault) {
@@ -60,8 +62,6 @@ export const usePresetVersionStore = defineStore("preset-versions", {
       const index = this.presets.findIndex((item) => item.id === entry.id);
       if (index < 0) this.presets.push(entry);
       else this.presets[index] = entry;
-      this.activePresetId = entry.id;
-      this.dirty = false;
     },
     removePreset(id: string) {
       this.loading = false;
@@ -78,7 +78,9 @@ export const usePresetVersionStore = defineStore("preset-versions", {
       this.dirty = false;
     },
     markDirty() {
-      if (this.activePresetId) this.dirty = true;
+      if (!this.activePresetId) return;
+      this.editGeneration++;
+      this.dirty = true;
     },
     markSaved() {
       this.dirty = false;

@@ -496,6 +496,158 @@ describe("presetViewController", () => {
     }
   });
 
+  async function presetMenu() {
+    const entry = (id: string, search: string, direction: "asc" | "desc"): PresetEntry => ({
+      ...preset(id, "orders"),
+      view: {
+        ...preset(id, "orders", id === "home").view, search, visibleFields: ["title"],
+        filters: [{ field: "title", operator: "eq", value: search }],
+        sorts: [{ field: "title", direction }],
+      },
+    });
+    const home = entry("home", "家庭", "asc");
+    const office = entry("office", "单位", "desc");
+    const savePreset = vi.fn<PresetServicePort["savePreset"]>(async (collection, name, view, target) => {
+      if (!target) throw new Error("Unexpected create");
+      return { ...preset(target.id, collection), name, view, revision: target.revision + "-saved" };
+    });
+    const deps = dependencies({
+      listPresets: vi.fn(async () => ({ collection: "orders", presets: [home, office] })),
+      savePreset,
+      deletePreset: vi.fn(async () => undefined),
+    });
+    const page = {
+      table: "orders", columns: [idColumn, column("title", "标题")], rows: [],
+      offset: 0, limit: 500, totalRows: 0, mode: "remote" as const,
+    };
+    deps.table.setDatasetReady(page);
+    deps.grid.current.value = gridStub([gridColumn("id", false), gridColumn("title", true)], []);
+    const scope = effectScope();
+    const controller = scope.run(() => createPresetViewController(deps))!;
+    deps.workspace.selectTable("orders");
+    await flushPromises();
+    return { deps, controller, scope, page, home, office, savePreset };
+  }
+
+  it.each(["switch", "reset"])("刷新失败后重命名非当前预设，恢复后只向所选预设保存（%s）", async action => {
+    const { deps, controller, scope, page, home, office, savePreset } = await presetMenu();
+    try {
+      deps.table.beginLoad();
+      deps.table.setError("read failed");
+      await flushPromises();
+      deps.executeQuery.mockImplementationOnce(() => deps.table.beginLoad());
+      await controller.dispatch({ type: "view.switch", view: office });
+      expect(deps.executeQuery).toHaveBeenLastCalledWith("orders", expect.objectContaining({
+        keyword: "单位", filters: office.view.filters, sorts: office.view.sorts,
+      }));
+      await controller.dispatch({ type: "view.rename", view: home, name: "家人" });
+      const renamed = deps.presets.presets.find(item => item.id === home.id)!;
+      expect(renamed.name).toBe("家人");
+      deps.table.setDatasetReady(page);
+      await flushPromises();
+      const restored = deps.presets.activePresetId;
+      expect(deps.query.search).toBe("单位");
+      await controller.dispatch({ type: "keyword.changed", keyword: "公司" });
+      if (action === "reset") await controller.dispatch({ type: "view.reset" });
+      else await controller.dispatch({ type: "view.switch", view: renamed });
+
+      expect(savePreset.mock.calls).toEqual([
+        ["orders", "家人", home.view, { id: home.id, revision: home.revision }],
+        ["orders", office.name, {
+          ...office.view, search: "公司", groups: [], summaries: [], collapsedGroupKeys: [],
+          columns: [
+            { name: "id", order: 0, visible: false, frozen: false, width: 120 },
+            { name: "title", order: 1, visible: true, frozen: false, width: 120 },
+          ],
+          density: deps.ui.density,
+        }, { id: office.id, revision: office.revision }],
+      ]);
+      expect(restored).toBe(office.id);
+      if (action === "reset") {
+        expect(deps.presets.activePresetId).toBeNull();
+        await controller.dispatch({ type: "view.switch", view: renamed });
+      }
+      expect(deps.presets.activePresetId).toBe(home.id);
+      expect(deps.executeQuery).toHaveBeenLastCalledWith("orders", expect.objectContaining({
+        keyword: "家庭", filters: home.view.filters, sorts: home.view.sorts,
+      }));
+    } finally {
+      scope.stop();
+    }
+  });
+
+  it("设默认与降级回执都保留当前编辑，离开时使用降级后的 revision", async () => {
+    const { deps, controller, scope, home, office, savePreset } = await presetMenu();
+    try {
+      await controller.dispatch({ type: "keyword.changed", keyword: "家人" });
+      await controller.dispatch({ type: "view.setDefault", view: office });
+      expect(savePreset.mock.calls).toEqual([
+        ["orders", office.name, { ...office.view, isDefault: true }, { id: office.id, revision: office.revision }],
+        ["orders", home.name, { ...home.view, isDefault: false }, { id: home.id, revision: home.revision }],
+      ]);
+      expect(deps.presets.activePresetId).toBe(home.id);
+      expect(deps.presets.dirty).toBe(true);
+      expect(deps.query.search).toBe("家人");
+      await controller.dispatch({ type: "view.reset" });
+      expect(savePreset).toHaveBeenCalledTimes(3);
+      expect(savePreset).toHaveBeenLastCalledWith("orders", home.name, expect.objectContaining({
+        ...home.view, search: "家人", isDefault: false,
+      }), { id: home.id, revision: home.revision + "-saved" });
+    } finally {
+      scope.stop();
+    }
+  });
+
+  it("显式另存当前配置不改变原预设的激活与未保存状态", async () => {
+    const { deps, controller, scope, home, office, savePreset } = await presetMenu();
+    try {
+      await controller.dispatch({ type: "keyword.changed", keyword: "家人" });
+      await controller.dispatch({ type: "view.save", view: office });
+      expect(savePreset).toHaveBeenCalledWith("orders", office.name, expect.objectContaining({
+        ...home.view, search: "家人", isDefault: false,
+      }), { id: office.id, revision: office.revision });
+      expect(deps.presets.activePresetId).toBe(home.id);
+      expect(deps.presets.dirty).toBe(true);
+      await controller.dispatch({ type: "view.rename", view: home, name: "家庭视图" });
+      expect(savePreset).toHaveBeenLastCalledWith("orders", "家庭视图", expect.objectContaining({
+        ...home.view, search: "家人",
+      }), { id: home.id, revision: home.revision });
+      expect(deps.presets.dirty).toBe(false);
+
+      // 菜单持有另存前的对象，切换时应应用已收到的新配置。
+      await controller.dispatch({ type: "view.switch", view: office });
+      expect(deps.presets.activePresetId).toBe(office.id);
+      expect(deps.executeQuery).toHaveBeenLastCalledWith("orders", expect.objectContaining({
+        keyword: "家人", filters: home.view.filters, sorts: home.view.sorts,
+      }));
+    } finally {
+      scope.stop();
+    }
+  });
+
+  it("等待自动保存时若继续编辑，旧回执只推进 revision，保留新修改", async () => {
+    const { deps, controller, scope, home, savePreset } = await presetMenu();
+    try {
+      const receipt = deferred<PresetEntry>();
+      savePreset.mockReturnValueOnce(receipt.promise);
+      await controller.dispatch({ type: "keyword.changed", keyword: "第一版" });
+      const resetting = controller.dispatch({ type: "view.reset" });
+      await controller.dispatch({ type: "keyword.changed", keyword: "第二版" });
+      receipt.resolve({ ...home, view: savePreset.mock.calls[0]![2], revision: "new" });
+      await resetting;
+      expect(deps.presets.activePresetId).toBe(home.id);
+      expect(deps.presets.dirty).toBe(true);
+      expect(deps.query.search).toBe("第二版");
+      await controller.dispatch({ type: "view.reset" });
+      expect(savePreset).toHaveBeenCalledTimes(2);
+      expect(savePreset).toHaveBeenLastCalledWith("orders", home.name, expect.objectContaining({
+        ...home.view, search: "第二版",
+      }), { id: home.id, revision: "new" });
+    } finally {
+      scope.stop();
+    }
+  });
+
   it("schema 未知时切换旧预设在 schema 回来后保留旧隐藏并让新增字段可见", async () => {
     const gridRef = ref<DataSourceViewGrid | null>(null);
     const applied: Array<Array<{ readonly field: string; readonly visible: boolean }>> = [];
@@ -991,9 +1143,12 @@ describe("presetViewController", () => {
 
     deps.workspace.selectTable("orders");
     await flushPromises();
+    deps.presets.markDirty();
     await controller.dispatch({ type: "view.setDefault", view: second });
     await flushPromises();
 
+    expect(deps.presets.activePresetId).toBe(first.id);
+    expect(deps.presets.dirty).toBe(true);
     expect(saves).toEqual([
       { target: { id: "second", revision: "revision-second" }, isDefault: true },
       { target: { id: "first", revision: "revision-first" }, isDefault: false },

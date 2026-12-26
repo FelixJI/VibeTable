@@ -21,7 +21,7 @@ export function useErrorRouter(options: { onRealtimeFailure?: () => void } = {})
         return;
       }
       if (payload.code === "query.cursor_stale") return;
-      table.setError(payload.message);
+      table.setError(payload.message, payload.operation);
     }));
   }
 

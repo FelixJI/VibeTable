@@ -39,8 +39,10 @@ export const useTableStore = defineStore("table", () => {
   const schema = ref<readonly ColumnSchema[] | null>(null);
   /** Total rows in the table (from `TablePage.totalRows`). */
   const rowCount = ref(0);
-  /** Last error message, surfaced in the error overlay. Cleared on success. */
+  // A replacement page resolves a query failure, but cannot acknowledge an
+  // unrelated write or lookup failure, even if their display text is identical.
   const error = ref<string | null>(null);
+  const queryError = ref<string | null>(null);
   /** Editable column schema learned from `table.editSchemaLoaded`; null until then. */
   const editSchema = ref<readonly ColumnEditSchema[] | null>(null);
   /** Schema revision to which the retained edit definitions belong. */
@@ -87,6 +89,7 @@ export const useTableStore = defineStore("table", () => {
     schema.value = null;
     rowCount.value = 0;
     error.value = null;
+    queryError.value = null;
     lookupGroups.value = [];
     viewGroups.value = [];
     hasMoreViewGroups.value = false;
@@ -103,6 +106,7 @@ export const useTableStore = defineStore("table", () => {
     discardEditSchemaForDifferentRevision(page.revision);
     const incoming = page.revision;
     if (isBelowRevisionFloor(incoming)) return false;
+    queryError.value = null;
     pages.value = [page];
     pageGeneration.value += 1;
     if (page.columns.length > 0) {
@@ -131,6 +135,7 @@ export const useTableStore = defineStore("table", () => {
       loading.value = false;
       return false;
     }
+    queryError.value = null;
     pages.value = [payload];
     pageGeneration.value += 1;
     if (payload.groupRows) {
@@ -194,11 +199,13 @@ export const useTableStore = defineStore("table", () => {
     loading.value = true;
     windowLoading.value = false;
     error.value = null;
+    queryError.value = null;
   }
 
   /** Record an error and end loading. */
-  function setError(message: string): void {
-    error.value = message;
+  function setError(message: string, operation?: string): void {
+    if (operation === "query") queryError.value = message;
+    else error.value = message;
     loading.value = false;
   }
 
@@ -210,6 +217,7 @@ export const useTableStore = defineStore("table", () => {
     schema.value = null;
     rowCount.value = 0;
     error.value = null;
+    queryError.value = null;
     if (!options.preserveEditSchema) {
       editSchema.value = null;
       editSchemaRevision.value = null;
@@ -532,7 +540,7 @@ export const useTableStore = defineStore("table", () => {
     pages,
     schema,
     rowCount,
-    error,
+    error: computed(() => error.value ?? queryError.value),
     editSchema,
     revision,
     schemaRevision,
