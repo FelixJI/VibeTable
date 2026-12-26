@@ -791,7 +791,7 @@ watch(
       </div>
       <div class="record-source-actions">
         <NButton v-if="recordTotals && store.recordSummary && store.recordSummary.matchedRecords > store.recordSummary.linkedRecords"
-          size="small" data-testid="file-record-gaps" @click="gapsOpen = true">
+          size="small" data-testid="file-record-gaps" :disabled="queryTimer !== null" @click="gapsOpen = true">
           {{ t("files.results.showUnlinked") }}
         </NButton>
         <UnlinkedRecordDialog v-if="gapsOpen && store.recordSummary" :source="visibleRecordSource" :summary="store.recordSummary"

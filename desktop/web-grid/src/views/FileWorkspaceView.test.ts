@@ -363,6 +363,51 @@ describe("FileWorkspaceView", () => {
     wrapper.unmount();
   });
 
+  it.each(["debounce", "enter"])("keeps a pending file search from dismissing a just-opened list of missing references (%s)", async mode => {
+    vi.useFakeTimers();
+    const wrapper = mount(FileWorkspaceView, {
+      props: { workspaceScope: "scope:1", recordSource },
+      attachTo: document.body, global: { stubs: { transition: false } },
+    });
+    const store = useDocumentWorkspaceStore();
+    const summary = { matchedRecords: 4, linkedRecords: 3, documentCount: 5 };
+    const request = vi.spyOn(useHostBridge(), "request").mockResolvedValue({
+      tableId: "cases", matchedRecords: 4, linkedRecords: 3, version: "set-a", offset: 0,
+      items: [{ recordId: "next", title: "陈工", summary: "新馆立项" }],
+    });
+    const button = '[data-testid="file-record-gaps"]';
+    try {
+      store.setPage([], null, 9, false, false, summary);
+      await flushPromises();
+      store.setQuery("附页");
+      await flushPromises();
+      await wrapper.get(button).trigger("click");
+      await flushPromises();
+      const openedEarly = !!document.querySelector('[data-testid="unlinked-records"]');
+      if (mode === "enter") await wrapper.get(".file-search input").trigger("keydown.enter");
+      vi.advanceTimersByTime(250);
+      await flushPromises();
+      expect(wrapper.emitted("intent")).toHaveLength(2);
+      expect(wrapper.emitted("intent")?.[1]?.[0]).toMatchObject({ query: {
+        recordScope: recordSource.scope, filters: [{ field: "displayName", operator: "contains", value: "附页" }],
+      } });
+      expect(document.querySelector('[data-testid="unlinked-records"]')).toBeNull();
+      expect(openedEarly).toBe(false);
+      expect(request).not.toHaveBeenCalled();
+      store.setPage([], null, 10, false, false, summary);
+      await flushPromises();
+      await wrapper.get(button).trigger("click");
+      await flushPromises();
+      vi.advanceTimersByTime(300);
+      await flushPromises();
+      expect(request).toHaveBeenCalledTimes(1);
+      expect(request).toHaveBeenCalledWith("document.unlinkedRecordsRequested", expect.objectContaining({
+        recordScope: recordSource.scope, offset: 0, limit: 50,
+      }));
+      expect(document.querySelector('[data-testid="unlinked-record"]')?.textContent).toContain("新馆立项");
+    } finally { wrapper.unmount(); }
+  });
+
   it("rechecks the exact unlinked record before leaving its file results", async () => {
     const source = { ...recordSource, labelFields: ["person", "topic"] };
     // Use the actual modal layout so the focus trap sees the card and its descendants.
