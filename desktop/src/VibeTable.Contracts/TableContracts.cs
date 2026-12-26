@@ -154,6 +154,18 @@ public sealed record TablePage(
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? WindowRequestId { get; init; }
 
+    /// <summary>
+    /// Restore exact predicate numbers in the renderer without parsing every
+    /// cell in the page with a numeric reviver.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? QueryFilterSource =>
+        QuerySnapshot?.NormalizedQuery.TryGetValue("filters", out object? value) == true
+        && value is JsonElement { ValueKind: JsonValueKind.Array } filters
+        && filters.GetArrayLength() > 0
+            ? filters.GetRawText()
+            : null;
+
     /// <summary>Included only for refreshes that request the same window's edit schema.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public EditSchemaResult? EditSchema { get; init; }

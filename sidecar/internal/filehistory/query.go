@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"maps"
 	"path"
 	"sort"
 	"strings"
@@ -36,10 +37,11 @@ type DocumentSort struct {
 // the history lock. Record-scoped reads additionally carry the table version
 // and whole-query counts, independent of the visible file page.
 type DocumentReferences struct {
-	Linked        map[string]bool
-	Revision      int64
-	RecordVersion RecordQueryVersion
-	Summary       *RecordDocumentSummary
+	Linked           map[string]bool
+	Revision         int64
+	RecordVersion    RecordQueryVersion
+	RelationVersions map[string]RecordQueryVersion
+	Summary          *RecordDocumentSummary
 }
 
 type RecordQueryVersion struct {
@@ -89,12 +91,13 @@ type DocumentQueryResult struct {
 }
 
 type documentCursor struct {
-	RecordVersion     RecordQueryVersion  `json:"recordVersion,omitzero"`
-	ReferenceRevision int64               `json:"referenceRevision,omitempty"`
-	TopologyRevision  uint64              `json:"topologyRevision"`
-	Fingerprint       string              `json:"fingerprint"`
-	After             FileDocumentSummary `json:"after"`
-	Checksum          string              `json:"checksum"`
+	RecordVersion     RecordQueryVersion            `json:"recordVersion,omitzero"`
+	RelationVersions  map[string]RecordQueryVersion `json:"relationVersions,omitempty"`
+	ReferenceRevision int64                         `json:"referenceRevision,omitempty"`
+	TopologyRevision  uint64                        `json:"topologyRevision"`
+	Fingerprint       string                        `json:"fingerprint"`
+	After             FileDocumentSummary           `json:"after"`
+	Checksum          string                        `json:"checksum"`
 }
 
 // SnapshotSummaries captures the complete, bounded metadata set for derived
@@ -180,7 +183,8 @@ func (service *Service) QueryDocumentsWithReferences(
 			scoped != (references.Summary != nil) || (scoped && references.RecordVersion.Schema == "") {
 			return DocumentQueryResult{}, ErrDocumentReferencesUnavailable
 		}
-		if after != nil && (cursor.ReferenceRevision != references.Revision || cursor.RecordVersion != references.RecordVersion) {
+		if after != nil && (cursor.ReferenceRevision != references.Revision ||
+			cursor.RecordVersion != references.RecordVersion || !maps.Equal(cursor.RelationVersions, references.RelationVersions)) {
 			return DocumentQueryResult{}, ErrDocumentCursorStale
 		}
 	}
@@ -238,6 +242,7 @@ func (service *Service) QueryDocumentsWithReferences(
 			TopologyRevision:  topologyRevision,
 			ReferenceRevision: references.Revision,
 			RecordVersion:     references.RecordVersion,
+			RelationVersions:  references.RelationVersions,
 			Fingerprint:       fingerprint,
 			After:             summaries[len(summaries)-1],
 		})
@@ -656,15 +661,17 @@ func decodeDocumentCursor(value string) (documentCursor, error) {
 
 func documentCursorChecksum(cursor documentCursor) string {
 	payload := struct {
-		Contract          string              `json:"contract"`
-		RecordVersion     RecordQueryVersion  `json:"recordVersion,omitzero"`
-		ReferenceRevision int64               `json:"referenceRevision,omitempty"`
-		TopologyRevision  uint64              `json:"topologyRevision"`
-		Fingerprint       string              `json:"fingerprint"`
-		After             FileDocumentSummary `json:"after"`
+		Contract          string                        `json:"contract"`
+		RecordVersion     RecordQueryVersion            `json:"recordVersion,omitzero"`
+		RelationVersions  map[string]RecordQueryVersion `json:"relationVersions,omitempty"`
+		ReferenceRevision int64                         `json:"referenceRevision,omitempty"`
+		TopologyRevision  uint64                        `json:"topologyRevision"`
+		Fingerprint       string                        `json:"fingerprint"`
+		After             FileDocumentSummary           `json:"after"`
 	}{
 		Contract:          "file-document-query.v1",
 		RecordVersion:     cursor.RecordVersion,
+		RelationVersions:  cursor.RelationVersions,
 		TopologyRevision:  cursor.TopologyRevision,
 		ReferenceRevision: cursor.ReferenceRevision,
 		Fingerprint:       cursor.Fingerprint,

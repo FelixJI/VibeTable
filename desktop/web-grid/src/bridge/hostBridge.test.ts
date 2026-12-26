@@ -4,6 +4,7 @@ import { createPinia, setActivePinia } from "pinia";
 import { BridgeOperationError, BridgeRequestNotSentError, createHostBridge } from "./hostBridge";
 import { AppSettingsProtocolError } from "@/contracts/appPreferencesContracts";
 import { useWorkspaceSessionStore } from "@/stores/workspaceSessionStore";
+import { recordFileSource } from "@/content/recordFileSource";
 import { setHostBridgeForTesting } from "@/services/bridgeContext";
 import { useHeaderFilterValuesService } from "@/services/headerFilterValues";
 import type {
@@ -1834,6 +1835,60 @@ describe("HostBridge", () => {
 
     expect(recovered).toHaveBeenCalledExactlyOnceWith(frame);
     bridge.stop();
+  });
+
+  it.each(["table.datasetReady", "table.pageLoaded", "table.windowLoaded"] as const)(
+    "retains exact filter numbers in %s without changing normal row parsing", type => {
+      const bridge = createHostBridge({ webview });
+      const handle = vi.fn();
+      bridge.on(type, handle);
+      bridge.start();
+      const tokens = "[9007199254740993,1.0000000000000001]";
+      const raw = '{"type":"' + type + '","payload":{"table":"orders","rows":[{"n":1.0000000000000001}],'
+        + '"querySnapshot":{"normalizedQuery":{"filters":[{"field":"n","operator":"in","value":' + tokens + '}]}}}}';
+      webview.emit(raw);
+      expect(handle).toHaveBeenCalledTimes(1);
+      const page = handle.mock.calls[0]?.[0];
+      expect(page.rows[0].n).toBe(1);
+      expect(JSON.stringify(page.querySnapshot.normalizedQuery.filters[0].value)).toBe(tokens);
+      bridge.stop();
+    },
+  );
+
+  it("uses the small filter source for exact numbers, skipping numerical row revival", () => {
+    const bridge = createHostBridge({ webview });
+    const handle = vi.fn();
+    bridge.on("table.pageLoaded", handle);
+    bridge.start();
+    const filters = '[{"field":"amount","operator":"eq","value":9007199254740993}]';
+    const page = '{"type":"table.pageLoaded","payload":{"rows":[{"n":7}],"queryFilterSource":'
+      + JSON.stringify(filters) + ',"querySnapshot":{"normalizedQuery":{"filters":' + filters + '}}}}';
+    const parse = vi.spyOn(JSON, "parse");
+    try {
+      webview.emit(page);
+      expect(handle).toHaveBeenCalledTimes(1);
+      expect(JSON.stringify(handle.mock.calls[0]![0].querySnapshot.normalizedQuery.filters)).toBe(filters);
+      expect(parse.mock.calls.some(([source, revive]) => source === page && revive)).toBe(false);
+    } finally { parse.mockRestore(); bridge.stop(); }
+  });
+
+  it("keeps grid rows available if this runtime cannot round-trip a numeric predicate", () => {
+    const bridge = createHostBridge({ webview });
+    const handle = vi.fn();
+    bridge.on("table.datasetReady", handle);
+    bridge.start();
+    const filters = '[{"field":"amount","operator":"eq","value":9007199254740993}]';
+    const page = '{"type":"table.datasetReady","payload":{"rows":[{"n":7}],"queryFilterSource":'
+      + JSON.stringify(filters) + ',"querySnapshot":{"table":"orders","normalizedQuery":{"filters":' + filters + '}}}}';
+    vi.stubGlobal("JSON", { parse: JSON.parse, stringify: JSON.stringify });
+    try {
+      webview.emit(page);
+      expect(handle).toHaveBeenCalledTimes(1);
+      const window = handle.mock.calls[0]![0];
+      expect(window.rows).toEqual([{ n: 7 }]);
+      const snapshot = window.querySnapshot;
+      expect(recordFileSource("db", "orders", "Orders", [], snapshot.normalizedQuery, snapshot)).toBeNull();
+    } finally { vi.unstubAllGlobals(); bridge.stop(); }
   });
 
   it("parses inbound messages delivered as a JSON string (PostWebMessageAsString contract)", () => {

@@ -1,3 +1,4 @@
+import { cloneGridQuery, unverifiedFilterNumbers } from "@/contracts/gridStateJson";
 import type { ColumnSchema, FilterExpression, QuerySnapshot, RecordDocumentScope, TableQuery } from "@/contracts";
 
 export interface RecordFileSource {
@@ -20,14 +21,19 @@ function sameFilters(
     const item: unknown = applied[index];
     if (!item || typeof item !== "object" || Array.isArray(item)) return false;
     const current = item as Record<string, unknown>;
-    const logic = group ? (index === 0 ? "AND" : group) : filter.logic ?? "AND";
+    // A leading connector is ignored, even if this term used to be second.
+    const logic = index === 0 ? "AND" : group ?? filter.logic ?? "AND";
     if (logic !== (current.logic ?? "AND")) return false;
     if ("filters" in filter) {
       const mode = filter.groupLogic ?? "AND";
       return mode === (current.groupLogic ?? "AND") && sameFilters(filter.filters, current.filters, mode);
     }
-    return !("filters" in current) && current.field === filter.field && current.operator === filter.operator
-      && JSON.stringify(current.value) === JSON.stringify(filter.value);
+    if ("filters" in current || current.field !== filter.field || current.operator !== filter.operator) return false;
+    // Saved presets supply null for operators whose query snapshot omits the operand.
+    if (filter.operator === "is_null" || filter.operator === "is_not_null") {
+      return current.value == null && filter.value == null;
+    }
+    return JSON.stringify(current.value) === JSON.stringify(filter.value);
   });
 }
 
@@ -39,6 +45,7 @@ export function recordFileSource(
 ): RecordFileSource | null {
   if (snapshot?.table !== tableId) return null;
   const applied = snapshot.normalizedQuery;
+  if (unverifiedFilterNumbers in applied) return null;
   const keyword = query.keyword?.trim() ?? "";
   const filters = query.filters ?? [];
   if ((applied.keyword ?? "") !== keyword || !sameFilters(filters, applied.filters)) return null;
@@ -51,6 +58,6 @@ export function recordFileSource(
   filters.forEach(collect);
   return {
     workspaceScope, title, fields: [...fields],
-    scope: { tableId, keyword, filters: JSON.parse(JSON.stringify(filters)) as FilterExpression[] },
+    scope: { tableId, keyword, filters: cloneGridQuery(filters) },
   };
 }

@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { BridgeOperationError, type HostBridge } from "@/bridge/hostBridge";
 import { useWorkspaceSessionStore } from "@/stores/workspaceSessionStore";
+import { parseGridStateJson } from "@/contracts/gridStateJson";
 import type { FileDocumentQuery } from "@/contracts";
 import { useDocumentWorkspaceStore } from "@/stores/documentWorkspaceStore";
 import { setHostBridgeForTesting } from "./bridgeContext";
@@ -266,6 +267,38 @@ describe("document workspace bridge integration", () => {
         list: (query = scopedQuery()) => documents.list({ kind: "global" }, query),
       };
     }
+
+    it("refreshes a keyword-only scope on runtimes without numeric token support", async () => {
+      const native = JSON;
+      const request = vi.fn().mockResolvedValue(first);
+      const { list, refresh } = setup(request);
+      const base = scopedQuery();
+      const query = { ...base, recordScope: { ...base.recordScope!, filters: [] } };
+      vi.stubGlobal("JSON", { parse: (text: string, revive?: (k: string, value: unknown) => unknown) =>
+        native.parse(text, revive ? (key, value: unknown) => revive(key, value) : undefined), stringify: native.stringify });
+      try {
+        list(query);
+        await flushPromises();
+        refresh();
+        await flushPromises();
+        expect(request).toHaveBeenCalledTimes(2);
+        expect(request.mock.calls[1]![1].query.recordScope).toEqual(query.recordScope);
+      } finally { vi.unstubAllGlobals(); }
+    });
+
+    it("preserves exact filter values through the list and its refresh", async () => {
+      const request = vi.fn().mockResolvedValue(first);
+      const { list, refresh } = setup(request);
+      const tokens = "[9007199254740993,1.0000000000000001]";
+      const query = scopedQuery();
+      const parsed = parseGridStateJson(JSON.stringify(query).replace("[10,20]", tokens)) as typeof query;
+      list(parsed);
+      await flushPromises();
+      refresh();
+      await flushPromises();
+      expect(request).toHaveBeenCalledTimes(2);
+      for (const call of request.mock.calls) expect(JSON.stringify(call[1].query.recordScope)).toContain(tokens);
+    });
 
     it("isolates nested filter edits, clears changed scopes immediately and ignores late results", async () => {
       const late = lateDeferred<unknown>();

@@ -123,7 +123,8 @@ public sealed partial class WorkspaceDocumentOsAdapterTests
         var request = RecordFilesRequest("""
             {"tableId":"orders","keyword":"交接","filters":[{"groupLogic":"OR","filters":[
               {"field":"owner","operator":"eq","value":"陈工"},
-              {"field":"stage","operator":"in","value":["审核","归档"]}]}]}
+              {"field":"stage","operator":"in","value":["审核","归档"]},
+              {"field":"source.number","operator":"in","value":[9007199254740993,1.0000000000000001]}]}]}
             """, "next-page");
         await controller.DispatchAsync(request);
 

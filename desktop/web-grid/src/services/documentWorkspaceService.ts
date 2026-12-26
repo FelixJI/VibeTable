@@ -2,6 +2,7 @@ import { getCurrentScope, onScopeDispose, watch } from "vue";
 import { parseDocumentDiffSessionResult, parseDocumentDiffChangePageResult, parseDocumentDiffExportResult } from "@/contracts/documentDiffV2";
 import type { DocumentDiffReportFormat } from "@/contracts/documentDiffV2";
 import { BridgeOperationError, BridgeTimeoutError } from "@/bridge/hostBridge";
+import { cloneGridQuery } from "@/contracts/gridStateJson";
 import { parseDocumentPage, type DocumentEntry } from "@/contracts/documentListPage";
 import { t } from "@/i18n";
 import { useDocumentWorkspaceStore } from "@/stores/documentWorkspaceStore";
@@ -245,7 +246,7 @@ export function useDocumentWorkspaceService(): {
           // Keep the applied predicate independent of subsequent edits to
           // nested table filters, including values held in reactive arrays.
           const query = intent.query.recordScope === undefined ? intent.query
-            : JSON.parse(JSON.stringify(intent.query)) as DocumentListQuery;
+            : cloneGridQuery(intent.query);
           const scopeChanged = (lastListQuery?.referenceState ?? null) !== (query.referenceState ?? null)
             || JSON.stringify(lastListQuery?.recordScope) !== JSON.stringify(query.recordScope);
           const invalidContinuation = query.cursor !== null && (lastListQuery?.recordScope || query.recordScope)

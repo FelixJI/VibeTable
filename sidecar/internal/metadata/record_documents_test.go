@@ -2,13 +2,22 @@ package metadata
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"reflect"
 	"testing"
 
 	"github.com/pocketbase/pocketbase/core"
+	"github.com/vibetable/vibetable/sidecar/internal/fieldchange"
 	"github.com/vibetable/vibetable/sidecar/internal/filehistory"
+	"github.com/vibetable/vibetable/sidecar/internal/mutation"
+	"github.com/vibetable/vibetable/sidecar/internal/objectrepo"
 	"github.com/vibetable/vibetable/sidecar/internal/query"
+	"github.com/vibetable/vibetable/sidecar/internal/queryschema"
+	v2 "github.com/vibetable/vibetable/sidecar/internal/schema/v2"
+	"github.com/vibetable/vibetable/sidecar/internal/schemacore"
+	"github.com/vibetable/vibetable/sidecar/internal/writecoordinator"
 )
 
 type scopedLinkSource struct{ contentFixtureSource }
@@ -76,4 +85,178 @@ func TestRecordDocumentsMatchFullQueryNotLoadedRows(t *testing.T) {
 	if _, err := service.ReadRecordDocuments(ctx, "articles", query.TableQuery{}); err == nil {
 		t.Fatal("ambiguous table must not appear as a complete query")
 	}
+}
+
+func TestRecordDocumentsInvalidateCursorWhenRelationTargetsSwap(t *testing.T) {
+	pb, _ := contentFixture(t)
+	ctx := t.Context()
+	actor := v2.Actor{ID: "local-user", Kind: "user"}
+	lifecycle, err := schemacore.NewTableLifecycle(pb)
+	if err != nil {
+		t.Fatal(err)
+	}
+	catalog := fieldchange.NewCatalog(pb)
+	store := fieldchange.NewPocketBasePlanStore(pb)
+	planner := fieldchange.NewPlanner(catalog, catalog, store, v2.NewIdentityAllocator(nil))
+	executor := fieldchange.NewExecutor(pb, store)
+	addField := func(table, label string, kind v2.LogicalType, relation *v2.RelationSpec, pair *v2.RelationPairDraft) v2.ApplyReceipt {
+		t.Helper()
+		rev, err := catalog.Revisions(ctx, table)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defaults, err := v2.RecommendedDefaults(kind)
+		if err != nil {
+			t.Fatal(err)
+		}
+		plan, err := planner.Plan(ctx, v2.FieldChangeIntent{
+			Action: v2.ActionCreate, TableID: table, ExpectedSchemaRev: rev.Schema, Actor: actor, RelationPair: pair,
+			Draft: &v2.FieldDraft{DisplayName: label, LogicalType: kind, Relation: relation,
+				Value: defaults.Value, Constraints: defaults.Constraints, Storage: defaults.Storage, Display: defaults.Display},
+		})
+		if err != nil || !plan.CanApply {
+			t.Fatalf("plan %s: %v %v", label, err, plan.Errors)
+		}
+		receipt, err := executor.Apply(ctx, v2.ApplyRequest{
+			PlanID: plan.PlanID, PlanHash: plan.PlanHash, OperationID: "add_" + label, Actor: actor,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return receipt
+	}
+	places, err := lifecycle.Create(ctx, v2.TableCreateIntent{DisplayName: "Places", OperationID: "create_places", Actor: actor})
+	if err != nil {
+		t.Fatal(err)
+	}
+	records, err := lifecycle.Create(ctx, v2.TableCreateIntent{DisplayName: "Records", OperationID: "create_records", Actor: actor})
+	if err != nil {
+		t.Fatal(err)
+	}
+	name := addField(places.TableID, "Name", v2.LogicalText, nil, nil)
+	title := addField(records.TableID, "Title", v2.LogicalText, nil, nil)
+	place := addField(records.TableID, "Place", v2.LogicalRelation,
+		&v2.RelationSpec{TargetTableID: places.TableID, Cardinality: "one", DisplayField: name.FieldID, DeletePolicy: "setNull"},
+		&v2.RelationPairDraft{SourceDisplayFieldID: title.FieldID, ReciprocalDisplayName: "Entries", ReciprocalCardinality: "many"})
+	kernel := mutation.New(pb, mutation.MetadataSchemaSource{})
+	write := func(table, key string, ops ...mutation.Operation) {
+		t.Helper()
+		rev, err := catalog.Revisions(ctx, table)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = kernel.Apply(ctx, mutation.Request{
+			ContractVersion: mutation.ContractVersion, RequestID: "req-" + key, IdempotencyKey: key,
+			TableID: table, SchemaRevision: rev.Schema, Actor: mutation.Actor{Type: "user", ID: "local"}, Operations: ops,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	nameField := name.Definition.Identity.PhysicalName
+	titleField := title.Definition.Identity.PhysicalName
+	placeField := place.Definition.Identity.PhysicalName
+	p1, p2 := "places000000001", "places000000002"
+	r1, r2 := "record000000001", "record000000002"
+	write(places.TableID, "insert-places",
+		mutation.Operation{Kind: mutation.OperationInsert, RecordID: &p1, Values: map[string]any{nameField: "north"}},
+		mutation.Operation{Kind: mutation.OperationInsert, RecordID: &p2, Values: map[string]any{nameField: "south"}})
+	write(records.TableID, "insert-records",
+		mutation.Operation{Kind: mutation.OperationInsert, RecordID: &r1, Values: map[string]any{titleField: "A", placeField: p1}},
+		mutation.Operation{Kind: mutation.OperationInsert, RecordID: &r2, Values: map[string]any{titleField: "B", placeField: p2}})
+
+	history := recordDocumentHistory(t, pb, records.TableID, r1, r1, r2, r2)
+	source, err := queryschema.New(pb.DataDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	service := NewContentService(pb, source, nil)
+	port := query.NewPort(pb, source)
+	related := func() query.TableQuery {
+		return query.TableQuery{Filters: []query.FilterExpression{{Filters: []query.FilterExpression{{
+			Field: placeField + "." + nameField, Operator: query.OperatorEqual, Value: "north",
+		}}}}}
+	}
+	direct := func() query.TableQuery {
+		return query.TableQuery{Filters: []query.FilterExpression{{Field: placeField, Operator: query.OperatorEqual, Value: p1}}}
+	}
+	grid := func(want string) int64 {
+		t.Helper()
+		page, err := port.QueryPage(ctx, records.TableID, related())
+		if err != nil || len(page.Rows) != 1 || page.Rows[0]["id"] != want {
+			t.Fatalf("grid rows=%v, want %s: %v", page.Rows, want, err)
+		}
+		return page.Snapshot.DataRevision
+	}
+	files := func(input query.TableQuery, cursor *string) (filehistory.DocumentQueryResult, error) {
+		scope, err := json.Marshal(map[string]any{"tableId": records.TableID, "filters": input.Filters, "keyword": ""})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return history.QueryDocumentsWithReferences(filehistory.DocumentQueryRequest{
+			RecordScope: scope, Logic: "and", Limit: 1, Cursor: cursor,
+		}, func() (filehistory.DocumentReferences, error) {
+			return service.ReadRecordDocuments(ctx, records.TableID, input)
+		})
+	}
+	check := func(input query.TableQuery, cursor *string, want string) *string {
+		t.Helper()
+		page, err := files(input, cursor)
+		expected := filehistory.RecordDocumentSummary{MatchedRecords: 1, LinkedRecords: 1, DocumentCount: 2}
+		if err != nil || page.RecordSummary == nil || *page.RecordSummary != expected ||
+			len(page.Documents) != 1 || page.Documents[0].RelativePath != want || (cursor == nil) != (page.NextCursor != nil) {
+			t.Fatalf("want %s, got page %+v: %v", want, page, err)
+		}
+		return page.NextCursor
+	}
+	// Only the name predicate follows the relation. Both paths initially
+	// select the same record and two documents, one document per page.
+	before := grid(r1)
+	old := check(related(), nil, "0.txt")
+	check(related(), old, "1.txt")
+	unchanged := check(direct(), nil, "0.txt")
+	write(places.TableID, "swap-names",
+		mutation.Operation{Kind: mutation.OperationUpdate, RecordID: &p1, Values: map[string]any{nameField: "south"}},
+		mutation.Operation{Kind: mutation.OperationUpdate, RecordID: &p2, Values: map[string]any{nameField: "north"}})
+	if after := grid(r2); before != after {
+		t.Fatalf("source data revision changed: %d -> %d", before, after)
+	}
+	// Counts and source revision still agree. A fresh name query now sees
+	// the other pair, while the stored ID still points to the first pair.
+	check(direct(), unchanged, "1.txt")
+	fresh := check(related(), nil, "2.txt")
+	check(related(), fresh, "3.txt")
+	if page, err := files(related(), old); !errors.Is(err, filehistory.ErrDocumentCursorStale) {
+		t.Fatalf("continued through a different relation target at source revision %d: %+v, %v", before, page.Documents, err)
+	}
+}
+
+func recordDocumentHistory(t *testing.T, pb core.App, table string, records ...string) *filehistory.Service {
+	t.Helper()
+	ctx := t.Context()
+	coordinator, err := writecoordinator.New("11111111-1111-4111-8111-111111111111", 1, "22222222-2222-4222-8222-222222222222", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, _ := coordinator.Current()
+	repository := objectrepo.NewMemory()
+	if err := repository.AcceptAuthority(ctx, nil, token.Authority()); err != nil {
+		t.Fatal(err)
+	}
+	history, err := filehistory.New(repository, coordinator)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, record := range records {
+		doc := fmt.Sprintf("33333333-3333-4333-8333-%012d", i)
+		_, err := history.Save(ctx, filehistory.SaveRequest{
+			Token: token, DocumentID: doc, Path: fmt.Sprintf("%d.txt", i), Kind: filehistory.RevisionFormal,
+			Content: []byte("original"), MimeType: "text/plain", CreatedBy: "user", DeviceID: token.ClaimID,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		seedLegacyLink(t, pb, doc, fmt.Sprintf(`{"tableId":%q,"recordId":%q,"documentId":%q}`, table, record, doc))
+	}
+	return history
 }

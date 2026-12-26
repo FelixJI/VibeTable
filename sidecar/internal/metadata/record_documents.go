@@ -61,6 +61,17 @@ func (service *ContentService) ReadRecordDocuments(
 		result.RecordVersion = filehistory.RecordQueryVersion{
 			Schema: descriptor.SchemaRevision, Data: descriptor.DataRevision, ClockPeriod: descriptor.ClockPeriod,
 		}
+		if len(plan.FilterRelations) > 0 {
+			result.RelationVersions = make(map[string]filehistory.RecordQueryVersion, len(plan.FilterRelations))
+			for id, target := range plan.FilterRelations {
+				if id == "" || target.SchemaRevision == "" {
+					return linkReadError(ctx)
+				}
+				result.RelationVersions[id] = filehistory.RecordQueryVersion{
+					Schema: target.SchemaRevision, Data: target.DataRevision, ClockPeriod: target.ClockPeriod,
+				}
+			}
+		}
 		var rows []struct {
 			Totals   bool   `db:"totals"`
 			Records  int64  `db:"records"`

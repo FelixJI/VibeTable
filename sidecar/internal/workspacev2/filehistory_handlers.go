@@ -3,6 +3,7 @@ package workspacev2
 import (
 	"context"
 	"encoding/json"
+	"encoding/json/jsontext"
 	jsonv2 "encoding/json/v2"
 	"errors"
 	"os"
@@ -382,22 +383,45 @@ func (runtime *Runtime) queryFileDocuments(
 	})
 }
 
+type recordDocumentScope struct {
+	TableID string                    `json:"tableId"`
+	Keyword *string                   `json:"keyword"`
+	Filters *[]query.FilterExpression `json:"filters"`
+}
+
+func decodeRecordScope(raw json.RawMessage) (recordDocumentScope, error) {
+	var scope recordDocumentScope
+	// TableQuery uses json.Number. Keep the same literal for a filter value
+	// (including in a list) while retaining strict v2 object decoding.
+	numbers := jsonv2.UnmarshalFromFunc(func(dec *jsontext.Decoder, v *any) error {
+		if dec.PeekKind() != '0' {
+			return errors.ErrUnsupported
+		}
+		value, err := dec.ReadValue()
+		if err == nil {
+			*v = json.Number(value)
+		}
+		return err
+	})
+	if jsonv2.Unmarshal(raw, &scope, jsonv2.RejectUnknownMembers(true), jsonv2.WithUnmarshalers(numbers)) != nil ||
+		scope.TableID == "" || scope.Keyword == nil || scope.Filters == nil {
+		return recordDocumentScope{}, filehistory.ErrDocumentQueryInvalid
+	}
+	return scope, nil
+}
+
 func (runtime *Runtime) queryRecordDocuments(
 	ctx context.Context,
 	_ json.RawMessage,
 	paramsRaw json.RawMessage,
 ) (any, error) {
 	var params filehistory.DocumentQueryRequest
-	var scope struct {
-		TableID string                    `json:"tableId"`
-		Keyword *string                   `json:"keyword"`
-		Filters *[]query.FilterExpression `json:"filters"`
-	}
-	strict := jsonv2.RejectUnknownMembers(true)
-	if jsonv2.Unmarshal(paramsRaw, &params, strict) != nil || params.ReferenceState != nil ||
-		jsonv2.Unmarshal(params.RecordScope, &scope, strict) != nil ||
-		scope.TableID == "" || scope.Keyword == nil || scope.Filters == nil {
+	if jsonv2.Unmarshal(paramsRaw, &params, jsonv2.RejectUnknownMembers(true)) != nil || params.ReferenceState != nil {
 		return nil, filehistory.ErrDocumentQueryInvalid
+	}
+	scope, err := decodeRecordScope(params.RecordScope)
+	if err != nil {
+		return nil, err
 	}
 	return runtime.history.QueryDocumentsWithReferences(params, func() (filehistory.DocumentReferences, error) {
 		source, err := queryschema.New(runtime.app.DataDir())

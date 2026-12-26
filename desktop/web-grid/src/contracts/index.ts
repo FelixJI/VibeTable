@@ -172,6 +172,8 @@ export interface TablePage {
   readonly filteredRows?: number | null;
   readonly querySnapshot?: QuerySnapshot | null;
   readonly revision?: MutationRevision | null;
+  /** Same filters as the normalized snapshot, before JS number conversion. */
+  readonly queryFilterSource?: string;
   /** Present when the query also refreshed the editable table definition. */
   readonly editSchema?: EditSchemaResult;
   readonly groupRows?: readonly ViewGroupRow[] | null;
