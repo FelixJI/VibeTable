@@ -102,7 +102,7 @@ const referenceOptions = computed(() => [
 ]);
 const hasQuery = computed(() => !!store.query.trim() || metadataFilters.value.length > 0 || referenceScope.value !== "all");
 let dropFeedbackTimer: ReturnType<typeof setTimeout> | null = null;
-let queryTimer: ReturnType<typeof setTimeout> | null = null;
+const queryTimer = shallowRef<ReturnType<typeof setTimeout> | null>(null);
 const compactView = ref(resume?.compact ?? false);
 const inspectorWidth = ref(420);
 const fileBody = ref<HTMLElement | null>(null);
@@ -293,8 +293,8 @@ function applyPendingChange(
 }
 
 function cancelPendingQuery(): void {
-  if (queryTimer !== null) clearTimeout(queryTimer);
-  queryTimer = null;
+  if (queryTimer.value !== null) clearTimeout(queryTimer.value);
+  queryTimer.value = null;
 }
 
 function currentQuery(cursor: string | null = null): FileDocumentQuery {
@@ -328,11 +328,11 @@ function loadBrowserPage(keepImportFailure = false): void {
 function submitName(event: KeyboardEvent): void {
   if (event.isComposing || event.keyCode === 229) return;
   event.preventDefault();
-  if (queryTimer !== null || store.phase !== "loading") requestList();
+  if (queryTimer.value !== null || store.phase !== "loading") requestList();
 }
 
 function requestNextPage(): void {
-  if (!store.nextCursor || store.phase === "loading" || queryTimer !== null || locatingMaterial.value) return;
+  if (!store.nextCursor || store.phase === "loading" || queryTimer.value !== null || locatingMaterial.value) return;
   store.beginLoad();
   service.list(props.scope, currentQuery(store.nextCursor));
 }
@@ -656,7 +656,7 @@ watch(() => store.query.trim(), (name) => {
   retireReturn();
   cancelPendingQuery();
   if (!locatingMaterial.value && (name || store.phase !== "idle")) {
-    queryTimer = setTimeout(requestList, 220);
+    queryTimer.value = setTimeout(requestList, 220);
   }
 }, { flush: "sync" });
 watch(() => [store.primaryHandle, store.inspectorTab, currentRevisionTree.value?.effectiveRevisionId],
@@ -759,7 +759,13 @@ watch(
         <NSelect v-model:value="browsingFolder" size="small" class="destination-folder" :disabled="transferBusy" :aria-label="t('files.folder.destination')" :options="folderOptions" />
         <NButton size="tiny" :disabled="!session.writable || transferBusy" @click="folderName = ''">{{ t("files.folder.create") }}</NButton>
       </template>
-      <span v-if="selectedCount" class="selection-count">{{ t("files.selected", { count: selectedCount }) }}</span>
+      <div class="file-counts" role="status">
+        <span v-if="!locatingFile && !queryTimer && store.phase === 'ready' && !store.renewingGrants"
+          data-testid="file-result-summary">
+          {{ t(store.nextCursor ? "files.loadedWithMore" : "files.loaded", { count: store.entries.length }) }}
+        </span>
+        <span v-if="selectedCount" class="selection-count">{{ t("files.selected", { count: selectedCount }) }}</span>
+      </div>
       <NButton v-if="session.fileHistoryEnabled" size="tiny" :disabled="!session.writable || transferBusy || !selectedCount" @click="transfer('cut')">{{ t("files.transfer.cut") }}</NButton>
       <NButton size="tiny" :disabled="transferBusy || !selectedCount" @click="transfer('copy')">{{ t("files.transfer.copy") }}</NButton>
       <NButton size="tiny" :disabled="transferBusy" @click="transfer('paste')">{{ t("files.transfer.paste") }}</NButton>
@@ -1084,7 +1090,7 @@ watch(
 .reference-filter { flex: 0 0 130px; }
 .file-toolbar-actions { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 6px; margin-left: auto; }
 .file-query-builder { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; flex: 1 1 360px; max-width: 620px; min-width: 0; }
-.selection-count { margin-left: auto; color: var(--vt-fg-muted); font-size: var(--vt-font-caption); }
+.file-counts { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-left: auto; font-size: var(--vt-font-caption); font-variant-numeric: tabular-nums; }
 .destination-folder { max-width: min(240px, 100%); }
 .file-selection-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 7px 16px; background: var(--vt-bg-subtle); border-bottom: 1px solid var(--vt-border); }
 .file-selection-actions span { color: var(--vt-fg-secondary); }
@@ -1133,7 +1139,7 @@ watch(
 @media (max-width: 680px) {
   .file-toolbar { min-height: 46px; height: auto; flex-wrap: wrap; padding-block: 7px; }
   .file-toolbar-actions { margin-left: 0; justify-content: flex-start; }
-  .selection-count { margin-left: 0; }
+  .file-counts { margin-left: 0; }
   .file-divider { display: none; }
   .file-body { flex-direction: column; overflow: auto; }
   .file-list-pane { min-height: 260px; }

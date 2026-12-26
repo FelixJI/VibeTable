@@ -153,6 +153,8 @@ export const messages: Record<string, string> = {
   "files.search.empty": "No matching files",
   "files.search.emptyHint": "Try another file name or clear the filters.",
   "files.list.invalid": "The file list is incomplete. Refresh and try again.",
+  "files.loaded": "{count} loaded",
+  "files.loadedWithMore": "{count} loaded · More available",
   "files.selected": "{count} selected",
   "files.refresh": "Refresh files",
   "files.add": "Add files",

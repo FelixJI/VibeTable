@@ -153,6 +153,8 @@ export const messages: Record<string, string> = {
   "files.search.empty": "没有匹配的文件",
   "files.search.emptyHint": "请尝试其他文件名，或清除筛选条件。",
   "files.list.invalid": "文件列表数据不完整，请刷新后重试。",
+  "files.loaded": "已加载 {count} 项",
+  "files.loadedWithMore": "已加载 {count} 项 · 还有更多",
   "files.selected": "已选择 {count} 项",
   "files.refresh": "刷新文件列表",
   "files.add": "添加文件",
