@@ -267,6 +267,41 @@ describe("DocumentInspector record references", () => {
       } finally { wrapper.unmount(); }
     });
 
+    it.each(["removed", "unconfirmed"])("does not hide a late opening error behind the detail picker (%s)", async outcome => {
+      const page = { items: [pin], total: 1 };
+      let finish!: (value: RecordDocumentLinkByDocumentResult) => void;
+      const request = vi.fn(async (type: string, payload: RecordDocumentLinkByDocumentRequest) => {
+        if (type === "schema.getTable") return { tableId: "articles", fields: [
+          { identity: { fieldId: "subject" }, displayName: "事项", logicalType: "text", lifecycle: { state: "active" } },
+        ] };
+        if (type === "document.openRequested") return { action: "open", entryHandle: "other" };
+        if (payload.limit === 1) return new Promise<RecordDocumentLinkByDocumentResult>(resolve => { finish = resolve; });
+        return page;
+      });
+      setHostBridgeForTesting({ request } as unknown as HostBridge);
+      const wrapper = returnInspector(anchorOf("source"), scope, selected);
+      const picker = selector("reference-choose-detail");
+      try {
+        await flushPromises();
+        await wrapper.get(open).trigger("click");
+        await wrapper.get(picker).trigger("click");
+        await flushPromises();
+        finish(outcome === "removed" ? { total: 0, items: [] } : page);
+        await flushPromises();
+        expect(wrapper.get(problem).isVisible()).toBe(true);
+        expect(wrapper.get(problem).text()).toContain(t(outcome === "removed" ? "recordLinks.referenceChanged" : "recordLinks.openUnconfirmed"));
+        expect(wrapper.find(selector("reference-detail-choice")).exists()).toBe(false);
+        expect(request.mock.calls.filter(([type]) => type === "document.openRequested")).toHaveLength(outcome === "removed" ? 0 : 1);
+        if (outcome === "removed") {
+          expect(wrapper.find(picker).exists()).toBe(false);
+          await wrapper.get(selector("document-references-refresh")).trigger("click");
+          await flushPromises();
+        }
+        await wrapper.get(picker).trigger("click");
+        await flushPromises();
+        expect(wrapper.get(selector("reference-detail-choice")).text()).toBe("事项");
+      } finally { wrapper.unmount(); }
+    });
 
     it("reports the missing open acknowledgement alongside an outdated count, without a second open", async () => {
       const request = vi.fn().mockResolvedValueOnce(allPinned)

@@ -280,7 +280,7 @@ onBeforeUnmount(() => { generation += 1; });
       <NButton v-if="offset + pageSize < total" size="tiny" data-testid="document-references-next" :disabled="loading"
         @click="readPage(offset + pageSize)">{{ t("recordLinks.next") }}</NButton>
       <NButton v-if="!loading && items.some(item => item.recordAvailable)" size="tiny" data-testid="reference-choose-detail"
-        :aria-expanded="choosingDetail" @click="choosingDetail = !choosingDetail">
+        :disabled="!!opening" :aria-expanded="choosingDetail" @click="choosingDetail = !choosingDetail">
         {{ t(choosingDetail ? "common.cancel" : detail ? "recordLinks.detail.change" : "recordLinks.detail.choose") }}
       </NButton>
       <NButton v-if="detail" size="tiny" quaternary data-testid="reference-clear-detail" :disabled="loading"
