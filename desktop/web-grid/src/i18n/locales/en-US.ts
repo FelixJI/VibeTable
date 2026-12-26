@@ -412,6 +412,7 @@ export const messages: Record<string, string> = {
   "materials.changed": "The file list changed. Selected revisions remain pinned. Cancel editing to refresh and review member status.",
   "materials.unconfirmed": "No matching result received. Refresh to verify the change.",
   "materials.writeFailed": "Could not update material group.",
+  "recordLinks.referencesOutdated": "Reference counts may have changed. Refresh the references to check the impact.",
   "recordLinks.referenceChanged": "This reference or its record has changed. Refresh the references and try again.",
   "recordLinks.referenceMoved": "The reference is no longer on this page. Check the refreshed list.",
   "recordLinks.references": "Record references",

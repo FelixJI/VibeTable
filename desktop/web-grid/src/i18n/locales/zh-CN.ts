@@ -412,6 +412,7 @@ export const messages: Record<string, string> = {
   "materials.changed": "文件列表已更新，已选修订保持不变。取消编辑后将刷新材料状态，请复核。",
   "materials.unconfirmed": "未收到匹配的操作结果，请刷新核对。",
   "materials.writeFailed": "材料组操作失败。",
+  "recordLinks.referencesOutdated": "引用统计可能已变，请刷新引用列表后核对。",
   "recordLinks.referenceChanged": "引用或所在记录已变化，请刷新引用列表后重试。",
   "recordLinks.referenceMoved": "刚才的引用已不在这一页，请核对最新列表。",
   "recordLinks.references": "被记录引用",

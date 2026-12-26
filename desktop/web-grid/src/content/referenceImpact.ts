@@ -20,3 +20,16 @@ export function referenceImpact(page: RecordDocumentLinkByDocumentResult, scope?
   }
   return { recordCount, followRecordCount, pinnedRecordCount, all: followCount + pinnedCount, follow: followCount, pinned: pinnedCount };
 }
+
+// A one-row recheck cannot replace the displayed page. It can disprove it,
+// even when two roles still point to the same number of distinct records.
+export function sameReferenceImpact(
+  page: RecordDocumentLinkByDocumentResult, total: number, previous: ReturnType<typeof referenceImpact>,
+): boolean {
+  if (page.total !== total) return false;
+  const { recordCount, followCount, pinnedCount, followRecordCount, pinnedRecordCount } = page;
+  if (!previous) return [recordCount, followCount, pinnedCount, followRecordCount, pinnedRecordCount].every(count => count == null);
+  return previous.follow === followCount && previous.pinned === pinnedCount
+    && previous.recordCount === recordCount && previous.followRecordCount === followRecordCount
+    && previous.pinnedRecordCount === pinnedRecordCount;
+}

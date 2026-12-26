@@ -216,6 +216,103 @@ describe("DocumentInspector record references", () => {
       wrapper.unmount();
     });
 
+    const allPinned = {
+      items: [pin, reference("other", { revisionId: latest })], total: 2,
+      recordCount: 1, followCount: 0, pinnedCount: 2, followRecordCount: 0, pinnedRecordCount: 1,
+    };
+    function expectRetired(wrapper: ReturnType<typeof returnInspector>) {
+      expect(current(wrapper)).toEqual([]);
+      for (const id of ["reference-impact", "document-references-count", "document-references-prev", "document-references-next",
+        "document-reference-title", "document-reference-locate", "document-reference-open", "document-references-empty"]) {
+        expect(wrapper.find(selector(id)).exists(), id).toBe(false);
+      }
+      expect(wrapper.findAll(".reference-scopes b")).toHaveLength(0);
+    }
+
+    it.each([
+      ["another role changed to follow", { pinnedCount: 1, followCount: 1, followRecordCount: 1 }],
+      ["only the number of affected records changed", { recordCount: 2, pinnedRecordCount: 2 }],
+      ["counts disappeared", { followCount: null }],
+    ] as const)("opens a verified pin but retires outdated impact when %s", async (_case, changes) => {
+      const request = vi.fn().mockResolvedValueOnce(allPinned)
+        .mockResolvedValueOnce({ ...allPinned, items: [pin], ...changes })
+        .mockResolvedValueOnce({ action: "open", entryHandle: selected.entryHandle })
+        .mockRejectedValueOnce(new Error("offline")).mockResolvedValueOnce(allPinned);
+      setHostBridgeForTesting({ request } as unknown as HostBridge);
+      const wrapper = returnInspector(anchorOf("source"), scope, selected);
+      try {
+        await flushPromises();
+        expect(current(wrapper)).toEqual(["source"]);
+        expect(wrapper.get(selector("reference-scope-follow")).text()).toContain("0");
+        await wrapper.get(open).trigger("click");
+        await flushPromises();
+        expect(request).toHaveBeenCalledTimes(3);
+        expect(request.mock.calls[1]).toMatchObject(["recordDocumentLink.listByDocument", { limit: 1, offset: 0 }]);
+        expect(request.mock.calls[2]).toEqual(["document.openRequested", {
+          documentId: entry.documentId, entryHandle: selected.entryHandle, mode: "revision", revisionId: older,
+        }]);
+        expectRetired(wrapper);
+        expect(wrapper.find(problem).exists()).toBe(false);
+        await wrapper.setProps({ referencePending: true });
+        await wrapper.setProps({ referencePending: false });
+        expect(wrapper.text()).toContain("刷新引用列表");
+        await wrapper.get(selector("document-references-refresh")).trigger("click");
+        await flushPromises();
+        expect(wrapper.get(selector("document-references-error")).text()).toContain("offline");
+        expectRetired(wrapper);
+        await wrapper.get(selector("document-references-refresh")).trigger("click");
+        await flushPromises();
+        expect(wrapper.findAll(open)).toHaveLength(2);
+        expect(current(wrapper)).toEqual([]);
+      } finally { wrapper.unmount(); }
+    });
+
+
+    it("reports the missing open acknowledgement alongside an outdated count, without a second open", async () => {
+      const request = vi.fn().mockResolvedValueOnce(allPinned)
+        .mockResolvedValueOnce({ ...allPinned, items: [pin], pinnedCount: 1, followCount: 1, followRecordCount: 1 })
+        .mockResolvedValueOnce({ action: "open", entryHandle: "different" });
+      setHostBridgeForTesting({ request } as unknown as HostBridge);
+      const wrapper = returnInspector(anchorOf("source"), scope, selected);
+      try {
+        await flushPromises();
+        await wrapper.get(open).trigger("click");
+        await flushPromises();
+        expect(request).toHaveBeenCalledTimes(3);
+        expectRetired(wrapper);
+        expect(wrapper.get(problem).text()).toContain(t("recordLinks.openUnconfirmed"));
+        expect(wrapper.text()).toContain("刷新引用列表");
+      } finally { wrapper.unmount(); }
+    });
+
+    it("invalidates the last marked page on unlink and returns to a valid page on explicit refresh", async () => {
+      const counts = {
+        total: 21, pinnedCount: 21, pinnedRecordCount: 21, recordCount: 21, followCount: 0, followRecordCount: 0,
+      };
+      const fewer = { ...counts, total: 20, pinnedCount: 20, pinnedRecordCount: 20, recordCount: 20, items: [] };
+      const remaining = Array.from({ length: 20 }, (_, i) => reference("fixed-" + i, { recordId: "other-" + i, revisionId: latest }));
+      const request = vi.fn().mockResolvedValueOnce({ ...counts, items: [pin] }).mockResolvedValueOnce(fewer)
+        .mockResolvedValueOnce(fewer).mockResolvedValueOnce({ ...fewer, items: remaining });
+      setHostBridgeForTesting({ request } as unknown as HostBridge);
+      const wrapper = returnInspector(anchorOf("source", 20, { versionScope: "pinned" }), scope, selected);
+      try {
+        await flushPromises();
+        expect(current(wrapper)).toEqual(["source"]);
+        await wrapper.get(open).trigger("click");
+        await flushPromises();
+        expect(request).toHaveBeenCalledTimes(2);
+        expect(wrapper.get(problem).text()).toContain(t("recordLinks.referenceChanged"));
+        expectRetired(wrapper);
+        await wrapper.get(selector("document-references-refresh")).trigger("click");
+        await flushPromises();
+        expect(request.mock.calls.map(([type, p]) => [type, p.versionScope, p.offset, p.limit])).toEqual(
+          [[20, 20], [20, 1], [20, 20], [0, 20]].map(([offset, limit]) => ["recordDocumentLink.listByDocument", "pinned", offset, limit]));
+        expect(wrapper.get(selector("document-references-count")).text()).toContain("1–20");
+        expect(wrapper.findAll(open)).toHaveLength(20);
+        expect(current(wrapper)).toEqual([]);
+      } finally { wrapper.unmount(); }
+    });
+
     it.each([
       ["removed", []], ["moved", [reference("other")]],
       ["reassigned", [reference("source", { ...pin.link, recordId: "other" })]],
@@ -226,7 +323,9 @@ describe("DocumentInspector record references", () => {
       const result = { items: [pin], total: 1 };
       const request = vi.fn().mockResolvedValueOnce(result)
         .mockResolvedValueOnce({ items: replacement, total: replacement.length })
-        .mockResolvedValueOnce(result).mockResolvedValueOnce({ action: "open", entryHandle: "another-file" });
+        .mockResolvedValueOnce(result)
+        .mockResolvedValueOnce(result).mockResolvedValueOnce({ action: "open", entryHandle: "another-file" })
+        .mockResolvedValueOnce(result).mockResolvedValueOnce({ action: "open", entryHandle: selected.entryHandle });
       setHostBridgeForTesting({ request } as unknown as HostBridge);
       const wrapper = returnInspector(anchorOf("source"), scope, selected);
       await flushPromises();
@@ -234,10 +333,19 @@ describe("DocumentInspector record references", () => {
       await flushPromises();
       expect(wrapper.get(problem).text()).toContain(t("recordLinks.referenceChanged"));
       expect(request).toHaveBeenCalledTimes(2);
+      expectRetired(wrapper);
+      await wrapper.get(selector("document-references-refresh")).trigger("click");
+      await flushPromises();
+      expect(request.mock.calls.at(-1)).toMatchObject(["recordDocumentLink.listByDocument", { offset: 0, limit: 20 }]);
       await wrapper.get(open).trigger("click");
       await flushPromises();
       expect(wrapper.get(problem).text()).toContain(t("recordLinks.openUnconfirmed"));
-      expect(request).toHaveBeenCalledTimes(4);
+      expect(request).toHaveBeenCalledTimes(5);
+      expect(request.mock.calls.at(-1)).toMatchObject(["document.openRequested", { mode: "revision", revisionId: older }]);
+      await wrapper.get(open).trigger("click");
+      await flushPromises();
+      expect(wrapper.find(problem).exists()).toBe(false);
+      expect(request).toHaveBeenCalledTimes(7);
       expect(request.mock.calls.at(-1)).toMatchObject(["document.openRequested", { mode: "revision", revisionId: older }]);
       wrapper.unmount();
     });

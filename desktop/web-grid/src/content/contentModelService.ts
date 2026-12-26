@@ -167,6 +167,7 @@ export function useContentModelService() {
       expected: RecordDocumentReference, entry: DocumentEntry, offset: number,
       versionScope: NonNullable<RecordDocumentLinkByDocumentRequest["versionScope"]>,
       isCurrent: () => boolean,
+      onRecheck: (page: RecordDocumentLinkByDocumentResult | null) => void,
     ): Promise<void> {
       const { link } = expected;
       const { documentId, entryHandle } = entry;
@@ -191,8 +192,11 @@ export function useContentModelService() {
           fresh.linkId !== link.linkId || fresh.documentId !== documentId ||
           fresh.tableId !== link.tableId || fresh.recordId !== link.recordId ||
           fresh.role !== link.role || (fresh.revisionId ?? null) !== (link.revisionId ?? null)) {
+        onRecheck(null);
         throw new Error(t("recordLinks.referenceChanged"));
       }
+      // The chosen use may still be exact even if other uses changed.
+      onRecheck(page);
       await openVersion(entryHandle, documentId, revisionId, link.revisionId == null);
     },
     async openLink(link: RecordDocumentLink | MaterialMember, isCurrent: () => boolean): Promise<DocumentBridgeEntry | null> {

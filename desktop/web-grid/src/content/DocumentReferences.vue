@@ -6,7 +6,7 @@ import { t } from "@/i18n";
 import type { FileRevisionTreeProjection } from "@/contracts/workspaceV2Bridge";
 import type { DocumentEntry } from "@/stores/documentWorkspaceStore";
 import type { ReferencePageAnchor, ReferenceVersionScope } from "./documentReferenceNavigation";
-import { referenceImpact } from "./referenceImpact";
+import { referenceImpact, sameReferenceImpact } from "./referenceImpact";
 import { useContentModelService } from "./contentModelService";
 import { hasFollowMimeMismatch, hasRevisionGrant, linkVersions, supportsLinkContent } from "./linkVersions";
 
@@ -48,6 +48,7 @@ const failure = ref<string | null>(null);
 // both, so manual paging never replays the mark or the notice.
 const currentLinkId = ref<string | null>(null);
 const moved = ref(false);
+const expired = shallowRef<{ linkId: string; useChanged: boolean } | null>(null);
 const section = ref<HTMLElement | null>(null);
 let generation = 0;
 let appliedAnchor: ReferencePageAnchor | null = null;
@@ -99,14 +100,24 @@ watch([() => props.pending, () => props.entry?.entryHandle, () => props.entry?.e
 
 async function openReference(item: RecordDocumentReference, index: number): Promise<void> {
   const entry = props.entry;
-  if (!entry || props.pending || loading.value || opening.value || item.recordAvailable !== true) return;
+  if (!entry || props.pending || loading.value || opening.value || expired.value || item.recordAvailable !== true) return;
   const request = generation;
   const ticket = { item };
   const current = () => request === generation && opening.value === ticket;
   opening.value = ticket;
   openFailure.value = null;
   try {
-    await service.openReference(item, entry, offset.value + index, versionScope.value ?? "all", current);
+    await service.openReference(item, entry, offset.value + index, versionScope.value ?? "all", current, page => {
+      if (page && sameReferenceImpact(page, total.value, impact.value)) return;
+      // Drop the entire stale snapshot. Retain only the scope and offset for
+      // explicit refresh, and the ID to associate any open error with its use.
+      expired.value = { linkId: item.link.linkId, useChanged: page === null };
+      items.value = [];
+      total.value = 0;
+      impact.value = null;
+      currentLinkId.value = null;
+      moved.value = false;
+    });
   } catch (error) {
     if (!current()) return;
     const hint = t(item.link.revisionId == null ? "recordLinks.openFailed" : "recordLinks.openPinnedFailed");
@@ -120,6 +131,7 @@ async function readPage(nextOffset: number, anchor?: ReferencePageAnchor): Promi
   const request = ++generation;
   retireOpen();
   loading.value = true;
+  expired.value = null;
   impact.value = null;
   failure.value = null;
   offset.value = nextOffset;
@@ -243,7 +255,7 @@ onBeforeUnmount(() => { generation += 1; });
       <span v-if="!failure && !loading && total" role="status" data-testid="document-references-count">
         {{ t("recordLinks.range", { first: offset + 1, last: offset + items.length, total }) }}
       </span>
-      <NButton v-if="offset > 0" size="tiny" data-testid="document-references-prev" :disabled="loading"
+      <NButton v-if="offset > 0 && !expired" size="tiny" data-testid="document-references-prev" :disabled="loading"
         @click="readPage(Math.max(0, offset - pageSize))">{{ t("recordLinks.previous") }}</NButton>
       <NButton v-if="offset + pageSize < total" size="tiny" data-testid="document-references-next" :disabled="loading"
         @click="readPage(offset + pageSize)">{{ t("recordLinks.next") }}</NButton>
@@ -253,6 +265,10 @@ onBeforeUnmount(() => { generation += 1; });
       <p v-if="moved" role="status" class="reference-moved" data-testid="document-reference-moved">{{ t("recordLinks.referenceMoved") }}</p>
       <p v-if="loading" role="status">{{ t("recordLinks.loading") }}</p>
       <p v-else-if="failure" role="alert" data-testid="document-references-error">{{ t("recordLinks.readFailed") }} {{ failure }}</p>
+      <div v-else-if="expired" data-testid="document-reference" :data-link-id="expired.linkId">
+        <p v-if="openFailure" class="open-failure" data-testid="document-reference-open-error" role="alert">{{ openFailure.message }}</p>
+        <p v-if="!expired.useChanged || !openFailure" class="reference-moved" role="status">{{ t("recordLinks.referencesOutdated") }}</p>
+      </div>
       <p v-else-if="total === 0" data-testid="document-references-empty">
         {{ versionScope === "follow" ? t("recordLinks.noFollow") : versionScope === "pinned" ? t("recordLinks.noPinned") : t("recordLinks.noReferences") }}
       </p>
@@ -333,7 +349,7 @@ onBeforeUnmount(() => { generation += 1; });
 .reference-title { font-weight: 550; color: var(--vt-fg); }
 .reference-unavailable { font-weight: 500; color: var(--vt-color-danger); }
 .document-references li small { color: var(--vt-fg-secondary); font-size: var(--vt-font-caption); }
-.document-references li .open-failure { color: var(--vt-color-danger); }
+.document-references .open-failure { color: var(--vt-color-danger); }
 .reference-summary { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
 .reference-identity { margin-top: 2px; font-size: var(--vt-font-caption); color: var(--vt-fg-secondary); }
 .reference-identity summary { cursor: pointer; width: fit-content; }
