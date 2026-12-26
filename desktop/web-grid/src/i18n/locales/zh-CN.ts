@@ -229,7 +229,7 @@ export const messages: Record<string, string> = {
   "files.move.occupied": "目标已有同名文件或文件夹",
   "files.move.checking": "正在核对目标名称…",
   "files.move.unavailable": "暂时无法核对目标名称，请重新检查。",
-  "files.move.changed": "目标已被占用，原件未移动。请修改重名项后再确认。",
+  "files.move.changed": "上次移动时目标已被占用，原件未移动。请核对当前清单。",
   "files.move.sourceChanged": "原件已更改或不存在，已取消本次移动。请刷新列表后重新选择并剪切。",
   "files.move.clipboardChanged": "剪贴板已变化，已取消这次移动。",
   "files.move.problems": "有 {count} 项需要修改",
