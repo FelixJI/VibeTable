@@ -1018,15 +1018,16 @@ const presetViewController = createPresetViewController({
   grid: createTabulatorDataSourceViewSource(tabulator,
     update => gridHost.value?.preserveSelection(update) ?? update()),
   executeQuery: (table, query) => {
-    // The initial preset query must run before a waiting navigation. Subsequent
-    // user queries take over even while the primary key is still being loaded.
-    if (referenceRead.value || referenceRestore.value || (referenceQueryReady.value && lookupProvenance.isLocatingRecord())) {
+    // A refresh can clear the dataset while the user can still change the
+    // current view. Only the initial preset must precede a waiting navigation.
+    const initialView = workspaceSession.hasOpenWorkspace && !presetViewController.canLocateRecord.value;
+    if (referenceRead.value || referenceRestore.value || (!initialView && lookupProvenance.isLocatingRecord())) {
       if (clearReferenceGrid(true, query)) return;
     }
     authoritativeLookups.recordQuery(query);
     // The first unfiltered preset already matches the host's initial dataset.
     // Clearing a later filter, however, still needs a new authoritative page.
-    const initialDataset = !referenceQueryReady.value && ordinaryRequest.value?.load !== tableStore.loadGeneration
+    const initialDataset = initialView && ordinaryRequest.value?.load !== tableStore.loadGeneration
       && !hasViewQuery(query);
     ordinaryRequest.value = initialDataset ? undefined : { table, load: tableStore.loadGeneration, page: tableStore.pageGeneration };
     tableService.requestViewQuery(table, query);

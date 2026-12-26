@@ -6175,7 +6175,7 @@ describe("WorkspaceView", () => {
     expect(wrapper.getComponent(ContentRecordPanel).props("row")).toMatchObject({ rowKey: "current" });
   });
 
-  it.each(["task", "data", "reconnect", "exit", "new query"])(
+  it.each(["task", "data", "reconnect", "exit", "new query", "search first", "refresh first", "sort first", "search denied"])(
     "respects the latest file navigation while a filtered refresh completes (%s)", async action => {
       const { wrapper, posted, emit, columns, revision, schema, filters, sorts } = await showFileReferences("customers", true);
       const calls = () => posted.filter(item => item.type === "table.queryRequested");
@@ -6220,6 +6220,53 @@ describe("WorkspaceView", () => {
         offset: 0, limit: 500, totalRows: 1001, filteredRows: 1, rows: [ordinary], mode: "remote",
         editSchema: { table: "customers", schemaRevision: "s", columns: [] },
       };
+      if (action === "search denied" || action === "search first" || action === "refresh first" || action === "sort first") {
+        if (action === "sort first") {
+          wrapper.getComponent(GridHost).vm.$emit("viewQueryChange", {
+            headerFilters: [], sorts: [{ field: "name", direction: "asc" }], groups: [],
+          });
+        } else {
+          wrapper.getComponent({ name: "ViewQueryControls" }).vm.$emit("keywordChange", "0007");
+        }
+        await flushPromises();
+        expect(calls()).toHaveLength(2);
+        const newer = calls()[1]!;
+        const change = action === "sort first" ? { sorts: [{ field: "name", direction: "asc" }] } : { keyword: "0007" };
+        expect(newer.payload).toMatchObject({ query: { ...change, limit: 500 }, includeEditSchema: true });
+        const replacement = { rowKey: "0007", name: "普通记录" };
+        const deliverOld = () => emit({ type: "table.pageLoaded", requestId: refresh.requestId, payload: page });
+        expect(wrapper.find(back).exists()).toBe(false);
+        if (action === "search denied") {
+          emit({ type: "operation.failed", requestId: newer.requestId,
+            payload: { operation: "query", code: "QUERY_FAILED", message: "offline" } });
+          await flushPromises();
+          deliverOld();
+          await flushPromises();
+          expect(calls()).toHaveLength(2);
+          expect(table.error).toBeTruthy();
+          expect(wrapper.find(back).exists()).toBe(false);
+          expect(wrapper.getComponent(AppToolbar).props("recordDocumentsEnabled")).toBe(false);
+          return;
+        }
+        if (action === "refresh first") {
+          deliverOld();
+          await flushPromises();
+          expect(table.datasetReady).toBe(false);
+        }
+        emit({ type: "table.pageLoaded", requestId: newer.requestId, payload: { ...page, rows: [replacement] } });
+        await flushPromises();
+        if (action !== "refresh first") {
+          deliverOld();
+          await flushPromises();
+        }
+        expect(calls()).toHaveLength(2);
+        expect(table.allRows).toEqual([replacement]);
+        expect(wrapper.getComponent(AppToolbar).props("recordDocumentsEnabled")).toBe(false);
+        expect(wrapper.getComponent(ContentRecordPanel).props("row")).toBeNull();
+        expect(wrapper.find(back).exists()).toBe(false);
+        expect(wrapper.get('[data-testid="table-summary"]').text()).toBe("命中 1 行 · 全表 1001 行");
+        return;
+      }
       if (action === "reconnect") {
         emit({ type: "realtime.recovered", payload: {
           contractVersion: "2.0", topic: "realtime.recovered", activeFormulaTasks: [], terminalNotifications: [],
