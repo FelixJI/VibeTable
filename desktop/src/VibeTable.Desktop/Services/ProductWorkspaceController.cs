@@ -343,27 +343,8 @@ internal static class TableNotificationPresenter
                 reply.PostResponse(notification.Type, notification.RequestId, payload);
             return;
         }
-        reply.PostNotification(
-            notification.Type,
-            new
-            {
-                table = notification.Page?.Table,
-                columns = notification.Page?.Columns,
-                rows = notification.Page?.Rows,
-                offset = notification.Page?.Offset,
-                limit = notification.Page?.Limit,
-                totalRows = notification.Page?.TotalRows,
-                mode = notification.Page?.Mode,
-                filteredRows = notification.Page?.FilteredRows,
-                querySnapshot = notification.Page?.QuerySnapshot,
-                revision = notification.Page?.Revision,
-                groupRows = notification.Page?.GroupRows,
-                groupOffset = notification.Page?.GroupOffset,
-                groupLimit = notification.Page?.GroupLimit,
-                hasMoreGroups = notification.Page?.HasMoreGroups,
-                nextCursor = notification.Page?.NextCursor,
-                hasMore = notification.Page?.HasMore,
-            });
+        // The WebView serializes notifications and correlated replies with the same web options.
+        reply.PostNotification(notification.Type, notification.Page);
     }
 
     private static object? ToWebMutationError(MutationError? error, string operation)

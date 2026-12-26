@@ -26,6 +26,126 @@ import { useHistoryStore } from "@/stores/historyStore";
 describe("tableService realtime product wiring", () => {
   beforeEach(() => setActivePinia(createPinia()));
 
+  it.each([false, true])("refreshes the current query with its edit schema (preserveHistory=%s)", async preserveHistory => {
+    const harness = correlatedBridgeHarness();
+    setHostBridgeForTesting(harness.bridge);
+    openWorkspaceEpoch(1);
+    useWorkspaceStore().selectTable("orders");
+    const query = useViewQueryStore();
+    query.search = "家庭";
+    query.filters = [{ groupLogic: "OR", filters: [
+      { field: "status", operator: "eq", value: "在保" },
+      { field: "status", operator: "eq", value: "续保" },
+    ] }];
+    query.sorts = [{ field: "name", direction: "desc" }];
+    query.groups = [{ field: "status" }];
+    query.summaries = [{ field: "amount", function: "sum" }];
+    const expected = query.toQuery();
+    const table = useTableStore();
+    table.setDatasetReady({ ...dataset(11), totalRows: 504, filteredRows: 501 });
+    const service = useTableService();
+    service.init();
+    try {
+      service.refresh({ preserveHistory });
+      expect(harness.notifications("table.selected")).toEqual([]);
+      const request = harness.lastRequest();
+      expect(request).toMatchObject({
+        type: "table.queryRequested", payload: { table: "orders", query: expected, includeEditSchema: true },
+      });
+      expect(table.loading).toBe(true);
+      expect(table.revision).toBeNull();
+      const page = {
+        ...editableWindow(12), totalRows: 504, filteredRows: 500,
+        rows: [{ rowKey: "kept", status: "在保" }],
+        groupRows: [{ key: ["在保"], count: 250, summaries: [1500] }],
+        nextCursor: "next", hasMore: true,
+      };
+      harness.reply(request, page);
+      await flushPromises();
+      expect(table.allRows).toEqual(page.rows);
+      expect(table.pages[0]?.filteredRows).toBe(500);
+      expect(table.viewGroups).toEqual(page.groupRows);
+      expect(table.nextCursor).toBe("next");
+      expect(table.editSchema).toEqual(page.editSchema.columns);
+      expect(table.revision).toEqual(page.revision);
+      expect(table.loading).toBe(false);
+    } finally {
+      service.dispose();
+      harness.stop();
+    }
+  });
+
+  it("does not let a delayed refresh win after a query change, table switch or newer refresh", async () => {
+    const harness = correlatedBridgeHarness();
+    setHostBridgeForTesting(harness.bridge);
+    openWorkspaceEpoch(1);
+    useWorkspaceStore().selectTable("orders");
+    const table = useTableStore();
+    const query = useViewQueryStore();
+    query.sorts = [{ field: "status", direction: "desc" }];
+    const service = useTableService();
+    service.init();
+    try {
+      service.refresh();
+      const first = harness.lastRequest();
+      expect(first.payload).toMatchObject({ query: { sorts: query.sorts } });
+      query.search = "pump";
+      service.refresh();
+      const second = harness.lastRequest();
+      const current = { ...editableWindow(14), rows: [{ rowKey: "pump" }] };
+      harness.reply(second, current);
+      await flushPromises();
+      harness.reply(first, editableWindow(15));
+      await flushPromises();
+      expect(table.allRows).toEqual(current.rows);
+
+      service.refresh();
+      const old = harness.lastRequest();
+      service.selectTable("invoices");
+      harness.emit("table.datasetReady", dataset(3, "invoices"));
+      harness.reply(old, editableWindow(16));
+      await flushPromises();
+      expect(table.pages[0]?.table).toBe("invoices");
+      expect(table.editSchema).toBeNull();
+    } finally {
+      service.dispose();
+      harness.stop();
+    }
+  });
+
+  it("surfaces invalid filters or an unrelated edit definition without falling back to all rows", async () => {
+    const harness = correlatedBridgeHarness();
+    setHostBridgeForTesting(harness.bridge);
+    openWorkspaceEpoch(1);
+    useWorkspaceStore().selectTable("orders");
+    const table = useTableStore();
+    useViewQueryStore().filters = [{ field: "status", operator: "eq", value: "paid" }];
+    const service = useTableService();
+    service.init();
+    try {
+      service.refresh();
+      harness.fail(harness.lastRequest(), "Unknown filter column");
+      await flushPromises();
+      expect(table.error).toBeTruthy();
+      expect(table.loading).toBe(false);
+      service.refresh();
+      const wrong = editableWindow(13);
+      harness.reply(harness.lastRequest(), {
+        ...wrong, editSchema: { ...wrong.editSchema, schemaRevision: "schema_0006" },
+      });
+      await flushPromises();
+      expect(table.editSchema).toBeNull();
+      expect(table.error).toBeTruthy();
+      expect(table.loading).toBe(false);
+      expect(table.datasetReady).toBe(false);
+      expect(table.allRows).toEqual([]);
+      expect(harness.notifications("table.selected")).toEqual([]);
+    } finally {
+      service.dispose();
+      harness.stop();
+    }
+  });
+
   it("returns applied only after the correlated page becomes the complete dataset window", async () => {
     const harness = correlatedBridgeHarness();
     setHostBridgeForTesting(harness.bridge);
@@ -906,6 +1026,46 @@ describe("tableService realtime product wiring", () => {
     }
   });
 
+  it("keeps a refreshed result separate from a late cursor with the same table revision", async () => {
+    const harness = correlatedBridgeHarness();
+    setHostBridgeForTesting(harness.bridge);
+    openWorkspaceEpoch(1);
+    useWorkspaceStore().selectTable("orders");
+    const table = useTableStore();
+    const original = { ...dataset(12), querySnapshot: querySnapshot(12), nextCursor: "all", hasMore: true };
+    table.setDatasetReady(original);
+    const service = useTableService();
+    service.init();
+    try {
+      service.loadNextWindow();
+      useViewQueryStore().search = "家庭";
+      service.refresh();
+      const filtered = {
+        ...editableWindow(12), rows: [{ rowKey: "kept" }],
+        querySnapshot: { ...querySnapshot(12), snapshotId: "filtered", normalizedQuery: { keyword: "家庭" } },
+        nextCursor: "matching", hasMore: true,
+      };
+      harness.reply(harness.lastRequest(), filtered);
+      await flushPromises();
+      service.loadNextWindow();
+      const late = { ...original, rows: [{ rowKey: "excluded" }], nextCursor: null, hasMore: false };
+      harness.emit("table.windowLoaded", late);
+      expect(table.allRows).toEqual(filtered.rows);
+      expect(table.windowLoading).toBe(true);
+      harness.emit("table.windowLoaded", { ...filtered, rows: [{ rowKey: "also-kept" }], nextCursor: null, hasMore: false });
+      expect(table.allRows.map(row => row.rowKey)).toEqual(["kept", "also-kept"]);
+      expect(table.windowLoading).toBe(false);
+      harness.emit("table.windowLoaded", late);
+      harness.emit("operation.failed", { operation: "query.cursor", code: "query.cursor_stale" });
+      expect(table.allRows.map(row => row.rowKey)).toEqual(["kept", "also-kept"]);
+      expect(table.loading).toBe(false);
+      expect(harness.notifications("table.queryRequested")).toEqual([]);
+    } finally {
+      service.dispose();
+      harness.stop();
+    }
+  });
+
   it("reopens the current canonical query after query.cursor_stale", () => {
     const harness = bridgeHarness({ action: "none" });
     setHostBridgeForTesting(harness.bridge);
@@ -1243,6 +1403,19 @@ function correlatedBridgeHarness() {
       return posted.filter((message) => message.type === type && !message.requestId);
     },
   };
+}
+
+function editableWindow(revision: number) {
+  return {
+    ...dataset(revision),
+    editSchema: {
+      table: "orders", schemaRevision: "schema_0007", rowKeyKind: "primary_key",
+      rowKeyStable: true, editable: true, columns: [{
+        name: "status", storageName: "status", dataType: "text", editable: true, nullable: true,
+        primaryKey: false, editor: { kind: "text" }, validation: [],
+      }],
+    },
+  } satisfies TablePage;
 }
 
 function dataset(revision: number, table = "orders"): DatasetReadyPayload {

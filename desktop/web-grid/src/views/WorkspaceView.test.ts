@@ -3231,6 +3231,44 @@ describe("WorkspaceView", () => {
     expect(wrapper.text()).not.toContain("旧值将在重算完成后刷新");
   });
 
+  it("separates accepted query matches from the whole table and a bounded grid window", async () => {
+    const { bridge, posted } = makeRecordingBridge();
+    setHostBridgeForTesting(bridge);
+    const workspace = useWorkspaceStore();
+    workspace.setOpened([{ collection: "orders" }], { orders: "Orders" });
+    workspace.selectTable("orders");
+    const wrapper = mountView();
+    await flushPromises();
+    const store = useTableStore();
+    const page = {
+      table: "orders", mode: "remote" as const,
+      columns: [{ name: "name", title: "名称", dataType: "text" as const, editable: true, nullable: false }],
+      rows: [{ rowKey: "B", name: "乙" }], offset: 0, limit: 1, totalRows: 7,
+    };
+    const summary = () => wrapper.get('[data-testid="table-summary"]').text();
+    const queries = () => posted.filter(item => item.type === "table.queryRequested").length;
+    const before = queries();
+    store.setDatasetReady({ ...page, filteredRows: 1 });
+    await flushPromises();
+    expect(summary()).toBe("命中 1 行 · 全表 7 行");
+    store.appendPage({ ...page, filteredRows: 4 });
+    await flushPromises();
+    expect(summary()).toBe("命中 4 行 · 全表 7 行");
+    store.appendPage({ ...page, filteredRows: 0, rows: [] });
+    await flushPromises();
+    expect(summary()).toBe("命中 0 行 · 全表 7 行");
+    store.appendPage(page);
+    await flushPromises();
+    expect(summary()).toBe("全表 7 行");
+    store.setDatasetReady({ ...page, totalRows: 1, filteredRows: 1 });
+    await flushPromises();
+    expect(summary()).toBe("1 行");
+    expect(queries()).toBe(before);
+    store.beginLoad();
+    await flushPromises();
+    expect(wrapper.find('[data-testid="table-summary"]').exists()).toBe(false);
+  });
+
   it("opens the field identified by a column menu and routes history to the clicked cell or row", async () => {
     const { bridge, posted } = makeRecordingBridge();
     setHostBridgeForTesting(bridge);
@@ -4746,6 +4784,96 @@ describe("WorkspaceView", () => {
     expect(posted.some((p) => p.type === "table.deleteRowsRequested")).toBe(false);
   });
 
+  it.each(["settled", "pending", "failed"])("keeps the record range and edit definitions after Ctrl+R on filtered results (%s)", async state => {
+    configureWorkspaceEpochPair();
+    enableGridPresentation();
+    const { bridge, posted, emit } = makeRecordingBridge();
+    setHostBridgeForTesting(bridge);
+    useUiStore().navigate("tables");
+    const workspace = useWorkspaceStore();
+    workspace.setOpened([{ collection: "orders" }], { orders: "订单" });
+    workspace.selectTable("orders");
+    const wrapper = mountView();
+    await flushPromises();
+    const columns: ColumnSchema[] = [
+      { name: "name", title: "名称", editable: true, nullable: false, dataType: "text" },
+    ];
+    useTableStore().setDatasetReady({
+      table: "orders", columns, mode: "remote", offset: 0, limit: 500, totalRows: 504,
+      rows: [{ rowKey: "unrelated", name: "单位" }],
+      revision: { databaseSessionId: "pocketbase", schemaRevision: "schema_0001", dataRevision: 11 },
+    });
+    await flushPromises();
+    const preset = posted.find(item => item.type === "preset.list")!;
+    const layout = posted.find(item => item.type === "gridState.get")!;
+    emit({ type: "preset.list", requestId: preset.requestId, payload: { collection: "orders", presets: [] } });
+    emit({ type: "gridState.get", requestId: layout.requestId, payload: { state: null, revision: null, conflict: false } });
+    await flushPromises();
+    wrapper.getComponent({ name: "ViewQueryControls" }).vm.$emit("keywordChange", "家庭");
+    await flushPromises();
+    posted.length = 0;
+    fireKey("r", { ctrlKey: true });
+    await flushPromises();
+    const request = posted.find(item => item.type === "table.queryRequested" && item.requestId);
+    expect(request?.payload).toMatchObject({
+      table: "orders", query: { keyword: "家庭" }, includeEditSchema: true,
+    });
+    expect(posted.some(item => item.type === "table.selected")).toBe(false);
+    let current = request!;
+    if (state !== "settled") {
+      if (state === "failed") {
+        emit({ type: "operation.failed", requestId: current.requestId,
+          payload: { operation: "query", code: "QUERY_FAILED", message: "invalid filter" } });
+        await flushPromises();
+        expect(useTableStore().error).toBeTruthy();
+      }
+      wrapper.getComponent({ name: "ViewQueryControls" }).vm.$emit("keywordChange", "图书");
+      await flushPromises();
+      const queries = posted.filter(item => item.type === "table.queryRequested");
+      expect(queries).toHaveLength(2);
+      current = queries[1]!;
+      expect(current.payload).toMatchObject({ query: { keyword: "图书" }, includeEditSchema: true });
+      expect(current.requestId).toBeTruthy();
+      expect(useTableStore().error).toBeNull();
+    }
+    emit({
+      type: "table.pageLoaded", requestId: current.requestId,
+      payload: {
+        table: "orders", columns, rows: [], totalRows: 504, filteredRows: 0,
+        offset: 0, limit: 500, mode: "remote",
+        editSchema: {
+          table: "orders", schemaRevision: "schema_0001", rowKeyKind: "primary_key",
+          rowKeyStable: true, editable: true, columns: [],
+        },
+        revision: { databaseSessionId: "pocketbase", schemaRevision: "schema_0001", dataRevision: 12 },
+      },
+    });
+    await flushPromises();
+    expect(useTableStore().datasetReady).toBe(true);
+    expect(useTableStore().editSchema).toEqual([]);
+    expect(useViewQueryStore().search).toBe(state === "settled" ? "家庭" : "图书");
+    const stale = {
+      table: "orders", columns, rows: [{ rowKey: "old", name: "单位" }], totalRows: 504, filteredRows: 504,
+      offset: 0, limit: 500, mode: "remote",
+      revision: { databaseSessionId: "pocketbase", schemaRevision: "schema_0001", dataRevision: 12 },
+    };
+    if (state === "pending") emit({ type: "table.pageLoaded", requestId: request!.requestId, payload: stale });
+    emit({ type: "table.datasetReady", payload: stale });
+    await flushPromises();
+    expect(useTableStore().allRows).toEqual([]);
+    expect(wrapper.get('[data-testid="table-summary"]').text()).toContain("命中 0 行");
+
+    // A new ordinary query can still replace this result after an explicit clear.
+    wrapper.getComponent({ name: "ViewQueryControls" }).vm.$emit("keywordChange", "");
+    await flushPromises();
+    const cleared = posted.filter(item => item.type === "table.queryRequested").at(-1)!;
+    expect(cleared.requestId).toBeUndefined();
+    expect(cleared.payload).toMatchObject({ table: "orders", query: { filters: [], sorts: [] } });
+    emit({ type: "table.datasetReady", payload: stale });
+    await flushPromises();
+    expect(useTableStore().allRows).toEqual(stale.rows);
+  });
+
   it("Ctrl+R shortcut posts table.selected (refresh re-uses selectTable channel)", async () => {
     const { bridge, posted } = makeRecordingBridge();
     setHostBridgeForTesting(bridge);
@@ -5741,13 +5869,13 @@ describe("WorkspaceView", () => {
   );
 
   it.each([
-    ["success", "data"], ["failure", "data"], ["leave", "data"],
+    ["success", "data"], ["failure", "data"], ["leave", "data"], ["failure", "filtered"],
     ["success", "schema"], ["failure", "schema"], ["leave", "schema"],
     ["success", "recovery"], ["failure", "recovery"], ["leave", "recovery"],
     ["success", "cursor"], ["failure", "cursor"], ["switch", "cursor"],
   ] as const)(
     "settles a submitted file link through background refreshes (%s, %s)", async (outcome, reason) => {
-      const { wrapper, posted, emit, documentId, revision, columns } = await showFileReferences("customers", true, true);
+      const { wrapper, posted, emit, documentId, revision, columns, filters, sorts } = await showFileReferences("customers", true, true);
       const original = useDocumentWorkspaceStore().primaryEntry!;
       const windowed = reason === "recovery" || reason === "cursor";
       const table = useTableStore();
@@ -5775,6 +5903,19 @@ describe("WorkspaceView", () => {
       };
       await wrapper.get('[data-testid="document-reference-add"]').trigger("click");
       await flushPromises();
+      const match = {
+        ...first, filteredRows: 1, nextCursor: null, hasMore: false,
+        querySnapshot: { ...first.querySnapshot, normalizedQuery: { keyword: "0005", sorts } },
+        rows: [{ rowKey: "ordinary-row", name: "铺位 0005 号" }],
+      };
+      if (reason === "filtered") {
+        useViewQueryStore().filters = [];
+        wrapper.getComponent({ name: "ViewQueryControls" }).vm.$emit("keywordChange", "0005");
+        await flushPromises();
+        expect(calls("table.queryRequested").at(-1)?.payload).toMatchObject({ query: { keyword: "0005" } });
+        emit({ type: "table.datasetReady", payload: match });
+        await flushPromises();
+      }
       wrapper.getComponent(GridHost).vm.$emit("selectionChange", { scope: "cell", rowKey: "ordinary-row", field: "name" });
       await flushPromises();
       await wrapper.get('[data-testid="file-record-confirm"]').trigger("click");
@@ -5797,6 +5938,7 @@ describe("WorkspaceView", () => {
       const { link } = calls(commit)[0]!.payload as { link: { linkId: string } };
       expect(link).toMatchObject({ documentId, tableId: "customers", recordId: "ordinary-row" });
       const refreshes = calls("table.selected").length;
+      const queryCount = calls("table.queryRequested").length;
       const clearHistory = vi.spyOn(useHistoryStore(), "clear");
       if (reason === "recovery") {
         emit({ type: "realtime.recovered", payload: {
@@ -5831,6 +5973,7 @@ describe("WorkspaceView", () => {
         await flushPromises();
       }
       expect(calls("table.selected")).toHaveLength(refreshes);
+      if (!windowed) expect(calls("table.queryRequested")).toHaveLength(queryCount);
       expect(wrapper.getComponent(ContentRecordPanel).props("show")).toBe(true);
       expect(wrapper.getComponent(ContentRecordPanel).props("row")).toMatchObject({ rowKey: "ordinary-row" });
       expect(create()?.disabled).toBe(true);
@@ -5855,7 +5998,22 @@ describe("WorkspaceView", () => {
         expect(wrapper.getComponent(ContentRecordPanel).props("show")).toBe(false);
         return;
       }
-      expect(calls("table.selected")).toHaveLength(refreshes + (windowed ? 0 : 1));
+      expect(calls("table.selected")).toHaveLength(refreshes);
+      if (!windowed) {
+        const reads = calls("table.queryRequested");
+        expect(reads).toHaveLength(queryCount + 1);
+        const query = reason === "filtered" ? { keyword: "0005", filters: [], sorts } : { filters, sorts };
+        const result = reason === "filtered" ? match : first;
+        expect(reads.at(-1)?.requestId).toBeTruthy();
+        expect(reads.at(-1)?.payload).toMatchObject({
+          table: "customers", query, includeEditSchema: true,
+        });
+        respond("table.queryRequested", {
+          ...result, editSchema: { table: "customers", schemaRevision: "s", columns: [] },
+        }, "table.pageLoaded");
+        await flushPromises();
+        expect(table.allRows).toEqual(result.rows);
+      }
       expect(clearHistory).toHaveBeenCalledTimes(reason === "schema" ? 1 : 0);
       if (outcome === "leave") {
         expect(useUiStore().activeView).toBe("home");
@@ -6145,8 +6303,9 @@ describe("WorkspaceView", () => {
   });
 
   it.each(["file", "lookup"])("withdraws the actual previous page when a second %s target is interrupted", async via => {
+    const summary = '[data-testid="table-summary"]';
     const { wrapper, emit, request, columns, revision, posted } = await startFileReference("customers", true);
-    const page = { table: "customers", columns, revision, offset: 0, mode: "remote" as const, totalRows: 1 };
+    const page = { table: "customers", columns, revision, offset: 0, mode: "remote" as const, totalRows: 7, filteredRows: 1 };
     const target = { rowKey: "target-row", name: "乙方客户" };
     const element = document.createElement("div");
     mockTabulatorRef.current.getRows = () => [{
@@ -6161,6 +6320,7 @@ describe("WorkspaceView", () => {
     emit({ type: "table.pageLoaded", requestId: request.requestId, payload: { ...page, rows: [target], limit: 1 } });
     await flushPromises();
     expect(panel.props("row")).toMatchObject(target);
+    expect(wrapper.get(summary).text()).toBe("定位 1 行 · 全表 7 行");
     if (via === "file") {
       useUiStore().navigate("files");
       await flushPromises();
@@ -6188,6 +6348,7 @@ describe("WorkspaceView", () => {
     const expectWithdrawn = async () => {
       await flushPromises();
       expect(grid.attributes("inert")).toBeDefined();
+      expect(wrapper.find(summary).exists()).toBe(false);
       expect(wrapper.get('[data-testid="grid-menu-copy"]').attributes("disabled")).toBeDefined();
       expect(wrapper.get('[data-testid="grid-menu-paste"]').attributes("disabled")).toBeDefined();
       select();
@@ -6206,6 +6367,7 @@ describe("WorkspaceView", () => {
       payload: { ...page, rows: [target], limit: 500 } });
     await flushPromises();
     expect(grid.attributes("inert")).toBeUndefined();
+    expect(wrapper.get(summary).text()).toBe("命中 1 行 · 全表 7 行");
     expect(panel.props("row")).toBeNull();
     select();
     await flushPromises();

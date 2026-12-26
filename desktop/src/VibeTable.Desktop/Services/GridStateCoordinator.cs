@@ -109,7 +109,7 @@ public sealed class GridStateCoordinator
     /// </summary>
     public Task<TablePage> RequestQueryAsync(
         string table, JsonElement query, CancellationToken cancellationToken,
-        bool notifyRecovery = false)
+        bool notifyRecovery = false, bool includeEditSchema = false)
     {
         ArgumentException.ThrowIfNullOrEmpty(table);
         if (query.ValueKind != JsonValueKind.Object)
@@ -117,25 +117,24 @@ public sealed class GridStateCoordinator
         var completion = new TaskCompletionSource<TablePage>(
             TaskCreationOptions.RunContinuationsAsynchronously);
         CancellationToken token = ScheduleQuery(
-            table, query, completion, cancellationToken, notifyRecovery);
+            table, query, completion, cancellationToken, notifyRecovery, includeEditSchema);
         // A superseded debounce may never run; its caller must still complete.
         return completion.Task.WaitAsync(token);
     }
 
     private CancellationToken ScheduleQuery(
         string table, JsonElement query, TaskCompletionSource<TablePage>? completion,
-        CancellationToken cancellationToken, bool notifyRecovery = false)
+        CancellationToken cancellationToken, bool notifyRecovery = false, bool includeEditSchema = false)
     {
         int generation = Interlocked.Increment(ref _generation);
         CancelQuery();
         _queryCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         var token = _queryCts.Token;
         JsonElement stableQuery = query.Clone();
-        var state = (table, stableQuery, generation, token, completion, notifyRecovery);
+        Task<TablePage> Read(CancellationToken readToken)
+            => FetchQueryPageAsync(table, stableQuery, readToken, includeEditSchema);
         _queryDebounce = _timeProvider.CreateTimer(
-            _ => _ = ExecuteRawQueryAsync(
-                state.table, state.stableQuery, state.generation, state.token,
-                state.completion, state.notifyRecovery),
+            _ => _ = ExecuteRawQueryAsync(Read, generation, token, completion, notifyRecovery),
             null,
             TimeSpan.FromMilliseconds(QueryDebounceMs),
             Timeout.InfiniteTimeSpan);
@@ -223,7 +222,7 @@ public sealed class GridStateCoordinator
     // -------------------------------------------------------------------
 
     private async Task ExecuteRawQueryAsync(
-        string table, JsonElement query, int generation, CancellationToken token,
+        Func<CancellationToken, Task<TablePage>> read, int generation, CancellationToken token,
         TaskCompletionSource<TablePage>? completion, bool notifyRecovery = false)
     {
         TablePage? page;
@@ -233,7 +232,7 @@ public sealed class GridStateCoordinator
             // caller to reject; a transient transport failure (for example a
             // Sidecar generation rebinding) must recover within the bounded
             // window instead of flashing operation.failed at the user.
-            page = await TryFetchNotifyPageAsync(table, query, generation, token)
+            page = await TryFetchNotifyPageAsync(read, generation, token)
                 .ConfigureAwait(true);
             if (page is null || IsStale(generation) || token.IsCancellationRequested)
             {
@@ -248,10 +247,8 @@ public sealed class GridStateCoordinator
                 // terminal failures still fault the completion so the caller
                 // that owns the reply surfaces them exactly once.
                 page = notifyRecovery
-                    ? await ReadWithNotifyRecoveryAsync(
-                        readToken => FetchQueryPageAsync(table, query, readToken),
-                        generation, token).ConfigureAwait(true)
-                    : await FetchQueryPageAsync(table, query, token).ConfigureAwait(true);
+                    ? await ReadWithNotifyRecoveryAsync(read, generation, token).ConfigureAwait(true)
+                    : await read(token).ConfigureAwait(true);
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested)
             {
@@ -328,13 +325,11 @@ public sealed class GridStateCoordinator
     /// already surfaced as operation.failed.
     /// </summary>
     private async Task<TablePage?> TryFetchNotifyPageAsync(
-        string table, JsonElement query, int generation, CancellationToken token)
+        Func<CancellationToken, Task<TablePage>> read, int generation, CancellationToken token)
     {
         try
         {
-            return await ReadWithNotifyRecoveryAsync(
-                readToken => FetchQueryPageAsync(table, query, readToken),
-                generation, token).ConfigureAwait(true);
+            return await ReadWithNotifyRecoveryAsync(read, generation, token).ConfigureAwait(true);
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
         {
@@ -356,11 +351,29 @@ public sealed class GridStateCoordinator
         }
     }
 
-    private async Task<TablePage> FetchQueryPageAsync(
+    private async Task<TablePage> OpenWindowWithEditSchemaAsync(
         string table, JsonElement query, CancellationToken token)
     {
+        var (page, schema) = await _gateway.OpenTableSelectionAsync(table, query, token)
+            .ConfigureAwait(true);
+        if (page.Table != table || schema.Table != table
+            || page.QuerySnapshot is not { } snapshot || snapshot.Table != table
+            || snapshot.SchemaRevision != schema.SchemaRevision
+            || page.Revision is not { } revision || revision.SchemaRevision != schema.SchemaRevision
+            || revision.DataRevision != snapshot.DataRevision)
+        {
+            throw new InvalidOperationException("The edit schema does not match the query window.");
+        }
+        return page with { EditSchema = schema };
+    }
+
+    private async Task<TablePage> FetchQueryPageAsync(
+        string table, JsonElement query, CancellationToken token, bool includeEditSchema)
+    {
         token.ThrowIfCancellationRequested();
-        Task<TablePage> windowTask = _gateway.OpenTableCursorRawAsync(table, query, token);
+        Task<TablePage> windowTask = includeEditSchema
+            ? OpenWindowWithEditSchemaAsync(table, query, token)
+            : _gateway.OpenTableCursorRawAsync(table, query, token);
         if (!HasViewAggregates(query))
         {
             return await windowTask.ConfigureAwait(true);

@@ -456,6 +456,9 @@ export const messages: Record<string, string> = {
   "nav.help": "帮助与快捷键",
   "nav.settings": "设置",
 
+  "toolbar.locatedRowCount": "定位 1 行 · 全表 {count} 行",
+  "toolbar.matchedRowCount": "命中 {matches} 行 · 全表 {count} 行",
+  "toolbar.totalRowCount": "全表 {count} 行",
   "toolbar.rowCount": "{count} 行",
   "toolbar.theme.system": "跟随系统",
   "toolbar.theme.light": "浅色",
@@ -963,6 +966,7 @@ export const messages: Record<string, string> = {
   "status.databaseFailed": "连接失败：{message}",
   "status.tableLoading": "正在加载表「{name}」…",
   "status.tableLoaded": "已加载 {count} 行",
+  "status.viewRefreshFailed": "无法按当前条件刷新。请检查筛选和排序字段后重试。",
   "status.tableLoadFailed": "加载失败：{message}",
 
   "paste.title.preview": "粘贴预览",

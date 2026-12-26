@@ -75,13 +75,17 @@ public sealed class GridRequestController
                 "QUERY_INVALID");
         }
 
+        bool includeEditSchema = TryGetProperty(request.Payload, "includeEditSchema", out var include)
+            && include.ValueKind == JsonValueKind.True;
+
         // Uncorrelated renderer queries keep the notify-path transient
         // recovery under the waitable lease; correlated requests stay
         // single-read with exactly one correlated reply.
         return CompleteReadAsync(
             request,
             async token => await _coordinator.RequestQueryAsync(
-                table, query, token, notifyRecovery: request.RequestId is null)
+                table, query, token, notifyRecovery: request.RequestId is null,
+                includeEditSchema: includeEditSchema)
                 .ConfigureAwait(false),
             "table.datasetReady", "query", correlate: true);
     }

@@ -170,6 +170,8 @@ export interface TablePage {
   readonly filteredRows?: number | null;
   readonly querySnapshot?: QuerySnapshot | null;
   readonly revision?: MutationRevision | null;
+  /** Present when the query also refreshed the editable table definition. */
+  readonly editSchema?: EditSchemaResult;
   readonly groupRows?: readonly ViewGroupRow[] | null;
   readonly groupOffset?: number;
   readonly groupLimit?: number;
@@ -2433,6 +2435,7 @@ export interface HostPluginChromePayload {
 /** Payload produced by the web layer for `table.queryRequested`. */
 export interface TableQueryRequestedPayload {
   readonly table: string;
+  readonly includeEditSchema?: boolean;
   readonly query: TableQuery;
 }
 

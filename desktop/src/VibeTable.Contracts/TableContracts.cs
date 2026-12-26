@@ -144,4 +144,9 @@ public sealed record TablePage(
     int GroupLimit = 100,
     bool HasMoreGroups = false,
     string? NextCursor = null,
-    bool HasMore = false);
+    bool HasMore = false)
+{
+    /// <summary>Included only for refreshes that request the same window's edit schema.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public EditSchemaResult? EditSchema { get; init; }
+}

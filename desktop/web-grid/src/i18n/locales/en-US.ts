@@ -456,6 +456,9 @@ export const messages: Record<string, string> = {
   "nav.help": "Help and shortcuts",
   "nav.settings": "Settings",
 
+  "toolbar.locatedRowCount": "1 located · {count} total",
+  "toolbar.matchedRowCount": "{matches} matched · {count} total",
+  "toolbar.totalRowCount": "{count} total rows",
   "toolbar.rowCount": "{count} rows",
   "toolbar.theme.system": "System",
   "toolbar.theme.light": "Light",
@@ -963,6 +966,7 @@ export const messages: Record<string, string> = {
   "status.databaseFailed": "Connection failed: {message}",
   "status.tableLoading": "Loading table \"{name}\"…",
   "status.tableLoaded": "Loaded {count} rows",
+  "status.viewRefreshFailed": "Could not refresh this view. Check the filter and sort fields and try again.",
   "status.tableLoadFailed": "Load failed: {message}",
 
   "paste.title.preview": "Paste preview",

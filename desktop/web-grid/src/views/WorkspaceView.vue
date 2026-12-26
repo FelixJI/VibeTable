@@ -79,7 +79,7 @@ import { useDocumentWorkspaceService } from "@/services/documentWorkspaceService
 import { usePresetVersionService } from "@/services/presetVersionService";
 import { useHostBridge } from "@/services/bridgeContext";
 import { useWorkspaceService } from "@/services/workspaceService";
-import { mergeDeferredRefreshOptions, useTableService, type ProjectionRefresh, type TableRefreshOptions } from "@/services/tableService";
+import { hasViewQuery, mergeDeferredRefreshOptions, useTableService, type ProjectionRefresh, type TableRefreshOptions } from "@/services/tableService";
 import { usePasteService } from "@/services/pasteService";
 import { DataTaskCancelledError, useDataIoService } from "@/services/dataIoService";
 import { useImportManagementService } from "@/services/importManagementService";
@@ -789,6 +789,26 @@ const retiringLocatedRow = computed(() => {
   if ("unconfirmedPage" in page) return page.unconfirmedPage === tableStore.pageGeneration;
   return tableStore.allRows.length === 1 && String(tableStore.allRows[0]?.rowKey) === page.rowKey;
 });
+const tableRowSummary = computed(() => {
+  // A cursor window can contain only a fraction of the query matches.
+  const count = tableStore.rowCount;
+  const page = tableStore.pages.at(-1);
+  const matches = page?.filteredRows;
+  if (referenceGridTable.value !== null && referenceGridTable.value === workspace.currentTable) {
+    // The visible search box still belongs to the ordinary view. Only label
+    // the exact page after its response has replaced the ordinary results.
+    const target = referenceRead.value?.displaced;
+    if (target && "rowKey" in target && matches === 1 && page?.rows.length === 1
+      && String(page.rows[0]?.rowKey) === target.rowKey) {
+      return t("toolbar.locatedRowCount", { count });
+    }
+    return t("toolbar.totalRowCount", { count });
+  }
+  if (matches == null) return t("toolbar.totalRowCount", { count });
+  return matches === count
+    ? t("toolbar.rowCount", { count })
+    : t("toolbar.matchedRowCount", { matches, count });
+});
 let locationNotice: ReturnType<typeof message.success> | null = null;
 function dismissLocationNotice(): void {
   locationNotice?.destroy();
@@ -1000,9 +1020,9 @@ const presetViewController = createPresetViewController({
     // The first unfiltered preset already matches the host's initial dataset.
     // Clearing a later filter, however, still needs a new authoritative page.
     const initialDataset = !referenceQueryReady.value && ordinaryRequest.value?.load !== tableStore.loadGeneration
-      && !query.keyword && !query.filters?.length && !query.sorts?.length && !query.groups?.length && !query.summaries?.length;
+      && !hasViewQuery(query);
     ordinaryRequest.value = initialDataset ? undefined : { table, load: tableStore.loadGeneration, page: tableStore.pageGeneration };
-    hostBridge.notify("table.queryRequested", { table, query });
+    tableService.requestViewQuery(table, query);
   },
   refreshLookups: () => { void authoritativeLookups.refresh(); },
   reportError: error => message.error(error instanceof Error ? error.message : String(error)),
@@ -2379,7 +2399,7 @@ watch([() => ui.activeView, platformViewsHidden], ([view, hidden], [previous]) =
             </template>
             <div v-if="workspace.currentTable && tableStore.datasetReady && !fieldManagementOpen && !retiringLocatedRow"
               class="table-summary" data-testid="table-summary">
-              {{ t("toolbar.rowCount", { count: tableStore.rowCount }) }}
+              {{ tableRowSummary }}
             </div>
           </main>
         </div>

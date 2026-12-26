@@ -31,7 +31,98 @@ public sealed class GridRequestControllerTests
         Assert.AreEqual("table.pageLoaded", reply.Type);
         Assert.AreEqual("query-recovery", reply.RequestId);
         Assert.AreSame(page, reply.Payload);
+        Assert.IsFalse(JsonSerializer.SerializeToElement(reply.Payload, JsonSerializerOptions.Web)
+            .TryGetProperty("editSchema", out _));
         Assert.AreEqual(0, notifications.Count, "The same result must not also be broadcast.");
+    }
+
+    [TestMethod]
+    [DataRow("refresh", "table.pageLoaded", true)]
+    [DataRow(null, "table.datasetReady", false)]
+    public async Task QueryWithEditSchemaReturnsOneMatchingProjection(
+        string? requestId, string replyType, bool grouped)
+    {
+        var gateway = new FakeTableRpcGateway();
+        var snapshot = new QuerySnapshot(
+            "cursor", "digest", "db", "records", "schema-2", 8, new Dictionary<string, object?>());
+        var page = new TablePage(
+            "records", [], [], 0, 100, 50, "remote", 12, snapshot,
+            new MutationRevision("pocketbase", "schema-2", 8), NextCursor: "opaque-2", HasMore: true);
+        var schema = new EditSchemaResult("records", "schema-2", "pocketbase-record-id", true, true, []);
+        gateway.SelectionProjectionResults["records"] = new TableSelectionProjection(page, schema);
+        gateway.CursorOpenResults["records"] = page;
+        gateway.QueryWindowResults["records"] = page with
+        {
+            GroupRows = [new GroupRow(["open"], 12, [])],
+            GroupOffset = 10,
+            GroupLimit = 5,
+        };
+        var time = new ManualTimeProvider();
+        var sink = new FakeWebReplySink();
+        var controller = new GridRequestController(
+            new GridStateCoordinator(gateway, n => TableNotificationPresenter.Post(sink, n), time), sink);
+        var query = JsonSerializer.SerializeToElement(new
+        {
+            keyword = "active",
+            filters = new[] { new { field = "status", @operator = "eq", value = "open" } },
+            groups = grouped ? [new { field = "status" }] : Array.Empty<object>(),
+            groupOffset = grouped ? 10 : 0,
+        });
+        var payload = JsonSerializer.SerializeToElement(new { table = "records", query, includeEditSchema = true });
+
+        Task request = controller.DispatchAsync(new RoutedWebRequest(
+            "table.queryRequested", requestId, payload, string.Empty));
+        time.Advance(TimeSpan.FromMilliseconds(GridStateCoordinator.QueryDebounceMs));
+        await request.WaitAsync(TimeSpan.FromSeconds(2));
+
+        var reply = sink.Replies.Single();
+        Assert.AreEqual(replyType, reply.Type);
+        Assert.AreEqual(requestId, reply.RequestId);
+        JsonElement wire = JsonSerializer.SerializeToElement(reply.Payload, JsonSerializerOptions.Web);
+        Assert.AreEqual("opaque-2", wire.GetProperty("nextCursor").GetString());
+        Assert.IsTrue(wire.TryGetProperty("editSchema", out JsonElement editSchema));
+        Assert.AreEqual("records", editSchema.GetProperty("table").GetString());
+        Assert.AreEqual("schema-2", editSchema.GetProperty("schemaRevision").GetString());
+        Assert.IsTrue(editSchema.GetProperty("editable").GetBoolean());
+        Assert.HasCount(grouped ? 2 : 1, gateway.RawViewQueries);
+        Assert.IsTrue(gateway.RawViewQueries.All(q => JsonElement.DeepEquals(query, q)));
+        if (grouped)
+        {
+            Assert.AreEqual(12, wire.GetProperty("groupRows")[0].GetProperty("count").GetInt32());
+            Assert.AreEqual(10, wire.GetProperty("groupOffset").GetInt32());
+            Assert.AreEqual(5, wire.GetProperty("groupLimit").GetInt32());
+        }
+    }
+
+    [TestMethod]
+    [DataRow("other", "schema-2", 8)]
+    [DataRow("records", "schema-1", 8)]
+    [DataRow("records", "schema-2", 9)]
+    [DataRow("records", "schema-2", null)]
+    public async Task QueryWithEditSchemaRejectsMismatchedProjection(string schemaTable, string revision, int? dataRevision)
+    {
+        var gateway = new FakeTableRpcGateway();
+        var snapshot = new QuerySnapshot(
+            "cursor", "digest", "db", "records", "schema-2", 8, new Dictionary<string, object?>());
+        var page = new TablePage("records", [], [], 0, 100, 0, "remote", QuerySnapshot: snapshot,
+            Revision: dataRevision is int version ? new MutationRevision("pocketbase", "schema-2", version) : null);
+        gateway.CursorOpenResults["records"] = page;
+        gateway.SelectionProjectionResults["records"] = new TableSelectionProjection(
+            page, new EditSchemaResult(schemaTable, revision, "pocketbase-record-id", true, true, []));
+        var time = new ManualTimeProvider();
+        var sink = new FakeWebReplySink();
+        var controller = new GridRequestController(new GridStateCoordinator(gateway, _ => { }, time), sink);
+        using var payload = JsonDocument.Parse(
+            """{"table":"records","query":{"keyword":"active"},"includeEditSchema":true}""");
+
+        Task request = controller.DispatchAsync(new RoutedWebRequest(
+            "table.queryRequested", "refresh", payload.RootElement, string.Empty));
+        time.Advance(TimeSpan.FromMilliseconds(GridStateCoordinator.QueryDebounceMs));
+        await request.WaitAsync(TimeSpan.FromSeconds(2));
+
+        var reply = sink.Replies.Single();
+        Assert.AreEqual("operation.failed", reply.Type);
+        Assert.AreEqual("refresh", reply.RequestId);
     }
 
     [TestMethod]
@@ -60,6 +151,8 @@ public sealed class GridRequestControllerTests
             "Uncorrelated renderer queries must retain the notify transient recovery.");
         var reply = sink.Replies.Single();
         Assert.AreEqual("table.datasetReady", reply.Type);
+        Assert.IsFalse(JsonSerializer.SerializeToElement(reply.Payload, JsonSerializerOptions.Web)
+            .TryGetProperty("editSchema", out _));
         Assert.AreEqual(0, notifications.Count,
             "The controller owns delivery under its epoch lease.");
     }
@@ -100,6 +193,8 @@ public sealed class GridRequestControllerTests
             "Cursor notifications must retain the notify transient recovery.");
         var reply = sink.Replies.Single(r => r.Type == "table.windowLoaded");
         Assert.IsNull(reply.RequestId);
+        Assert.IsFalse(JsonSerializer.SerializeToElement(reply.Payload, JsonSerializerOptions.Web)
+            .TryGetProperty("editSchema", out _));
         Assert.AreEqual(0, notifications.Count,
             "The controller owns delivery under its epoch lease.");
     }
