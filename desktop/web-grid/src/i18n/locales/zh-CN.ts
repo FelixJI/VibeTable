@@ -222,6 +222,7 @@ export const messages: Record<string, string> = {
   "files.transfer.exportDone": "已导出 {count} 个文件",
   "files.history.syncing": "版本已变化，正在同步文件列表；同步完成后可比较。",
   "files.transfer.cut": "剪切",
+  "files.transfer.cutReplaced": "上次剪切尚未完成，两批文件都未加入移动清单。请重新剪切或复制。",
   "files.transfer.cutDone": "已剪切 {count} 项，选择目标文件夹后粘贴。",
   "files.move.review": "核对清单（{count}）",
   "files.move.title": "核对移动清单 · {count} 项",

@@ -297,8 +297,67 @@ func TestOrganizeRejectsUntrackedPhysicalTargetsAndEditedSources(t *testing.T) {
 	}
 }
 
+func TestOrganizeChecksSelectedStationaryFilesOnly(t *testing.T) {
+	for _, scenario := range []string{"missing", "edited", "unrelated edit"} {
+		t.Run(scenario, func(t *testing.T) {
+			f := newTopologyFixture(t)
+			dir := f.materializer.filesRoot
+			fixed := f.importFile(t, testDocumentOne, "archive/report.txt")
+			incoming := f.importFile(t, testDocumentTwo, "source/report.txt")
+			batch := []MoveEntry{
+				{DocumentID: testDocumentTwo, ExpectedRevisionID: incoming.Revision.RevisionID, ExpectedPath: incoming.Document.RelativePath, TargetName: "later.txt"},
+				{DocumentID: testDocumentOne, ExpectedRevisionID: fixed.Revision.RevisionID, ExpectedPath: fixed.Document.RelativePath},
+			}
+			if scenario == "unrelated edit" {
+				batch = batch[:1]
+			}
+			targets, err := f.service.PreviewMoves("archive", batch)
+			if err != nil || len(targets) != len(batch) || targets[0].Duplicate || targets[0].Occupied {
+				t.Fatalf("clean preview: %+v, %v", targets, err)
+			}
+			source := filepath.Join(dir, fixed.Document.RelativePath)
+			if scenario == "missing" {
+				err = os.Rename(source, source+".saved")
+			} else {
+				err = os.WriteFile(source, []byte("later"), 0600)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			before, revision := f.service.Head()
+			err = f.service.Organize(t.Context(), f.token, "archive", batch)
+			if scenario == "unrelated edit" {
+				if err != nil {
+					t.Fatal(err)
+				}
+				assertMaterializedContent(t, dir, "archive/later.txt", "first")
+				assertMaterializedContent(t, dir, fixed.Document.RelativePath, "later")
+				return
+			}
+			if !errors.Is(err, ErrPathStale) {
+				t.Fatalf("changed selection: %v", err)
+			}
+			if after, current := f.service.Head(); after != before || current != revision {
+				t.Fatal("a rejected selection published a new head")
+			}
+			assertMaterializedContent(t, dir, incoming.Document.RelativePath, "first")
+			if _, err := os.Stat(filepath.Join(dir, "archive", "later.txt")); !os.IsNotExist(err) {
+				t.Fatalf("unexpected destination: %v", err)
+			}
+			if scenario == "missing" {
+				assertMaterializedContent(t, dir, fixed.Document.RelativePath+".saved", "first")
+				if _, err := os.Stat(source); !os.IsNotExist(err) {
+					t.Fatalf("recreated a removed file: %v", err)
+				}
+			} else {
+				assertMaterializedContent(t, dir, fixed.Document.RelativePath, "later")
+			}
+		})
+	}
+}
+
 func TestMoveRollbackRetainsLateOccupantAndUnarchivedSource(t *testing.T) {
-	for _, scenario := range []string{"late-target", "changed-source", "replaced-source", "replaced-published-target"} {
+	for _, scenario := range []string{"late-target", "changed-source", "missing-source", "replaced-source", "replaced-published-target"} {
 		t.Run(scenario, func(t *testing.T) {
 			f := newHistoryFixture(t)
 			root := t.TempDir()
@@ -325,6 +384,8 @@ func TestMoveRollbackRetainsLateOccupantAndUnarchivedSource(t *testing.T) {
 			switch scenario {
 			case "late-target":
 				err = os.WriteFile(target, []byte("first"), 0600)
+			case "missing-source":
+				err = os.Rename(source, source+".saved")
 			case "changed-source":
 				err = os.WriteFile(source, []byte("new content"), 0600)
 			case "replaced-source":
@@ -336,6 +397,9 @@ func TestMoveRollbackRetainsLateOccupantAndUnarchivedSource(t *testing.T) {
 				t.Fatal(err)
 			}
 			err = m.applyMove(stage, 0, op)
+			if scenario == "missing-source" && !errors.Is(err, ErrPathStale) {
+				t.Fatalf("source moved after stage: %v", err)
+			}
 			if scenario == "replaced-published-target" {
 				if err != nil {
 					t.Fatal(err)
@@ -351,6 +415,15 @@ func TestMoveRollbackRetainsLateOccupantAndUnarchivedSource(t *testing.T) {
 			}
 			if err = m.undoMove(stage, 0, op); err != nil {
 				t.Fatal(err)
+			}
+			if scenario == "missing-source" {
+				assertMaterializedContent(t, files, op.MoveFrom+".saved", "first")
+				for _, name := range []string{source, target} {
+					if _, err := os.Stat(name); !os.IsNotExist(err) {
+						t.Fatalf("unexpected file after rollback %s: %v", name, err)
+					}
+				}
+				return
 			}
 			if scenario == "late-target" {
 				assertMaterializedContent(t, files, op.Path, "first")
