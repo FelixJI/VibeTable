@@ -106,7 +106,8 @@ const dropDepth = ref(0);
 const dropActive = ref(false);
 const dropFeedback = ref(false);
 const resume = props.resume?.page.workspaceScope === props.workspaceScope ? props.resume : null;
-const source = resume ? resume.recordSource : props.recordSource;
+const listSettings = resume ?? props.resumeList;
+const source = listSettings ? listSettings.recordSource : props.recordSource;
 const recordSource = shallowRef(source?.workspaceScope === props.workspaceScope ? source : null);
 const sourceLabel = computed(() => {
   const batch = recordSource.value;
@@ -138,7 +139,6 @@ function exitRecordScope(): void {
 }
 const returnPage = shallowRef(resume?.page ?? null);
 let browserReturn: "list" | "references" | null = resume && !resume.location ? "list" : null;
-const listSettings = resume ?? props.resumeList;
 if (listSettings) store.setQuery(listSettings.query);
 else if (recordSource.value) store.setQuery("");
 const filtersOpen = ref(listSettings?.filtersOpen ?? false);
@@ -449,6 +449,7 @@ function browserSettings(): FileListSettings {
     folder: browsingFolder.value, query: store.query,
     filters: metadataFilters.value.map(filter => ({ ...filter })), logic: filterLogic.value,
     filtersOpen: filtersOpen.value, compact: compactView.value,
+    ...(recordSource.value ? { recordSource: recordSource.value } : {}),
     ...(referenceScope.value === "all" ? {} : { referenceState: referenceScope.value }),
   };
 }
@@ -462,10 +463,7 @@ function fileOrigin(page: ReferencePageAnchor): FileReferenceOrigin | null {
   const location = props.confirmedDocumentId === page.documentId
     ? { revisionId: props.sourceRevisionId ?? null, material: locatingMaterial.value }
     : null;
-  return {
-    ...browserSettings(), page, location, tab: store.inspectorTab,
-    ...(recordSource.value ? { recordSource: recordSource.value } : {}),
-  };
+  return { ...browserSettings(), page, location, tab: store.inspectorTab };
 }
 
 function openReference(tableId: string, recordId: string, page: ReferencePageAnchor): void {

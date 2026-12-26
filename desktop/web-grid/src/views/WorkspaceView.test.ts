@@ -8069,6 +8069,42 @@ describe("WorkspaceView", () => {
     },
   );
 
+  it("keeps the table predicate when a rejected switch reopens a result file list", async () => {
+    const { wrapper, posted, columns } = await mountOrdersForRefresh(false);
+    const session = useWorkspaceSessionStore();
+    session.configureCapabilities(["workspace.session.v2", "fileHistory.tree.v2"]);
+    const cancel = delayedSwitch();
+    const view = useViewQueryStore();
+    view.search = "项目";
+    view.filters = [{ field: "name", operator: "eq", value: "陈工" }];
+    await flushPromises();
+    useTableStore().setDatasetReady({
+      table: "orders", columns, mode: "remote", rows: [], offset: 0, limit: 500, totalRows: 504, filteredRows: 0,
+      querySnapshot: { snapshotId: "q", digest: "d", table: "orders", databaseId: "db",
+        schemaRevision: "s", dataRevision: 7, normalizedQuery: { keyword: "项目",
+          filters: [{ ...view.filters[0], logic: "AND", groupLogic: "AND" }] } },
+    });
+    await flushPromises();
+    expect(wrapper.get('[data-testid="table-result-files"]').attributes("disabled")).toBeUndefined();
+    await wrapper.get('[data-testid="table-result-files"]').trigger("click");
+    await flushPromises();
+    const lists = () => posted.filter(item => item.type === "document.listRequested");
+    const expected = { query: { recordScope: { tableId: "orders", keyword: "项目", filters: view.toQuery().filters } } };
+    expect(lists().at(-1)?.payload).toMatchObject(expected);
+    const count = lists().length;
+    wrapper.getComponent(WorkspaceSwitcher).vm.$emit("switch", session.workspaces[1]!.workspaceId);
+    await flushPromises();
+    expect(session.applySession({
+      contractVersion: "2.0", workspaceId: session.workspaces[0]!.workspaceId, sessionEpoch: 2,
+      state: "openedWritable", openMode: "writable", writable: true, provisional: false, phase: "idle", errorCode: null,
+    })).toBe(true);
+    cancel();
+    await flushPromises();
+    expect(lists()).toHaveLength(count + 1);
+    expect(lists().at(-1)?.payload).toMatchObject(expected);
+    expect(wrapper.get('[data-testid="file-record-source"]').text()).toContain("项目");
+  });
+
   it("keeps a displaced page out of export after a rejected workspace switch", async () => {
     const { wrapper, posted, emit, request, columns, revision, present } = await startFileReference("customers", true);
     const cancel = delayedSwitch();

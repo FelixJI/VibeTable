@@ -2116,10 +2116,15 @@ const unregisterWorkspaceEpochReset = registerWorkspaceEpochReset(
     // browser settings survive. Closing or entering another workspace clears them.
     const paused = pausedBrowser.value;
     const target = workspaceSession.targetWorkspaceId;
-    pausedBrowser.value = paused && nextWorkspaceId && nextWorkspaceId === previousWorkspaceId
-      && target && target !== nextWorkspaceId && paused.scope === `${previousWorkspaceId}:${previousSessionEpoch}`
-      ? { scope: `${nextWorkspaceId}:${nextSessionEpoch}`, settings: paused.settings }
-      : undefined;
+    if (paused && nextWorkspaceId && nextWorkspaceId === previousWorkspaceId
+      && target && target !== nextWorkspaceId && paused.scope === `${previousWorkspaceId}:${previousSessionEpoch}`) {
+      const scope = `${nextWorkspaceId}:${nextSessionEpoch}`;
+      const { settings } = paused;
+      const source = settings.recordSource;
+      pausedBrowser.value = { scope, settings: source
+        ? { ...settings, recordSource: { ...source, workspaceScope: scope } }
+        : settings };
+    } else pausedBrowser.value = undefined;
     retireRendererRecovery();
     void structuredCellDialogs.dispatch({ type: "attachment.close" });
     void structuredCellDialogs.dispatch({ type: "json.close" });

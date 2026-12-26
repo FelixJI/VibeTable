@@ -26,6 +26,7 @@ export interface SourceDocument {
 
 // This is a one-trip view snapshot, never a file grant or a copy of the listed records.
 export interface FileListSettings {
+  readonly recordSource?: RecordFileSource;
   readonly folder: string;
   readonly query: string;
   readonly filters: readonly FileDocumentFilter[];
@@ -36,7 +37,6 @@ export interface FileListSettings {
 }
 
 export interface FileReferenceOrigin extends FileListSettings {
-  readonly recordSource?: RecordFileSource;
   readonly page: ReferencePageAnchor;
   readonly tab: InspectorTab;
   readonly location: { readonly revisionId: string | null; readonly material: boolean } | null;
