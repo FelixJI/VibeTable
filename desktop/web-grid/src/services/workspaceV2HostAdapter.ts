@@ -503,14 +503,21 @@ export function createWorkspaceV2HostAdapter(bridge: HostBridge): {
           );
         }
         const wire = nextWire(action.method);
-        actionContexts.set(wire.operationId, action as WorkspaceV2UiAction);
+        const context = action as WorkspaceV2UiAction;
+        actionContexts.set(wire.operationId, context);
         if (actionContexts.size > 100) {
           const oldest = actionContexts.keys().next().value;
           if (oldest) actionContexts.delete(oldest);
         }
         const payload = {
           method: action.method,
-          params: action.params,
+          params: context.method === "fileHistory.queryDocuments"
+            ? {
+              ...context.params,
+              folder: context.params.folder ?? null,
+              referenceState: context.params.referenceState ?? null,
+            }
+            : context.params,
           wire,
         } as WorkspaceV2RequestPayload;
         const raw = await bridge.request("workspace.v2.request", payload);
