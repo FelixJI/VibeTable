@@ -784,10 +784,18 @@ const pendingViewRequest = computed(() => {
   if (request.awaitingScope !== undefined) return request;
   if (request.load === tableStore.loadGeneration && request.page === tableStore.pageGeneration) return request;
 });
-const pendingOrdinaryPage = computed(() => reopeningCursor.value || !!pendingViewRequest.value);
+// The service can remember a table across an epoch reset. Its first page
+// supplies columns before either the preset or the local layout has arrived.
+const awaitingPresentation = computed(() => workspaceSession.hasOpenWorkspace && !!workspace.currentTable
+  && tableStore.datasetReady && !presetViewController.presentationQueryReady.value && !referenceRead.value);
+const pendingOrdinaryPage = computed(() => awaitingPresentation.value || reopeningCursor.value || !!pendingViewRequest.value);
 // The initial unfiltered dataset supplies the schema but is not a result of a
 // saved filter. Keep it off screen even if another query supersedes that filter.
-const awaitingInitialFilter = computed(() => pendingViewRequest.value?.initial === true);
+// Keep an already open table selectable during its first layout restore.
+// A new selection or refresh starts a new, unconfirmed load in this view.
+const mountedLoad = tableStore.loadGeneration;
+const awaitingInitialFilter = computed(() => pendingViewRequest.value?.initial === true
+  || (awaitingPresentation.value && tableStore.loadGeneration !== mountedLoad));
 // An incremental page can be current without datasetReady. Conversely,
 // a retained edit schema alone does not confirm the rows being reloaded.
 const exportRangeUnconfirmed = computed(() => referenceGridTable.value !== null || pendingOrdinaryPage.value
@@ -1122,7 +1130,7 @@ watch([recordDocumentsEnabled, contentRowKey], ([enabled, key], [, previousKey])
 // Wait for the target table's preset to schedule its initial query, so it cannot supersede the exact record query.
 watch(() => !workspaceSession.hasOpenWorkspace || (tableStore.datasetReady && presetViewController.canLocateRecord.value),
   ready => { referenceQueryReady.value = ready; }, { immediate: true, flush: "sync" });
-const projectedPresetRows = presetViewController.projectedRows;
+const projectedPresetRows = computed(() => gridRowsSuspended.value ? [] : presetViewController.projectedRows.value);
 const dateFieldOptions = presetViewController.dateFields;
 const titleFieldOptions = presetViewController.titleFields;
 const groupFieldOptions = presetViewController.groupFields;
@@ -2322,7 +2330,7 @@ watch([() => ui.activeView, platformViewsHidden], ([view, hidden], [previous]) =
               </NButton>
             </section>
             <ViewGroupPanel
-              v-if="workspace.currentTable && !fieldManagementOpen"
+              v-if="workspace.currentTable && !fieldManagementOpen && !pendingOrdinaryPage && !referenceGridTable"
               :rows="tableStore.viewGroups"
               :groups="viewQuery.groups"
               :summaries="viewQuery.summaries"

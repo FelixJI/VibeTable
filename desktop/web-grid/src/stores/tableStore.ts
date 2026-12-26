@@ -138,12 +138,11 @@ export const useTableStore = defineStore("table", () => {
     queryError.value = null;
     pages.value = [payload];
     pageGeneration.value += 1;
-    if (payload.groupRows) {
-      viewGroups.value = (payload.groupOffset ?? 0) > 0
-        ? [...viewGroups.value, ...payload.groupRows]
-        : [...payload.groupRows];
-      hasMoreViewGroups.value = payload.hasMoreGroups ?? false;
-    }
+    const groups = payload.groupRows;
+    viewGroups.value = groups && (payload.groupOffset ?? 0) > 0
+      ? [...viewGroups.value, ...groups]
+      : [...(groups ?? [])];
+    hasMoreViewGroups.value = payload.hasMoreGroups ?? false;
     schema.value = payload.columns;
     rowCount.value = payload.totalRows;
     datasetReady.value = true;

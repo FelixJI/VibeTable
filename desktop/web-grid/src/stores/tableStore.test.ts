@@ -244,6 +244,10 @@ describe("tableStore", () => {
 
     expect(s.viewGroups.map((row) => row.key[0])).toEqual(["east", "west"]);
     expect(s.hasMoreViewGroups).toBe(false);
+
+    s.setDatasetReady(makeDatasetReady([{ id: 2 }]));
+    expect(s.viewGroups).toEqual([]);
+    expect(s.hasMoreViewGroups).toBe(false);
   });
 
   it("rejects a stale datasetReady that would overwrite a newer committed row", () => {

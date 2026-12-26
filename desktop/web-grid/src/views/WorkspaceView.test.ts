@@ -4281,11 +4281,18 @@ describe("WorkspaceView", () => {
     const controls = wrapper.getComponent({ name: "ViewQueryControls" });
     controls.vm.$emit("change", { filters: [], summaries: [], visibleFields: ["region", "status"], groups: ["region", "status"].map(field => ({ field, direction: "asc", bucket: "value" })) });
     await flushPromises();
-    table.viewGroups = [
-      { key: ["华北", "草稿"], count: 2, summaries: [] },
-      { key: ["华北", "已完成"], count: 3, summaries: [] },
-    ];
-    table.hasMoreViewGroups = true;
+    const first = posted.filter(item => item.type === "table.queryRequested").at(-1)!.payload as TableQueryRequestedPayload;
+    expect(first.windowRequestId).toBeTruthy();
+    emit({ type: "table.datasetReady", payload: {
+      table: "orders", columns: table.schema, offset: 0, limit: 500, mode: "remote", totalRows: 5, filteredRows: 5,
+      windowRequestId: first.windowRequestId,
+      rows: Array.from({ length: 5 }, (_, id) => ({ rowKey: id, region: "华北", status: id < 2 ? "草稿" : "已完成" })),
+      groupRows: [
+        { key: ["华北", "草稿"], count: 2, summaries: [] },
+        { key: ["华北", "已完成"], count: 3, summaries: [] },
+      ],
+      hasMoreGroups: true,
+    } });
     await flushPromises();
     const toggle = wrapper.get(".group-toggle");
     await toggle.trigger("click");
@@ -7463,6 +7470,115 @@ describe("WorkspaceView", () => {
     return { wrapper, posted, emit, rows, page, latest, windowRequestId, receiveSearch, switchBack, reconcile,
       disabled, checkGuarded };
   }
+
+  function restoreOrders(emit: (message: unknown) => void, posted: Outbound[], grouped = false) {
+    const preset = posted.filter(x => x.type === "preset.list").at(-1)!;
+    const layout = posted.filter(x => x.type === "gridState.get").at(-1)!;
+    const saved: PresetEntry = {
+      id: "three", changeSetId: "default", name: "03", collection: "orders", scope: "personal",
+      revision: "v1", emittedEvents: [],
+      view: { kind: "table", layout: "table", filters: [], sorts: [], visibleFields: ["name"], search: "03", isDefault: true,
+        groups: grouped ? [{ field: "name", direction: "asc", bucket: "value" }] : [] },
+    };
+    emit({ type: "preset.list", requestId: preset.requestId, payload: { collection: "orders", presets: [saved] } });
+    emit({ type: "gridState.get", requestId: layout.requestId, payload: { state: null, revision: null, conflict: false } });
+  }
+
+  it("guards the remembered table across a new epoch until its preset confirms the export range", async () => {
+    const { wrapper, posted, emit, columns } = await mountOrdersForRefresh(false);
+    const cancel = delayedSwitch();
+    const rows = Array.from({ length: 7 }, (_, i) => ({ rowKey: "row-" + i, name: "0" + (i + 1) }));
+    const page = { table: "orders", columns, offset: 0, limit: 500, mode: "remote", totalRows: 7,
+      revision: { databaseSessionId: "pocketbase", schemaRevision: "schema_0001", dataRevision: 12 } };
+    const selection = () => (posted.filter(x => x.type === "table.selected").at(-1)!.payload as {
+      selectionRequestId: string;
+    }).selectionRequestId;
+    const receiveAll = async () => {
+      const selectionRequestId = selection();
+      emit({ type: "table.datasetReady", payload: { ...page, selectionRequestId, rows, filteredRows: 7 } });
+      emit({ type: "table.editSchemaLoaded", payload: { table: "orders", selectionRequestId,
+        schemaRevision: page.revision.schemaRevision, columns: [] } });
+      await flushPromises();
+      expect(useTableStore().allRows).toEqual(rows);
+    };
+    const receiveThree = async () => {
+      const query = posted.filter(x => x.type === "table.queryRequested").at(-1)!.payload as TableQueryRequestedPayload;
+      expect(query.query.keyword).toBe("03");
+      expect(query.windowRequestId).toBeTruthy();
+      emit({ type: "table.datasetReady", payload: {
+        ...page, windowRequestId: query.windowRequestId, rows: [rows[2]], filteredRows: 1,
+      } });
+      await flushPromises();
+      expect(wrapper.get('[data-testid="table-summary"]').text()).toBe("命中 1 行 · 全表 7 行");
+      expect(wrapper.getComponent(DataSourceViewBar).props("exportDisabled")).toBe(false);
+    };
+    await wrapper.get('[data-table-id="orders"] .table-select').trigger("click");
+    await receiveAll();
+    const first = selection();
+    wrapper.getComponent({ name: "ViewQueryControls" }).vm.$emit("keywordChange", "03");
+    await flushPromises();
+    await receiveThree();
+
+    const session = useWorkspaceSessionStore();
+    wrapper.getComponent(WorkspaceSwitcher).vm.$emit("switch", session.workspaces[1]!.workspaceId);
+    await flushPromises();
+    expect(session.applySession({
+      contractVersion: "2.0", workspaceId: session.workspaces[0]!.workspaceId, sessionEpoch: 2,
+      state: "openedWritable", openMode: "writable", writable: true, provisional: false, phase: "idle", errorCode: null,
+    })).toBe(true);
+    emit({ type: "database.opened", payload: { tables: ["orders"], views: [], displayNames: { orders: "订单" } } });
+    cancel();
+    await flushPromises();
+    expect(selection()).not.toBe(first);
+    await receiveAll();
+    expect(wrapper.getComponent(DataSourceViewBar).props("exportDisabled")).toBe(true);
+    expect(wrapper.getComponent(GridHost).props("suspendRows")).toBe(true);
+    expect(wrapper.find('[data-testid="table-summary"]').exists()).toBe(false);
+    restoreOrders(emit, posted);
+    await flushPromises();
+    expect(wrapper.getComponent(DataSourceViewBar).props("exportDisabled")).toBe(true);
+    await receiveThree();
+  });
+
+  it("withdraws old groups until a restored preset can page the matching groups", async () => {
+    const { wrapper, posted, emit, page, latest, receiveSearch, switchBack, checkGuarded, disabled } = await searchThirdOrder();
+    await receiveSearch();
+    const groups = [{ field: "name", direction: "asc", bucket: "value" }];
+    const rows = Array.from({ length: 101 }, (_, i) => ({ rowKey: "id" + i, name: "03-" + String(i + 1).padStart(3, "0") }));
+    wrapper.getComponent({ name: "ViewQueryControls" }).vm.$emit("change", {
+      filters: [], summaries: [], visibleFields: ["name"], groups,
+    });
+    await flushPromises();
+    const receiveGroupPage = async (offset: number) => {
+      const request = latest();
+      expect(request.query).toMatchObject({ keyword: "03", groups, groupOffset: offset, groupLimit: 100 });
+      emit({ type: "table.datasetReady", payload: {
+        ...page, rows, totalRows: 102, filteredRows: 101, windowRequestId: request.windowRequestId, groupOffset: offset,
+        groupRows: rows.slice(offset, offset + 100).map(row => ({ key: [row.name], count: 1, summaries: [] })),
+        hasMoreGroups: offset === 0,
+      } });
+      await flushPromises();
+    };
+    await receiveGroupPage(0);
+    const more = '[data-testid="view-group-more"]';
+    expect(wrapper.find(more).exists()).toBe(true);
+    await switchBack();
+    checkGuarded();
+    expect(wrapper.find(more).exists()).toBe(false);
+    expect(wrapper.find('[data-testid="view-group-results"]').exists()).toBe(false);
+    restoreOrders(emit, posted, true);
+    await flushPromises();
+    checkGuarded();
+    expect(wrapper.find(more).exists()).toBe(false);
+    await receiveGroupPage(0);
+    expect(disabled()).toBe(false);
+    await wrapper.get(more).trigger("click");
+    await flushPromises();
+    await receiveGroupPage(100);
+    expect(wrapper.findAll(".group-key")).toHaveLength(101);
+    expect(wrapper.find(more).exists()).toBe(false);
+    expect(wrapper.get('[data-testid="table-summary"]').text()).toBe("命中 101 行 · 全表 102 行");
+  });
 
   it("restarts an interrupted schema refresh before restoring a cancelled switch", async () => {
     const { wrapper, posted, emit, rows, page, latest, receiveSearch, switchBack, reconcile, disabled, checkGuarded }
