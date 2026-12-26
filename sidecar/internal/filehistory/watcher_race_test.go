@@ -505,6 +505,63 @@ func TestWatcherRescanStillAutosavesTrueExternalChanges(t *testing.T) {
 	}
 }
 
+func TestConfirmedPublicationRepairsOnlyUnoccupiedMissingLeaves(t *testing.T) {
+	for _, late := range []bool{false, true} {
+		name := "repair"
+		if late {
+			name = "later occupant"
+		}
+		t.Run(name, func(t *testing.T) {
+			ctx := t.Context()
+			fixture, root, _ := raceSetup(t)
+			rev := raceSaveFormal(t, fixture, testDocumentOne, "before")
+			other, err := fixture.save(ctx, SaveRequest{
+				Token: fixture.token, DocumentID: testDocumentTwo, Path: "absent.txt", Kind: RevisionFormal, Content: []byte("source"),
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			missing := filepath.Join(root, "absent.txt")
+			if err := os.Remove(missing); err != nil {
+				t.Fatal(err)
+			}
+			raceWriteDisk(t, root, "edited")
+			if late {
+				m := fixture.service.materializer
+				current := fixture.service.documents
+				ops, err := m.plan(ctx, current, current, reconcileFiles)
+				if err != nil || len(ops) != 1 || ops[0].Path != "absent.txt" {
+					t.Fatalf("repair plan: %#v, %v", ops, err)
+				}
+				if err := os.WriteFile(missing, []byte("late"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				intent := writecoordinator.WriteIntent{Token: fixture.token, MutationRevision: 3}
+				if err := m.prepare(ctx, intent, ops); !errors.Is(err, ErrPathConflict) {
+					t.Fatalf("late occupant was not protected: %v", err)
+				}
+				assertMaterializedContent(t, root, "absent.txt", "late")
+			} else {
+				_, err := fixture.save(ctx, SaveRequest{
+					Token: fixture.token, DocumentID: uuid.NewString(), Path: "added.txt", Kind: RevisionFormal, Content: []byte("added"),
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				assertMaterializedContent(t, root, "absent.txt", "source")
+				assertMaterializedContent(t, root, "added.txt", "added")
+			}
+			assertMaterializedContent(t, root, "a.txt", "edited")
+			for _, original := range []Revision{rev, other.Revision} {
+				doc, err := fixture.service.Inspect(original.DocumentID)
+				if err != nil || doc.EffectiveRevisionID != original.RevisionID || len(doc.Revisions) != 1 {
+					t.Fatalf("unchanged document: %#v, %v", doc, err)
+				}
+			}
+		})
+	}
+}
+
 // The first stable observation remains history, never an instruction to
 // rewrite a later external edit or to recreate a subsequently removed file.
 func TestWatcherPreservesNewerDiskSave(t *testing.T) {

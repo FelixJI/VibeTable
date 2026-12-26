@@ -294,27 +294,28 @@ func (materializer *Materializer) plan(
 	}
 	for _, relative := range paths {
 		newLeaf, newExists := nextLeaves[relative]
-		// Unchanged leaves may have external edits or removals awaiting
-		// confirmation. Only a publication affecting this path can write it.
-		// A new revision (even the same bytes) still repairs its own target.
+		// Scanning must not recreate a missing file. Confirmed transactions
+		// still repair missing active leaves, without replacing anyone else's
+		// edits. Same-content new revisions still install their own target.
 		previous, existed := currentLeaves[relative]
-		if !newExists || (existed && previous == newLeaf) {
+		unchanged := existed && previous == newLeaf
+		if !newExists || (unchanged && mode == observeFile) {
 			continue
 		}
 		key, _ := windowsPathKey(relative)
 		_, removed := removedKeys[key]
 		// External ingestion may already have installed the exact desired bytes.
 		if !removed {
-			matches, matchErr := materializer.diskLeafMatches(
-				relative,
-				newLeaf,
-			)
-			if matchErr != nil {
-				return nil, matchErr
+			keep, err := materializer.canKeepLeaf(relative, newLeaf, unchanged)
+			if err != nil {
+				return nil, err
+			}
+			if keep && unchanged {
+				continue
 			}
 			// A scan records an observation. Even if a newer edit or removal
 			// raced it, verify the captured object and never write it back.
-			if matches || mode == observeFile {
+			if keep || mode == observeFile {
 				// Disk bytes cannot replace proof of the referenced repository content.
 				reader, err := materializer.repository.Open(ctx, newLeaf.ObjectID)
 				if err != nil {
@@ -329,16 +330,17 @@ func (materializer *Materializer) plan(
 			}
 		}
 		operations = append(operations, materializerOperation{
-			Path: relative, Desired: true, ObjectID: string(newLeaf.ObjectID),
+			Path: relative, Desired: true, ExclusiveCreate: unchanged, ObjectID: string(newLeaf.ObjectID),
 			ContentHash: newLeaf.ContentHash, Size: newLeaf.Size,
 		})
 	}
 	return operations, nil
 }
 
-func (materializer *Materializer) diskLeafMatches(
+func (materializer *Materializer) canKeepLeaf(
 	relative string,
 	leaf materializedLeaf,
+	unchanged bool,
 ) (bool, error) {
 	target, err := materializer.targetPath(relative)
 	if err != nil {
@@ -351,10 +353,13 @@ func (materializer *Materializer) diskLeafMatches(
 	if err != nil {
 		return false, err
 	}
-	if !info.Mode().IsRegular() || info.Size() != leaf.Size {
-		if !info.Mode().IsRegular() {
-			return false, ErrUnsafeFilePath
-		}
+	if !info.Mode().IsRegular() {
+		return false, ErrUnsafeFilePath
+	}
+	if unchanged {
+		return true, nil
+	}
+	if info.Size() != leaf.Size {
 		return false, nil
 	}
 	file, err := os.Open(target)
