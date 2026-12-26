@@ -24,50 +24,9 @@ func ValidateRootPayload(
 	payload []byte,
 	workspaceID string,
 ) ([]RevisionObject, error) {
-	var root rootPayload
-	if err := decodeStrict(payload, &root); err != nil ||
-		!supportedRootFormat(root.FormatVersion) ||
-		root.WorkspaceID != workspaceID {
-		return nil, errors.Join(ErrStateCorrupt, err)
-	}
-	if err := validateRootVersion(root); err != nil {
-		return nil, errors.Join(ErrStateCorrupt, err)
-	}
-	if err := validateRootResourceLimits(root); err != nil {
-		return nil, errors.Join(ErrStateCorrupt, err)
-	}
-	documents := make(map[string]Document, len(root.Documents))
-	objects := map[objectrepo.ObjectID]RevisionObject{}
-	for _, document := range root.Documents {
-		if document.WorkspaceID != workspaceID {
-			return nil, ErrStateCorrupt
-		}
-		if err := validateDocument(document); err != nil {
-			return nil, errors.Join(ErrStateCorrupt, err)
-		}
-		if _, exists := documents[document.DocumentID]; exists {
-			return nil, ErrStateCorrupt
-		}
-		documents[document.DocumentID] = cloneDocument(document)
-		for _, revision := range document.Revisions {
-			value := RevisionObject{
-				ObjectID:    revision.ObjectID,
-				ContentHash: revision.ContentHash,
-				Size:        revision.Size,
-			}
-			if existing, found := objects[value.ObjectID]; found &&
-				(existing.ContentHash != value.ContentHash ||
-					existing.Size != value.Size) {
-				return nil, ErrStateCorrupt
-			}
-			objects[value.ObjectID] = value
-		}
-	}
-	if err := validatePaths(documents); err != nil {
-		return nil, errors.Join(ErrStateCorrupt, err)
-	}
-	if err := validateLocalSequences(documents); err != nil {
-		return nil, errors.Join(ErrStateCorrupt, err)
+	_, objects, err := validatedRootMetadata(payload, workspaceID)
+	if err != nil {
+		return nil, err
 	}
 	result := make([]RevisionObject, 0, len(objects))
 	for _, value := range objects {
@@ -77,6 +36,57 @@ func ValidateRootPayload(
 		return result[left].ObjectID < result[right].ObjectID
 	})
 	return result, nil
+}
+
+// The decoded documents are private to this read. Historical path queries
+// need the same metadata checks as a snapshot without reading object bodies.
+func validatedRootMetadata(payload []byte, workspaceID string) (map[string]Document, map[objectrepo.ObjectID]RevisionObject, error) {
+	var root rootPayload
+	if err := decodeStrict(payload, &root); err != nil ||
+		!supportedRootFormat(root.FormatVersion) ||
+		root.WorkspaceID != workspaceID {
+		return nil, nil, errors.Join(ErrStateCorrupt, err)
+	}
+	if err := validateRootVersion(root); err != nil {
+		return nil, nil, errors.Join(ErrStateCorrupt, err)
+	}
+	if err := validateRootResourceLimits(root); err != nil {
+		return nil, nil, errors.Join(ErrStateCorrupt, err)
+	}
+	documents := make(map[string]Document, len(root.Documents))
+	objects := map[objectrepo.ObjectID]RevisionObject{}
+	for _, document := range root.Documents {
+		if document.WorkspaceID != workspaceID {
+			return nil, nil, ErrStateCorrupt
+		}
+		if err := validateDocument(document); err != nil {
+			return nil, nil, errors.Join(ErrStateCorrupt, err)
+		}
+		if _, exists := documents[document.DocumentID]; exists {
+			return nil, nil, ErrStateCorrupt
+		}
+		documents[document.DocumentID] = document
+		for _, revision := range document.Revisions {
+			value := RevisionObject{
+				ObjectID:    revision.ObjectID,
+				ContentHash: revision.ContentHash,
+				Size:        revision.Size,
+			}
+			if existing, found := objects[value.ObjectID]; found &&
+				(existing.ContentHash != value.ContentHash ||
+					existing.Size != value.Size) {
+				return nil, nil, ErrStateCorrupt
+			}
+			objects[value.ObjectID] = value
+		}
+	}
+	if err := validatePaths(documents); err != nil {
+		return nil, nil, errors.Join(ErrStateCorrupt, err)
+	}
+	if err := validateLocalSequences(documents); err != nil {
+		return nil, nil, errors.Join(ErrStateCorrupt, err)
+	}
+	return documents, objects, nil
 }
 
 func validateRootResourceLimits(root rootPayload) error {

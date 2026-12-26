@@ -45,6 +45,7 @@ export function createWorkspaceSearchNavigation(
   open(hit: SearchHit): Promise<void>;
   openDocument(
     documentId: string, sourceRevision?: string | null, showPinnedHistory?: boolean, returnTab?: InspectorTab,
+    expectedPath?: string,
   ): void;
   retryLocation(): void;
   retire(): void;
@@ -54,6 +55,7 @@ export function createWorkspaceSearchNavigation(
     readonly sourceRevision: string | null;
     readonly showPinnedHistory: boolean;
     readonly returnTab: InspectorTab | undefined;
+    readonly expectedPath: string | undefined;
   } | null>(null);
   const locatingFile = computed(() => location.value !== null && !location.value.showPinnedHistory);
   const requestedRevisionId = ref<string | null>(null);
@@ -77,7 +79,11 @@ export function createWorkspaceSearchNavigation(
       // Renewals preserve the selection. Recheck only a changed effective
       // revision of the same confirmed document; never reselect a stale hit.
       if (!firstPage && (!entry || entry.effectiveRevisionId === confirmed.value?.revision)) return;
-      if (!entry || (pending.showPinnedHistory && (entry.status !== "active" || !entry.capabilities.includes("history")))) {
+      const stalePath = firstPage && pending.expectedPath !== undefined && (
+        entry?.status !== "active" || entry.relativePath !== pending.expectedPath
+        || entry.effectiveRevisionId !== pending.sourceRevision
+      );
+      if (!entry || stalePath || (pending.showPinnedHistory && (entry.status !== "active" || !entry.capabilities.includes("history")))) {
         ports.warnStale();
         return;
       }
@@ -144,12 +150,13 @@ export function createWorkspaceSearchNavigation(
 
   function openDocument(
     documentId: string, sourceRevision: string | null = null, showPinnedHistory = false, returnTab?: InspectorTab,
+    expectedPath?: string,
   ): void {
     ports.navigate("files");
     retire();
     const epoch = openEpoch;
     // The pane sees the target before mounting and skips its broad list read.
-    location.value = { documentId, sourceRevision, showPinnedHistory, returnTab };
+    location.value = { documentId, sourceRevision, showPinnedHistory, returnTab, expectedPath };
     void nextTick(() => {
       if (epoch !== openEpoch) return;
       awaitingPage = true;
@@ -171,7 +178,7 @@ export function createWorkspaceSearchNavigation(
   function retryLocation(): void {
     const target = location.value;
     if (target && !awaitingPage) {
-      openDocument(target.documentId, target.sourceRevision, target.showPinnedHistory, target.returnTab);
+      openDocument(target.documentId, target.sourceRevision, target.showPinnedHistory, target.returnTab, target.expectedPath);
     }
   }
 

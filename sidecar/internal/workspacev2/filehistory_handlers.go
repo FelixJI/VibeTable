@@ -16,6 +16,7 @@ import (
 )
 
 func (runtime *Runtime) registerFileHistoryHandlers() {
+	runtime.dispatcher.Register("fileHistory.pathChanges", protocolv2.WorkspaceScope, runtime.queryPathChanges)
 	runtime.dispatcher.Register("fileHistory.folders", protocolv2.WorkspaceScope, runtime.listFileFolders)
 	runtime.dispatcher.Register("fileHistory.previewMoves", protocolv2.WorkspaceScope, runtime.previewMoves)
 	runtime.dispatcher.Register("fileHistory.organize", protocolv2.WorkspaceScope, runtime.organizeFiles)
@@ -435,6 +436,22 @@ func (runtime *Runtime) relinkFileDocument(
 	}
 	runtime.tryDrainFileHistoryAudit(context.WithoutCancel(ctx))
 	return projectFileDocument(result.Document)
+}
+
+func (runtime *Runtime) queryPathChanges(ctx context.Context, _ json.RawMessage, paramsRaw json.RawMessage) (any, error) {
+	// A missing target must not turn a document lookup into a workspace search.
+	var params struct {
+		DocumentID *string `json:"documentId"`
+		Keyword    *string `json:"keyword"`
+		Cursor     *string `json:"cursor"`
+	}
+	if err := jsonv2.Unmarshal(paramsRaw, &params, jsonv2.RejectUnknownMembers(true)); err != nil ||
+		params.DocumentID == nil || params.Keyword == nil || params.Cursor == nil {
+		return nil, filehistory.ErrDocumentQueryInvalid
+	}
+	return runtime.history.PathHistory(ctx, filehistory.PathHistoryRequest{
+		DocumentID: *params.DocumentID, Keyword: *params.Keyword, Cursor: *params.Cursor,
+	})
 }
 
 func (runtime *Runtime) queryFileDocuments(

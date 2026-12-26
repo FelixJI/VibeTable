@@ -2,9 +2,10 @@
 import { computed, nextTick, onBeforeMount, onBeforeUnmount, ref, shallowRef, watch } from "vue";
 import type { FileListSettings, FileReferenceOrigin, ReferencePageAnchor } from "@/content/documentReferenceNavigation";
 import { NAlert, NButton, NIcon, NInput, NModal, NSelect } from "naive-ui";
-import { FileQuestion, FilePlus2, Files, ListFilter, Pin, RefreshCw, Search } from "@lucide/vue";
+import { FileQuestion, FilePlus2, Files, History, ListFilter, Pin, RefreshCw, Search } from "@lucide/vue";
 import DocumentList from "@/components/files/DocumentList.vue";
 import InlineDocumentPreview from "@/components/files/InlineDocumentPreview.vue";
+import FilePathHistoryDialog from "@/components/files/FilePathHistoryDialog.vue";
 import DocumentRenameDialog from "@/components/files/DocumentRenameDialog.vue";
 import DocumentMoveDialog from "@/components/files/DocumentMoveDialog.vue";
 import DocumentContextMenu, { type DocumentMenuAction } from "@/components/files/DocumentContextMenu.vue";
@@ -25,6 +26,7 @@ import { createClipboardService } from "@/services/clipboardService";
 import type { DocumentDiffReportFormat } from "@/contracts";
 import type {
   FileDocumentFilter,
+  FilePathChange,
   FileDocumentQuery,
   PendingFileChange,
   WorkspaceV2UiAction,
@@ -61,6 +63,7 @@ const emit = defineEmits<{
   resumeConsumed: [];
   locateSourceFile: [origin: FileReferenceOrigin];
   locateMaterial: [documentId: string, revisionId: string];
+  locatePath: [item: FilePathChange];
   exitLocation: [];
   retryLocation: [];
   refreshDocuments: [];
@@ -398,6 +401,27 @@ function history(entry: DocumentEntry): void {
 }
 
 const session = useWorkspaceSessionStore();
+const pathsEnabled = computed(() => !!props.workspaceScope && session.fileHistoryEnabled
+  && session.capabilities.includes("fileHistory.pathChanges.v2"));
+const pathLookup = shallowRef<{ target: DocumentEntry | null; query: string } | null>(null);
+watch([pathsEnabled, () => props.workspaceScope, () => session.activeWorkspaceId, () => session.sessionEpoch],
+  () => { pathLookup.value = null; }, { flush: "sync" });
+watch(locatedEntry, entry => {
+  const target = pathLookup.value?.target;
+  if (target && (entry?.documentId !== target.documentId || entry.relativePath !== target.relativePath
+    || entry.effectiveRevisionId !== target.effectiveRevisionId || entry.status !== "active")) pathLookup.value = null;
+}, { flush: "sync" });
+
+function locatePath(item: FilePathChange): void {
+  if (!pathsEnabled.value || pathLookup.value?.target !== null) return;
+  pathLookup.value = null;
+  cancelPendingQuery();
+  retireReturn();
+  store.beginLoad({ clearPage: true });
+  store.showInspector("preview");
+  emit("locatePath", item);
+}
+
 const {
   browsingFolder, folder, folderReload, folderName, folderFeedback, invalidFolderName,
   folderOptions, folderLoadFailed, createFolder,
@@ -738,6 +762,11 @@ watch(
           :placeholder="t('files.search')" @update:value="store.setQuery" @keydown.enter="submitName">
           <template #prefix><NIcon :size="15"><Search /></NIcon></template>
         </NInput>
+        <NButton v-if="pathsEnabled" size="small" secondary data-testid="path-find" aria-haspopup="dialog"
+          @click="pathLookup = { target: null, query: store.query }">
+          <template #icon><NIcon :size="15"><History /></NIcon></template>
+          {{ t("files.paths.find") }}
+        </NButton>
         <NSelect size="small" class="reference-filter" data-testid="file-reference-filter"
           :aria-label="t('files.references.label')" :value="referenceScope" :options="referenceOptions"
           :node-props="option => ({ 'data-reference-state': option.value })"
@@ -917,6 +946,8 @@ watch(
         @keydown.left.prevent="resizeInspector(inspectorWidth + 20)" @keydown.right.prevent="resizeInspector(inspectorWidth - 20)" />
       <DocumentInspector
         :entry="locatedEntry"
+        :paths-enabled="pathsEnabled"
+        @show-paths="entry => pathLookup = { target: entry, query: '' }"
         :active-tab="store.inspectorTab"
         :history-only="locatingMaterial"
         :renewing-material-id="store.renewingGrants ? confirmedMaterialId : null"
@@ -961,6 +992,8 @@ watch(
       />
     </div>
 
+    <FilePathHistoryDialog v-if="pathLookup && pathsEnabled" :target="pathLookup.target" :initial-query="pathLookup.query"
+      @close="pathLookup = null" @locate="locatePath" />
     <DocumentContextMenu v-if="menu" :entry="menu.entry" :x="menu.x" :y="menu.y"
       :can-rename="!locatingFile && canRename(menu.entry)" :export-blocked="exportBlocked"
       :over-transfer-limit="overTransferLimit && store.selectedHandles.includes(menu.entry.entryHandle)"
@@ -1140,7 +1173,7 @@ watch(
 .file-search { flex: 1 1 130px; min-width: 100px; }
 .reference-filter { flex: 0 0 130px; }
 .file-toolbar-actions { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 6px; margin-left: auto; }
-.file-query-builder { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; flex: 1 1 360px; max-width: 620px; min-width: 0; }
+.file-query-builder { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; flex: 1 1 465px; max-width: 710px; min-width: 0; }
 .file-counts:focus-visible { outline: 2px solid var(--vt-focus-ring); outline-offset: 2px; }
 .file-counts { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-left: auto; font-size: var(--vt-font-caption); font-variant-numeric: tabular-nums; }
 .destination-folder { max-width: min(240px, 100%); }

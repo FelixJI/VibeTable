@@ -22,6 +22,7 @@ const props = defineProps<{
   renewingMaterialId?: string | null;
   busy: boolean;
   workspaceScope?: string | null;
+  pathsEnabled?: boolean;
   readOnly?: boolean;
   canChooseRecord?: boolean;
   requestedRevisionId?: string | null;
@@ -102,6 +103,7 @@ const emit = defineEmits<{
   locateMaterial: [documentId: string, revisionId: string];
   refreshDocuments: [];
   preview: [entry: DocumentEntry];
+  showPaths: [entry: DocumentEntry];
   history: [entry: DocumentEntry];
   relink: [entry: DocumentEntry];
   restoreFileRevision: [entry: DocumentEntry, revision: FileRevisionV2];
@@ -200,6 +202,10 @@ async function moveTab(event: KeyboardEvent, currentTab: InspectorTab): Promise<
             data-testid="document-reference-add"
             @click="emit('chooseRecord', { workspaceScope, documentId: entry.documentId, linkId: null, ...(referenceList?.position ?? { offset: 0 }) })">
             {{ t("recordLinks.chooseRecord") }}
+          </NButton>
+          <NButton v-if="pathsEnabled && entry.status === 'active' && entry.effectiveRevisionId" size="tiny"
+            data-testid="path-inspect" aria-haspopup="dialog" @click="emit('showPaths', entry)">
+            {{ t("files.paths.title") }}
           </NButton>
           <NButton size="tiny" data-testid="material-groups-toggle" aria-haspopup="dialog" :aria-expanded="!!materialAnchor"
             @click="materialAnchor = { documentId: entry.documentId, relativePath: entry.relativePath }">{{ t("materials.title") }}</NButton>
