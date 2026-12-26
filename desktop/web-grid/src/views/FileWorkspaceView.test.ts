@@ -363,6 +363,87 @@ describe("FileWorkspaceView", () => {
     wrapper.unmount();
   });
 
+  it("rechecks the exact unlinked record before leaving its file results", async () => {
+    const source = { ...recordSource, labelFields: ["person", "topic"] };
+    // Use the actual modal layout so the focus trap sees the card and its descendants.
+    const wrapper = mount(FileWorkspaceView, {
+      props: { workspaceScope: "scope:1", recordSource: source },
+      attachTo: document.body, global: { stubs: { transition: false } },
+    });
+    const store = useDocumentWorkspaceStore();
+    const count = { matchedRecords: 4, linkedRecords: 2, documentCount: 5 };
+    store.setPage([], null, 9, false, false, count);
+    const request = vi.spyOn(useHostBridge(), "request").mockResolvedValue({
+      tableId: "cases", matchedRecords: 4, linkedRecords: 2, version: "set-a", offset: 0,
+      items: ["old", "new"].map(recordId => ({ recordId, title: "陈工", summary: "新馆立项" })),
+    });
+    await flushPromises();
+    expect(request).not.toHaveBeenCalled();
+    await wrapper.get('[data-testid="file-record-gaps"]').trigger("click");
+    await flushPromises();
+    expect(request).toHaveBeenCalledWith("document.unlinkedRecordsRequested", {
+      recordScope: source.scope, labelFields: source.labelFields, limit: 50, offset: 0,
+    });
+    expect(document.activeElement).toBe(document.querySelector('[data-testid="unlinked-records"]'));
+    const rows = document.querySelectorAll<HTMLButtonElement>('[data-testid="unlinked-record"]');
+    expect(rows).toHaveLength(2);
+    expect(rows[1]!.textContent).toContain("新馆立项");
+    rows[1]!.click();
+    await flushPromises();
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(wrapper.emitted("locateUnlinked")).toEqual([["new", expect.objectContaining({ recordSource: source })]]);
+    expect(wrapper.emitted("intent")).toHaveLength(1);
+    wrapper.unmount();
+  });
+
+  it.each(["version", "different row", "failure", "short page", "session", "exit"])(
+    "does not locate or splice an outdated unlinked record after %s", async change => {
+      const wrapper = mount(FileWorkspaceView, { props: { workspaceScope: "scope:1", recordSource } });
+      const store = useDocumentWorkspaceStore();
+      const summary = { matchedRecords: 55, linkedRecords: 4, documentCount: 5 };
+      store.setPage([], null, 9, false, false, summary);
+      const base = { tableId: "cases", matchedRecords: 55, linkedRecords: 4, version: "a" };
+      const item = (n: number) => ({ recordId: String(n), title: "同名", summary: null });
+      const next = { ...base, offset: 50, items: [item(50)] };
+      const request = vi.spyOn(useHostBridge(), "request");
+      request.mockResolvedValueOnce({ ...base, offset: 0, items: Array.from({ length: 50 }, (_, i) => item(i)) });
+      await flushPromises();
+      await wrapper.get('[data-testid="file-record-gaps"]').trigger("click");
+      await flushPromises();
+      const modal = new DOMWrapper(document.body);
+      const rows = () => modal.findAll('[data-testid="unlinked-record"]');
+      expect(rows()).toHaveLength(50);
+      if (change === "version") request.mockResolvedValueOnce({ ...next, version: "b" });
+      else if (change === "failure") request.mockRejectedValueOnce(new Error("interrupted"));
+      else if (change === "short page") request.mockResolvedValueOnce({ ...next, items: [] });
+      else request.mockResolvedValueOnce(next);
+      await modal.get('[data-testid="unlinked-next"]').trigger("click");
+      await flushPromises();
+      expect(request).toHaveBeenLastCalledWith("document.unlinkedRecordsRequested",
+        expect.objectContaining({ offset: 50, limit: 50, recordScope: recordSource.scope }));
+      if (change === "different row" || change === "session" || change === "exit") {
+        expect(rows()).toHaveLength(1);
+        expect(rows()[0]!.text()).toContain("50");
+        let release!: (value: unknown) => void;
+        request.mockReturnValueOnce(new Promise(resolve => { release = resolve; }));
+        await rows()[0]!.trigger("click");
+        if (change === "session") await wrapper.setProps({ workspaceScope: "scope:2" });
+        if (change === "exit") await wrapper.get('[data-testid="file-record-exit"]').trigger("click");
+        release(change === "different row" ? { ...next, items: [item(75)] } : next);
+        await flushPromises();
+      }
+      if (change !== "session" && change !== "exit") {
+        expect(rows()).toHaveLength(0);
+        expect(modal.get('[role="alert"]').text()).toContain("刷新");
+        await modal.get('[data-testid="unlinked-refresh"]').trigger("click");
+        expect(wrapper.emitted("intent")?.at(-1)?.[0]).toMatchObject({ query: { recordScope: recordSource.scope } });
+        expect(store.listPhase).toBe("loading");
+      }
+      expect(wrapper.emitted("locateUnlinked")).toBeUndefined();
+      wrapper.unmount();
+    },
+  );
+
   it("starts a table result across folders, keeps its totals apart from file search and exits explicitly", async () => {
     const store = useDocumentWorkspaceStore();
     store.setQuery("previous-file.txt");

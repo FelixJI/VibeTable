@@ -927,6 +927,7 @@ export function createHostBridge(options: HostBridgeOptions = {}): HostBridge {
     const fileExport = type === "document.transferRequested" && isPlainObject(payload)
       && "action" in payload && (payload.action === "export" || payload.action === "exportFolders");
     const retiresWithWorkspace = fileExport || type === "document.diffExportRequested"
+      || type === "document.unlinkedRecordsRequested"
       || type === "pluginPreservation.exportRequested"
       || type === "legacyLayout.reportRequested"
       || type === "legacyLayout.exportRequested"

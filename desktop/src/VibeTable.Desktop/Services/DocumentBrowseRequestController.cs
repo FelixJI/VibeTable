@@ -37,6 +37,7 @@ public sealed class DocumentBrowseRequestController
     public static bool Handles(string requestType)
         => requestType is
             "document.listRequested" or
+            "document.unlinkedRecordsRequested" or
             "document.transferRequested" or
             "document.openRequested" or
             "document.revealRequested" or
@@ -79,6 +80,7 @@ public sealed class DocumentBrowseRequestController
         => request.Type switch
         {
             "document.listRequested" => ListAsync(request),
+            "document.unlinkedRecordsRequested" => ReadUnlinkedRecordsAsync(request),
             "document.transferRequested" => TransferAsync(request),
             "document.openRequested" => RunActionAsync(request, "open"),
             "document.revealRequested" => RunActionAsync(request, "reveal"),
@@ -100,6 +102,43 @@ public sealed class DocumentBrowseRequestController
                 "DOCUMENT_RELINK_NOT_READY"),
             _ => RejectAsync(request, "文档请求类型无效。", "UNKNOWN_TYPE"),
         };
+
+    private async Task ReadUnlinkedRecordsAsync(RoutedWebRequest request)
+    {
+        WorkspaceGeneration? workspace = RequireWorkspaceGeneration(request);
+        if (workspace is null)
+            return;
+        UnlinkedRecordQuery query;
+        try
+        {
+            query = request.Payload.Deserialize<UnlinkedRecordQuery>(
+                new JsonSerializerOptions { AllowDuplicateProperties = false }) ?? throw new JsonException();
+            if (!query.IsValid())
+                throw new JsonException();
+        }
+        catch (JsonException)
+        {
+            Reject(request, "记录范围或分页参数无效。", "FILE_QUERY_INVALID");
+            return;
+        }
+
+        try
+        {
+            JsonElement result = await workspace.Documents!.ReadUnlinkedRecordsAsync(
+                query, request.Scope, CancellationToken.None).ConfigureAwait(false);
+            if (CurrentWorkspaceGeneration().Generation != workspace.Generation ||
+                !workspace.Documents.MatchesScope(request.Scope))
+            {
+                Reject(request, "工作区会话已切换，请刷新后重试。", "DOCUMENT_SESSION_STALE");
+                return;
+            }
+            _reply.PostResponse("document.unlinkedRecordsLoaded", request.RequestId, result);
+        }
+        catch (Exception exception)
+        {
+            PostFailure(request, exception, "DOCUMENT_LIST_FAILED");
+        }
+    }
 
     private async Task ListAsync(RoutedWebRequest request)
     {

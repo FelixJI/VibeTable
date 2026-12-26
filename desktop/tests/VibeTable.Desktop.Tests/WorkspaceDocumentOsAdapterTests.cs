@@ -17,6 +17,7 @@ public sealed partial class WorkspaceDocumentOsAdapterTests
         foreach (string type in new[]
         {
             "document.listRequested",
+            "document.unlinkedRecordsRequested",
             "document.openRequested",
             "document.revealRequested",
             "document.previewRequested",
@@ -82,6 +83,77 @@ public sealed partial class WorkspaceDocumentOsAdapterTests
         Assert.IsFalse(sent.Value.TryGetProperty("recordScope", out _));
         var web = new JsonSerializerOptions(JsonSerializerDefaults.Web);
         Assert.IsFalse(JsonSerializer.SerializeToElement(global, web).TryGetProperty("recordSummary", out _));
+    }
+
+    [TestMethod]
+    public async Task UnlinkedRecordsUseTheExactTableQueryAndRejectStaleOrPartialPages()
+    {
+        using var directory = new TemporaryDirectory();
+        const string type = "document.unlinkedRecordsRequested";
+        const string query = """
+            {"recordScope":{"tableId":"orders","keyword":"陈工","filters":[
+              {"field":"source.amount","operator":"in","value":[9007199254740993,1.0000000000000001]}]},
+             "labelFields":["name","project"],"offset":50,"limit":2}
+            """;
+        const string page = """
+            {"tableId":"orders","offset":50,"matchedRecords":55,"linkedRecords":3,"version":"set-2","items":[
+              {"recordId":"r1","title":"陈工","summary":"新馆立项"},
+              {"recordId":"r2","title":"陈工","summary":null}]}
+            """;
+        var result = page;
+        var calls = new List<JsonElement>();
+        using var handler = new RecordingHandler(request =>
+        {
+            using var body = JsonDocument.Parse(request.Content!.ReadAsStringAsync().GetAwaiter().GetResult());
+            calls.Add(body.RootElement.Clone());
+            return RpcSuccess(body.RootElement, result);
+        });
+        using var gateway = Gateway(handler);
+        using var adapter = Adapter(directory.Path, gateway, ["fileHistory.queryUnlinkedRecords"]);
+        var sink = new FakeWebReplySink();
+        var controller = new DocumentBrowseRequestController(sink);
+        controller.SetWorkspace(adapter);
+
+        var valid = Request(type, "gaps", query, WorkspaceScope());
+        await controller.DispatchAsync(valid);
+        var reply = sink.Replies.Single();
+        Assert.AreEqual("document.unlinkedRecordsLoaded", reply.Type);
+        Assert.AreEqual("fileHistory.queryUnlinkedRecords", calls.Single().GetProperty("method").GetString());
+        Assert.IsTrue(JsonElement.DeepEquals(valid.Payload, calls.Single().GetProperty("params")));
+        Assert.IsTrue(JsonElement.DeepEquals(JsonDocument.Parse(page).RootElement,
+            JsonSerializer.SerializeToElement(reply.Payload, new JsonSerializerOptions(JsonSerializerDefaults.Web))));
+
+        async Task Reject(RoutedWebRequest request, string code)
+        {
+            int before = sink.Replies.Count;
+            await controller.DispatchAsync(request);
+            Assert.HasCount(before + 1, sink.Replies);
+            var failure = sink.Replies.Last();
+            Assert.AreEqual("operation.failed", failure.Type);
+            Assert.AreEqual(code, JsonSerializer.SerializeToElement(failure.Payload).GetProperty("code").GetString());
+        }
+        await Reject(Request(type, "stale", query), "DOCUMENT_SESSION_STALE");
+        foreach (string invalid in new[]
+        {
+            query.Replace("50", "-1"), query.Replace("\"limit\":2", "\"limit\":101"),
+            query.Replace("project", "name"), query.Replace("orders", ""),
+            query.Replace("\"offset\":", "\"offset\":0,\"offset\":"),
+            query.Replace("\"limit\":", "\"referenceState\":\"linked\",\"limit\":"),
+        })
+            await Reject(Request(type, "bad", invalid, WorkspaceScope()), "FILE_QUERY_INVALID");
+        Assert.HasCount(1, calls);
+
+        foreach (string invalid in new[]
+        {
+            page.Replace("orders", "other"), page.Replace("50", "49"),
+            page.Replace("set-2", ""), page.Replace("r2", "r1"),
+            page.Replace("55", "54"), page.Replace("55", "2"), page.Replace("null", "1"),
+            page.Replace("\"title\":", "\"path\":\"elsewhere\",\"title\":"),
+        })
+        {
+            result = invalid;
+            await Reject(valid, "DOCUMENT_LIST_INVALID");
+        }
     }
 
     private const string WholeTableScope = """{"tableId":"orders","keyword":"","filters":[]}""";

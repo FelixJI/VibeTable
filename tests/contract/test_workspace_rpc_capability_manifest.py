@@ -71,6 +71,7 @@ def test_policy_builds_exact_workspace_rpc_capability_manifest() -> None:
     }
     assert by_method["fileHistory.assertEffectiveRevision"]["audience"] == "hostOnly"
     assert by_method["fileHistory.queryRecordDocuments"]["audience"] == "hostOnly"
+    assert by_method["fileHistory.queryUnlinkedRecords"]["audience"] == "hostOnly"
     assert sum(entry["audience"] == "rendererPublic" for entry in manifest["methods"]) == 60
     for method, entry in by_method.items():
         prefix = method.split(".", 1)[0]

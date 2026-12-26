@@ -22,7 +22,7 @@
 import { computed, onBeforeUnmount, onMounted, provide, ref, shallowRef, watch } from "vue";
 import type { FilePathChange } from "@/contracts/workspaceV2Bridge";
 import { recordFileSource, type RecordFileSource } from "@/content/recordFileSource";
-import type { FileListSettings, FileReferenceOrigin, SourceDocument } from "@/content/documentReferenceNavigation";
+import type { FileListSettings, FileReferenceOrigin, RecordResultsOrigin, SourceDocument } from "@/content/documentReferenceNavigation";
 import type { RecordDocumentLinkSnapshot } from "@/contracts/generated/workbench";
 import { useMessage } from "naive-ui";
 import { NButton, NDropdown, NIcon, NModal } from "naive-ui";
@@ -759,8 +759,9 @@ function reportStructuredDialogError(error: unknown): void {
 
 const referenceQueryReady = ref(false);
 const referenceGridTable = ref<string | null>(null);
-const sourceFile = shallowRef<{ recordId: string; origin: FileReferenceOrigin } | null>(null);
-const fileResume = shallowRef<FileReferenceOrigin | null>(null);
+type FileReturn = FileReferenceOrigin | RecordResultsOrigin;
+const sourceFile = shallowRef<{ recordId: string; origin: FileReturn } | null>(null);
+const fileResume = shallowRef<FileReturn | null>(null);
 const fileBrowser = ref<InstanceType<typeof FileWorkspaceView> | null>(null);
 const pausedBrowser = shallowRef<{ scope: string; settings: FileListSettings }>();
 const fileLink = shallowRef<{
@@ -1119,7 +1120,7 @@ const resultFiles = computed(() => {
   const page = tableStore.pages[0];
   if (page?.table !== table || displacedPage()) return null;
   return recordFileSource(scope, table, collectionLabelOf(table) ?? table, tableStore.schema ?? [],
-    viewQuery.toQuery(), page.querySnapshot);
+    viewQuery.toQuery(), page.querySnapshot, viewQuery.visibleFields);
 });
 const fileResults = shallowRef<RecordFileSource | null>(null);
 function openResultFiles(): void {
@@ -1788,6 +1789,19 @@ function locateDocumentReference(tableId: string, recordId: string, origin?: Fil
   requestReferenceRow(tableId, recordId);
 }
 
+function locateUnlinked(recordId: string, origin: RecordResultsOrigin): void {
+  const source = origin.recordSource;
+  if (platformViewsHidden.value || ui.activeView !== "files" || source.workspaceScope !== recordLinkScope.value) return;
+  const table = source.scope.tableId;
+  if (!workspace.collections.some(item => item.collection === table)) {
+    message.warning(t("files.results.tableUnavailable"));
+    return;
+  }
+  if (table !== referenceGridTable.value) clearReferenceGrid(false);
+  sourceFile.value = { recordId, origin };
+  requestReferenceRow(table, recordId);
+}
+
 function chooseRecordForFile(origin: FileReferenceOrigin): void {
   const entry = documentWorkspace.singleSelectedEntry;
   if (!canLinkFromFile.value || !recordLinkScope.value || ui.activeView !== "files" || platformViewsHidden.value
@@ -1835,17 +1849,18 @@ function locateSourceFile(origin: FileReferenceOrigin): void {
 
 function returnToSourceFile(): void {
   const origin = sourceFile.value?.origin;
-  if (!origin || origin.page.workspaceScope !== recordLinkScope.value
-    || !referenceGridTable.value || workspace.currentTable !== referenceGridTable.value) return;
+  if (!origin || !referenceGridTable.value || workspace.currentTable !== referenceGridTable.value) return;
+  const scope = "page" in origin ? origin.page.workspaceScope : origin.recordSource.workspaceScope;
+  if (scope !== recordLinkScope.value) return;
   // Leaving Tables restores the original query and keeps its export guard until it succeeds.
   resumeFile(origin);
 }
 
-function resumeFile(origin: FileReferenceOrigin): void {
+function resumeFile(origin: FileReturn): void {
   // The batch is a read against its own table. The record just visited
   // may belong to a different table sharing the same original.
   fileResume.value = origin;
-  if (origin.location) {
+  if ("page" in origin && origin.location) {
     locateSourceFile(origin);
   } else ui.navigate("files");
 }
@@ -2505,7 +2520,7 @@ watch([() => ui.activeView, platformViewsHidden], ([view, hidden], [previous]) =
               <div v-if="referenceGridTable === workspace.currentTable && referenceGridTable !== null" class="reference-actions">
                 <NButton v-if="sourceFile" size="small" type="primary" secondary
                   data-testid="document-reference-return" @click="returnToSourceFile">
-                  {{ t("recordLinks.returnToFile") }}
+                  {{ "page" in sourceFile.origin ? t("recordLinks.returnToFile") : t("files.results.returnToBatch") }}
                 </NButton>
                 <NButton size="small" data-testid="document-reference-exit" :disabled="referenceRestore?.pending"
                   @click="clearReferenceGrid()">
@@ -2655,6 +2670,7 @@ watch([() => ui.activeView, platformViewsHidden], ([view, hidden], [previous]) =
           @locate-source-file="locateSourceFile"
           :workspace-scope="recordLinkScope"
           @locate-record="locateDocumentReference"
+          @locate-unlinked="locateUnlinked"
           @choose-record="chooseRecordForFile"
           @locate-material="locateMaterial"
         @locate-path="locatePath"

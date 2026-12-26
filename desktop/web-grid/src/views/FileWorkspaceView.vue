@@ -3,9 +3,10 @@ import { computed, nextTick, onBeforeMount, onBeforeUnmount, ref, shallowRef, wa
 import type { RecordFileSource } from "@/content/recordFileSource";
 import type { FilterLookup } from "@/content/recordFilterLabel";
 import RecordFilterLabel from "@/components/files/RecordFilterLabel.vue";
-import type { FileListSettings, FileReferenceOrigin, ReferencePageAnchor } from "@/content/documentReferenceNavigation";
+import type { FileListSettings, FileReferenceOrigin, RecordResultsOrigin, ReferencePageAnchor } from "@/content/documentReferenceNavigation";
 import { NAlert, NButton, NIcon, NInput, NModal, NSelect } from "naive-ui";
 import { FileQuestion, FilePlus2, Files, History, ListFilter, Pin, RefreshCw, Search } from "@lucide/vue";
+import UnlinkedRecordDialog from "@/components/files/UnlinkedRecordDialog.vue";
 import DocumentList from "@/components/files/DocumentList.vue";
 import InlineDocumentPreview from "@/components/files/InlineDocumentPreview.vue";
 import PendingFileChangeCard from "@/components/files/PendingFileChangeCard.vue";
@@ -40,7 +41,7 @@ const props = withDefaults(defineProps<{
   scope?: DocumentWorkspaceScope;
   locatingFile?: boolean;
   historyReadFailed?: boolean;
-  resume?: FileReferenceOrigin | null;
+  resume?: FileReferenceOrigin | RecordResultsOrigin | null;
   resumeList?: FileListSettings;
   recordSource?: RecordFileSource | null;
   filterLookup?: FilterLookup;
@@ -69,6 +70,7 @@ const emit = defineEmits<{
   chooseRecord: [origin: FileReferenceOrigin];
   resumeConsumed: [];
   returnToResults: [source: RecordFileSource];
+  locateUnlinked: [recordId: string, origin: RecordResultsOrigin];
   locateSourceFile: [origin: FileReferenceOrigin];
   locateMaterial: [documentId: string, revisionId: string];
   locatePath: [item: FilePathChange];
@@ -109,8 +111,10 @@ watch([pendingChangesOpen, () => protection.pendingRefresh], ([open, phase]) => 
 const dropDepth = ref(0);
 const dropActive = ref(false);
 const dropFeedback = ref(false);
-const resume = props.resume?.page.workspaceScope === props.workspaceScope ? props.resume : null;
-const listSettings = resume ?? props.resumeList;
+const resume = props.resume && "page" in props.resume && props.resume.page.workspaceScope === props.workspaceScope
+  ? props.resume : null;
+const listSettings = props.resume && !("page" in props.resume) && props.resume.recordSource.workspaceScope === props.workspaceScope
+  ? props.resume : resume ?? props.resumeList;
 const source = listSettings ? listSettings.recordSource : props.recordSource;
 const recordSource = shallowRef(source?.workspaceScope === props.workspaceScope ? source : null);
 watch([recordSource, () => store.entries, () => store.renewingGrants], ([batch, entries, renewing], [previous]) => {
@@ -465,6 +469,18 @@ defineExpose({ browserSettings, visibleRecordSource });
 const canChooseRecord = computed(() => store.singleSelectedEntry === locatedEntry.value && store.phase === "ready"
   && !store.renewingGrants && locatedEntry.value?.status === "active");
 
+const gapsOpen = ref(false);
+watch([recordSource, () => store.recordSummary, () => store.listPhase, () => store.renewingGrants], () => {
+  gapsOpen.value = false;
+}, { flush: "sync" });
+
+function openUnlinked(recordId: string): void {
+  if (!gapsOpen.value || !recordSource.value || !recordTotals.value ||
+    recordSource.value.workspaceScope !== props.workspaceScope) return;
+  gapsOpen.value = false;
+  emit("locateUnlinked", recordId, { ...browserSettings(), recordSource: recordSource.value });
+}
+
 function fileOrigin(page: ReferencePageAnchor): FileReferenceOrigin | null {
   if (page.workspaceScope !== props.workspaceScope || page.documentId !== locatedEntry.value?.documentId) return null;
   const location = props.confirmedDocumentId === page.documentId
@@ -774,6 +790,12 @@ watch(
         <div v-if="returnError" role="alert">{{ t("files.results.unsavedView", { error: returnError }) }}</div>
       </div>
       <div class="record-source-actions">
+        <NButton v-if="recordTotals && store.recordSummary && store.recordSummary.matchedRecords > store.recordSummary.linkedRecords"
+          size="small" data-testid="file-record-gaps" @click="gapsOpen = true">
+          {{ t("files.results.showUnlinked") }}
+        </NButton>
+        <UnlinkedRecordDialog v-if="gapsOpen && store.recordSummary" :source="visibleRecordSource" :summary="store.recordSummary"
+          @close="gapsOpen = false" @refresh="requestList()" @locate="openUnlinked" />
         <NButton size="small" type="primary" secondary data-testid="file-record-return"
           :disabled="returnPending" @click="emit('returnToResults', visibleRecordSource)">
           {{ t(returnPending ? "files.results.viewPending" : returnError ? "files.results.retryReturn" : "files.results.back") }}
@@ -1156,7 +1178,7 @@ watch(
   font-size: 14px; max-width: 50%; flex-shrink: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .record-source-details small { color: var(--vt-fg-muted); font-size: inherit; }
-.record-source-actions { display: flex; align-items: center; gap: 6px; margin-left: auto; }
+.record-source-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-left: auto; }
 .file-workspace { display: flex; flex-direction: column; height: 100%; min-width: 0; background: var(--vt-bg); }
 .file-toolbar { display: flex; flex-wrap: wrap; flex: 0 0 auto; align-items: center; gap: 10px 16px; padding: 12px 16px; border-bottom: 1px solid var(--vt-border); background: var(--vt-bg); }
 .file-search { flex: 1 1 130px; min-width: 100px; }

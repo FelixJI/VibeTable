@@ -6323,6 +6323,43 @@ describe("WorkspaceView", () => {
     },
   );
 
+  it("opens the stable unlinked row and returns to its own file conditions without a file anchor", async () => {
+    const { wrapper, posted, emit, columns, revision } = await showFileReferences("customers", true, true);
+    const files = wrapper.getComponent(FileWorkspaceView);
+    const workspaceScope = files.props("workspaceScope")!;
+    const scope = { tableId: "customers", keyword: "陈工", filters: [] };
+    const settings = {
+      recordSource: { workspaceScope, title: "客户", fields: [], scope },
+      query: "说明", folder: "存档", filters: [], logic: "and", filtersOpen: true, compact: true,
+    };
+    posted.length = 0;
+    files.vm.$emit("locateUnlinked", "new", settings);
+    await flushPromises();
+    const exact = posted.find(item => item.type === "table.queryRequested" && item.requestId)!;
+    expect(exact.payload).toMatchObject({ table: "customers", query: {
+      filters: [{ field: "public_id", operator: "eq", value: "new" }], limit: 1,
+    } });
+    const element = document.createElement("div");
+    mockTabulatorRef.current.getRows = () => useTableStore().allRows.map(row => ({
+      getIndex: () => row.rowKey, getData: () => row, scrollTo: async () => {}, getElement: () => element,
+    }));
+    emit({ type: "table.pageLoaded", requestId: exact.requestId, payload: {
+      table: "customers", columns, revision, offset: 0, limit: 1, totalRows: 4, mode: "remote",
+      rows: [{ rowKey: "new", name: "陈工" }],
+    } });
+    await flushPromises();
+    expect(wrapper.getComponent(ContentRecordPanel).props("row")).toMatchObject({ rowKey: "new" });
+    const back = wrapper.get('[data-testid="document-reference-return"]');
+    expect(back.text()).toBe("返回关联原件");
+    await back.trigger("click");
+    await flushPromises();
+    expect(posted.filter(item => item.type === "document.listRequested").at(-1)?.payload).toMatchObject({
+      query: { recordScope: scope, folder: "存档", filters: [{ field: "displayName", value: "说明" }] },
+    });
+    expect(wrapper.get('[data-testid="file-record-source"]').text()).toContain("陈工");
+    expect(posted.some(item => item.type === "recordDocumentLink.listByDocument")).toBe(false);
+  });
+
   it.each(["present", "removed", "switched"])("returns from a shared original to its record results (%s)", async state => {
     const { wrapper, posted, workspace, documentId, emit, revision, columns, present, schema } =
       await showFileReferences("orders", true);

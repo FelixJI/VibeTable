@@ -39,6 +39,7 @@ func (runtime *Runtime) registerFileHistoryHandlers() {
 		protocolv2.WorkspaceScope,
 		runtime.queryRecordDocuments,
 	)
+	runtime.dispatcher.Register("fileHistory.queryUnlinkedRecords", protocolv2.WorkspaceScope, runtime.queryUnlinkedRecords)
 	runtime.dispatcher.Register(
 		"fileHistory.listPendingChanges",
 		protocolv2.WorkspaceScope,
@@ -437,6 +438,35 @@ func (runtime *Runtime) queryRecordDocuments(
 		}
 		return result, nil
 	})
+}
+
+func (runtime *Runtime) queryUnlinkedRecords(ctx context.Context, _ json.RawMessage, raw json.RawMessage) (any, error) {
+	var req struct {
+		Scope       json.RawMessage `json:"recordScope"`
+		Offset      *int            `json:"offset"`
+		Limit       *int            `json:"limit"`
+		LabelFields *[]string       `json:"labelFields"`
+	}
+	if jsonv2.Unmarshal(raw, &req, jsonv2.RejectUnknownMembers(true)) != nil || req.Offset == nil || req.Limit == nil || req.LabelFields == nil {
+		return nil, filehistory.ErrDocumentQueryInvalid
+	}
+	scope, err := decodeRecordScope(req.Scope)
+	page := metadata.UnlinkedRecordWindow{Offset: *req.Offset, Limit: *req.Limit, LabelFields: *req.LabelFields}
+	if err != nil || !page.Valid() {
+		return nil, filehistory.ErrDocumentQueryInvalid
+	}
+	source, err := queryschema.New(runtime.app.DataDir())
+	if err != nil {
+		return nil, referenceQueryError(ctx)
+	}
+	service := metadata.NewContentService(runtime.app, source, runtime.ValidateDocumentLink)
+	records, err := service.ReadUnlinkedRecords(ctx, scope.TableID, query.TableQuery{
+		Keyword: *scope.Keyword, Filters: *scope.Filters,
+	}, page)
+	if err != nil {
+		return nil, referenceQueryError(ctx)
+	}
+	return records, nil
 }
 
 func referenceQueryError(ctx context.Context) error {

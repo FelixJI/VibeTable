@@ -71,6 +71,30 @@ func TestRecordDocumentsMatchFullQueryNotLoadedRows(t *testing.T) {
 	}
 	input := query.TableQuery{Keyword: "CASE-", Limit: 500}
 	check(input, 501, 2, shared, last)
+	var version string
+	for offset := 0; offset < 499; offset += 100 {
+		page, err := service.ReadUnlinkedRecords(ctx, "articles", input, UnlinkedRecordWindow{Offset: offset, Limit: 100})
+		if err != nil || page.TableID != "articles" || page.Offset != offset || page.MatchedRecords != 501 || page.LinkedRecords != 2 || page.Version == "" || len(page.Items) != min(100, 499-offset) {
+			t.Fatalf("missing page %d: %+v, %v", offset, page, err)
+		}
+		if offset > 0 && version != page.Version {
+			t.Fatal("scope changed without a write")
+		}
+		version = page.Version
+		for i, item := range page.Items {
+			if item.RecordID != fmt.Sprintf("case-%04d", offset+i+2) || item.Title != nil || item.Summary != nil {
+				t.Fatalf("offset %d item %d: %+v", offset, i, item)
+			}
+		}
+	}
+	for _, invalid := range []UnlinkedRecordWindow{
+		{Limit: 0}, {Limit: 101}, {Offset: -1, Limit: 1}, {Limit: 1, LabelFields: []string{"a", "b", "c"}},
+		{Limit: 1, LabelFields: []string{"a", "a"}}, {Limit: 1, LabelFields: []string{""}},
+	} {
+		if _, err := service.ReadUnlinkedRecords(ctx, "articles", input, invalid); err == nil {
+			t.Fatalf("invalid window accepted: %+v", invalid)
+		}
+	}
 	input.Filters = []query.FilterExpression{{Field: "reference", Operator: query.OperatorEqual, Value: "case-0501"}}
 	check(input, 1, 1, shared, last)
 	input.Filters[0].Value = "case-0002"
@@ -84,6 +108,9 @@ func TestRecordDocumentsMatchFullQueryNotLoadedRows(t *testing.T) {
 	seedLegacyLink(t, pb, "ambiguous", fmt.Sprintf(`{"tableId":"notes","table_id":"articles","recordId":"case-0501","documentId":%q}`, other))
 	if _, err := service.ReadRecordDocuments(ctx, "articles", query.TableQuery{}); err == nil {
 		t.Fatal("ambiguous table must not appear as a complete query")
+	}
+	if _, err := service.ReadUnlinkedRecords(ctx, "articles", query.TableQuery{}, UnlinkedRecordWindow{Limit: 50}); err == nil {
+		t.Fatal("invalid links reported as missing documents")
 	}
 }
 
@@ -211,6 +238,15 @@ func TestRecordDocumentsInvalidateCursorWhenRelationTargetsSwap(t *testing.T) {
 	}
 	// Only the name predicate follows the relation. Both paths initially
 	// select the same record and two documents, one document per page.
+	missingVersion := func() string {
+		t.Helper()
+		page, err := service.ReadUnlinkedRecords(ctx, records.TableID, related(), UnlinkedRecordWindow{Limit: 10})
+		if err != nil || page.Version == "" || page.Items == nil || len(page.Items) != 0 || page.MatchedRecords != 1 || page.LinkedRecords != 1 {
+			t.Fatalf("all linked: %+v %v", page, err)
+		}
+		return page.Version
+	}
+	previous := missingVersion()
 	before := grid(r1)
 	old := check(related(), nil, "0.txt")
 	check(related(), old, "1.txt")
@@ -226,6 +262,15 @@ func TestRecordDocumentsInvalidateCursorWhenRelationTargetsSwap(t *testing.T) {
 	check(direct(), unchanged, "1.txt")
 	fresh := check(related(), nil, "2.txt")
 	check(related(), fresh, "3.txt")
+	if previous == missingVersion() {
+		t.Fatal("unchanged counts masked a changed relation target")
+	}
+	r3 := "record000000003"
+	write(records.TableID, "add-gap", mutation.Operation{Kind: mutation.OperationInsert, RecordID: &r3, Values: map[string]any{titleField: "  Exhibit  C ", placeField: p2}})
+	page, err := service.ReadUnlinkedRecords(ctx, records.TableID, related(), UnlinkedRecordWindow{Limit: 20, LabelFields: []string{title.FieldID}})
+	if err != nil || page.MatchedRecords != 2 || page.LinkedRecords != 1 || len(page.Items) != 1 || page.Items[0].RecordID != r3 || page.Items[0].Title == nil || *page.Items[0].Title != "Exhibit C" || page.Items[0].Summary != nil {
+		t.Fatalf("visible title on new unlinked record: %+v %v", page, err)
+	}
 	if page, err := files(related(), old); !errors.Is(err, filehistory.ErrDocumentCursorStale) {
 		t.Fatalf("continued through a different relation target at source revision %d: %+v, %v", before, page.Documents, err)
 	}

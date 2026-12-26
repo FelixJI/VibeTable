@@ -253,6 +253,14 @@ func TestRecordDocumentScopeRejectsUnboundedOrAmbiguousRequests(t *testing.T) {
 	valid := `,"recordScope":{"tableId":"records","keyword":"","filters":[]}`
 	for index, tc := range []struct{ method, params string }{
 		{"fileHistory.queryDocuments", base + valid + "}"},
+		{"fileHistory.queryUnlinkedRecords", `{"offset":0,"limit":50,"labelFields":[]}`},
+		{"fileHistory.queryUnlinkedRecords", `{"offset":0,"limit":101,"labelFields":[]` + valid + "}"},
+		{"fileHistory.queryUnlinkedRecords", `{"offset":0,"limit":50,"labelFields":["same","same"]` + valid + "}"},
+		{"fileHistory.queryUnlinkedRecords", `{"offset":0,"limit":50,"labelFields":["x"],"folder":null` + valid + "}"},
+		{"fileHistory.queryUnlinkedRecords", `{"offset":0,"limit":50,"labelFields":[]` + valid + valid + "}"},
+		{"fileHistory.queryUnlinkedRecords", `{"offset":0,"labelFields":[]` + valid + "}"},
+		{"fileHistory.queryUnlinkedRecords", `{"limit":50,"labelFields":[]` + valid + "}"},
+		{"fileHistory.queryUnlinkedRecords", `{"offset":0,"limit":50,"labelFields":null` + valid + "}"},
 		{"fileHistory.queryRecordDocuments", base + "}"},
 		{"fileHistory.queryRecordDocuments", base + `,"recordScope":null}`},
 		{"fileHistory.queryRecordDocuments", base + `,"recordScope":{"tableId":"records","filters":[]}}`},
@@ -290,6 +298,16 @@ func (pair savedReferencePair) verifyReferenceFilter(t *testing.T, runtime *Runt
 	}
 	if len(scoped.Documents) != 1 || scoped.Documents[0].DocumentID != pair.document {
 		t.Fatalf("restored table's distinct originals: %+v", scoped)
+	}
+	gaps, err := json.Marshal(map[string]any{
+		"labelFields": []string{}, "offset": 0, "limit": 50,
+		"recordScope": map[string]any{"tableId": pair.table, "keyword": "", "filters": []json.RawMessage{}},
+	})
+	requireSnapshotRestore(t, err)
+	result, err = runtime.queryUnlinkedRecords(t.Context(), nil, gaps)
+	requireSnapshotRestore(t, err)
+	if page := result.(metadata.UnlinkedRecords); page.MatchedRecords != 2 || page.LinkedRecords != 2 || page.Items == nil || len(page.Items) != 0 || page.Version == "" {
+		t.Fatalf("linked records shown as unlinked after restore: %+v", page)
 	}
 
 	var ids []string

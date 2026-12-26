@@ -36,6 +36,10 @@ export interface FileListSettings {
   readonly compact: boolean;
 }
 
+export interface RecordResultsOrigin extends FileListSettings {
+  readonly recordSource: RecordFileSource;
+}
+
 export interface FileReferenceOrigin extends FileListSettings {
   readonly page: ReferencePageAnchor;
   readonly tab: InspectorTab;
