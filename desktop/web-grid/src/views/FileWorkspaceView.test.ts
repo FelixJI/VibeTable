@@ -76,6 +76,143 @@ describe("FileWorkspaceView", () => {
     document.body.replaceChildren();
   });
 
+  describe("explicit file path history", () => {
+    const change = {
+      documentId: "original", effectiveRevisionId: "revision",
+      currentPath: "归档/观测.json", previousPath: "东岸/水位.json",
+      nextPath: "待核/观测.json", changeKind: "change", changedAt: "2026-10-13T12:40:00Z",
+    };
+    const page = { items: [change], nextCursor: "", incomplete: false };
+    function openHistory(supported = true, query = "水位") {
+      const session = useWorkspaceSessionStore();
+      session.configureCapabilities(["workspace.session.v2", "fileHistory.tree.v2",
+        ...(supported ? ["fileHistory.pathChanges.v2"] : [])]);
+      session.activeWorkspaceId = "11111111-1111-4111-8111-111111111111";
+      const request = vi.fn().mockResolvedValue(page);
+      setWorkspaceV2UiPort({ request: vi.fn(action =>
+        action.method === "fileHistory.folders" ? Promise.resolve({ folders: ["归档"] }) : request(action)) });
+      const store = useDocumentWorkspaceStore();
+      store.setQuery(query);
+      // vueuc finds the focus trap's container by its adjacent div. The
+      // transition-stub wrapper would move it under a different element.
+      const wrapper = mount(FileWorkspaceView, {
+        props: { workspaceScope: "a:1" }, global: { stubs: { transition: false } },
+      });
+      store.setEntries([entry({
+        documentId: change.documentId, entryHandle: "a", effectiveRevisionId: change.effectiveRevisionId,
+        displayName: "观测.json", relativePath: change.currentPath,
+      })]);
+      store.selectAt(0);
+      return { wrapper, request, store, body: new DOMWrapper(document.body) };
+    }
+    const find = '[data-testid="path-find"]';
+    const inspect = '[data-testid="path-inspect"]';
+    const locate = '[data-testid="path-locate"]';
+
+    it("offers neither path action to an older host and never fetches while browsing", async () => {
+      const { wrapper, request } = openHistory(false);
+      try {
+        await flushPromises();
+        expect(wrapper.find(find).exists()).toBe(false);
+        expect(wrapper.find(inspect).exists()).toBe(false);
+        expect(request).not.toHaveBeenCalled();
+      } finally { wrapper.unmount(); }
+    });
+
+    it("relays the old name explicitly, follows bounded empty pages and hands off only the current identity", async () => {
+      const { wrapper, request, store, body } = openHistory();
+      try {
+        await flushPromises();
+        expect(request).not.toHaveBeenCalled();
+        request.mockResolvedValueOnce({ items: [], nextCursor: "continue", incomplete: true });
+        await wrapper.get(find).trigger("click");
+        await flushPromises();
+        expect(request).toHaveBeenCalledWith({ method: "fileHistory.pathChanges",
+          params: { keyword: "水位", documentId: "", cursor: "" } });
+        expect(body.find('[data-testid="path-empty"]').exists()).toBe(false);
+        expect(body.find(locate).exists()).toBe(false);
+        await body.get('[data-testid="path-older"]').trigger("click");
+        await flushPromises();
+        expect(request).toHaveBeenLastCalledWith({ method: "fileHistory.pathChanges",
+          params: { keyword: "水位", documentId: "", cursor: "continue" } });
+        expect(body.get('[data-testid="path-incomplete"]').text()).toContain("不完整");
+        for (const path of [change.previousPath, change.nextPath, change.currentPath]) expect(body.text()).toContain(path);
+        expect(body.text()).not.toContain("original");
+        await body.get(locate).trigger("click");
+        expect(wrapper.emitted("locatePath")).toEqual([[change]]);
+        expect(store.query).toBe("水位");
+        expect(store.entries).toEqual([]);
+        expect(store.primaryEntry).toBeNull();
+      } finally { wrapper.unmount(); }
+    });
+
+    it("only shows the selected document's history and retires it on selection loss", async () => {
+      const { wrapper, request, store, body } = openHistory();
+      try {
+        await flushPromises();
+        request.mockResolvedValueOnce({ ...page, items: [{ ...change, documentId: "replacement" }] });
+        await wrapper.get(inspect).trigger("click");
+        await flushPromises();
+        expect(request).toHaveBeenCalledWith({ method: "fileHistory.pathChanges",
+          params: { keyword: "", documentId: change.documentId, cursor: "" } });
+        expect(body.text()).not.toContain(change.previousPath);
+        expect(document.activeElement).toBe(body.get('[data-testid="path-current"]').element);
+        expect(document.activeElement?.closest('[aria-hidden="true"]')).toBeNull();
+        await body.get('[data-testid="path-retry"]').trigger("click");
+        await flushPromises();
+        expect(body.text()).toContain(change.previousPath);
+        expect(body.find(locate).exists()).toBe(false);
+        store.clearSelection();
+        await flushPromises();
+        expect(body.find('[data-testid="path-history"]').exists()).toBe(false);
+      } finally { wrapper.unmount(); }
+    });
+
+    it("shows an unchanged destination once and keeps the distinction from older moves", async () => {
+      const { wrapper, request, body } = openHistory();
+      try {
+        request.mockResolvedValueOnce({ ...page, items: [{ ...change, nextPath: change.currentPath, changeKind: "reactivation" }, { ...change, changeKind: "snapshotRestore" }] });
+        await wrapper.get(find).trigger("click");
+        await flushPromises();
+        const rows = body.findAll('[data-testid="path-change"]');
+        expect(rows[0].findAll("bdi").map(node => node.text())).toEqual([change.previousPath, change.currentPath]);
+        expect(rows[0].text()).toContain("当前位置");
+        expect(rows[0].text()).toContain("已删除");
+        expect(rows[1].text()).toContain("快照");
+        expect(rows[1].findAll("bdi").map(node => node.text())).toEqual([change.previousPath, change.nextPath, change.currentPath]);
+        expect(document.activeElement).toBe(body.get('[data-testid="path-keyword"] input').element);
+      } finally { wrapper.unmount(); }
+    });
+
+    it("drops obsolete searches on typing, errors and a new workspace", async () => {
+      const { wrapper, request, body } = openHistory();
+      try {
+        let resolveLate!: (result: typeof page) => void;
+        request.mockReturnValueOnce(new Promise(resolve => { resolveLate = resolve; })).mockRejectedValueOnce(new Error("unavailable"))
+          .mockResolvedValueOnce({ ...page, items: [] });
+        await wrapper.get(find).trigger("click");
+        await flushPromises();
+        await body.get('[data-testid="path-keyword"] input').setValue("别的");
+        await body.get('[data-testid="path-submit"]').trigger("click");
+        await flushPromises();
+        await body.get('[data-testid="path-retry"]').trigger("click");
+        await flushPromises();
+        resolveLate(page);
+        await flushPromises();
+        expect(body.find('[data-testid="path-empty"]').exists()).toBe(true);
+        expect(body.find(locate).exists()).toBe(false);
+        let resolveEarlier!: (result: typeof page) => void;
+        request.mockReturnValueOnce(new Promise(resolve => { resolveEarlier = resolve; }));
+        await body.get('[data-testid="path-submit"]').trigger("click");
+        await wrapper.setProps({ workspaceScope: "a:2" });
+        resolveEarlier(page);
+        await flushPromises();
+        expect(body.find('[data-testid="path-history"]').exists()).toBe(false);
+        expect(wrapper.emitted("locatePath")).toBeUndefined();
+      } finally { wrapper.unmount(); }
+    });
+  });
+
   it("renders stored cells as inert text and switches sheets", async () => {
     const store = useDocumentWorkspaceStore();
     vi.spyOn(useHostBridge(), "request").mockResolvedValue({

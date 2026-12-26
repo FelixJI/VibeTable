@@ -121,6 +121,8 @@ public sealed class WorkspaceBootstrapPublisher(
                 "fileHistory.activateLeaf",
                 "fileHistory.applyPendingChange"))
             capabilities.Add("fileHistory.tree.v2");
+        if (ContainsEvery(methods, "fileHistory.pathChanges"))
+            capabilities.Add("fileHistory.pathChanges.v2");
         if (_host.HasDocumentWorkspace &&
             ContainsEvery(
                 methods,

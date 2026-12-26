@@ -20,6 +20,7 @@
  * PastePanel component stays free of service knowledge.
  */
 import { computed, onBeforeUnmount, onMounted, provide, ref, shallowRef, watch } from "vue";
+import type { FilePathChange } from "@/contracts/workspaceV2Bridge";
 import type { FileListSettings, FileReferenceOrigin, SourceDocument } from "@/content/documentReferenceNavigation";
 import type { RecordDocumentLinkSnapshot } from "@/contracts/generated/workbench";
 import { useMessage } from "naive-ui";
@@ -1856,6 +1857,11 @@ function requestReferenceRow(tableId: string, recordId: string): void {
   } });
 }
 
+function locatePath(item: FilePathChange): void {
+  if (!recordLinkScope.value || ui.activeView !== "files") return;
+  workspaceSearchNavigation.openDocument(item.documentId, item.effectiveRevisionId, false, "preview", item.currentPath);
+}
+
 function locateMaterial(documentId: string, revisionId: string): void {
   if (!recordLinkScope.value || ui.activeView !== "files") return;
   workspaceSearchNavigation.openDocument(documentId, revisionId, true);
@@ -2573,6 +2579,7 @@ watch([() => ui.activeView, platformViewsHidden], ([view, hidden], [previous]) =
           @locate-record="locateDocumentReference"
           @choose-record="chooseRecordForFile"
           @locate-material="locateMaterial"
+        @locate-path="locatePath"
           @exit-location="workspaceSearchNavigation.retire()"
           @retry-location="workspaceSearchNavigation.retryLocation"
           @refresh-documents="documentWorkspaceService.refreshChangedDocuments"

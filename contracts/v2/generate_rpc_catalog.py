@@ -1450,6 +1450,28 @@ RPC_REGISTRY: tuple[Rpc, ...] = (
         },
     ),
     Rpc(
+        "fileHistory.pathChanges",
+        "workspace",
+        "QueryFilePathChangesParams",
+        "FilePathChangesResult",
+        {"documentId": "", "keyword": "东岸", "cursor": ""},
+        {
+            "items": typed_array(
+                {
+                    "documentId": "22222222-2222-4222-8222-222222222222",
+                    "effectiveRevisionId": "33333333-3333-4333-8333-333333333333",
+                    "currentPath": "已归档/观测读数.txt",
+                    "previousPath": "东岸/水位.txt",
+                    "nextPath": "交接/观测读数.txt",
+                    "changeKind": "change",
+                    "changedAt": "2026-09-03T08:20:00Z",
+                }
+            ),
+            "nextCursor": "",
+            "incomplete": False,
+        },
+    ),
+    Rpc(
         "fileHistory.readTree",
         "workspace",
         "ReadFileTreeParams",

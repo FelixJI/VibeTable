@@ -43,6 +43,7 @@ export const WORKSPACE_V2_PUBLIC_METHOD_SCOPES = {
   "fileHistory.organize": "workspace",
   "fileHistory.unlink": "workspace",
   "fileHistory.relink": "workspace",
+  "fileHistory.pathChanges": "workspace",
   "fileHistory.readTree": "workspace",
   "fileHistory.restore": "workspace",
   "fileHistory.upgrade": "workspace",

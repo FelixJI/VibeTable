@@ -260,6 +260,12 @@
       "audience": "rendererPublic"
     },
     {
+      "method": "fileHistory.pathChanges",
+      "scope": "workspace",
+      "capabilityId": "file-history",
+      "audience": "rendererPublic"
+    },
+    {
       "method": "fileHistory.readTree",
       "scope": "workspace",
       "capabilityId": "file-history",

@@ -44,6 +44,7 @@
     "fileHistory.organize",
     "fileHistory.unlink",
     "fileHistory.relink",
+    "fileHistory.pathChanges",
     "fileHistory.readTree",
     "fileHistory.materializeDiffPair",
     "fileHistory.assertEffectiveRevision",
@@ -6350,6 +6351,150 @@
       }
     },
     {
+      "method": "fileHistory.pathChanges",
+      "scope": "workspace",
+      "paramsModel": "QueryFilePathChangesParams",
+      "resultModel": "FilePathChangesResult",
+      "paramsSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "documentId",
+          "keyword",
+          "cursor"
+        ],
+        "properties": {
+          "documentId": {
+            "type": "string"
+          },
+          "keyword": {
+            "type": "string"
+          },
+          "cursor": {
+            "type": "string"
+          }
+        }
+      },
+      "resultSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "items",
+          "nextCursor",
+          "incomplete"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "documentId",
+                "effectiveRevisionId",
+                "currentPath",
+                "previousPath",
+                "nextPath",
+                "changeKind",
+                "changedAt"
+              ],
+              "properties": {
+                "documentId": {
+                  "type": "string"
+                },
+                "effectiveRevisionId": {
+                  "type": "string"
+                },
+                "currentPath": {
+                  "type": "string"
+                },
+                "previousPath": {
+                  "type": "string"
+                },
+                "nextPath": {
+                  "type": "string"
+                },
+                "changeKind": {
+                  "type": "string"
+                },
+                "changedAt": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "nextCursor": {
+            "type": "string"
+          },
+          "incomplete": {
+            "type": "boolean"
+          }
+        }
+      },
+      "request": {
+        "jsonrpc": "2.0",
+        "id": "v2-044",
+        "method": "fileHistory.pathChanges",
+        "wire": {
+          "scope": "workspace",
+          "operationId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+          "sequence": 44,
+          "workspaceId": "11111111-1111-4111-8111-111111111111",
+          "sessionEpoch": 7
+        },
+        "params": {
+          "documentId": "",
+          "keyword": "东岸",
+          "cursor": ""
+        }
+      },
+      "success": {
+        "jsonrpc": "2.0",
+        "id": "v2-044",
+        "wire": {
+          "scope": "workspace",
+          "operationId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+          "sequence": 44,
+          "workspaceId": "11111111-1111-4111-8111-111111111111",
+          "sessionEpoch": 7
+        },
+        "result": {
+          "items": [
+            {
+              "documentId": "22222222-2222-4222-8222-222222222222",
+              "effectiveRevisionId": "33333333-3333-4333-8333-333333333333",
+              "currentPath": "已归档/观测读数.txt",
+              "previousPath": "东岸/水位.txt",
+              "nextPath": "交接/观测读数.txt",
+              "changeKind": "change",
+              "changedAt": "2026-09-03T08:20:00Z"
+            }
+          ],
+          "nextCursor": "",
+          "incomplete": false
+        }
+      },
+      "error": {
+        "jsonrpc": "2.0",
+        "id": "v2-044",
+        "wire": {
+          "scope": "workspace",
+          "operationId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+          "sequence": 44,
+          "workspaceId": "11111111-1111-4111-8111-111111111111",
+          "sessionEpoch": 7
+        },
+        "error": {
+          "code": "file_history.request_invalid",
+          "message": "request is invalid",
+          "details": {
+            "path": "params"
+          },
+          "retryable": false
+        }
+      }
+    },
+    {
       "method": "fileHistory.readTree",
       "scope": "workspace",
       "paramsModel": "ReadFileTreeParams",
@@ -6613,12 +6758,12 @@
       },
       "request": {
         "jsonrpc": "2.0",
-        "id": "v2-044",
+        "id": "v2-045",
         "method": "fileHistory.readTree",
         "wire": {
           "scope": "workspace",
           "operationId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-          "sequence": 44,
+          "sequence": 45,
           "workspaceId": "11111111-1111-4111-8111-111111111111",
           "sessionEpoch": 7
         },
@@ -6628,11 +6773,11 @@
       },
       "success": {
         "jsonrpc": "2.0",
-        "id": "v2-044",
+        "id": "v2-045",
         "wire": {
           "scope": "workspace",
           "operationId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-          "sequence": 44,
+          "sequence": 45,
           "workspaceId": "11111111-1111-4111-8111-111111111111",
           "sessionEpoch": 7
         },
@@ -6664,11 +6809,11 @@
       },
       "error": {
         "jsonrpc": "2.0",
-        "id": "v2-044",
+        "id": "v2-045",
         "wire": {
           "scope": "workspace",
           "operationId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-          "sequence": 44,
+          "sequence": 45,
           "workspaceId": "11111111-1111-4111-8111-111111111111",
           "sessionEpoch": 7
         },
@@ -6753,12 +6898,12 @@
       },
       "request": {
         "jsonrpc": "2.0",
-        "id": "v2-045",
+        "id": "v2-046",
         "method": "fileHistory.materializeDiffPair",
         "wire": {
           "scope": "workspace",
           "operationId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-          "sequence": 45,
+          "sequence": 46,
           "workspaceId": "11111111-1111-4111-8111-111111111111",
           "sessionEpoch": 7
         },
@@ -6772,11 +6917,11 @@
       },
       "success": {
         "jsonrpc": "2.0",
-        "id": "v2-045",
+        "id": "v2-046",
         "wire": {
           "scope": "workspace",
           "operationId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-          "sequence": 45,
+          "sequence": 46,
           "workspaceId": "11111111-1111-4111-8111-111111111111",
           "sessionEpoch": 7
         },
@@ -6792,11 +6937,11 @@
       },
       "error": {
         "jsonrpc": "2.0",
-        "id": "v2-045",
+        "id": "v2-046",
         "wire": {
           "scope": "workspace",
           "operationId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-          "sequence": 45,
+          "sequence": 46,
           "workspaceId": "11111111-1111-4111-8111-111111111111",
           "sessionEpoch": 7
         },
@@ -6877,12 +7022,12 @@
       },
       "request": {
         "jsonrpc": "2.0",
-        "id": "v2-046",
+        "id": "v2-047",
         "method": "fileHistory.assertEffectiveRevision",
         "wire": {
           "scope": "workspace",
           "operationId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-          "sequence": 46,
+          "sequence": 47,
           "workspaceId": "11111111-1111-4111-8111-111111111111",
           "sessionEpoch": 7
         },
@@ -6896,11 +7041,11 @@
       },
       "success": {
         "jsonrpc": "2.0",
-        "id": "v2-046",
+        "id": "v2-047",
         "wire": {
           "scope": "workspace",
           "operationId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-          "sequence": 46,
+          "sequence": 47,
           "workspaceId": "11111111-1111-4111-8111-111111111111",
           "sessionEpoch": 7
         },
@@ -6915,11 +7060,11 @@
       },
       "error": {
         "jsonrpc": "2.0",
-        "id": "v2-046",
+        "id": "v2-047",
         "wire": {
           "scope": "workspace",
           "operationId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-          "sequence": 46,
+          "sequence": 47,
           "workspaceId": "11111111-1111-4111-8111-111111111111",
           "sessionEpoch": 7
         },
@@ -7034,12 +7179,12 @@
       },
       "request": {
         "jsonrpc": "2.0",
-        "id": "v2-047",
+        "id": "v2-048",
         "method": "fileHistory.restore",
         "wire": {
           "scope": "workspace",
           "operationId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-          "sequence": 47,
+          "sequence": 48,
           "workspaceId": "11111111-1111-4111-8111-111111111111",
           "sessionEpoch": 7
         },
@@ -7051,11 +7196,11 @@
       },
       "success": {
         "jsonrpc": "2.0",
-        "id": "v2-047",
+        "id": "v2-048",
         "wire": {
           "scope": "workspace",
           "operationId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-          "sequence": 47,
+          "sequence": 48,
           "workspaceId": "11111111-1111-4111-8111-111111111111",
           "sessionEpoch": 7
         },
@@ -7068,11 +7213,11 @@
       },
       "error": {
         "jsonrpc": "2.0",
-        "id": "v2-047",
+        "id": "v2-048",
         "wire": {
           "scope": "workspace",
           "operationId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-          "sequence": 47,
+          "sequence": 48,
           "workspaceId": "11111111-1111-4111-8111-111111111111",
           "sessionEpoch": 7
         },
@@ -7187,12 +7332,12 @@
       },
       "request": {
         "jsonrpc": "2.0",
-        "id": "v2-048",
+        "id": "v2-049",
         "method": "fileHistory.upgrade",
         "wire": {
           "scope": "workspace",
           "operationId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-          "sequence": 48,
+          "sequence": 49,
           "workspaceId": "11111111-1111-4111-8111-111111111111",
           "sessionEpoch": 7
         },
@@ -7204,11 +7349,11 @@
       },
       "success": {
         "jsonrpc": "2.0",
-        "id": "v2-048",
+        "id": "v2-049",
         "wire": {
           "scope": "workspace",
           "operationId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-          "sequence": 48,
+          "sequence": 49,
           "workspaceId": "11111111-1111-4111-8111-111111111111",
           "sessionEpoch": 7
         },
@@ -7221,11 +7366,11 @@
       },
       "error": {
         "jsonrpc": "2.0",
-        "id": "v2-048",
+        "id": "v2-049",
         "wire": {
           "scope": "workspace",
           "operationId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-          "sequence": 48,
+          "sequence": 49,
           "workspaceId": "11111111-1111-4111-8111-111111111111",
           "sessionEpoch": 7
         },
@@ -7282,12 +7427,12 @@
       },
       "request": {
         "jsonrpc": "2.0",
-        "id": "v2-049",
+        "id": "v2-050",
         "method": "fileHistory.activateLeaf",
         "wire": {
           "scope": "workspace",
           "operationId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-          "sequence": 49,
+          "sequence": 50,
           "workspaceId": "11111111-1111-4111-8111-111111111111",
           "sessionEpoch": 7
         },
@@ -7299,11 +7444,11 @@
       },
       "success": {
         "jsonrpc": "2.0",
-        "id": "v2-049",
+        "id": "v2-050",
         "wire": {
           "scope": "workspace",
           "operationId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-          "sequence": 49,
+          "sequence": 50,
           "workspaceId": "11111111-1111-4111-8111-111111111111",
           "sessionEpoch": 7
         },
@@ -7314,11 +7459,11 @@
       },
       "error": {
         "jsonrpc": "2.0",
-        "id": "v2-049",
+        "id": "v2-050",
         "wire": {
           "scope": "workspace",
           "operationId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-          "sequence": 49,
+          "sequence": 50,
           "workspaceId": "11111111-1111-4111-8111-111111111111",
           "sessionEpoch": 7
         },
@@ -7402,12 +7547,12 @@
       },
       "request": {
         "jsonrpc": "2.0",
-        "id": "v2-050",
+        "id": "v2-051",
         "method": "retention.get",
         "wire": {
           "scope": "workspace",
           "operationId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-          "sequence": 50,
+          "sequence": 51,
           "workspaceId": "11111111-1111-4111-8111-111111111111",
           "sessionEpoch": 7
         },
@@ -7415,11 +7560,11 @@
       },
       "success": {
         "jsonrpc": "2.0",
-        "id": "v2-050",
+        "id": "v2-051",
         "wire": {
           "scope": "workspace",
           "operationId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-          "sequence": 50,
+          "sequence": 51,
           "workspaceId": "11111111-1111-4111-8111-111111111111",
           "sessionEpoch": 7
         },
@@ -7447,11 +7592,11 @@
       },
       "error": {
         "jsonrpc": "2.0",
-        "id": "v2-050",
+        "id": "v2-051",
         "wire": {
           "scope": "workspace",
           "operationId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-          "sequence": 50,
+          "sequence": 51,
           "workspaceId": "11111111-1111-4111-8111-111111111111",
           "sessionEpoch": 7
         },
@@ -7564,12 +7709,12 @@
       },
       "request": {
         "jsonrpc": "2.0",
-        "id": "v2-051",
+        "id": "v2-052",
         "method": "retention.status",
         "wire": {
           "scope": "workspace",
           "operationId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-          "sequence": 51,
+          "sequence": 52,
           "workspaceId": "11111111-1111-4111-8111-111111111111",
           "sessionEpoch": 7
         },
@@ -7577,11 +7722,11 @@
       },
       "success": {
         "jsonrpc": "2.0",
-        "id": "v2-051",
+        "id": "v2-052",
         "wire": {
           "scope": "workspace",
           "operationId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-          "sequence": 51,
+          "sequence": 52,
           "workspaceId": "11111111-1111-4111-8111-111111111111",
           "sessionEpoch": 7
         },
@@ -7601,11 +7746,11 @@
       },
       "error": {
         "jsonrpc": "2.0",
-        "id": "v2-051",
+        "id": "v2-052",
         "wire": {
           "scope": "workspace",
           "operationId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-          "sequence": 51,
+          "sequence": 52,
           "workspaceId": "11111111-1111-4111-8111-111111111111",
           "sessionEpoch": 7
         },
@@ -7732,12 +7877,12 @@
       },
       "request": {
         "jsonrpc": "2.0",
-        "id": "v2-052",
+        "id": "v2-053",
         "method": "retention.update",
         "wire": {
           "scope": "workspace",
           "operationId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-          "sequence": 52,
+          "sequence": 53,
           "workspaceId": "11111111-1111-4111-8111-111111111111",
           "sessionEpoch": 7
         },
@@ -7763,11 +7908,11 @@
       },
       "success": {
         "jsonrpc": "2.0",
-        "id": "v2-052",
+        "id": "v2-053",
         "wire": {
           "scope": "workspace",
           "operationId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-          "sequence": 52,
+          "sequence": 53,
           "workspaceId": "11111111-1111-4111-8111-111111111111",
           "sessionEpoch": 7
         },
@@ -7795,11 +7940,11 @@
       },
       "error": {
         "jsonrpc": "2.0",
-        "id": "v2-052",
+        "id": "v2-053",
         "wire": {
           "scope": "workspace",
           "operationId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-          "sequence": 52,
+          "sequence": 53,
           "workspaceId": "11111111-1111-4111-8111-111111111111",
           "sessionEpoch": 7
         },
@@ -7849,12 +7994,12 @@
       },
       "request": {
         "jsonrpc": "2.0",
-        "id": "v2-053",
+        "id": "v2-054",
         "method": "retention.plan",
         "wire": {
           "scope": "workspace",
           "operationId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-          "sequence": 53,
+          "sequence": 54,
           "workspaceId": "11111111-1111-4111-8111-111111111111",
           "sessionEpoch": 7
         },
@@ -7862,11 +8007,11 @@
       },
       "success": {
         "jsonrpc": "2.0",
-        "id": "v2-053",
+        "id": "v2-054",
         "wire": {
           "scope": "workspace",
           "operationId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-          "sequence": 53,
+          "sequence": 54,
           "workspaceId": "11111111-1111-4111-8111-111111111111",
           "sessionEpoch": 7
         },
@@ -7880,11 +8025,11 @@
       },
       "error": {
         "jsonrpc": "2.0",
-        "id": "v2-053",
+        "id": "v2-054",
         "wire": {
           "scope": "workspace",
           "operationId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-          "sequence": 53,
+          "sequence": 54,
           "workspaceId": "11111111-1111-4111-8111-111111111111",
           "sessionEpoch": 7
         },
@@ -7933,12 +8078,12 @@
       },
       "request": {
         "jsonrpc": "2.0",
-        "id": "v2-054",
+        "id": "v2-055",
         "method": "retention.apply",
         "wire": {
           "scope": "workspace",
           "operationId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-          "sequence": 54,
+          "sequence": 55,
           "workspaceId": "11111111-1111-4111-8111-111111111111",
           "sessionEpoch": 7
         },
@@ -7948,11 +8093,11 @@
       },
       "success": {
         "jsonrpc": "2.0",
-        "id": "v2-054",
+        "id": "v2-055",
         "wire": {
           "scope": "workspace",
           "operationId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-          "sequence": 54,
+          "sequence": 55,
           "workspaceId": "11111111-1111-4111-8111-111111111111",
           "sessionEpoch": 7
         },
@@ -7963,11 +8108,11 @@
       },
       "error": {
         "jsonrpc": "2.0",
-        "id": "v2-054",
+        "id": "v2-055",
         "wire": {
           "scope": "workspace",
           "operationId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-          "sequence": 54,
+          "sequence": 55,
           "workspaceId": "11111111-1111-4111-8111-111111111111",
           "sessionEpoch": 7
         },
@@ -8014,12 +8159,12 @@
       },
       "request": {
         "jsonrpc": "2.0",
-        "id": "v2-055",
+        "id": "v2-056",
         "method": "replica.status",
         "wire": {
           "scope": "workspace",
           "operationId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-          "sequence": 55,
+          "sequence": 56,
           "workspaceId": "11111111-1111-4111-8111-111111111111",
           "sessionEpoch": 7
         },
@@ -8027,11 +8172,11 @@
       },
       "success": {
         "jsonrpc": "2.0",
-        "id": "v2-055",
+        "id": "v2-056",
         "wire": {
           "scope": "workspace",
           "operationId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-          "sequence": 55,
+          "sequence": 56,
           "workspaceId": "11111111-1111-4111-8111-111111111111",
           "sessionEpoch": 7
         },
@@ -8043,11 +8188,11 @@
       },
       "error": {
         "jsonrpc": "2.0",
-        "id": "v2-055",
+        "id": "v2-056",
         "wire": {
           "scope": "workspace",
           "operationId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-          "sequence": 55,
+          "sequence": 56,
           "workspaceId": "11111111-1111-4111-8111-111111111111",
           "sessionEpoch": 7
         },
@@ -8090,12 +8235,12 @@
       },
       "request": {
         "jsonrpc": "2.0",
-        "id": "v2-056",
+        "id": "v2-057",
         "method": "replica.synchronize",
         "wire": {
           "scope": "workspace",
           "operationId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-          "sequence": 56,
+          "sequence": 57,
           "workspaceId": "11111111-1111-4111-8111-111111111111",
           "sessionEpoch": 7
         },
@@ -8103,11 +8248,11 @@
       },
       "success": {
         "jsonrpc": "2.0",
-        "id": "v2-056",
+        "id": "v2-057",
         "wire": {
           "scope": "workspace",
           "operationId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-          "sequence": 56,
+          "sequence": 57,
           "workspaceId": "11111111-1111-4111-8111-111111111111",
           "sessionEpoch": 7
         },
@@ -8118,11 +8263,11 @@
       },
       "error": {
         "jsonrpc": "2.0",
-        "id": "v2-056",
+        "id": "v2-057",
         "wire": {
           "scope": "workspace",
           "operationId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-          "sequence": 56,
+          "sequence": 57,
           "workspaceId": "11111111-1111-4111-8111-111111111111",
           "sessionEpoch": 7
         },
@@ -8175,12 +8320,12 @@
       },
       "request": {
         "jsonrpc": "2.0",
-        "id": "v2-057",
+        "id": "v2-058",
         "method": "replica.forceTakeover",
         "wire": {
           "scope": "workspace",
           "operationId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-          "sequence": 57,
+          "sequence": 58,
           "workspaceId": "11111111-1111-4111-8111-111111111111",
           "sessionEpoch": 7
         },
@@ -8190,11 +8335,11 @@
       },
       "success": {
         "jsonrpc": "2.0",
-        "id": "v2-057",
+        "id": "v2-058",
         "wire": {
           "scope": "workspace",
           "operationId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-          "sequence": 57,
+          "sequence": 58,
           "workspaceId": "11111111-1111-4111-8111-111111111111",
           "sessionEpoch": 7
         },
@@ -8206,11 +8351,11 @@
       },
       "error": {
         "jsonrpc": "2.0",
-        "id": "v2-057",
+        "id": "v2-058",
         "wire": {
           "scope": "workspace",
           "operationId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-          "sequence": 57,
+          "sequence": 58,
           "workspaceId": "11111111-1111-4111-8111-111111111111",
           "sessionEpoch": 7
         },
@@ -8299,12 +8444,12 @@
       },
       "request": {
         "jsonrpc": "2.0",
-        "id": "v2-058",
+        "id": "v2-059",
         "method": "conflict.list",
         "wire": {
           "scope": "workspace",
           "operationId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-          "sequence": 58,
+          "sequence": 59,
           "workspaceId": "11111111-1111-4111-8111-111111111111",
           "sessionEpoch": 7
         },
@@ -8315,11 +8460,11 @@
       },
       "success": {
         "jsonrpc": "2.0",
-        "id": "v2-058",
+        "id": "v2-059",
         "wire": {
           "scope": "workspace",
           "operationId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-          "sequence": 58,
+          "sequence": 59,
           "workspaceId": "11111111-1111-4111-8111-111111111111",
           "sessionEpoch": 7
         },
@@ -8337,11 +8482,11 @@
       },
       "error": {
         "jsonrpc": "2.0",
-        "id": "v2-058",
+        "id": "v2-059",
         "wire": {
           "scope": "workspace",
           "operationId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-          "sequence": 58,
+          "sequence": 59,
           "workspaceId": "11111111-1111-4111-8111-111111111111",
           "sessionEpoch": 7
         },
@@ -8471,12 +8616,12 @@
       },
       "request": {
         "jsonrpc": "2.0",
-        "id": "v2-059",
+        "id": "v2-060",
         "method": "conflict.inspect",
         "wire": {
           "scope": "workspace",
           "operationId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-          "sequence": 59,
+          "sequence": 60,
           "workspaceId": "11111111-1111-4111-8111-111111111111",
           "sessionEpoch": 7
         },
@@ -8486,11 +8631,11 @@
       },
       "success": {
         "jsonrpc": "2.0",
-        "id": "v2-059",
+        "id": "v2-060",
         "wire": {
           "scope": "workspace",
           "operationId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-          "sequence": 59,
+          "sequence": 60,
           "workspaceId": "11111111-1111-4111-8111-111111111111",
           "sessionEpoch": 7
         },
@@ -8517,11 +8662,11 @@
       },
       "error": {
         "jsonrpc": "2.0",
-        "id": "v2-059",
+        "id": "v2-060",
         "wire": {
           "scope": "workspace",
           "operationId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-          "sequence": 59,
+          "sequence": 60,
           "workspaceId": "11111111-1111-4111-8111-111111111111",
           "sessionEpoch": 7
         },
@@ -8611,12 +8756,12 @@
       },
       "request": {
         "jsonrpc": "2.0",
-        "id": "v2-060",
+        "id": "v2-061",
         "method": "conflict.preview",
         "wire": {
           "scope": "workspace",
           "operationId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-          "sequence": 60,
+          "sequence": 61,
           "workspaceId": "11111111-1111-4111-8111-111111111111",
           "sessionEpoch": 7
         },
@@ -8633,11 +8778,11 @@
       },
       "success": {
         "jsonrpc": "2.0",
-        "id": "v2-060",
+        "id": "v2-061",
         "wire": {
           "scope": "workspace",
           "operationId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-          "sequence": 60,
+          "sequence": 61,
           "workspaceId": "11111111-1111-4111-8111-111111111111",
           "sessionEpoch": 7
         },
@@ -8651,11 +8796,11 @@
       },
       "error": {
         "jsonrpc": "2.0",
-        "id": "v2-060",
+        "id": "v2-061",
         "wire": {
           "scope": "workspace",
           "operationId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-          "sequence": 60,
+          "sequence": 61,
           "workspaceId": "11111111-1111-4111-8111-111111111111",
           "sessionEpoch": 7
         },
@@ -8711,12 +8856,12 @@
       },
       "request": {
         "jsonrpc": "2.0",
-        "id": "v2-061",
+        "id": "v2-062",
         "method": "conflict.apply",
         "wire": {
           "scope": "workspace",
           "operationId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-          "sequence": 61,
+          "sequence": 62,
           "workspaceId": "11111111-1111-4111-8111-111111111111",
           "sessionEpoch": 7
         },
@@ -8726,11 +8871,11 @@
       },
       "success": {
         "jsonrpc": "2.0",
-        "id": "v2-061",
+        "id": "v2-062",
         "wire": {
           "scope": "workspace",
           "operationId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-          "sequence": 61,
+          "sequence": 62,
           "workspaceId": "11111111-1111-4111-8111-111111111111",
           "sessionEpoch": 7
         },
@@ -8744,11 +8889,11 @@
       },
       "error": {
         "jsonrpc": "2.0",
-        "id": "v2-061",
+        "id": "v2-062",
         "wire": {
           "scope": "workspace",
           "operationId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-          "sequence": 61,
+          "sequence": 62,
           "workspaceId": "11111111-1111-4111-8111-111111111111",
           "sessionEpoch": 7
         },
@@ -8814,12 +8959,12 @@
       },
       "request": {
         "jsonrpc": "2.0",
-        "id": "v2-062",
+        "id": "v2-063",
         "method": "fileHistory.rename",
         "wire": {
           "scope": "workspace",
           "operationId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-          "sequence": 62,
+          "sequence": 63,
           "workspaceId": "11111111-1111-4111-8111-111111111111",
           "sessionEpoch": 7
         },
@@ -8834,11 +8979,11 @@
       },
       "success": {
         "jsonrpc": "2.0",
-        "id": "v2-062",
+        "id": "v2-063",
         "wire": {
           "scope": "workspace",
           "operationId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-          "sequence": 62,
+          "sequence": 63,
           "workspaceId": "11111111-1111-4111-8111-111111111111",
           "sessionEpoch": 7
         },
@@ -8848,11 +8993,11 @@
       },
       "error": {
         "jsonrpc": "2.0",
-        "id": "v2-062",
+        "id": "v2-063",
         "wire": {
           "scope": "workspace",
           "operationId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-          "sequence": 62,
+          "sequence": 63,
           "workspaceId": "11111111-1111-4111-8111-111111111111",
           "sessionEpoch": 7
         },
@@ -8970,12 +9115,12 @@
       },
       "request": {
         "jsonrpc": "2.0",
-        "id": "v2-063",
+        "id": "v2-064",
         "method": "fileHistory.previewMoves",
         "wire": {
           "scope": "workspace",
           "operationId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-          "sequence": 63,
+          "sequence": 64,
           "workspaceId": "11111111-1111-4111-8111-111111111111",
           "sessionEpoch": 7
         },
@@ -8992,11 +9137,11 @@
       },
       "success": {
         "jsonrpc": "2.0",
-        "id": "v2-063",
+        "id": "v2-064",
         "wire": {
           "scope": "workspace",
           "operationId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-          "sequence": 63,
+          "sequence": 64,
           "workspaceId": "11111111-1111-4111-8111-111111111111",
           "sessionEpoch": 7
         },
@@ -9012,11 +9157,11 @@
       },
       "error": {
         "jsonrpc": "2.0",
-        "id": "v2-063",
+        "id": "v2-064",
         "wire": {
           "scope": "workspace",
           "operationId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-          "sequence": 63,
+          "sequence": 64,
           "workspaceId": "11111111-1111-4111-8111-111111111111",
           "sessionEpoch": 7
         },
