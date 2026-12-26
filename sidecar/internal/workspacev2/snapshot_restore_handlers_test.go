@@ -3,11 +3,14 @@ package workspacev2
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/pocketbase/pocketbase"
@@ -29,6 +32,26 @@ import (
 )
 
 func TestSnapshotRestoreRestoresManagedAttachmentObjects(t *testing.T) {
+	t.Run("clean", func(t *testing.T) { testRestoreAttachment(t, false) })
+	t.Run("live-wal", func(t *testing.T) { testRestoreAttachment(t, true) })
+}
+
+// Freeze the quiescent test database before the last connection would checkpoint
+// it. Recreate the committed files left by a process exit, without an open handle.
+func leaveRestoreWAL(t *testing.T, dataDir string, closeDatabase func() error) {
+	t.Helper()
+	db := filepath.Join(dataDir, "data.db")
+	main, dbErr := os.ReadFile(db)
+	wal, walErr := os.ReadFile(db + "-wal")
+	requireSnapshotRestore(t, errors.Join(dbErr, walErr, closeDatabase()))
+	if len(wal) <= 32 {
+		t.Fatal("missing committed WAL frames")
+	}
+	requireSnapshotRestore(t, os.WriteFile(db, main, 0o600))
+	requireSnapshotRestore(t, os.WriteFile(db+"-wal", wal, 0o600))
+}
+
+func testRestoreAttachment(t *testing.T, interrupted bool) {
 	ctx := context.Background()
 	root := createWorkspace(t, testWorkspaceID)
 	dataDir := filepath.Join(root, ".vibetable", "data")
@@ -79,7 +102,11 @@ func TestSnapshotRestoreRestoresManagedAttachmentObjects(t *testing.T) {
 	requireSnapshotRestore(t, err)
 	requireSnapshotRestore(t, runtime.Close(ctx))
 	requireSnapshotRestore(t, ledger.Close())
-	requireSnapshotRestore(t, app.ResetBootstrapState())
+	if interrupted {
+		leaveRestoreWAL(t, dataDir, app.ResetBootstrapState)
+	} else {
+		requireSnapshotRestore(t, app.ResetBootstrapState())
+	}
 	if installed, err := ApplyPendingSnapshotRestore(
 		ctx, dataDir, testWorkspaceID,
 	); err != nil || !installed {
@@ -116,6 +143,10 @@ func TestSnapshotRestoreRestoresManagedAttachmentObjects(t *testing.T) {
 	)
 	if err != nil || len(refs) != 1 {
 		t.Fatalf("restored refs = %#v, %v", refs, err)
+	}
+	requireRestoreFile(t, filepath.Join(dataDir, "storage", record.BaseFilesPath(), originalRef.StoredName), string(original))
+	if refs[0].AttachmentID != originalRef.AttachmentID || refs[0].OriginalName != originalRef.OriginalName {
+		t.Errorf("restored attachment metadata = %q, want original %q", refs[0].OriginalName, originalRef.OriginalName)
 	}
 	download, err := restoredManager.Open(ctx, reopenedApp, refs[0].AttachmentID, "")
 	requireSnapshotRestore(t, err)
@@ -995,6 +1026,8 @@ func TestInterruptedInstalledSnapshotRestoreRollsBackBeforeReadiness(
 ) {
 	for _, crash := range []string{
 		"before-old-move", "old-moved", "new-installed", "foreign-live-conflict",
+		"live-wal", "installed-wal", "busy-wal", "busy-rollback", "staged-wal",
+		"legacy-installing-wal", "legacy-installed-wal", "legacy-at-limit",
 		"invalid-quarantine", "quarantine-with-foreign-live",
 		"missing-previous", "installing-missing-previous", "quarantine-missing-previous",
 	} {
@@ -1002,6 +1035,149 @@ func TestInterruptedInstalledSnapshotRestoreRollsBackBeforeReadiness(
 			testInterruptedSnapshotRestoreStorageRollback(t, crash)
 		})
 	}
+}
+
+func writeRestoreWAL(t *testing.T, dataDir, value string) {
+	t.Helper()
+	db, err := sql.Open("sqlite", filepath.Join(dataDir, "data.db"))
+	requireSnapshotRestore(t, err)
+	defer db.Close()
+	_, err = db.ExecContext(t.Context(), "PRAGMA journal_mode=WAL")
+	requireSnapshotRestore(t, err)
+	_, err = db.ExecContext(t.Context(), "UPDATE restore_probe SET value = ?", value)
+	requireSnapshotRestore(t, err)
+	leaveRestoreWAL(t, dataDir, db.Close)
+}
+
+func checkBusyRestore(t *testing.T, dataDir, phase string) {
+	t.Helper()
+	ctx := t.Context()
+	db, err := sql.Open("sqlite", filepath.Join(dataDir, "data.db"))
+	requireSnapshotRestore(t, err)
+	defer db.Close()
+	_, err = db.ExecContext(ctx, "PRAGMA journal_mode=WAL")
+	requireSnapshotRestore(t, err)
+	tx, err := db.BeginTx(ctx, nil)
+	requireSnapshotRestore(t, err)
+	defer tx.Rollback()
+	_, err = tx.ExecContext(ctx, "UPDATE restore_probe SET value = 'uncommitted'")
+	requireSnapshotRestore(t, err)
+	if installed, err := ApplyPendingSnapshotRestore(ctx, dataDir, testWorkspaceID); installed || err == nil {
+		t.Fatalf("restore while database is busy = %v, %v", installed, err)
+	}
+	journal, found, err := readRestoreJournal(mustResolvePaths(t, dataDir))
+	if err != nil || !found || journal.Phase != phase {
+		t.Fatalf("busy database advanced recovery phase = %q, found=%v err=%v", journal.Phase, found, err)
+	}
+	requireSnapshotRestore(t, tx.Rollback())
+	requireSnapshotRestore(t, db.Close())
+}
+
+// Old installers moved data.db without its WAL. Both the pre-open and
+// post-open crash images can therefore leave logs at the new database path.
+func checkLegacyRestoreWAL(t *testing.T, paths workspacePaths, phase string) {
+	t.Helper()
+	ctx := t.Context()
+	journal, found, err := readRestoreJournal(paths)
+	if err != nil || !found || journal.Phase != restorePhaseRequested {
+		t.Fatalf("legacy restore request missing: %v", err)
+	}
+	writeRestoreWAL(t, paths.data, "last-commit")
+	rollback := restoreRollbackRoot(paths, journal.OperationID)
+	requireSnapshotRestore(t, os.MkdirAll(rollback, 0o700))
+	requireSnapshotRestore(t, stagePreviousWorkspaceSettings(ctx, paths, rollback))
+	journal.PreviousStorage = true
+	journal.Phase = restorePhaseInstalling
+	requireSnapshotRestore(t, writeRestoreJournal(paths, journal))
+	requireSnapshotRestore(t, installRestoreFiles(ctx, paths, journal))
+	if phase == restorePhaseInstalled {
+		store, err := filehistory.OpenPersistentHeadStore(filepath.Join(paths.topology, "filehistory-head.db"))
+		requireSnapshotRestore(t, err)
+		_, err = store.CompareAndSwapWithAudit(ctx, journal.PreviousHead, journal.NextHead, journal.HeadAudit)
+		requireSnapshotRestore(t, errors.Join(err, store.Close()))
+		journal.Phase = phase
+		requireSnapshotRestore(t, writeRestoreJournal(paths, journal))
+	}
+
+	live, previous := filepath.Join(paths.data, "data.db"), filepath.Join(rollback, "data.db")
+	saved := map[string][]byte{}
+	for _, file := range []string{live, previous, live + "-wal", restoreJournalPath(paths)} {
+		saved[file], err = os.ReadFile(file)
+		requireSnapshotRestore(t, err)
+	}
+	installed, err := ApplyPendingSnapshotRestore(ctx, paths.data, testWorkspaceID)
+	if installed || err == nil {
+		t.Fatalf("ambiguous legacy rollback continued: installed=%v err=%v value=%q",
+			installed, err, restoreProbeValue(t, live))
+	}
+	for file, want := range saved {
+		got, readErr := os.ReadFile(file)
+		if readErr != nil || !bytes.Equal(got, want) {
+			t.Errorf("ambiguous rollback modified %s: %v", filepath.Base(file), readErr)
+		}
+	}
+	requireRestoreFile(t, filepath.Join(paths.data, "storage", "restore-state", "snapshot.txt"), "snapshot storage")
+	requireRestoreFile(t, filepath.Join(rollback, "storage", "restore-state", "live.txt"), "old live storage")
+
+	// Only the fixture knows the owner. Prove the last transaction can still
+	// be read from the preserved pair, without reopening the originals.
+	copyDir := t.TempDir()
+	for _, pair := range [][2]string{{previous, "data.db"}, {live + "-wal", "data.db-wal"}} {
+		raw, err := os.ReadFile(pair[0])
+		requireSnapshotRestore(t, err)
+		requireSnapshotRestore(t, os.WriteFile(filepath.Join(copyDir, pair[1]), raw, 0o600))
+	}
+	if value := restoreProbeValue(t, filepath.Join(copyDir, "data.db")); value != "last-commit" {
+		t.Fatalf("preserved transaction = %q", value)
+	}
+}
+
+func restoreProbeValue(t *testing.T, path string) string {
+	t.Helper()
+	db, err := sql.Open("sqlite", path)
+	requireSnapshotRestore(t, err)
+	defer db.Close()
+	var value string
+	requireSnapshotRestore(t, db.QueryRowContext(t.Context(), "SELECT value FROM restore_probe").Scan(&value))
+	return value
+}
+
+// Seed the largest request admitted by the original v3 writer. Shared path
+// components expand when JSON-escaped, so the fixture needs few small files.
+func stageLegacyRestoreAtLimit(t *testing.T, paths workspacePaths) {
+	t.Helper()
+	journal, found, err := readRestoreJournal(paths)
+	if err != nil || !found || journal.Phase != restorePhaseRequested {
+		t.Fatalf("legacy request missing: %v", err)
+	}
+	largest := journal
+	largest.Phase, largest.PreviousStorage = restorePhaseInstalling, true
+	encoded, err := json.Marshal(largest)
+	requireSnapshotRestore(t, err)
+	attachment := journal.Attachments["restore-state/snapshot.txt"]
+	prefix := strings.Repeat(strings.Repeat("&", 150)+"/", 3)
+	sample, err := json.Marshal(map[string]restoreStagedFile{prefix + "0000": attachment})
+	requireSnapshotRestore(t, err)
+	// Replace the two object delimiters with one comma for each extra key.
+	space, entry := restoreJournalMaxBytes-len(encoded), len(sample)-1
+	count, extra := space/entry, space%entry
+	storage := filepath.Join(restoreStagingRoot(paths, journal.OperationID), "storage")
+	requireSnapshotRestore(t, os.MkdirAll(filepath.Join(storage, prefix), 0o700))
+	for i := range count {
+		padding := min(extra, 80)
+		key := prefix + fmt.Sprintf("%04d", i) + strings.Repeat("a", padding)
+		extra -= padding
+		journal.Attachments[key] = attachment
+		requireSnapshotRestore(t, os.WriteFile(filepath.Join(storage, key), []byte("snapshot storage"), 0o600))
+	}
+	encoded, err = json.Marshal(largest)
+	if err != nil || len(encoded) != restoreJournalMaxBytes {
+		t.Fatalf("v3 install budget: %d, %v", len(encoded), err)
+	}
+	raw, err := json.Marshal(journal)
+	requireSnapshotRestore(t, err)
+	t.Logf("old v3 requested=%d installing=%d attachments=%d", len(raw), len(encoded), len(journal.Attachments))
+	requireSnapshotRestore(t, os.WriteFile(restoreJournalPath(paths), raw, 0o600))
 }
 
 func testInterruptedSnapshotRestoreStorageRollback(t *testing.T, crash string) {
@@ -1120,10 +1296,37 @@ func testInterruptedSnapshotRestoreStorageRollback(t *testing.T, crash string) {
 	if err := ledger.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if err := app.ResetBootstrapState(); err != nil {
-		t.Fatal(err)
-	}
+	requireSnapshotRestore(t, app.ResetBootstrapState())
 	paths := mustResolvePaths(t, dataDir)
+	wantLive := "old-live"
+	switch crash {
+	case "legacy-at-limit":
+		stageLegacyRestoreAtLimit(t, paths)
+	case "legacy-installing-wal":
+		checkLegacyRestoreWAL(t, paths, restorePhaseInstalling)
+		return
+	case "legacy-installed-wal":
+		checkLegacyRestoreWAL(t, paths, restorePhaseInstalled)
+		return
+	case "live-wal":
+		wantLive = "last-commit"
+		writeRestoreWAL(t, dataDir, wantLive)
+	case "busy-wal":
+		checkBusyRestore(t, dataDir, restorePhaseRequested)
+		requireRestoreFile(t, filepath.Join(dataDir, "storage", "restore-state", "live.txt"), "old live storage")
+	case "staged-wal":
+		staging := restoreStagingRoot(paths, "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb")
+		writeRestoreWAL(t, staging, "unverified")
+		if installed, err := ApplyPendingSnapshotRestore(ctx, dataDir, testWorkspaceID); installed || err == nil {
+			t.Fatalf("installed staged database with an unverified journal: %v, %v", installed, err)
+		}
+		journal, found, err := readRestoreJournal(paths)
+		if err != nil || !found || journal.Phase != restorePhaseRequested {
+			t.Fatalf("staged WAL changed recovery phase = %q, found=%v err=%v", journal.Phase, found, err)
+		}
+		requireRestoreFile(t, filepath.Join(dataDir, "storage", "restore-state", "live.txt"), "old live storage")
+		return
+	}
 	if crash == "new-installed" {
 		journal, found, err := readRestoreJournal(paths)
 		if err != nil || !found {
@@ -1220,9 +1423,9 @@ func testInterruptedSnapshotRestoreStorageRollback(t *testing.T, crash string) {
 	if err != nil || !found {
 		t.Fatalf("installed journal = %#v, %v", journal, err)
 	}
-	journal.Phase = restorePhaseInstalling
-	if crash == "missing-previous" || crash == "quarantine-missing-previous" {
-		journal.Phase = restorePhaseInstalled
+	if crash != "missing-previous" && crash != "quarantine-missing-previous" &&
+		crash != "installed-wal" && crash != "busy-rollback" && crash != "legacy-at-limit" {
+		journal.Phase = restorePhaseInstalling
 	}
 	if crash == "foreign-live-conflict" {
 		journal.PreviousStorage = false
@@ -1288,6 +1491,13 @@ func testInterruptedSnapshotRestoreStorageRollback(t *testing.T, crash string) {
 			requireSnapshotRestore(t, os.Rename(filepath.Join(rollback, "storage"), filepath.Dir(storageRoot)))
 		}
 	}
+	switch crash {
+	case "installed-wal":
+		writeRestoreWAL(t, dataDir, "interrupted-install")
+	case "busy-rollback":
+		checkBusyRestore(t, dataDir, restorePhaseIsolated)
+		requireRestoreFile(t, filepath.Join(storageRoot, "snapshot.txt"), "snapshot storage")
+	}
 	// Simulate process death after installation but before Runtime health and
 	// CompletePendingSnapshotRestore. The next startup must restore old-live.
 	if installed, err := ApplyPendingSnapshotRestore(
@@ -1307,8 +1517,8 @@ func testInterruptedSnapshotRestoreStorageRollback(t *testing.T, crash string) {
 	var value string
 	if err := rolledBackApp.DB().NewQuery(
 		`SELECT value FROM restore_probe`,
-	).Row(&value); err != nil || value != "old-live" {
-		t.Fatalf("rollback database value = %q, %v", value, err)
+	).Row(&value); err != nil || value != wantLive {
+		t.Fatalf("rollback database value = %q, want %q, %v", value, wantLive, err)
 	}
 	requireRestoreFile(t, filepath.Join(storageRoot, "live.txt"), "old live storage")
 	if _, err := os.Lstat(filepath.Join(storageRoot, "snapshot.txt")); !errors.Is(err, os.ErrNotExist) {
