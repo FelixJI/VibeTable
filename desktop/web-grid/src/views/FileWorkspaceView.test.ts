@@ -222,7 +222,7 @@ describe("FileWorkspaceView", () => {
       await wrapper.setProps({ confirmedDocumentId: "source" });
       await flushPromises();
       expect(request).toHaveBeenCalledWith("recordDocumentLink.listByDocument",
-        { documentId: "source", offset: 0, limit: 20 });
+        { documentId: "source", offset: 0, limit: 20, versionScope: "all" });
       expect(wrapper.findAll('[data-testid="document-reference"][aria-current="true"]')
         .map(row => row.attributes("data-link-id"))).toEqual(["link-23"]);
 
