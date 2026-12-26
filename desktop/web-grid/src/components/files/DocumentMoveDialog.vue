@@ -85,7 +85,8 @@ watch([rows, refresh, () => props.recheck], ([items], previous, onCleanup) => {
         emit("sourceChanged", plan);
         return;
       }
-      failure.value = t("files.move.unavailable");
+      failure.value = error instanceof Error && "code" in error && error.code === "filehistory.path_conflict"
+        ? t("files.move.folderConflict") : t("files.move.unavailable");
     }
   }
   // Clear the previous approval synchronously, debounce only the I/O.
