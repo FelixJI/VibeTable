@@ -147,17 +147,19 @@ public sealed class DocumentBrowseRequestController
             + (long)(_readRecoveryTimeout.TotalSeconds * Stopwatch.Frequency);
         try
         {
+            // Keep the dispatcher's admission order for a replacement read
+            // whether it is already available or arrives after a wait.
             return await ExecuteListAsync(
                 workspace.Documents!,
                 request,
-                scope).ConfigureAwait(false);
+                scope);
         }
         catch (Exception exception) when (IsTransientListFailure(exception))
         {
             WorkspaceGeneration replacement = await WaitForCurrentReplacementAsync(
                 workspace,
                 request.Scope,
-                deadline).ConfigureAwait(false);
+                deadline);
             try
             {
                 return await ExecuteListAsync(
