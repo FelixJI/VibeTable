@@ -771,27 +771,28 @@ const referenceRestore = shallowRef<{
 } | null>(null);
 // An exact query can cancel the preset query before it ever delivers a page.
 // The host sends no cancellation receipt for an uncorrelated notification.
-const ordinaryRequest = shallowRef<{
-  table: string;
-  load: number;
-  page: number;
-  initial: boolean;
-  awaitingScope?: string;
-}>();
+const ordinaryRequest = shallowRef<
+  | { table: string; initial: true; awaitingScope: string }
+  | { table: string; initial: boolean; awaitingScope?: never; load: number; page: number }
+>();
 // Only a cursor reopen keeps the previous dataset during a foreground load.
 // It starts in the service, outside the preset controller.
 const reopeningCursor = computed(() => tableStore.datasetReady && tableStore.loading);
 const pendingViewRequest = computed(() => {
   const request = ordinaryRequest.value;
-  return request && request.table === workspace.currentTable
-    && request.load === tableStore.loadGeneration
-    && (request.awaitingScope || request.page === tableStore.pageGeneration) ? request : undefined;
+  if (!request || request.table !== workspace.currentTable) return;
+  // A refresh can deliver a new dataset while the preset is still loading.
+  if (request.awaitingScope !== undefined) return request;
+  if (request.load === tableStore.loadGeneration && request.page === tableStore.pageGeneration) return request;
 });
 const pendingOrdinaryPage = computed(() => reopeningCursor.value || !!pendingViewRequest.value);
 // The initial unfiltered dataset supplies the schema but is not a result of a
 // saved filter. Keep it off screen even if another query supersedes that filter.
 const awaitingInitialFilter = computed(() => pendingViewRequest.value?.initial === true);
-const exportRangeUnconfirmed = computed(() => referenceGridTable.value !== null || pendingOrdinaryPage.value);
+// An incremental page can be current without datasetReady. Conversely,
+// a retained edit schema alone does not confirm the rows being reloaded.
+const exportRangeUnconfirmed = computed(() => referenceGridTable.value !== null || pendingOrdinaryPage.value
+  || (!tableStore.datasetReady && (tableStore.loading || !tableStore.revision)));
 const fileRecordPageBlocked = computed(() => !!fileLink.value
   && (pendingOrdinaryPage.value || tableStore.loading || !!tableStore.error));
 function displacedPage(): DisplacedPage | undefined {
@@ -1047,8 +1048,9 @@ const presetViewController = createPresetViewController({
     }
     // The first unfiltered preset already matches the host's initial dataset.
     // Clearing a later filter, however, still needs a new authoritative page.
-    const initialDataset = initialView && ordinaryRequest.value?.load !== tableStore.loadGeneration
-      && !hasViewQuery(query);
+    const previous = ordinaryRequest.value;
+    const initialDataset = initialView && previous?.awaitingScope === undefined
+      && previous?.load !== tableStore.loadGeneration && !hasViewQuery(query);
     ordinaryRequest.value = initialDataset ? undefined : {
       table, load: tableStore.loadGeneration, page: tableStore.pageGeneration,
       initial: initialView || awaitingInitialFilter.value,
@@ -1896,6 +1898,7 @@ watch(tableSurfaceVisible, visible => {
 }, { flush: "sync" });
 watch(() => workspace.currentTable, table => {
   dismissLocationNotice();
+  if (table !== ordinaryRequest.value?.table) ordinaryRequest.value = undefined;
   if (table !== referenceGridTable.value) clearReferenceGrid(false);
 }, { flush: "sync" });
 watch(recordLinkScope, (scope, previous) => {
@@ -1909,13 +1912,15 @@ watch(recordLinkScope, (scope, previous) => {
   // retained page (or an old query still in flight) belongs to the previous
   // controls. Only the new preset's query can start confirming this page.
   const table = workspace.currentTable;
-  if (previous && workspaceSession.isTransitioning && table && tableStore.datasetReady
-    && referenceGridTable.value === null) {
-    ordinaryRequest.value = {
-      table, load: tableStore.loadGeneration, page: tableStore.pageGeneration,
-      initial: true, awaitingScope: previous,
-    };
-  } else if (!scope || ordinaryRequest.value?.awaitingScope !== scope) ordinaryRequest.value = undefined;
+  if (previous && workspaceSession.isTransitioning && table && referenceGridTable.value === null) {
+    ordinaryRequest.value = { table, initial: true, awaitingScope: previous };
+  } else if (!scope || ordinaryRequest.value?.awaitingScope !== scope) {
+    ordinaryRequest.value = undefined;
+  } else if (!tableStore.schema) {
+    // The interrupted query lost ownership when the presentation reset.
+    // Bootstrap the columns again so the reloaded preset can issue its query.
+    tableService.refresh({ preserveHistory: true });
+  }
   workspaceSearchNavigation.retire();
   // Switching drops the preset and its query before it replaces the grid.
   // Quarantine the previous page until a new session or a confirmed ordinary
