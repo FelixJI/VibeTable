@@ -1766,6 +1766,9 @@ function refreshReferencePage(reason: ProjectionRefresh): boolean {
   const table = referenceGridTable.value;
   if (table === null || table !== workspace.currentTable) return false;
   if (!dataOnly) {
+    // This ordinary page may be what makes a newer navigation ready. Its
+    // watcher runs after the page callback, before any exact read has started.
+    if (reason === "page-applied" && lookupProvenance.isWaitingForRecordQuery()) return false;
     clearReferenceGrid(false);
     return false;
   }

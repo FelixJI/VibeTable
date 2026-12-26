@@ -51,6 +51,7 @@ export type LookupProvenanceIntent =
 export interface LookupProvenanceController {
   readonly state: LookupProvenanceState;
   isLocatingRecord(): boolean;
+  isWaitingForRecordQuery(): boolean;
   dispatch(intent: LookupProvenanceIntent): Promise<void>;
 }
 
@@ -338,6 +339,7 @@ export function createLookupProvenanceController(
   return {
     state: readonly(state),
     isLocatingRecord: () => navigation !== null && navigation.open !== "refresh",
+    isWaitingForRecordQuery: () => navigation?.phase === "waiting" && navigation.open !== "refresh",
     dispatch,
   };
 }

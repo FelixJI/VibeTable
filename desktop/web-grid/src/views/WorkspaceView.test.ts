@@ -6175,6 +6175,114 @@ describe("WorkspaceView", () => {
     expect(wrapper.getComponent(ContentRecordPanel).props("row")).toMatchObject({ rowKey: "current" });
   });
 
+  it.each(["task", "data", "reconnect", "exit", "new query"])(
+    "respects the latest file navigation while a filtered refresh completes (%s)", async action => {
+      const { wrapper, posted, emit, columns, revision, schema, filters, sorts } = await showFileReferences("customers", true);
+      const calls = () => posted.filter(item => item.type === "table.queryRequested");
+      const back = '[data-testid="document-reference-return"]';
+      const table = useTableStore();
+      const relation = useRelationLookupStore();
+      posted.length = 0;
+      if (action === "data") {
+        emit({ type: "data.changed", payload: {
+          contractVersion: "2.0", topic: "data.changed", eventId: "external", sequence: 1,
+          occurredAt: "2026-09-09T01:00:00Z", schemaRevision: "s", dataRevision: "data_0002",
+          changeSetId: "external", tableId: "customers", recordIds: ["ordinary-row"], operation: "update",
+        } });
+        await flushPromises();
+        const reconcile = posted.find(item => item.type === "events.reconcile")!;
+        emit({ type: "events.reconcile", requestId: reconcile.requestId, payload: { action: "refresh-data" } });
+      } else {
+        emit({ type: "task.changed", payload: {
+          contractVersion: "2.0", topic: "task.changed", eventId: "backfill", sequence: 1,
+          occurredAt: "2026-07-24T08:30:00Z", taskId: "formula", taskType: "formulaBackfill",
+          state: "succeeded", progress: 1, cursor: "100", error: null,
+        } });
+      }
+      await flushPromises();
+      expect(calls()).toHaveLength(1);
+      let refresh = calls()[0]!;
+      expect(refresh.requestId).toBeTruthy();
+      expect(refresh.payload).toMatchObject({ table: "customers", query: { filters, sorts, limit: 500 } });
+      expect(table.datasetReady).toBe(false);
+      if (action === "new query" || action === "data") {
+        relation.schema = null;
+        relation.loading = true;
+      }
+      await wrapper.get('[data-testid="document-reference-locate"]').trigger("click");
+      await flushPromises();
+      expect(calls()).toHaveLength(1);
+      expect(wrapper.find(back).exists()).toBe(true);
+      if (action === "exit") await wrapper.get('[data-testid="document-reference-exit"]').trigger("click");
+      const ordinary = { rowKey: "ordinary-row", name: "普通记录" };
+      const page = {
+        table: "customers", columns, revision: { ...revision, dataRevision: 2 },
+        offset: 0, limit: 500, totalRows: 1001, filteredRows: 1, rows: [ordinary], mode: "remote",
+        editSchema: { table: "customers", schemaRevision: "s", columns: [] },
+      };
+      if (action === "reconnect") {
+        emit({ type: "realtime.recovered", payload: {
+          contractVersion: "2.0", topic: "realtime.recovered", activeFormulaTasks: [], terminalNotifications: [],
+        } });
+        await flushPromises();
+        expect(calls()).toHaveLength(2);
+        emit({ type: "table.pageLoaded", requestId: refresh.requestId, payload: page });
+        await flushPromises();
+        expect(table.datasetReady).toBe(false);
+        expect(wrapper.find(back).exists()).toBe(true);
+        refresh = calls()[1]!;
+        expect(refresh.payload).toMatchObject({ query: { filters, sorts, limit: 500 } });
+      }
+      const ordinaryReads = calls().length;
+      emit({ type: "table.pageLoaded", requestId: refresh.requestId, payload: page });
+      await flushPromises();
+      expect(table.allRows).toEqual([ordinary]);
+      if (action === "exit") {
+        expect(calls()).toHaveLength(1);
+        expect(wrapper.find(back).exists()).toBe(false);
+        expect(wrapper.get('[data-testid="table-summary"]').text()).toBe("命中 1 行 · 全表 1001 行");
+        return;
+      }
+      expect(wrapper.find(back).exists()).toBe(true);
+      if (action === "data" || action === "new query") {
+        expect(calls()).toHaveLength(1);
+        if (action === "new query") {
+          wrapper.getComponent({ name: "ViewQueryControls" }).vm.$emit("keywordChange", "其他");
+          await flushPromises();
+        }
+        relation.schema = schema("customers");
+        relation.loading = false;
+        await flushPromises();
+      }
+      expect(calls()).toHaveLength(ordinaryReads + 1);
+      const next = calls()[ordinaryReads]!;
+      if (action === "new query") {
+        expect(next.payload).toMatchObject({ query: { keyword: "其他", limit: 500 } });
+        expect(wrapper.find(back).exists()).toBe(false);
+        return;
+      }
+      expect(next.requestId).toBeTruthy();
+      expect(next.payload).toEqual({ table: "customers", query: {
+        filters: [{ field: "public_id", operator: "eq", value: "target-row" }], sorts: [], offset: 0, limit: 1,
+      } });
+      const row = { rowKey: "target-row", name: "筛选外的依据" };
+      mockTabulatorRef.current.getRows = () => [{ getIndex: () => row.rowKey, getData: () => row, scrollTo: async () => {} }];
+      emit({ type: "table.pageLoaded", requestId: next.requestId, payload: { ...page, limit: 1, rows: [row] } });
+      await flushPromises();
+      expect(wrapper.getComponent(ContentRecordPanel).props("row")).toEqual(row);
+      await wrapper.get(back).trigger("click");
+      await flushPromises();
+      expect(useUiStore().activeView).toBe("files");
+      expect(calls()).toHaveLength(ordinaryReads + 2);
+      const restore = calls().at(-1)!;
+      expect(restore.payload).toMatchObject({ query: { filters, sorts, limit: 500 } });
+      emit({ type: "table.pageLoaded", requestId: restore.requestId, payload: page });
+      await flushPromises();
+      expect(table.allRows).toEqual([ordinary]);
+      expect(posted.some(item => item.type === "recordDocumentLink.commit")).toBe(false);
+    },
+  );
+
   it.each(["failed", "exit"])("restores a stale cursor reopen displaced by a file lookup (%s)", async outcome => {
     const { wrapper, posted, emit, columns, revision } = await showFileReferences("customers", true);
     useUiStore().navigate("tables");
