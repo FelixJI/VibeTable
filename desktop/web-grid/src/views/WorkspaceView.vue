@@ -771,14 +771,21 @@ const referenceRestore = shallowRef<{
 } | null>(null);
 // An exact query can cancel the preset query before it ever delivers a page.
 // The host sends no cancellation receipt for an uncorrelated notification.
-const ordinaryRequest = shallowRef<{ table: string; load: number; page: number; initial: boolean }>();
+const ordinaryRequest = shallowRef<{
+  table: string;
+  load: number;
+  page: number;
+  initial: boolean;
+  awaitingScope?: string;
+}>();
 // Only a cursor reopen keeps the previous dataset during a foreground load.
 // It starts in the service, outside the preset controller.
 const reopeningCursor = computed(() => tableStore.datasetReady && tableStore.loading);
 const pendingViewRequest = computed(() => {
   const request = ordinaryRequest.value;
   return request && request.table === workspace.currentTable
-    && request.load === tableStore.loadGeneration && request.page === tableStore.pageGeneration ? request : undefined;
+    && request.load === tableStore.loadGeneration
+    && (request.awaitingScope || request.page === tableStore.pageGeneration) ? request : undefined;
 });
 const pendingOrdinaryPage = computed(() => reopeningCursor.value || !!pendingViewRequest.value);
 // The initial unfiltered dataset supplies the schema but is not a result of a
@@ -1898,7 +1905,17 @@ watch(recordLinkScope, (scope, previous) => {
     pausedBrowser.value = { scope: previous, settings: fileBrowser.value.browserSettings() };
   } else if (scope && pausedBrowser.value?.scope !== scope) pausedBrowser.value = undefined;
   fileResume.value = null;
-  ordinaryRequest.value = undefined;
+  // A cancelled switch reloads presentation even in the same session. The
+  // retained page (or an old query still in flight) belongs to the previous
+  // controls. Only the new preset's query can start confirming this page.
+  const table = workspace.currentTable;
+  if (previous && workspaceSession.isTransitioning && table && tableStore.datasetReady
+    && referenceGridTable.value === null) {
+    ordinaryRequest.value = {
+      table, load: tableStore.loadGeneration, page: tableStore.pageGeneration,
+      initial: true, awaitingScope: previous,
+    };
+  } else if (!scope || ordinaryRequest.value?.awaitingScope !== scope) ordinaryRequest.value = undefined;
   workspaceSearchNavigation.retire();
   // Switching drops the preset and its query before it replaces the grid.
   // Quarantine the previous page until a new session or a confirmed ordinary

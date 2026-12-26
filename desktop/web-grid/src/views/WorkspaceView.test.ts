@@ -7416,6 +7416,93 @@ describe("WorkspaceView", () => {
     expect(wrapper.getComponent({ name: "FileListFilters" }).props("logic")).toBe("or");
   });
 
+  it.each(["before switching", "while reopening", "before a failed restore"])(
+    "quarantines the ordinary search page delivered %s until the restored view replies", async arrival => {
+      const { wrapper, posted, emit, columns } = await mountOrdersForRefresh(false);
+      const cancel = delayedSwitch();
+      const rows = Array.from({ length: 7 }, (_, i) => ({ rowKey: "row-" + i, name: "0" + (i + 1) }));
+      const page = { table: "orders", columns, offset: 0, limit: 500, mode: "remote" as const, totalRows: 7,
+        revision: { databaseSessionId: "pocketbase", schemaRevision: "schema_0001", dataRevision: 12 } };
+      useTableStore().setDatasetReady({ ...page, rows, filteredRows: rows.length });
+      await flushPromises();
+      wrapper.getComponent({ name: "ViewQueryControls" }).vm.$emit("keywordChange", "03");
+      await flushPromises();
+      const latest = () => posted.filter(x => x.type === "table.queryRequested").at(-1)!.payload as TableQueryRequestedPayload;
+      const { windowRequestId } = latest();
+      expect(latest()).toMatchObject({ query: { keyword: "03" } });
+      const receiveSearch = async () => {
+        emit({ type: "table.datasetReady", payload: { ...page, windowRequestId, rows: [rows[2]], filteredRows: 1 } });
+        await flushPromises();
+      };
+      const disabled = () => wrapper.getComponent(DataSourceViewBar).props("exportDisabled");
+      const checkGuarded = () => {
+        expect(disabled()).toBe(true);
+        expect(wrapper.getComponent(GridHost).props("suspendRows")).toBe(true);
+        expect(wrapper.find('[data-testid="table-summary"]').exists()).toBe(false);
+      };
+      if (arrival !== "while reopening") {
+        await receiveSearch();
+        expect(wrapper.get('[data-testid="table-summary"]').text()).toBe("命中 1 行 · 全表 7 行");
+        expect(disabled()).toBe(false);
+      }
+      const session = useWorkspaceSessionStore();
+      wrapper.getComponent(WorkspaceSwitcher).vm.$emit("switch", session.workspaces[1]!.workspaceId);
+      await flushPromises();
+      checkGuarded();
+      cancel();
+      await flushPromises();
+      await wrapper.get('.workspace-catalog button[aria-label$="Workspace 1"]').trigger("click");
+      await flushPromises();
+      if (arrival === "while reopening") await receiveSearch();
+      checkGuarded();
+
+      const preset = () => posted.filter(x => x.type === "preset.list").at(-1)!;
+      const layout = posted.filter(x => x.type === "gridState.get").at(-1)!;
+      emit({ type: "gridState.get", requestId: layout.requestId, payload: { state: null, revision: null, conflict: false } });
+      if (arrival === "while reopening") {
+        const failed = preset().requestId;
+        emit({ type: "operation.failed", requestId: failed,
+          payload: { operation: "preset.list", code: "BACKEND_UNAVAILABLE", message: "预设不可用" } });
+        await flushPromises();
+        checkGuarded();
+        await wrapper.get('[data-testid="view-reload"]').trigger("click");
+        await flushPromises();
+        expect(preset().requestId).not.toBe(failed);
+        checkGuarded();
+      }
+      emit({ type: "preset.list", requestId: preset().requestId, payload: { collection: "orders", presets: [] } });
+      await flushPromises();
+      const restore = latest();
+      expect(restore.windowRequestId).toBeTruthy();
+      expect(restore.windowRequestId).not.toBe(windowRequestId);
+      expect(restore.query).toMatchObject({ filters: [], sorts: [] });
+      expect(restore.query.keyword).toBeFalsy();
+      checkGuarded();
+      if (arrival === "before a failed restore") {
+        emit({ type: "operation.failed", payload: {
+          operation: "query", code: "QUERY_FAILED", message: "读取失败", windowRequestId: restore.windowRequestId,
+        } });
+        await flushPromises();
+        checkGuarded();
+        expect(useTableStore().error).toBe("读取失败");
+        await wrapper.get(".reference-actions button").trigger("click");
+        await flushPromises();
+        const retry = posted.filter(x => x.type === "table.selected").at(-1);
+        expect(retry).toBeDefined();
+        expect(disabled()).toBe(true);
+        emit({ type: "table.datasetReady", payload: { ...page, rows, filteredRows: rows.length } });
+      } else {
+        emit({ type: "table.datasetReady", payload: {
+          ...page, windowRequestId: restore.windowRequestId, rows, filteredRows: rows.length,
+        } });
+      }
+      await flushPromises();
+      expect(useTableStore().allRows).toEqual(rows);
+      expect(wrapper.getComponent(GridHost).props("suspendRows")).toBe(false);
+      expect(disabled()).toBe(false);
+    },
+  );
+
   it("keeps a displaced page out of export after a rejected workspace switch", async () => {
     const { wrapper, posted, emit, request, columns, revision, present } = await startFileReference("customers", true);
     const cancel = delayedSwitch();
