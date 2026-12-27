@@ -277,10 +277,10 @@ public sealed class WorkspaceDocumentOsAdapter : IWorkspaceDocumentCommands, IDi
     private static void ExportFiles(WorkspaceDocumentBinding binding, string directory, string[] sources, bool keepFolders)
     {
         var boundary = new WorkspaceExportBoundary(binding);
-        boundary.Check(directory);
+        string openedDirectory = boundary.Check(directory);
         string files = Path.Combine(binding.Root, "files");
         var targets = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var plan = new List<(string Source, string Target)>(sources.Length);
+        var plan = new List<(string Source, string Target, string Relative)>(sources.Length);
         foreach (string source in sources)
         {
             string relative = keepFolders ? Path.GetRelativePath(files, source) : Path.GetFileName(source);
@@ -290,16 +290,17 @@ public sealed class WorkspaceDocumentOsAdapter : IWorkspaceDocumentCommands, IDi
             if (!IsWithin(directory, target) || InWorkspace(binding, target))
                 throw new DocumentFileOperationException(
                     "请选择工作区以外的导出目录。", "DOCUMENT_EXPORT_CONFLICT");
+            boundary.CheckTarget(openedDirectory, relative);
             if (!targets.Add(target))
                 throw new DocumentFileOperationException(
                     "所选文件中有同名项，请分开导出。", "DOCUMENT_EXPORT_DUPLICATE");
-            plan.Add((source, target));
+            plan.Add((source, target, relative));
         }
 
         // Check every destination before creating even the first subfolder.
         foreach (var item in plan)
         {
-            CheckExportParents(boundary, directory, item.Target, create: false);
+            CheckExportParents(boundary, directory, item.Relative, create: false);
             if (ExportAttributes(item.Target) is not null)
                 throw ExportOccupied();
         }
@@ -308,14 +309,13 @@ public sealed class WorkspaceDocumentOsAdapter : IWorkspaceDocumentCommands, IDi
         // files in the user's folder, including copies already handed off.
         try
         {
-            foreach (var (source, target) in plan)
+            foreach (var (source, target, relative) in plan)
             {
+                ValidateExportDirectory(binding, directory);
+                string currentDirectory = boundary.Check(directory);
+                boundary.CheckTarget(currentDirectory, relative);
                 if (keepFolders)
-                {
-                    ValidateExportDirectory(binding, directory);
-                    boundary.Check(directory);
-                    CheckExportParents(boundary, directory, target, create: true);
-                }
+                    CheckExportParents(boundary, directory, relative, create: true);
                 File.Copy(source, target, overwrite: false);
             }
         }
@@ -326,12 +326,14 @@ public sealed class WorkspaceDocumentOsAdapter : IWorkspaceDocumentCommands, IDi
         }
     }
 
-    private static void CheckExportParents(WorkspaceExportBoundary boundary, string directory, string target, bool create)
+    private static void CheckExportParents(WorkspaceExportBoundary boundary, string directory, string relative, bool create)
     {
-        string relative = Path.GetRelativePath(directory, Path.GetDirectoryName(target)!);
-        if (relative == ".") return;
+        // Normalizing the combined target may already expand a DOS short name.
+        // Preserve each original segment for comparison with the opened folder.
+        string? folders = Path.GetDirectoryName(relative);
+        if (string.IsNullOrEmpty(folders)) return;
         string parent = directory;
-        foreach (string segment in relative.Split(Path.DirectorySeparatorChar))
+        foreach (string segment in folders.Split(Path.DirectorySeparatorChar))
         {
             parent = Path.Combine(parent, segment);
             FileAttributes? attributes = ExportAttributes(parent);
@@ -345,7 +347,7 @@ public sealed class WorkspaceDocumentOsAdapter : IWorkspaceDocumentCommands, IDi
                 throw new DocumentFileOperationException(
                     "导出目录包含链接，请选择其他文件夹。", "DOCUMENT_EXPORT_CONFLICT");
             if (!attributes.Value.HasFlag(FileAttributes.Directory)) throw ExportOccupied();
-            boundary.Check(parent);
+            boundary.Check(parent, segment);
         }
     }
 

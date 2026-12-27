@@ -10,14 +10,30 @@ namespace VibeTable.Desktop.Services;
 // of arbitrary ancestors of the selected directory.
 internal sealed class WorkspaceExportBoundary(WorkspaceDocumentBinding binding)
 {
-    private readonly string _active = DirectoryName(binding.Root)!;
+    private readonly string _active = DirectoryName(binding.Root);
     private readonly string? _replica = binding.ReplicaRoot is null
-        ? null : DirectoryName(binding.ReplicaRoot, allowOffline: true);
+        ? null : ReplicaName(binding.ReplicaRoot);
 
-    public void Check(string directory)
+    public string Check(string directory, string? expectedSegment = null)
     {
-        string name = DirectoryName(directory)!;
-        if (Contains(_active, name) || (_replica is not null && Contains(_replica, name)))
+        string name = DirectoryName(directory);
+        // An 8.3 alias can resolve to an unrelated existing delivery folder.
+        if (expectedSegment is not null &&
+            !string.Equals(Path.GetFileName(name), expectedSegment, StringComparison.OrdinalIgnoreCase))
+            throw new DocumentFileOperationException(
+                "目标目录名称与所选目录不一致，请选择其他文件夹。", "DOCUMENT_EXPORT_CONFLICT");
+        CheckName(name);
+        return name;
+    }
+
+    public void CheckTarget(string openedDirectory, string relative) =>
+        CheckName(openedDirectory + Path.DirectorySeparatorChar + relative, file: true);
+
+    private void CheckName(string name, bool file = false)
+    {
+        // A file occupying a missing ancestor would also prevent recovery.
+        if (Contains(_active, name) || (_replica is not null &&
+            (Contains(_replica, name) || (file && Contains(name, _replica)))))
             throw new DocumentFileOperationException(
                 "请选择工作区以外的导出目录。", "DOCUMENT_EXPORT_CONFLICT");
     }
@@ -27,8 +43,34 @@ internal sealed class WorkspaceExportBoundary(WorkspaceDocumentBinding binding)
         directory.Equals(root, StringComparison.OrdinalIgnoreCase) ||
         directory.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
 
-    private static string? DirectoryName(string path, bool allowOffline = false)
+    // A registered replica can be temporarily missing even on an accessible
+    // volume. Resolve its nearest existing ancestor, then restore the suffix
+    // for comparison, without creating or reading any workspace contents.
+    private static string? ReplicaName(string replica)
     {
+        string path = Path.TrimEndingDirectorySeparator(replica);
+        string missing = "";
+        while (true)
+        {
+            string? name = TryDirectoryName(path, out int error);
+            if (name is not null) return name + missing;
+            // An unavailable volume/share has no accessible ancestor to resolve.
+            // Keep the registered path check; avoid probing it at every depth.
+            if (error is 15 or 21 or 53 or 67 or 1167) return null;
+            if (error is not (2 or 3)) throw Unavailable();
+            string? parent = Path.GetDirectoryName(path);
+            if (string.IsNullOrEmpty(parent)) return null;
+            missing = Path.DirectorySeparatorChar + Path.GetFileName(path) + missing;
+            path = parent;
+        }
+    }
+
+    private static string DirectoryName(string path) =>
+        TryDirectoryName(path, out _) ?? throw Unavailable();
+
+    private static string? TryDirectoryName(string path, out int error)
+    {
+        error = 0;
         const uint directoryHandle = 0x02000000; // FILE_FLAG_BACKUP_SEMANTICS
         const uint volumeNameNt = 2;
         using SafeFileHandle handle = CreateFileW(
@@ -36,11 +78,8 @@ internal sealed class WorkspaceExportBoundary(WorkspaceDocumentBinding binding)
             IntPtr.Zero, FileMode.Open, directoryHandle, IntPtr.Zero);
         if (handle.IsInvalid)
         {
-            // Missing path, disconnected disk or unavailable network share.
-            // The registered replica path is still protected by the path check.
-            if (allowOffline && Marshal.GetLastWin32Error() is 2 or 3 or 15 or 21 or 53 or 67 or 1167)
-                return null;
-            throw Unavailable();
+            error = Marshal.GetLastWin32Error();
+            return null;
         }
         var name = new StringBuilder(512);
         uint length = GetFinalPathNameByHandleW(handle, name, (uint)name.Capacity, volumeNameNt);

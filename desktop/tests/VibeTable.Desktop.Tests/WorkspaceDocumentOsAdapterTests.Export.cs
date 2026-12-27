@@ -180,6 +180,11 @@ public sealed partial class WorkspaceDocumentOsAdapterTests
     [DataRow("volume parent", "exportFolders")]
     [DataRow("volume activity", "export")]
     [DataRow("volume child", "exportFolders")]
+    [DataRow("absent folder", "exportFolders")]
+    [DataRow("absent flat", "export")]
+    [DataRow("absent ancestor", "export")]
+    [DataRow("short alias", "exportFolders")]
+    [DataRow("literal", "exportFolders")]
     [DataRow("missing replica", "exportFolders")]
     [DataRow("volume replica", "exportFolders")]
     [DataRow("outside", "exportFolders")]
@@ -197,7 +202,31 @@ public sealed partial class WorkspaceDocumentOsAdapterTests
         string privateFile = Path.Combine(other, "workspace.json");
         File.WriteAllText(privateFile, "unrelated");
         using var locked = new FileStream(privateFile, FileMode.Open, FileAccess.Read, FileShare.None);
-        string[] names = ["A/first.txt", location == "volume parent" ? "activity/last.txt" : "replica/last.txt"];
+        if (location == "literal") Directory.CreateDirectory(Path.Combine(outside, "REPORT~1"));
+        string? shortName = null;
+        if (location == "short alias")
+        {
+            string existing = Directory.CreateDirectory(Path.Combine(outside, "Reports Archive")).FullName;
+            File.WriteAllText(Path.Combine(existing, "previous.txt"), "another delivery");
+            var shortPath = new System.Text.StringBuilder(1024);
+            uint length = GetShortPathNameW(existing, shortPath, (uint)shortPath.Capacity);
+            Assert.IsTrue(length > 0 && length < shortPath.Capacity);
+            Assert.IsTrue(Directory.Exists(shortPath.ToString()));
+            shortName = Path.GetFileName(shortPath.ToString());
+            Console.WriteLine($"Reports Archive -> {shortName}");
+        }
+        // A volume without short names must accept a literal name containing '~'.
+        bool alias = shortName is not null && shortName != "Reports Archive";
+        string second = location switch
+        {
+            "volume parent" => "activity/last.txt",
+            "absent folder" => "offline/last.txt",
+            "absent flat" or "absent ancestor" => "B/offline",
+            "literal" => "REPORT~1/last.txt",
+            "short alias" => (alias ? shortName : "REPORT~1") + "/last.txt",
+            _ => "replica/last.txt",
+        };
+        string[] names = ["A/first.txt", second];
         string[] sources = names.Select(name => WorkspaceDocumentOsAdapter.ResolveWorkspacePath(root, name)).ToArray();
         for (int i = 0; i < sources.Length; ++i)
         {
@@ -209,8 +238,12 @@ public sealed partial class WorkspaceDocumentOsAdapterTests
         using var gateway = Gateway(handler);
         var binding = new WorkspaceDocumentBinding(WorkspaceId, 7, false, root, gateway, [])
         {
-            ReplicaRoot = location == "missing replica"
-                ? Path.Combine(directory.Path, "offline") : layout.SelectedRoot,
+            ReplicaRoot = location switch
+            {
+                "absent ancestor" => Path.Combine(directory.Path, "offline", "copy"),
+                "missing replica" or "absent folder" or "absent flat" => Path.Combine(directory.Path, "offline"),
+                _ => layout.SelectedRoot,
+            },
         };
         var store = new DocumentCapabilityStore();
         string[] handles = names.Select(name =>
@@ -219,10 +252,10 @@ public sealed partial class WorkspaceDocumentOsAdapterTests
         {
             Selected = location switch
             {
-                "outside" or "missing replica" => outside,
+                "outside" or "missing replica" or "short alias" or "literal" => outside,
                 "volume child" => VolumePath(Path.Combine(root, "files")),
                 "common parent" => directory.Path,
-                "volume parent" => VolumePath(directory.Path),
+                "volume parent" or "absent folder" or "absent flat" or "absent ancestor" => VolumePath(directory.Path),
                 "volume activity" => VolumePath(root),
                 "volume replica" => VolumePath(layout.SelectedRoot),
                 _ => layout.SelectedRoot,
@@ -239,7 +272,7 @@ public sealed partial class WorkspaceDocumentOsAdapterTests
 
         var reply = sink.Replies.Single();
         var result = JsonSerializer.SerializeToElement(reply.Payload);
-        if (location is "outside" or "missing replica")
+        if (location is "outside" or "missing replica" or "literal" || (location == "short alias" && !alias))
         {
             Assert.AreEqual("document.actionCompleted", reply.Type);
             for (int i = 0; i < names.Length; ++i)
@@ -255,6 +288,8 @@ public sealed partial class WorkspaceDocumentOsAdapterTests
         }
         for (int i = 0; i < sources.Length; ++i)
             Assert.AreEqual($"original {i}", File.ReadAllText(sources[i]));
+        if (location == "short alias")
+            Assert.AreEqual("another delivery", File.ReadAllText(Path.Combine(outside, "Reports Archive", "previous.txt")));
         Assert.AreEqual(WorkspaceId, WorkspaceLayout.ReadManifest(root).WorkspaceId);
         Assert.AreEqual(WorkspaceId, WorkspaceLayout.ReadManifest(layout.SelectedRoot).WorkspaceId);
     }
@@ -270,6 +305,10 @@ public sealed partial class WorkspaceDocumentOsAdapterTests
         Assert.AreNotEqual(Path.GetPathRoot(path), Path.GetPathRoot(alternate));
         return alternate;
     }
+
+    [System.Runtime.InteropServices.DllImport("kernel32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode, ExactSpelling = true)]
+    private static extern uint GetShortPathNameW(
+        string path, System.Text.StringBuilder shortPath, uint length);
 
     [System.Runtime.InteropServices.DllImport("kernel32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode, ExactSpelling = true)]
     private static extern bool GetVolumeNameForVolumeMountPointW(
