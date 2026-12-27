@@ -24,6 +24,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/vibetable/vibetable/sidecar/internal/auditledger"
 	"github.com/vibetable/vibetable/sidecar/internal/objectrepo"
+	"github.com/vibetable/vibetable/sidecar/internal/protocolv2"
 	"github.com/vibetable/vibetable/sidecar/internal/writecoordinator"
 )
 
@@ -118,7 +119,7 @@ type Document struct {
 }
 
 type SaveRequest struct {
-	// CreateOnly is used by explicit imports; watcher ingestion may accept bytes already on disk.
+	// CreateOnly reserves a new identity. Explicit imports also require an empty disk slot.
 	CreateOnly                bool
 	Token                     writecoordinator.Token
 	DocumentID                string
@@ -564,13 +565,13 @@ func (service *Service) Save(
 	if request.CreateOnly {
 		mode = importNewFile
 	}
-	return service.save(ctx, request, mode)
+	return service.save(ctx, request, publicationFiles{mode: mode})
 }
 
 func (service *Service) save(
 	ctx context.Context,
 	request SaveRequest,
-	mode materializationMode,
+	files publicationFiles,
 ) (SaveResult, error) {
 	if err := validateSaveRequest(request); err != nil {
 		return SaveResult{}, errors.New("filehistory.save_invalid")
@@ -717,7 +718,7 @@ func (service *Service) save(
 			document.EffectiveRevisionID = revision.RevisionID
 			next[document.DocumentID] = document
 
-			head, err := service.commitTopology(ctx, intent, next, service.folders, &objectrepo.ObjectInput{Name: "content", Content: request.Content}, mode)
+			head, err := service.commitTopology(ctx, intent, next, service.folders, &objectrepo.ObjectInput{Name: "content", Content: request.Content}, files)
 			if err != nil {
 				return err
 			}
@@ -769,7 +770,7 @@ func (service *Service) AcceptProvisional(
 		request.DocumentID,
 		nil,
 		false,
-		reconcileFiles,
+		publicationFiles{mode: reconcileFiles},
 		func(document *Document, _ map[string]Document) (bool, error) {
 			return acceptProvisionalCandidate(
 				document, request.CandidateRevisionID,
@@ -1146,7 +1147,7 @@ func (service *Service) ActivateLeaf(
 		return MutationResult{}, ErrRevisionNotFound
 	}
 	return service.mutateDocument(
-		ctx, token, documentID, expectedEffective, false, reconcileFiles,
+		ctx, token, documentID, expectedEffective, false, publicationFiles{mode: reconcileFiles},
 		func(document *Document, _ map[string]Document) (bool, error) {
 			if revisionByID(*document, revisionID) == nil {
 				return false, ErrRevisionNotFound
@@ -1170,6 +1171,17 @@ func (service *Service) Rename(
 	newPath string,
 	expectedEffective *string,
 ) (MutationResult, error) {
+	return service.rename(ctx, token, documentID, newPath, expectedEffective, publicationFiles{mode: reconcileFiles})
+}
+
+func (service *Service) rename(
+	ctx context.Context,
+	token writecoordinator.Token,
+	documentID string,
+	newPath string,
+	expectedEffective *string,
+	files publicationFiles,
+) (MutationResult, error) {
 	if !validUUID(documentID) {
 		return MutationResult{}, ErrDocumentNotFound
 	}
@@ -1178,8 +1190,11 @@ func (service *Service) Rename(
 		return MutationResult{}, err
 	}
 	return service.mutateDocument(
-		ctx, token, documentID, expectedEffective, false, reconcileFiles,
+		ctx, token, documentID, expectedEffective, false, files,
 		func(document *Document, documents map[string]Document) (bool, error) {
+			if files.observed != nil && document.RelativePath != files.observed.source.ExpectedPath {
+				return false, ErrPathStale
+			}
 			if document.RelativePath == normalized {
 				return false, nil
 			}
@@ -1239,7 +1254,7 @@ func (service *Service) deleteDocument(
 		}
 	}
 	return service.mutateDocument(
-		ctx, token, documentID, expectedEffective, true, mode,
+		ctx, token, documentID, expectedEffective, true, publicationFiles{mode: mode},
 		func(document *Document, _ map[string]Document) (bool, error) {
 			if hasExpectedPath && document.RelativePath != boundPath {
 				return false, ErrPathStale
@@ -1982,7 +1997,7 @@ func (service *Service) mutateDocument(
 	documentID string,
 	expectedEffective *string,
 	allowDeleted bool,
-	mode materializationMode,
+	files publicationFiles,
 	mutate func(*Document, map[string]Document) (bool, error),
 ) (MutationResult, error) {
 	if !validUUID(documentID) ||
@@ -2031,7 +2046,7 @@ func (service *Service) mutateDocument(
 			}
 			next[documentID] = document
 			head, err := service.commitTopology(
-				ctx, intent, next, service.folders, nil, mode,
+				ctx, intent, next, service.folders, nil, files,
 			)
 			if err != nil {
 				return err
@@ -2068,7 +2083,7 @@ func (service *Service) commit(
 	documents map[string]Document,
 	object *objectrepo.ObjectInput,
 ) (CurrentHead, error) {
-	return service.commitTopology(ctx, intent, documents, service.folders, object, reconcileFiles)
+	return service.commitTopology(ctx, intent, documents, service.folders, object, publicationFiles{mode: reconcileFiles})
 }
 
 type materializationMode int
@@ -2079,9 +2094,25 @@ const (
 	importNewFile
 	observeFile
 	confirmMissing
+	confirmObserved
 )
 
-func (service *Service) commitTopology(ctx context.Context, intent writecoordinator.WriteIntent, documents map[string]Document, folders []string, object *objectrepo.ObjectInput, mode materializationMode) (CurrentHead, error) {
+type publicationFiles struct {
+	mode     materializationMode
+	observed *FileObservation
+}
+
+func (service *Service) commitTopology(ctx context.Context, intent writecoordinator.WriteIntent, documents map[string]Document, folders []string, object *objectrepo.ObjectInput, files publicationFiles) (CurrentHead, error) {
+	if files.mode == confirmObserved {
+		if files.observed == nil || service.materializer == nil {
+			return CurrentHead{}, ErrStateCorrupt
+		}
+		if source := files.observed.source; source.DocumentID != "" {
+			if _, err := checkedMoveSource(service.documents, map[string]bool{}, source); err != nil {
+				return CurrentHead{}, err
+			}
+		}
+	}
 	authority := intent.Token.Authority()
 	if err := validatePaths(documents); err != nil {
 		return CurrentHead{}, err
@@ -2203,13 +2234,15 @@ func (service *Service) commitTopology(ctx context.Context, intent writecoordina
 		return CurrentHead{}, err
 	}
 	if m := service.materializer; m != nil {
-		switch mode {
+		switch files.mode {
 		case moveFiles:
 			err = m.prepareMoves(ctx, intent, service.documents, documents)
 		case importNewFile:
 			err = m.prepareImport(ctx, intent, service.documents, documents)
+		case confirmObserved:
+			err = m.prepareObserved(ctx, intent, service.documents, documents, files.observed)
 		case reconcileFiles, observeFile, confirmMissing:
-			err = m.prepareLeaves(ctx, intent, service.documents, documents, mode)
+			err = m.prepareLeaves(ctx, intent, service.documents, documents, files.mode)
 		default:
 			return CurrentHead{}, ErrStateCorrupt
 		}
@@ -2223,25 +2256,35 @@ func (service *Service) commitTopology(ctx context.Context, intent writecoordina
 		}
 		return CurrentHead{}, cause
 	}
-	var head CurrentHead
-	if builder, requested := operationReceiptBuilder(ctx); requested {
-		store, ok := service.headStore.(OperationReceiptHeadStore)
-		if !ok {
+	var operationReceipt protocolv2.OperationReceipt
+	builder, requested := operationReceiptBuilder(ctx)
+	store, supportsReceipts := service.headStore.(OperationReceiptHeadStore)
+	if requested {
+		if !supportsReceipts {
 			return rollback(errors.New("filehistory.operation_receipt_store_required"))
 		}
-		receipt, receiptErr := builder(Publication{
+		var receiptErr error
+		operationReceipt, receiptErr = builder(Publication{
 			Head:      nextHead,
 			Documents: sortedDocuments(documents),
 		})
 		if receiptErr != nil {
 			return rollback(receiptErr)
 		}
+	}
+	if files.observed != nil {
+		if err := files.observed.verifyPublication(service.materializer); err != nil {
+			return rollback(err)
+		}
+	}
+	var head CurrentHead
+	if requested {
 		head, err = store.CompareAndSwapWithAuditAndReceipt(
 			ctx,
 			expectedHead,
 			nextHead,
 			envelope,
-			receipt,
+			operationReceipt,
 		)
 	} else if audited, ok := service.headStore.(AuditedHeadStore); ok {
 		head, err = audited.CompareAndSwapWithAudit(

@@ -383,6 +383,10 @@ func (watcher *Watcher) ReadStable(
 	ctx context.Context,
 	relative string,
 ) ([]byte, error) {
+	return watcher.readRelative(ctx, relative, nil)
+}
+
+func (watcher *Watcher) readRelative(ctx context.Context, relative string, observed *FileObservation) ([]byte, error) {
 	if watcher == nil {
 		return nil, errors.New("filehistory.watcher_required")
 	}
@@ -397,7 +401,7 @@ func (watcher *Watcher) ReadStable(
 	if _, err := safeLstat(target, watcher.filesRoot); err != nil {
 		return nil, err
 	}
-	return watcher.stableRead(ctx, target, nil)
+	return watcher.stableRead(ctx, target, nil, observed)
 }
 
 // publishedFiles is private to one walk. Look only at the head seen while
@@ -496,7 +500,7 @@ func (watcher *Watcher) scanStableFiles(
 		if _, tracked := activeByPath[key]; !tracked {
 			atRead = &published
 		}
-		content, err := watcher.stableRead(ctx, path, atRead)
+		content, err := watcher.stableRead(ctx, path, atRead, nil)
 		if err != nil {
 			watcher.emit(WatchEvent{Path: relative, Err: err})
 			return nil
@@ -517,6 +521,7 @@ func (watcher *Watcher) stableRead(
 	ctx context.Context,
 	path string,
 	atRead *publishedFiles,
+	observed *FileObservation,
 ) ([]byte, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -534,6 +539,17 @@ func (watcher *Watcher) stableRead(
 	if atRead != nil {
 		atRead.refreshLocked(watcher.ingestor.service)
 	}
+	if observed != nil && observed.move {
+		m := watcher.ingestor.service.materializer
+		if m == nil {
+			return nil, ErrStateCorrupt
+		}
+		info, err := m.observedFile(observed.source.ExpectedPath)
+		if err != nil {
+			return nil, err
+		}
+		observed.original = info
+	}
 	for attempt := 0; attempt < 3; attempt++ {
 		before, err := os.Stat(path)
 		if err != nil || !before.Mode().IsRegular() ||
@@ -547,6 +563,12 @@ func (watcher *Watcher) stableRead(
 		if err != nil {
 			return nil, err
 		}
+		if observed != nil {
+			observed.target, err = file.Stat()
+			if err != nil {
+				return nil, errors.Join(err, file.Close())
+			}
+		}
 		content, readErr := io.ReadAll(io.LimitReader(file, watcher.maxSize+1))
 		closeErr := file.Close()
 		if err := errors.Join(readErr, closeErr); err != nil {
@@ -556,6 +578,9 @@ func (watcher *Watcher) stableRead(
 			return nil, errors.New("filehistory.watcher_file_too_large")
 		}
 		after, err := os.Stat(path)
+		if observed != nil && (err != nil || !os.SameFile(observed.target, after)) {
+			return nil, errors.Join(ErrPathStale, err)
+		}
 		if err == nil &&
 			before.Size() == after.Size() &&
 			before.ModTime() == after.ModTime() {

@@ -346,6 +346,12 @@ func (materializer *Materializer) plan(
 		if unchanged && mode == observeFile {
 			continue
 		}
+		if !unchanged && mode == confirmObserved {
+			// A confirmed target is evidence for publication. Never give a
+			// later occupant to the repair or replacement machinery.
+			verify = append(verify, leaf)
+			continue
+		}
 		if unchanged || mode == observeFile {
 			_, present, err := materializer.workingFile(relative)
 			if err != nil {
