@@ -217,11 +217,30 @@ func (repository *KopiaRepository) Commit(
 		return DurableCommitReceipt{}, err
 	}
 	defer release()
-	if err := repository.loadState(ctx); err != nil {
+	if repository.repository == nil {
+		return DurableCommitReceipt{}, ErrStaleAuthority
+	}
+	sessionCtx, writer, err := repository.repository.NewWriter(ctx, kopiarepo.WriteSessionOptions{
+		Purpose: "VibeTable repository commit",
+	})
+	if err != nil {
+		return DurableCommitReceipt{}, err
+	}
+	defer func() {
+		err = errors.Join(err, writer.Close(context.WithoutCancel(sessionCtx)))
+	}()
+	previous, err := repository.loadStateFrom(sessionCtx, writer)
+	if err != nil {
 		return DurableCommitReceipt{}, err
 	}
 	if err := repository.requireAuthority(request.Authority); err != nil {
 		return DurableCommitReceipt{}, err
+	}
+	direct, local := writer.(kopiarepo.DirectRepositoryWriter)
+	if local {
+		if err := stageStateRemoval(sessionCtx, direct, previous); err != nil {
+			return DurableCommitReceipt{}, err
+		}
 	}
 	next := cloneKopiaState(repository.state)
 	receipt = DurableCommitReceipt{
@@ -234,15 +253,6 @@ func (repository *KopiaRepository) Commit(
 		FlushedAt:   repository.now(),
 		Durable:     true,
 	}
-	sessionCtx, writer, err := repository.repository.NewWriter(ctx, kopiarepo.WriteSessionOptions{
-		Purpose: "VibeTable repository commit",
-	})
-	if err != nil {
-		return DurableCommitReceipt{}, err
-	}
-	defer func() {
-		err = errors.Join(err, writer.Close(context.WithoutCancel(sessionCtx)))
-	}()
 	for _, input := range request.Objects {
 		if input.Name == "" {
 			return DurableCommitReceipt{}, errors.New("repository.object_name_invalid")
@@ -289,7 +299,12 @@ func (repository *KopiaRepository) Commit(
 		receipt.Manifests[input.Name] = publicID
 	}
 	next.Revision = receipt.Revision
-	if err := putKopiaState(sessionCtx, writer, next); err != nil {
+	if local {
+		_, err = writer.PutManifest(sessionCtx, map[string]string{"type": kopiaStateManifestType}, next)
+	} else {
+		err = putKopiaState(sessionCtx, writer, next)
+	}
+	if err != nil {
 		return DurableCommitReceipt{}, err
 	}
 	if err := writer.Flush(sessionCtx); err != nil {
@@ -623,37 +638,73 @@ func putKopiaState(
 	return err
 }
 
-func (repository *KopiaRepository) loadState(ctx context.Context) error {
-	if err := repository.repository.Refresh(ctx); err != nil {
+// A local Kopia writer stages manifest deletions and additions together until
+// Flush. Stage the checked ID before writing objects: writing content changes
+// the manager revision, so a later ReplaceManifests would decode the entire
+// manifest history again. Non-direct writers keep the original replacement.
+func stageStateRemoval(
+	ctx context.Context, writer kopiarepo.DirectRepositoryWriter, previous *kopiamanifest.EntryMetadata,
+) error {
+	if previous == nil {
+		return ErrCorrupt
+	}
+	// Preserve Kopia's 100 ms replacement gap on coarse Windows clocks. The
+	// deletion must be newer than the existing entry to win on reopen.
+	const gap = 100 * time.Millisecond
+	if age := writer.Time().Sub(previous.ModTime); age < gap {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(gap - max(age, 0)):
+		}
+		if !writer.Time().After(previous.ModTime) {
+			return errors.New("repository.kopia_clock_not_advanced")
+		}
+	}
+	if err := ctx.Err(); err != nil {
 		return err
 	}
-	entries, err := repository.repository.FindManifests(ctx, map[string]string{
+	return writer.DeleteManifest(ctx, previous.ID)
+}
+
+func (repository *KopiaRepository) loadState(ctx context.Context) error {
+	_, err := repository.loadStateFrom(ctx, repository.repository)
+	return err
+}
+
+func (repository *KopiaRepository) loadStateFrom(
+	ctx context.Context, reader kopiarepo.Repository,
+) (*kopiamanifest.EntryMetadata, error) {
+	if err := reader.Refresh(ctx); err != nil {
+		return nil, err
+	}
+	entries, err := reader.FindManifests(ctx, map[string]string{
 		"type": kopiaStateManifestType,
 	})
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if len(entries) == 0 {
 		if repository.state.Authority != nil || repository.state.Revision != 0 {
-			return errors.Join(
+			return nil, errors.Join(
 				ErrCorrupt,
 				errors.New("repository.kopia_state_disappeared"),
 			)
 		}
-		return nil
+		return nil, nil
 	}
 	if len(entries) != 1 {
-		return errors.Join(ErrCorrupt, errors.New("repository.kopia_state_count_invalid"))
+		return nil, errors.Join(ErrCorrupt, errors.New("repository.kopia_state_count_invalid"))
 	}
 	var state kopiaState
-	if _, err := repository.repository.GetManifest(ctx, entries[0].ID, &state); err != nil {
-		return errors.Join(ErrCorrupt, err)
+	if _, err := reader.GetManifest(ctx, entries[0].ID, &state); err != nil {
+		return nil, errors.Join(ErrCorrupt, err)
 	}
 	if state.FormatVersion != 3 {
-		return errors.Join(ErrCorrupt, errors.New("workspace.format_unsupported"))
+		return nil, errors.Join(ErrCorrupt, errors.New("workspace.format_unsupported"))
 	}
 	if state.Objects == nil || state.Manifests == nil {
-		return errors.Join(
+		return nil, errors.Join(
 			ErrCorrupt,
 			fmt.Errorf(
 				"repository.kopia_state_shape_invalid: format=%d objectsNil=%v manifestsNil=%v pinsNil=%v",
@@ -668,7 +719,7 @@ func (repository *KopiaRepository) loadState(ctx context.Context) error {
 		state.Pins = []RootPin{}
 	}
 	repository.state = state
-	return nil
+	return entries[0], nil
 }
 
 func cloneKopiaState(source kopiaState) kopiaState {
