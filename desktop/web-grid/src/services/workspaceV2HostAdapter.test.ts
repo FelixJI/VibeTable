@@ -1,6 +1,9 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { mount } from "@vue/test-utils";
+import { flushPromises, mount } from "@vue/test-utils";
+import PendingFileChangeCard from "@/components/files/PendingFileChangeCard.vue";
+import { setWorkspaceV2UiPort } from "@/services/workspaceV2UiPort";
+import { useDocumentWorkspaceStore } from "@/stores/documentWorkspaceStore";
 import { nextTick } from "vue";
 import ConflictCenterView from "@/views/ConflictCenterView.vue";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -305,6 +308,88 @@ describe("workspace v2 production host adapter", () => {
     expect(fake.request).toHaveBeenCalledTimes(2);
     const sequences = fake.request.mock.calls.map((call) => call[1].wire.sequence);
     expect(sequences[1]).toBeGreaterThan(sequences[0]);
+  });
+
+  it("requires a new original after a rejected revision even if the same row and pending change return", async () => {
+    const old = {
+      contractVersion: "2.0", documentId: WORKSPACE_ID, relativePath: "旧册/保修单.json",
+      displayName: "保修单.json", extension: "json", mimeType: "application/json", sizeBytes: 59,
+      status: "active", formalVersion: 1, effectiveRevisionId: SNAPSHOT_ID,
+      effectiveRevisionCreatedAt: "2026-07-28T08:00:00Z",
+    } as const;
+    const change = {
+      changeId: SNAPSHOT_ID, relativePath: "新收/保修单.json", missing: false,
+      observedHash: "same", observedSize: 59, reason: "ambiguous", candidateDocumentIds: [old.documentId],
+      createdAt: "2026-07-28T08:00:00Z", updatedAt: "2026-07-28T08:00:00Z",
+    };
+    const fake = fakeBridge(({ method }) => {
+      if (method === "fileHistory.listPendingChanges") return { changes: [change] };
+      if (method === "fileHistory.queryDocuments") return {
+        documents: [{ ...old, formalVersion: 2, effectiveRevisionId: NEW_SNAPSHOT_ID }],
+        nextCursor: null, topologyRevision: 2,
+      };
+      throw new Error(method);
+    });
+    const { port, dispose } = createWorkspaceV2HostAdapter(fake.bridge);
+    const session = useWorkspaceSessionStore();
+    session.configureCapabilities(bootstrap().capabilities);
+    session.applySession(bootstrap().session);
+    const protection = useWorkspaceProtectionStore();
+    protection.setPendingFileChanges([change]);
+    const store = useDocumentWorkspaceStore();
+    store.setEntries([{ ...old, entryHandle: old.documentId, capabilities: [], availability: "available" }]);
+    const card = () => mount(PendingFileChangeCard, {
+      props: { change: protection.pendingFileChanges[0]!, timeFormat: new Intl.DateTimeFormat() },
+    });
+    let view = card();
+    const button = (key: string) => view.get<HTMLButtonElement>(`[data-testid="pending-${key}-${change.changeId}"]`);
+    setWorkspaceV2UiPort(port);
+    try {
+      await button("move").trigger("click");
+      const decision = {
+        method: "fileHistory.applyPendingChange",
+        params: { changeId: change.changeId, action: "move", documentId: old.documentId,
+          expectedEffectiveRevisionId: old.effectiveRevisionId },
+      } as const;
+      expect(view.emitted("apply")).toEqual([[decision]]);
+      expect(fake.request).not.toHaveBeenCalled();
+      fake.request.mockImplementationOnce(async (_, { method, wire }) => ({
+        method, wire, ok: false, result: null,
+        error: { code: "filehistory.revision_conflict", message: "revision changed", retryable: false },
+      }));
+      await expect(port.request(decision)).rejects.toMatchObject({ code: "filehistory.revision_conflict" });
+      await flushPromises();
+      expect.soft(button("move").element.disabled).toBe(true);
+      view.unmount();
+      view = card();
+      expect(store.entries[0]!.effectiveRevisionId).toBe(SNAPSHOT_ID);
+      expect.soft(button("copy").element.disabled).toBe(true);
+      await button("copy").trigger("click");
+      expect.soft(view.emitted("apply")).toBeUndefined();
+      await button("load").trigger("click");
+      await flushPromises();
+      expect(view.text()).toContain("V2");
+      expect(view.emitted("apply")).toBeUndefined();
+      await button("move").trigger("click");
+      await flushPromises();
+      expect(view.emitted("apply")).toEqual([[{
+        ...decision, params: { ...decision.params, expectedEffectiveRevisionId: NEW_SNAPSHOT_ID },
+      }]]);
+      view.unmount();
+      const other = { ...old, documentId: NEW_SNAPSHOT_ID, relativePath: "另一册/保修单.json" };
+      const otherChange = { ...change, changeId: WORKSPACE_ID, candidateDocumentIds: [other.documentId] };
+      store.setEntries([{ ...other, entryHandle: other.documentId, capabilities: [], availability: "available" }]);
+      protection.setPendingFileChanges([otherChange, change]);
+      view = card();
+      expect(view.get<HTMLButtonElement>(`[data-testid="pending-copy-${otherChange.changeId}"]`).element.disabled).toBe(false);
+      expect(protection.pendingOriginalChecks.has(old.documentId)).toBe(true);
+      session.applySession({ ...bootstrap().session, sessionEpoch: session.sessionEpoch + 1 });
+      expect(protection.pendingOriginalChecks.size).toBe(0);
+    } finally {
+      view.unmount();
+      setWorkspaceV2UiPort(null);
+      dispose();
+    }
   });
 
   it.each(["file_history.pending_change_not_found", "file_history.pending_change_stale"])(

@@ -372,13 +372,17 @@ export function createWorkspaceV2HostAdapter(bridge: HostBridge): {
       projectSuccessfulReply(reply, context);
     }
     if (!reply.ok) {
-      if (context?.method === "fileHistory.applyPendingChange"
-        && (reply.error.code === "file_history.pending_change_not_found"
+      if (context?.method === "fileHistory.applyPendingChange") {
+        const revisionConflict = reply.error.code === "filehistory.revision_conflict";
+        if (revisionConflict && context.params.documentId) {
+          protection.pendingOriginalChecks.add(context.params.documentId);
+        }
+        if (revisionConflict || reply.error.code === "file_history.pending_change_not_found"
           || reply.error.code === "file_history.pending_change_stale"
-          || reply.error.code === "file_history.pending_change_identity_mismatch")) {
-        refreshRejectedChange(context.params.changeId);
-      }
-      throw new WorkspaceV2RequestError(
+          || reply.error.code === "file_history.pending_change_identity_mismatch") {
+          refreshRejectedChange(context.params.changeId);
+        }
+      }      throw new WorkspaceV2RequestError(
         reply.error.code,
         reply.error.message,
         reply.error.retryable,

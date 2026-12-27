@@ -27,14 +27,17 @@ const multiple = computed(() => ids.value.length > 1);
 
 // Only a genuinely unique, already visible original can be confirmed directly.
 // Snapshot it once so a later list refresh never silently substitutes a new revision.
-const visible = ids.value.length === 1
+const recheck = ids.value.length === 1 && protection.pendingOriginalChecks.has(ids.value[0]!);
+const visible = ids.value.length === 1 && !recheck
   ? store.entries.find(item => item.documentId === ids.value[0] && item.status === "active")
   : null;
 const initial = visible?.effectiveRevisionId ? { ...visible, effectiveRevisionId: visible.effectiveRevisionId } : null;
 const rows = shallowRef<readonly Original[]>(initial ? [initial] : []);
 const selected = shallowRef<Original | null>(initial);
 const pageIds = computed(() => ids.value.slice(page.value * pageSize, (page.value + 1) * pageSize));
-const phase = ref<"idle" | "visible" | "loading" | "ready" | "checking" | "failed" | "changed">(initial ? "visible" : "idle");
+const phase = ref<"idle" | "visible" | "loading" | "ready" | "checking" | "failed" | "changed">(
+  recheck ? "changed" : initial ? "visible" : "idle",
+);
 const busy = computed(() => phase.value === "loading" || phase.value === "checking"
   || protection.busyOperation !== null || session.isTransitioning);
 let generation = 0;
