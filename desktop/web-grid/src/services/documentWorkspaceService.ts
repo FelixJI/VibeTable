@@ -111,7 +111,7 @@ export function createDocumentWorkspaceService(
   };
 }
 
-function affectsRecordScope(scope: RecordDocumentScope, tableId: string, schema: SchemaSnapshot | null): boolean {
+export function affectsRecordScope(scope: RecordDocumentScope, tableId: string, schema: SchemaSnapshot | null): boolean {
   // Link notifications carry link IDs, not the source table or the affected rows.
   if (tableId === scope.tableId || tableId === "metadata:record_document_links") return true;
   if (tableId.startsWith("metadata:")) return false;

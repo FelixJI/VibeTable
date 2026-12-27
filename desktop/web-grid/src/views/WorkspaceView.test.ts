@@ -6362,9 +6362,20 @@ describe("WorkspaceView", () => {
     return { wrapper, posted, emit, scope, element, page, requestId: checks[0]!.requestId };
   }
 
-  it.each(["changed", "unavailable", "wrong table", "cancel", "switch"])(
+  function notifyDuringLocation(emit: Awaited<ReturnType<typeof beginUnlinkedLocation>>["emit"], tableId: string) {
+    emit({ type: "data.changed", payload: {
+      contractVersion: "2.0", topic: "data.changed", eventId: "new-evidence", sequence: 1,
+      occurredAt: "2026-09-09T01:00:00Z", schemaRevision: "s", dataRevision: "data_0002",
+      changeSetId: "new-evidence", tableId, recordIds: ["link-id"], operation: "update",
+    } });
+  }
+
+  it.each(["changed", "link notice", "related notice", "unavailable", "wrong table", "cancel", "switch"])(
     "never installs a stale unlinked row while checking its delivery (%s)", async state => {
       const { wrapper, posted, emit, scope, element, requestId } = await beginUnlinkedLocation();
+      // The host has already read north-1. A later change arrives before the caller receives it.
+      if (state === "link notice") notifyDuringLocation(emit, "metadata:record_document_links");
+      if (state === "related notice") notifyDuringLocation(emit, "stations");
       if (state === "cancel") await wrapper.get('[data-testid="document-reference-exit"]').trigger("click");
       if (state === "switch") {
         const session = useWorkspaceSessionStore();
@@ -6385,7 +6396,7 @@ describe("WorkspaceView", () => {
       expect(posted.filter(item => item.type === "table.queryRequested")).toHaveLength(1);
       expect(wrapper.find('[data-testid="document-reference-return"]').exists()).toBe(false);
       const lists = posted.filter(item => item.type === "document.listRequested");
-      if (state === "changed" || state === "unavailable" || state === "wrong table") {
+      if (state !== "cancel" && state !== "switch") {
         expect(useUiStore().activeView).toBe("files");
         expect(document.body.textContent).toContain("刷新");
         expect(lists).toHaveLength(1);
@@ -6396,6 +6407,7 @@ describe("WorkspaceView", () => {
 
   it("opens the stable unlinked row and returns to its own file conditions without a file anchor", async () => {
     const { wrapper, posted, emit, scope, page, element, requestId } = await beginUnlinkedLocation();
+    notifyDuringLocation(emit, "metadata:unrelated");
     emit({ type: "document.recordSelectionVersionLoaded", requestId, payload: { tableId: "customers", version: "north-1" } });
     await flushPromises();
     const panel = wrapper.getComponent(ContentRecordPanel);

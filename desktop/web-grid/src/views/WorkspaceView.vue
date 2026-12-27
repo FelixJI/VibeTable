@@ -78,7 +78,7 @@ import ConflictCenterView from "@/views/ConflictCenterView.vue";
 import RevisionHistoryDrawer from "@/components/history/RevisionHistoryDrawer.vue";
 import ManagedAttachmentCell from "@/components/attachments/ManagedAttachmentCell.vue";
 import JsonValueEditor from "@/components/editors/JsonValueEditor.vue";
-import { useDocumentWorkspaceService } from "@/services/documentWorkspaceService";
+import { affectsRecordScope, useDocumentWorkspaceService } from "@/services/documentWorkspaceService";
 import { usePresetVersionService } from "@/services/presetVersionService";
 import { useHostBridge } from "@/services/bridgeContext";
 import { useWorkspaceService } from "@/services/workspaceService";
@@ -1807,8 +1807,9 @@ async function readLocatedRecord(
   const origin = lookupProvenance.isLocatingRecord() ? sourceFile.value?.origin : null;
   const unlinked = origin && !("page" in origin) ? origin : null;
   let changed = false;
+  let stopChecking: (() => void) | undefined;
   const result = await tableService.reloadCurrentQuery({
-    query, isCurrent: stillCurrent,
+    query, isCurrent: () => !changed && stillCurrent(),
     // The click receipt can be delayed while a related record or direct use
     // changes. Revalidate the same selection after the key read, before publication.
     beforeApply: unlinked ? async page => {
@@ -1818,15 +1819,20 @@ async function readLocatedRecord(
         changed = true;
         return false;
       }
+      // A matching version can already be obsolete when the reply is delivered.
+      // Keep the invalidation live until the table has accepted or retired this read.
+      stopChecking = hostBridge.on("data.changed", ({ tableId }) => {
+        if (affectsRecordScope(scope, tableId, relationLookup.schema)) changed = true;
+      });
       const response = await hostBridge.request("document.recordSelectionVersionRequested", scope);
       const version = parseRecordSelectionVersion(response, scope.tableId);
       if (!version) return false;
-      changed = version !== unlinked.recordVersion;
+      changed ||= version !== unlinked.recordVersion;
       return !changed;
     } : undefined,
-  });
+  }).finally(() => stopChecking?.());
   if (!stillCurrent()) return "retired" as const;
-  if (unlinked && result === "failed") {
+  if (unlinked && (changed || result === "failed")) {
     message.warning(t(changed ? "files.results.changed" : "files.results.readError"));
     resumeFile(unlinked);
     return "retired" as const;
