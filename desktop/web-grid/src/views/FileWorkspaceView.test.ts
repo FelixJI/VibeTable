@@ -1438,6 +1438,80 @@ describe("FileWorkspaceView", () => {
     } finally { wrapper.unmount(); }
   });
 
+  it("a large transfer can use the focused shortcut immediately after keeping the first batch", async () => {
+    const { wrapper, store, transfer, shortcut, selectBatch } = await largeFileSelection();
+    try {
+      store.selectAt(1);
+      await shortcut("x");
+      await flushPromises();
+      await selectBatch();
+      const shrink = wrapper.get<HTMLButtonElement>('[data-testid="file-first-batch"]');
+      shrink.element.focus();
+      shrink.element.click();
+      await flushPromises();
+      const kept = [...store.selectedHandles];
+      expect(kept).toHaveLength(500);
+      expect(kept).not.toContain("h1");
+      transfer.mockResolvedValueOnce({ count: 500 });
+      const key = new KeyboardEvent("keydown", { key: "x", ctrlKey: true, bubbles: true, cancelable: true });
+      document.activeElement!.dispatchEvent(key);
+      await flushPromises();
+      expect(key.defaultPrevented).toBe(true);
+      expect(transfer.mock.calls.map(([, payload]) => payload)).toEqual([
+        { action: "cut", handles: ["h1"] }, { action: "cut", handles: kept },
+      ]);
+    } finally { wrapper.unmount(); }
+  });
+
+  it.each(["x", "c", "selection only"])(
+    "a large transfer during export keeps an older cut only without a replacement (%s)", async key => {
+      const { wrapper, store, transfer, shortcut, button, request, selectBatch } = await largeFileSelection();
+      try {
+        store.selectAt(1);
+        await shortcut("x");
+        await flushPromises();
+        let finish!: (value: { count: number }) => void;
+        transfer.mockReturnValueOnce(new Promise<{ count: number }>(resolve => { finish = resolve; }));
+        await button("导出到…").trigger("click");
+        await selectBatch();
+        if (key !== "selection only") await shortcut(key);
+        finish({ count: 1 });
+        await flushPromises();
+        expect(wrapper.text()).toContain("已导出 1 个文件");
+        request.mockResolvedValueOnce({ count: 1 });
+        await shortcut("v");
+        await flushPromises();
+        const moves = request.mock.calls.filter(([q]) => q.method === "fileHistory.organize");
+        expect(moves).toHaveLength(key === "selection only" ? 1 : 0);
+        expect(transfer.mock.calls.map(([, payload]) => payload)).toEqual([
+          { action: "cut", handles: ["h1"] },
+          { action: "export", handles: ["h1"], folder: "" },
+          key === "selection only" ? { action: "checkCut", handles: [] } : { action: "paste", handles: [], folder: "" },
+        ]);
+      } finally { wrapper.unmount(); }
+    },
+  );
+
+  it("a large transfer replacement cannot swallow a submitted move receipt", async () => {
+    const { wrapper, store, shortcut, request, selectBatch } = await largeFileSelection();
+    try {
+      store.selectAt(1);
+      await shortcut("x");
+      await flushPromises();
+      let finish!: (value: { count: number }) => void;
+      request.mockReturnValueOnce(new Promise<{ count: number }>(resolve => { finish = resolve; }));
+      await shortcut("v");
+      await flushPromises();
+      expect(request.mock.calls.at(-1)?.[0].method).toBe("fileHistory.organize");
+      await selectBatch();
+      await shortcut("x");
+      finish({ count: 1 });
+      await flushPromises();
+      expect(wrapper.text()).toContain("已移动 1 项");
+      expect(wrapper.find('[data-testid="file-move-review"]').exists()).toBe(false);
+    } finally { wrapper.unmount(); }
+  });
+
   it("a large transfer waits for renewed handles and resets the range anchor", async () => {
     const { wrapper, store, items, transfer, selectBatch } = await largeFileSelection();
     try {

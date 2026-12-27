@@ -225,6 +225,7 @@ function retryFailed(): void {
   requestList("retry");
 }
 const selectedCount = computed(() => store.selectedHandles.length);
+const selectionStatus = ref<HTMLElement | null>(null);
 const overTransferLimit = computed(() => selectedCount.value > MAX_TRANSFER_FILES);
 const currentRevisionTree = computed(() =>
   store.primaryEntry ? protection.fileTrees[store.primaryEntry.documentId] ?? null : null);
@@ -373,6 +374,8 @@ function selectAllVisible(): void {
 function selectFirstBatch(): void {
   browserReturn = null;
   store.keepFirstSelected(MAX_TRANSFER_FILES);
+  // The reduction button disappears. Keep shortcuts and the next Tab in the toolbar.
+  if (!overTransferLimit.value) selectionStatus.value?.focus({ preventScroll: true });
 }
 
 function history(entry: DocumentEntry): void {
@@ -774,7 +777,7 @@ watch(
         <NSelect v-model:value="browsingFolder" size="small" class="destination-folder" :disabled="transferBusy" :aria-label="t('files.folder.destination')" :options="folderOptions" />
         <NButton size="tiny" :disabled="!session.writable || transferBusy" @click="folderName = ''">{{ t("files.folder.create") }}</NButton>
       </template>
-      <div class="file-counts" role="status">
+      <div ref="selectionStatus" class="file-counts" role="status" tabindex="-1">
         <span v-if="!locatingFile && !queryTimer && store.phase === 'ready' && !store.renewingGrants"
           data-testid="file-result-summary">
           {{ t(store.nextCursor ? "files.loadedWithMore" : "files.loaded", { count: store.entries.length }) }}
@@ -1119,6 +1122,7 @@ watch(
 .reference-filter { flex: 0 0 130px; }
 .file-toolbar-actions { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 6px; margin-left: auto; }
 .file-query-builder { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; flex: 1 1 360px; max-width: 620px; min-width: 0; }
+.file-counts:focus-visible { outline: 2px solid var(--vt-focus-ring); outline-offset: 2px; }
 .file-counts { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-left: auto; font-size: var(--vt-font-caption); font-variant-numeric: tabular-nums; }
 .destination-folder { max-width: min(240px, 100%); }
 .file-selection-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 7px 16px; background: var(--vt-bg-subtle); border-bottom: 1px solid var(--vt-border); }

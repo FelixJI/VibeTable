@@ -77,6 +77,7 @@ export function useFileTransfers(blocked: () => boolean) {
   const moveError = ref("");
   const recheck = ref(0);
   let pendingCut: readonly FileMoveEntry[] | null = null;
+  let submittedMove: readonly FileMoveEntry[] | null = null;
   const transferBusy = ref(false);
   const transferMessage = ref("");
   const folderLoadFailed = ref(false);
@@ -232,6 +233,7 @@ export function useFileTransfers(blocked: () => boolean) {
       const name = names[index]!;
       return name === basenameOf(entry.expectedPath) ? entry : { ...entry, targetName: name };
     });
+    submittedMove = entries;
     try {
       const result = await requestWorkspaceV2UiAction({
         method: "fileHistory.organize", params: { folder: destination, entries: targets },
@@ -259,6 +261,8 @@ export function useFileTransfers(blocked: () => boolean) {
         }
       }
       throw error;
+    } finally {
+      if (submittedMove === entries) submittedMove = null;
     }
   }
 
@@ -330,11 +334,12 @@ export function useFileTransfers(blocked: () => boolean) {
     const handles = action === "paste" ? [] : entry && !store.selectedHandles.includes(entry.entryHandle)
       ? [entry.entryHandle] : [...store.selectedHandles];
     if (action !== "paste" && !handles.length) return;
-    // A shortcut or context menu can replace a cut while the host is checking it.
-    // Never queue a later clipboard write or arm the superseded selection.
-    if (pendingCut && (action === "cut" || action === "copy")) {
-      const next = action === "cut" ? cutSelection(handles) : [];
-      if (next.length === handles.length && next.length === pendingCut.length && pendingCut.every((item, i) =>
+    // A replacement during an export must retire an older cut before run's busy
+    // guard. Once organize has been sent, keep its receipt and don't queue input.
+    const waiting = pendingCut ?? (transferBusy.value && cutEntries.value !== submittedMove ? cutEntries.value : null);
+    if (waiting?.length && (action === "cut" || action === "copy")) {
+      const next = action === "cut" && handles.length === waiting.length ? cutSelection(handles) : [];
+      if (next.length === waiting.length && waiting.every((item, i) =>
         item.documentId === next[i]?.documentId && item.expectedRevisionId === next[i]?.expectedRevisionId
         && item.expectedPath === next[i]?.expectedPath)) return;
       clearCut();
