@@ -8,7 +8,7 @@ import { requestWorkspaceV2UiAction } from "@/services/workspaceV2UiPort";
 import { useDocumentWorkspaceStore, type DocumentEntry } from "@/stores/documentWorkspaceStore";
 import { useWorkspaceProtectionStore } from "@/stores/workspaceProtectionStore";
 import { useWorkspaceSessionStore } from "@/stores/workspaceSessionStore";
-import { mayEndWorkspaceSession } from "@/workspace/workspaceSessionUiController";
+import { mayEndWorkspaceSession } from "@/workspace/workspaceSessionLifecycle";
 
 // DocumentBrowseRequestController.TransferAsync accepts at most 500 handles per request.
 export const MAX_TRANSFER_FILES = 500;

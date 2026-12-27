@@ -3,6 +3,7 @@ import { ref } from "vue";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { createHostBridge } from "@/bridge/hostBridge";
+import { createWorkspaceV2HostAdapter } from "@/services/workspaceV2HostAdapter";
 import { useFileExportStore } from "@/composables/useFileTransfers";
 import type { WorkspaceV2UiAction } from "@/services/workspaceV2UiPort";
 import { setHostBridgeForTesting } from "@/services/bridgeContext";
@@ -15,7 +16,7 @@ import { createWorkspaceSessionUiController } from "./workspaceSessionUiControll
 describe("workspaceSessionUiController", () => {
   beforeEach(() => setActivePinia(createPinia()));
 
-  it.each(["close", "switch"])("preserves an unfinished file export before a rejected %s", async action => {
+  function openFileSession() {
     const session = useWorkspaceSessionStore();
     session.configureCapabilities(["workspace.session.v2"]);
     const workspaceId = "11111111-1111-4111-8111-111111111111";
@@ -31,11 +32,16 @@ describe("workspaceSessionUiController", () => {
     });
     const postMessage = vi.fn();
     let receive!: (event: { data: unknown }) => void;
-    const bridge = createHostBridge({ webview: {
+    const bridge = createHostBridge({ timeoutMs: 30_000, webview: {
       postMessage, addEventListener: (_, listener) => { receive = listener; }, removeEventListener: vi.fn(),
     } });
     bridge.start();
     setHostBridgeForTesting(bridge);
+    return { session, bridge, workspaceId, receive, postMessage };
+  }
+
+  it.each(["close", "switch"])("preserves an unfinished file export before a rejected %s", async action => {
+    const { session, bridge, workspaceId, receive, postMessage } = openFileSession();
     try {
       const exports = useFileExportStore();
       const request = vi.fn().mockRejectedValue(Error("protection failed"));
@@ -85,6 +91,40 @@ describe("workspaceSessionUiController", () => {
     { method: "workspace.storage.apply", params: { planId: "relocate", confirmation: "Workspace" } },
     { method: "repository.applyKeyRotation", params: { planId: "rotate", confirmed: true, targetMode: "protected" } },
   ];
+
+  it.each(switchingActions)("holds exports until a slow $method reaches a host terminal", async action => {
+    vi.useFakeTimers();
+    const { session, bridge, postMessage, receive } = openFileSession();
+    session.configureCapabilities(["workspace.session.v2", "snapshot.timeline.v2", "snapshot.package.v2",
+      "snapshot.open-as-new.v2", "repository.key-rotation.v2"]);
+    const adapter = createWorkspaceV2HostAdapter(bridge);
+    try {
+      const protection = useWorkspaceProtectionStore();
+      const exports = useFileExportStore();
+      const controller = createWorkspaceSessionUiController({
+        session, protection, documents: useDocumentWorkspaceStore(), showCenter: ref(false),
+        canLeaveWorkspace: () => exports.pendingCount === 0, request: adapter.port.request,
+        errorMessage: () => "host rejected", initializeConsumers: vi.fn(),
+      });
+      const current = controller.execute(action);
+      await vi.advanceTimersByTimeAsync(31_000);
+      expect(postMessage).toHaveBeenCalledTimes(1);
+      const { requestId, payload } = postMessage.mock.calls[0][0];
+      expect(payload.method).toBe(action.method);
+      expect(protection.busyOperation).toBe(action.method);
+      expect(exports.workspaceChanging).toBe(true);
+      receive({ data: { type: "operation.failed", requestId,
+        payload: { code: "workspace.operation_failed", message: "host rejected" } } });
+      await expect(current).resolves.toBe(false);
+      expect(protection.busyOperation).toBeNull();
+      expect(exports.workspaceChanging).toBe(false);
+    } finally {
+      adapter.dispose();
+      bridge.stop();
+      setHostBridgeForTesting(null);
+      vi.useRealTimers();
+    }
+  });
 
   it.each(switchingActions)("waits for file export before $method without owning its transition", async action => {
     const session = useWorkspaceSessionStore();
