@@ -95,7 +95,7 @@ export async function nativePluginInput(runtime, action, buttonId, stage, origin
     await new Promise(resolve => setTimeout(resolve, 50));
   }
   if (rejection) throw Object.assign(new Error(`S11 native rejection receipt deadline for ${requestId}`), {
-    code: "S11_NATIVE_RECEIPT_TIMEOUT",
+    code: "S11_NATIVE_RECEIPT_TIMEOUT", requestId,
   });
   throw new Error("owned native plugin input deadline");
 }

@@ -4246,6 +4246,8 @@ def test_s11_only_allows_native_rejection_in_controlled_ci(monkeypatch: pytest.M
         ("foreground", "foreground-expired"),
         ("uia", "uia-timeout"),
         ("late", "observation-expired"),
+        ("rollback", "observation-expired"),
+        ("idle", None),
         ("prepare-input", "input-expired"),
         ("background", "target-changed"),
         ("obscured", "target-changed"),
@@ -4270,9 +4272,16 @@ def test_s11_rejection_uses_one_publication_deadline(
     slot = tmp_path / "plugin-native-request.json"
     slot.write_text(json.dumps(request), encoding="utf-8")
     published = slot.stat().st_mtime
-    elapsed = 15.0 if case == "queued" else 0.04
+    elapsed = 0.0
+    rollback = 0.03 if case == "rollback" else 0
+    idle = 0
+    staged = tmp_path / "unpublished.tmp"
+    if case == "idle":
+        slot.rename(staged)
     clock = SimpleNamespace(
-        monotonic=lambda: elapsed, time=lambda: published + elapsed, sleep=lambda seconds: None
+        monotonic=lambda: idle + elapsed,
+        time=lambda: published + elapsed - rollback,
+        sleep=lambda seconds: None,
     )
     monkeypatch.setattr(runner, "time", clock)
     monkeypatch.setattr(native, "time", clock)
@@ -4288,7 +4297,20 @@ def test_s11_rejection_uses_one_publication_deadline(
 
     monkeypatch.setattr(Path, "unlink", consume)
     node = Mock(returncode=0)
-    node.poll.side_effect = [None, 0]
+
+    def poll() -> int | None:
+        nonlocal elapsed, idle
+        if elapsed:
+            return 0
+        if case == "idle":
+            if not idle:
+                idle = 20
+                return None
+            staged.rename(slot)
+        elapsed = 15.0 if case == "queued" else 0.04
+        return None
+
+    node.poll.side_effect = poll
     node.communicate.return_value = ("", "")
     monkeypatch.setattr(runner.subprocess, "Popen", lambda *args, **kwargs: node)
     button = {
@@ -4322,7 +4344,7 @@ def test_s11_rejection_uses_one_publication_deadline(
                 stderr=b"UIA_STAGE plugin-tree begin elapsedMs=10\nPRIVATE_STDERR",
             )
         # A fresh 15 s at pickup would still allow a click at 15,020 ms.
-        elapsed = 15.02 if case == "late" else 14.99
+        elapsed = 15.02 if case in {"late", "rollback"} else 14.99
         return SimpleNamespace(stdout=json.dumps(observed))
 
     def metrics(index):
@@ -4376,7 +4398,7 @@ def test_s11_rejection_uses_one_publication_deadline(
         prepare.assert_not_called()
         assert foreground_limits == []
     else:
-        assert foreground_limits == [pytest.approx(15)]
+        assert foreground_limits == [pytest.approx(idle + 15)]
         assert timeouts == ([] if case == "foreground" else [pytest.approx(14.96)])
     if case == "uia":
         assert result["uiaStage"] == "plugin-tree begin"

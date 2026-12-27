@@ -13195,6 +13195,9 @@ async function main() {
       probes: error?.probes,
       stack: error?.stack,
     };
+    if (args.scenario === "11-plugin-mutation" && error?.code === "S11_NATIVE_RECEIPT_TIMEOUT") {
+      result.error.requestId = error.requestId;
+    }
   } finally {
     // The isolated native clipboard guard must release on both success and
     // failure paths, before any evidence capture: a non-clean outcome fails
