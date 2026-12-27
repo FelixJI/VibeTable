@@ -670,7 +670,7 @@ describe("FileWorkspaceView", () => {
     } finally { second.unmount(); }
   });
 
-  it("holds exports while a package may switch workspace, including a menu opened beforehand", async () => {
+  it.each(["导出到…", "按原目录导出…"])("holds %s across a workspace import even with an open menu", async label => {
     const { wrapper, store, items, button, transfer } = await largeFileSelection();
     const protection = useWorkspaceProtectionStore();
     try {
@@ -680,23 +680,27 @@ describe("FileWorkspaceView", () => {
       const menu = wrapper.getComponent(DocumentContextMenu);
       const importing = protection.beginOperation("snapshot.import")!;
       await flushPromises();
-      expect(button("导出到…").attributes("disabled")).toBeDefined();
+      expect(button(label).attributes("disabled")).toBeDefined();
       expect(wrapper.text()).toContain("工作区操作完成后可以导出");
       await contextMenuItem("导出到…").trigger("click");
       await flushPromises();
       expect(menu.emitted("action")).toBeUndefined();
       menu.vm.$emit("action", "export", items[0]);
-      await button("导出到…").trigger("click");
+      await button(label).trigger("click");
       await flushPromises();
       expect(transfer).not.toHaveBeenCalled();
 
       protection.finishOperation(importing, "failed");
       const inspecting = protection.beginOperation("snapshot.inspectPackage")!;
       await flushPromises();
-      expect(button("导出到…").attributes("disabled")).toBeUndefined();
-      await button("导出到…").trigger("click");
+      expect(button(label).attributes("disabled")).toBeUndefined();
+      await button(label).trigger("click");
       await flushPromises();
       expect(transfer).toHaveBeenCalledTimes(1);
+      expect(transfer).toHaveBeenCalledWith("document.transferRequested", {
+        action: label === "导出到…" ? "export" : "exportFolders", handles: ["h0"],
+        ...(label === "导出到…" ? { folder: "" } : {}),
+      });
       protection.finishOperation(inspecting);
     } finally { wrapper.unmount(); }
   });
