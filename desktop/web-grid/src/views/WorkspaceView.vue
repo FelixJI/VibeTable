@@ -774,7 +774,13 @@ const canLinkFromFile = computed(() => !workspaceSession.enabled
   || (!workspaceSession.isTransitioning && (workspaceSession.writable || workspaceSession.provisional)));
 // The requested record can differ from the temporary page still on screen.
 type DisplacedPage = { rowKey: string } | { unconfirmedPage: number };
-const referenceRead = shallowRef<{ itemId: string; displaced?: DisplacedPage; withdrawing: boolean } | null>(null);
+interface ReferenceRead {
+  itemId: string;
+  displaced?: DisplacedPage;
+  withdrawing: boolean;
+  unlinked?: RecordResultsOrigin;
+}
+const referenceRead = shallowRef<ReferenceRead | null>(null);
 const referenceRestore = shallowRef<{
   restoreFrom: DisplacedPage;
   pending: boolean;
@@ -1469,7 +1475,7 @@ let startupWorkspaceDecisionMade = false;
 let recoveryGeneration = 0;
 let recoveryTableLookupDirty = false;
 let stopRecoveryDataInvalidation: (() => void) | null = null;
-let stopTableModificationTouch: (() => void) | null = null;
+let stopTableChanges: (() => void) | null = null;
 
 function retireRendererRecovery(): void {
   recoveryGeneration += 1;
@@ -1567,14 +1573,16 @@ function initializeBusinessConsumers(): void {
   // This listener retires only a local in-flight recovery receipt. The table
   // service still processes normal data.changed immediately.
   stopRecoveryDataInvalidation = hostBridge.on("data.changed", retireRendererRecovery);
-  // 表说明的本地最后修改时间：每个权威 data.changed（任意表）刷新一次本地
-  // 时间戳；仅展示用，不足以作为任何写入/同步依据。
-  stopTableModificationTouch = hostBridge.on("data.changed", (payload) => {
+  stopTableChanges = hostBridge.on("data.changed", (payload) => {
     const saved = awayLabels.value;
     if (saved && payload?.tableId === saved.scope.tableId && payload.schemaRevision !== saved.schemaRevision) {
       awayLabels.value = undefined;
     }
-    if (typeof payload?.tableId === "string") ui.touchTable(payload.tableId);
+    if (typeof payload?.tableId === "string") {
+      // 本地最后修改时间仅供展示。定位失效依据是收到的变更及其影响范围。
+      ui.touchTable(payload.tableId);
+      retireChangedLocation(payload.tableId);
+    }
   });
   // Source writes reconcile through tableService/mutationService. Target-only
   // writes refresh Relation display metadata in place; a full table reload
@@ -1669,8 +1677,8 @@ onBeforeUnmount(() => {
   retireRendererRecovery();
   stopRecoveryDataInvalidation?.();
   stopRecoveryDataInvalidation = null;
-  stopTableModificationTouch?.();
-  stopTableModificationTouch = null;
+  stopTableChanges?.();
+  stopTableChanges = null;
   stopPluginChrome();
   unregisterWorkspaceEpochReset();
   mutationService.dispose();
@@ -1786,6 +1794,16 @@ const workspaceSearchNavigation = createWorkspaceSearchNavigation({
   reportInvalid: () => message.error(t("workspaceSearch.open.invalid")),
 });
 
+function retireChangedLocation(tableId: string): void {
+  // The store can have accepted the page while the grid is still replacing
+  // data or scrolling. Returning to Files retires that navigation synchronously.
+  const origin = referenceRead.value?.unlinked;
+  if (!origin || sourceFile.value?.origin !== origin || !lookupProvenance.isLocatingRecord()) return;
+  if (!affectsRecordScope(origin.recordSource.scope, tableId, relationLookup.schema)) return;
+  message.warning(t("files.results.changed"));
+  resumeFile(origin);
+}
+
 async function readLocatedRecord(
   primaryKey: string, itemId: string, isCurrent: () => boolean, mode: "reference" | "record",
 ) {
@@ -1798,7 +1816,7 @@ async function readLocatedRecord(
   const displaced = displacedPage();
   const refreshing = displaced && "rowKey" in displaced && displaced.rowKey === itemId;
   const withdrawing = referenceRestore.value !== null || referenceRead.value?.withdrawing === true || !refreshing;
-  const read = { itemId, displaced, withdrawing };
+  const read: ReferenceRead = { itemId, displaced, withdrawing };
   referenceRead.value = read;
   referenceRestore.value = null;
   // Retire older Lookup projections before installing the raw one-record window.
@@ -1807,9 +1825,8 @@ async function readLocatedRecord(
   const origin = lookupProvenance.isLocatingRecord() ? sourceFile.value?.origin : null;
   const unlinked = origin && !("page" in origin) ? origin : null;
   let changed = false;
-  let stopChecking: (() => void) | undefined;
   const result = await tableService.reloadCurrentQuery({
-    query, isCurrent: () => !changed && stillCurrent(),
+    query, isCurrent: stillCurrent,
     // The click receipt can be delayed while a related record or direct use
     // changes. Revalidate the same selection after the key read, before publication.
     beforeApply: unlinked ? async page => {
@@ -1819,26 +1836,23 @@ async function readLocatedRecord(
         changed = true;
         return false;
       }
-      // A matching version can already be obsolete when the reply is delivered.
-      // Keep the invalidation live until the table has accepted or retired this read.
-      stopChecking = hostBridge.on("data.changed", ({ tableId }) => {
-        if (affectsRecordScope(scope, tableId, relationLookup.schema)) changed = true;
-      });
+      // From this point a change may overtake even a matching version reply.
+      read.unlinked = unlinked;
       const response = await hostBridge.request("document.recordSelectionVersionRequested", scope);
       const version = parseRecordSelectionVersion(response, scope.tableId);
       if (!version) return false;
-      changed ||= version !== unlinked.recordVersion;
+      changed = version !== unlinked.recordVersion;
       return !changed;
     } : undefined,
-  }).finally(() => stopChecking?.());
+  });
   if (!stillCurrent()) return "retired" as const;
-  if (unlinked && (changed || result === "failed")) {
+  if (unlinked && result === "failed") {
     message.warning(t(changed ? "files.results.changed" : "files.results.readError"));
     resumeFile(unlinked);
     return "retired" as const;
   }
   if (result === "applied") {
-    referenceRead.value = { itemId, displaced: { rowKey: itemId }, withdrawing: false };
+    referenceRead.value = { ...read, displaced: { rowKey: itemId }, withdrawing: false };
     authoritativeLookups.setQueryOverride(query);
     void authoritativeLookups.refresh();
   } else if (mode === "record") {

@@ -6405,6 +6405,44 @@ describe("WorkspaceView", () => {
     },
   );
 
+  it.each(["replace", "scroll", "unrelated", "cancel"])(
+    "guards an unlinked row through the first grid selection (%s)", async step => {
+      const { wrapper, emit, element, requestId, scope, posted } = await beginUnlinkedLocation();
+      let release!: () => void;
+      const waiting = new Promise<void>(resolve => { release = resolve; });
+      const delayed = vi.fn(() => waiting);
+      if (step === "scroll") {
+        mockTabulatorRef.current.getRows = () => [{
+          getIndex: () => "new", getData: () => useTableStore().allRows[0],
+          scrollTo: delayed, getElement: () => element,
+        }];
+      } else {
+        mockTabulatorRef.current.replaceData.mockImplementationOnce(delayed);
+      }
+      emit({ type: "document.recordSelectionVersionLoaded", requestId, payload: { tableId: "customers", version: "north-1" } });
+      await flushPromises();
+      expect(delayed).toHaveBeenCalledOnce();
+      expect(useTableStore().allRows.map(row => row.rowKey)).toEqual(["new"]);
+      expect(element.matches('[aria-selected="true"]')).toBe(false);
+      if (step === "cancel") await wrapper.get('[data-testid="document-reference-exit"]').trigger("click");
+      notifyDuringLocation(emit, step === "unrelated" ? "metadata:unrelated" : "metadata:record_document_links");
+      release();
+      await flushPromises();
+      expect(element.matches('[aria-selected="true"]')).toBe(step === "unrelated");
+      const lists = posted.filter(item => item.type === "document.listRequested");
+      if (step === "replace" || step === "scroll") {
+        expect(document.body.textContent).not.toContain("中定位记录");
+        expect(document.body.textContent).toContain("刷新");
+        expect(useUiStore().activeView).toBe("files");
+        expect(lists).toHaveLength(1);
+        expect(lists[0]!.payload).toMatchObject({ query: { recordScope: scope, folder: "存档", cursor: null } });
+      } else {
+        expect(useUiStore().activeView).toBe("tables");
+        expect(lists).toHaveLength(0);
+      }
+    },
+  );
+
   it("opens the stable unlinked row and returns to its own file conditions without a file anchor", async () => {
     const { wrapper, posted, emit, scope, page, element, requestId } = await beginUnlinkedLocation();
     notifyDuringLocation(emit, "metadata:unrelated");
@@ -6414,6 +6452,10 @@ describe("WorkspaceView", () => {
     expect(panel.props("row")).toMatchObject({ rowKey: "new" });
     expect(element.matches('[aria-selected="true"]')).toBe(true);
     expect(posted.filter(item => item.type === "table.queryRequested")).toHaveLength(1);
+    notifyDuringLocation(emit, "metadata:record_document_links");
+    await flushPromises();
+    expect(useUiStore().activeView).toBe("tables");
+    expect(element.matches('[aria-selected="true"]')).toBe(true);
     // A save can itself change the selection version. Once located, the row
     // refresh follows the primary key without repeating the initial check.
     panel.vm.$emit("saved");
