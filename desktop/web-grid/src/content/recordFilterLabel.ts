@@ -4,7 +4,7 @@ import { t } from "@/i18n";
 import type { useRelationLookupService } from "@/services/relationLookupService";
 import type { RecordFileSource } from "./recordFileSource";
 
-export type FilterLookup = Pick<ReturnType<typeof useRelationLookupService>, "describeCollection" | "searchTargets">;
+export type FilterLookup = Pick<ReturnType<typeof useRelationLookupService>, "describeCollection" | "searchTargets" | "onTargetChanged">;
 
 interface RelationLabels {
   readonly columns: readonly ColumnSchema[];
@@ -29,6 +29,7 @@ export function relationFilters(source: RecordFileSource): FilterCondition[] {
 // explicit IDs in a relation criterion. Never enumerate the matching rows.
 export async function readFilterLabels(
   source: RecordFileSource, terms: readonly FilterCondition[], lookup: FilterLookup, current: () => boolean,
+  trackTarget?: (table: string) => void,
 ): Promise<FilterLabels> {
   const labels = new Map<string, RelationLabels>();
   const schema = await lookup.describeCollection(source.scope.tableId);
@@ -57,6 +58,8 @@ export async function readFilterLabels(
       .flatMap(term => Array.isArray(term.value) ? term.value : [term.value])
       .filter((value): value is string => typeof value === "string" && !!value));
     if (ids.size) {
+      // A rename during this request must invalidate even the first reply.
+      trackTarget?.(table);
       const result = await lookup.searchTargets({ relationId: column.relationId, targetItemIds: [...ids] });
       if (!current()) return labels;
       for (const item of result.items) {

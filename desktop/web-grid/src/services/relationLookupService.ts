@@ -124,6 +124,10 @@ export function useRelationLookupService() {
     }
   }
 
+  function onTargetChanged(listener: (tableId: string) => void): () => void {
+    return bridge.on("data.changed", change => listener(change.tableId));
+  }
+
   async function searchTargets(params: RelationSearchParams): Promise<RelationSearchResult> {
     const { query, ...rest } = params;
     const normalizedQuery = query?.trim();
@@ -325,6 +329,7 @@ export function useRelationLookupService() {
     loadContext,
     describeCollection,
     listCollectionLookups,
+    onTargetChanged,
     searchTargets,
     createTarget,
     attachExistingTarget,

@@ -64,7 +64,12 @@ describe("confirmed filters in the file browser", () => {
     };
   }
   function service() {
-    return {
+    const listeners = new Set<(table: string) => void>();
+    const lookup = {
+      onTargetChanged(listener: (table: string) => void) {
+        listeners.add(listener);
+        return () => { listeners.delete(listener); };
+      },
       describeCollection: vi.fn(async (name: string) => schema(name)),
       searchTargets: vi.fn(async () => ({ total: 3, items: [
         { collection: "places", itemId: "key1", label: "南站" },
@@ -72,6 +77,7 @@ describe("confirmed filters in the file browser", () => {
         { collection: "other", itemId: "key2", label: "串表" },
       ] })),
     } satisfies FilterLookup;
+    return { ...lookup, listeners, notify: (table: string) => listeners.forEach(listener => listener(table)) };
   }
 
   it("resolves distinct paths into one table and batches only explicit target IDs", async () => {
@@ -91,6 +97,43 @@ describe("confirmed filters in the file browser", () => {
     expect(lookup.describeCollection).toHaveBeenCalledTimes(1);
     expect(lookup.searchTargets).not.toHaveBeenCalled();
     expect(recordFilterLabel(paths, labels)).not.toMatch(/key1|f_name|南|东站/);
+  });
+
+  it("refreshes only direct target labels and retires an earlier lookup when the target changes again", async () => {
+    const lookup = service();
+    const direct = source([{ field: "start", operator: "eq", value: "key1" }], fields);
+    const wrapper = mount(RecordFilterLabel, { props: { source: direct, lookup, refreshing: false } });
+    await flushPromises();
+    expect(wrapper.text()).toBe("起点 等于 “南站”");
+    lookup.notify("other");
+    await flushPromises();
+    expect(lookup.describeCollection).toHaveBeenCalledTimes(1);
+    expect(lookup.searchTargets).toHaveBeenCalledTimes(1);
+
+    type Result = Awaited<ReturnType<typeof lookup.searchTargets>>;
+    const named = (label: string): Result => ({ total: 1, items: [{ collection: "places", itemId: "key1", label }] });
+    let finish!: (result: Result) => void;
+    lookup.searchTargets.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    lookup.notify("places");
+    await flushPromises();
+    expect(wrapper.text()).not.toContain("南站");
+    lookup.searchTargets.mockResolvedValueOnce(named("北站"));
+    lookup.notify("places");
+    await flushPromises();
+    expect(wrapper.text()).toBe("起点 等于 “北站”");
+    finish(named("中转站"));
+    await flushPromises();
+    expect(wrapper.text()).toBe("起点 等于 “北站”");
+    expect(lookup.searchTargets).toHaveBeenCalledTimes(3);
+    expect(lookup.searchTargets).toHaveBeenLastCalledWith({ relationId: "rel_start", targetItemIds: ["key1"] });
+
+    lookup.searchTargets.mockRejectedValueOnce(new Error("private"));
+    lookup.notify("places");
+    await flushPromises();
+    expect(wrapper.text()).toContain("请回表核对");
+    expect(wrapper.html()).not.toMatch(/北站|南站|中转站|key1|private/);
+    wrapper.unmount();
+    expect(lookup.listeners.size).toBe(0);
   });
 
   it("discards a delayed schema and starts no more requests in a replacement workspace", async () => {
