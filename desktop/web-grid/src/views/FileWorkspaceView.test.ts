@@ -322,7 +322,7 @@ describe("FileWorkspaceView", () => {
   });
 
   const recordSource = {
-    workspaceScope: "scope:1", title: "移交资料", fields: [{ name: "owner", title: "经办人", dataType: "text" as const, editable: true, nullable: true }],
+    workspaceScope: "scope:1", title: "移交资料", fields: [{ name: "owner", title: "经办人", dataType: "text" as const, editable: true, nullable: true }], labelFields: ["person", "topic"],
     scope: { tableId: "cases", keyword: "陈工", filters: [{ field: "owner", operator: "eq", value: "陈工" }] },
   } as const;
 
@@ -363,6 +363,165 @@ describe("FileWorkspaceView", () => {
     wrapper.unmount();
   });
 
+  it.each(["debounce", "enter"])("keeps a pending file search from dismissing a just-opened list of missing references (%s)", async mode => {
+    vi.useFakeTimers();
+    const wrapper = mount(FileWorkspaceView, {
+      props: { workspaceScope: "scope:1", recordSource },
+      attachTo: document.body, global: { stubs: { transition: false } },
+    });
+    const store = useDocumentWorkspaceStore();
+    const summary = { matchedRecords: 4, linkedRecords: 3, documentCount: 5, version: "set-a" };
+    const request = vi.spyOn(useHostBridge(), "request").mockResolvedValue({
+      tableId: "cases", matchedRecords: 4, linkedRecords: 3, version: "set-a", offset: 0,
+      items: [{ recordId: "next", title: "陈工", summary: "新馆立项" }],
+    });
+    const button = '[data-testid="file-record-gaps"]';
+    try {
+      store.setPage([], null, 9, false, false, summary);
+      await flushPromises();
+      store.setQuery("附页");
+      await flushPromises();
+      await wrapper.get(button).trigger("click");
+      await flushPromises();
+      const openedEarly = !!document.querySelector('[data-testid="unlinked-records"]');
+      if (mode === "enter") await wrapper.get(".file-search input").trigger("keydown.enter");
+      vi.advanceTimersByTime(250);
+      await flushPromises();
+      expect(wrapper.emitted("intent")).toHaveLength(2);
+      expect(wrapper.emitted("intent")?.[1]?.[0]).toMatchObject({ query: {
+        recordScope: recordSource.scope, filters: [{ field: "displayName", operator: "contains", value: "附页" }],
+      } });
+      expect(document.querySelector('[data-testid="unlinked-records"]')).toBeNull();
+      expect(openedEarly).toBe(false);
+      expect(request).not.toHaveBeenCalled();
+      store.setPage([], null, 10, false, false, summary);
+      await flushPromises();
+      await wrapper.get(button).trigger("click");
+      await flushPromises();
+      vi.advanceTimersByTime(300);
+      await flushPromises();
+      expect(request).toHaveBeenCalledTimes(1);
+      expect(request).toHaveBeenCalledWith("document.unlinkedRecordsRequested", expect.objectContaining({
+        recordScope: recordSource.scope, offset: 0, limit: 50,
+      }));
+      expect(document.querySelector('[data-testid="unlinked-record"]')?.textContent).toContain("新馆立项");
+    } finally { wrapper.unmount(); }
+  });
+
+  it("rejects an equal-count relation swap before the first unlinked page and accepts a refreshed scope", async () => {
+    const wrapper = mount(FileWorkspaceView, { props: { workspaceScope: "scope:1", recordSource } });
+    const store = useDocumentWorkspaceStore();
+    const summary = { matchedRecords: 4, linkedRecords: 3, documentCount: 5, version: "north" };
+    const request = vi.spyOn(useHostBridge(), "request").mockResolvedValue({
+      tableId: "cases", matchedRecords: 4, linkedRecords: 3, version: "south", offset: 0,
+      items: [{ recordId: "new", title: "移交丁", summary: null }],
+    });
+    store.setPage([], null, 9, false, false, summary);
+    await flushPromises();
+    await wrapper.get('[data-testid="file-record-gaps"]').trigger("click");
+    await flushPromises();
+    const modal = new DOMWrapper(document.body);
+    expect(modal.find('[data-testid="unlinked-record"]').exists()).toBe(false);
+    expect(modal.get('[role="alert"]').text()).toContain("刷新");
+    expect(wrapper.emitted("locateUnlinked")).toBeUndefined();
+    await modal.get('[data-testid="unlinked-refresh"]').trigger("click");
+    expect(wrapper.emitted("intent")?.at(-1)?.[0]).toMatchObject({ query: { recordScope: recordSource.scope, cursor: null } });
+    expect(store.recordSummary).toBeNull();
+    store.setPage([], null, 9, false, false, { ...summary, version: "south" });
+    await flushPromises();
+    await wrapper.get('[data-testid="file-record-gaps"]').trigger("click");
+    await flushPromises();
+    expect(modal.get('[data-testid="unlinked-record"]').text()).toContain("移交丁");
+    expect(request).toHaveBeenCalledTimes(2);
+    wrapper.unmount();
+  });
+
+  it("rechecks the exact unlinked record before leaving its file results", async () => {
+    const source = recordSource;
+    // Use the actual modal layout so the focus trap sees the card and its descendants.
+    const wrapper = mount(FileWorkspaceView, {
+      props: { workspaceScope: "scope:1", recordSource: source },
+      attachTo: document.body, global: { stubs: { transition: false } },
+    });
+    const store = useDocumentWorkspaceStore();
+    const count = { matchedRecords: 4, linkedRecords: 2, documentCount: 5, version: "set-a" };
+    store.setPage([], null, 9, false, false, count);
+    const request = vi.spyOn(useHostBridge(), "request").mockResolvedValue({
+      tableId: "cases", matchedRecords: 4, linkedRecords: 2, version: "set-a", offset: 0,
+      items: ["old", "new"].map(recordId => ({ recordId, title: "陈工", summary: "新馆立项" })),
+    });
+    await flushPromises();
+    expect(request).not.toHaveBeenCalled();
+    await wrapper.get('[data-testid="file-record-gaps"]').trigger("click");
+    await flushPromises();
+    expect(request).toHaveBeenCalledWith("document.unlinkedRecordsRequested", {
+      recordScope: source.scope, labelFields: source.labelFields, limit: 50, offset: 0,
+    });
+    expect(document.activeElement).toBe(document.querySelector('[data-testid="unlinked-records"]'));
+    const rows = document.querySelectorAll<HTMLButtonElement>('[data-testid="unlinked-record"]');
+    expect(rows).toHaveLength(2);
+    expect(rows[1]!.textContent).toContain("新馆立项");
+    rows[1]!.click();
+    await flushPromises();
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(wrapper.emitted("locateUnlinked")).toEqual([["new", expect.objectContaining({ recordSource: source, recordVersion: count.version })]]);
+    expect(wrapper.emitted("intent")).toHaveLength(1);
+    wrapper.unmount();
+  });
+
+  it.each(["version", "different row", "failure", "short page", "session", "exit", "labels", "summary"])(
+    "does not locate or splice an outdated unlinked record after %s", async change => {
+      const wrapper = mount(FileWorkspaceView, { props: { workspaceScope: "scope:1", recordSource } });
+      const store = useDocumentWorkspaceStore();
+      const summary = { matchedRecords: 55, linkedRecords: 4, documentCount: 5, version: "a" };
+      store.setPage([], null, 9, false, false, summary);
+      const base = { tableId: "cases", matchedRecords: 55, linkedRecords: 4, version: "a" };
+      const item = (n: number) => ({ recordId: String(n), title: "同名", summary: null });
+      const next = { ...base, offset: 50, items: [item(50)] };
+      const request = vi.spyOn(useHostBridge(), "request");
+      request.mockResolvedValueOnce({ ...base, offset: 0, items: Array.from({ length: 50 }, (_, i) => item(i)) });
+      await flushPromises();
+      await wrapper.get('[data-testid="file-record-gaps"]').trigger("click");
+      await flushPromises();
+      const modal = new DOMWrapper(document.body);
+      const rows = () => modal.findAll('[data-testid="unlinked-record"]');
+      expect(rows()).toHaveLength(50);
+      if (change === "version") request.mockResolvedValueOnce({ ...next, version: "b" });
+      else if (change === "failure") request.mockRejectedValueOnce(new Error("interrupted"));
+      else if (change === "short page") request.mockResolvedValueOnce({ ...next, items: [] });
+      else request.mockResolvedValueOnce(next);
+      await modal.get('[data-testid="unlinked-next"]').trigger("click");
+      await flushPromises();
+      expect(request).toHaveBeenLastCalledWith("document.unlinkedRecordsRequested",
+        expect.objectContaining({ offset: 50, limit: 50, recordScope: recordSource.scope }));
+      if (["different row", "session", "exit", "labels", "summary"].includes(change)) {
+        expect(rows()).toHaveLength(1);
+        expect(rows()[0]!.text()).toContain("50");
+        let release!: (value: unknown) => void;
+        request.mockReturnValueOnce(new Promise(resolve => { release = resolve; }));
+        await rows()[0]!.trigger("click");
+        if (change === "session") await wrapper.setProps({ workspaceScope: "scope:2" });
+        if (change === "labels") await wrapper.setProps({ resolveRecordLabels: () => [] });
+        if (change === "summary") {
+          store.beginLoad({ clearPage: true });
+          store.setPage([], null, 10, false, false, { ...summary, version: "b" });
+        }
+        if (change === "exit") await wrapper.get('[data-testid="file-record-exit"]').trigger("click");
+        release(change === "different row" ? { ...next, items: [item(75)] } : next);
+        await flushPromises();
+      }
+      if (change !== "session" && change !== "exit") {
+        expect(rows()).toHaveLength(0);
+        expect(modal.get('[role="alert"]').text()).toContain("刷新");
+        await modal.get('[data-testid="unlinked-refresh"]').trigger("click");
+        expect(wrapper.emitted("intent")?.at(-1)?.[0]).toMatchObject({ query: { recordScope: recordSource.scope } });
+        expect(store.listPhase).toBe("loading");
+      }
+      expect(wrapper.emitted("locateUnlinked")).toBeUndefined();
+      wrapper.unmount();
+    },
+  );
+
   it("starts a table result across folders, keeps its totals apart from file search and exits explicitly", async () => {
     const store = useDocumentWorkspaceStore();
     store.setQuery("previous-file.txt");
@@ -374,7 +533,7 @@ describe("FileWorkspaceView", () => {
     }));
     expect(store.query).toBe("");
     expect(wrapper.find('[data-testid="file-reference-filter"]').exists()).toBe(false);
-    const summary = { matchedRecords: 4, linkedRecords: 3, documentCount: 5 };
+    const summary = { matchedRecords: 4, linkedRecords: 3, documentCount: 5, version: "set-a" };
     store.setPage([], null, 9, false, false, summary);
     await flushPromises();
     const banner = () => wrapper.get('[data-testid="file-record-source"]');
@@ -424,7 +583,7 @@ describe("FileWorkspaceView", () => {
       });
       receive({ data: { type: "document.listLoaded", requestId: lists().at(-1)![0].requestId, payload: {
         entries: [file], topologyRevision: 1, nextCursor: null,
-        recordSummary: { matchedRecords: 4, linkedRecords: 1, documentCount: 1 },
+        recordSummary: { matchedRecords: 4, linkedRecords: 1, documentCount: 1, version: "set-a" },
       } } });
       await vi.advanceTimersByTimeAsync(0);
       return file;
@@ -519,6 +678,31 @@ describe("FileWorkspaceView", () => {
       expect(store).toMatchObject({ entries: [], recordSummary: null, renewingGrants: false, listPending: false });
       expect(Object.values(store.documentLabels)).toEqual(mode === "scheduled" ? ["交接.txt"] : []);
     } finally { close(); }
+  });
+
+  it.each(["resume", "resumeList"] as const)("never reuses saved label fields without a current table view (%s)", async path => {
+    const settings = {
+      folder: "A", query: "", filters: [], logic: "and" as const, filtersOpen: false, compact: true, recordSource,
+      recordVersion: "old",
+    };
+    const wrapper = mount(FileWorkspaceView, { props: {
+      workspaceScope: "scope:1", ...(path === "resume" ? { resume: settings } : { resumeList: settings }),
+    } });
+    const store = useDocumentWorkspaceStore();
+    const summary = { matchedRecords: 4, linkedRecords: 3, documentCount: 5, version: "same" };
+    const request = vi.spyOn(useHostBridge(), "request").mockResolvedValue({
+      tableId: "cases", matchedRecords: 4, linkedRecords: 3, offset: 0, version: "same",
+      items: [{ recordId: "only-key", title: null, summary: null }],
+    });
+    store.setPage([], null, 9, false, false, summary);
+    await flushPromises();
+    await wrapper.get('[data-testid="file-record-gaps"]').trigger("click");
+    await flushPromises();
+    expect(request).toHaveBeenCalledWith("document.unlinkedRecordsRequested", {
+      recordScope: recordSource.scope, labelFields: [], offset: 0, limit: 50,
+    });
+    expect(document.querySelector('[data-testid="unlinked-record"]')?.textContent).toContain("only-key");
+    wrapper.unmount();
   });
 
   it("restores a scope only on a deliberate return within the same workspace", async () => {

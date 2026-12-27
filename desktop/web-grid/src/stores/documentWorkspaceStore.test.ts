@@ -38,7 +38,7 @@ describe("documentWorkspaceStore", () => {
 
   it("holds business counts only for the current complete scoped page", () => {
     const store = useDocumentWorkspaceStore();
-    const summary = { matchedRecords: 501, linkedRecords: 1, documentCount: 2 };
+    const summary = { matchedRecords: 501, linkedRecords: 1, documentCount: 2, version: "set-1" };
     store.setPage(entries.slice(0, 1), "more", 7, false, false, summary);
     expect(store.recordSummary).toEqual(summary);
     store.beginLoad({ clearPage: true });

@@ -252,7 +252,7 @@ describe("document workspace bridge integration", () => {
       }),
       limit: 1,
     });
-    const recordSummary = { matchedRecords: 5, linkedRecords: 3, documentCount: 2 };
+    const recordSummary = { matchedRecords: 5, linkedRecords: 3, documentCount: 2, version: "old" };
     const first = { topologyRevision: 1, entries: [entry()], nextCursor: "more", recordSummary };
     const other = entry({ documentId: "33333333-3333-4333-8333-333333333333", entryHandle: "other" });
     const second = { ...first, entries: [other], nextCursor: null };
@@ -267,6 +267,18 @@ describe("document workspace bridge integration", () => {
         list: (query = scopedQuery()) => documents.list({ kind: "global" }, query),
       };
     }
+
+    it.each([undefined, "", "   ", 1])("rejects scoped files without a usable version (%s)", async version => {
+      const legacy = { matchedRecords: 5, linkedRecords: 3, documentCount: 2 };
+      const request = vi.fn().mockResolvedValue({
+        ...first, recordSummary: version === undefined ? legacy : { ...legacy, version },
+      });
+      const { store, list } = setup(request);
+      list();
+      await flushPromises();
+      expect(store).toMatchObject({ listPhase: "failed", entries: [], recordSummary: null, nextCursor: null });
+      expect(request).toHaveBeenCalledTimes(1);
+    });
 
     it("refreshes a keyword-only scope on runtimes without numeric token support", async () => {
       const native = JSON;
@@ -364,6 +376,7 @@ describe("document workspace bridge integration", () => {
       { failure: "stale cursor", query: scopedQuery(undefined, "expired") },
       { failure: "missing summary", patch: { recordSummary: undefined } },
       { failure: "changed scope counts", patch: { recordSummary: { ...recordSummary, linkedRecords: 2 } } },
+      { failure: "equal counts but changed version", patch: { recordSummary: { ...recordSummary, version: "new" } } },
       { failure: "changed topology", patch: { topologyRevision: 2 } },
       { failure: "duplicate document", patch: { entries: [entry({ entryHandle: "duplicate" })] } },
       { failure: "cursor beyond total", patch: { nextCursor: "extra" } },

@@ -3,9 +3,10 @@ import { computed, nextTick, onBeforeMount, onBeforeUnmount, ref, shallowRef, wa
 import type { RecordFileSource } from "@/content/recordFileSource";
 import type { FilterLookup } from "@/content/recordFilterLabel";
 import RecordFilterLabel from "@/components/files/RecordFilterLabel.vue";
-import type { FileListSettings, FileReferenceOrigin, ReferencePageAnchor } from "@/content/documentReferenceNavigation";
+import type { FileListSettings, FileReferenceOrigin, RecordResultsOrigin, ReferencePageAnchor } from "@/content/documentReferenceNavigation";
 import { NAlert, NButton, NIcon, NInput, NModal, NSelect } from "naive-ui";
 import { FileQuestion, FilePlus2, Files, History, ListFilter, Pin, RefreshCw, Search } from "@lucide/vue";
+import UnlinkedRecordDialog from "@/components/files/UnlinkedRecordDialog.vue";
 import DocumentList from "@/components/files/DocumentList.vue";
 import InlineDocumentPreview from "@/components/files/InlineDocumentPreview.vue";
 import PendingFileChangeCard from "@/components/files/PendingFileChangeCard.vue";
@@ -40,12 +41,13 @@ const props = withDefaults(defineProps<{
   scope?: DocumentWorkspaceScope;
   locatingFile?: boolean;
   historyReadFailed?: boolean;
-  resume?: FileReferenceOrigin | null;
+  resume?: FileReferenceOrigin | RecordResultsOrigin | null;
   resumeList?: FileListSettings;
   recordSource?: RecordFileSource | null;
   filterLookup?: FilterLookup;
   returnPending?: boolean;
   returnError?: string | null;
+  resolveRecordLabels?: (source: RecordFileSource) => readonly string[];
   confirmedDocumentId?: string | null;
   sourceRevisionId?: string | null;
   requestedRevisionId?: string | null;
@@ -69,6 +71,7 @@ const emit = defineEmits<{
   chooseRecord: [origin: FileReferenceOrigin];
   resumeConsumed: [];
   returnToResults: [source: RecordFileSource];
+  locateUnlinked: [recordId: string, origin: RecordResultsOrigin];
   locateSourceFile: [origin: FileReferenceOrigin];
   locateMaterial: [documentId: string, revisionId: string];
   locatePath: [item: FilePathChange];
@@ -109,10 +112,19 @@ watch([pendingChangesOpen, () => protection.pendingRefresh], ([open, phase]) => 
 const dropDepth = ref(0);
 const dropActive = ref(false);
 const dropFeedback = ref(false);
-const resume = props.resume?.page.workspaceScope === props.workspaceScope ? props.resume : null;
-const listSettings = resume ?? props.resumeList;
+const resume = props.resume && "page" in props.resume && props.resume.page.workspaceScope === props.workspaceScope
+  ? props.resume : null;
+const listSettings = props.resume && !("page" in props.resume) && props.resume.recordSource.workspaceScope === props.workspaceScope
+  ? props.resume : resume ?? props.resumeList;
 const source = listSettings ? listSettings.recordSource : props.recordSource;
-const recordSource = shallowRef(source?.workspaceScope === props.workspaceScope ? source : null);
+const activeSource = shallowRef(source?.workspaceScope === props.workspaceScope ? source : null);
+const recordSource = computed(() => {
+  const batch = activeSource.value;
+  if (!batch) return null;
+  // Restoring the predicate does not restore permission to use the old labels.
+  const labelFields = props.resolveRecordLabels?.(batch) ?? (listSettings ? [] : batch.labelFields);
+  return { ...batch, labelFields };
+});
 watch([recordSource, () => store.entries, () => store.renewingGrants], ([batch, entries, renewing], [previous]) => {
   menu.value = null;
   if (!previous) return;
@@ -139,7 +151,7 @@ const emptyResultTitle = computed(() => {
   return t("files.results.noVisible");
 });
 function exitRecordScope(): void {
-  recordSource.value = null;
+  activeSource.value = null;
   store.beginLoad({ clearPage: true });
   requestList();
 }
@@ -176,7 +188,9 @@ function dragDivider(event: PointerEvent): void {
 // controls intact, but never apply their hidden destination to a located file.
 const materialTarget = ref<{ documentId: string; revisionId: string } | null>(null);
 const locatingMaterial = computed(() => materialTarget.value !== null);
-const visibleRecordSource = computed(() => props.locatingFile || locatingMaterial.value ? null : recordSource.value);
+// Returning to a confirmed query is tied to the original browser batch.
+// A preset save can refresh visible label fields while that return is pending.
+const visibleRecordSource = computed(() => props.locatingFile || locatingMaterial.value ? null : activeSource.value);
 // A pending exact lookup owns the retry, but only its successful selection
 // can restore the reference page, including after a browser-page miss.
 const confirmedReturnPage = computed(() => {
@@ -332,6 +346,7 @@ function currentQuery(cursor: string | null = null): DocumentListQuery {
 
 function requestList(reason?: "retry"): void {
   if (locatingMaterial.value) return;
+  gaps.value = null;
   retireReturn();
   if (props.locatingFile) return exitLocation();
   loadBrowserPage(reason === "retry");
@@ -465,6 +480,29 @@ defineExpose({ browserSettings, visibleRecordSource });
 const canChooseRecord = computed(() => store.singleSelectedEntry === locatedEntry.value && store.phase === "ready"
   && !store.renewingGrants && locatedEntry.value?.status === "active");
 
+const gaps = ref<"open" | "changed" | null>(null);
+watch([
+  activeSource, () => recordSource.value?.labelFields?.[0], () => recordSource.value?.labelFields?.[1],
+  () => store.recordSummary, () => store.listPhase, () => store.renewingGrants,
+], () => {
+  // Retire the old rows immediately, but keep an explanation and a way
+  // back when the file list or the record labels change during a click.
+  if (gaps.value) gaps.value = activeSource.value ? "changed" : null;
+}, { flush: "sync" });
+
+function refreshGaps(): void {
+  gaps.value = null;
+  if (!store.listPending) requestList();
+}
+
+function openUnlinked(recordId: string): void {
+  const recordVersion = store.recordSummary?.version;
+  if (gaps.value !== "open" || !recordSource.value || !recordTotals.value || !recordVersion?.trim() ||
+    recordSource.value.workspaceScope !== props.workspaceScope) return;
+  gaps.value = null;
+  emit("locateUnlinked", recordId, { ...browserSettings(), recordSource: recordSource.value, recordVersion });
+}
+
 function fileOrigin(page: ReferencePageAnchor): FileReferenceOrigin | null {
   if (page.workspaceScope !== props.workspaceScope || page.documentId !== locatedEntry.value?.documentId) return null;
   const location = props.confirmedDocumentId === page.documentId
@@ -510,7 +548,7 @@ watch(() => props.workspaceScope, () => {
   retireReturn();
   if (recordSource.value) {
     cancelPendingQuery();
-    recordSource.value = null;
+    activeSource.value = null;
     store.retirePage();
   }
 }, { flush: "sync" });
@@ -774,6 +812,12 @@ watch(
         <div v-if="returnError" role="alert">{{ t("files.results.unsavedView", { error: returnError }) }}</div>
       </div>
       <div class="record-source-actions">
+        <NButton v-if="recordTotals && store.recordSummary && store.recordSummary.matchedRecords > store.recordSummary.linkedRecords"
+          size="small" data-testid="file-record-gaps" :disabled="queryTimer !== null" @click="gaps = 'open'">
+          {{ t("files.results.showUnlinked") }}
+        </NButton>
+        <UnlinkedRecordDialog v-if="gaps && recordSource" :source="recordSource" :summary="gaps === 'open' ? store.recordSummary : null"
+          @close="gaps = null" @refresh="refreshGaps" @locate="openUnlinked" />
         <NButton size="small" type="primary" secondary data-testid="file-record-return"
           :disabled="returnPending" @click="emit('returnToResults', visibleRecordSource)">
           {{ t(returnPending ? "files.results.viewPending" : returnError ? "files.results.retryReturn" : "files.results.back") }}
@@ -1156,7 +1200,7 @@ watch(
   font-size: 14px; max-width: 50%; flex-shrink: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .record-source-details small { color: var(--vt-fg-muted); font-size: inherit; }
-.record-source-actions { display: flex; align-items: center; gap: 6px; margin-left: auto; }
+.record-source-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-left: auto; }
 .file-workspace { display: flex; flex-direction: column; height: 100%; min-width: 0; background: var(--vt-bg); }
 .file-toolbar { display: flex; flex-wrap: wrap; flex: 0 0 auto; align-items: center; gap: 10px 16px; padding: 12px 16px; border-bottom: 1px solid var(--vt-border); background: var(--vt-bg); }
 .file-search { flex: 1 1 130px; min-width: 100px; }

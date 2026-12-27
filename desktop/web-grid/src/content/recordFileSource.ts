@@ -8,6 +8,7 @@ export interface RecordFileSource {
   readonly presetId?: string | null;
   readonly fields: readonly ColumnSchema[];
   readonly scope: RecordDocumentScope;
+  readonly labelFields?: readonly string[];
   readonly ordering?: Pick<TableQuery, "sorts" | "groups" | "summaries">;
 }
 
@@ -40,11 +41,24 @@ function sameFilters(
   });
 }
 
+export function recordLabelFields(columns: readonly ColumnSchema[], visibleFields: readonly string[]): string[] {
+  const byName = new Map(columns.map(column => [column.name, column]));
+  const labelFields: string[] = [];
+  for (const name of visibleFields) {
+    const column = byName.get(name);
+    if (column?.kind === "scalar" && column.dataType === "text" && column.fieldId
+      && !labelFields.includes(column.fieldId)) labelFields.push(column.fieldId);
+    if (labelFields.length === 2) break;
+  }
+  return labelFields;
+}
+
 // Never substitute an older window or an in-flight search for the visible
 // controls. Keep the authored expressions, including groups and typed values.
 export function recordFileSource(
   workspaceScope: string, tableId: string, title: string, columns: readonly ColumnSchema[],
   query: TableQuery, snapshot: QuerySnapshot | null | undefined,
+  visibleFields: readonly string[] = [],
 ): RecordFileSource | null {
   if (snapshot?.table !== tableId) return null;
   const applied = snapshot.normalizedQuery;
@@ -60,7 +74,7 @@ export function recordFileSource(
   }
   filters.forEach(collect);
   return {
-    workspaceScope, title, fields: columns.filter(column => fields.has(column.name)),
+    workspaceScope, title, fields: columns.filter(column => fields.has(column.name)), labelFields: recordLabelFields(columns, visibleFields),
     scope: { tableId, keyword, filters: cloneGridQuery(filters) },
     ordering: cloneGridQuery({ sorts: query.sorts, groups: query.groups, summaries: query.summaries }),
   };

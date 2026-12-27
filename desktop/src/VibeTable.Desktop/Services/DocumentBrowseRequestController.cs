@@ -37,6 +37,8 @@ public sealed class DocumentBrowseRequestController
     public static bool Handles(string requestType)
         => requestType is
             "document.listRequested" or
+            "document.unlinkedRecordsRequested" or
+            "document.recordSelectionVersionRequested" or
             "document.transferRequested" or
             "document.openRequested" or
             "document.revealRequested" or
@@ -79,6 +81,12 @@ public sealed class DocumentBrowseRequestController
         => request.Type switch
         {
             "document.listRequested" => ListAsync(request),
+            "document.unlinkedRecordsRequested" => ReadRecordSelectionAsync<UnlinkedRecordQuery>(
+                request, "document.unlinkedRecordsLoaded", static query => query.IsValid(),
+                static (documents, query, scope) => documents.ReadUnlinkedRecordsAsync(query, scope, CancellationToken.None)),
+            "document.recordSelectionVersionRequested" => ReadRecordSelectionAsync<DocumentRecordScopeInput>(
+                request, "document.recordSelectionVersionLoaded", static query => query.IsValid(),
+                static (documents, query, scope) => documents.ReadRecordSelectionVersionAsync(query, scope, CancellationToken.None)),
             "document.transferRequested" => TransferAsync(request),
             "document.openRequested" => RunActionAsync(request, "open"),
             "document.revealRequested" => RunActionAsync(request, "reveal"),
@@ -100,6 +108,47 @@ public sealed class DocumentBrowseRequestController
                 "DOCUMENT_RELINK_NOT_READY"),
             _ => RejectAsync(request, "文档请求类型无效。", "UNKNOWN_TYPE"),
         };
+
+    private async Task ReadRecordSelectionAsync<T>(
+        RoutedWebRequest request,
+        string responseType,
+        Func<T, bool> validate,
+        Func<WorkspaceDocumentOsAdapter, T, WorkspaceWireScope?, Task<JsonElement>> read) where T : class
+    {
+        WorkspaceGeneration? workspace = RequireWorkspaceGeneration(request);
+        if (workspace is null)
+            return;
+        T query;
+        try
+        {
+            query = request.Payload.Deserialize<T>(
+                new JsonSerializerOptions { AllowDuplicateProperties = false }) ?? throw new JsonException();
+            if (!validate(query))
+                throw new JsonException();
+        }
+        catch (JsonException)
+        {
+            Reject(request, "记录范围或分页参数无效。", "FILE_QUERY_INVALID");
+            return;
+        }
+
+        try
+        {
+            var documents = workspace.Documents!;
+            JsonElement result = await read(documents, query, request.Scope).ConfigureAwait(false);
+            if (CurrentWorkspaceGeneration().Generation != workspace.Generation ||
+                !documents.MatchesScope(request.Scope))
+            {
+                Reject(request, "工作区会话已切换，请刷新后重试。", "DOCUMENT_SESSION_STALE");
+                return;
+            }
+            _reply.PostResponse(responseType, request.RequestId, result);
+        }
+        catch (Exception exception)
+        {
+            PostFailure(request, exception, "DOCUMENT_LIST_FAILED");
+        }
+    }
 
     private async Task ListAsync(RoutedWebRequest request)
     {

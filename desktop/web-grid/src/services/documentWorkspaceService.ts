@@ -111,7 +111,7 @@ export function createDocumentWorkspaceService(
   };
 }
 
-function affectsRecordScope(scope: RecordDocumentScope, tableId: string, schema: SchemaSnapshot | null): boolean {
+export function affectsRecordScope(scope: RecordDocumentScope, tableId: string, schema: SchemaSnapshot | null): boolean {
   // Link notifications carry link IDs, not the source table or the affected rows.
   if (tableId === scope.tableId || tableId === "metadata:record_document_links") return true;
   if (tableId.startsWith("metadata:")) return false;
@@ -239,7 +239,7 @@ export function useDocumentWorkspaceService(): {
         // last page can legitimately stop short of the document count.
         const count = previous.length + entries.length + payload.entries.length;
         const current = payload.recordSummary;
-        if ((summary && (summary.matchedRecords !== current.matchedRecords
+        if ((summary && (summary.version !== current.version || summary.matchedRecords !== current.matchedRecords
           || summary.linkedRecords !== current.linkedRecords || summary.documentCount !== current.documentCount))
           || count > current.documentCount
           || (payload.nextCursor && (count === current.documentCount || payload.nextCursor === query.cursor))

@@ -8,6 +8,21 @@ describe("record file sources", () => {
     databaseId: "db", snapshotId: "page", digest: "digest", schemaRevision: "v3",
     dataRevision: 20, table: "records", normalizedQuery: {},
   };
+  it("only suggests visible readable field IDs in display order", () => {
+    const text = { title: "项目", dataType: "text" as const, editable: true, nullable: true, kind: "scalar" as const };
+    const columns = [
+      { ...text, name: "hidden", fieldId: "secret" },
+      { ...text, name: "computed", fieldId: "auto", kind: "lookup" as const },
+      { ...text, name: "description", fieldId: "third" },
+      { ...text, name: "project", fieldId: "topic" },
+      { ...text, name: "owner", fieldId: "person" },
+    ];
+    const source = recordFileSource("db:1", "records", "Records", columns, {}, base,
+      ["computed", "owner", "project", "description"]);
+    expect(source?.labelFields).toEqual(["person", "topic"]);
+    expect(recordFileSource("db:1", "records", "Records", columns, {}, base, [])?.labelFields).toEqual([]);
+  });
+
   it("matches nested group defaults and snapshots all matching records, never just a page", () => {
     const values = [0, 1];
     const sorts = [{ field: "amount", direction: "desc" as const }];

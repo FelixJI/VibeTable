@@ -253,6 +253,17 @@ func TestRecordDocumentScopeRejectsUnboundedOrAmbiguousRequests(t *testing.T) {
 	valid := `,"recordScope":{"tableId":"records","keyword":"","filters":[]}`
 	for index, tc := range []struct{ method, params string }{
 		{"fileHistory.queryDocuments", base + valid + "}"},
+		{"fileHistory.readRecordSelectionVersion", `{"tableId":"records","keyword":"","filters":[],"limit":50}`},
+		{"fileHistory.readRecordSelectionVersion", `{"tableId":"records","keyword":"","filters":null}`},
+		{"fileHistory.readRecordSelectionVersion", `{"tableId":"records","keyword":"","filters":[],"tableId":"other"}`},
+		{"fileHistory.queryUnlinkedRecords", `{"offset":0,"limit":50,"labelFields":[]}`},
+		{"fileHistory.queryUnlinkedRecords", `{"offset":0,"limit":101,"labelFields":[]` + valid + "}"},
+		{"fileHistory.queryUnlinkedRecords", `{"offset":0,"limit":50,"labelFields":["same","same"]` + valid + "}"},
+		{"fileHistory.queryUnlinkedRecords", `{"offset":0,"limit":50,"labelFields":["x"],"folder":null` + valid + "}"},
+		{"fileHistory.queryUnlinkedRecords", `{"offset":0,"limit":50,"labelFields":[]` + valid + valid + "}"},
+		{"fileHistory.queryUnlinkedRecords", `{"offset":0,"labelFields":[]` + valid + "}"},
+		{"fileHistory.queryUnlinkedRecords", `{"limit":50,"labelFields":[]` + valid + "}"},
+		{"fileHistory.queryUnlinkedRecords", `{"offset":0,"limit":50,"labelFields":null` + valid + "}"},
 		{"fileHistory.queryRecordDocuments", base + "}"},
 		{"fileHistory.queryRecordDocuments", base + `,"recordScope":null}`},
 		{"fileHistory.queryRecordDocuments", base + `,"recordScope":{"tableId":"records","filters":[]}}`},
@@ -277,19 +288,39 @@ func (pair savedReferencePair) verifyReferenceFilter(t *testing.T, runtime *Runt
 	// Two records in this table share an original and one has two roles.
 	// The third record in a different table and the other group members
 	// cannot expand this table's scope.
+	scope, err := json.Marshal(map[string]any{"tableId": pair.table, "keyword": "", "filters": []json.RawMessage{}})
+	requireSnapshotRestore(t, err)
 	raw, err := json.Marshal(map[string]any{
 		"logic": "and", "limit": 10,
-		"recordScope": map[string]any{"tableId": pair.table, "keyword": "", "filters": []json.RawMessage{}},
+		"recordScope": json.RawMessage(scope),
 	})
 	requireSnapshotRestore(t, err)
 	result, err := runtime.queryRecordDocuments(t.Context(), nil, raw)
 	requireSnapshotRestore(t, err)
 	scoped := result.(filehistory.DocumentQueryResult)
-	if scoped.RecordSummary == nil || *scoped.RecordSummary != (filehistory.RecordDocumentSummary{MatchedRecords: 2, LinkedRecords: 2, DocumentCount: 1}) {
-		t.Fatalf("restored table summary: %+v", scoped.RecordSummary)
-	}
 	if len(scoped.Documents) != 1 || scoped.Documents[0].DocumentID != pair.document {
 		t.Fatalf("restored table's distinct originals: %+v", scoped)
+	}
+	gaps, err := json.Marshal(map[string]any{
+		"labelFields": []string{}, "offset": 0, "limit": 50,
+		"recordScope": json.RawMessage(scope),
+	})
+	requireSnapshotRestore(t, err)
+	result, err = runtime.queryUnlinkedRecords(t.Context(), nil, gaps)
+	requireSnapshotRestore(t, err)
+	page := result.(metadata.UnlinkedRecords)
+	if page.MatchedRecords != 2 || page.LinkedRecords != 2 || page.Items == nil || len(page.Items) != 0 || page.Version == "" {
+		t.Fatalf("linked records shown as unlinked after restore: %+v", page)
+	}
+	expected := filehistory.RecordDocumentSummary{MatchedRecords: 2, LinkedRecords: 2, DocumentCount: 1, Version: page.Version}
+	if scoped.RecordSummary == nil || *scoped.RecordSummary != expected {
+		t.Fatalf("restored table summary: %+v", scoped.RecordSummary)
+	}
+
+	observed, err := runtime.readRecordSelectionVersion(t.Context(), nil, scope)
+	requireSnapshotRestore(t, err)
+	if version := observed.(map[string]string); len(version) != 2 || version["tableId"] != pair.table || version["version"] != page.Version {
+		t.Fatalf("restored selection version: %+v", observed)
 	}
 
 	var ids []string

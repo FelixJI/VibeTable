@@ -51,9 +51,10 @@ type RecordQueryVersion struct {
 }
 
 type RecordDocumentSummary struct {
-	MatchedRecords int64 `json:"matchedRecords"`
-	LinkedRecords  int64 `json:"linkedRecords"`
-	DocumentCount  int   `json:"documentCount"`
+	MatchedRecords int64  `json:"matchedRecords"`
+	LinkedRecords  int64  `json:"linkedRecords"`
+	DocumentCount  int    `json:"documentCount"`
+	Version        string `json:"version"`
 }
 
 type DocumentQueryRequest struct {
@@ -180,7 +181,8 @@ func (service *Service) QueryDocumentsWithReferences(
 			return DocumentQueryResult{}, err
 		}
 		if references.Linked == nil || references.Revision < 0 ||
-			scoped != (references.Summary != nil) || (scoped && references.RecordVersion.Schema == "") {
+			scoped != (references.Summary != nil) ||
+			(scoped && (references.RecordVersion.Schema == "" || strings.TrimSpace(references.Summary.Version) == "")) {
 			return DocumentQueryResult{}, ErrDocumentReferencesUnavailable
 		}
 		if after != nil && (cursor.ReferenceRevision != references.Revision ||

@@ -223,6 +223,17 @@ def file_document_page() -> CatalogObject:
     }
 
 
+def record_scope() -> CatalogObject:
+    return {
+        "tableId": ContractValue("projects", {"type": "string", "minLength": 1}),
+        "keyword": "",
+        "filters": ContractValue(
+            [{"field": "status", "operator": "eq", "value": "active"}],
+            record_filters(),
+        ),
+    }
+
+
 def record_filters(depth: int = 0) -> JsonObject:
     # The table compiler accepts a root predicate and up to three nested groups.
     logic: JsonObject = {"type": "string", "enum": ["AND", "OR"]}
@@ -1877,14 +1888,7 @@ RPC_REGISTRY: tuple[Rpc, ...] = (
         {
             **file_document_query(),
             "referenceState": None,
-            "recordScope": {
-                "tableId": ContractValue("projects", {"type": "string", "minLength": 1}),
-                "keyword": "",
-                "filters": ContractValue(
-                    [{"field": "status", "operator": "eq", "value": "active"}],
-                    record_filters(),
-                ),
-            },
+            "recordScope": record_scope(),
         },
         {
             **file_document_page(),
@@ -1892,7 +1896,52 @@ RPC_REGISTRY: tuple[Rpc, ...] = (
                 "matchedRecords": nonnegative_integer(4),
                 "linkedRecords": nonnegative_integer(3),
                 "documentCount": nonnegative_integer(1),
+                "version": ContractValue("view-1", {"type": "string", "minLength": 1}),
             },
+        },
+    ),
+    Rpc(
+        "fileHistory.queryUnlinkedRecords",
+        "workspace",
+        "QueryUnlinkedRecordsParams",
+        "UnlinkedRecordsResult",
+        {
+            "recordScope": record_scope(),
+            "labelFields": ContractValue(
+                ["owner", "project"],
+                {
+                    "type": "array",
+                    "items": {"type": "string", "minLength": 1},
+                    "maxItems": 2,
+                },
+            ),
+            "offset": ContractValue(0, {"type": "integer", "minimum": 0, "maximum": 2147483647}),
+            "limit": ContractValue(50, {"type": "integer", "minimum": 1, "maximum": 100}),
+        },
+        {
+            "tableId": "projects",
+            "offset": nonnegative_integer(),
+            "matchedRecords": nonnegative_integer(4),
+            "linkedRecords": nonnegative_integer(3),
+            "version": ContractValue("view-1", {"type": "string", "minLength": 1}),
+            "items": typed_array(
+                {
+                    "recordId": "record-4",
+                    "title": nullable_string("Li"),
+                    "summary": nullable_string("Handover"),
+                }
+            ),
+        },
+    ),
+    Rpc(
+        "fileHistory.readRecordSelectionVersion",
+        "workspace",
+        "RecordDocumentScope",
+        "RecordSelectionVersionResult",
+        record_scope(),
+        {
+            "tableId": ContractValue("projects", {"type": "string", "minLength": 1}),
+            "version": ContractValue("view-1", {"type": "string", "minLength": 1}),
         },
     ),
 )

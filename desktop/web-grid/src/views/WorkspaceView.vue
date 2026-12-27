@@ -21,8 +21,9 @@
  */
 import { computed, onBeforeUnmount, onMounted, provide, ref, shallowRef, watch } from "vue";
 import type { FilePathChange } from "@/contracts/workspaceV2Bridge";
-import { recordFileSource, type RecordFileSource } from "@/content/recordFileSource";
-import type { FileListSettings, FileReferenceOrigin, SourceDocument } from "@/content/documentReferenceNavigation";
+import { recordFileSource, recordLabelFields, type RecordFileSource } from "@/content/recordFileSource";
+import type { FileListSettings, FileReferenceOrigin, RecordResultsOrigin, SourceDocument } from "@/content/documentReferenceNavigation";
+import { parseRecordSelectionVersion } from "@/contracts/documentListPage";
 import type { RecordDocumentLinkSnapshot } from "@/contracts/generated/workbench";
 import { useMessage } from "naive-ui";
 import { NButton, NDropdown, NIcon, NModal } from "naive-ui";
@@ -77,7 +78,7 @@ import ConflictCenterView from "@/views/ConflictCenterView.vue";
 import RevisionHistoryDrawer from "@/components/history/RevisionHistoryDrawer.vue";
 import ManagedAttachmentCell from "@/components/attachments/ManagedAttachmentCell.vue";
 import JsonValueEditor from "@/components/editors/JsonValueEditor.vue";
-import { useDocumentWorkspaceService } from "@/services/documentWorkspaceService";
+import { affectsRecordScope, useDocumentWorkspaceService } from "@/services/documentWorkspaceService";
 import { usePresetVersionService } from "@/services/presetVersionService";
 import { useHostBridge } from "@/services/bridgeContext";
 import { useWorkspaceService } from "@/services/workspaceService";
@@ -759,8 +760,9 @@ function reportStructuredDialogError(error: unknown): void {
 
 const referenceQueryReady = ref(false);
 const referenceGridTable = ref<string | null>(null);
-const sourceFile = shallowRef<{ recordId: string; origin: FileReferenceOrigin } | null>(null);
-const fileResume = shallowRef<FileReferenceOrigin | null>(null);
+type FileReturn = FileReferenceOrigin | RecordResultsOrigin;
+const sourceFile = shallowRef<{ recordId: string; origin: FileReturn } | null>(null);
+const fileResume = shallowRef<FileReturn | null>(null);
 const fileBrowser = ref<InstanceType<typeof FileWorkspaceView> | null>(null);
 const pausedBrowser = shallowRef<{ scope: string; settings: FileListSettings }>();
 const fileLink = shallowRef<{
@@ -772,7 +774,13 @@ const canLinkFromFile = computed(() => !workspaceSession.enabled
   || (!workspaceSession.isTransitioning && (workspaceSession.writable || workspaceSession.provisional)));
 // The requested record can differ from the temporary page still on screen.
 type DisplacedPage = { rowKey: string } | { unconfirmedPage: number };
-const referenceRead = shallowRef<{ itemId: string; displaced?: DisplacedPage; withdrawing: boolean } | null>(null);
+interface ReferenceRead {
+  itemId: string;
+  displaced?: DisplacedPage;
+  withdrawing: boolean;
+  unlinked?: RecordResultsOrigin;
+}
+const referenceRead = shallowRef<ReferenceRead | null>(null);
 const referenceRestore = shallowRef<{
   restoreFrom: DisplacedPage;
   pending: boolean;
@@ -1119,8 +1127,43 @@ const resultFiles = computed(() => {
   const page = tableStore.pages[0];
   if (page?.table !== table || displacedPage()) return null;
   return recordFileSource(scope, table, collectionLabelOf(table) ?? table, tableStore.schema ?? [],
-    viewQuery.toQuery(), page.querySnapshot);
+    viewQuery.toQuery(), page.querySnapshot, viewQuery.visibleFields);
 });
+// Keep only the source view's field IDs for this trip. A shared document can
+// lead to another table, whose columns cannot describe the original results.
+const awayLabels = shallowRef<{
+  scope: RecordFileSource["scope"];
+  schemaRevision: string;
+  fields: readonly string[];
+}>();
+function currentRecordLabels(source: RecordFileSource): readonly string[] {
+  const table = source.scope.tableId;
+  if (recordLinkScope.value !== source.workspaceScope
+    || !workspace.collections.some(item => item.collection === table)) return [];
+  if (workspace.currentTable !== table) {
+    const saved = awayLabels.value;
+    return saved?.scope === source.scope ? saved.fields : [];
+  }
+  if (viewQuery.collection !== table || !tableStore.datasetReady || tableStore.pages[0]?.table !== table
+    || presetViewController.presentationLoading.value || presetViews.error) return [];
+  return recordLabelFields(tableStore.schema ?? [], viewQuery.visibleFields);
+}
+// A user choosing a record can hide a column before switching tables.
+// Capture that change before the new table replaces the source view.
+watch(() => {
+  const source = fileLink.value?.origin.recordSource ?? sourceFile.value?.origin.recordSource;
+  if (!source || workspace.currentTable !== source.scope.tableId) return;
+  const schemaRevision = tableStore.schemaRevision;
+  return schemaRevision && source.workspaceScope === recordLinkScope.value
+    ? { scope: source.scope, schemaRevision, fields: currentRecordLabels(source) }
+    : null;
+}, labels => {
+  if (labels !== undefined) awayLabels.value = labels ?? undefined;
+}, { flush: "sync" });
+watch(() => workspace.collections, tables => {
+  const source = awayLabels.value?.scope;
+  if (source && !tables.some(item => item.collection === source.tableId)) awayLabels.value = undefined;
+}, { flush: "sync" });
 const fileResults = shallowRef<RecordFileSource | null>(null);
 function openResultFiles(): void {
   if (!resultFiles.value) return;
@@ -1432,13 +1475,14 @@ let startupWorkspaceDecisionMade = false;
 let recoveryGeneration = 0;
 let recoveryTableLookupDirty = false;
 let stopRecoveryDataInvalidation: (() => void) | null = null;
-let stopTableModificationTouch: (() => void) | null = null;
+let stopTableChanges: (() => void) | null = null;
 
 function retireRendererRecovery(): void {
   recoveryGeneration += 1;
 }
 
 function onRealtimeRecovered(): void {
+  awayLabels.value = undefined;
   // A posted recovery may arrive after local draining starts. Keep its task
   // projection in tableService, but do not start reads against a retiring
   // workspace. The next opened projection initializes the new workspace.
@@ -1529,10 +1573,16 @@ function initializeBusinessConsumers(): void {
   // This listener retires only a local in-flight recovery receipt. The table
   // service still processes normal data.changed immediately.
   stopRecoveryDataInvalidation = hostBridge.on("data.changed", retireRendererRecovery);
-  // 表说明的本地最后修改时间：每个权威 data.changed（任意表）刷新一次本地
-  // 时间戳；仅展示用，不足以作为任何写入/同步依据。
-  stopTableModificationTouch = hostBridge.on("data.changed", (payload) => {
-    if (typeof payload?.tableId === "string") ui.touchTable(payload.tableId);
+  stopTableChanges = hostBridge.on("data.changed", (payload) => {
+    const saved = awayLabels.value;
+    if (saved && payload?.tableId === saved.scope.tableId && payload.schemaRevision !== saved.schemaRevision) {
+      awayLabels.value = undefined;
+    }
+    if (typeof payload?.tableId === "string") {
+      // 本地最后修改时间仅供展示。定位失效依据是收到的变更及其影响范围。
+      ui.touchTable(payload.tableId);
+      retireChangedLocation(payload.tableId);
+    }
   });
   // Source writes reconcile through tableService/mutationService. Target-only
   // writes refresh Relation display metadata in place; a full table reload
@@ -1627,8 +1677,8 @@ onBeforeUnmount(() => {
   retireRendererRecovery();
   stopRecoveryDataInvalidation?.();
   stopRecoveryDataInvalidation = null;
-  stopTableModificationTouch?.();
-  stopTableModificationTouch = null;
+  stopTableChanges?.();
+  stopTableChanges = null;
   stopPluginChrome();
   unregisterWorkspaceEpochReset();
   mutationService.dispose();
@@ -1744,6 +1794,16 @@ const workspaceSearchNavigation = createWorkspaceSearchNavigation({
   reportInvalid: () => message.error(t("workspaceSearch.open.invalid")),
 });
 
+function retireChangedLocation(tableId: string): void {
+  // The store can have accepted the page while the grid is still replacing
+  // data or scrolling. Returning to Files retires that navigation synchronously.
+  const origin = referenceRead.value?.unlinked;
+  if (!origin || sourceFile.value?.origin !== origin || !lookupProvenance.isLocatingRecord()) return;
+  if (!affectsRecordScope(origin.recordSource.scope, tableId, relationLookup.schema)) return;
+  message.warning(t("files.results.changed"));
+  resumeFile(origin);
+}
+
 async function readLocatedRecord(
   primaryKey: string, itemId: string, isCurrent: () => boolean, mode: "reference" | "record",
 ) {
@@ -1756,16 +1816,43 @@ async function readLocatedRecord(
   const displaced = displacedPage();
   const refreshing = displaced && "rowKey" in displaced && displaced.rowKey === itemId;
   const withdrawing = referenceRestore.value !== null || referenceRead.value?.withdrawing === true || !refreshing;
-  const read = { itemId, displaced, withdrawing };
+  const read: ReferenceRead = { itemId, displaced, withdrawing };
   referenceRead.value = read;
   referenceRestore.value = null;
   // Retire older Lookup projections before installing the raw one-record window.
   authoritativeLookups.setQueryOverride(null);
   const stillCurrent = () => referenceRead.value === read && isCurrent();
-  const result = await tableService.reloadCurrentQuery({ query, isCurrent: stillCurrent });
+  const origin = lookupProvenance.isLocatingRecord() ? sourceFile.value?.origin : null;
+  const unlinked = origin && !("page" in origin) ? origin : null;
+  let changed = false;
+  const result = await tableService.reloadCurrentQuery({
+    query, isCurrent: stillCurrent,
+    // The click receipt can be delayed while a related record or direct use
+    // changes. Revalidate the same selection after the key read, before publication.
+    beforeApply: unlinked ? async page => {
+      const { scope, workspaceScope } = unlinked.recordSource;
+      if (workspaceScope !== recordLinkScope.value || page.table !== scope.tableId) return false;
+      if (page.rows.length !== 1 || String(page.rows[0]?.rowKey) !== itemId) {
+        changed = true;
+        return false;
+      }
+      // From this point a change may overtake even a matching version reply.
+      read.unlinked = unlinked;
+      const response = await hostBridge.request("document.recordSelectionVersionRequested", scope);
+      const version = parseRecordSelectionVersion(response, scope.tableId);
+      if (!version) return false;
+      changed = version !== unlinked.recordVersion;
+      return !changed;
+    } : undefined,
+  });
   if (!stillCurrent()) return "retired" as const;
+  if (unlinked && result === "failed") {
+    message.warning(t(changed ? "files.results.changed" : "files.results.readError"));
+    resumeFile(unlinked);
+    return "retired" as const;
+  }
   if (result === "applied") {
-    referenceRead.value = { itemId, displaced: { rowKey: itemId }, withdrawing: false };
+    referenceRead.value = { ...read, displaced: { rowKey: itemId }, withdrawing: false };
     authoritativeLookups.setQueryOverride(query);
     void authoritativeLookups.refresh();
   } else if (mode === "record") {
@@ -1786,6 +1873,19 @@ function locateDocumentReference(tableId: string, recordId: string, origin?: Fil
   if (tableId !== referenceGridTable.value) clearReferenceGrid(false);
   sourceFile.value = origin ? { recordId, origin } : null;
   requestReferenceRow(tableId, recordId);
+}
+
+function locateUnlinked(recordId: string, origin: RecordResultsOrigin): void {
+  const source = origin.recordSource;
+  if (platformViewsHidden.value || ui.activeView !== "files" || source.workspaceScope !== recordLinkScope.value) return;
+  const table = source.scope.tableId;
+  if (!workspace.collections.some(item => item.collection === table)) {
+    message.warning(t("files.results.tableUnavailable"));
+    return;
+  }
+  if (table !== referenceGridTable.value) clearReferenceGrid(false);
+  sourceFile.value = { recordId, origin };
+  requestReferenceRow(table, recordId);
 }
 
 function chooseRecordForFile(origin: FileReferenceOrigin): void {
@@ -1835,17 +1935,18 @@ function locateSourceFile(origin: FileReferenceOrigin): void {
 
 function returnToSourceFile(): void {
   const origin = sourceFile.value?.origin;
-  if (!origin || origin.page.workspaceScope !== recordLinkScope.value
-    || !referenceGridTable.value || workspace.currentTable !== referenceGridTable.value) return;
+  if (!origin || !referenceGridTable.value || workspace.currentTable !== referenceGridTable.value) return;
+  const scope = "page" in origin ? origin.page.workspaceScope : origin.recordSource.workspaceScope;
+  if (scope !== recordLinkScope.value) return;
   // Leaving Tables restores the original query and keeps its export guard until it succeeds.
   resumeFile(origin);
 }
 
-function resumeFile(origin: FileReferenceOrigin): void {
+function resumeFile(origin: FileReturn): void {
   // The batch is a read against its own table. The record just visited
   // may belong to a different table sharing the same original.
   fileResume.value = origin;
-  if (origin.location) {
+  if ("page" in origin && origin.location) {
     locateSourceFile(origin);
   } else ui.navigate("files");
 }
@@ -1995,6 +2096,7 @@ watch(() => workspace.currentTable, table => {
   if (table !== referenceGridTable.value) clearReferenceGrid(false);
 }, { flush: "sync" });
 watch(recordLinkScope, (scope, previous) => {
+  awayLabels.value = undefined;
   // Preserve only the query, never entries or grants. A rejected switch can
   // visit the workspace center before the user returns to the same session.
   if (previous && workspaceSession.isTransitioning && fileBrowser.value) {
@@ -2505,7 +2607,7 @@ watch([() => ui.activeView, platformViewsHidden], ([view, hidden], [previous]) =
               <div v-if="referenceGridTable === workspace.currentTable && referenceGridTable !== null" class="reference-actions">
                 <NButton v-if="sourceFile" size="small" type="primary" secondary
                   data-testid="document-reference-return" @click="returnToSourceFile">
-                  {{ t("recordLinks.returnToFile") }}
+                  {{ "page" in sourceFile.origin ? t("recordLinks.returnToFile") : t("files.results.returnToBatch") }}
                 </NButton>
                 <NButton size="small" data-testid="document-reference-exit" :disabled="referenceRestore?.pending"
                   @click="clearReferenceGrid()">
@@ -2649,12 +2751,14 @@ watch([() => ui.activeView, platformViewsHidden], ([view, hidden], [previous]) =
           :filter-lookup="relationLookupService"
           :return-pending="resultReturnPending"
           :return-error="presetViews.dirty ? presetViews.error : null"
+          :resolve-record-labels="currentRecordLabels"
           @return-to-results="returnToResults"
           :resume-list="pausedBrowser?.scope === recordLinkScope ? pausedBrowser.settings : undefined"
           @resume-consumed="fileResume = null; pausedBrowser = undefined"
           @locate-source-file="locateSourceFile"
           :workspace-scope="recordLinkScope"
           @locate-record="locateDocumentReference"
+          @locate-unlinked="locateUnlinked"
           @choose-record="chooseRecordForFile"
           @locate-material="locateMaterial"
         @locate-path="locatePath"
