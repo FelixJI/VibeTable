@@ -555,6 +555,14 @@ func TestRepairCannotUseAnInvalidPathOrAFileAsAParent(t *testing.T) {
 }
 
 func TestConfirmedPublicationConflictPreservesExternalFiles(t *testing.T) {
+	t.Run("relink", func(t *testing.T) { checkLatePublicationConflict(t, "relink", true) })
+	t.Run("delete then repair", func(t *testing.T) { checkLatePublicationConflict(t, "delete", true) })
+	t.Run("only deleted path reappears", func(t *testing.T) { checkLatePublicationConflict(t, "delete", false) })
+	t.Run("confirm missing then repair", func(t *testing.T) { checkLatePublicationConflict(t, "confirm", true) })
+}
+
+func checkLatePublicationConflict(t *testing.T, action string, both bool) {
+	t.Helper()
 	ctx := t.Context()
 	f, root, _ := raceSetup(t)
 	first := raceSaveFormal(t, f, testDocumentOne, "first")
@@ -574,21 +582,41 @@ func TestConfirmedPublicationConflictPreservesExternalFiles(t *testing.T) {
 		Repository: f.repository, target: last.Revision.ObjectID,
 		beforeOpen: func() {
 			for _, name := range []string{"a.txt", "z.txt"} {
+				if !both && name == "z.txt" {
+					continue
+				}
 				if err := os.WriteFile(filepath.Join(root, name), []byte("external "+name), 0600); err != nil {
 					t.Fatal(err)
 				}
 			}
 		},
 	}
-	_, err = f.save(ctx, SaveRequest{Token: f.token, DocumentID: testDocumentTwo,
-		ExpectedEffectiveRevision: stringRef(last.Revision.RevisionID), Kind: RevisionFormal, Content: []byte("last")})
-	if !errors.Is(err, ErrPathConflict) || f.service.Root() != before {
-		t.Fatalf("conflicted relink: %v, root changed: %v", err, f.service.Root() != before)
+	want := ErrPathConflict
+	switch action {
+	case "confirm":
+		want = ErrPathStale
+		_, err = f.service.ConfirmMissing(ctx, f.token, first.DocumentID, stringRef(first.RevisionID), "a.txt")
+	case "delete":
+		_, err = f.service.Delete(ctx, f.token, first.DocumentID, stringRef(first.RevisionID), "a.txt")
+	case "relink":
+		_, err = f.save(ctx, SaveRequest{Token: f.token, DocumentID: testDocumentTwo,
+			ExpectedEffectiveRevision: stringRef(last.Revision.RevisionID), Kind: RevisionFormal, Content: []byte("last")})
+	default:
+		t.Fatal(action)
+	}
+	if !errors.Is(err, want) || f.service.Root() != before {
+		t.Fatalf("conflicted publication: %v, root changed: %v", err, f.service.Root() != before)
 	}
 	for _, r := range []Revision{first, last.Revision} {
 		doc, err := f.service.Inspect(r.DocumentID)
 		if err != nil || doc.EffectiveRevisionID != r.RevisionID || len(doc.Revisions) != 1 {
 			t.Fatalf("conflict changed history: %#v, %v", doc, err)
+		}
+		if !both && doc.RelativePath == "z.txt" {
+			if _, err := os.Lstat(filepath.Join(root, doc.RelativePath)); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("unexpected repair after conflict: %v", err)
+			}
+			continue
 		}
 		assertMaterializedContent(t, root, doc.RelativePath, "external "+doc.RelativePath)
 	}

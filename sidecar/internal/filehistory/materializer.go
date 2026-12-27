@@ -40,6 +40,7 @@ type materializerJournal struct {
 }
 
 type materializerOperation struct {
+	requireMissing  bool   // Precondition only. Recovery relies on Existed.
 	ExclusiveCreate bool   `json:"exclusiveCreate,omitempty"`
 	MoveFrom        string `json:"moveFrom,omitempty"`
 	Path            string `json:"path"`
@@ -289,7 +290,9 @@ func (materializer *Materializer) plan(
 		if _, exists := nextLeaves[relative]; !exists {
 			key, _ := windowsPathKey(relative) // activeLeaves already validated every path.
 			removedKeys[key] = struct{}{}
-			operations = append(operations, materializerOperation{Path: relative})
+			operations = append(operations, materializerOperation{
+				Path: relative, requireMissing: mode == confirmMissing,
+			})
 		}
 	}
 	for _, relative := range paths {
@@ -432,6 +435,10 @@ func (materializer *Materializer) stage(
 ) error {
 	for index := range journal.Operations {
 		operation := &journal.Operations[index]
+		if operation.requireMissing {
+			// No removal or backup: apply checks for a returning occupant.
+			continue
+		}
 		if operation.MoveFrom != "" {
 			if err := materializer.stageMove(transactionPath, index, *operation); err != nil {
 				return err
@@ -548,6 +555,13 @@ func (materializer *Materializer) apply(
 			if !info.Mode().IsRegular() {
 				return ErrUnsafeFilePath
 			}
+			if operation.requireMissing {
+				return ErrPathStale
+			}
+			// An empty slot at staging never authorized deleting a later occupant.
+			if !operation.Existed {
+				return ErrPathConflict
+			}
 			if err := os.Remove(target); err != nil {
 				return err
 			}
@@ -575,6 +589,10 @@ func (materializer *Materializer) rollback(
 			if err := materializer.undoMove(transactionPath, index, operation); err != nil {
 				return err
 			}
+			continue
+		}
+		if !operation.Desired && !operation.Existed {
+			// No file was removed, even if the path is now occupied.
 			continue
 		}
 		if operation.Desired && journal.State == "prepared" {

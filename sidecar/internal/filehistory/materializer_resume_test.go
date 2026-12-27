@@ -11,14 +11,16 @@ import (
 
 func TestMaterializerConflictPreservesPendingDestinations(t *testing.T) {
 	for _, tc := range []struct {
-		name        string
-		existed     bool
-		reopen      bool
-		relinkFirst bool
-		legacy      bool
+		name          string
+		existed       bool
+		reopen        bool
+		relinkFirst   bool
+		legacy        bool
+		missingDelete bool
 	}{
 		{name: "rollback"},
 		{name: "startup", reopen: true},
+		{name: "prepared missing deletion", reopen: true, missingDelete: true},
 		{name: "previous journal", reopen: true, legacy: true},
 		{name: "relink first", relinkFirst: true, reopen: true},
 		{name: "edited after backup", existed: true, reopen: true},
@@ -62,6 +64,10 @@ func TestMaterializerConflictPreservesPendingDestinations(t *testing.T) {
 			}
 			current := map[string]Document{testDocumentOne: first.Document, testDocumentTwo: last.Document}
 			next := map[string]Document{testDocumentOne: first.Document, testDocumentTwo: relinked.Document}
+			if tc.missingDelete {
+				delete(next, testDocumentOne)
+				next[testDocumentTwo] = last.Document
+			}
 			ops, err := m.plan(ctx, current, next, reconcileFiles)
 			if err != nil || len(ops) != 2 || ops[0].Path != "pack/a.txt" || ops[1].Path != "pack/z.txt" {
 				t.Fatalf("mixed repair plan: %+v, %v", ops, err)
@@ -92,8 +98,10 @@ func TestMaterializerConflictPreservesPendingDestinations(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if err := m.apply(transaction, pending); !errors.Is(err, ErrPathConflict) {
-				t.Fatalf("late conflict: %v", err)
+			if !tc.missingDelete {
+				if err := m.apply(transaction, pending); !errors.Is(err, ErrPathConflict) {
+					t.Fatalf("late conflict: %v", err)
+				}
 			}
 			if !tc.reopen {
 				if err := m.rollback(transaction, pending); err != nil {
@@ -113,6 +121,53 @@ func TestMaterializerConflictPreservesPendingDestinations(t *testing.T) {
 				t.Fatalf("journal after recovery: %v, %v", entries, err)
 			}
 		})
+	}
+}
+
+func TestMaterializerRecoversOnlyDeletionsItApplied(t *testing.T) {
+	ctx := t.Context()
+	f := newHistoryFixture(t)
+	before, err := f.save(ctx, SaveRequest{Token: f.token, DocumentID: testDocumentOne,
+		Path: "deleted.txt", Kind: RevisionFormal, Content: []byte("original")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, present := range []bool{true, false} {
+		root := t.TempDir()
+		files, journal := filepath.Join(root, "files"), filepath.Join(root, "journal")
+		m, err := OpenMaterializer(files, journal, f.repository)
+		if err != nil {
+			t.Fatal(err)
+		}
+		target := filepath.Join(files, before.Document.RelativePath)
+		if present {
+			if err := os.WriteFile(target, []byte("unsaved draft"), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		intent := writecoordinator.WriteIntent{Token: f.token, MutationRevision: 2}
+		current := map[string]Document{testDocumentOne: before.Document}
+		if err := m.PrepareAndApply(ctx, intent, current, nil); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Lstat(target); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("file after deletion: %v", err)
+		}
+		want := "unsaved draft"
+		if !present {
+			want = "external arrival"
+			if err := os.WriteFile(target, []byte(want), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		reopened, err := OpenMaterializer(files, journal, f.repository)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := reopened.Recover(CurrentHead{}, false); err != nil {
+			t.Fatal(err)
+		}
+		assertMaterializedContent(t, files, before.Document.RelativePath, want)
 	}
 }
 

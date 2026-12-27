@@ -248,7 +248,7 @@ func (runtime *Runtime) applyPendingFileChange(
 			if bindErr != nil {
 				return nil, bindErr
 			}
-			result, applyErr := runtime.history.Delete(
+			result, applyErr := runtime.history.ConfirmMissing(
 				mutationContext,
 				token,
 				source.DocumentID,

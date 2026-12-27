@@ -769,6 +769,7 @@ func (service *Service) AcceptProvisional(
 		request.DocumentID,
 		nil,
 		false,
+		reconcileFiles,
 		func(document *Document, _ map[string]Document) (bool, error) {
 			return acceptProvisionalCandidate(
 				document, request.CandidateRevisionID,
@@ -1145,7 +1146,7 @@ func (service *Service) ActivateLeaf(
 		return MutationResult{}, ErrRevisionNotFound
 	}
 	return service.mutateDocument(
-		ctx, token, documentID, expectedEffective, false,
+		ctx, token, documentID, expectedEffective, false, reconcileFiles,
 		func(document *Document, _ map[string]Document) (bool, error) {
 			if revisionByID(*document, revisionID) == nil {
 				return false, ErrRevisionNotFound
@@ -1177,7 +1178,7 @@ func (service *Service) Rename(
 		return MutationResult{}, err
 	}
 	return service.mutateDocument(
-		ctx, token, documentID, expectedEffective, false,
+		ctx, token, documentID, expectedEffective, false, reconcileFiles,
 		func(document *Document, documents map[string]Document) (bool, error) {
 			if document.RelativePath == normalized {
 				return false, nil
@@ -1199,6 +1200,29 @@ func (service *Service) Delete(
 	expectedEffective *string,
 	expectedPath ...string,
 ) (MutationResult, error) {
+	return service.deleteDocument(ctx, token, documentID, expectedEffective, reconcileFiles, expectedPath...)
+}
+
+// ConfirmMissing records an observed absence. Unlike Delete, this cannot
+// authorize removal of a file that appeared after the user's observation.
+func (service *Service) ConfirmMissing(
+	ctx context.Context,
+	token writecoordinator.Token,
+	documentID string,
+	expectedEffective *string,
+	expectedPath string,
+) (MutationResult, error) {
+	return service.deleteDocument(ctx, token, documentID, expectedEffective, confirmMissing, expectedPath)
+}
+
+func (service *Service) deleteDocument(
+	ctx context.Context,
+	token writecoordinator.Token,
+	documentID string,
+	expectedEffective *string,
+	mode materializationMode,
+	expectedPath ...string,
+) (MutationResult, error) {
 	if !validUUID(documentID) {
 		return MutationResult{}, ErrDocumentNotFound
 	}
@@ -1215,7 +1239,7 @@ func (service *Service) Delete(
 		}
 	}
 	return service.mutateDocument(
-		ctx, token, documentID, expectedEffective, true,
+		ctx, token, documentID, expectedEffective, true, mode,
 		func(document *Document, _ map[string]Document) (bool, error) {
 			if hasExpectedPath && document.RelativePath != boundPath {
 				return false, ErrPathStale
@@ -1958,6 +1982,7 @@ func (service *Service) mutateDocument(
 	documentID string,
 	expectedEffective *string,
 	allowDeleted bool,
+	mode materializationMode,
 	mutate func(*Document, map[string]Document) (bool, error),
 ) (MutationResult, error) {
 	if !validUUID(documentID) ||
@@ -2005,8 +2030,8 @@ func (service *Service) mutateDocument(
 				return ErrNotLeaf
 			}
 			next[documentID] = document
-			head, err := service.commit(
-				ctx, intent, next, nil,
+			head, err := service.commitTopology(
+				ctx, intent, next, service.folders, nil, mode,
 			)
 			if err != nil {
 				return err
@@ -2053,6 +2078,7 @@ const (
 	moveFiles
 	importNewFile
 	observeFile
+	confirmMissing
 )
 
 func (service *Service) commitTopology(ctx context.Context, intent writecoordinator.WriteIntent, documents map[string]Document, folders []string, object *objectrepo.ObjectInput, mode materializationMode) (CurrentHead, error) {
@@ -2182,7 +2208,7 @@ func (service *Service) commitTopology(ctx context.Context, intent writecoordina
 			err = m.prepareMoves(ctx, intent, service.documents, documents)
 		case importNewFile:
 			err = m.prepareImport(ctx, intent, service.documents, documents)
-		case reconcileFiles, observeFile:
+		case reconcileFiles, observeFile, confirmMissing:
 			err = m.prepareLeaves(ctx, intent, service.documents, documents, mode)
 		default:
 			return CurrentHead{}, ErrStateCorrupt
