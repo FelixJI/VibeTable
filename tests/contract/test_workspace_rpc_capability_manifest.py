@@ -48,7 +48,7 @@ def test_policy_builds_exact_workspace_rpc_capability_manifest() -> None:
     manifest = generator.build_manifest(POLICY)
 
     assert manifest["contractVersion"] == "2.0"
-    assert len(manifest["methods"]) == 64
+    assert len(manifest["methods"]) == 65
     assert set(manifest) == {"contractVersion", "methods"}
     assert all(
         set(entry) == {"method", "scope", "capabilityId", "audience"}
