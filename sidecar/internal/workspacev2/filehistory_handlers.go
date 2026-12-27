@@ -141,10 +141,7 @@ func (runtime *Runtime) applyPendingFileChange(
 					receipt,
 				)
 		} else {
-			deleteErr = runtime.state.deletePendingFileChange(
-				ctx,
-				params.ChangeID,
-			)
+			deleteErr = deletePendingChange(ctx, runtime.state.db, params.ChangeID)
 		}
 		if deleteErr != nil {
 			return nil, deleteErr
@@ -206,7 +203,9 @@ func (runtime *Runtime) applyPendingFileChange(
 	} else {
 		documentID = source.DocumentID
 	}
-	mutationContext, err := pendingChangeReceiptContext(ctx, params.ChangeID, documentID)
+	publication := pendingChangePublication{store: runtime.state, changeID: params.ChangeID}
+	defer publication.rollback()
+	mutationContext, err := publication.receiptContext(ctx, documentID)
 	if err != nil {
 		return nil, err
 	}
@@ -245,10 +244,9 @@ func (runtime *Runtime) applyPendingFileChange(
 		}
 		return nil, err
 	}
-	_ = runtime.state.deletePendingFileChange(
-		context.WithoutCancel(ctx),
-		params.ChangeID,
-	)
+	if err := publication.commit(); err != nil {
+		return nil, err
+	}
 	runtime.tryDrainFileHistoryAudit(context.WithoutCancel(ctx))
 	projected, err := projectFileDocument(document)
 	if err != nil {
@@ -860,9 +858,8 @@ func fileRevisionReceiptContext(
 	)
 }
 
-func pendingChangeReceiptContext(
+func (p *pendingChangePublication) receiptContext(
 	ctx context.Context,
-	changeID string,
 	documentID string,
 ) (context.Context, error) {
 	return fileHistoryReceiptContext(
@@ -876,8 +873,11 @@ func pendingChangeReceiptContext(
 			if err != nil {
 				return nil, err
 			}
+			if err := p.reserve(ctx); err != nil {
+				return nil, err
+			}
 			return map[string]any{
-				"changeId": changeID,
+				"changeId": p.changeID,
 				"state":    "applied",
 				"document": projected,
 			}, nil

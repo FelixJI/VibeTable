@@ -38,7 +38,7 @@ func TestMaterializerRetainsIncompleteRecoveryUntilBackupIsRestored(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, damage := range []string{"truncated", "unknown state", "missing backup reference", "missing staged content reference"} {
+	for _, damage := range []string{"truncated", "unknown state", "missing root binding", "missing backup reference", "missing staged content reference"} {
 		t.Run(damage, func(t *testing.T) {
 			var j materializerJournal
 			if err := json.Unmarshal(original, &j); err != nil {
@@ -47,6 +47,8 @@ func TestMaterializerRetainsIncompleteRecoveryUntilBackupIsRestored(t *testing.T
 			switch damage {
 			case "unknown state":
 				j.State = "incomplete"
+			case "missing root binding":
+				j.FilesRootID = ""
 			case "missing backup reference":
 				j.Operations[0].Backup = ""
 			case "missing staged content reference":

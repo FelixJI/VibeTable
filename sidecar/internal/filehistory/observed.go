@@ -84,13 +84,11 @@ func openedFileInfo(path string) (os.FileInfo, error) {
 }
 
 func (m *Materializer) verifyMissing(relative string) error {
-	if m == nil || m.openedRoot == nil {
-		return ErrStateCorrupt
+	root, err := m.checkedRoot("")
+	if err != nil {
+		return err
 	}
-	root, err := os.Lstat(m.filesRoot)
-	if err != nil || !root.IsDir() || pathHasReparsePoint(m.filesRoot) || !os.SameFile(root, m.openedRoot) {
-		return errors.Join(ErrPathStale, err)
-	}
+	defer root.Close()
 	_, present, err := m.workingFile(relative)
 	if err != nil || present {
 		return errors.Join(ErrPathStale, err)
@@ -99,6 +97,11 @@ func (m *Materializer) verifyMissing(relative string) error {
 }
 
 func (o *FileObservation) verifyTarget(m *Materializer) error {
+	root, err := m.checkedRoot("")
+	if err != nil {
+		return err
+	}
+	defer root.Close()
 	target, present, err := m.workingFile(o.path)
 	if err != nil || !present {
 		return errors.Join(ErrPathStale, err)

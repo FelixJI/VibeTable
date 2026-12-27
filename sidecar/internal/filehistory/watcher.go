@@ -28,6 +28,7 @@ const (
 
 type WatchEvent struct {
 	Path                string
+	PreviousChangeID    string
 	Confirmation        *IdentityConfirmation
 	ObservedContentHash string
 	ObservedSize        int64
@@ -42,6 +43,7 @@ type Watcher struct {
 	token     func() writecoordinator.Token
 	maxSize   int64
 	onEvent   func(WatchEvent)
+	pending   func(context.Context) (map[string]string, error)
 	logger    *slog.Logger
 
 	mu      sync.Mutex
@@ -75,6 +77,13 @@ func NewWatcher(
 		onEvent:   onEvent,
 		logger:    logger,
 	}, nil
+}
+
+// WithPendingChanges binds a read-only snapshot provider before the first
+// scan. A delayed event may replace only the reminder seen by that scan.
+func (watcher *Watcher) WithPendingChanges(load func(context.Context) (map[string]string, error)) *Watcher {
+	watcher.pending = load
+	return watcher
 }
 
 // Start performs the initial reconciliation synchronously, then supervises an
@@ -237,6 +246,14 @@ func (watcher *Watcher) rescan(ctx context.Context, logger *slog.Logger) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	var pending map[string]string
+	if watcher.pending != nil {
+		var err error
+		pending, err = watcher.pending(ctx)
+		if err != nil {
+			return err
+		}
+	}
 	// Capture the CAS basis before reading bytes so a newer revision cannot
 	// authorize a stale snapshot.
 	documents := watcher.ingestor.service.List()
@@ -309,13 +326,13 @@ func (watcher *Watcher) rescan(ctx context.Context, logger *slog.Logger) error {
 		}
 		if result.Confirmation != nil {
 			watcher.emit(WatchEvent{
-				Path: relative, Confirmation: result.Confirmation,
+				Path: relative, PreviousChangeID: pending[relative], Confirmation: result.Confirmation,
 				ObservedContentHash: contentHash(content),
 				ObservedSize:        int64(len(content)),
 			})
 		} else if (result.Save != nil && !result.Save.NoOp) ||
 			(result.Mutation != nil && !result.Mutation.NoOp) {
-			watcher.emit(WatchEvent{Path: relative, Mutated: true})
+			watcher.emit(WatchEvent{Path: relative, PreviousChangeID: pending[relative], Mutated: true})
 		}
 	}
 	missing := make([]Document, 0, len(activeByPath))
@@ -333,6 +350,7 @@ func (watcher *Watcher) rescan(ctx context.Context, logger *slog.Logger) error {
 		// A callback can publish a repair. Recheck each candidate just
 		// before delivery and never invoke callbacks under the history lock.
 		if event != nil {
+			event.PreviousChangeID = pending[event.Path]
 			watcher.emit(*event)
 		}
 	}

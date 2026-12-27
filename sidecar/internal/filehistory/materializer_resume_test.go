@@ -15,7 +15,7 @@ func TestMaterializerConflictPreservesPendingDestinations(t *testing.T) {
 		existed       bool
 		reopen        bool
 		relinkFirst   bool
-		legacy        bool
+		legacyVersion int
 		missingDelete bool
 		deleteTarget  bool
 		applyFirst    bool
@@ -23,8 +23,9 @@ func TestMaterializerConflictPreservesPendingDestinations(t *testing.T) {
 		{name: "rollback"},
 		{name: "startup", reopen: true},
 		{name: "prepared missing deletion", reopen: true, missingDelete: true},
-		{name: "previous journal", reopen: true, legacy: true},
-		{name: "previous unstarted replacement", reopen: true, legacy: true, existed: true},
+		{name: "previous journal", reopen: true, legacyVersion: 1},
+		{name: "v2 applied replacement", reopen: true, legacyVersion: 2, existed: true, relinkFirst: true, applyFirst: true},
+		{name: "previous unstarted replacement", reopen: true, legacyVersion: 1, existed: true},
 		{name: "relink first", relinkFirst: true, reopen: true},
 		{name: "edited after backup", existed: true, reopen: true},
 		{name: "first target edited after backup", existed: true, relinkFirst: true},
@@ -93,9 +94,12 @@ func TestMaterializerConflictPreservesPendingDestinations(t *testing.T) {
 			if err := m.stage(ctx, transaction, &pending); err != nil {
 				t.Fatal(err)
 			}
-			if tc.legacy {
+			if tc.legacyVersion != 0 {
+				pending.FilesRootID = ""
+				pending.Version = tc.legacyVersion
+			}
+			if tc.legacyVersion == 1 {
 				// Older journals used a regular replacement even for a missing relink.
-				pending.Version = 1
 				pending.Operations[1].ExclusiveCreate = false
 			}
 			if err := m.writeJournal(pending); err != nil {

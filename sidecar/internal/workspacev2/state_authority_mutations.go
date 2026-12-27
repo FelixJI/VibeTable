@@ -20,24 +20,7 @@ func (store *stateStore) deletePendingFileChangeWithOperationReceipt(
 		session,
 		receipt,
 		func(transaction *sql.Tx) error {
-			result, err := transaction.ExecContext(
-				ctx,
-				`DELETE FROM pending_file_changes WHERE change_id = ?`,
-				changeID,
-			)
-			if err != nil {
-				return err
-			}
-			affected, err := result.RowsAffected()
-			if err != nil || affected != 1 {
-				return errors.Join(
-					errors.New(
-						"file_history.pending_change_not_found",
-					),
-					err,
-				)
-			}
-			return nil
+			return deletePendingChange(ctx, transaction, changeID)
 		},
 	)
 }

@@ -373,6 +373,7 @@ func Open(ctx context.Context, options Options) (_ *Runtime, err error) {
 	if err != nil {
 		return nil, err
 	}
+	result.watcher.WithPendingChanges(result.state.pendingChangeIDs)
 	sequence, err := result.state.sequence(
 		ctx,
 		options.WorkspaceID,
@@ -863,11 +864,12 @@ func (runtime *Runtime) recordWatchEvent(event filehistory.WatchEvent) {
 		); err != nil {
 			event.Err = errors.Join(event.Err, err)
 		}
-	} else if event.Mutated && event.Path != "" &&
+	} else if event.Mutated && event.Path != "" && event.PreviousChangeID != "" &&
 		runtime.state != nil {
 		if err := runtime.state.clearPendingFileChangePath(
 			context.Background(),
 			event.Path,
+			event.PreviousChangeID,
 		); err != nil {
 			event.Err = errors.Join(event.Err, err)
 		}

@@ -17,9 +17,10 @@ import (
 	"github.com/vibetable/vibetable/sidecar/internal/writecoordinator"
 )
 
+// Version 3 binds recovery to the directory where the files were changed.
 // Version 2 claims the actual working file before any replacement or removal.
 // Version 1 journals record only a pre-application copy of that file.
-const materializerJournalVersion = 2
+const materializerJournalVersion = 3
 
 var (
 	ErrImportRecoveryRequired   = errors.New("filehistory.import_recovery_required")
@@ -32,6 +33,7 @@ var (
 type materializerJournal struct {
 	Version          int                     `json:"version"`
 	WorkspaceID      string                  `json:"workspaceId"`
+	FilesRootID      string                  `json:"filesRootId,omitempty"`
 	MutationRevision uint64                  `json:"mutationRevision"`
 	SessionEpoch     uint64                  `json:"sessionEpoch"`
 	FenceEpoch       uint64                  `json:"fenceEpoch"`
@@ -39,6 +41,15 @@ type materializerJournal struct {
 	State            string                  `json:"state"`
 	Transaction      string                  `json:"transaction"`
 	Operations       []materializerOperation `json:"operations"`
+}
+
+func (j materializerJournal) changesFiles() bool {
+	for _, op := range j.Operations {
+		if op.Desired || op.Existed || op.MoveFrom != "" {
+			return true
+		}
+	}
+	return false
 }
 
 type materializerOperation struct {
@@ -116,6 +127,30 @@ func OpenMaterializer(
 		journalPath: filepath.Join(journalRoot, "journal.json"),
 		repository:  repository,
 	}, nil
+}
+
+// Keep the directory handle during each short disk operation. A reopened
+// materializer also needs the binding from the interrupted transaction:
+// its own openedRoot may already describe a substitute directory.
+func (m *Materializer) checkedRoot(expectedID string) (*os.File, error) {
+	if m == nil || m.openedRoot == nil {
+		return nil, ErrStateCorrupt
+	}
+	root, err := os.Open(m.filesRoot)
+	if err != nil {
+		return nil, errors.Join(ErrPathStale, err)
+	}
+	info, err := root.Stat()
+	if err != nil || !info.IsDir() || pathHasReparsePoint(m.filesRoot) || !os.SameFile(info, m.openedRoot) {
+		return nil, errors.Join(ErrPathStale, err, root.Close())
+	}
+	if expectedID != "" {
+		id, err := materializerRootID(root)
+		if err != nil || id != expectedID {
+			return nil, errors.Join(ErrPathStale, err, root.Close())
+		}
+	}
+	return root, nil
 }
 
 func (materializer *Materializer) PrepareAndApply(
@@ -483,6 +518,16 @@ func (materializer *Materializer) stage(
 			}
 		}
 	}
+	if journal.changesFiles() {
+		root, err := materializer.checkedRoot("")
+		if err != nil {
+			return err
+		}
+		journal.FilesRootID, err = materializerRootID(root)
+		if err := errors.Join(err, root.Close()); err != nil {
+			return err
+		}
+	}
 	return syncDirectoryDurable(transactionPath)
 }
 
@@ -490,6 +535,11 @@ func (materializer *Materializer) apply(
 	transactionPath string,
 	journal materializerJournal,
 ) error {
+	root, err := materializer.checkedRoot(journal.FilesRootID)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
 	for index, operation := range journal.Operations {
 		if operation.MoveFrom != "" {
 			if err := materializer.applyMove(transactionPath, index, operation); err != nil {
@@ -555,6 +605,16 @@ func (materializer *Materializer) rollback(
 	transactionPath string,
 	journal materializerJournal,
 ) error {
+	// A missing-only confirmation changed nothing on disk and can always
+	// release its journal. Otherwise neither a vacant name nor a successful
+	// restore in a substitute directory proves recovery of the original.
+	if journal.changesFiles() {
+		root, err := materializer.checkedRoot(journal.FilesRootID)
+		if err != nil {
+			return errors.Join(writecoordinator.ErrRecoveryRequired, err)
+		}
+		defer root.Close()
+	}
 	for index := len(journal.Operations) - 1; index >= 0; index-- {
 		operation := journal.Operations[index]
 		if operation.ExclusiveCreate {
@@ -657,7 +717,8 @@ func (materializer *Materializer) loadJournal() (materializerJournal, bool, erro
 	if err := decoder.Decode(&journal); err != nil {
 		return materializerJournal{}, false, ErrMaterializerCorrupt
 	}
-	if (journal.Version != 1 && journal.Version != materializerJournalVersion) ||
+	if journal.Version < 1 || journal.Version > materializerJournalVersion ||
+		(journal.Version >= 3 && journal.changesFiles()) != (journal.FilesRootID != "") ||
 		!validUUID(journal.WorkspaceID) ||
 		journal.MutationRevision == 0 ||
 		journal.SessionEpoch == 0 ||
