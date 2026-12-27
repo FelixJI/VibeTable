@@ -120,7 +120,7 @@ func TestRecordDocumentsMatchFullQueryNotLoadedRows(t *testing.T) {
 	}
 }
 
-func TestRecordSelectionVersionInvalidatesAnUnlinkedRowAfterDirectUse(t *testing.T) {
+func TestRecordSelectionVersionChangesWhenLinkingAnUnlinkedRecord(t *testing.T) {
 	_, service := contentFixture(t)
 	ctx := t.Context()
 	input := query.TableQuery{}
