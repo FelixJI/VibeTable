@@ -168,6 +168,21 @@ describe("FileWorkspaceView", () => {
       } finally { wrapper.unmount(); }
     });
 
+    it("distinguishes two identical path transitions within a second in local time", async () => {
+      const { wrapper, request, body } = openHistory();
+      try {
+        const times = ["2026-10-13T12:40:11.829Z", "2026-10-13T12:40:11.005Z"];
+        request.mockResolvedValueOnce({ ...page, items: times.map(changedAt => ({ ...change, changedAt })) });
+        await wrapper.get(find).trigger("click");
+        await flushPromises();
+        const dates = body.findAll('[data-testid="path-change"] time');
+        expect(dates.map(date => date.attributes("datetime"))).toEqual(times);
+        expect(dates[0].text()).not.toBe(dates[1].text());
+        expect(dates[0].text()).toContain("829");
+        expect(dates[1].text()).toContain("005");
+      } finally { wrapper.unmount(); }
+    });
+
     it("shows an unchanged destination once and keeps the distinction from older moves", async () => {
       const { wrapper, request, body } = openHistory();
       try {

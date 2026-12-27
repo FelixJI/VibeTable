@@ -44,7 +44,8 @@ type pathHistoryCursor struct {
 	Keyword    string
 	At         uint64
 	AtRoot     objectrepo.ManifestID
-	LastID     string
+	// An explicit empty string resumes at a whole publication, never within a batch.
+	LastID *string
 }
 
 const (
@@ -89,12 +90,14 @@ func (service *Service) PathHistory(ctx context.Context, req PathHistoryRequest)
 		}
 	}
 	service.mu.RUnlock()
-	cursor := pathHistoryCursor{Root: root, Revision: revision, Keyword: needle, DocumentID: target, AtRoot: root}
+	cursor := pathHistoryCursor{Root: root, Revision: revision, Keyword: needle, DocumentID: target, AtRoot: root, LastID: new(string)}
 	if req.Cursor != "" {
 		data, err := base64.RawURLEncoding.DecodeString(req.Cursor)
 		var after pathHistoryCursor
 		if err != nil || decodeStrict(data, &after) != nil || after.Keyword != needle || after.DocumentID != target ||
-			after.AtRoot == "" || after.At >= after.Revision || after.At == 0 && after.AtRoot != after.Root || after.LastID != "" && !validUUID(after.LastID) {
+			after.AtRoot == "" || after.At >= after.Revision || after.LastID == nil ||
+			after.At == 0 && (after.AtRoot != after.Root || *after.LastID == "") ||
+			*after.LastID != "" && !validUUID(*after.LastID) {
 			return PathHistoryResult{}, ErrDocumentQueryInvalid
 		}
 		if after.Root != root || after.Revision != revision {
@@ -111,6 +114,9 @@ func (service *Service) PathHistory(ctx context.Context, req PathHistoryRequest)
 		if d.topology > 1 {
 			states[id] = d.pathState
 		}
+	}
+	if len(states) == 0 && *cursor.LastID != "" {
+		return PathHistoryResult{}, ErrDocumentQueryInvalid
 	}
 	if len(states) > 0 {
 		chain, err := service.pathPublications(ctx, cursor.AtRoot, revision-cursor.At)
@@ -251,6 +257,9 @@ func (r *pathHistoryReader) read(ctx context.Context, states map[string]pathStat
 		states = snapshot
 		earlierLocations(states)
 	}
+	if len(states) == 0 && *r.cursor.LastID != "" {
+		return ErrDocumentQueryInvalid
+	}
 	step := 1
 	for len(states) > 0 {
 		if err := ctx.Err(); err != nil {
@@ -288,7 +297,7 @@ func (r *pathHistoryReader) read(ctx context.Context, states map[string]pathStat
 			continue
 		}
 		advanced := step
-		if changed {
+		if changed || *r.cursor.LastID != "" {
 			if err := r.capture(states, before, result); err != nil || result.NextCursor != "" {
 				return err
 			}
@@ -299,7 +308,7 @@ func (r *pathHistoryReader) read(ctx context.Context, states map[string]pathStat
 		states = before
 		earlierLocations(states)
 		r.index += advanced
-		r.cursor.LastID = ""
+		*r.cursor.LastID = ""
 	}
 	return nil
 }
@@ -318,13 +327,22 @@ func (r *pathHistoryReader) capture(after, before map[string]pathState, result *
 		}
 		// A restored tombstone can name a path from a different branch.
 		// Only a published active state proves a former location.
-		if id > r.cursor.LastID && prior.status == DocumentActive &&
+		if prior.status == DocumentActive &&
 			(next.status == DocumentDeleted || prior.path != next.path) &&
 			strings.Contains(strings.ToLower(prior.path), r.cursor.Keyword) {
 			ids = append(ids, id)
 		}
 	}
 	sort.Strings(ids)
+	if last := *r.cursor.LastID; last != "" {
+		// Only a split batch has a last item. It must still be a match
+		// with a successor. The first batch starts on a full page.
+		i := sort.SearchStrings(ids, last)
+		if i+1 >= len(ids) || ids[i] != last || r.cursor.At == 0 && (i+1)%pathHistoryPageSize != 0 {
+			return ErrDocumentQueryInvalid
+		}
+		ids = ids[i+1:]
+	}
 	for _, id := range ids {
 		if len(result.Items) == pathHistoryPageSize {
 			return r.more(result)
@@ -342,7 +360,7 @@ func (r *pathHistoryReader) capture(after, before map[string]pathState, result *
 			DocumentID: id, EffectiveRevisionID: item.effective, CurrentPath: item.path,
 			PreviousPath: before[id].path, NextPath: nextPath, ChangeKind: kind, ChangedAt: r.chain[r.index].at,
 		})
-		r.cursor.LastID = id
+		*r.cursor.LastID = id
 	}
 	return nil
 }
