@@ -1,5 +1,6 @@
 import { computed, onBeforeUnmount, ref, shallowRef, watch } from "vue";
 import { defineStore } from "pinia";
+import type { WebPayloadMap } from "@/contracts";
 import { parseFileFolders, type FileMoveEntry } from "@/contracts/workspaceV2Bridge";
 import { basenameOf, targetPath } from "@/components/files/fileNames";
 import { t } from "@/i18n";
@@ -12,7 +13,7 @@ import { mayEndWorkspaceSession } from "@/workspace/workspaceSessionLifecycle";
 
 // DocumentBrowseRequestController.TransferAsync accepts at most 500 handles per request.
 export const MAX_TRANSFER_FILES = 500;
-export type Transfer = "copy" | "cut" | "export" | "paste";
+export type Transfer = Exclude<WebPayloadMap["document.transferRequested"]["action"], "checkCut">;
 type Operation = "transfer" | "export" | "createFolder" | "rename" | "move";
 
 export interface MovePlan {
@@ -91,17 +92,19 @@ export const useFileExportStore = defineStore("fileExport", () => {
     message.value = "";
   }, { flush: "sync" });
 
-  async function submit(handles: string[], folder: string): Promise<void> {
+  async function submit(action: "export" | "exportFolders", handles: string[], folder: string): Promise<void> {
     if (workspaceChanging.value || pendingCount.value || !handles.length) return;
     const request = ++generation;
     pendingCount.value = handles.length;
     message.value = "";
     try {
-      const result = await useHostBridge().request("document.transferRequested", { action: "export", handles, folder });
+      const result = await useHostBridge().request("document.transferRequested", action === "exportFolders"
+        ? { action, handles }
+        : { action, handles, folder });
       if (request !== generation) return;
       const count = transferCount(result);
       if (count) message.value = count === handles.length
-        ? t("files.transfer.exportDone", { count })
+        ? t(`files.transfer.${action}Done`, { count })
         : t("files.transfer.exportUnknown");
     } catch (error) {
       if (request === generation) message.value = transferError(error, "export");
@@ -415,10 +418,10 @@ export function useFileTransfers(blocked: () => boolean) {
     const handles = action === "paste" ? [] : entry && !store.selectedHandles.includes(entry.entryHandle)
       ? [entry.entryHandle] : [...store.selectedHandles];
     if (action !== "paste" && !handles.length) return;
-    if (action === "export") {
-      if (!canRun(action) || handles.length > MAX_TRANSFER_FILES) return;
+    if (action === "export" || action === "exportFolders") {
+      if (!canRun("export") || handles.length > MAX_TRANSFER_FILES) return;
       localMessage.value = "";
-      void fileExport.submit(handles, folder.value);
+      void fileExport.submit(action, handles, folder.value);
       return;
     }
     // A replacement during an export must retire an older cut before run's busy

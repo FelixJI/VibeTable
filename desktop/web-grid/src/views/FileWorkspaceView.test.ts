@@ -627,10 +627,13 @@ describe("FileWorkspaceView", () => {
   });
 
   it.each([
-    ["success", "已导出 2 个文件"],
-    ["interrupted", "核对目标文件夹"],
-    ["canceled", ""],
-  ])("keeps a pending export across file view remounts until %s", async (result, hint) => {
+    ["导出到…", "success", "已导出 2 个文件"],
+    ["导出到…", "interrupted", "核对目标文件夹"],
+    ["导出到…", "canceled", ""],
+    ["按原目录导出…", "success", "已按原目录导出 2 个文件"],
+    ["按原目录导出…", "interrupted", "核对目标文件夹"],
+    ["按原目录导出…", "canceled", ""],
+  ])("keeps a pending %s across file view remounts until %s", async (label, result, hint) => {
     const { wrapper, store, button, transfer } = await largeFileSelection();
     let finish!: () => void;
     transfer.mockReturnValueOnce(new Promise<{ count: number }>((resolve, reject) => {
@@ -641,28 +644,33 @@ describe("FileWorkspaceView", () => {
     store.selectAt(0);
     store.selectAt(1, { toggle: true });
     await flushPromises();
-    await button("导出到…").trigger("click");
+    await button(label).trigger("click");
     wrapper.unmount();
     const second = mount(FileWorkspaceView, { global: { stubs: { DocumentList: true } } });
     try {
       store.selectAt(2);
       await flushPromises();
-      const again = second.get(".file-selection-actions").findAll("button").find(b => b.text() === "导出到…")!;
+      const buttons = second.get(".file-selection-actions").findAll("button");
+      const again = buttons.find(b => b.text() === "导出到…")!;
+      const folders = buttons.find(b => b.text() === "按原目录导出…")!;
       expect(again.attributes("disabled")).toBeDefined();
+      expect(folders.attributes("disabled")).toBeDefined();
       expect(second.text()).toContain("正在导出 2 个文件");
       await again.trigger("click");
+      await folders.trigger("click");
       expect(transfer).toHaveBeenCalledTimes(1);
       finish();
       await flushPromises();
       expect(again.attributes("disabled")).toBeUndefined();
+      expect(folders.attributes("disabled")).toBeUndefined();
       expect(second.text()).not.toContain("正在导出");
       expect(second.text()).not.toContain("private-path");
       if (hint) expect(second.text()).toContain(hint);
-      else expect(second.text()).not.toMatch(/导出中断|已导出/);
+      else expect(second.text()).not.toMatch(/导出中断|已导出|已按原目录导出/);
     } finally { second.unmount(); }
   });
 
-  it("holds exports while a package may switch workspace, including a menu opened beforehand", async () => {
+  it.each(["导出到…", "按原目录导出…"])("holds %s across a workspace import even with an open menu", async label => {
     const { wrapper, store, items, button, transfer } = await largeFileSelection();
     const protection = useWorkspaceProtectionStore();
     try {
@@ -672,23 +680,27 @@ describe("FileWorkspaceView", () => {
       const menu = wrapper.getComponent(DocumentContextMenu);
       const importing = protection.beginOperation("snapshot.import")!;
       await flushPromises();
-      expect(button("导出到…").attributes("disabled")).toBeDefined();
+      expect(button(label).attributes("disabled")).toBeDefined();
       expect(wrapper.text()).toContain("工作区操作完成后可以导出");
       await contextMenuItem("导出到…").trigger("click");
       await flushPromises();
       expect(menu.emitted("action")).toBeUndefined();
       menu.vm.$emit("action", "export", items[0]);
-      await button("导出到…").trigger("click");
+      await button(label).trigger("click");
       await flushPromises();
       expect(transfer).not.toHaveBeenCalled();
 
       protection.finishOperation(importing, "failed");
       const inspecting = protection.beginOperation("snapshot.inspectPackage")!;
       await flushPromises();
-      expect(button("导出到…").attributes("disabled")).toBeUndefined();
-      await button("导出到…").trigger("click");
+      expect(button(label).attributes("disabled")).toBeUndefined();
+      await button(label).trigger("click");
       await flushPromises();
       expect(transfer).toHaveBeenCalledTimes(1);
+      expect(transfer).toHaveBeenCalledWith("document.transferRequested", {
+        action: label === "导出到…" ? "export" : "exportFolders", handles: ["h0"],
+        ...(label === "导出到…" ? { folder: "" } : {}),
+      });
       protection.finishOperation(inspecting);
     } finally { wrapper.unmount(); }
   });
@@ -1587,6 +1599,64 @@ describe("FileWorkspaceView", () => {
     };
     return { wrapper, store, items, request, transfer, shortcut, button, selectBatch };
   }
+
+  it("hands off nested originals together by handle and keeps them selected on conflict", async () => {
+    const { wrapper, store, transfer, button } = await largeFileSelection();
+    try {
+      store.selectAt(1);
+      store.selectAt(0, { toggle: true });
+      await flushPromises();
+      transfer.mockRejectedValueOnce(Object.assign(Error("private-path"), { code: "DOCUMENT_EXPORT_DUPLICATE" }));
+      await button("导出到…").trigger("click");
+      await flushPromises();
+      expect(wrapper.get(".file-selection-actions > span[role='status']").text()).toContain("按原目录导出");
+      const pick = () => button("按原目录导出…").trigger("click");
+      transfer.mockRejectedValueOnce(Object.assign(Error("private-path"), { code: "DOCUMENT_EXPORT_OCCUPIED" }));
+      await pick();
+      await flushPromises();
+      expect(wrapper.text()).toContain("其他文件夹");
+      expect(wrapper.text()).not.toContain("private-path");
+      expect(store.selectedHandles).toEqual(["h1", "h0"]);
+      transfer.mockResolvedValueOnce({ action: "exportFolders", count: 2 });
+      await pick();
+      await flushPromises();
+      expect(transfer.mock.calls.slice(-2)).toEqual(Array.from({ length: 2 }, () => [
+        "document.transferRequested", { action: "exportFolders", handles: ["h1", "h0"] },
+      ]));
+      expect(wrapper.text()).toContain("已按原目录导出 2 个文件");
+      transfer.mockResolvedValueOnce({ count: 0 });
+      await pick();
+      await flushPromises();
+      expect(wrapper.text()).not.toContain("已按原目录导出");
+      expect(store.selectedHandles).toEqual(["h1", "h0"]);
+    } finally { wrapper.unmount(); }
+  });
+
+  it("guards folder export size and does not confirm an incomplete or retired handoff", async () => {
+    const { wrapper, store, transfer, button, selectBatch } = await largeFileSelection();
+    try {
+      await selectBatch();
+      const exportButton = () => button("按原目录导出…");
+      expect(exportButton().attributes("disabled")).toBeDefined();
+      expect(transfer).not.toHaveBeenCalled();
+      store.selectAt(0, { toggle: true });
+      await flushPromises();
+      expect(store.selectedHandles).toHaveLength(500);
+      expect(exportButton().attributes("disabled")).toBeUndefined();
+      transfer.mockResolvedValueOnce({ count: 1 });
+      await exportButton().trigger("click");
+      await flushPromises();
+      expect(wrapper.text()).toContain("核对目标文件夹");
+      let finish!: (value: { count: number }) => void;
+      transfer.mockReturnValueOnce(new Promise<{ count: number }>(resolve => { finish = resolve; }));
+      await exportButton().trigger("click");
+      useWorkspaceSessionStore().sessionEpoch++;
+      finish({ count: 500 });
+      await flushPromises();
+      expect(transfer).toHaveBeenCalledTimes(2);
+      expect(wrapper.text()).not.toContain("已按原目录导出");
+    } finally { wrapper.unmount(); }
+  });
 
   it("a large transfer keeps a pending cut only until another clipboard action", async () => {
     const { wrapper, store, transfer, shortcut, request, selectBatch } = await largeFileSelection();

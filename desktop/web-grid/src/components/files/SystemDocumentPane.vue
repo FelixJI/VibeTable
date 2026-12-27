@@ -17,7 +17,7 @@ let resize: ResizeObserver | undefined;
 let changes: MutationObserver | undefined;
 
 const unsubscribe = bridge.on("document.actionCompleted", result => {
-  if (result?.paneExited && result.paneId === session && result.entryHandle === props.handle) {
+  if (result?.action === "preview" && result.paneExited && result.paneId === session && result.entryHandle === props.handle) {
     retire();
     failed.value = true;
     disconnect();

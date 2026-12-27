@@ -1103,22 +1103,29 @@ describe("HostBridge", () => {
     bridge.stop();
   });
 
-  it.each(["complete", "cancel", "DOCUMENT_EXPORT_OCCUPIED", "DOCUMENT_EXPORT_INTERRUPTED"])(
-    "keeps a slow file export pending for its matching host result (%s)", async outcome => {
+  it.each([
+    ["export", "complete"],
+    ["export", "cancel"],
+    ["export", "DOCUMENT_EXPORT_OCCUPIED"],
+    ["export", "DOCUMENT_EXPORT_INTERRUPTED"],
+    ["exportFolders", "complete"],
+    ["exportFolders", "DOCUMENT_EXPORT_OCCUPIED"],
+  ] as const)(
+    "keeps a slow file export pending for its matching host result (%s, %s)", async (action, outcome) => {
       vi.useFakeTimers();
       openWorkspaceSessionFixture(useWorkspaceSessionStore());
       const bridge = createHostBridge({ webview, timeoutMs: 30_000 });
       bridge.start();
       try {
         const { requestId, promise } = bridge.requestWithHandle("document.transferRequested", {
-          action: "export", handles: ["a", "b"],
+          action, handles: ["a", "b"],
         });
         const settled = vi.fn();
         void promise.then(settled, settled);
         await vi.advanceTimersByTimeAsync(31_000);
         expect(settled).not.toHaveBeenCalled();
         if (outcome === "complete" || outcome === "cancel") {
-          const payload = { action: "export", count: outcome === "cancel" ? 0 : 2 };
+          const payload = { action, count: outcome === "cancel" ? 0 : 2 };
           webview.emit({ type: "document.actionCompleted", requestId, payload });
           await expect(promise).resolves.toEqual(payload);
         } else {

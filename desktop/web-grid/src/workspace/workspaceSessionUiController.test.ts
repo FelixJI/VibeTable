@@ -40,7 +40,12 @@ describe("workspaceSessionUiController", () => {
     return { session, bridge, workspaceId, receive, postMessage };
   }
 
-  it.each(["close", "switch"])("preserves an unfinished file export before a rejected %s", async action => {
+  it.each([
+    ["close", "export"],
+    ["switch", "export"],
+    ["close", "exportFolders"],
+    ["switch", "exportFolders"],
+  ] as const)("preserves an unfinished batch before a rejected %s for %s", async (action, mode) => {
     const { session, bridge, workspaceId, receive, postMessage } = openFileSession();
     try {
       const exports = useFileExportStore();
@@ -55,14 +60,14 @@ describe("workspaceSessionUiController", () => {
       const leave = () => action === "close"
         ? controller.execute({ method: "workspace.close", params: { reason: "user" } })
         : controller.open("22222222-2222-4222-8222-222222222222");
-      const delivery = exports.submit(["a", "b"], "");
+      const delivery = exports.submit(mode, ["a", "b"], "");
       const { requestId } = postMessage.mock.lastCall![0];
       await expect(leave()).resolves.toBe(false);
       expect.soft(request).not.toHaveBeenCalled();
       expect.soft(exports.pendingCount).toBe(2);
       expect(session.isTransitioning).toBe(false);
       expect(protection.busyOperation).toBeNull();
-      void exports.submit(["c"], "");
+      void exports.submit(mode === "export" ? "exportFolders" : "export", ["c"], "");
       expect.soft(postMessage).toHaveBeenCalledTimes(1);
       receive({ data: { type: "operation.failed", requestId,
         payload: { code: "DOCUMENT_EXPORT_INTERRUPTED", message: "host-private" } } });

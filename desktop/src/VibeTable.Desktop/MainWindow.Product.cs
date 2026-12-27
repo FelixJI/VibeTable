@@ -930,7 +930,10 @@ public partial class MainWindow : Window
             session.Writable,
             ProductionWorkspaceRuntimeFactory.RuntimeRoot(workspace),
             gateway,
-            capabilities.RpcMethods);
+            capabilities.RpcMethods)
+        {
+            ReplicaRoot = string.IsNullOrWhiteSpace(workspace.ActivityRoot) ? null : workspace.SelectedRoot,
+        };
     }
 
     private void PostRuntimeReady()
