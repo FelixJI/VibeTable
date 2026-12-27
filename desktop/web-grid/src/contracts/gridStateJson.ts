@@ -19,7 +19,7 @@ function normalizedDecimal(source: string): string {
   return `${parts[1]}${coefficient}e${exponent}`;
 }
 
-/** Scoped to gridState replies and their snapshots; other protocols keep their parsers. */
+/** Used for saved grid state and query predicates that must round-trip without rounding. */
 export function parseGridStateJson(text: string): unknown {
   return JSON.parse(text, (_key: string, value: unknown, context?: { source?: string }) => {
     if (typeof value !== "number") return value;
@@ -31,6 +31,21 @@ export function parseGridStateJson(text: string): unknown {
     if (!rawJSON) throw new GridStateNumberError();
     return rawJSON(context.source);
   });
+}
+
+// Deliberately excluded from JSON. An older renderer may still display the
+// table but must not use rounded controls to select documents.
+export const unverifiedFilterNumbers = Symbol("unverifiedFilterNumbers");
+
+/** Copy reactive query data without changing raw numeric tokens. */
+export function cloneGridQuery<T>(query: T): T {
+  let exact = false;
+  const isRaw = (JSON as JSON & { isRawJSON?: (value: unknown) => boolean }).isRawJSON;
+  const text = JSON.stringify(query, (_, value: unknown) => {
+    if (isRaw?.(value)) exact = true;
+    return value;
+  });
+  return (exact ? parseGridStateJson(text) : JSON.parse(text)) as T;
 }
 
 export function gridStateNumberText(value: unknown): string | null {

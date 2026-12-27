@@ -7,6 +7,7 @@ import { createPinia, setActivePinia } from "pinia";
 import { useWorkspaceSessionStore } from "@/stores/workspaceSessionStore";
 import { setWorkspaceV2UiPort } from "@/services/workspaceV2UiPort";
 import FileWorkspaceView from "./FileWorkspaceView.vue";
+import { recordFileSource } from "@/content/recordFileSource";
 import { setHostBridgeForTesting, useHostBridge } from "@/services/bridgeContext";
 import { createHostBridge, type HostBridge } from "@/bridge/hostBridge";
 import { parseDocumentDiffSessionResult, type DocumentDiffChange } from "@/contracts";
@@ -317,6 +318,217 @@ describe("FileWorkspaceView", () => {
     expect(wrapper.find(".inline-preview img").exists()).toBe(false);
     await wrapper.findAll(".sheet-tabs button")[1].trigger("click");
     expect(wrapper.get(".inline-preview td").text()).toBe("840");
+    wrapper.unmount();
+  });
+
+  const recordSource = {
+    workspaceScope: "scope:1", title: "移交资料", fields: [{ name: "owner", title: "经办人", dataType: "text" as const, editable: true, nullable: true }],
+    scope: { tableId: "cases", keyword: "陈工", filters: [{ field: "owner", operator: "eq", value: "陈工" }] },
+  } as const;
+
+  it.each(["小吴", "小宋"])("distinguishes the same original by its applied filter for %s", async person => {
+    const condition = { field: "person_name", operator: "eq" as const, value: person };
+    const scope = recordFileSource("scope:1", "cases", "家庭取件", [
+      { name: "person_name", title: "领取人", dataType: "text", editable: true, nullable: true },
+    ], { filters: [condition] }, {
+      table: "cases", normalizedQuery: { filters: [condition] },
+      databaseId: "db", snapshotId: "page", digest: "d", dataRevision: 4, schemaRevision: "s",
+    });
+    const wrapper = mount(FileWorkspaceView, { props: { workspaceScope: "scope:1", recordSource: scope } });
+    await flushPromises();
+    const banner = wrapper.get('[data-testid="file-record-source"]');
+    expect(banner.text()).toContain("领取人 等于 “" + person + "”");
+    expect(banner.text()).not.toContain("person_name");
+    const details = banner.get('[data-testid="record-filter-details"]');
+    expect(details.attributes("aria-expanded")).toBe("false");
+    await details.trigger("click");
+    expect(details.attributes("aria-expanded")).toBe("true");
+    expect(wrapper.emitted("intent")).toHaveLength(1);
+    expect(wrapper.emitted("returnToResults")).toBeUndefined();
+    wrapper.unmount();
+  });
+
+  it("does not expose unknown rule operands or internal column paths", async () => {
+    const filters = [{ field: "f_missing.f_private", operator: "eq" as const, value: "private value" }];
+    const source = recordFileSource("scope:1", "cases", "资料", [], { filters }, {
+      table: "cases", normalizedQuery: { filters },
+      databaseId: "db", snapshotId: "page", digest: "d", dataRevision: 4, schemaRevision: "s",
+    });
+    const wrapper = mount(FileWorkspaceView, { props: { workspaceScope: "scope:1", recordSource: source } });
+    await flushPromises();
+    const banner = wrapper.get('[data-testid="file-record-source"]');
+    expect(banner.text()).toContain("请回表核对");
+    expect(banner.html()).not.toMatch(/f_missing|f_private|private value/);
+    expect(banner.text()).not.toContain("全部记录");
+    wrapper.unmount();
+  });
+
+  it("starts a table result across folders, keeps its totals apart from file search and exits explicitly", async () => {
+    const store = useDocumentWorkspaceStore();
+    store.setQuery("previous-file.txt");
+    const wrapper = mount(FileWorkspaceView, { props: { workspaceScope: "scope:1", recordSource } });
+    const intents = () => wrapper.emitted("intent")!;
+    expect(intents()).toHaveLength(1);
+    expect(intents()[0]?.[0]).toEqual(expect.objectContaining({ type: "document.listRequested", query:
+      expect.objectContaining({ recordScope: recordSource.scope, cursor: null, filters: [{ field: "status", operator: "eq", value: "active" }] }),
+    }));
+    expect(store.query).toBe("");
+    expect(wrapper.find('[data-testid="file-reference-filter"]').exists()).toBe(false);
+    const summary = { matchedRecords: 4, linkedRecords: 3, documentCount: 5 };
+    store.setPage([], null, 9, false, false, summary);
+    await flushPromises();
+    const banner = () => wrapper.get('[data-testid="file-record-source"]');
+    expect(banner().text()).toContain("移交资料");
+    expect(banner().text()).toContain("陈工");
+    expect(banner().text()).toContain("经办人");
+    expect(banner().text()).toContain("1 条无直接引用");
+    expect(banner().text()).toContain("5 份原件");
+    store.setQuery("附页");
+    await wrapper.get(".file-search input").trigger("keydown.enter");
+    expect(intents().at(-1)?.[0]).toMatchObject({ query: {
+      recordScope: recordSource.scope, filters: [{ field: "displayName", operator: "contains", value: "附页" }],
+    } });
+    store.setPage([], null, 10, false, false, { ...summary, linkedRecords: 0, documentCount: 0 });
+    await flushPromises();
+    expect(banner().text()).toContain("4 条无直接引用");
+    await wrapper.get('[data-testid="file-record-exit"]').trigger("click");
+    expect(wrapper.find('[data-testid="file-record-source"]').exists()).toBe(false);
+    expect(wrapper.find('[data-testid="file-reference-filter"]').exists()).toBe(true);
+    expect(intents().at(-1)?.[0]).not.toHaveProperty("query.recordScope");
+    expect(store.recordSummary).toBeNull();
+    wrapper.unmount();
+  });
+
+  function mountRecordBrowser() {
+    vi.useFakeTimers();
+    const postMessage = vi.fn();
+    let receive!: (event: { data: unknown }) => void;
+    const bridge = createHostBridge({ webview: {
+      postMessage, addEventListener: (_, handler) => { receive = handler; }, removeEventListener: vi.fn(),
+    } });
+    bridge.start();
+    setHostBridgeForTesting(bridge);
+    const scope = effectScope();
+    const service = scope.run(useDocumentWorkspaceService)!;
+    const wrapper = mount(FileWorkspaceView, {
+      props: { workspaceScope: "scope:1", recordSource },
+      attrs: { onIntent: service.dispatch },
+      global: { stubs: { teleport: true, transition: false, DocumentReferences: true } },
+    });
+    const lists = () => postMessage.mock.calls.filter(([item]) => item.type === "document.listRequested");
+    const changed = () => receive({ data: { type: "data.changed", payload: { tableId: "cases" } } });
+    const deliver = async (entryHandle: string) => {
+      const file = entry({
+        documentId: "44444444-4444-4444-8444-444444444444", entryHandle, displayName: "交接.txt",
+        effectiveRevisionId: "55555555-5555-4555-8555-555555555555", capabilities: ["open", "unlink"],
+      });
+      receive({ data: { type: "document.listLoaded", requestId: lists().at(-1)![0].requestId, payload: {
+        entries: [file], topologyRevision: 1, nextCursor: null,
+        recordSummary: { matchedRecords: 4, linkedRecords: 1, documentCount: 1 },
+      } } });
+      await vi.advanceTimersByTimeAsync(0);
+      return file;
+    };
+    const close = () => {
+      scope.stop();
+      bridge.stop();
+      setHostBridgeForTesting(null);
+    };
+    return { wrapper, lists, changed, deliver, close };
+  }
+
+  it("retires an open batch unlink confirmation but accepts one opened on the renewed grant", async () => {
+    const { wrapper, changed, deliver, close } = mountRecordBrowser();
+    const confirm = '[data-testid="document-unlink-confirm"]';
+    const open = async (handle: string) => {
+      await wrapper.get('[data-testid="document-row-' + handle + '"]').trigger("contextmenu", { clientX: 20, clientY: 30 });
+      await wrapper.get('[data-testid="document-unlink"]').trigger("click");
+      return wrapper.get(confirm);
+    };
+    try {
+      await deliver("old");
+      const stale = await open("old");
+      changed();
+      await stale.trigger("click");
+      expect(wrapper.emitted("workspaceV2Action")).toBeUndefined();
+      expect(wrapper.get('[data-testid="file-record-source"]').text()).not.toContain("命中 4 条");
+      expect(wrapper.get('[data-testid="document-row-old"]').element.closest("[inert]")).not.toBeNull();
+      await vi.advanceTimersByTimeAsync(500);
+      const file = await deliver("fresh");
+      expect(wrapper.find(confirm).exists()).toBe(false);
+      const renewed = await open("fresh");
+      await renewed.trigger("click");
+      expect(wrapper.emitted("workspaceV2Action")).toEqual([[{
+        method: "fileHistory.unlink",
+        params: { documentId: file.documentId, expectedEffectiveRevisionId: file.effectiveRevisionId },
+      }]]);
+    } finally {
+      wrapper.unmount();
+      close();
+    }
+  });
+
+  it("keeps a batch rename draft but submits only after the same document is confirmed again", async () => {
+    const session = useWorkspaceSessionStore();
+    session.configureCapabilities(["workspace.session.v2", "fileHistory.tree.v2"]);
+    session.activeWorkspaceId = "11111111-1111-4111-8111-111111111111";
+    session.writable = true;
+    const request = vi.fn().mockResolvedValue({ folders: [], count: 1 });
+    setWorkspaceV2UiPort({ request });
+    const { wrapper, changed, deliver, close } = mountRecordBrowser();
+    const renames = () => request.mock.calls.filter(([action]) => action.method === "fileHistory.rename");
+    try {
+      await deliver("old");
+      const row = wrapper.get('[data-testid="document-row-old"]');
+      await row.trigger("click");
+      await row.trigger("keydown", { key: "F2" });
+      const input = wrapper.get<HTMLInputElement>('[data-testid="document-rename-input"] input');
+      await input.setValue("签收");
+      changed();
+      await input.trigger("keydown", { key: "Enter" });
+      expect(renames()).toHaveLength(0);
+      await vi.advanceTimersByTimeAsync(500);
+      const file = await deliver("fresh");
+      expect(input.element.value).toBe("签收");
+      await input.trigger("keydown", { key: "Enter" });
+      expect(renames()).toEqual([[{
+        method: "fileHistory.rename",
+        params: { renameTo: "签收.txt", entry: {
+          documentId: file.documentId, expectedPath: file.relativePath, expectedRevisionId: file.effectiveRevisionId,
+        } },
+      }]]);
+    } finally {
+      wrapper.unmount();
+      close();
+    }
+  });
+
+  it.each(["in-flight", "scheduled"])("retires the %s batch read when leaving the browser", async mode => {
+    const { wrapper, lists, changed, deliver, close } = mountRecordBrowser();
+    try {
+      if (mode === "scheduled") {
+        await deliver("old");
+        changed();
+      }
+      wrapper.unmount();
+      if (mode === "in-flight") await deliver("late");
+      changed();
+      await vi.advanceTimersByTimeAsync(500);
+      expect(lists()).toHaveLength(1);
+      const store = useDocumentWorkspaceStore();
+      expect(store).toMatchObject({ entries: [], recordSummary: null, renewingGrants: false, listPending: false });
+      expect(Object.values(store.documentLabels)).toEqual(mode === "scheduled" ? ["交接.txt"] : []);
+    } finally { close(); }
+  });
+
+  it("restores a scope only on a deliberate return within the same workspace", async () => {
+    const resume = { ...fromReference, recordSource };
+    const wrapper = mount(FileWorkspaceView, { props: { workspaceScope: "scope:1", resume } });
+    expect(wrapper.emitted("intent")?.[0]?.[0]).toMatchObject({ query: { recordScope: recordSource.scope, folder: "A" } });
+    await wrapper.setProps({ workspaceScope: "scope:2" });
+    expect(wrapper.find('[data-testid="file-record-source"]').exists()).toBe(false);
+    await wrapper.get('[data-testid="document-refresh"]').trigger("click");
+    expect(wrapper.emitted("intent")?.at(-1)?.[0]).not.toHaveProperty("query.recordScope");
     wrapper.unmount();
   });
 

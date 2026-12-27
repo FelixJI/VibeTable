@@ -1522,6 +1522,30 @@ public sealed class PocketBaseTableGatewayTests
     }
 
     [TestMethod]
+    public async Task CursorFilterNumbersSurviveTheProductPageAndSnapshotValidation()
+    {
+        const string filters = """[{"field":"amount","operator":"in","value":[9007199254740993,1.0000000000000001]}]""";
+        var transport = new ProductTransport();
+        string window = CursorWindow("row-1", null, false).Replace(
+            "\"normalizedQuery\":{", "\"normalizedQuery\":{\"filters\":" + filters + ",", StringComparison.Ordinal);
+        transport.Respond("query.cursorFetch", window);
+        transport.Respond("schema.getTable", Schema("orders"));
+        transport.Respond("query.validateSnapshot", """
+            {"valid":true,"currentDataRevision":1,"currentSchemaRevision":"schema_0001"}
+            """);
+        await using var client = new JsonRpcClient(transport);
+        using var gateway = new PocketBaseTableGateway(new JsonRpcProductDataGateway(client));
+
+        TablePage page = await gateway.FetchTableCursorAsync("opaque", CancellationToken.None);
+        JsonElement sent = JsonSerializer.SerializeToElement(page, JsonSerializerOptions.Web);
+        Assert.AreEqual(filters, sent.GetProperty("querySnapshot").GetProperty("normalizedQuery")
+            .GetProperty("filters").GetRawText());
+        Assert.AreEqual(filters, sent.GetProperty("queryFilterSource").GetString());
+        await gateway.ValidateSnapshotAsync(page.QuerySnapshot!, null, CancellationToken.None);
+        StringAssert.Contains(transport.Serialized, filters);
+    }
+
+    [TestMethod]
     public async Task OrdinaryCursorSnapshotOmitsClockPeriodOnTheWire()
     {
         var transport = new ProductTransport();
@@ -1538,6 +1562,8 @@ public sealed class PocketBaseTableGatewayTests
             "opaque", CancellationToken.None);
 
         Assert.IsNull(page.QuerySnapshot!.OptionalClockPeriod);
+        Assert.IsFalse(JsonSerializer.SerializeToElement(page, JsonSerializerOptions.Web)
+            .TryGetProperty("queryFilterSource", out _));
         await gateway.ValidateSnapshotAsync(page.QuerySnapshot, null, CancellationToken.None);
 
         Assert.IsFalse(transport.Serialized.Contains(

@@ -26,13 +26,15 @@ const (
 var identifierPattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
 type compiler struct {
-	exactNull  bool
-	descriptor TableDescriptor
-	params     map[string]any
-	nextParam  int
+	filterRelations map[string]*RelationDescriptor
+	exactNull       bool
+	descriptor      TableDescriptor
+	params          map[string]any
+	nextParam       int
 }
 
 type resolvedField struct {
+	relation      *RelationDescriptor
 	sql           string
 	descriptor    FieldDescriptor
 	readySQL      string
@@ -150,8 +152,10 @@ func Compile(descriptor TableDescriptor, input TableQuery) (CompiledQuery, error
 		pendingSQL = "SELECT EXISTS(SELECT 1 FROM " + quote(descriptor.PhysicalName) + " WHERE " + where + ")"
 	}
 	return CompiledQuery{
-		PendingSQL: pendingSQL,
-		SQL:        sql, CountSQL: "SELECT COUNT(*) FROM " + quote(descriptor.PhysicalName) + whereSQL,
+		FilterRelations: c.filterRelations,
+		PendingSQL:      pendingSQL,
+		MatchedKeysSQL:  "SELECT " + quote(descriptor.Fields[descriptor.PrimaryKey].PhysicalName) + " FROM " + quote(descriptor.PhysicalName) + whereSQL,
+		SQL:             sql, CountSQL: "SELECT COUNT(*) FROM " + quote(descriptor.PhysicalName) + whereSQL,
 		TotalSQL: "SELECT COUNT(*) FROM " + quote(descriptor.PhysicalName) +
 			optionalWhere(archiveWhere),
 		Params: c.params, Fields: fields,
@@ -930,6 +934,12 @@ func (c *compiler) compileFilter(filter FilterExpression, path string) (string, 
 	if err != nil {
 		return "", err
 	}
+	if field.relation != nil {
+		if c.filterRelations == nil {
+			c.filterRelations = make(map[string]*RelationDescriptor)
+		}
+		c.filterRelations[field.relation.TableID] = field.relation
+	}
 	return c.compilePredicate(field, filter, path)
 }
 
@@ -1594,6 +1604,7 @@ func (c *compiler) resolve(fieldPath string, path string) (resolvedField, error)
 				sql,
 			),
 			descriptor: target,
+			relation:   field.Relation,
 		}, nil
 	default:
 		return resolvedField{}, unknownField(path, fieldPath)

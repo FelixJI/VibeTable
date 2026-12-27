@@ -180,6 +180,12 @@ func isJSONNull(raw []byte) bool {
 }
 
 type RelationDescriptor struct {
+	// Keep target snapshot metadata private to the read transaction.
+	TableID        string `json:"-"`
+	SchemaRevision string `json:"-"`
+	DataRevision   int64  `json:"-"`
+	ClockPeriod    string `json:"-"`
+
 	DisplayField string `json:"displayField,omitempty"`
 	// PrimaryDisplayField is the target table's global primary display
 	// physical name; it backs the auxiliary label and the empty-label
@@ -257,12 +263,20 @@ type TableDescriptor struct {
 }
 
 type CompiledQuery struct {
-	PendingSQL string         `json:"-"`
-	SQL        string         `json:"sql"`
-	CountSQL   string         `json:"countSql"`
-	TotalSQL   string         `json:"totalSql"`
-	Params     map[string]any `json:"params"`
-	Fields     []string       `json:"fields"`
+	// FilterRelations contains only tables dereferenced by the predicate.
+	// Sorting, relation labels and comparisons against stored IDs do not affect membership.
+	FilterRelations map[string]*RelationDescriptor `json:"-"`
+
+	// MatchedKeysSQL is an unordered projection of the same predicate without
+	// the grid window. It never returns field values or the physical row ID
+	// when the descriptor identifies records by a different primary key.
+	MatchedKeysSQL string         `json:"-"`
+	PendingSQL     string         `json:"-"`
+	SQL            string         `json:"sql"`
+	CountSQL       string         `json:"countSql"`
+	TotalSQL       string         `json:"totalSql"`
+	Params         map[string]any `json:"params"`
+	Fields         []string       `json:"fields"`
 }
 
 type QuerySnapshot struct {

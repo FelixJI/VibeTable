@@ -3316,6 +3316,113 @@ describe("WorkspaceView", () => {
     expect(wrapper.find('[data-testid="table-summary"]').exists()).toBe(false);
   });
 
+  it("opens the applied table predicate without selecting a row and returns without changing it", async () => {
+    const { bridge, posted } = makeRecordingBridge();
+    setHostBridgeForTesting(bridge);
+    const workspace = useWorkspaceStore();
+    workspace.setOpened([{ collection: "orders" }], { orders: "交接表" });
+    workspace.selectTable("orders");
+    useUiStore().navigate("tables");
+    const wrapper = mountView();
+    await flushPromises();
+    const store = useTableStore();
+    const view = useViewQueryStore();
+    const page = {
+      table: "orders", mode: "remote" as const,
+      columns: [{ name: "owner", title: "经办人", dataType: "text" as const, editable: true, nullable: false }],
+      rows: [], offset: 0, limit: 500, totalRows: 701, filteredRows: 0,
+      querySnapshot: { snapshotId: "q", digest: "d", table: "orders", databaseId: "db",
+        schemaRevision: "s", dataRevision: 7, normalizedQuery: { keyword: "旧" } },
+    };
+    store.setDatasetReady(page);
+    await flushPromises();
+    const open = () => wrapper.get('[data-testid="table-result-files"]');
+    view.search = "项目";
+    view.filters = [{ field: "owner", operator: "eq", value: "陈工" }];
+    await flushPromises();
+    expect(open().attributes("disabled")).toBeDefined();
+    store.setDatasetReady({ ...page, querySnapshot: { ...page.querySnapshot, normalizedQuery: {
+      keyword: "项目", filters: [{ ...view.filters[0], logic: "AND", groupLogic: "AND" }],
+    } } });
+    await flushPromises();
+    expect(open().attributes("disabled")).toBeUndefined();
+    const applied = view.toQuery();
+    const reads = () => posted.filter(item => item.type === "table.queryRequested").length;
+    const initialReads = reads();
+    await open().trigger("click");
+    await flushPromises();
+    const lists = posted.filter(item => item.type === "document.listRequested");
+    expect(lists).toHaveLength(1);
+    expect(lists[0]?.payload).toMatchObject({ query: { recordScope: {
+      tableId: "orders", keyword: "项目", filters: applied.filters,
+    } } });
+    expect(wrapper.get('[data-testid="file-record-source"]').text()).toContain("交接表");
+    await wrapper.get('[data-testid="file-record-return"]').trigger("click");
+    await flushPromises();
+    expect(useUiStore().activeView).toBe("tables");
+    expect(view.toQuery()).toEqual(applied);
+    expect(reads()).toBe(initialReads);
+    expect(store.pages[0]!.filteredRows).toBe(0);
+    useUiStore().navigate("files");
+    await flushPromises();
+    expect(wrapper.find('[data-testid="file-record-source"]').exists()).toBe(false);
+    expect(posted.filter(item => item.type === "document.listRequested").at(-1)?.payload).not.toHaveProperty("query.recordScope");
+  });
+
+  it.each(["edit", "relation path", "relation id", "unchanged"])(
+    "only reuses a current result window on return from files (%s)", async scenario => {
+      const { wrapper, posted, emit, columns } = await mountOrdersForRefresh(false);
+      useWorkspaceSessionStore().configureCapabilities(["workspace.session.v2", "fileHistory.tree.v2"]);
+      const table = useTableStore();
+      const query = useViewQueryStore();
+      const through = scenario === "relation path";
+      const direct = scenario === "relation id";
+      const field = through ? "place.name" : direct ? "place" : "name";
+      const value = direct ? "north-id" : "北馆";
+      query.filters = [{ filters: [{ field, operator: "eq", value }] }];
+      const revision = { databaseSessionId: "pocketbase", schemaRevision: "schema_0001", dataRevision: 11 };
+      const page = {
+        table: "orders", mode: "remote" as const, offset: 0, limit: 500, totalRows: 2, filteredRows: 1,
+        columns: [...columns, { ...columns[0]!, name: "place", kind: "relation" as const }],
+        rows: [{ rowKey: "A", name: "北馆", place: "north-id" }], revision,
+        querySnapshot: { snapshotId: "q", digest: "d", databaseId: "db", table: "orders",
+          schemaRevision: revision.schemaRevision, dataRevision: 11, normalizedQuery: { filters: query.filters } },
+      };
+      table.setDatasetReady(page);
+      await flushPromises();
+      if (scenario === "edit") {
+        // The receipt can advance the store before realtime sees that same revision.
+        table.applyCellEdit({ rowKey: "A", column: "name", storedValue: "南馆",
+          currentRow: {}, revision: { ...revision, dataRevision: 12 } });
+      }
+      await wrapper.get('[data-testid="table-result-files"]').trigger("click");
+      await flushPromises();
+      const reads = () => posted.filter(item => item.type === "table.queryRequested");
+      const before = reads().length;
+      await wrapper.get('[data-testid="file-record-return"]').trigger("click");
+      await flushPromises();
+      const grid = wrapper.getComponent(GridHost);
+      if (direct || scenario === "unchanged") {
+        expect(reads()).toHaveLength(before);
+        expect(grid.props("suspendRows")).toBe(false);
+        return;
+      }
+      expect(reads()).toHaveLength(before + 1);
+      expect(reads().at(-1)?.payload).toMatchObject({ table: "orders", query: query.toQuery() });
+      expect(grid.props("suspendRows")).toBe(true);
+      expect(wrapper.find('[data-testid="table-summary"]').exists()).toBe(false);
+      const { windowRequestId } = reads().at(-1)!.payload as TableQueryRequestedPayload;
+      const rows = through ? [{ rowKey: "B", name: "南馆", place: "south-id" }] : [];
+      emit({ type: "table.datasetReady", payload: {
+        ...page, windowRequestId, rows, filteredRows: rows.length, revision: table.revision!,
+        querySnapshot: { ...page.querySnapshot, snapshotId: "new", dataRevision: table.revision!.dataRevision },
+      } });
+      await flushPromises();
+      expect(grid.props("suspendRows")).toBe(false);
+      expect(table.allRows).toEqual(rows);
+    },
+  );
+
   it("opens the field identified by a column menu and routes history to the clicked cell or row", async () => {
     const { bridge, posted } = makeRecordingBridge();
     setHostBridgeForTesting(bridge);
@@ -6216,6 +6323,363 @@ describe("WorkspaceView", () => {
     },
   );
 
+  it.each(["present", "removed", "switched"])("returns from a shared original to its record results (%s)", async state => {
+    const { wrapper, posted, workspace, documentId, emit, revision, columns, present, schema } =
+      await showFileReferences("orders", true);
+    const files = wrapper.getComponent(FileWorkspaceView);
+    const workspaceScope = files.props("workspaceScope")!;
+    const filters = [{ field: "name", operator: "eq" as const, value: "陈工" }];
+    const scope = { tableId: "orders", keyword: "项目", filters };
+    const ordering = { sorts: [{ field: "name", direction: "desc" as const }] };
+    const source = { workspaceScope, title: "订单", fields: [{ name: "name", title: "经办人", dataType: "text" as const, editable: true, nullable: true }], scope, ordering };
+    const origin = {
+      recordSource: source, query: "说明", folder: "", filters: [], logic: "and" as const,
+      filtersOpen: false, compact: false, tab: "preview" as const, location: null,
+      page: { workspaceScope, documentId, tableId: "customers", recordId: "target-row", linkId: "linked-customer", offset: 0 },
+    };
+    files.vm.$emit("locateRecord", "customers", "target-row", origin);
+    await flushPromises();
+    useRelationLookupStore().schema = schema("customers");
+    const dataset = (table: string) => ({ table, columns, revision, rows: [{ rowKey: "target-row", name: "签收" }],
+      offset: 0, limit: 500, totalRows: 1, mode: "remote" });
+    emit({ type: "table.datasetReady", payload: dataset("customers") });
+    await present("customers");
+    expect(workspace.currentTable).toBe("customers");
+    await wrapper.get('[data-testid="document-reference-return"]').trigger("click");
+    await flushPromises();
+    const lastList = posted.filter(item => item.type === "document.listRequested").at(-1)!;
+    expect(lastList.payload).toMatchObject({ query: { recordScope: scope } });
+    expect(wrapper.get('[data-testid="file-record-source"]').text()).toContain("订单");
+    if (state === "removed") {
+      workspace.setCollections([{ collection: "customers" }, { collection: "replacement" }],
+        { customers: "客户", replacement: "订单" });
+    }
+    posted.length = 0;
+    await wrapper.get('[data-testid="file-record-return"]').trigger("click");
+    await flushPromises();
+    if (state === "removed") {
+      expect(workspace.currentTable).toBe("customers");
+      expect(useUiStore().activeView).toBe("files");
+      expect(posted.some(item => item.type === "table.selected")).toBe(false);
+      return;
+    }
+    expect(workspace.currentTable).toBe("orders");
+    expect(useUiStore().activeView).toBe("tables");
+    if (state === "switched") {
+      wrapper.getComponent(AppToolbar).vm.$emit("selectTable", "customers");
+      await flushPromises();
+      wrapper.getComponent(AppToolbar).vm.$emit("selectTable", "orders");
+      await flushPromises();
+    }
+    emit({ type: "table.datasetReady", payload: dataset("orders") });
+    await present("orders");
+    const view = useViewQueryStore();
+    const query = state === "present" ? { keyword: "项目", filters, ...ordering } : { filters: [], sorts: [] };
+    expect(view.toQuery()).toMatchObject(query);
+    expect(view.search).toBe(state === "present" ? "项目" : "");
+    expect(posted.filter(item => item.type === "table.queryRequested").at(-1)?.payload)
+      .toMatchObject({ table: "orders", query });
+  });
+
+  async function startFileRecordSearch(source?: PresetEntry) {
+    const context = await showFileReferences("customers", true, true);
+    const { wrapper, documentId, viewQuery, filters, sorts } = context;
+    const files = wrapper.getComponent(FileWorkspaceView);
+    const workspaceScope = files.props("workspaceScope")!;
+    const before = viewQuery.toQuery();
+    const scope = { tableId: "customers", keyword: source?.view.search ?? "", filters: source?.view.filters ?? filters };
+    files.vm.$emit("chooseRecord", {
+      recordSource: { workspaceScope, title: "客户", fields: [{ name: "name", title: "名称", dataType: "text" as const, editable: true, nullable: true }], scope,
+        ordering: { sorts: source?.view.sorts ?? sorts }, presetId: source?.id },
+      query: "", folder: "", filters: [], logic: "and" as const, filtersOpen: false, compact: false,
+      tab: "preview" as const, location: null, page: { workspaceScope, documentId, linkId: null, offset: 0 },
+    });
+    await flushPromises();
+    return { ...context, before, scope };
+  }
+
+  async function editTemporaryPreset(crossTable = false) {
+    const entry = (id: string, search: string): PresetEntry => ({
+      id, name: id, collection: "customers", scope: "personal", revision: "v1", emittedEvents: [],
+      view: { kind: "table", layout: "table", filters: [], sorts: [], visibleFields: ["name"], search },
+    });
+    const project = entry("project", "陈工");
+    const records = { ...entry("records", "徐工"), collection: crossTable ? "orders" : "customers" };
+    const context = await startFileRecordSearch(project);
+    const { wrapper, posted, emit, viewQuery } = context;
+    const presets = usePresetVersionStore();
+    presets.receivePresets({ collection: "customers", presets: crossTable ? [project] : [project, records] });
+    viewQuery.replace("customers", project.view, ["name"]);
+    await flushPromises();
+    if (crossTable) {
+      wrapper.getComponent(AppToolbar).vm.$emit("selectTable", "orders");
+      await flushPromises();
+      useTableStore().setDatasetReady({ table: "orders", columns: context.columns, revision: context.revision,
+        rows: [], offset: 0, limit: 500, totalRows: 0, mode: "remote" });
+      await context.present("orders", [records]);
+    }
+    await wrapper.get('[data-testid="view-tab-records"]').trigger("click");
+    await flushPromises();
+    expect(viewQuery.search).toBe("徐工");
+    const search = async (word: string) => {
+      wrapper.getComponent({ name: "ViewQueryControls" }).vm.$emit("keywordChange", word);
+      await flushPromises();
+    };
+    await search("复查");
+    const saves = () => posted.filter(item => item.type === "preset.save");
+    const back = () => wrapper.get('[data-testid="file-record-return"]');
+    const cancel = async () => {
+      await wrapper.get('[data-testid="file-record-cancel"]').trigger("click");
+      await flushPromises();
+      expect(wrapper.get('[data-testid="file-record-source"]').text()).toContain("陈工");
+    };
+    const accept = async (request: Outbound, revision = "v2") => {
+      const { view } = request.payload as { view: PresetEntry["view"] };
+      emit({ type: "preset.save", requestId: request.requestId,
+        payload: { ...records, view, revision, changeSetId: "saved" } });
+      await flushPromises();
+      expect(presets.error).toBeNull();
+    };
+    return { ...context, project, records, presets, saves, back, cancel, search, accept };
+  }
+
+  it("waits for the pending preset save before leaving the file results", async () => {
+    const { wrapper, posted, viewQuery, project, records, presets, saves, back, cancel, accept } = await editTemporaryPreset();
+    await wrapper.get('[data-testid="view-all-records"]').trigger("click");
+    await flushPromises();
+    const pending = saves()[0]!;
+    expect(pending.payload).toMatchObject({ presetId: records.id, view: { search: "复查" } });
+    await cancel();
+    await back().trigger("click");
+    await flushPromises();
+    expect(wrapper.get('[data-testid="file-record-source"]').text()).toContain("陈工");
+    expect(back().attributes("disabled")).toBeDefined();
+    await accept(pending);
+    expect(presets.presets.find(preset => preset.id === records.id)?.revision).toBe("v2");
+    expect(back().attributes("disabled")).toBeUndefined();
+    await back().trigger("click");
+    await flushPromises();
+    expect(useUiStore().activeView).toBe("tables");
+    expect(presets.activePresetId).toBe(project.id);
+    expect(viewQuery.search).toBe("陈工");
+    expect(presets.dirty).toBe(false);
+    expect(posted.filter(item => item.type === "table.queryRequested").at(-1)?.payload)
+      .toMatchObject({ query: { keyword: "陈工" } });
+    await wrapper.get('[data-testid="view-tab-records"]').trigger("click");
+    await flushPromises();
+    expect(viewQuery.search).toBe("复查");
+    expect(saves()).toHaveLength(1);
+  });
+
+  it.each(["rejection", "conflict", "new edit"])("keeps the file results and draft for a deliberate retry after %s", async reason => {
+    const { wrapper, emit, viewQuery, project, records, presets, saves, back, cancel, search, accept } = await editTemporaryPreset();
+    await cancel();
+    await back().trigger("click");
+    await flushPromises();
+    const pending = saves()[0]!;
+    expect(pending.payload).toMatchObject({ presetId: records.id, view: { search: "复查" } });
+    const rejected = reason !== "new edit";
+    const failure = reason === "conflict" ? "视图已被修改" : "服务暂不可用";
+    if (rejected) {
+      if (reason === "conflict") {
+        emit({ type: "preset.save", requestId: pending.requestId, payload: {
+          error: { code: "preset_edit_conflict", path: "expectedRevision", message: failure },
+        } });
+      } else {
+        emit({ type: "operation.failed", requestId: pending.requestId, payload: {
+          operation: "preset.save", code: "BACKEND_UNAVAILABLE", message: failure,
+        } });
+      }
+      await flushPromises();
+      expect(presets.error).toBe(failure);
+    } else {
+      await search("再修改");
+      await accept(pending);
+    }
+    const draft = rejected ? "复查" : "再修改";
+    expect(viewQuery.search).toBe(draft);
+    expect(presets.dirty).toBe(true);
+    expect(presets.activePresetId).toBe(records.id);
+    expect(saves()).toHaveLength(1);
+    expect(useUiStore().activeView).toBe("files");
+    const banner = wrapper.get('[data-testid="file-record-source"]');
+    expect(banner.text()).toContain("陈工");
+    if (rejected) expect(banner.text()).toContain(failure);
+    expect(back().attributes("disabled")).toBeUndefined();
+    if (reason === "conflict") return;
+    await back().trigger("click");
+    await flushPromises();
+    expect(saves()).toHaveLength(2);
+    const retry = saves()[1]!;
+    expect(retry.payload).toMatchObject({
+      presetId: records.id, expectedRevision: rejected ? "v1" : "v2", view: { search: draft },
+    });
+    await accept(retry, "v3");
+    expect(useUiStore().activeView).toBe("tables");
+    expect(presets.activePresetId).toBe(project.id);
+    expect(viewQuery.search).toBe("陈工");
+    expect(presets.dirty).toBe(false);
+  });
+
+  it.each(["return", "exited", "removed", "workspace", "material"])(
+    "only completes a cross-table return for the current source after saving (%s)", async state => {
+      const { wrapper, workspace, presets, saves, back, cancel, accept, posted, columns, revision, present, project } =
+        await editTemporaryPreset(true);
+      await cancel();
+      await back().trigger("click");
+      await flushPromises();
+      const pending = saves()[0]!;
+      expect(pending.payload).toMatchObject({ collection: "orders", presetId: "records", view: { search: "复查" } });
+      expect(workspace.currentTable).toBe("orders");
+      expect(back().attributes("disabled")).toBeDefined();
+      if (state === "exited") await wrapper.get('[data-testid="file-record-exit"]').trigger("click");
+      if (state === "material") {
+        wrapper.getComponent({ name: "DocumentInspector" }).vm.$emit("locateMaterial", "source", "revision");
+        await flushPromises();
+        expect(wrapper.find('[data-testid="material-location"]').exists()).toBe(true);
+      }
+      if (state === "removed") workspace.setCollections([{ collection: "orders" }], { orders: "订单" });
+      if (state === "workspace") {
+        const session = useWorkspaceSessionStore();
+        expect(session.applySession({
+          contractVersion: "2.0", workspaceId: session.workspaces[1]!.workspaceId, sessionEpoch: 2,
+          state: "openedWritable", openMode: "writable", writable: true, provisional: false, phase: "idle", errorCode: null,
+        })).toBe(true);
+      }
+      await flushPromises();
+      const previousView = useUiStore().activeView;
+      posted.length = 0;
+      await accept(pending);
+      expect(saves()).toHaveLength(0);
+      if (state !== "return") {
+        expect(useUiStore().activeView).toBe(previousView);
+        expect(posted.some(item => item.type === "table.selected")).toBe(false);
+        expect(wrapper.find('[data-testid="file-record-source"]').exists()).toBe(state === "removed");
+        return;
+      }
+      expect(workspace.currentTable).toBe("customers");
+      useTableStore().setDatasetReady({ table: "customers", columns, revision,
+        rows: [], offset: 0, limit: 500, totalRows: 0, mode: "remote" });
+      await present("customers", [project]);
+      expect(presets.activePresetId).toBe(project.id);
+      expect(posted.filter(item => item.type === "table.queryRequested").at(-1)?.payload)
+        .toMatchObject({ table: "customers", query: { keyword: "陈工" } });
+    },
+  );
+
+  it.each(["different", "pending", "confirmed"])(
+    "only exposes confirmed rows on return from a temporary record search (%s)", async state => {
+      const { wrapper, posted, emit, columns, revision, filters, before } = await startFileRecordSearch();
+      const requests = () => posted.filter(item => item.type === "table.queryRequested");
+      const changeFilters = async (next: typeof filters) => {
+        wrapper.getComponent({ name: "ViewQueryControls" }).vm.$emit("change", {
+          filters: next, summaries: [], visibleFields: ["name"], groups: [],
+        });
+        await flushPromises();
+      };
+      const respond = async (filtered: boolean) => {
+        const { windowRequestId } = requests().at(-1)!.payload as TableQueryRequestedPayload;
+        const rows = [{ rowKey: "ordinary-row", name: "普通记录" }];
+        if (!filtered) rows.push({ rowKey: "other-row", name: "无关" });
+        emit({ type: "table.datasetReady", payload: {
+          table: "customers", columns, revision, rows, mode: "remote", offset: 0, limit: 500,
+          totalRows: 2, filteredRows: rows.length, windowRequestId,
+        } });
+        await flushPromises();
+      };
+      await changeFilters([]);
+      await respond(false);
+      if (state !== "different") await changeFilters(filters);
+      if (state === "confirmed") await respond(true);
+      await wrapper.get('[data-testid="file-record-cancel"]').trigger("click");
+      await flushPromises();
+      const previous = requests().length;
+      await wrapper.get('[data-testid="file-record-return"]').trigger("click");
+      await flushPromises();
+      expect(requests()).toHaveLength(previous + (state === "different" ? 1 : 0));
+      expect(requests().at(-1)?.payload).toMatchObject({ query: before });
+      const grid = wrapper.getComponent(GridHost);
+      const toolbar = wrapper.getComponent(AppToolbar);
+      if (state !== "confirmed") {
+        grid.vm.$emit("selectionChange", { scope: "cell", rowKey: "other-row", field: "name" });
+        await flushPromises();
+        expect(toolbar.props("recordDocumentsEnabled")).toBe(false);
+        expect(grid.props("suspendRows")).toBe(true);
+        expect(wrapper.find('[data-testid="table-summary"]').exists()).toBe(false);
+        await respond(true);
+      }
+      expect(grid.props("suspendRows")).toBe(false);
+      grid.vm.$emit("selectionChange", { scope: "cell", rowKey: "ordinary-row", field: "name" });
+      await flushPromises();
+      expect(toolbar.props("recordDocumentsEnabled")).toBe(true);
+      expect(wrapper.getComponent(ContentRecordPanel).props("row")).toMatchObject({ rowKey: "ordinary-row" });
+    },
+  );
+
+  it("returns to the original results after changing a search to find another record for the file", async () => {
+    const { wrapper, posted, viewQuery, before, scope } = await startFileRecordSearch();
+    wrapper.getComponent({ name: "ViewQueryControls" }).vm.$emit("keywordChange", "暂查别处");
+    await flushPromises();
+    expect(viewQuery.search).toBe("暂查别处");
+    await wrapper.get('[data-testid="file-record-cancel"]').trigger("click");
+    await flushPromises();
+    expect(posted.filter(item => item.type === "document.listRequested").at(-1)?.payload)
+      .toMatchObject({ query: { recordScope: scope } });
+    posted.length = 0;
+    await wrapper.get('[data-testid="file-record-return"]').trigger("click");
+    await flushPromises();
+    expect(viewQuery.toQuery()).toEqual(before);
+    expect(posted.filter(item => item.type === "table.queryRequested").at(-1)?.payload)
+      .toMatchObject({ table: "customers", query: before });
+    expect(posted.some(item => item.type === "recordDocumentLink.commit")).toBe(false);
+  });
+
+  it("keeps a failed return closed and lets a newer search supersede the retry", async () => {
+    const { wrapper, posted, emit, columns, revision, before } = await startFileRecordSearch();
+    const latest = () => posted.filter(item => item.type === "table.queryRequested").at(-1)!;
+    const search = async (word: string) => {
+      wrapper.getComponent({ name: "ViewQueryControls" }).vm.$emit("keywordChange", word);
+      await flushPromises();
+    };
+    await search("临时");
+    await wrapper.get('[data-testid="file-record-cancel"]').trigger("click");
+    await flushPromises();
+    await wrapper.get('[data-testid="file-record-return"]').trigger("click");
+    await flushPromises();
+    expect(latest().payload).toMatchObject({ query: before });
+    emit({ type: "operation.failed", payload: {
+      operation: "query", code: "QUERY_FAILED", message: "读取失败",
+      windowRequestId: (latest().payload as TableQueryRequestedPayload).windowRequestId,
+    } });
+    await flushPromises();
+    expect(wrapper.getComponent(GridHost).props("suspendRows")).toBe(true);
+    expect(wrapper.get(".reference-actions").text()).toContain("读取失败");
+    await wrapper.get(".reference-actions button").trigger("click");
+    await flushPromises();
+    const retry = latest();
+    expect(retry.payload).toMatchObject({ query: before, includeEditSchema: true });
+    await search("最新");
+    const newer = latest();
+    expect(newer.payload).toMatchObject({ query: { keyword: "最新" }, includeEditSchema: true });
+    expect(newer.requestId).not.toBe(retry.requestId);
+    const page = {
+      table: "customers", columns, revision, mode: "remote", offset: 0, limit: 500, totalRows: 2,
+      editSchema: { table: "customers", schemaRevision: "s", columns: [] },
+    };
+    emit({ type: "table.pageLoaded", requestId: newer.requestId, payload: {
+      ...page, rows: [], filteredRows: 0,
+    } });
+    await flushPromises();
+    emit({ type: "table.pageLoaded", requestId: retry.requestId, payload: {
+      ...page, rows: [{ rowKey: "ordinary-row", name: "普通记录" }], filteredRows: 1,
+    } });
+    await flushPromises();
+    expect(useViewQueryStore().search).toBe("最新");
+    expect(wrapper.getComponent(GridHost).props("suspendRows")).toBe(false);
+    expect(wrapper.get('[data-testid="table-summary"]').text()).toBe("命中 0 行 · 全表 2 行");
+    expect(useTableStore().allRows).toEqual([]);
+  });
+
   it("cannot page or link the previous result while its replacement is pending", async () => {
     const { wrapper, posted, emit, columns, revision } = await showFileReferences("customers", true, true);
     await wrapper.get('[data-testid="document-reference-add"]').trigger("click");
@@ -7929,6 +8393,93 @@ describe("WorkspaceView", () => {
       expect(wrapper.getComponent(DataSourceViewBar).props("exportDisabled")).toBe(false);
     },
   );
+
+  it("prefers an explicit result over a file list waiting to resume after cancellation", async () => {
+    const { wrapper, posted, emit, columns } = await mountOrdersForRefresh(false);
+    useWorkspaceStore().setOpened([{ collection: "orders" }, { collection: "acceptance" }], {
+      orders: "订单", acceptance: "验收清单",
+    });
+    const session = useWorkspaceSessionStore();
+    session.configureCapabilities(["workspace.session.v2", "fileHistory.tree.v2"]);
+    const cancel = delayedSwitch();
+    const lists = () => posted.filter(item => item.type === "document.listRequested");
+    const open = async (table: string, keyword: string) => {
+      useViewQueryStore().search = keyword;
+      await flushPromises();
+      useTableStore().setDatasetReady({
+        table, columns, mode: "remote", rows: [], offset: 0, limit: 500, totalRows: 2, filteredRows: 0,
+        querySnapshot: { snapshotId: "q-" + keyword, digest: "d", table, databaseId: "db",
+          schemaRevision: "s", dataRevision: 7, normalizedQuery: { keyword } },
+      });
+      await flushPromises();
+      expect(useViewQueryStore().toQuery().keyword).toBe(keyword);
+      const link = wrapper.get('[data-testid="table-result-files"]');
+      expect(link.attributes("disabled")).toBeUndefined();
+      await link.trigger("click");
+      await flushPromises();
+      expect(lists().at(-1)?.payload).toMatchObject({ query: { recordScope: { tableId: table, keyword } } });
+      expect(wrapper.get('[data-testid="file-record-source"]').text()).toContain(keyword);
+    };
+    await open("orders", "陈工");
+    wrapper.getComponent(WorkspaceSwitcher).vm.$emit("switch", session.workspaces[1]!.workspaceId);
+    await flushPromises();
+    cancel();
+    await flushPromises();
+    expect(wrapper.find('[data-testid="workspace-center"]').exists()).toBe(true);
+    await wrapper.get('[data-testid="nav-tables"]').trigger("click");
+    await flushPromises();
+    expect(lists()).toHaveLength(1);
+    wrapper.getComponent(AppToolbar).vm.$emit("selectTable", "acceptance");
+    await flushPromises();
+    const preset = posted.filter(item => item.type === "preset.list").at(-1)!;
+    const layout = posted.filter(item => item.type === "gridState.get").at(-1)!;
+    emit({ type: "preset.list", requestId: preset.requestId, payload: { collection: "acceptance", presets: [] } });
+    emit({ type: "gridState.get", requestId: layout.requestId, payload: { state: null, revision: null, conflict: false } });
+    await flushPromises();
+    useTableStore().setDatasetReady({
+      table: "acceptance", columns, mode: "remote", rows: [], offset: 0, limit: 500, totalRows: 2,
+    });
+    await flushPromises();
+    await open("acceptance", "北馆");
+    expect(lists()).toHaveLength(2);
+    expect(wrapper.get('[data-testid="file-record-source"]').text()).not.toContain("陈工");
+  });
+
+  it("keeps the table predicate when a rejected switch reopens a result file list", async () => {
+    const { wrapper, posted, columns } = await mountOrdersForRefresh(false);
+    const session = useWorkspaceSessionStore();
+    session.configureCapabilities(["workspace.session.v2", "fileHistory.tree.v2"]);
+    const cancel = delayedSwitch();
+    const view = useViewQueryStore();
+    view.search = "项目";
+    view.filters = [{ field: "name", operator: "eq", value: "陈工" }];
+    await flushPromises();
+    useTableStore().setDatasetReady({
+      table: "orders", columns, mode: "remote", rows: [], offset: 0, limit: 500, totalRows: 504, filteredRows: 0,
+      querySnapshot: { snapshotId: "q", digest: "d", table: "orders", databaseId: "db",
+        schemaRevision: "s", dataRevision: 7, normalizedQuery: { keyword: "项目",
+          filters: [{ ...view.filters[0], logic: "AND", groupLogic: "AND" }] } },
+    });
+    await flushPromises();
+    expect(wrapper.get('[data-testid="table-result-files"]').attributes("disabled")).toBeUndefined();
+    await wrapper.get('[data-testid="table-result-files"]').trigger("click");
+    await flushPromises();
+    const lists = () => posted.filter(item => item.type === "document.listRequested");
+    const expected = { query: { recordScope: { tableId: "orders", keyword: "项目", filters: view.toQuery().filters } } };
+    expect(lists().at(-1)?.payload).toMatchObject(expected);
+    const count = lists().length;
+    wrapper.getComponent(WorkspaceSwitcher).vm.$emit("switch", session.workspaces[1]!.workspaceId);
+    await flushPromises();
+    expect(session.applySession({
+      contractVersion: "2.0", workspaceId: session.workspaces[0]!.workspaceId, sessionEpoch: 2,
+      state: "openedWritable", openMode: "writable", writable: true, provisional: false, phase: "idle", errorCode: null,
+    })).toBe(true);
+    cancel();
+    await flushPromises();
+    expect(lists()).toHaveLength(count + 1);
+    expect(lists().at(-1)?.payload).toMatchObject(expected);
+    expect(wrapper.get('[data-testid="file-record-source"]').text()).toContain("项目");
+  });
 
   it("keeps a displaced page out of export after a rejected workspace switch", async () => {
     const { wrapper, posted, emit, request, columns, revision, present } = await startFileReference("customers", true);

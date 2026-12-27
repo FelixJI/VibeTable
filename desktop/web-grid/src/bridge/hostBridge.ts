@@ -34,7 +34,7 @@ import { getActivePinia } from "pinia";
  * (no args) binds to `window.chrome.webview` if present.
  */
 
-import { GridStateNumberError, parseGridStateJson } from "@/contracts/gridStateJson";
+import { GridStateNumberError, parseGridStateJson, unverifiedFilterNumbers } from "@/contracts/gridStateJson";
 import type {
   BridgeMessage,
   HostMessageType as SharedHostMessageType,
@@ -575,6 +575,8 @@ export function createHostBridge(options: HostBridgeOptions = {}): HostBridge {
         parsed = JSON.parse(data);
         if (isPlainObject(parsed) && (parsed.type === "gridState.get" || parsed.type === "gridState.save")) {
           parsed = parseGridStateJson(data);
+        } else {
+          preserveTableFilterNumbers(parsed, data);
         }
       } catch (error) {
         if (error instanceof GridStateNumberError && isPlainObject(parsed)
@@ -1130,6 +1132,39 @@ function defaultGenerateRequestId(): string {
   return `r${Date.now().toString(36)}-${defaultCounter}-${rand}`;
 }
 let defaultCounter = 0;
+
+// Only predicates need their original numeric tokens. Other page values
+// (notably rows and revision counters) retain the normal bridge representation.
+function tablePredicate(frame: unknown): Record<string, unknown> | undefined {
+  if (!isPlainObject(frame) || (frame.type !== "table.datasetReady" && frame.type !== "table.pageLoaded"
+    && frame.type !== "table.windowLoaded")) return;
+  const snapshot = isPlainObject(frame.payload) && frame.payload.querySnapshot;
+  if (isPlainObject(snapshot) && isPlainObject(snapshot.normalizedQuery)) return snapshot.normalizedQuery;
+}
+
+function hasNumericValue(value: unknown): boolean {
+  if (typeof value === "number") return true;
+  if (Array.isArray(value)) return value.some(hasNumericValue);
+  return isPlainObject(value) && (hasNumericValue(value.filters) || hasNumericValue(value.value));
+}
+
+function preserveTableFilterNumbers(parsed: unknown, data: string): void {
+  const query = tablePredicate(parsed);
+  if (!query || !hasNumericValue(query.filters)) return;
+  try {
+    const source = isPlainObject(parsed) && isPlainObject(parsed.payload) && parsed.payload.queryFilterSource;
+    if (typeof source === "string" && JSON.stringify(JSON.parse(source)) === JSON.stringify(query.filters)) {
+      query.filters = parseGridStateJson(source);
+    } else {
+      // Older hosts only include the query inside the complete page.
+      const exact = tablePredicate(parseGridStateJson(data));
+      if (exact) query.filters = exact.filters;
+    }
+  } catch (error) {
+    if (!(error instanceof GridStateNumberError)) throw error;
+    Object.defineProperty(query, unverifiedFilterNumbers, { value: true });
+  }
+}
 
 function isPlainObject(v: unknown): v is Record<string, unknown> {
   return typeof v === "object" && v !== null && !Array.isArray(v);

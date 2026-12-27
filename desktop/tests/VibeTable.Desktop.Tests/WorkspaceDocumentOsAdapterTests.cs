@@ -43,11 +43,13 @@ public sealed partial class WorkspaceDocumentOsAdapterTests
         using var handler = new RecordingHandler(request =>
         {
             using var body = JsonDocument.Parse(request.Content!.ReadAsStringAsync().GetAwaiter().GetResult());
+            Assert.AreEqual("fileHistory.queryDocuments", body.RootElement.GetProperty("method").GetString());
             sent = body.RootElement.GetProperty("params").Clone();
             return RpcSuccess(body.RootElement, """{"documents":[],"nextCursor":"next-page","topologyRevision":17}""");
         });
         using var gateway = Gateway(handler);
-        using var adapter = Adapter(directory.Path, gateway, [WorkspaceDocumentOsAdapter.QueryDocumentsMethod]);
+        using var adapter = Adapter(directory.Path, gateway,
+            [WorkspaceDocumentOsAdapter.QueryDocumentsMethod, WorkspaceDocumentOsAdapter.QueryRecordDocumentsMethod]);
         var sink = new FakeWebReplySink();
         var controller = new DocumentBrowseRequestController(sink);
         controller.SetWorkspace(adapter);
@@ -77,6 +79,209 @@ public sealed partial class WorkspaceDocumentOsAdapterTests
         Assert.AreEqual("next-page", global.NextCursor);
         Assert.AreEqual(17UL, global.TopologyRevision);
         Assert.IsNull(global.Collection);
+        Assert.IsFalse(sent.Value.TryGetProperty("recordScope", out _));
+        var web = new JsonSerializerOptions(JsonSerializerDefaults.Web);
+        Assert.IsFalse(JsonSerializer.SerializeToElement(global, web).TryGetProperty("recordSummary", out _));
+    }
+
+    private const string WholeTableScope = """{"tableId":"orders","keyword":"","filters":[]}""";
+
+    private static RoutedWebRequest RecordFilesRequest(
+        string scope, string? cursor = null, string? referenceState = null)
+        => Request("document.listRequested", "record-files", $$$"""
+        {
+          "authority":"workspace","scope":{"kind":"global"},
+          "query":{
+            "folder":"reports","logic":"or","filters":[{"field":"extension","operator":"eq","value":"txt"}],
+            "sort":[],"limit":1,"cursor":{{{JsonSerializer.Serialize(cursor)}}},
+            "recordScope":{{{scope}}},"referenceState":{{{JsonSerializer.Serialize(referenceState)}}}
+          }
+        }
+        """);
+
+    [TestMethod]
+    public async Task RecordFilesKeepTheTableExpressionAndReturnWholeScopeCountsOnContinuation()
+    {
+        using var directory = new TemporaryDirectory();
+        var summary = new { matchedRecords = 504, linkedRecords = 3, documentCount = 5 };
+        JsonElement sent = default;
+        using var handler = new RecordingHandler(request =>
+        {
+            using var body = JsonDocument.Parse(request.Content!.ReadAsStringAsync().GetAwaiter().GetResult());
+            sent = body.RootElement.Clone();
+            return RpcSuccess(sent, $$"""
+            {"documents":[{{FileDocumentSummary("reports/receipt.txt", 2)}}],"nextCursor":null,
+             "topologyRevision":12,"recordSummary":{{JsonSerializer.Serialize(summary)}} }
+            """);
+        });
+        using var gateway = Gateway(handler);
+        using var adapter = Adapter(directory.Path, gateway, [WorkspaceDocumentOsAdapter.QueryRecordDocumentsMethod]);
+        var sink = new FakeWebReplySink();
+        var controller = new DocumentBrowseRequestController(sink);
+        controller.SetWorkspace(adapter);
+
+        var request = RecordFilesRequest("""
+            {"tableId":"orders","keyword":"交接","filters":[{"groupLogic":"OR","filters":[
+              {"field":"owner","operator":"eq","value":"陈工"},
+              {"field":"stage","operator":"in","value":["审核","归档"]},
+              {"field":"source.number","operator":"in","value":[9007199254740993,1.0000000000000001]}]}]}
+            """, "next-page");
+        await controller.DispatchAsync(request);
+
+        var reply = sink.Replies.Single();
+        Assert.AreEqual("document.listLoaded", reply.Type);
+        Assert.AreEqual("fileHistory.queryRecordDocuments", sent.GetProperty("method").GetString());
+        Assert.IsTrue(JsonElement.DeepEquals(request.Payload.GetProperty("query"), sent.GetProperty("params")));
+        var web = new JsonSerializerOptions(JsonSerializerDefaults.Web);
+        JsonElement payload = JsonSerializer.SerializeToElement(reply.Payload, web);
+        Assert.IsTrue(JsonElement.DeepEquals(
+            JsonSerializer.SerializeToElement(summary), payload.GetProperty("recordSummary")));
+        var entry = ((DocumentListPayload)reply.Payload!).Entries.Single();
+        Assert.AreEqual(DocumentId.ToString("D"), entry.DocumentId);
+        Assert.AreEqual("missing", entry.Availability);
+        Assert.IsFalse(entry.Capabilities.Contains("open"));
+    }
+
+    [TestMethod]
+    [DataRow(false, "DOCUMENT_LIST_UNAVAILABLE")]
+    [DataRow(true, "file_history.cursor_stale")]
+    [DataRow(true, "file_history.references_unavailable")]
+    public async Task RecordFilesNeverFallBackToTheOrdinaryList(bool supported, string expectedCode)
+    {
+        using var directory = new TemporaryDirectory();
+        var calls = new List<string>();
+        using var handler = new RecordingHandler(request =>
+        {
+            using var body = JsonDocument.Parse(request.Content!.ReadAsStringAsync().GetAwaiter().GetResult());
+            var root = body.RootElement;
+            calls.Add(root.GetProperty("method").GetString()!);
+            return Json(JsonSerializer.Serialize(new
+            {
+                jsonrpc = "2.0", id = root.GetProperty("id").GetString(), wire = root.GetProperty("wire"),
+                error = new { code = expectedCode, message = "fixture error", retryable = false },
+            }));
+        });
+        using var gateway = Gateway(handler);
+        var methods = new List<string> { WorkspaceDocumentOsAdapter.QueryDocumentsMethod };
+        if (supported)
+            methods.Add(WorkspaceDocumentOsAdapter.QueryRecordDocumentsMethod);
+        using var adapter = Adapter(directory.Path, gateway, methods);
+        var sink = new FakeWebReplySink();
+        var controller = new DocumentBrowseRequestController(sink);
+        controller.SetWorkspace(adapter);
+
+        await controller.DispatchAsync(RecordFilesRequest(WholeTableScope, "next-page"));
+
+        var failure = sink.Replies.Single();
+        Assert.AreEqual("operation.failed", failure.Type);
+        Assert.AreEqual(expectedCode, JsonSerializer.SerializeToElement(failure.Payload).GetProperty("code").GetString());
+        if (supported)
+            Assert.AreEqual("fileHistory.queryRecordDocuments", calls.Single());
+        else
+            Assert.IsEmpty(calls);
+    }
+
+    [TestMethod]
+    public async Task InvalidRecordScopesNeverReachTheGateway()
+    {
+        using var directory = new TemporaryDirectory();
+        int calls = 0;
+        using var handler = new RecordingHandler(_ =>
+        {
+            calls++;
+            throw new InvalidOperationException();
+        });
+        using var gateway = Gateway(handler);
+        using var adapter = Adapter(directory.Path, gateway, [WorkspaceDocumentOsAdapter.QueryRecordDocumentsMethod]);
+        var sink = new FakeWebReplySink();
+        var controller = new DocumentBrowseRequestController(sink);
+        controller.SetWorkspace(adapter);
+        foreach (var request in new[]
+        {
+            RecordFilesRequest("null"),
+            RecordFilesRequest("""{"tableId":" ","keyword":"","filters":[]}"""),
+            RecordFilesRequest("""{"tableId":"orders","filters":[]}"""),
+            RecordFilesRequest("""{"tableId":"orders","keyword":null,"filters":[]}"""),
+            RecordFilesRequest("""{"tableId":"orders","keyword":""}"""),
+            RecordFilesRequest("""{"tableId":"orders","keyword":"","filters":null}"""),
+            RecordFilesRequest("""{"tableId":"orders","keyword":"","filters":[42]}"""),
+            RecordFilesRequest("""{"tableId":"orders","keyword":"","filters":[],"limit":500}"""),
+            RecordFilesRequest(WholeTableScope, referenceState: "linked"),
+            Request("document.listRequested", "reference-first", """
+                {"authority":"workspace","scope":{"kind":"global"},"query":{
+                  "referenceState":"unlinked","recordScope":{"tableId":"orders","keyword":"","filters":[]},
+                  "logic":"and","filters":[],"sort":[],"limit":1,"cursor":null}}
+                """),
+        })
+        {
+            await controller.DispatchAsync(request);
+            string invalid = request.Payload.GetRawText();
+            var failure = sink.Replies.Last();
+            Assert.AreEqual("operation.failed", failure.Type, invalid);
+            Assert.AreEqual("FILE_QUERY_INVALID",
+                JsonSerializer.SerializeToElement(failure.Payload).GetProperty("code").GetString(), invalid);
+        }
+        Assert.AreEqual(0, calls);
+    }
+
+    [TestMethod]
+    public async Task RecordSummaryIsMandatoryOnlyForScopedQueriesAndMustAgreeWithThePage()
+    {
+        using var directory = new TemporaryDirectory();
+        string result = "";
+        using var handler = new RecordingHandler(request =>
+        {
+            using var body = JsonDocument.Parse(request.Content!.ReadAsStringAsync().GetAwaiter().GetResult());
+            return RpcSuccess(body.RootElement, result);
+        });
+        using var gateway = Gateway(handler);
+        using var adapter = Adapter(directory.Path, gateway,
+            [WorkspaceDocumentOsAdapter.QueryDocumentsMethod, WorkspaceDocumentOsAdapter.QueryRecordDocumentsMethod]);
+        var sink = new FakeWebReplySink();
+        var controller = new DocumentBrowseRequestController(sink);
+        controller.SetWorkspace(adapter);
+
+        static string Page(string summary, string documents = "")
+            => $$"""{"documents":[{{documents}}],"nextCursor":null,"topologyRevision":4,"recordSummary":{{summary}} }""";
+        const string noLinks = """{"matchedRecords":4,"linkedRecords":0,"documentCount":0}""";
+        result = Page(noLinks);
+        await controller.DispatchAsync(RecordFilesRequest(WholeTableScope));
+        Assert.AreEqual("document.listLoaded", sink.Replies.Single().Type);
+        var page = (DocumentListPayload)sink.Replies.Single().Payload!;
+        Assert.AreEqual(new DocumentRecordSummary(4, 0, 0), page.RecordSummary);
+        Assert.IsEmpty(page.Entries);
+
+        async Task ExpectInvalid(RoutedWebRequest request)
+        {
+            await controller.DispatchAsync(request);
+            var failure = sink.Replies.Last();
+            Assert.AreEqual("operation.failed", failure.Type, result);
+            Assert.AreEqual("DOCUMENT_LIST_INVALID",
+                JsonSerializer.SerializeToElement(failure.Payload).GetProperty("code").GetString(), result);
+        }
+
+        await ExpectInvalid(Request("document.listRequested", "global",
+            """{"authority":"workspace","scope":{"kind":"global"}}"""));
+        result = DocumentQueryResult("");
+        await ExpectInvalid(RecordFilesRequest(WholeTableScope, "next-page"));
+        result = Page(noLinks, FileDocumentSummary("reports/receipt.txt", 2));
+        await ExpectInvalid(RecordFilesRequest(WholeTableScope));
+        foreach (string invalid in new[]
+        {
+            "null",
+            """{"matchedRecords":4,"linkedRecords":0}""",
+            """{"matchedRecords":4,"linkedRecords":0,"documentCount":0,"extra":0}""",
+            """{"matchedRecords":-1,"linkedRecords":0,"documentCount":0}""",
+            """{"matchedRecords":4,"linkedRecords":0.5,"documentCount":1}""",
+            """{"matchedRecords":4,"linkedRecords":1,"documentCount":"1"}""",
+            """{"matchedRecords":1,"linkedRecords":2,"documentCount":1}""",
+            """{"matchedRecords":4,"linkedRecords":0,"documentCount":1}""",
+            """{"matchedRecords":4,"linkedRecords":1,"documentCount":0}""",
+        })
+        {
+            result = Page(invalid);
+            await ExpectInvalid(RecordFilesRequest(WholeTableScope));
+        }
     }
 
     [TestMethod]

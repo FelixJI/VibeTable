@@ -77,6 +77,40 @@ func TestCompilerMatchesGoldenOperatorsAndParameterizesValues(t *testing.T) {
 	}
 }
 
+func TestFilterRelationsExcludeOrderingAndJSONPathsAndStayOffTheWire(t *testing.T) {
+	descriptor := descriptorFixture()
+	for _, key := range []string{"place", "owner"} {
+		descriptor.Fields[key] = query.FieldDescriptor{
+			PhysicalName: key, Type: query.FieldTypeRelation,
+			Relation: &query.RelationDescriptor{
+				TableID: "private_" + key, SchemaRevision: "private_schema", DataRevision: 7, ClockPeriod: "private_period",
+				TableName: key + "_rows", PrimaryKey: "id",
+				Fields: map[string]query.FieldDescriptor{"name": {PhysicalName: "name", Type: query.FieldTypeText}},
+			},
+		}
+	}
+	descriptor.Fields["detail"] = query.FieldDescriptor{PhysicalName: "detail", Type: query.FieldTypeJSON}
+	plan, err := query.Compile(descriptor, query.TableQuery{
+		Filters: []query.FilterExpression{
+			{Field: "place.name", Operator: query.OperatorEqual, Value: "north"},
+			{Field: "detail.name", Operator: query.OperatorEqual, Value: "blue"},
+		},
+		Sorts: []query.SortCondition{{Field: "owner.name"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(plan.FilterRelations) != 1 || plan.FilterRelations["private_place"] == nil {
+		t.Fatalf("unexpected membership dependencies: %v", plan.FilterRelations)
+	}
+	for _, value := range []any{descriptor, plan} {
+		raw, err := json.Marshal(value)
+		if err != nil || strings.Contains(string(raw), "private_") {
+			t.Fatalf("internal relation version exposed in %T: %s, %v", value, raw, err)
+		}
+	}
+}
+
 func TestKeysetCompilerUsesNullValueAndPrimaryKeyTupleWithoutOffset(t *testing.T) {
 	descriptor := descriptorFixture()
 	nullsLast := true

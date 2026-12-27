@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -18,8 +19,10 @@ import (
 	contractsv2 "github.com/vibetable/vibetable/sidecar/internal/contracts/v2"
 	"github.com/vibetable/vibetable/sidecar/internal/filehistory"
 	"github.com/vibetable/vibetable/sidecar/internal/metadata"
+	"github.com/vibetable/vibetable/sidecar/internal/mutation"
 	"github.com/vibetable/vibetable/sidecar/internal/productrpc"
 	"github.com/vibetable/vibetable/sidecar/internal/queryschema"
+	"github.com/vibetable/vibetable/sidecar/internal/realtime"
 	v2 "github.com/vibetable/vibetable/sidecar/internal/schema/v2"
 	"github.com/vibetable/vibetable/sidecar/internal/workspacev2"
 )
@@ -30,9 +33,15 @@ type contentRuntimeFixture struct {
 	fileCall       func(int, string, any, string) any
 	importDocument func(int, string) contractsv2.FileDocument
 	call           func(string, map[string]any, string) productrpc.ResponseEnvelope
+	hub            *realtime.Hub
 }
 
 func newContentRuntimeFixture(t *testing.T) contentRuntimeFixture {
+	t.Helper()
+	return newContentRuntimeFixtureWithPublisher(t, (*realtime.Hub).PublishPending)
+}
+
+func newContentRuntimeFixtureWithPublisher(t *testing.T, publish func(*realtime.Hub) error) contentRuntimeFixture {
 	t.Helper()
 	f := newWorkspaceMutationReplayFixture(t)
 	source, err := queryschema.New(f.pb.DataDir())
@@ -40,6 +49,7 @@ func newContentRuntimeFixture(t *testing.T) contentRuntimeFixture {
 		t.Fatal(err)
 	}
 	service := metadata.NewContentService(f.pb, source, f.runtime.ValidateDocumentLink)
+	hub := realtime.New(f.pb)
 	fileCall := func(sequence int, method string, params any, source string) any {
 		t.Helper()
 		op := fmt.Sprintf("bbbbbbbb-bbbb-4bbb-8bbb-%012d", sequence)
@@ -95,10 +105,15 @@ func newContentRuntimeFixture(t *testing.T) contentRuntimeFixture {
 	if err := f.pb.Save(record); err != nil {
 		t.Fatal(err)
 	}
-	// Supply both real gates so selecting the background shortcut reproduces production's bug.
-	registrations := []productrpc.Registration{}
+	registrations := recordDocumentLinkRegistrations(
+		service, f.runtime.CoordinateBusinessWrite, func() error { return publish(hub) }, slog.Default(),
+	)
 	for _, descriptor := range productcapabilities.CurrentOwnerRPCDescriptors(productcapabilities.GoSidecar) {
-		if strings.HasPrefix(descriptor.Method, "contentProfile.") || strings.HasPrefix(descriptor.Method, "recordDocumentLink.") || strings.HasPrefix(descriptor.Method, "materialGroup.") {
+		if strings.HasPrefix(descriptor.Method, "recordDocumentLink.") {
+			continue
+		}
+		// Supply both real gates so selecting the background shortcut reproduces production's bug.
+		if strings.HasPrefix(descriptor.Method, "contentProfile.") || strings.HasPrefix(descriptor.Method, "materialGroup.") {
 			registrations = append(registrations, contentMetadataRegistration(descriptor.Method, service, f.runtime.CoordinateBusinessWrite, f.runtime.CoordinateIdempotentBusinessWrite))
 		} else {
 			registrations = append(registrations, productrpc.Registration{Method: descriptor.Method, Scope: descriptor.Scope,
@@ -125,7 +140,144 @@ func newContentRuntimeFixture(t *testing.T) contentRuntimeFixture {
 		}
 		return schemaProductRequestForMethod(t, mux, context.Background(), method, string(raw), wire)
 	}
-	return contentRuntimeFixture{f, record, fileCall, importDocument, call}
+	return contentRuntimeFixture{f, record, fileCall, importDocument, call, hub}
+}
+
+func TestRecordDocumentLinkWritesReachLiveSubscribers(t *testing.T) {
+	f := newContentRuntimeFixture(t)
+	original := f.importDocument(1, "original.txt")
+	replacement := f.importDocument(2, "replacement.txt")
+	live, err := f.hub.SubscribeRecoverable(t.Context(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer live.Close()
+	cursor := live.Backlog[0].Cursor
+	var delivered []realtime.Event
+	const linkID = "live-link"
+	write := func(method string, params map[string]any, operation mutation.DataChangeOperation) string {
+		t.Helper()
+		result := f.call(method, params, schemaListWire)
+		var receipt struct{ Revision string }
+		if result.Error != nil || json.Unmarshal(result.Result, &receipt) != nil {
+			t.Fatalf("%s failed: %s %+v", method, result.Result, result.Error)
+		}
+		// The durable outbox must have reached the live queue before success.
+		// No later table mutation or reconnect should have to wake the reader.
+		select {
+		case event := <-live.Events:
+			var change mutation.DataChangedEvent
+			if err := json.Unmarshal(event.Payload, &change); err != nil {
+				t.Fatal(err)
+			}
+			if event.Topic != "data.changed" || change.TableID != "metadata:record_document_links" ||
+				change.Operation != operation || !reflect.DeepEqual(change.RecordIDs, []string{linkID}) {
+				t.Fatalf("%s: unexpected notification %+v", method, change)
+			}
+			delivered = append(delivered, event)
+		default:
+			t.Errorf("%s succeeded without a live change", method)
+		}
+		replay := f.call(method, params, schemaListWire)
+		if replay.Error != nil || string(replay.Result) != string(result.Result) {
+			t.Fatalf("%s replay changed the receipt: %s %+v", method, replay.Result, replay.Error)
+		}
+		select {
+		case extra := <-live.Events:
+			t.Fatalf("%s emitted an extra event %s", method, extra.ID)
+		default:
+		}
+		return receipt.Revision
+	}
+
+	link := map[string]any{
+		"contractVersion": "1.0", "linkId": linkID, "tableId": f.request.TableID, "recordId": f.record.Id,
+		"documentId": original.DocumentID, "role": "reference", "order": 1,
+	}
+	create := map[string]any{"link": link, "expectedRevision": nil, "idempotencyKey": "create-live"}
+	foreign := strings.Replace(schemaListWire, original.WorkspaceID, "55555555-5555-4555-8555-555555555555", 1)
+	if rejected := f.call("recordDocumentLink.commit", create, foreign); rejected.Error == nil {
+		t.Fatal("foreign workspace write accepted")
+	}
+	revision := write("recordDocumentLink.commit", create, mutation.DataChangeInsert)
+	fixed := write("recordDocumentLink.repair", map[string]any{
+		"linkId": linkID, "documentId": replacement.DocumentID, "expectedRevision": revision, "idempotencyKey": "repair-live",
+	}, mutation.DataChangeUpdate)
+	conflict := f.call("recordDocumentLink.delete", map[string]any{
+		"linkId": linkID, "expectedRevision": revision, "idempotencyKey": "stale-live",
+	}, schemaListWire)
+	if conflict.Error == nil || conflict.Error.Data["code"] != "content_model.edit_conflict" {
+		t.Fatalf("stale delete: %+v", conflict)
+	}
+	write("recordDocumentLink.delete", map[string]any{
+		"linkId": linkID, "expectedRevision": fixed, "idempotencyKey": "delete-live",
+	}, mutation.DataChangeDelete)
+
+	recovered, err := f.hub.SubscribeRecoverable(t.Context(), cursor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer recovered.Close()
+	if len(recovered.Backlog) != 3 || !reflect.DeepEqual(delivered, recovered.Backlog) {
+		t.Fatalf("live and durable link events differ: %d live, %d durable", len(delivered), len(recovered.Backlog))
+	}
+}
+
+func TestRecordDocumentLinkReplayRecoversMissedNotification(t *testing.T) {
+	failed := false
+	f := newContentRuntimeFixtureWithPublisher(t, func(hub *realtime.Hub) error {
+		if !failed {
+			failed = true
+			return &realtime.Error{Code: "realtime.storage_failed", Message: "unavailable"}
+		}
+		return hub.PublishPending()
+	})
+	doc := f.importDocument(1, "unpublished.txt")
+	live, err := f.hub.SubscribeRecoverable(t.Context(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer live.Close()
+	link := map[string]any{
+		"contractVersion": "1.0", "linkId": "missed", "tableId": f.request.TableID, "recordId": f.record.Id,
+		"documentId": doc.DocumentID, "role": "reference", "order": 1,
+	}
+	params := map[string]any{"link": link, "expectedRevision": nil, "idempotencyKey": "missed"}
+	committed := f.call("recordDocumentLink.commit", params, schemaListWire)
+	var receipt struct{ Revision string }
+	if committed.Error != nil || json.Unmarshal(committed.Result, &receipt) != nil || receipt.Revision == "" || !failed {
+		t.Fatalf("lost receipt on notification failure: %s %+v", committed.Result, committed.Error)
+	}
+	lookup := f.call("recordDocumentLink.listByDocument", map[string]any{
+		"documentId": doc.DocumentID, "offset": 0, "limit": 100,
+	}, schemaListWire)
+	if lookup.Error != nil || !strings.Contains(string(lookup.Result), receipt.Revision) {
+		t.Fatalf("committed link not found: %s %+v", lookup.Result, lookup.Error)
+	}
+	rejected := f.call("recordDocumentLink.delete", map[string]any{
+		"linkId": "missed", "expectedRevision": "stale", "idempotencyKey": "bad-delete",
+	}, schemaListWire)
+	if rejected.Error == nil || rejected.Error.Data["code"] != "content_model.edit_conflict" {
+		t.Fatalf("stale delete: %+v", rejected)
+	}
+	select {
+	case <-live.Events:
+		t.Fatal("read or rejected write published pending changes")
+	default:
+	}
+	replay := f.call("recordDocumentLink.commit", params, schemaListWire)
+	if replay.Error != nil || string(replay.Result) != string(committed.Result) {
+		t.Fatalf("replay failed to restore receipt: %s %+v", replay.Result, replay.Error)
+	}
+	select {
+	case event := <-live.Events:
+		var change mutation.DataChangedEvent
+		if json.Unmarshal(event.Payload, &change) != nil || !reflect.DeepEqual(change.RecordIDs, []string{"missed"}) {
+			t.Fatalf("unexpected replay event %s", event.Payload)
+		}
+	default:
+		t.Fatal("replay did not drain the missed notification")
+	}
 }
 
 func TestContentProductRuntimeGateRestoresResultsAndRejectsChangedReplay(t *testing.T) {

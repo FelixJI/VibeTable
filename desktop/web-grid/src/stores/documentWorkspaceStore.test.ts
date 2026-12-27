@@ -36,6 +36,21 @@ function session(workspaceId: string, sessionEpoch: number): WorkspaceSessionV2 
 describe("documentWorkspaceStore", () => {
   beforeEach(() => setActivePinia(createPinia()));
 
+  it("holds business counts only for the current complete scoped page", () => {
+    const store = useDocumentWorkspaceStore();
+    const summary = { matchedRecords: 501, linkedRecords: 1, documentCount: 2 };
+    store.setPage(entries.slice(0, 1), "more", 7, false, false, summary);
+    expect(store.recordSummary).toEqual(summary);
+    store.beginLoad({ clearPage: true });
+    expect(store.recordSummary).toBeNull();
+    store.setPage(entries.slice(0, 2), null, 7, false, false, summary);
+    store.setEntries(entries);
+    expect(store.recordSummary).toBeNull();
+    store.setPage(entries.slice(0, 2), null, 7, false, false, summary);
+    store.clear();
+    expect(store.recordSummary).toBeNull();
+  });
+
   it("supports Explorer-style single, Ctrl, and Shift selection", () => {
     const store = useDocumentWorkspaceStore();
     store.setEntries(entries);

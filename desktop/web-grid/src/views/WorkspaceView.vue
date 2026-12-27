@@ -21,11 +21,12 @@
  */
 import { computed, onBeforeUnmount, onMounted, provide, ref, shallowRef, watch } from "vue";
 import type { FilePathChange } from "@/contracts/workspaceV2Bridge";
+import { recordFileSource, type RecordFileSource } from "@/content/recordFileSource";
 import type { FileListSettings, FileReferenceOrigin, SourceDocument } from "@/content/documentReferenceNavigation";
 import type { RecordDocumentLinkSnapshot } from "@/contracts/generated/workbench";
 import { useMessage } from "naive-ui";
 import { NButton, NDropdown, NIcon, NModal } from "naive-ui";
-import { FilePlus2 } from "@lucide/vue";
+import { FilePlus2, Files } from "@lucide/vue";
 import type { TabulatorFull } from "tabulator-tables";
 import AppNavigation from "@/components/layout/AppNavigation.vue";
 import AppSidebar from "@/components/layout/AppSidebar.vue";
@@ -1109,6 +1110,63 @@ const visibleRecordColumns = computed(() => {
   return tableStore.schema?.filter(column => visible.has(column.name)) ?? [];
 });
 const tableGridVisible = computed(() => tableSurfaceVisible.value && activeViewKind.value === "table");
+const resultFiles = computed(() => {
+  const table = workspace.currentTable;
+  const scope = recordLinkScope.value;
+  if (!scope || !table || fileLink.value || !tableSurfaceVisible.value || !referenceQueryReady.value
+    || !tableStore.datasetReady || tableStore.loading || referenceGridTable.value !== null
+    || referenceRestore.value || referenceRead.value || lookupProvenance.isLocatingRecord()) return null;
+  const page = tableStore.pages[0];
+  if (page?.table !== table || displacedPage()) return null;
+  return recordFileSource(scope, table, collectionLabelOf(table) ?? table, tableStore.schema ?? [],
+    viewQuery.toQuery(), page.querySnapshot);
+});
+const fileResults = shallowRef<RecordFileSource | null>(null);
+function openResultFiles(): void {
+  if (!resultFiles.value) return;
+  // An explicit table result supersedes a browser paused by a cancelled switch.
+  pausedBrowser.value = undefined;
+  fileResults.value = { ...resultFiles.value, presetId: presetViews.activePresetId };
+  ui.navigate("files");
+}
+const resultReturnPending = presetViewController.resultReturnPending;
+async function returnToResults(source: RecordFileSource): Promise<void> {
+  const browser = fileBrowser.value;
+  const table = source.scope.tableId;
+  function canReturn(): boolean {
+    if (resultReturnPending.value || source.workspaceScope !== recordLinkScope.value || ui.activeView !== "files"
+      || platformViewsHidden.value || browser !== fileBrowser.value || browser?.visibleRecordSource !== source) return false;
+    if (workspace.collections.some(item => item.collection === table)) return true;
+    message.warning(t("files.results.tableUnavailable"));
+    return false;
+  }
+  if (!canReturn()) return;
+  // Navigation consumes the file source. Run it only after a successful
+  // save, and only if this browser is still showing the original batch.
+  function enterTable(): boolean {
+    if (!canReturn()) return false;
+    if (table !== workspace.currentTable) onSelect(table);
+    else ui.navigate("tables");
+    if (pendingOrdinaryPage.value) waitForResults();
+    return true;
+  }
+  // The search used to choose a record can still be on screen, even when
+  // the controls already show the original conditions. Retain an earlier
+  // session guard and leave a confirmed round trip (including scroll) alone.
+  function waitForResults(): void {
+    if (awaitingInitialFilter.value) return;
+    ordinaryRequest.value = {
+      table, initial: true, load: tableStore.loadGeneration, page: tableStore.pageGeneration, moreGroups: false,
+    };
+    gridHost.value?.clearCellSelection();
+    clearRecordSelection();
+  }
+  await presetViewController.restoreQuery(table, {
+    ...source.ordering, keyword: source.scope.keyword, filters: source.scope.filters,
+  }, waitForResults, source.presetId, enterTable);
+  if (presetViews.dirty && !presetViews.error && canReturn()) message.warning(t("views.unsaved"));
+}
+
 const recordDocumentsEnabled = computed(() => !!workspace.currentTable && !!recordLinkScope.value
   && tableGridVisible.value && !tableStore.loading && contentRow.value !== null
   && !fileRecordPageBlocked.value);
@@ -1784,6 +1842,8 @@ function returnToSourceFile(): void {
 }
 
 function resumeFile(origin: FileReferenceOrigin): void {
+  // The batch is a read against its own table. The record just visited
+  // may belong to a different table sharing the same original.
   fileResume.value = origin;
   if (origin.location) {
     locateSourceFile(origin);
@@ -1941,6 +2001,7 @@ watch(recordLinkScope, (scope, previous) => {
     pausedBrowser.value = { scope: previous, settings: fileBrowser.value.browserSettings() };
   } else if (scope && pausedBrowser.value?.scope !== scope) pausedBrowser.value = undefined;
   fileResume.value = null;
+  fileResults.value = null;
   workspaceSearchNavigation.retire();
   // A cancelled switch reloads the preset, even in the same session. The
   // table owns this wait: reselecting it or reloading its schema can retire
@@ -2081,10 +2142,15 @@ const unregisterWorkspaceEpochReset = registerWorkspaceEpochReset(
     // browser settings survive. Closing or entering another workspace clears them.
     const paused = pausedBrowser.value;
     const target = workspaceSession.targetWorkspaceId;
-    pausedBrowser.value = paused && nextWorkspaceId && nextWorkspaceId === previousWorkspaceId
-      && target && target !== nextWorkspaceId && paused.scope === `${previousWorkspaceId}:${previousSessionEpoch}`
-      ? { scope: `${nextWorkspaceId}:${nextSessionEpoch}`, settings: paused.settings }
-      : undefined;
+    if (paused && nextWorkspaceId && nextWorkspaceId === previousWorkspaceId
+      && target && target !== nextWorkspaceId && paused.scope === `${previousWorkspaceId}:${previousSessionEpoch}`) {
+      const scope = `${nextWorkspaceId}:${nextSessionEpoch}`;
+      const { settings } = paused;
+      const source = settings.recordSource;
+      pausedBrowser.value = { scope, settings: source
+        ? { ...settings, recordSource: { ...source, workspaceScope: scope } }
+        : settings };
+    } else pausedBrowser.value = undefined;
     retireRendererRecovery();
     void structuredCellDialogs.dispatch({ type: "attachment.close" });
     void structuredCellDialogs.dispatch({ type: "json.close" });
@@ -2181,6 +2247,7 @@ watch([() => ui.activeView, platformViewsHidden], ([view, hidden], [previous]) =
     workspaceSearchNavigation.retire();
   } else if (previous === "files" && (hidden || view !== "files")) {
     fileResume.value = null;
+    fileResults.value = null;
     workspaceSearchNavigation.retire();
   }
 }, { flush: "sync" });
@@ -2522,8 +2589,14 @@ watch([() => ui.activeView, platformViewsHidden], ([view, hidden], [previous]) =
               />
             </template>
             <div v-if="workspace.currentTable && tableStore.datasetReady && !fieldManagementOpen && !gridRowsSuspended"
-              class="table-summary" data-testid="table-summary">
-              {{ tableRowSummary }}
+              class="table-summary">
+              <span data-testid="table-summary">{{ tableRowSummary }}</span>
+              <NButton v-if="referenceGridTable === null && !fileLink && (!workspaceSession.enabled || workspaceSession.fileHistoryEnabled)"
+                text type="primary" size="tiny" data-testid="table-result-files" :disabled="!resultFiles"
+                :title="t(resultFiles ? 'files.results.hint' : 'files.results.pending')" @click="openResultFiles">
+                <template #icon><NIcon :size="14"><Files /></NIcon></template>
+                {{ t("files.results.open") }}
+              </NButton>
             </div>
           </main>
         </div>
@@ -2572,6 +2645,11 @@ watch([() => ui.activeView, platformViewsHidden], ([view, hidden], [previous]) =
           :source-revision-id="workspaceSearchNavigation.sourceRevisionId.value"
           ref="fileBrowser"
           :resume="fileResume"
+          :record-source="fileResults"
+          :filter-lookup="relationLookupService"
+          :return-pending="resultReturnPending"
+          :return-error="presetViews.dirty ? presetViews.error : null"
+          @return-to-results="returnToResults"
           :resume-list="pausedBrowser?.scope === recordLinkScope ? pausedBrowser.settings : undefined"
           @resume-consumed="fileResume = null; pausedBrowser = undefined"
           @locate-source-file="locateSourceFile"
@@ -3295,6 +3373,10 @@ watch([() => ui.activeView, platformViewsHidden], ([view, hidden], [previous]) =
 .table-empty p { margin: 0 0 16px; }
 .table-empty__actions { display: flex; gap: 8px; align-items: center; }
 .table-summary {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 14px;
   flex: 0 0 26px;
   padding: 4px 12px;
   color: var(--vt-fg-muted);

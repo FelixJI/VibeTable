@@ -141,7 +141,12 @@ export function buildRestorePlan(state: ReconciledGridState): {
 
 function reconcileFilters(filters: readonly FilterExpression[], fields: ReadonlySet<string>): FilterExpression[] {
   return filters.flatMap((filter): FilterExpression[] => {
-    if ("field" in filter) return fields.has(filter.field) ? [{ ...filter }] : [];
+    if ("field" in filter) {
+      // Only root columns appear in the grid schema. Keep the full path so the
+      // query compiler can reject invalid targets without widening the result.
+      const dot = filter.field.indexOf(".");
+      return fields.has(dot < 0 ? filter.field : filter.field.slice(0, dot)) ? [{ ...filter }] : [];
+    }
     const children = reconcileFilters(filter.filters, fields);
     return children.length ? [{ ...filter, filters: children }] : [];
   });

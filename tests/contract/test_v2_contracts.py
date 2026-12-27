@@ -160,6 +160,34 @@ def test_v2_catalog_is_generated_and_workspace_scopes_are_complete() -> None:
     assert {case["topic"] for case in catalog["eventCases"]} == set(catalog["eventTopics"])
 
 
+def test_record_document_scope_cannot_degrade_to_an_unscoped_file_query() -> None:
+    catalog = _load(FIXTURES / "rpc-catalog.json")
+    assert isinstance(catalog, dict)
+    cases = {case["method"]: case for case in catalog["rpcCases"]}
+    current = cases["fileHistory.queryRecordDocuments"]
+    regular = cases["fileHistory.queryDocuments"]
+    params = current["request"]["params"]
+    schema = current["paramsSchema"]
+    predicate = {"field": "status", "operator": "eq", "value": "active"}
+    group = {"filters": [predicate, {"field": "end", "operator": "is_null"}], "groupLogic": "OR"}
+    scoped = {**params, "recordScope": {**params["recordScope"], "filters": [group]}}
+    _validate(scoped, schema, schema)
+    for candidate in [
+        regular["request"]["params"],
+        {**params, "recordScope": None},
+        {**params, "referenceState": "unlinked"},
+        {**params, "recordScope": {**params["recordScope"], "filters": [dict(group, extra=1)]}},
+    ]:
+        with pytest.raises(SchemaMismatchError):
+            _validate(candidate, schema, schema)
+    old_schema = regular["paramsSchema"]
+    with pytest.raises(SchemaMismatchError):
+        _validate(params, old_schema, old_schema)
+    result_schema = current["resultSchema"]
+    with pytest.raises(SchemaMismatchError):
+        _validate(regular["success"]["result"], result_schema, result_schema)
+
+
 def test_diff_materialization_rpcs_are_closed_host_contracts() -> None:
     catalog = _load(FIXTURES / "rpc-catalog.json")
     assert isinstance(catalog, dict)

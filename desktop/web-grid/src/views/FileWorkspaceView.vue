@@ -1,5 +1,8 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeMount, onBeforeUnmount, ref, shallowRef, watch } from "vue";
+import type { RecordFileSource } from "@/content/recordFileSource";
+import type { FilterLookup } from "@/content/recordFilterLabel";
+import RecordFilterLabel from "@/components/files/RecordFilterLabel.vue";
 import type { FileListSettings, FileReferenceOrigin, ReferencePageAnchor } from "@/content/documentReferenceNavigation";
 import { NAlert, NButton, NIcon, NInput, NModal, NSelect } from "naive-ui";
 import { FileQuestion, FilePlus2, Files, History, ListFilter, Pin, RefreshCw, Search } from "@lucide/vue";
@@ -24,7 +27,7 @@ import { useRevisionTimeFormat } from "@/composables/useSystemTimeZone";
 import { useWorkspaceSessionStore } from "@/stores/workspaceSessionStore";
 import { useHostBridge } from "@/services/bridgeContext";
 import { createClipboardService } from "@/services/clipboardService";
-import type { DocumentDiffReportFormat } from "@/contracts";
+import type { DocumentDiffReportFormat, DocumentListQuery } from "@/contracts";
 import type {
   FileDocumentFilter,
   FilePathChange,
@@ -39,6 +42,10 @@ const props = withDefaults(defineProps<{
   historyReadFailed?: boolean;
   resume?: FileReferenceOrigin | null;
   resumeList?: FileListSettings;
+  recordSource?: RecordFileSource | null;
+  filterLookup?: FilterLookup;
+  returnPending?: boolean;
+  returnError?: string | null;
   confirmedDocumentId?: string | null;
   sourceRevisionId?: string | null;
   requestedRevisionId?: string | null;
@@ -61,6 +68,7 @@ const emit = defineEmits<{
   locateRecord: [tableId: string, recordId: string, origin?: FileReferenceOrigin];
   chooseRecord: [origin: FileReferenceOrigin];
   resumeConsumed: [];
+  returnToResults: [source: RecordFileSource];
   locateSourceFile: [origin: FileReferenceOrigin];
   locateMaterial: [documentId: string, revisionId: string];
   locatePath: [item: FilePathChange];
@@ -75,7 +83,6 @@ const service = createDocumentWorkspaceService((intent) => emit("intent", intent
 // Created on demand so mounting without a host bridge (unit tests) stays side-effect free.
 const copyDiffLocation = (text: string): Promise<void> => createClipboardService(useHostBridge()).writeText(text);
 const menu = ref<{ entry: DocumentEntry; x: number; y: number } | null>(null);
-watch([() => store.entries, () => store.renewingGrants], () => { menu.value = null; }, { flush: "sync" });
 const detailTarget = ref<{ entryHandle: string; mode: "inline" | "text" | "properties" } | null>(null);
 watch(() => store.previewFallback, handle => {
   if (!handle) return;
@@ -103,10 +110,43 @@ const dropDepth = ref(0);
 const dropActive = ref(false);
 const dropFeedback = ref(false);
 const resume = props.resume?.page.workspaceScope === props.workspaceScope ? props.resume : null;
+const listSettings = resume ?? props.resumeList;
+const source = listSettings ? listSettings.recordSource : props.recordSource;
+const recordSource = shallowRef(source?.workspaceScope === props.workspaceScope ? source : null);
+watch([recordSource, () => store.entries, () => store.renewingGrants], ([batch, entries, renewing], [previous]) => {
+  menu.value = null;
+  if (!previous) return;
+  // These dialogs live outside the inert list. An old confirmation must
+  // not act on a file after its batch has been invalidated or replaced.
+  if (!batch || renewing) detailTarget.value = null;
+  const target = unlinkTarget.value;
+  if (target && (!batch || renewing || !entries.some(item => item.entryHandle === target.entryHandle))) {
+    unlinkTarget.value = null;
+  }
+}, { flush: "sync" });
+const recordTotals = computed(() => {
+  const summary = store.recordSummary;
+  if (!summary || store.listPhase !== "ready" || store.renewingGrants) return "";
+  return t("files.results.counts", {
+    matched: summary.matchedRecords, linked: summary.linkedRecords,
+    missing: summary.matchedRecords - summary.linkedRecords, documents: summary.documentCount,
+  });
+});
+const emptyResultTitle = computed(() => {
+  const counts = store.recordSummary;
+  if (counts?.matchedRecords === 0) return t("files.results.noRows");
+  if (counts?.linkedRecords === 0) return t("files.results.noLinks");
+  return t("files.results.noVisible");
+});
+function exitRecordScope(): void {
+  recordSource.value = null;
+  store.beginLoad({ clearPage: true });
+  requestList();
+}
 const returnPage = shallowRef(resume?.page ?? null);
 let browserReturn: "list" | "references" | null = resume && !resume.location ? "list" : null;
-const listSettings = resume ?? props.resumeList;
 if (listSettings) store.setQuery(listSettings.query);
+else if (recordSource.value) store.setQuery("");
 const filtersOpen = ref(listSettings?.filtersOpen ?? false);
 const filterLogic = ref<"and" | "or">(listSettings?.logic ?? "and");
 const metadataFilters = ref<readonly FileDocumentFilter[]>(listSettings?.filters ?? []);
@@ -136,6 +176,7 @@ function dragDivider(event: PointerEvent): void {
 // controls intact, but never apply their hidden destination to a located file.
 const materialTarget = ref<{ documentId: string; revisionId: string } | null>(null);
 const locatingMaterial = computed(() => materialTarget.value !== null);
+const visibleRecordSource = computed(() => props.locatingFile || locatingMaterial.value ? null : recordSource.value);
 // A pending exact lookup owns the retry, but only its successful selection
 // can restore the reference page, including after a browser-page miss.
 const confirmedReturnPage = computed(() => {
@@ -279,10 +320,11 @@ function cancelPendingQuery(): void {
   queryTimer.value = null;
 }
 
-function currentQuery(cursor: string | null = null): FileDocumentQuery {
+function currentQuery(cursor: string | null = null): DocumentListQuery {
   return defaultDocumentQuery(store.query, cursor, {
     folder: browsingFolder.value === "/" ? null : browsingFolder.value,
-    referenceState: referenceScope.value === "all" ? null : referenceScope.value,
+    ...(recordSource.value ? { recordScope: recordSource.value.scope }
+      : { referenceState: referenceScope.value === "all" ? null : referenceScope.value }),
     logic: filterLogic.value,
     filters: metadataFilters.value,
   });
@@ -301,7 +343,7 @@ function loadBrowserPage(keepImportFailure = false): void {
   store.nextCursor = null;
   // Opening record documents can revoke the previous page of file grants.
   store.beginLoad({
-    clearPage: browserReturn === "list" || referenceScope.value !== "all",
+    clearPage: !!recordSource.value || browserReturn === "list" || referenceScope.value !== "all",
     continueLookup: keepImportFailure,
   });
   service.list(props.scope, currentQuery());
@@ -414,10 +456,11 @@ function browserSettings(): FileListSettings {
     folder: browsingFolder.value, query: store.query,
     filters: metadataFilters.value.map(filter => ({ ...filter })), logic: filterLogic.value,
     filtersOpen: filtersOpen.value, compact: compactView.value,
+    ...(recordSource.value ? { recordSource: recordSource.value } : {}),
     ...(referenceScope.value === "all" ? {} : { referenceState: referenceScope.value }),
   };
 }
-defineExpose({ browserSettings });
+defineExpose({ browserSettings, visibleRecordSource });
 
 const canChooseRecord = computed(() => store.singleSelectedEntry === locatedEntry.value && store.phase === "ready"
   && !store.renewingGrants && locatedEntry.value?.status === "active");
@@ -463,7 +506,14 @@ watch(() => store.listPhase, phase => {
   if (resume.tab === "history") history(entry);
   else store.showInspector("preview");
 });
-watch(() => props.workspaceScope, retireReturn, { flush: "sync" });
+watch(() => props.workspaceScope, () => {
+  retireReturn();
+  if (recordSource.value) {
+    cancelPendingQuery();
+    recordSource.value = null;
+    store.retirePage();
+  }
+}, { flush: "sync" });
 watch([() => props.workspaceScope, () => session.isTransitioning], () => {
   pendingChangesOpen.value = false;
 }, { flush: "sync" });
@@ -677,6 +727,7 @@ onBeforeMount(() => {
 });
 onBeforeUnmount(() => {
   cancelFileDiff();
+  if (recordSource.value) store.retirePage();
   if (dropFeedbackTimer) clearTimeout(dropFeedbackTimer);
   cancelPendingQuery();
 });
@@ -712,6 +763,26 @@ watch(
     @dragleave="onDragLeave"
     @drop="onExternalDrop"
   >
+    <section v-if="visibleRecordSource" class="file-record-source" data-testid="file-record-source">
+      <div class="record-source-details">
+        <div class="record-source-title">
+          <strong :title="visibleRecordSource.title">{{ t("files.results.title", { table: visibleRecordSource.title }) }}</strong>
+          <RecordFilterLabel :source="visibleRecordSource" :lookup="filterLookup" :refreshing="store.renewingGrants" />
+        </div>
+        <div v-if="recordTotals" role="status">{{ recordTotals }}</div>
+        <small>{{ t("files.results.versions") }}</small>
+        <div v-if="returnError" role="alert">{{ t("files.results.unsavedView", { error: returnError }) }}</div>
+      </div>
+      <div class="record-source-actions">
+        <NButton size="small" type="primary" secondary data-testid="file-record-return"
+          :disabled="returnPending" @click="emit('returnToResults', visibleRecordSource)">
+          {{ t(returnPending ? "files.results.viewPending" : returnError ? "files.results.retryReturn" : "files.results.back") }}
+        </NButton>
+        <NButton size="small" quaternary data-testid="file-record-exit" @click="exitRecordScope">
+          {{ t("files.results.exit") }}
+        </NButton>
+      </div>
+    </section>
     <header v-if="locatingMaterial || locatingFile" class="file-toolbar"
       :data-testid="locatingMaterial ? 'material-location' : 'file-location'">
       <NButton size="small" :data-testid="locatingMaterial ? 'material-return' : 'file-location-return'" @click="exitLocation">
@@ -738,7 +809,7 @@ watch(
           <template #icon><NIcon :size="15"><History /></NIcon></template>
           {{ t("files.paths.find") }}
         </NButton>
-        <NSelect size="small" class="reference-filter" data-testid="file-reference-filter"
+        <NSelect v-if="!recordSource" size="small" class="reference-filter" data-testid="file-reference-filter"
           :aria-label="t('files.references.label')" :value="referenceScope" :options="referenceOptions"
           :node-props="option => ({ 'data-reference-state': option.value })"
           @update:value="changeReferenceScope" />
@@ -863,10 +934,10 @@ watch(
         </div>
         <div v-else-if="store.entries.length === 0" class="file-empty">
           <span><NIcon :size="22"><Files /></NIcon></span>
-          <strong>{{ hasQuery ? t("files.search.empty") : t("files.empty") }}</strong>
-          <p>{{ hasQuery ? t("files.search.emptyHint") : t("files.emptyHint") }}</p>
+          <strong>{{ recordSource ? emptyResultTitle : hasQuery ? t("files.search.empty") : t("files.empty") }}</strong>
+          <p>{{ recordSource ? t("files.results.changeQuery") : hasQuery ? t("files.search.emptyHint") : t("files.emptyHint") }}</p>
           <NButton v-if="hasQuery && !locatingMaterial" size="small" @click="resetQuery">{{ t("files.search.reset") }}</NButton>
-          <NButton v-else-if="!locatingMaterial" size="small" type="primary" @click="service.importFiles(scope, undefined, folder)">{{ t("files.import") }}</NButton>
+          <NButton v-else-if="!locatingMaterial && !recordSource" size="small" type="primary" @click="service.importFiles(scope, undefined, folder)">{{ t("files.import") }}</NButton>
         </div>
         <div v-else-if="locatingMaterial" class="file-empty material-pin">
           <span aria-hidden="true"><NIcon :size="22"><Pin /></NIcon></span>
@@ -1077,6 +1148,15 @@ watch(
 
 <style scoped>
 .material-path { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.file-record-source { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 16px; padding: 9px 16px; background: var(--vt-color-primary-50); border-bottom: 1px solid var(--vt-border); }
+.record-source-details { min-width: 0; flex: 1 1 350px; font-size: var(--vt-font-caption); line-height: 1.55; color: var(--vt-fg); }
+.record-source-title { display: flex; align-items: baseline; gap: 10px; }
+.record-source-title:has([aria-expanded="true"]) { flex-wrap: wrap; row-gap: 3px; }
+.record-source-title strong {
+  font-size: 14px; max-width: 50%; flex-shrink: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.record-source-details small { color: var(--vt-fg-muted); font-size: inherit; }
+.record-source-actions { display: flex; align-items: center; gap: 6px; margin-left: auto; }
 .file-workspace { display: flex; flex-direction: column; height: 100%; min-width: 0; background: var(--vt-bg); }
 .file-toolbar { display: flex; flex-wrap: wrap; flex: 0 0 auto; align-items: center; gap: 10px 16px; padding: 12px 16px; border-bottom: 1px solid var(--vt-border); background: var(--vt-bg); }
 .file-search { flex: 1 1 130px; min-width: 100px; }

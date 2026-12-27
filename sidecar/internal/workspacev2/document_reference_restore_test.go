@@ -10,10 +10,12 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/pocketbase/dbx"
 	"github.com/pocketbase/pocketbase/core"
 	"github.com/vibetable/vibetable/sidecar/internal/contracts/workbench"
 	"github.com/vibetable/vibetable/sidecar/internal/filehistory"
 	"github.com/vibetable/vibetable/sidecar/internal/metadata"
+	"github.com/vibetable/vibetable/sidecar/internal/query"
 	"github.com/vibetable/vibetable/sidecar/internal/queryschema"
 	v2 "github.com/vibetable/vibetable/sidecar/internal/schema/v2"
 	"github.com/vibetable/vibetable/sidecar/internal/schemacore"
@@ -200,8 +202,96 @@ func (pair savedReferencePair) verifyArchive(t *testing.T, runtime *Runtime, ser
 	requireSnapshotRestore(t, err)
 }
 
+func TestRecordDocumentScopeUsesExactTableFilters(t *testing.T) {
+	const tokens = `[9007199254740993,7,1.0000000000000001]`
+	const filters = `[{"groupLogic":"OR","filters":[{"field":"detail.number","operator":"in","value":` + tokens + `}]}]`
+	scope, err := decodeRecordScope(json.RawMessage(`{"tableId":"album","keyword":"","filters":` + filters + `}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ordinary query.TableQuery
+	if err := json.Unmarshal([]byte(`{"filters":`+filters+`}`), &ordinary); err != nil {
+		t.Fatal(err)
+	}
+	group := *scope.Filters
+	if len(group) != 1 || group[0].GroupLogic != "OR" || len(group[0].Filters) != 1 {
+		t.Fatalf("document filter group changed: %+v", group)
+	}
+	if encoded, err := json.Marshal(group[0].Filters[0].Value); err != nil || string(encoded) != tokens {
+		t.Fatalf("document predicate changed: %s (%v)", encoded, err)
+	}
+	runtime, _ := newPendingChangeRuntime(t)
+	descriptor := query.TableDescriptor{
+		TableID: scope.TableID, PhysicalName: "album", PrimaryKey: "id",
+		Fields: map[string]query.FieldDescriptor{
+			"id":     {PhysicalName: "id", Type: query.FieldTypeText},
+			"detail": {PhysicalName: "detail", Type: query.FieldTypeJSON},
+		},
+	}
+	// Two adjacent identifiers round to the same float. They name different receipts.
+	const fixture = `WITH album(id,detail) AS (VALUES
+		('receipt-A','{"number":9007199254740992}'),('receipt-B','{"number":9007199254740993}'))
+	`
+	for name, input := range map[string]query.TableQuery{
+		"table": ordinary, "documents": {Keyword: *scope.Keyword, Filters: *scope.Filters},
+	} {
+		plan, err := query.Compile(descriptor, input)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		var ids []string
+		stmt := runtime.app.DB().NewQuery(fixture + plan.MatchedKeysSQL).Bind(dbx.Params(plan.Params))
+		if err := stmt.Column(&ids); err != nil || len(ids) != 1 || ids[0] != "receipt-B" {
+			t.Errorf("%s matched %q, expected receipt-B: %v", name, ids, err)
+		}
+	}
+}
+
+func TestRecordDocumentScopeRejectsUnboundedOrAmbiguousRequests(t *testing.T) {
+	runtime, _ := newPendingChangeRuntime(t)
+	base := `{"logic":"and","limit":100`
+	valid := `,"recordScope":{"tableId":"records","keyword":"","filters":[]}`
+	for index, tc := range []struct{ method, params string }{
+		{"fileHistory.queryDocuments", base + valid + "}"},
+		{"fileHistory.queryRecordDocuments", base + "}"},
+		{"fileHistory.queryRecordDocuments", base + `,"recordScope":null}`},
+		{"fileHistory.queryRecordDocuments", base + `,"recordScope":{"tableId":"records","filters":[]}}`},
+		{"fileHistory.queryRecordDocuments", base + `,"recordScope":{"tableId":"records","keyword":""}}`},
+		{"fileHistory.queryRecordDocuments", base + `,"recordScope":{"tableId":"records","keyword":"","filters":null}}`},
+		{"fileHistory.queryRecordDocuments", base + `,"recordScope":{"tableId":"records","keyword":"","filters":[],"offset":500}}`},
+		{"fileHistory.queryRecordDocuments", base + `,"recordScope":{"tableId":"records","keyword":"","filters":[{"field":"x","operator":"eq","Value":5}]}}`},
+		{"fileHistory.queryRecordDocuments", base + `,"recordScope":{"tableId":"records","keyword":"","filters":[{"field":"x","operator":"eq","value":5,"value":6}]}}`},
+		{"fileHistory.queryRecordDocuments", base + valid + valid + "}"},
+		{"fileHistory.queryRecordDocuments", base + valid + `,"referenceState":"unlinked"}`},
+	} {
+		req := requestJSON(t, uint64(index+1), 7, tc.method, tc.params)
+		response := runtime.Dispatcher().DispatchEnvelope(t.Context(), req)
+		if response.Error == nil || response.Error.Code != "file_history.query_invalid" {
+			t.Errorf("accepted or misclassified %s %s: %+v", tc.method, tc.params, response.Error)
+		}
+	}
+}
+
 func (pair savedReferencePair) verifyReferenceFilter(t *testing.T, runtime *Runtime) {
 	t.Helper()
+	// Two records in this table share an original and one has two roles.
+	// The third record in a different table and the other group members
+	// cannot expand this table's scope.
+	raw, err := json.Marshal(map[string]any{
+		"logic": "and", "limit": 10,
+		"recordScope": map[string]any{"tableId": pair.table, "keyword": "", "filters": []json.RawMessage{}},
+	})
+	requireSnapshotRestore(t, err)
+	result, err := runtime.queryRecordDocuments(t.Context(), nil, raw)
+	requireSnapshotRestore(t, err)
+	scoped := result.(filehistory.DocumentQueryResult)
+	if scoped.RecordSummary == nil || *scoped.RecordSummary != (filehistory.RecordDocumentSummary{MatchedRecords: 2, LinkedRecords: 2, DocumentCount: 1}) {
+		t.Fatalf("restored table summary: %+v", scoped.RecordSummary)
+	}
+	if len(scoped.Documents) != 1 || scoped.Documents[0].DocumentID != pair.document {
+		t.Fatalf("restored table's distinct originals: %+v", scoped)
+	}
+
 	var ids []string
 	for _, member := range pair.group.Group.Members {
 		ids = append(ids, member.DocumentId)

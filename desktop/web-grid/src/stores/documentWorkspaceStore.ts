@@ -1,6 +1,6 @@
 import { computed, ref, shallowRef } from "vue";
 import { defineStore } from "pinia";
-import type { DocumentDiffCompletedPayload, DocumentDiffChange, DocumentDiffChangePageResult, DocumentDiffExportResult } from "@/contracts";
+import type { DocumentDiffCompletedPayload, DocumentDiffChange, DocumentDiffChangePageResult, DocumentDiffExportResult, RecordDocumentSummary } from "@/contracts";
 import { registerWorkspaceEpochReset } from "@/stores/workspaceSessionStore";
 import type { DocumentEntry } from "@/contracts/documentListPage";
 
@@ -31,6 +31,7 @@ export const useDocumentWorkspaceStore = defineStore("documentWorkspace", () => 
   const documentLabels = shallowRef<Readonly<Record<string, string>>>({});
   const nextCursor = ref<string | null>(null);
   const topologyRevision = ref<number | null>(null);
+  const recordSummary = shallowRef<RecordDocumentSummary | null>(null);
   const selectedHandles = ref<readonly string[]>([]);
   const primaryHandle = ref<string | null>(null);
   const selectionAnchor = ref<string | null>(null);
@@ -107,6 +108,7 @@ export const useDocumentWorkspaceStore = defineStore("documentWorkspace", () => 
       entries.value = [];
       nextCursor.value = null;
       topologyRevision.value = null;
+      recordSummary.value = null;
     }
     failure.value = null;
     if (!options.continueLookup) importFailure.value = null;
@@ -122,6 +124,7 @@ export const useDocumentWorkspaceStore = defineStore("documentWorkspace", () => 
     revision: number,
     append: boolean,
     preserveSelection = false,
+    summary?: RecordDocumentSummary,
   ): void {
     const labels = { ...documentLabels.value };
     for (const entry of next) {
@@ -160,6 +163,7 @@ export const useDocumentWorkspaceStore = defineStore("documentWorkspace", () => 
     entries.value = merged;
     nextCursor.value = cursor;
     topologyRevision.value = revision;
+    recordSummary.value = summary ?? null;
     // A typed host failure can arrive while the new page is in flight.
     if (listPhase.value === "failed" || !failure.value?.code) failure.value = null;
     listPhase.value = "ready";
@@ -370,20 +374,27 @@ export const useDocumentWorkspaceStore = defineStore("documentWorkspace", () => 
     return true;
   }
 
-  function clear(): void {
+  // The file browser can leave a table result while the owning workspace
+  // keeps its document labels and search text.
+  function retirePage(): void {
     previewFallback.value = null;
     listPhase.value = "idle";
     listPending.value = false;
     renewingGrants.value = false;
     entries.value = [];
-    documentLabels.value = {};
     nextCursor.value = null;
     topologyRevision.value = null;
+    recordSummary.value = null;
+    clearSelection();
+    resetDiff();
+  }
+
+  function clear(): void {
+    retirePage();
+    documentLabels.value = {};
     query.value = "";
     failure.value = null;
     importFailure.value = null;
-    clearSelection();
-    resetDiff();
   }
 
   return {
@@ -395,6 +406,7 @@ export const useDocumentWorkspaceStore = defineStore("documentWorkspace", () => 
     documentLabels,
     nextCursor,
     topologyRevision,
+    recordSummary,
     selectedHandles,
     primaryHandle,
     primaryEntry,
@@ -438,6 +450,7 @@ export const useDocumentWorkspaceStore = defineStore("documentWorkspace", () => 
     beginDiffExport,
     completeDiffExport,
     failDiffExport,
+    retirePage,
     clear,
   };
 });

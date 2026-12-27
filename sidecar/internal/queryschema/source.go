@@ -184,18 +184,7 @@ func (source *Source) describeSelectionTable(
 		RowRevisionName: relatedcomputation.RowRevisionField,
 		ArchiveValue:    table.ArchivePolicy.ArchivedValue,
 	}
-	periods := map[string]bool{}
-	for _, field := range fields {
-		if _, period, ok := strings.Cut(field.ComputedDependencyWatermark, "|"); ok {
-			periods[period] = true
-		}
-	}
-	keys := make([]string, 0, len(periods))
-	for period := range periods {
-		keys = append(keys, period)
-	}
-	sort.Strings(keys)
-	descriptor.ClockPeriod = strings.Join(keys, ";")
+	descriptor.ClockPeriod = descriptorClockPeriod(fields)
 	descriptor.DigestFields = make([]string, 0, len(table.Snapshot.Fields))
 	descriptor.PresenceFields = make(map[string]string)
 	for _, field := range table.Snapshot.Fields {
@@ -222,6 +211,21 @@ func (source *Source) describeSelectionTable(
 		descriptor.ArchiveField = field.Identity.PhysicalName
 	}
 	return descriptor, table.Snapshot, nil
+}
+
+func descriptorClockPeriod(fields map[string]query.FieldDescriptor) string {
+	periods := map[string]bool{}
+	for _, field := range fields {
+		if _, period, ok := strings.Cut(field.ComputedDependencyWatermark, "|"); ok {
+			periods[period] = true
+		}
+	}
+	keys := make([]string, 0, len(periods))
+	for period := range periods {
+		keys = append(keys, period)
+	}
+	sort.Strings(keys)
+	return strings.Join(keys, ";")
 }
 
 func projectRecord(fields []v2.FieldDefinition, record *core.Record) map[string]any {
@@ -341,6 +345,8 @@ func (source *Source) describeField(
 		primaryDisplayField = primaryDisplayPhysical(target)
 	}
 	result.Relation = &query.RelationDescriptor{
+		TableID: target.Snapshot.TableID, SchemaRevision: target.Snapshot.SchemaRevision,
+		DataRevision: target.Snapshot.DataRevision, ClockPeriod: descriptorClockPeriod(targetFields),
 		DisplayField: displayField, PrimaryDisplayField: primaryDisplayField,
 		PresenceFields: presenceFields,
 		TableName:      target.PhysicalName, PrimaryKey: "id",

@@ -172,6 +172,8 @@ export interface TablePage {
   readonly filteredRows?: number | null;
   readonly querySnapshot?: QuerySnapshot | null;
   readonly revision?: MutationRevision | null;
+  /** Same filters as the normalized snapshot, before JS number conversion. */
+  readonly queryFilterSource?: string;
   /** Present when the query also refreshed the editable table definition. */
   readonly editSchema?: EditSchemaResult;
   readonly groupRows?: readonly ViewGroupRow[] | null;
@@ -2654,10 +2656,28 @@ export type DocumentBridgeScope =
       readonly itemId: string | number;
     };
 
+export interface RecordDocumentScope {
+  readonly tableId: string;
+  readonly keyword: string;
+  readonly filters: readonly FilterExpression[];
+}
+
+export interface RecordDocumentSummary {
+  readonly matchedRecords: number;
+  readonly linkedRecords: number;
+  readonly documentCount: number;
+}
+
+// The host selects the dedicated read method for scoped requests. The
+// renderer-public fileHistory.queryDocuments contract remains unchanged.
+export interface DocumentListQuery extends FileDocumentQuery {
+  readonly recordScope?: RecordDocumentScope;
+}
+
 export interface DocumentListRequestedPayload {
   readonly scope: DocumentBridgeScope;
   readonly authority: "workspace";
-  readonly query: FileDocumentQuery;
+  readonly query: DocumentListQuery;
 }
 
 
@@ -2719,6 +2739,7 @@ export interface DocumentBridgeEntry {
 }
 
 export interface DocumentListLoadedPayload {
+  readonly recordSummary?: RecordDocumentSummary;
   readonly collection: string | null;
   readonly itemId: string | null;
   readonly entries: readonly DocumentBridgeEntry[];

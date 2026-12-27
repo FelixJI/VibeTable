@@ -1387,7 +1387,11 @@ public sealed class PocketBaseTableGateway : ITableRpcGateway, IDisposable
             table,
             schemaRevision,
             dataRevision,
-            ToDictionary(query),
+            query.EnumerateObject().ToDictionary(
+                property => property.Name,
+                // Snapshot validation must receive the original numeric predicates.
+                property => property.Name == "filters" ? property.Value.Clone() : ToObject(property.Value),
+                StringComparer.Ordinal),
             ReadOptionalClockPeriod(value));
     }
 

@@ -3,6 +3,7 @@ package workspacev2
 import (
 	"context"
 	"encoding/json"
+	"encoding/json/jsontext"
 	jsonv2 "encoding/json/v2"
 	"errors"
 	"os"
@@ -12,6 +13,8 @@ import (
 	"github.com/vibetable/vibetable/sidecar/internal/filehistory"
 	"github.com/vibetable/vibetable/sidecar/internal/metadata"
 	"github.com/vibetable/vibetable/sidecar/internal/protocolv2"
+	"github.com/vibetable/vibetable/sidecar/internal/query"
+	"github.com/vibetable/vibetable/sidecar/internal/queryschema"
 	"github.com/vibetable/vibetable/sidecar/internal/writecoordinator"
 )
 
@@ -30,6 +33,11 @@ func (runtime *Runtime) registerFileHistoryHandlers() {
 		"fileHistory.queryDocuments",
 		protocolv2.WorkspaceScope,
 		runtime.queryFileDocuments,
+	)
+	runtime.dispatcher.Register(
+		"fileHistory.queryRecordDocuments",
+		protocolv2.WorkspaceScope,
+		runtime.queryRecordDocuments,
 	)
 	runtime.dispatcher.Register(
 		"fileHistory.listPendingChanges",
@@ -363,19 +371,79 @@ func (runtime *Runtime) queryFileDocuments(
 	paramsRaw json.RawMessage,
 ) (any, error) {
 	params, err := decodeStrict[filehistory.DocumentQueryRequest](paramsRaw)
-	if err != nil {
+	if err != nil || params.RecordScope != nil {
 		return nil, filehistory.ErrDocumentQueryInvalid
 	}
-	return runtime.history.QueryDocumentsWithReferences(params, func() (map[string]bool, int64, error) {
+	return runtime.history.QueryDocumentsWithReferences(params, func() (filehistory.DocumentReferences, error) {
 		linked, revision, err := metadata.ReadDocumentReferences(ctx, runtime.app)
 		if err != nil {
-			if ctx.Err() != nil {
-				return nil, 0, ctx.Err()
-			}
-			return nil, 0, filehistory.ErrDocumentReferencesUnavailable
+			return filehistory.DocumentReferences{}, referenceQueryError(ctx)
 		}
-		return linked, revision, nil
+		return filehistory.DocumentReferences{Linked: linked, Revision: revision}, nil
 	})
+}
+
+type recordDocumentScope struct {
+	TableID string                    `json:"tableId"`
+	Keyword *string                   `json:"keyword"`
+	Filters *[]query.FilterExpression `json:"filters"`
+}
+
+func decodeRecordScope(raw json.RawMessage) (recordDocumentScope, error) {
+	var scope recordDocumentScope
+	// TableQuery uses json.Number. Keep the same literal for a filter value
+	// (including in a list) while retaining strict v2 object decoding.
+	numbers := jsonv2.UnmarshalFromFunc(func(dec *jsontext.Decoder, v *any) error {
+		if dec.PeekKind() != '0' {
+			return errors.ErrUnsupported
+		}
+		value, err := dec.ReadValue()
+		if err == nil {
+			*v = json.Number(value)
+		}
+		return err
+	})
+	if jsonv2.Unmarshal(raw, &scope, jsonv2.RejectUnknownMembers(true), jsonv2.WithUnmarshalers(numbers)) != nil ||
+		scope.TableID == "" || scope.Keyword == nil || scope.Filters == nil {
+		return recordDocumentScope{}, filehistory.ErrDocumentQueryInvalid
+	}
+	return scope, nil
+}
+
+func (runtime *Runtime) queryRecordDocuments(
+	ctx context.Context,
+	_ json.RawMessage,
+	paramsRaw json.RawMessage,
+) (any, error) {
+	var params filehistory.DocumentQueryRequest
+	if jsonv2.Unmarshal(paramsRaw, &params, jsonv2.RejectUnknownMembers(true)) != nil || params.ReferenceState != nil {
+		return nil, filehistory.ErrDocumentQueryInvalid
+	}
+	scope, err := decodeRecordScope(params.RecordScope)
+	if err != nil {
+		return nil, err
+	}
+	return runtime.history.QueryDocumentsWithReferences(params, func() (filehistory.DocumentReferences, error) {
+		source, err := queryschema.New(runtime.app.DataDir())
+		if err != nil {
+			return filehistory.DocumentReferences{}, referenceQueryError(ctx)
+		}
+		service := metadata.NewContentService(runtime.app, source, runtime.ValidateDocumentLink)
+		result, err := service.ReadRecordDocuments(ctx, scope.TableID, query.TableQuery{
+			Keyword: *scope.Keyword, Filters: *scope.Filters,
+		})
+		if err != nil {
+			return filehistory.DocumentReferences{}, referenceQueryError(ctx)
+		}
+		return result, nil
+	})
+}
+
+func referenceQueryError(ctx context.Context) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	return filehistory.ErrDocumentReferencesUnavailable
 }
 
 type importFileDocumentParams struct {
