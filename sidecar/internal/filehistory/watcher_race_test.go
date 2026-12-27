@@ -505,6 +505,46 @@ func TestWatcherRescanStillAutosavesTrueExternalChanges(t *testing.T) {
 	}
 }
 
+func TestConfirmedPublicationConflictPreservesExternalFiles(t *testing.T) {
+	ctx := t.Context()
+	f, root, _ := raceSetup(t)
+	first := raceSaveFormal(t, f, testDocumentOne, "first")
+	last, err := f.save(ctx, SaveRequest{Token: f.token, DocumentID: testDocumentTwo,
+		Path: "z.txt", Kind: RevisionFormal, Content: []byte("last")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := f.service.Root()
+	for _, name := range []string{"a.txt", "z.txt"} {
+		if err := os.Remove(filepath.Join(root, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Opening the last object happens after both destinations were inspected.
+	f.service.materializer.repository = &restoreReadFailureRepository{
+		Repository: f.repository, target: last.Revision.ObjectID,
+		beforeOpen: func() {
+			for _, name := range []string{"a.txt", "z.txt"} {
+				if err := os.WriteFile(filepath.Join(root, name), []byte("external "+name), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+		},
+	}
+	_, err = f.save(ctx, SaveRequest{Token: f.token, DocumentID: testDocumentTwo,
+		ExpectedEffectiveRevision: stringRef(last.Revision.RevisionID), Kind: RevisionFormal, Content: []byte("last")})
+	if !errors.Is(err, ErrPathConflict) || f.service.Root() != before {
+		t.Fatalf("conflicted relink: %v, root changed: %v", err, f.service.Root() != before)
+	}
+	for _, r := range []Revision{first, last.Revision} {
+		doc, err := f.service.Inspect(r.DocumentID)
+		if err != nil || doc.EffectiveRevisionID != r.RevisionID || len(doc.Revisions) != 1 {
+			t.Fatalf("conflict changed history: %#v, %v", doc, err)
+		}
+		assertMaterializedContent(t, root, doc.RelativePath, "external "+doc.RelativePath)
+	}
+}
+
 func TestConfirmedPublicationRepairsOnlyUnoccupiedMissingLeaves(t *testing.T) {
 	for _, late := range []bool{false, true} {
 		name := "repair"

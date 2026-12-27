@@ -9,6 +9,113 @@ import (
 	"github.com/vibetable/vibetable/sidecar/internal/writecoordinator"
 )
 
+func TestMaterializerConflictPreservesPendingDestinations(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		existed     bool
+		reopen      bool
+		relinkFirst bool
+		legacy      bool
+	}{
+		{name: "rollback"},
+		{name: "startup", reopen: true},
+		{name: "previous journal", reopen: true, legacy: true},
+		{name: "relink first", relinkFirst: true, reopen: true},
+		{name: "edited after backup", existed: true, reopen: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			f := newHistoryFixture(t)
+			repairPath, relinkPath := "pack/a.txt", "pack/z.txt"
+			if tc.relinkFirst {
+				repairPath, relinkPath = relinkPath, repairPath
+			}
+			first, err := f.save(ctx, SaveRequest{Token: f.token, DocumentID: testDocumentOne,
+				Path: repairPath, Kind: RevisionFormal, Content: []byte("first")})
+			if err != nil {
+				t.Fatal(err)
+			}
+			last, err := f.save(ctx, SaveRequest{Token: f.token, DocumentID: testDocumentTwo,
+				Path: relinkPath, Kind: RevisionFormal, Content: []byte("last")})
+			if err != nil {
+				t.Fatal(err)
+			}
+			relinked, err := f.save(ctx, SaveRequest{Token: f.token, DocumentID: testDocumentTwo,
+				ExpectedEffectiveRevision: stringRef(last.Revision.RevisionID), Kind: RevisionFormal, Content: []byte("last")})
+			if err != nil {
+				t.Fatal(err)
+			}
+			root := t.TempDir()
+			files, journal := filepath.Join(root, "files"), filepath.Join(root, "journal")
+			m, err := OpenMaterializer(files, journal, f.repository)
+			if err != nil {
+				t.Fatal(err)
+			}
+			pack := filepath.Join(files, "pack")
+			if err := os.Mkdir(pack, 0700); err != nil {
+				t.Fatal(err)
+			}
+			if tc.existed {
+				if err := os.WriteFile(filepath.Join(pack, "z.txt"), []byte("draft"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			current := map[string]Document{testDocumentOne: first.Document, testDocumentTwo: last.Document}
+			next := map[string]Document{testDocumentOne: first.Document, testDocumentTwo: relinked.Document}
+			ops, err := m.plan(ctx, current, next, reconcileFiles)
+			if err != nil || len(ops) != 2 || ops[0].Path != "pack/a.txt" || ops[1].Path != "pack/z.txt" {
+				t.Fatalf("mixed repair plan: %+v, %v", ops, err)
+			}
+			pending := materializerJournal{
+				Version: materializerJournalVersion, State: "prepared", Transaction: "txn-mixed",
+				WorkspaceID: f.token.WorkspaceID, SessionEpoch: f.token.SessionEpoch, FenceEpoch: f.token.FenceEpoch,
+				ClaimID: f.token.ClaimID, MutationRevision: 4, Operations: ops,
+			}
+			transaction := filepath.Join(journal, pending.Transaction)
+			if err := os.Mkdir(transaction, 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := m.stage(ctx, transaction, &pending); err != nil {
+				t.Fatal(err)
+			}
+			if tc.legacy {
+				// Older journals used a regular replacement for a missing relink.
+				pending.Operations[1].ExclusiveCreate = false
+			}
+			if err := m.writeJournal(pending); err != nil {
+				t.Fatal(err)
+			}
+			// A whole folder reappears after both paths were staged.
+			// Neither ordering should overwrite an external file.
+			for _, name := range []string{"a.txt", "z.txt"} {
+				if err := os.WriteFile(filepath.Join(pack, name), []byte("outside "+name), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := m.apply(transaction, pending); !errors.Is(err, ErrPathConflict) {
+				t.Fatalf("late conflict: %v", err)
+			}
+			if !tc.reopen {
+				if err := m.rollback(transaction, pending); err != nil {
+					t.Fatal(err)
+				}
+			}
+			reopened, err := OpenMaterializer(files, journal, f.repository)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := reopened.Recover(CurrentHead{}, false); err != nil {
+				t.Fatal(err)
+			}
+			assertMaterializedContent(t, files, "pack/a.txt", "outside a.txt")
+			assertMaterializedContent(t, files, "pack/z.txt", "outside z.txt")
+			if entries, err := os.ReadDir(journal); err != nil || len(entries) != 0 {
+				t.Fatalf("journal after recovery: %v, %v", entries, err)
+			}
+		})
+	}
+}
+
 func TestUncommittedMaterializationRestoresWholeBatchOnReopen(t *testing.T) {
 	ctx := t.Context()
 	fixture := newHistoryFixture(t)

@@ -304,18 +304,19 @@ func (materializer *Materializer) plan(
 		}
 		key, _ := windowsPathKey(relative)
 		_, removed := removedKeys[key]
+		action := replaceLeaf
 		// External ingestion may already have installed the exact desired bytes.
 		if !removed {
-			keep, err := materializer.canKeepLeaf(relative, newLeaf, unchanged)
+			action, err = materializer.planLeaf(relative, newLeaf, unchanged)
 			if err != nil {
 				return nil, err
 			}
-			if keep && unchanged {
+			if action == keepLeaf && unchanged {
 				continue
 			}
 			// A scan records an observation. Even if a newer edit or removal
 			// raced it, verify the captured object and never write it back.
-			if keep || mode == observeFile {
+			if action == keepLeaf || mode == observeFile {
 				// Disk bytes cannot replace proof of the referenced repository content.
 				reader, err := materializer.repository.Open(ctx, newLeaf.ObjectID)
 				if err != nil {
@@ -330,41 +331,49 @@ func (materializer *Materializer) plan(
 			}
 		}
 		operations = append(operations, materializerOperation{
-			Path: relative, Desired: true, ExclusiveCreate: unchanged, ObjectID: string(newLeaf.ObjectID),
+			Path: relative, Desired: true, ExclusiveCreate: action == createLeaf, ObjectID: string(newLeaf.ObjectID),
 			ContentHash: newLeaf.ContentHash, Size: newLeaf.Size,
 		})
 	}
 	return operations, nil
 }
 
-func (materializer *Materializer) canKeepLeaf(
+type leafAction uint8
+
+const (
+	keepLeaf leafAction = iota
+	createLeaf
+	replaceLeaf
+)
+
+func (materializer *Materializer) planLeaf(
 	relative string,
 	leaf materializedLeaf,
 	unchanged bool,
-) (bool, error) {
+) (leafAction, error) {
 	target, err := materializer.targetPath(relative)
 	if err != nil {
-		return false, err
+		return 0, err
 	}
 	info, err := safeLstat(target, materializer.filesRoot)
 	if errors.Is(err, os.ErrNotExist) {
-		return false, nil
+		return createLeaf, nil
 	}
 	if err != nil {
-		return false, err
+		return 0, err
 	}
 	if !info.Mode().IsRegular() {
-		return false, ErrUnsafeFilePath
+		return 0, ErrUnsafeFilePath
 	}
 	if unchanged {
-		return true, nil
+		return keepLeaf, nil
 	}
 	if info.Size() != leaf.Size {
-		return false, nil
+		return replaceLeaf, nil
 	}
 	file, err := os.Open(target)
 	if err != nil {
-		return false, err
+		return 0, err
 	}
 	hasher := sha256.New()
 	written, copyErr := io.Copy(
@@ -373,10 +382,13 @@ func (materializer *Materializer) canKeepLeaf(
 	)
 	closeErr := file.Close()
 	if err := errors.Join(copyErr, closeErr); err != nil {
-		return false, err
+		return 0, err
 	}
 	actual := "sha256:" + hex.EncodeToString(hasher.Sum(nil))
-	return written == leaf.Size && actual == leaf.ContentHash, nil
+	if written == leaf.Size && actual == leaf.ContentHash {
+		return keepLeaf, nil
+	}
+	return replaceLeaf, nil
 }
 
 func activeLeaves(
@@ -455,6 +467,9 @@ func (materializer *Materializer) stage(
 				return err
 			}
 		case errors.Is(err, os.ErrNotExist):
+			// A target can also disappear between planning and staging.
+			// Never replace a file which arrives after we saw an empty slot.
+			operation.ExclusiveCreate = operation.Desired
 		default:
 			return err
 		}
@@ -561,6 +576,15 @@ func (materializer *Materializer) rollback(
 				return err
 			}
 			continue
+		}
+		if operation.Desired && journal.State == "prepared" {
+			// A replacement consumes its staging file by rename. While the
+			// source still exists, the destination was never ours to undo.
+			if _, err := os.Lstat(filepath.Join(transactionPath, operation.Stage)); err == nil {
+				continue
+			} else if !errors.Is(err, os.ErrNotExist) {
+				return err
+			}
 		}
 		target, err := materializer.targetPath(operation.Path)
 		if err != nil {
@@ -699,11 +723,11 @@ func (materializer *Materializer) loadJournal() (materializerJournal, bool, erro
 				return materializerJournal{}, false, ErrMaterializerCorrupt
 			}
 		}
-		if operation.ExclusiveCreate && (!operation.Desired || operation.Existed || operation.MoveFrom != "" || operation.Stage != fmt.Sprintf("stage-%06d", index)) {
+		if operation.ExclusiveCreate && (!operation.Desired || operation.Existed || operation.MoveFrom != "") {
 			return materializerJournal{}, false, ErrMaterializerCorrupt
 		}
 		if operation.Desired &&
-			(operation.Stage == "" || operation.ObjectID == "" ||
+			(operation.Stage != fmt.Sprintf("stage-%06d", index) || operation.ObjectID == "" ||
 				operation.ContentHash == "" || operation.Size < 0) {
 			return materializerJournal{}, false, ErrMaterializerCorrupt
 		}
