@@ -20,12 +20,18 @@ export interface WorkspaceSessionUiDependencies {
   readonly documents: Pick<ReturnType<typeof useDocumentWorkspaceStore>,
     "removeActiveDocument">;
   readonly showCenter: Ref<boolean>;
+  readonly canLeaveWorkspace: () => boolean;
   readonly request: (action: WorkspaceV2UiAction) => Promise<unknown>;
   readonly errorMessage: (error: unknown) => string;
   readonly initializeConsumers: () => void;
 }
 
 type AcquiredExecutionOutcome = "succeeded" | "failed" | "stale";
+
+function leavesWorkspace(action: WorkspaceV2UiAction): boolean {
+  return action.method === "workspace.open" || action.method === "workspace.switch"
+    || action.method === "workspace.close";
+}
 
 export function createWorkspaceSessionUiController(
   dependencies: WorkspaceSessionUiDependencies,
@@ -47,10 +53,7 @@ export function createWorkspaceSessionUiController(
       const message = dependencies.errorMessage(error);
       const owned = dependencies.protection.finishOperation(lease, message);
       if (!owned) return "stale";
-      if (
-        action.method === "workspace.open" || action.method === "workspace.switch"
-        || action.method === "workspace.close"
-      ) {
+      if (leavesWorkspace(action)) {
         dependencies.session.failSwitch(message);
       }
       return "failed";
@@ -59,6 +62,7 @@ export function createWorkspaceSessionUiController(
 
   async function execute(action: WorkspaceV2UiAction): Promise<boolean> {
     if (!dependencies.session.enabled) return false;
+    if (leavesWorkspace(action) && !dependencies.canLeaveWorkspace()) return false;
     const lease = dependencies.protection.beginOperation(action.method);
     if (!lease) return false;
     if (action.method === "workspace.close" && !dependencies.session.beginClose()) {
@@ -74,6 +78,7 @@ export function createWorkspaceSessionUiController(
       return true;
     }
     if (!dependencies.session.enabled || dependencies.session.isTransitioning) return false;
+    if (!dependencies.canLeaveWorkspace()) return false;
     const action: WorkspaceV2UiAction = dependencies.session.activeWorkspaceId
       ? {
           method: "workspace.switch",

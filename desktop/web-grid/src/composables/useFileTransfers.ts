@@ -75,7 +75,7 @@ function transferCount(value: unknown): number {
 
 // The native picker and copy can outlive the files page. Keep only their
 // status for this session, never the selection, handles or clipboard state.
-const useFileExportStore = defineStore("fileExport", () => {
+export const useFileExportStore = defineStore("fileExport", () => {
   const session = useWorkspaceSessionStore();
   const pendingCount = ref(0);
   const message = ref("");

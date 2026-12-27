@@ -2,6 +2,9 @@ import { createPinia, setActivePinia } from "pinia";
 import { ref } from "vue";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import { createHostBridge } from "@/bridge/hostBridge";
+import { useFileExportStore } from "@/composables/useFileTransfers";
+import { setHostBridgeForTesting } from "@/services/bridgeContext";
 import { useDocumentWorkspaceStore } from "@/stores/documentWorkspaceStore";
 import { useWorkspaceProtectionStore } from "@/stores/workspaceProtectionStore";
 import { useWorkspaceSessionStore } from "@/stores/workspaceSessionStore";
@@ -10,6 +13,67 @@ import { createWorkspaceSessionUiController } from "./workspaceSessionUiControll
 
 describe("workspaceSessionUiController", () => {
   beforeEach(() => setActivePinia(createPinia()));
+
+  it.each(["close", "switch"])("preserves an unfinished file export before a rejected %s", async action => {
+    const session = useWorkspaceSessionStore();
+    session.configureCapabilities(["workspace.session.v2"]);
+    const workspaceId = "11111111-1111-4111-8111-111111111111";
+    session.setWorkspaces([{
+      contractVersion: "2.0", workspaceId, displayName: "Workspace",
+      selectedRoot: "D:\\Workspaces\\Two", activityRoot: null, storageKind: "fixed",
+      coordinationStrength: "strong", lastOpenedAt: null, lastKnownHealth: "healthy",
+      lastSnapshotAt: null, lastSyncAt: null, pendingSync: false,
+    }]);
+    session.applySession({
+      contractVersion: "2.0", workspaceId, sessionEpoch: 7, state: "openedWritable",
+      openMode: "writable", phase: "idle", writable: true, provisional: false, errorCode: null,
+    });
+    const postMessage = vi.fn();
+    let receive!: (event: { data: unknown }) => void;
+    const bridge = createHostBridge({ webview: {
+      postMessage, addEventListener: (_, listener) => { receive = listener; }, removeEventListener: vi.fn(),
+    } });
+    bridge.start();
+    setHostBridgeForTesting(bridge);
+    try {
+      const exports = useFileExportStore();
+      const request = vi.fn().mockRejectedValue(Error("protection failed"));
+      const protection = useWorkspaceProtectionStore();
+      const dependencies = {
+        session, protection, documents: useDocumentWorkspaceStore(), showCenter: ref(false),
+        request, errorMessage: () => "protection failed", initializeConsumers: vi.fn(),
+        canLeaveWorkspace: () => exports.pendingCount === 0,
+      };
+      const controller = createWorkspaceSessionUiController(dependencies);
+      const leave = () => action === "close"
+        ? controller.execute({ method: "workspace.close", params: { reason: "user" } })
+        : controller.open("22222222-2222-4222-8222-222222222222");
+      const delivery = exports.submit(["a", "b"], "");
+      const { requestId } = postMessage.mock.lastCall![0];
+      await expect(leave()).resolves.toBe(false);
+      expect.soft(request).not.toHaveBeenCalled();
+      expect.soft(exports.pendingCount).toBe(2);
+      expect(session.isTransitioning).toBe(false);
+      expect(protection.busyOperation).toBeNull();
+      void exports.submit(["c"], "");
+      expect.soft(postMessage).toHaveBeenCalledTimes(1);
+      receive({ data: { type: "operation.failed", requestId,
+        payload: { code: "DOCUMENT_EXPORT_INTERRUPTED", message: "host-private" } } });
+      await delivery;
+      expect(exports.message).toContain("核对目标文件夹");
+      expect(exports.pendingCount).toBe(0);
+
+      await expect(leave()).resolves.toBe(false);
+      expect(request).toHaveBeenCalledOnce();
+      expect(session.activeWorkspaceId).toBe(workspaceId);
+      expect(session.sessionEpoch).toBe(7);
+      expect(session.isTransitioning).toBe(false);
+      expect(exports.message).toContain("核对目标文件夹");
+    } finally {
+      bridge.stop();
+      setHostBridgeForTesting(null);
+    }
+  });
 
   it.each(["success", "failure"] as const)("关闭在请求发出前退役读取并按结果结算：%s", async (outcome) => {
     const session = useWorkspaceSessionStore();
@@ -31,6 +95,7 @@ describe("workspaceSessionUiController", () => {
     const pending = new Promise<void>(resolve => { finish = resolve; });
     let transitioningAtSend = false;
     const controller = createWorkspaceSessionUiController({
+      canLeaveWorkspace: () => true,
       session, protection, documents: useDocumentWorkspaceStore(), showCenter: ref(false),
       request: async () => {
         transitioningAtSend = session.isTransitioning;
@@ -62,6 +127,7 @@ describe("workspaceSessionUiController", () => {
     const showCenter = ref(false);
     const initializeConsumers = vi.fn();
     const controller = createWorkspaceSessionUiController({
+      canLeaveWorkspace: () => true,
       session,
       protection,
       documents: useDocumentWorkspaceStore(),
@@ -104,6 +170,7 @@ describe("workspaceSessionUiController", () => {
     let pendingWhenInitialized: boolean | null = null;
     let controller!: ReturnType<typeof createWorkspaceSessionUiController>;
     controller = createWorkspaceSessionUiController({
+      canLeaveWorkspace: () => true,
       session,
       protection,
       documents: useDocumentWorkspaceStore(),
@@ -141,6 +208,7 @@ describe("workspaceSessionUiController", () => {
     const activeLease = protection.beginOperation("retention.get");
     const request = vi.fn();
     const controller = createWorkspaceSessionUiController({
+      canLeaveWorkspace: () => true,
       session,
       protection,
       documents: useDocumentWorkspaceStore(),
@@ -166,6 +234,7 @@ describe("workspaceSessionUiController", () => {
     const protection = useWorkspaceProtectionStore();
     const request = vi.fn();
     const controller = createWorkspaceSessionUiController({
+      canLeaveWorkspace: () => true,
       session,
       protection,
       documents: useDocumentWorkspaceStore(),
@@ -202,6 +271,7 @@ describe("workspaceSessionUiController", () => {
     const showCenter = ref(false);
     const initializeConsumers = vi.fn();
     const controller = createWorkspaceSessionUiController({
+      canLeaveWorkspace: () => true,
       session,
       protection,
       documents: useDocumentWorkspaceStore(),
