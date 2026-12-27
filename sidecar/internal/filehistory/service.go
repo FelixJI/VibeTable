@@ -1254,7 +1254,7 @@ func (service *Service) deleteDocument(
 		}
 	}
 	return service.mutateDocument(
-		ctx, token, documentID, expectedEffective, true, publicationFiles{mode: mode},
+		ctx, token, documentID, expectedEffective, true, publicationFiles{mode: mode, missingPath: boundPath},
 		func(document *Document, _ map[string]Document) (bool, error) {
 			if hasExpectedPath && document.RelativePath != boundPath {
 				return false, ErrPathStale
@@ -2098,11 +2098,17 @@ const (
 )
 
 type publicationFiles struct {
-	mode     materializationMode
-	observed *FileObservation
+	mode        materializationMode
+	observed    *FileObservation
+	missingPath string
 }
 
 func (service *Service) commitTopology(ctx context.Context, intent writecoordinator.WriteIntent, documents map[string]Document, folders []string, object *objectrepo.ObjectInput, files publicationFiles) (CurrentHead, error) {
+	if files.mode == confirmMissing {
+		if err := service.materializer.verifyMissing(files.missingPath); err != nil {
+			return CurrentHead{}, err
+		}
+	}
 	if files.mode == confirmObserved {
 		if files.observed == nil || service.materializer == nil {
 			return CurrentHead{}, ErrStateCorrupt
@@ -2270,6 +2276,12 @@ func (service *Service) commitTopology(ctx context.Context, intent writecoordina
 		})
 		if receiptErr != nil {
 			return rollback(receiptErr)
+		}
+	}
+	// A repair or the receipt builder can outlive the original observation.
+	if files.mode == confirmMissing {
+		if err := service.materializer.verifyMissing(files.missingPath); err != nil {
+			return rollback(err)
 		}
 	}
 	if files.observed != nil {

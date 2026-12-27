@@ -71,6 +71,7 @@ type materializedLeaf struct {
 // which side of the commit boundary won.
 type Materializer struct {
 	filesRoot   string
+	openedRoot  os.FileInfo
 	journalRoot string
 	journalPath string
 	repository  objectrepo.Repository
@@ -102,8 +103,15 @@ func OpenMaterializer(
 	if err := ensureSafeDirectory(journalRoot); err != nil {
 		return nil, err
 	}
+	// Keep the physical directory observed at open. A same-named replacement
+	// is not evidence that a previously tracked leaf was removed.
+	openedRoot, err := openedFileInfo(filesRoot)
+	if err != nil || !openedRoot.IsDir() {
+		return nil, errors.Join(ErrUnsafeFilePath, err)
+	}
 	return &Materializer{
 		filesRoot:   filesRoot,
+		openedRoot:  openedRoot,
 		journalRoot: journalRoot,
 		journalPath: filepath.Join(journalRoot, "journal.json"),
 		repository:  repository,

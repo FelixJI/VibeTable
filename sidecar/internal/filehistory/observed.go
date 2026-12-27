@@ -71,12 +71,31 @@ func (m *Materializer) observedFile(relative string) (os.FileInfo, error) {
 	if err != nil || !present {
 		return nil, err
 	}
+	return openedFileInfo(path)
+}
+
+func openedFileInfo(path string) (os.FileInfo, error) {
 	file, err := os.Open(path)
 	if err != nil {
 		return nil, err
 	}
 	info, err := file.Stat()
 	return info, errors.Join(err, file.Close())
+}
+
+func (m *Materializer) verifyMissing(relative string) error {
+	if m == nil || m.openedRoot == nil {
+		return ErrStateCorrupt
+	}
+	root, err := os.Lstat(m.filesRoot)
+	if err != nil || !root.IsDir() || pathHasReparsePoint(m.filesRoot) || !os.SameFile(root, m.openedRoot) {
+		return errors.Join(ErrPathStale, err)
+	}
+	_, present, err := m.workingFile(relative)
+	if err != nil || present {
+		return errors.Join(ErrPathStale, err)
+	}
+	return nil
 }
 
 func (o *FileObservation) verifyTarget(m *Materializer) error {

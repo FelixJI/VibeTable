@@ -390,3 +390,196 @@ func TestPendingMoveRechecksAfterReceiptProjection(t *testing.T) {
 		})
 	}
 }
+
+func TestPendingConfirmationBindsRescannedObservation(t *testing.T) {
+	f := newPendingObservation(t, false)
+	ctx := t.Context()
+	r := f.runtime
+	other, err := r.history.Save(ctx, filehistory.SaveRequest{
+		Token: f.token, DocumentID: "33333333-3333-4333-8333-333333333333",
+		Path: "next.txt", Kind: filehistory.RevisionFormal, Content: []byte("next"),
+		MimeType: "text/plain", CreatedBy: "test", DeviceID: testClaimID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rescan := func() pendingFileChange {
+		t.Helper()
+		if err := r.watcher.Rescan(ctx); err != nil {
+			t.Fatal(err)
+		}
+		changes, err := r.state.listPendingFileChanges(ctx)
+		if err != nil || len(changes) != 1 || changes[0].RelativePath != f.change.RelativePath {
+			t.Fatalf("pending: %#v, %v", changes, err)
+		}
+		return changes[0]
+	}
+	first := rescan()
+	if first.ChangeID != f.change.ChangeID || first.CreatedAt != f.change.CreatedAt {
+		t.Fatal("an unchanged observation replaced the user's pending decision")
+	}
+	stale := f.params(t, "new")
+	path := filepath.Join(f.files, f.change.RelativePath)
+	if err := os.WriteFile(path, []byte("next"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	next := rescan()
+	if next.ObservedSize != first.ObservedSize || next.ObservedHash == first.ObservedHash ||
+		!reflect.DeepEqual(next.CandidateDocumentIDs, []string{other.Document.DocumentID}) {
+		t.Fatalf("expected a different observation with the same size: %#v", next)
+	}
+	check := f.assertRejected(t)
+	result := dispatch(t, r, 1, "fileHistory.applyPendingChange", stale)
+	if result.Error == nil || next.ChangeID == first.ChangeID {
+		t.Errorf("old decision authorized a new observation: shared ID=%v, error=%v", next.ChangeID == first.ChangeID, result.Error)
+	}
+	check()
+	checkObservedPath(t, path, "next")
+	f.change = next
+	params := f.params(t, "new")
+	applied := dispatch(t, r, 2, "fileHistory.applyPendingChange", params)
+	if applied.Error != nil || len(r.history.List()) != 3 {
+		t.Fatalf("current observation: %v", applied.Error)
+	}
+	head := r.history.Root()
+	replay := dispatch(t, r, 2, "fileHistory.applyPendingChange", params)
+	remaining, err := r.state.listPendingFileChanges(ctx)
+	if replay.Error != nil || r.history.Root() != head || err != nil || len(remaining) != 0 {
+		t.Fatalf("replay: %v, pending: %#v, %v", replay.Error, remaining, err)
+	}
+}
+
+func TestPendingDecisionRejectsNewCandidateSet(t *testing.T) {
+	f := newPendingObservation(t, false)
+	ctx := t.Context()
+	r := f.runtime
+	_, err := r.history.Save(ctx, filehistory.SaveRequest{
+		Token: f.token, DocumentID: "33333333-3333-4333-8333-333333333333",
+		Path: "another.txt", Kind: filehistory.RevisionFormal, Content: []byte("same"),
+		MimeType: "text/plain", CreatedBy: "test", DeviceID: testClaimID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.watcher.Rescan(ctx); err != nil {
+		t.Fatal(err)
+	}
+	changes, err := r.state.listPendingFileChanges(ctx)
+	if err != nil || len(changes) != 1 || len(changes[0].CandidateDocumentIDs) != 2 {
+		t.Fatalf("pending: %#v, %v", changes, err)
+	}
+	check := f.assertRejected(t)
+	result := dispatch(t, r, 1, "fileHistory.applyPendingChange", f.params(t, "copy"))
+	if result.Error == nil {
+		t.Error("old decision accepted after another original became eligible")
+	}
+	check()
+}
+
+func TestPendingDeleteRequiresConfirmedAbsence(t *testing.T) {
+	for _, when := range []string{"return during receipt", "root unavailable", "root replaced", "root lost during receipt", "root replaced during receipt", "unchanged"} {
+		t.Run(when, func(t *testing.T) {
+			ctx := t.Context()
+			r, root := newPendingChangeRuntime(t)
+			token, _ := r.coordinator.Current()
+			files := filepath.Join(root, "files")
+			save := func(id, path string) filehistory.Document {
+				t.Helper()
+				saved, err := r.history.Save(ctx, filehistory.SaveRequest{
+					Token: token, DocumentID: id, Path: path, Kind: filehistory.RevisionFormal,
+					Content: []byte(path), MimeType: "text/plain", CreatedBy: "test", DeviceID: testClaimID,
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				return saved.Document
+			}
+			doc := save("22222222-2222-4222-8222-222222222222", "original.txt")
+			repair := when == "return during receipt"
+			if repair {
+				save("33333333-3333-4333-8333-333333333333", "repair.txt")
+			}
+			path := filepath.Join(files, doc.RelativePath)
+			if err := os.Remove(path); err != nil {
+				t.Fatal(err)
+			}
+			if err := r.watcher.Rescan(ctx); err != nil {
+				t.Fatal(err)
+			}
+			changes, err := r.state.listPendingFileChanges(ctx)
+			if err != nil || len(changes) != 1 || !changes[0].Missing {
+				t.Fatalf("pending: %#v, %v", changes, err)
+			}
+			f := pendingObservation{r, token, doc, changes[0], files}
+			if when == "unchanged" {
+				result := dispatch(t, r, 1, "fileHistory.applyPendingChange", f.params(t, "delete"))
+				current, err := r.history.Inspect(doc.DocumentID)
+				remaining, listErr := r.state.listPendingFileChanges(ctx)
+				if result.Error != nil || err != nil || current.Status != filehistory.DocumentDeleted || listErr != nil || len(remaining) != 0 {
+					t.Fatalf("legitimate absence: %v, %v, %v, %v", result.Error, err, current.Status, listErr)
+				}
+				return
+			}
+			check := f.assertRejected(t)
+			returnFile := func() {
+				if err := os.WriteFile(path, []byte("returned"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			displaceRoot := func() {
+				if err := os.Rename(files, files+".offline"); err != nil {
+					t.Fatal(err)
+				}
+				if when == "root replaced" || when == "root replaced during receipt" {
+					if err := os.Mkdir(files, 0700); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			if when == "root unavailable" || when == "root replaced" {
+				returnFile()
+				displaceRoot()
+				result := dispatch(t, r, 1, "fileHistory.applyPendingChange", f.params(t, "delete"))
+				if result.Error == nil {
+					t.Error("published deletion while files root unavailable")
+				}
+				checkObservedPath(t, filepath.Join(files+".offline", doc.RelativePath), "returned")
+				check()
+				return
+			}
+			neighbor := filepath.Join(files, "repair.txt")
+			if repair {
+				if err := os.Remove(neighbor); err != nil {
+					t.Fatal(err)
+				}
+			}
+			called := false
+			withReceipt, err := filehistory.WithOperationReceiptBuilder(ctx, func(filehistory.Publication) (protocolv2.OperationReceipt, error) {
+				called = true
+				if repair {
+					checkObservedPath(t, neighbor, "repair.txt")
+					returnFile()
+				} else {
+					displaceRoot()
+				}
+				return protocolv2.OperationReceipt{
+					OperationID: "bbbbbbbb-bbbb-4bbb-8bbb-000000000001", WorkspaceID: testWorkspaceID,
+					Method: "fileHistory.applyPendingChange", Scope: protocolv2.WorkspaceScope,
+					RequestHash: "pending-observation-test", Result: json.RawMessage(`{"state":"applied"}`),
+				}, nil
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = r.history.ConfirmMissing(withReceipt, token, doc.DocumentID, &doc.EffectiveRevisionID, doc.RelativePath)
+			if !called || !errors.Is(err, filehistory.ErrPathStale) {
+				t.Errorf("projection=%v, error=%v", called, err)
+			}
+			if repair {
+				checkObservedPath(t, path, "returned")
+				checkObservedPath(t, neighbor, "")
+			}
+			check()
+		})
+	}
+}

@@ -37,6 +37,8 @@ func (store *stateStore) upsertPendingFileChange(
 	if err != nil {
 		return err
 	}
+	// A decision identifies one observation, not a permanent slot at this
+	// path. A repeat scan of the same observation keeps its ID and timestamps.
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	_, err = store.db.ExecContext(ctx, `
 		INSERT INTO pending_file_changes (
@@ -44,13 +46,20 @@ func (store *stateStore) upsertPendingFileChange(
 			reason, candidate_document_ids_json, created_at, updated_at
 		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(relative_path) DO UPDATE SET
+			change_id = excluded.change_id,
+			created_at = excluded.created_at,
 			missing = excluded.missing,
 			observed_hash = excluded.observed_hash,
 			observed_size = excluded.observed_size,
 			reason = excluded.reason,
 			candidate_document_ids_json =
 				excluded.candidate_document_ids_json,
-			updated_at = excluded.updated_at`,
+			updated_at = excluded.updated_at
+		WHERE missing <> excluded.missing
+		   OR observed_hash <> excluded.observed_hash
+		   OR observed_size <> excluded.observed_size
+		   OR reason <> excluded.reason
+		   OR candidate_document_ids_json <> excluded.candidate_document_ids_json`,
 		uuid.NewString(),
 		event.Path,
 		event.Missing,
