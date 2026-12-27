@@ -3543,9 +3543,9 @@ describe("FileWorkspaceView", () => {
 
     await wrapper.get('[data-testid="pending-new-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"]').trigger("click");
     await wrapper.get('[data-testid="pending-dismiss-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"]').trigger("click");
-    const candidateSelect = wrapper.getComponent('[data-testid="pending-candidate-bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"]') as VueWrapper;
-    candidateSelect.vm.$emit("update:value", 7);
-    candidateSelect.vm.$emit("update:value", candidate.documentId);
+    const single = wrapper.get('[data-testid="pending-candidate-bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"]');
+    expect(single.text()).toContain(candidate.relativePath);
+    expect(single.find("input[type=radio]").exists()).toBe(false);
     await wrapper.get('[data-testid="pending-copy-bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"]').trigger("click");
     await wrapper.get('[data-testid="pending-delete-cccccccc-cccc-4ccc-8ccc-cccccccccccc"]').trigger("click");
 

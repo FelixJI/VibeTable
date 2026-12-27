@@ -5,6 +5,7 @@ import { NAlert, NButton, NIcon, NInput, NModal, NSelect } from "naive-ui";
 import { FileQuestion, FilePlus2, Files, History, ListFilter, Pin, RefreshCw, Search } from "@lucide/vue";
 import DocumentList from "@/components/files/DocumentList.vue";
 import InlineDocumentPreview from "@/components/files/InlineDocumentPreview.vue";
+import PendingFileChangeCard from "@/components/files/PendingFileChangeCard.vue";
 import FilePathHistoryDialog from "@/components/files/FilePathHistoryDialog.vue";
 import DocumentRenameDialog from "@/components/files/DocumentRenameDialog.vue";
 import DocumentMoveDialog from "@/components/files/DocumentMoveDialog.vue";
@@ -28,7 +29,6 @@ import type {
   FileDocumentFilter,
   FilePathChange,
   FileDocumentQuery,
-  PendingFileChange,
   WorkspaceV2UiAction,
 } from "@/contracts/workspaceV2Bridge";
 import { HOST_FILE_UPGRADE_GRANT } from "@/services/workspaceV2HostAdapter";
@@ -87,7 +87,18 @@ watch(() => store.previewFallback, handle => {
 const detailEntry = computed(() => store.entries.find(entry => entry.entryHandle === detailTarget.value?.entryHandle));
 const unlinkTarget = ref<DocumentEntry | null>(null);
 const pendingChangesOpen = ref(false);
-const pendingCandidates = ref<Record<string, string>>({});
+const pendingReplaced = ref(false);
+
+function applyPendingChange(action: WorkspaceV2UiAction<"fileHistory.applyPendingChange">): void {
+  if (!pendingChangesOpen.value || protection.pendingRefresh) return;
+  pendingReplaced.value = false;
+  emit("workspaceV2Action", action);
+}
+
+watch([pendingChangesOpen, () => protection.pendingRefresh], ([open, phase]) => {
+  if (!open) pendingReplaced.value = false;
+  else if (phase) pendingReplaced.value = true;
+}, { flush: "sync" });
 const dropDepth = ref(0);
 const dropActive = ref(false);
 const dropFeedback = ref(false);
@@ -262,48 +273,6 @@ watch(() => {
 }, (documentId) => {
   mountedHistoryDocumentId.value = documentId;
 }, { immediate: true });
-
-function pendingCandidateEntries(change: PendingFileChange): readonly DocumentEntry[] {
-  const ids = new Set(change.candidateDocumentIds);
-  return store.entries.filter((entry) =>
-    ids.has(entry.documentId) && Boolean(entry.effectiveRevisionId));
-}
-
-function selectedPendingCandidate(change: PendingFileChange): DocumentEntry | null {
-  const candidates = pendingCandidateEntries(change);
-  const selected = pendingCandidates.value[change.changeId];
-  return candidates.find((entry) => entry.documentId === selected)
-    ?? candidates[0]
-    ?? null;
-}
-
-function openPendingChanges(): void {
-  pendingCandidates.value = Object.fromEntries(
-    protection.pendingFileChanges.flatMap((change) => {
-      const candidate = pendingCandidateEntries(change)[0];
-      return candidate ? [[change.changeId, candidate.documentId]] : [];
-    }),
-  );
-  pendingChangesOpen.value = true;
-}
-
-function applyPendingChange(
-  change: PendingFileChange,
-  action: "new" | "move" | "copy" | "delete" | "dismiss",
-): void {
-  const needsIdentity = action === "move" || action === "copy" || action === "delete";
-  const candidate = needsIdentity ? selectedPendingCandidate(change) : null;
-  if (needsIdentity && (!candidate?.effectiveRevisionId)) return;
-  emit("workspaceV2Action", {
-    method: "fileHistory.applyPendingChange",
-    params: {
-      changeId: change.changeId,
-      action,
-      documentId: candidate?.documentId ?? null,
-      expectedEffectiveRevisionId: candidate?.effectiveRevisionId ?? null,
-    },
-  });
-}
 
 function cancelPendingQuery(): void {
   if (queryTimer.value !== null) clearTimeout(queryTimer.value);
@@ -495,6 +464,9 @@ watch(() => store.listPhase, phase => {
   else store.showInspector("preview");
 });
 watch(() => props.workspaceScope, retireReturn, { flush: "sync" });
+watch([() => props.workspaceScope, () => session.isTransitioning], () => {
+  pendingChangesOpen.value = false;
+}, { flush: "sync" });
 
 watch([browsingFolder, () => session.activeWorkspaceId, () => session.sessionEpoch],
   ([next, id, epoch], [previous, oldId, oldEpoch]) => {
@@ -511,7 +483,6 @@ watch([() => session.activeWorkspaceId, () => session.sessionEpoch], () => {
   unlinkTarget.value = null;
   detailTarget.value = null;
   pendingChangesOpen.value = false;
-  pendingCandidates.value = {};
   dropActive.value = false;
   dropDepth.value = 0;
   dropFeedback.value = false;
@@ -865,7 +836,7 @@ watch(
             count: protection.pendingFileChanges.length,
           }) }}
         </span>
-        <NButton size="tiny" @click="openPendingChanges">
+        <NButton size="tiny" :disabled="session.isTransitioning" @click="pendingChangesOpen = true">
           {{ t("files.pending.review") }}
         </NButton>
       </div>
@@ -1070,95 +1041,33 @@ watch(
       :auto-focus="true"
       @update:show="value => { pendingChangesOpen = value; }"
     >
-      <NAlert type="info" :show-icon="true">
-        {{ t("files.pending.hint") }}
+      <NAlert v-if="protection.pendingRefresh === 'failed'" type="error" :show-icon="true">
+        {{ t("files.pending.refreshFailed") }}
       </NAlert>
-      <div class="pending-change-list">
-        <article
+      <NAlert v-else-if="protection.pendingRefresh" type="info" :show-icon="true">
+        {{ t("files.pending.refreshing") }}
+      </NAlert>
+      <NAlert v-else :type="pendingReplaced ? 'warning' : 'info'" :show-icon="true">
+        {{ pendingReplaced ? t("files.pending.replaced") : t("files.pending.hint") }}
+      </NAlert>
+      <div v-if="pendingChangesOpen && !protection.pendingRefresh" class="pending-change-list">
+        <PendingFileChangeCard
           v-for="change in protection.pendingFileChanges"
           :key="change.changeId"
-          class="pending-change-card"
-          :data-testid="`pending-change-${change.changeId}`"
-        >
-          <span class="pending-change-icon" aria-hidden="true">
-            <NIcon :size="18"><FileQuestion /></NIcon>
-          </span>
-          <div class="pending-change-copy">
-            <strong>{{ change.relativePath }}</strong>
-            <small>
-              {{ change.missing
-                ? t("files.pending.missing")
-                : t("files.pending.observed", { size: formatBytes(change.observedSize) }) }}
-            </small>
-            <NSelect
-              v-if="pendingCandidateEntries(change).length"
-              :value="selectedPendingCandidate(change)?.documentId ?? null"
-              size="small"
-              :aria-label="t('files.pending.candidate')"
-              :options="pendingCandidateEntries(change).map(entry => ({
-                label: entry.displayName,
-                value: entry.documentId,
-              }))"
-              :data-testid="`pending-candidate-${change.changeId}`"
-              @update:value="value => {
-                if (typeof value === 'string') {
-                  pendingCandidates = { ...pendingCandidates, [change.changeId]: value };
-                }
-              }"
-            />
-          </div>
-          <div class="pending-change-actions">
-            <NButton
-              v-if="!change.missing"
-              size="tiny"
-              :disabled="protection.busyOperation !== null"
-              :data-testid="`pending-new-${change.changeId}`"
-              @click="applyPendingChange(change, 'new')"
-            >
-              {{ t("files.pending.new") }}
-            </NButton>
-            <NButton
-              v-if="!change.missing && pendingCandidateEntries(change).length"
-              size="tiny"
-              :disabled="protection.busyOperation !== null"
-              :data-testid="`pending-move-${change.changeId}`"
-              @click="applyPendingChange(change, 'move')"
-            >
-              {{ t("files.pending.move") }}
-            </NButton>
-            <NButton
-              v-if="!change.missing && pendingCandidateEntries(change).length"
-              size="tiny"
-              :disabled="protection.busyOperation !== null"
-              :data-testid="`pending-copy-${change.changeId}`"
-              @click="applyPendingChange(change, 'copy')"
-            >
-              {{ t("files.pending.copy") }}
-            </NButton>
-            <NButton
-              v-if="change.missing && pendingCandidateEntries(change).length"
-              size="tiny"
-              type="error"
-              :disabled="protection.busyOperation !== null"
-              :data-testid="`pending-delete-${change.changeId}`"
-              @click="applyPendingChange(change, 'delete')"
-            >
-              {{ t("files.pending.delete") }}
-            </NButton>
-            <NButton
-              size="tiny"
-              quaternary
-              :disabled="protection.busyOperation !== null"
-              :data-testid="`pending-dismiss-${change.changeId}`"
-              @click="applyPendingChange(change, 'dismiss')"
-            >
-              {{ t("files.pending.dismiss") }}
-            </NButton>
-          </div>
-        </article>
+          :change="change"
+          :time-format="revisionTimeFormat"
+          @apply="applyPendingChange"
+        />
       </div>
       <template #footer>
         <div class="modal-actions">
+          <NButton
+            v-if="protection.pendingRefresh === 'failed'"
+            size="small" data-testid="pending-refresh-retry"
+            :disabled="!!protection.busyOperation || session.isTransitioning"
+            :loading="protection.busyOperation === 'fileHistory.listPendingChanges'"
+            @click="emit('workspaceV2Action', { method: 'fileHistory.listPendingChanges', params: {} })"
+          >{{ t("files.pending.refreshRetry") }}</NButton>
           <NButton @click="pendingChangesOpen = false">{{ t("common.close") }}</NButton>
         </div>
       </template>
@@ -1213,13 +1122,6 @@ watch(
 :global(.unlink-modal) { width: min(500px, calc(100vw - 28px)); }
 :global(.pending-changes-modal) { width: min(760px, calc(100vw - 28px)); }
 .pending-change-list { display: grid; gap: 9px; max-height: min(58vh, 560px); margin-top: 12px; overflow: auto; }
-.pending-change-card { display: grid; grid-template-columns: 34px minmax(0, 1fr) auto; align-items: center; gap: 10px; padding: 11px; border: 1px solid var(--vt-border); border-radius: var(--vt-radius-lg); background: var(--vt-bg-subtle); }
-.pending-change-icon { display: grid; place-items: center; width: 32px; height: 32px; color: var(--vt-color-warning); border-radius: 9px; background: color-mix(in srgb, var(--vt-color-warning) 10%, var(--vt-bg)); }
-.pending-change-copy { display: grid; min-width: 0; gap: 4px; }
-.pending-change-copy strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.pending-change-copy small { color: var(--vt-fg-muted); }
-.pending-change-copy :deep(.n-select) { max-width: 280px; margin-top: 3px; }
-.pending-change-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 5px; }
 @keyframes shimmer { to { background-position: -140% 0; } }
 
 @media (max-width: 680px) {
@@ -1229,7 +1131,5 @@ watch(
   .file-divider { display: none; }
   .file-body { flex-direction: column; overflow: auto; }
   .file-list-pane { min-height: 260px; }
-  .pending-change-card { grid-template-columns: 32px minmax(0, 1fr); }
-  .pending-change-actions { grid-column: 1 / -1; justify-content: flex-start; }
 }
 </style>

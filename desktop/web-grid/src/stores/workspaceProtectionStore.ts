@@ -53,6 +53,9 @@ export const useWorkspaceProtectionStore = defineStore("workspace-protection-v2"
   const conflictSets = ref<readonly WorkspaceConflictSummary[]>([]);
   const fileTrees = ref<Readonly<Record<string, FileRevisionTreeProjection>>>({});
   const pendingFileChanges = ref<readonly PendingFileChange[]>([]);
+  // A pending-list refresh remounts the cards but does not refresh the visible directory.
+  const pendingOriginalChecks = ref(new Set<string>());
+  const pendingRefresh = ref<"loading" | "failed" | null>(null);
   const documents = ref<readonly FileDocumentSummary[]>([]);
   const restorePlan = ref<RestorePlanResult | null>(null);
   const extractPlan = ref<SnapshotExtractPlan | null>(null);
@@ -82,6 +85,8 @@ export const useWorkspaceProtectionStore = defineStore("workspace-protection-v2"
     conflictSets.value = [];
     fileTrees.value = {};
     pendingFileChanges.value = [];
+    pendingOriginalChecks.value.clear();
+    pendingRefresh.value = null;
     documents.value = [];
     restorePlan.value = null;
     extractPlan.value = null;
@@ -178,7 +183,14 @@ export const useWorkspaceProtectionStore = defineStore("workspace-protection-v2"
   }
 
   function setPendingFileChanges(next: readonly PendingFileChange[]): void {
+    if (pendingOriginalChecks.value.size) {
+      const remaining = new Set(next.flatMap(change => change.candidateDocumentIds));
+      for (const id of pendingOriginalChecks.value) {
+        if (!remaining.has(id)) pendingOriginalChecks.value.delete(id);
+      }
+    }
     pendingFileChanges.value = [...next];
+    pendingRefresh.value = null;
   }
 
   function setDocuments(next: readonly FileDocumentSummary[]): void {
@@ -255,6 +267,8 @@ export const useWorkspaceProtectionStore = defineStore("workspace-protection-v2"
     pendingConflictCount,
     fileTrees,
     pendingFileChanges,
+    pendingRefresh,
+    pendingOriginalChecks,
     documents,
     restorePlan,
     extractPlan,
