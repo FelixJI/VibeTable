@@ -1551,6 +1551,41 @@ describe("FileWorkspaceView", () => {
     },
   );
 
+  it.each(["toolbar", "context menu"])(
+    "a large transfer can replace the cut without refocusing after paste from the %s", async source => {
+      const { wrapper, items, store, shortcut, button, request, selectBatch } = await largeFileSelection();
+      try {
+        store.selectAt(1);
+        await shortcut("x");
+        await flushPromises();
+        await selectBatch();
+        let rejectMove!: (reason: Error) => void;
+        request.mockReturnValueOnce(new Promise<never>((_, reject) => { rejectMove = reject; }));
+        if (source === "context menu") {
+          wrapper.getComponent({ name: "DocumentList" }).vm.$emit("context", items[3], { x: 20, y: 20 });
+          await flushPromises();
+          await contextMenuItem("粘贴").trigger("click");
+        } else {
+          const paste = button("粘贴").element;
+          paste.focus();
+          paste.click();
+        }
+        await flushPromises();
+        expect(request.mock.calls.at(-1)?.[0].method).toBe("fileHistory.organize");
+        // WebView2 drops focus on a disabled button, unlike some DOM emulators.
+        expect(document.activeElement?.matches(":disabled")).toBe(false);
+        const key = new KeyboardEvent("keydown", { key: "x", ctrlKey: true, bubbles: true, cancelable: true });
+        document.activeElement!.dispatchEvent(key);
+        rejectMove(Object.assign(Error("private"), { code: "filehistory.path_conflict" }));
+        await flushPromises();
+        expect(key.defaultPrevented).toBe(true);
+        expect(wrapper.text()).toContain("所选文件仍在原处");
+        expect(wrapper.text()).toContain("重新剪切");
+        expect(wrapper.find('[data-testid="file-move-review"]').exists()).toBe(false);
+      } finally { wrapper.unmount(); }
+    },
+  );
+
   it("a large transfer waits for renewed handles and resets the range anchor", async () => {
     const { wrapper, store, items, transfer, selectBatch } = await largeFileSelection();
     try {

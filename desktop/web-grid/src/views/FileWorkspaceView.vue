@@ -397,10 +397,22 @@ const {
   browsingFolder, folder, folderReload, folderName, folderFeedback, invalidFolderName,
   folderOptions, folderLoadFailed, createFolder,
   renameTarget, renameError, canRename, startRename, renameFile,
-  cutEntries, transferBusy, transferMessage, transfer, openWith,
+  cutEntries, transferBusy, transferMessage, transfer: requestTransfer, openWith,
   movePlan, moveError, recheck, reviewMove, confirmMove, invalidateMove, clearCut,
 } = useFileTransfers(() => locatingMaterial.value || store.renewingGrants);
 if (listSettings) browsingFolder.value = listSettings.folder;
+
+function transfer(action: Transfer, entry?: DocumentEntry): void {
+  // WebView2 blurs disabled buttons. Keep subsequent shortcuts inside this
+  // file view when the command disables its button or closes a floating menu.
+  const active = document.activeElement;
+  const status = selectionStatus.value;
+  if ((active instanceof HTMLButtonElement && status?.parentElement?.contains(active))
+    || (entry && active === document.body)) {
+    status?.focus({ preventScroll: true });
+  }
+  requestTransfer(action, entry);
+}
 
 function browserSettings(): FileListSettings {
   return {
