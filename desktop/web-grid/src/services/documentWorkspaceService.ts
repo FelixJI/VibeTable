@@ -6,11 +6,15 @@ import { cloneGridQuery } from "@/contracts/gridStateJson";
 import { parseDocumentPage, type DocumentEntry } from "@/contracts/documentListPage";
 import { t } from "@/i18n";
 import { useDocumentWorkspaceStore } from "@/stores/documentWorkspaceStore";
-import { registerWorkspaceEpochReset } from "@/stores/workspaceSessionStore";
+import { useRelationLookupStore } from "@/stores/relationLookupStore";
+import { registerWorkspaceEpochReset, useWorkspaceSessionStore } from "@/stores/workspaceSessionStore";
 import type {
   DocumentBridgeScope as DocumentWorkspaceScope,
   DocumentListQuery,
   DocumentListRequestedPayload,
+  FilterExpression,
+  RecordDocumentScope,
+  SchemaSnapshot,
 } from "@/contracts";
 import { useWorkspaceProtectionStore } from "@/stores/workspaceProtectionStore";
 import { useHostBridge } from "./bridgeContext";
@@ -107,6 +111,26 @@ export function createDocumentWorkspaceService(
   };
 }
 
+function affectsRecordScope(scope: RecordDocumentScope, tableId: string, schema: SchemaSnapshot | null): boolean {
+  // Link notifications carry link IDs, not the source table or the affected rows.
+  if (tableId === scope.tableId || tableId === "metadata:record_document_links") return true;
+  if (tableId.startsWith("metadata:")) return false;
+
+  function readsTarget(filter: FilterExpression): boolean {
+    if ("filters" in filter) return filter.filters.some(readsTarget);
+    const dot = filter.field.indexOf(".");
+    if (dot < 1) return false;
+    // A cross-table round trip can leave only the other table's schema in
+    // memory. Without the source descriptor a dotted path may read this target.
+    if (schema?.collection !== scope.tableId) return true;
+    const column = schema.columns.find(item => item.name === filter.field.slice(0, dot));
+    if (column?.kind !== "relation" && column?.dataType === "json") return false;
+    const target = schema.normalizedRelations.find(item => item.relationId === column?.relationId);
+    return !target?.relatedCollection || target.relatedCollection === tableId;
+  }
+  return scope.filters.some(readsTarget);
+}
+
 /** Bridge-backed integration used by WorkspaceView. */
 export function useDocumentWorkspaceService(): {
   dispatch: (intent: DocumentWorkspaceIntent) => void;
@@ -114,6 +138,9 @@ export function useDocumentWorkspaceService(): {
 } {
   const bridge = useHostBridge();
   const store = useDocumentWorkspaceStore();
+  const relations = useRelationLookupStore();
+  const session = useWorkspaceSessionStore();
+  let recordRefresh: ReturnType<typeof setTimeout> | null = null;
   let lastScope: DocumentWorkspaceScope = { kind: "global" };
   let lastListQuery: DocumentListQuery | null = null;
   let listGeneration = 0;
@@ -133,7 +160,15 @@ export function useDocumentWorkspaceService(): {
   function ownsNotification(originId: string | undefined): boolean {
     return !disposed && (originId === undefined || originId === currentOriginId());
   }
+  function recordListInactive(): boolean {
+    return store.listPhase === "idle" || session.isTransitioning;
+  }
+  function cancelRecordRefresh(): void {
+    if (recordRefresh !== null) clearTimeout(recordRefresh);
+    recordRefresh = null;
+  }
   function retire(): void {
+    cancelRecordRefresh();
     ownerEpoch += 1;
     listGeneration += 1;
     store.listPending = false;
@@ -236,12 +271,16 @@ export function useDocumentWorkspaceService(): {
     // shared store, so only the current owner updates the page.
     const epoch = ownerEpoch;
     const listAtRequest = listGeneration;
-    if (store.renewingGrants && intent.type !== "document.diffCancelRequested" &&
-      ("entryHandle" in intent || "handle" in intent)) return;
+    if (intent.type !== "document.diffCancelRequested" && ("entryHandle" in intent || "handle" in intent)) {
+      const handle = "entryHandle" in intent ? intent.entryHandle : intent.handle;
+      if (store.renewingGrants || (lastListQuery?.recordScope &&
+        !store.entries.some(entry => entry.entryHandle === handle))) return;
+    }
     let cancelGeneration: number | null | undefined;
     try {
       switch (intent.type) {
         case "document.listRequested": {
+          cancelRecordRefresh();
           const generation = ++listGeneration;
           // Keep the applied predicate independent of subsequent edits to
           // nested table filters, including values held in reactive arrays.
@@ -259,7 +298,8 @@ export function useDocumentWorkspaceService(): {
             lastListQuery = query;
             lastListTerm = term;
           }
-          const isCurrent = () => generation === listGeneration && term === store.query.trim();
+          const isCurrent = () => generation === listGeneration && term === store.query.trim()
+            && (!query.recordScope || !recordListInactive());
           const continuingLoad = store.listPhase === "loading";
           if (scopeChanged || !continuingLoad) {
             // A filtered return can continue by document ID. Clear stale grants
@@ -426,6 +466,7 @@ export function useDocumentWorkspaceService(): {
   }
 
   function refreshChangedDocuments(): void {
+    if (lastListQuery?.recordScope && recordListInactive()) return;
     // During the debounce the view owns the next complete query. A host
     // notification must not resubmit the previous name with its old filters.
     if (lastListQuery && lastListTerm !== store.query.trim()) return;
@@ -447,6 +488,30 @@ export function useDocumentWorkspaceService(): {
         && tree.effectiveRevisionId !== entry.effectiveRevisionId;
     })) refreshChangedDocuments();
   });
+  function invalidateRecordList(): void {
+    if (disposed || !lastListQuery?.recordScope || recordListInactive()) return;
+    // Retire the old response and grants synchronously. Only the reread is
+    // debounced. Keep the inert rows for UUID rebinding across loaded pages.
+    if (recordRefresh === null) {
+      listGeneration += 1;
+      previewGeneration += 1;
+      store.renewingGrants = true;
+      store.listPending = true;
+      store.recordSummary = null;
+      store.nextCursor = null;
+      store.beginLoad({ continueLookup: true });
+    } else clearTimeout(recordRefresh);
+    recordRefresh = setTimeout(() => {
+      recordRefresh = null;
+      store.listPending = false;
+      refreshChangedDocuments();
+    }, 100);
+  }
+  const unsubscribeData = bridge.on("data.changed", change => {
+    const scope = lastListQuery?.recordScope;
+    if (scope && affectsRecordScope(scope, change.tableId, relations.schema)) invalidateRecordList();
+  });
+  const unsubscribeRecovery = bridge.on("realtime.recovered", invalidateRecordList);
   const unsubscribeChanged = bridge.on("document.workspaceChanged", (payload) => {
     if (ownsNotification(payload?.originId)) refreshChangedDocuments();
   });
@@ -466,6 +531,8 @@ export function useDocumentWorkspaceService(): {
         if (ownedDiffSessionId) void releaseDiffSession(ownedDiffSessionId);
       }
       unregisterEpochReset();
+      unsubscribeData();
+      unsubscribeRecovery();
       unsubscribeChanged();
       unsubscribeFailed();
     });

@@ -6381,21 +6381,191 @@ describe("WorkspaceView", () => {
       .toMatchObject({ table: "orders", query });
   });
 
-  async function startFileRecordSearch() {
+  async function startFileRecordSearch(source?: PresetEntry) {
     const context = await showFileReferences("customers", true, true);
     const { wrapper, documentId, viewQuery, filters, sorts } = context;
     const files = wrapper.getComponent(FileWorkspaceView);
     const workspaceScope = files.props("workspaceScope")!;
     const before = viewQuery.toQuery();
-    const scope = { tableId: "customers", keyword: "", filters };
+    const scope = { tableId: "customers", keyword: source?.view.search ?? "", filters: source?.view.filters ?? filters };
     files.vm.$emit("chooseRecord", {
-      recordSource: { workspaceScope, title: "客户", fields: ["名称"], scope, ordering: { sorts } },
+      recordSource: { workspaceScope, title: "客户", fields: ["名称"], scope,
+        ordering: { sorts: source?.view.sorts ?? sorts }, presetId: source?.id },
       query: "", folder: "", filters: [], logic: "and" as const, filtersOpen: false, compact: false,
       tab: "preview" as const, location: null, page: { workspaceScope, documentId, linkId: null, offset: 0 },
     });
     await flushPromises();
     return { ...context, before, scope };
   }
+
+  async function editTemporaryPreset(crossTable = false) {
+    const entry = (id: string, search: string): PresetEntry => ({
+      id, name: id, collection: "customers", scope: "personal", revision: "v1", emittedEvents: [],
+      view: { kind: "table", layout: "table", filters: [], sorts: [], visibleFields: ["name"], search },
+    });
+    const project = entry("project", "陈工");
+    const records = { ...entry("records", "徐工"), collection: crossTable ? "orders" : "customers" };
+    const context = await startFileRecordSearch(project);
+    const { wrapper, posted, emit, viewQuery } = context;
+    const presets = usePresetVersionStore();
+    presets.receivePresets({ collection: "customers", presets: crossTable ? [project] : [project, records] });
+    viewQuery.replace("customers", project.view, ["name"]);
+    await flushPromises();
+    if (crossTable) {
+      wrapper.getComponent(AppToolbar).vm.$emit("selectTable", "orders");
+      await flushPromises();
+      useTableStore().setDatasetReady({ table: "orders", columns: context.columns, revision: context.revision,
+        rows: [], offset: 0, limit: 500, totalRows: 0, mode: "remote" });
+      await context.present("orders", [records]);
+    }
+    await wrapper.get('[data-testid="view-tab-records"]').trigger("click");
+    await flushPromises();
+    expect(viewQuery.search).toBe("徐工");
+    const search = async (word: string) => {
+      wrapper.getComponent({ name: "ViewQueryControls" }).vm.$emit("keywordChange", word);
+      await flushPromises();
+    };
+    await search("复查");
+    const saves = () => posted.filter(item => item.type === "preset.save");
+    const back = () => wrapper.get('[data-testid="file-record-return"]');
+    const cancel = async () => {
+      await wrapper.get('[data-testid="file-record-cancel"]').trigger("click");
+      await flushPromises();
+      expect(wrapper.get('[data-testid="file-record-source"]').text()).toContain("陈工");
+    };
+    const accept = async (request: Outbound, revision = "v2") => {
+      const { view } = request.payload as { view: PresetEntry["view"] };
+      emit({ type: "preset.save", requestId: request.requestId,
+        payload: { ...records, view, revision, changeSetId: "saved" } });
+      await flushPromises();
+      expect(presets.error).toBeNull();
+    };
+    return { ...context, project, records, presets, saves, back, cancel, search, accept };
+  }
+
+  it("waits for the pending preset save before leaving the file results", async () => {
+    const { wrapper, posted, viewQuery, project, records, presets, saves, back, cancel, accept } = await editTemporaryPreset();
+    await wrapper.get('[data-testid="view-all-records"]').trigger("click");
+    await flushPromises();
+    const pending = saves()[0]!;
+    expect(pending.payload).toMatchObject({ presetId: records.id, view: { search: "复查" } });
+    await cancel();
+    await back().trigger("click");
+    await flushPromises();
+    expect(wrapper.get('[data-testid="file-record-source"]').text()).toContain("陈工");
+    expect(back().attributes("disabled")).toBeDefined();
+    await accept(pending);
+    expect(presets.presets.find(preset => preset.id === records.id)?.revision).toBe("v2");
+    expect(back().attributes("disabled")).toBeUndefined();
+    await back().trigger("click");
+    await flushPromises();
+    expect(useUiStore().activeView).toBe("tables");
+    expect(presets.activePresetId).toBe(project.id);
+    expect(viewQuery.search).toBe("陈工");
+    expect(presets.dirty).toBe(false);
+    expect(posted.filter(item => item.type === "table.queryRequested").at(-1)?.payload)
+      .toMatchObject({ query: { keyword: "陈工" } });
+    await wrapper.get('[data-testid="view-tab-records"]').trigger("click");
+    await flushPromises();
+    expect(viewQuery.search).toBe("复查");
+    expect(saves()).toHaveLength(1);
+  });
+
+  it.each(["rejection", "conflict", "new edit"])("keeps the file results and draft for a deliberate retry after %s", async reason => {
+    const { wrapper, emit, viewQuery, project, records, presets, saves, back, cancel, search, accept } = await editTemporaryPreset();
+    await cancel();
+    await back().trigger("click");
+    await flushPromises();
+    const pending = saves()[0]!;
+    expect(pending.payload).toMatchObject({ presetId: records.id, view: { search: "复查" } });
+    const rejected = reason !== "new edit";
+    const failure = reason === "conflict" ? "视图已被修改" : "服务暂不可用";
+    if (rejected) {
+      if (reason === "conflict") {
+        emit({ type: "preset.save", requestId: pending.requestId, payload: {
+          error: { code: "preset_edit_conflict", path: "expectedRevision", message: failure },
+        } });
+      } else {
+        emit({ type: "operation.failed", requestId: pending.requestId, payload: {
+          operation: "preset.save", code: "BACKEND_UNAVAILABLE", message: failure,
+        } });
+      }
+      await flushPromises();
+      expect(presets.error).toBe(failure);
+    } else {
+      await search("再修改");
+      await accept(pending);
+    }
+    const draft = rejected ? "复查" : "再修改";
+    expect(viewQuery.search).toBe(draft);
+    expect(presets.dirty).toBe(true);
+    expect(presets.activePresetId).toBe(records.id);
+    expect(saves()).toHaveLength(1);
+    expect(useUiStore().activeView).toBe("files");
+    const banner = wrapper.get('[data-testid="file-record-source"]');
+    expect(banner.text()).toContain("陈工");
+    if (rejected) expect(banner.text()).toContain(failure);
+    expect(back().attributes("disabled")).toBeUndefined();
+    if (reason === "conflict") return;
+    await back().trigger("click");
+    await flushPromises();
+    expect(saves()).toHaveLength(2);
+    const retry = saves()[1]!;
+    expect(retry.payload).toMatchObject({
+      presetId: records.id, expectedRevision: rejected ? "v1" : "v2", view: { search: draft },
+    });
+    await accept(retry, "v3");
+    expect(useUiStore().activeView).toBe("tables");
+    expect(presets.activePresetId).toBe(project.id);
+    expect(viewQuery.search).toBe("陈工");
+    expect(presets.dirty).toBe(false);
+  });
+
+  it.each(["return", "exited", "removed", "workspace", "material"])(
+    "only completes a cross-table return for the current source after saving (%s)", async state => {
+      const { wrapper, workspace, presets, saves, back, cancel, accept, posted, columns, revision, present, project } =
+        await editTemporaryPreset(true);
+      await cancel();
+      await back().trigger("click");
+      await flushPromises();
+      const pending = saves()[0]!;
+      expect(pending.payload).toMatchObject({ collection: "orders", presetId: "records", view: { search: "复查" } });
+      expect(workspace.currentTable).toBe("orders");
+      expect(back().attributes("disabled")).toBeDefined();
+      if (state === "exited") await wrapper.get('[data-testid="file-record-exit"]').trigger("click");
+      if (state === "material") {
+        wrapper.getComponent({ name: "DocumentInspector" }).vm.$emit("locateMaterial", "source", "revision");
+        await flushPromises();
+        expect(wrapper.find('[data-testid="material-location"]').exists()).toBe(true);
+      }
+      if (state === "removed") workspace.setCollections([{ collection: "orders" }], { orders: "订单" });
+      if (state === "workspace") {
+        const session = useWorkspaceSessionStore();
+        expect(session.applySession({
+          contractVersion: "2.0", workspaceId: session.workspaces[1]!.workspaceId, sessionEpoch: 2,
+          state: "openedWritable", openMode: "writable", writable: true, provisional: false, phase: "idle", errorCode: null,
+        })).toBe(true);
+      }
+      await flushPromises();
+      const previousView = useUiStore().activeView;
+      posted.length = 0;
+      await accept(pending);
+      expect(saves()).toHaveLength(0);
+      if (state !== "return") {
+        expect(useUiStore().activeView).toBe(previousView);
+        expect(posted.some(item => item.type === "table.selected")).toBe(false);
+        expect(wrapper.find('[data-testid="file-record-source"]').exists()).toBe(state === "removed");
+        return;
+      }
+      expect(workspace.currentTable).toBe("customers");
+      useTableStore().setDatasetReady({ table: "customers", columns, revision,
+        rows: [], offset: 0, limit: 500, totalRows: 0, mode: "remote" });
+      await present("customers", [project]);
+      expect(presets.activePresetId).toBe(project.id);
+      expect(posted.filter(item => item.type === "table.queryRequested").at(-1)?.payload)
+        .toMatchObject({ table: "customers", query: { keyword: "陈工" } });
+    },
+  );
 
   it.each(["different", "pending", "confirmed"])(
     "only exposes confirmed rows on return from a temporary record search (%s)", async state => {

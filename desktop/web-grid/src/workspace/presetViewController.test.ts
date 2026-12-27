@@ -525,7 +525,7 @@ describe("presetViewController", () => {
     }
   });
 
-  async function presetMenu() {
+  async function presetMenu(presentation?: GridPresentationService) {
     const entry = (id: string, search: string, direction: "asc" | "desc"): PresetEntry => ({
       ...preset(id, "orders"),
       view: {
@@ -551,6 +551,7 @@ describe("presetViewController", () => {
     };
     deps.table.setDatasetReady(page);
     deps.grid.current.value = gridStub([gridColumn("id", false), gridColumn("title", true)], []);
+    if (presentation) deps.presentation = { identity: ref("device"), service: presentation };
     const scope = effectScope();
     const controller = scope.run(() => createPresetViewController(deps))!;
     deps.workspace.selectTable("orders");
@@ -676,6 +677,161 @@ describe("presetViewController", () => {
       scope.stop();
     }
   });
+
+  it("切换预设等待本机布局写完时，回表不会抢先消费来源", async () => {
+    const layout = deferred<void>();
+    const { deps, controller, scope, home, office, savePreset } = await presetMenu({
+      read: async () => ({ state: {}, revision: "initial", conflict: false }),
+      save: async (_table, state) => {
+        await layout.promise;
+        return { state, revision: "latest", conflict: false };
+      },
+    });
+    try {
+      const source = deps.query.toQuery();
+      await controller.dispatch({ type: "keyword.changed", keyword: "复查" });
+      const switching = controller.dispatch({ type: "view.switch", view: office });
+      const enter = vi.fn(() => true);
+      await controller.restoreQuery("orders", source, undefined, home.id, enter);
+      expect(enter).not.toHaveBeenCalled();
+      expect(deps.query.search).toBe("复查");
+      layout.resolve();
+      await switching;
+      await controller.restoreQuery("orders", source, undefined, home.id, enter);
+      expect(enter).toHaveBeenCalledTimes(1);
+      expect(deps.presets.activePresetId).toBe(home.id);
+      expect(deps.query.toQuery()).toEqual(source);
+      expect(savePreset).toHaveBeenCalledTimes(1);
+      expect(savePreset.mock.calls[0]?.[2].search).toBe("复查");
+    } finally {
+      layout.resolve();
+      scope.stop();
+    }
+  });
+
+  it.each(["unchanged", "edited", "saving"])("同一预设回表时保留自身草稿，未换条件不额外保存（%s）", async state => {
+    const { deps, controller, scope, home, savePreset } = await presetMenu();
+    try {
+      const source = deps.query.toQuery();
+      const changed = state !== "unchanged";
+      await controller.dispatch({ type: "keyword.changed", keyword: changed ? "复查" : "家庭" });
+      const held = deferred<PresetEntry>();
+      if (state === "saving") savePreset.mockReturnValueOnce(held.promise);
+      const pending = state === "saving" ? controller.dispatch({ type: "view.reset" }) : null;
+      const replace = vi.fn();
+      await controller.restoreQuery("orders", source, replace, home.id);
+      if (pending) {
+        expect(replace).not.toHaveBeenCalled();
+        expect(deps.query.search).toBe("复查");
+        held.resolve({ ...home, view: savePreset.mock.calls[0]![2], revision: "new" });
+        await pending;
+        await controller.restoreQuery("orders", source, replace, home.id);
+      }
+      expect(deps.presets.activePresetId).toBe(home.id);
+      expect(deps.query.toQuery()).toEqual(source);
+      expect(deps.presets.dirty).toBe(!changed);
+      expect(savePreset).toHaveBeenCalledTimes(changed ? 1 : 0);
+      if (changed) {
+        expect(savePreset).toHaveBeenCalledWith("orders", home.name, expect.objectContaining({ search: "复查" }),
+          { id: home.id, revision: home.revision });
+        await controller.dispatch({ type: "view.reset" });
+        expect(savePreset).toHaveBeenCalledTimes(1);
+      }
+    } finally {
+      scope.stop();
+    }
+  });
+
+  it.each(["clean", "edited", "rejected", "intervening edit", "same query"])(
+    "从文件回到来源预设不会把筛选写入临时预设（%s）", async state => {
+      const { deps, controller, scope, home, office, savePreset } = await presetMenu();
+      try {
+        const source = deps.query.toQuery();
+        await controller.dispatch({ type: "view.switch", view: office });
+        const sameQuery = state === "same query";
+        const edited = !sameQuery && state !== "clean";
+        if (edited) await controller.dispatch({ type: "keyword.changed", keyword: "复查" });
+        if (state === "rejected") savePreset.mockRejectedValueOnce(new Error("save failed"));
+        const replacing = vi.fn();
+        const draft = deferred<PresetEntry>();
+        if (state === "intervening edit") savePreset.mockImplementationOnce(() => draft.promise);
+        const returning = controller.restoreQuery("orders", sameQuery ? deps.query.toQuery() : source, replacing, home.id);
+        if (state === "intervening edit") {
+          await flushPromises();
+          await controller.dispatch({ type: "keyword.changed", keyword: "再修改" });
+          draft.resolve({ ...office, revision: "new", view: { ...office.view, search: "复查" } });
+        }
+        await returning;
+        await flushPromises();
+        if (state === "rejected" || state === "intervening edit") {
+          expect(replacing).not.toHaveBeenCalled();
+          expect(deps.presets.activePresetId).toBe(office.id);
+          expect(deps.presets.dirty).toBe(true);
+          expect(deps.query.search).toBe(state === "rejected" ? "复查" : "再修改");
+          if (state === "rejected") expect(deps.presets.error).toBe("save failed");
+          return;
+        }
+        expect(replacing).toHaveBeenCalledTimes(1);
+        expect(deps.presets.activePresetId).toBe(home.id);
+        expect(deps.query.search).toBe(sameQuery ? "单位" : "家庭");
+        expect(deps.presets.dirty).toBe(false);
+        await controller.dispatch({ type: "view.reset" });
+        expect(savePreset).toHaveBeenCalledTimes(edited ? 1 : 0);
+        if (edited) {
+          expect(savePreset).toHaveBeenCalledWith("orders", office.name, expect.objectContaining({
+            search: "复查", sorts: office.view.sorts, filters: office.view.filters,
+          }), { id: office.id, revision: office.revision });
+        }
+      } finally {
+        scope.stop();
+      }
+    },
+  );
+
+  it.each(["source", "complete", "missing", "retry"])(
+    "跨表回程按来源选择预设，拒绝把来源条件套进本机最近布局（%s）", async state => {
+      const source = preset("source", "orders");
+      const recent = preset("recent", "orders", true);
+      const service: PresetServicePort = {
+        listPresets: vi.fn(async () => ({ collection: "orders", presets: [source, recent] })),
+        savePreset: vi.fn(async () => { throw new Error("unexpected preset write"); }),
+        deletePreset: vi.fn(async () => undefined),
+      };
+      if (state === "retry") vi.mocked(service.listPresets).mockRejectedValueOnce(new Error("failed"));
+      const deps = dependencies(service);
+      deps.table.schema = [column("title", "标题")];
+      deps.grid.current.value = gridStub([gridColumn("title", true)], []);
+      const saved: GridState[] = [];
+      deps.presentation = { identity: ref("device"), service: {
+        read: async () => ({
+          state: { keyword: "临时", presetId: recent.id, presetRevision: recent.revision },
+          revision: "layout", conflict: false,
+        }),
+        save: async (_table, layout) => {
+          saved.push(layout);
+          return { state: layout, revision: "next", conflict: false };
+        },
+      } };
+      const scope = effectScope();
+      const controller = scope.run(() => createPresetViewController(deps))!;
+      try {
+        deps.workspace.selectTable("orders");
+        const wanted = state === "complete" ? null : state === "missing" ? "deleted" : source.id;
+        await controller.restoreQuery("orders", { keyword: "交接" }, undefined, wanted);
+        await flushPromises();
+        if (state === "retry") await controller.dispatch({ type: "view.reload" });
+        await controller.flush();
+        const expected = state === "source" || state === "retry" ? source.id : null;
+        expect(deps.presets.activePresetId).toBe(expected);
+        expect(deps.query.search).toBe("交接");
+        expect(saved.at(-1)).toMatchObject({ presetId: expected, keyword: "交接" });
+        expect(saved.some(x => x.keyword === "交接" && x.presetId === recent.id)).toBe(false);
+        expect(service.savePreset).not.toHaveBeenCalled();
+      } finally {
+        scope.stop();
+      }
+    },
+  );
 
   it.each(["current", "opening", "late grid", "late schema", "failed preset read"])("persists a restored result query on this device only (%s)", async timing => {
     const service: PresetServicePort = {

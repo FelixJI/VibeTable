@@ -4,6 +4,8 @@ import type { ColumnSchema, FilterExpression, QuerySnapshot, RecordDocumentScope
 export interface RecordFileSource {
   readonly workspaceScope: string;
   readonly title: string;
+  // Return-only state. Never part of the document query or its cursor.
+  readonly presetId?: string | null;
   readonly fields: readonly string[];
   readonly scope: RecordDocumentScope;
   readonly ordering?: Pick<TableQuery, "sorts" | "groups" | "summaries">;

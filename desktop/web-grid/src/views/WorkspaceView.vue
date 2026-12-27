@@ -1126,18 +1126,30 @@ function openResultFiles(): void {
   if (!resultFiles.value) return;
   // An explicit table result supersedes a browser paused by a cancelled switch.
   pausedBrowser.value = undefined;
-  fileResults.value = resultFiles.value;
+  fileResults.value = { ...resultFiles.value, presetId: presetViews.activePresetId };
   ui.navigate("files");
 }
-function returnToResults(source: RecordFileSource): void {
-  if (source.workspaceScope !== recordLinkScope.value || ui.activeView !== "files") return;
+const resultReturnPending = presetViewController.resultReturnPending;
+async function returnToResults(source: RecordFileSource): Promise<void> {
+  const browser = fileBrowser.value;
   const table = source.scope.tableId;
-  if (!workspace.collections.some(item => item.collection === table)) {
+  function canReturn(): boolean {
+    if (resultReturnPending.value || source.workspaceScope !== recordLinkScope.value || ui.activeView !== "files"
+      || platformViewsHidden.value || browser !== fileBrowser.value || browser?.visibleRecordSource !== source) return false;
+    if (workspace.collections.some(item => item.collection === table)) return true;
     message.warning(t("files.results.tableUnavailable"));
-    return;
+    return false;
   }
-  if (table !== workspace.currentTable) onSelect(table);
-  else ui.navigate("tables");
+  if (!canReturn()) return;
+  // Navigation consumes the file source. Run it only after a successful
+  // save, and only if this browser is still showing the original batch.
+  function enterTable(): boolean {
+    if (!canReturn()) return false;
+    if (table !== workspace.currentTable) onSelect(table);
+    else ui.navigate("tables");
+    if (pendingOrdinaryPage.value) waitForResults();
+    return true;
+  }
   // The search used to choose a record can still be on screen, even when
   // the controls already show the original conditions. Retain an earlier
   // session guard and leave a confirmed round trip (including scroll) alone.
@@ -1149,10 +1161,10 @@ function returnToResults(source: RecordFileSource): void {
     gridHost.value?.clearCellSelection();
     clearRecordSelection();
   }
-  if (pendingOrdinaryPage.value) waitForResults();
-  void presetViewController.restoreQuery(table, {
+  await presetViewController.restoreQuery(table, {
     ...source.ordering, keyword: source.scope.keyword, filters: source.scope.filters,
-  }, waitForResults);
+  }, waitForResults, source.presetId, enterTable);
+  if (presetViews.dirty && !presetViews.error && canReturn()) message.warning(t("views.unsaved"));
 }
 
 const recordDocumentsEnabled = computed(() => !!workspace.currentTable && !!recordLinkScope.value
@@ -2634,6 +2646,8 @@ watch([() => ui.activeView, platformViewsHidden], ([view, hidden], [previous]) =
           ref="fileBrowser"
           :resume="fileResume"
           :record-source="fileResults"
+          :return-pending="resultReturnPending"
+          :return-error="presetViews.dirty ? presetViews.error : null"
           @return-to-results="returnToResults"
           :resume-list="pausedBrowser?.scope === recordLinkScope ? pausedBrowser.settings : undefined"
           @resume-consumed="fileResume = null; pausedBrowser = undefined"

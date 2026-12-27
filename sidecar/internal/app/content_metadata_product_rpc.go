@@ -4,12 +4,42 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 
 	"github.com/vibetable/vibetable/sidecar/internal/contracts/productcapabilities"
 	"github.com/vibetable/vibetable/sidecar/internal/contracts/workbench"
 	"github.com/vibetable/vibetable/sidecar/internal/metadata"
 	"github.com/vibetable/vibetable/sidecar/internal/productrpc"
+	"github.com/vibetable/vibetable/sidecar/internal/realtime"
 )
+
+func recordDocumentLinkRegistrations(
+	service *metadata.ContentService, gate businessWriteGate, publishPending func() error, logger *slog.Logger,
+) []productrpc.Registration {
+	write := func(ctx context.Context, kind, identity string, apply func(context.Context) error) error {
+		if err := gate(ctx, kind, identity, apply); err != nil {
+			return err
+		}
+		// The receipt is committed. Replays can drain missed outbox events
+		// without creating a second change or turning a write into a failure.
+		if err := publishPending(); err != nil {
+			code := "realtime.storage_failed"
+			var failure *realtime.Error
+			if errors.As(err, &failure) {
+				code = failure.Code
+			}
+			logger.Error("record_document_link.notification_failed", "errorCode", code)
+		}
+		return nil
+	}
+	return []productrpc.Registration{
+		contentMetadataRegistration("recordDocumentLink.list", service, gate),
+		contentMetadataRegistration("recordDocumentLink.listByDocument", service),
+		contentMetadataRegistration("recordDocumentLink.commit", service, write),
+		contentMetadataRegistration("recordDocumentLink.repair", service, write),
+		contentMetadataRegistration("recordDocumentLink.delete", service, write),
+	}
+}
 
 func contentMetadataRegistration(method string, service *metadata.ContentService, gates ...businessWriteGate) productrpc.Registration {
 	return productrpc.Registration{Method: method, Scope: productcapabilities.WorkspaceScope,

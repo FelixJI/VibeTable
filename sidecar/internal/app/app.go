@@ -475,11 +475,6 @@ func New(options Options) (*pocketbase.PocketBase, error) {
 				contentMetadataRegistration("contentProfile.load", contentMetadata, businessGate),
 				contentMetadataRegistration("contentProfile.commit", contentMetadata, businessGate),
 				contentMetadataRegistration("contentProfile.delete", contentMetadata, businessGate),
-				contentMetadataRegistration("recordDocumentLink.list", contentMetadata, businessGate),
-				contentMetadataRegistration("recordDocumentLink.listByDocument", contentMetadata),
-				contentMetadataRegistration("recordDocumentLink.commit", contentMetadata, businessGate),
-				contentMetadataRegistration("recordDocumentLink.repair", contentMetadata, businessGate),
-				contentMetadataRegistration("recordDocumentLink.delete", contentMetadata, businessGate),
 				contentMetadataRegistration("materialGroup.listByDocument", contentMetadata),
 				contentMetadataRegistration("materialGroup.commit", contentMetadata, businessGate),
 				contentMetadataRegistration("materialGroup.delete", contentMetadata, businessGate),
@@ -516,6 +511,9 @@ func New(options Options) (*pocketbase.PocketBase, error) {
 				workCalendarCommitRegistration(metadata.New(pb), businessGate),
 				relationPreviewDeltaRegistration(relationService),
 			}, retiredLayoutRegistrations()...)
+			productRegistrations = append(productRegistrations, recordDocumentLinkRegistrations(
+				contentMetadata, businessGate, realtimeHub.PublishPending, options.Logger,
+			)...)
 			productRegistrations = append(
 				productRegistrations, schemaFieldChangeRegistrations(fieldSettings, schemaCatalog)...,
 			)

@@ -361,6 +361,128 @@ describe("FileWorkspaceView", () => {
     wrapper.unmount();
   });
 
+  function mountRecordBrowser() {
+    vi.useFakeTimers();
+    const postMessage = vi.fn();
+    let receive!: (event: { data: unknown }) => void;
+    const bridge = createHostBridge({ webview: {
+      postMessage, addEventListener: (_, handler) => { receive = handler; }, removeEventListener: vi.fn(),
+    } });
+    bridge.start();
+    setHostBridgeForTesting(bridge);
+    const scope = effectScope();
+    const service = scope.run(useDocumentWorkspaceService)!;
+    const wrapper = mount(FileWorkspaceView, {
+      props: { workspaceScope: "scope:1", recordSource },
+      attrs: { onIntent: service.dispatch },
+      global: { stubs: { teleport: true, transition: false, DocumentReferences: true } },
+    });
+    const lists = () => postMessage.mock.calls.filter(([item]) => item.type === "document.listRequested");
+    const changed = () => receive({ data: { type: "data.changed", payload: { tableId: "cases" } } });
+    const deliver = async (entryHandle: string) => {
+      const file = entry({
+        documentId: "44444444-4444-4444-8444-444444444444", entryHandle, displayName: "交接.txt",
+        effectiveRevisionId: "55555555-5555-4555-8555-555555555555", capabilities: ["open", "unlink"],
+      });
+      receive({ data: { type: "document.listLoaded", requestId: lists().at(-1)![0].requestId, payload: {
+        entries: [file], topologyRevision: 1, nextCursor: null,
+        recordSummary: { matchedRecords: 4, linkedRecords: 1, documentCount: 1 },
+      } } });
+      await vi.advanceTimersByTimeAsync(0);
+      return file;
+    };
+    const close = () => {
+      scope.stop();
+      bridge.stop();
+      setHostBridgeForTesting(null);
+    };
+    return { wrapper, lists, changed, deliver, close };
+  }
+
+  it("retires an open batch unlink confirmation but accepts one opened on the renewed grant", async () => {
+    const { wrapper, changed, deliver, close } = mountRecordBrowser();
+    const confirm = '[data-testid="document-unlink-confirm"]';
+    const open = async (handle: string) => {
+      await wrapper.get('[data-testid="document-row-' + handle + '"]').trigger("contextmenu", { clientX: 20, clientY: 30 });
+      await wrapper.get('[data-testid="document-unlink"]').trigger("click");
+      return wrapper.get(confirm);
+    };
+    try {
+      await deliver("old");
+      const stale = await open("old");
+      changed();
+      await stale.trigger("click");
+      expect(wrapper.emitted("workspaceV2Action")).toBeUndefined();
+      expect(wrapper.get('[data-testid="file-record-source"]').text()).not.toContain("命中 4 条");
+      expect(wrapper.get('[data-testid="document-row-old"]').element.closest("[inert]")).not.toBeNull();
+      await vi.advanceTimersByTimeAsync(500);
+      const file = await deliver("fresh");
+      expect(wrapper.find(confirm).exists()).toBe(false);
+      const renewed = await open("fresh");
+      await renewed.trigger("click");
+      expect(wrapper.emitted("workspaceV2Action")).toEqual([[{
+        method: "fileHistory.unlink",
+        params: { documentId: file.documentId, expectedEffectiveRevisionId: file.effectiveRevisionId },
+      }]]);
+    } finally {
+      wrapper.unmount();
+      close();
+    }
+  });
+
+  it("keeps a batch rename draft but submits only after the same document is confirmed again", async () => {
+    const session = useWorkspaceSessionStore();
+    session.configureCapabilities(["workspace.session.v2", "fileHistory.tree.v2"]);
+    session.activeWorkspaceId = "11111111-1111-4111-8111-111111111111";
+    session.writable = true;
+    const request = vi.fn().mockResolvedValue({ folders: [], count: 1 });
+    setWorkspaceV2UiPort({ request });
+    const { wrapper, changed, deliver, close } = mountRecordBrowser();
+    const renames = () => request.mock.calls.filter(([action]) => action.method === "fileHistory.rename");
+    try {
+      await deliver("old");
+      const row = wrapper.get('[data-testid="document-row-old"]');
+      await row.trigger("click");
+      await row.trigger("keydown", { key: "F2" });
+      const input = wrapper.get<HTMLInputElement>('[data-testid="document-rename-input"] input');
+      await input.setValue("签收");
+      changed();
+      await input.trigger("keydown", { key: "Enter" });
+      expect(renames()).toHaveLength(0);
+      await vi.advanceTimersByTimeAsync(500);
+      const file = await deliver("fresh");
+      expect(input.element.value).toBe("签收");
+      await input.trigger("keydown", { key: "Enter" });
+      expect(renames()).toEqual([[{
+        method: "fileHistory.rename",
+        params: { renameTo: "签收.txt", entry: {
+          documentId: file.documentId, expectedPath: file.relativePath, expectedRevisionId: file.effectiveRevisionId,
+        } },
+      }]]);
+    } finally {
+      wrapper.unmount();
+      close();
+    }
+  });
+
+  it.each(["in-flight", "scheduled"])("retires the %s batch read when leaving the browser", async mode => {
+    const { wrapper, lists, changed, deliver, close } = mountRecordBrowser();
+    try {
+      if (mode === "scheduled") {
+        await deliver("old");
+        changed();
+      }
+      wrapper.unmount();
+      if (mode === "in-flight") await deliver("late");
+      changed();
+      await vi.advanceTimersByTimeAsync(500);
+      expect(lists()).toHaveLength(1);
+      const store = useDocumentWorkspaceStore();
+      expect(store).toMatchObject({ entries: [], recordSummary: null, renewingGrants: false, listPending: false });
+      expect(Object.values(store.documentLabels)).toEqual(mode === "scheduled" ? ["交接.txt"] : []);
+    } finally { close(); }
+  });
+
   it("restores a scope only on a deliberate return within the same workspace", async () => {
     const resume = { ...fromReference, recordSource };
     const wrapper = mount(FileWorkspaceView, { props: { workspaceScope: "scope:1", resume } });

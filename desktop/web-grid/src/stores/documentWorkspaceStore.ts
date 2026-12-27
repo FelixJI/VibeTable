@@ -374,21 +374,27 @@ export const useDocumentWorkspaceStore = defineStore("documentWorkspace", () => 
     return true;
   }
 
-  function clear(): void {
+  // The file browser can leave a table result while the owning workspace
+  // keeps its document labels and search text.
+  function retirePage(): void {
     previewFallback.value = null;
     listPhase.value = "idle";
     listPending.value = false;
     renewingGrants.value = false;
     entries.value = [];
-    documentLabels.value = {};
     nextCursor.value = null;
     topologyRevision.value = null;
     recordSummary.value = null;
+    clearSelection();
+    resetDiff();
+  }
+
+  function clear(): void {
+    retirePage();
+    documentLabels.value = {};
     query.value = "";
     failure.value = null;
     importFailure.value = null;
-    clearSelection();
-    resetDiff();
   }
 
   return {
@@ -444,6 +450,7 @@ export const useDocumentWorkspaceStore = defineStore("documentWorkspace", () => 
     beginDiffExport,
     completeDiffExport,
     failDiffExport,
+    retirePage,
     clear,
   };
 });

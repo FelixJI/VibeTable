@@ -41,6 +41,8 @@ const props = withDefaults(defineProps<{
   resume?: FileReferenceOrigin | null;
   resumeList?: FileListSettings;
   recordSource?: RecordFileSource | null;
+  returnPending?: boolean;
+  returnError?: string | null;
   confirmedDocumentId?: string | null;
   sourceRevisionId?: string | null;
   requestedRevisionId?: string | null;
@@ -78,7 +80,6 @@ const service = createDocumentWorkspaceService((intent) => emit("intent", intent
 // Created on demand so mounting without a host bridge (unit tests) stays side-effect free.
 const copyDiffLocation = (text: string): Promise<void> => createClipboardService(useHostBridge()).writeText(text);
 const menu = ref<{ entry: DocumentEntry; x: number; y: number } | null>(null);
-watch([() => store.entries, () => store.renewingGrants], () => { menu.value = null; }, { flush: "sync" });
 const detailTarget = ref<{ entryHandle: string; mode: "inline" | "text" | "properties" } | null>(null);
 watch(() => store.previewFallback, handle => {
   if (!handle) return;
@@ -109,6 +110,17 @@ const resume = props.resume?.page.workspaceScope === props.workspaceScope ? prop
 const listSettings = resume ?? props.resumeList;
 const source = listSettings ? listSettings.recordSource : props.recordSource;
 const recordSource = shallowRef(source?.workspaceScope === props.workspaceScope ? source : null);
+watch([recordSource, () => store.entries, () => store.renewingGrants], ([batch, entries, renewing], [previous]) => {
+  menu.value = null;
+  if (!previous) return;
+  // These dialogs live outside the inert list. An old confirmation must
+  // not act on a file after its batch has been invalidated or replaced.
+  if (!batch || renewing) detailTarget.value = null;
+  const target = unlinkTarget.value;
+  if (target && (!batch || renewing || !entries.some(item => item.entryHandle === target.entryHandle))) {
+    unlinkTarget.value = null;
+  }
+}, { flush: "sync" });
 const sourceLabel = computed(() => {
   const batch = recordSource.value;
   if (!batch) return "";
@@ -170,6 +182,7 @@ function dragDivider(event: PointerEvent): void {
 // controls intact, but never apply their hidden destination to a located file.
 const materialTarget = ref<{ documentId: string; revisionId: string } | null>(null);
 const locatingMaterial = computed(() => materialTarget.value !== null);
+const visibleRecordSource = computed(() => props.locatingFile || locatingMaterial.value ? null : recordSource.value);
 // A pending exact lookup owns the retry, but only its successful selection
 // can restore the reference page, including after a browser-page miss.
 const confirmedReturnPage = computed(() => {
@@ -453,7 +466,7 @@ function browserSettings(): FileListSettings {
     ...(referenceScope.value === "all" ? {} : { referenceState: referenceScope.value }),
   };
 }
-defineExpose({ browserSettings });
+defineExpose({ browserSettings, visibleRecordSource });
 
 const canChooseRecord = computed(() => store.singleSelectedEntry === locatedEntry.value && store.phase === "ready"
   && !store.renewingGrants && locatedEntry.value?.status === "active");
@@ -504,7 +517,7 @@ watch(() => props.workspaceScope, () => {
   if (recordSource.value) {
     cancelPendingQuery();
     recordSource.value = null;
-    store.beginLoad({ clearPage: true });
+    store.retirePage();
   }
 }, { flush: "sync" });
 watch([() => props.workspaceScope, () => session.isTransitioning], () => {
@@ -720,6 +733,7 @@ onBeforeMount(() => {
 });
 onBeforeUnmount(() => {
   cancelFileDiff();
+  if (recordSource.value) store.retirePage();
   if (dropFeedbackTimer) clearTimeout(dropFeedbackTimer);
   cancelPendingQuery();
 });
@@ -755,18 +769,20 @@ watch(
     @dragleave="onDragLeave"
     @drop="onExternalDrop"
   >
-    <section v-if="recordSource && !locatingFile && !locatingMaterial" class="file-record-source" data-testid="file-record-source">
+    <section v-if="visibleRecordSource" class="file-record-source" data-testid="file-record-source">
       <div class="record-source-details">
         <div class="record-source-title">
-          <strong :title="recordSource.title">{{ t("files.results.title", { table: recordSource.title }) }}</strong>
+          <strong :title="visibleRecordSource.title">{{ t("files.results.title", { table: visibleRecordSource.title }) }}</strong>
           <span :title="sourceLabel">{{ sourceLabel }}</span>
         </div>
         <div v-if="recordTotals" role="status">{{ recordTotals }}</div>
         <small>{{ t("files.results.versions") }}</small>
+        <div v-if="returnError" role="alert">{{ t("files.results.unsavedView", { error: returnError }) }}</div>
       </div>
       <div class="record-source-actions">
-        <NButton size="small" type="primary" secondary data-testid="file-record-return" @click="emit('returnToResults', recordSource)">
-          {{ t("files.results.back") }}
+        <NButton size="small" type="primary" secondary data-testid="file-record-return"
+          :disabled="returnPending" @click="emit('returnToResults', visibleRecordSource)">
+          {{ t(returnPending ? "files.results.viewPending" : returnError ? "files.results.retryReturn" : "files.results.back") }}
         </NButton>
         <NButton size="small" quaternary data-testid="file-record-exit" @click="exitRecordScope">
           {{ t("files.results.exit") }}
