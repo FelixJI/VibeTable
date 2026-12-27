@@ -1508,9 +1508,48 @@ describe("FileWorkspaceView", () => {
       finish({ count: 1 });
       await flushPromises();
       expect(wrapper.text()).toContain("已移动 1 项");
+      expect(wrapper.text()).toContain("重新剪切");
       expect(wrapper.find('[data-testid="file-move-review"]').exists()).toBe(false);
     } finally { wrapper.unmount(); }
   });
+
+  it.each(["x", "c", "selection only"])(
+    "a large transfer supersedes a move even when its conflict arrives late (%s)", async key => {
+      const { wrapper, store, shortcut, request, transfer, selectBatch } = await largeFileSelection();
+      try {
+        store.selectAt(1);
+        await shortcut("x");
+        await flushPromises();
+        await selectBatch();
+        let rejectMove!: (reason: Error) => void;
+        request.mockReturnValueOnce(new Promise<never>((_, reject) => { rejectMove = reject; }));
+        await shortcut("v");
+        await flushPromises();
+        const moves = () => request.mock.calls.filter(([q]) => q.method === "fileHistory.organize");
+        expect(moves()).toHaveLength(1);
+        if (key !== "selection only") await shortcut(key);
+        rejectMove(Object.assign(Error("private"), { code: "filehistory.path_conflict" }));
+        await flushPromises();
+        const message = wrapper.text();
+        const folder = wrapper.findAllComponents(NSelect).find(select => select.classes().includes("destination-folder"))!;
+        folder.vm.$emit("update:value", "target");
+        await flushPromises();
+        request.mockResolvedValueOnce({ count: 1 });
+        await shortcut("v");
+        await flushPromises();
+        if (key === "selection only") {
+          expect(message).toContain("所选文件仍在原处");
+          expect(moves()).toHaveLength(2);
+          expect(moves()[1]?.[0].params).toMatchObject({ folder: "target", entries: [{ documentId: "doc-1" }] });
+        } else {
+          expect(moves()).toHaveLength(1);
+          expect(transfer.mock.calls.at(-1)?.[1]).toEqual({ action: "paste", handles: [], folder: "target" });
+          expect(message).toContain("所选文件仍在原处");
+          expect(message).toContain("重新剪切");
+        }
+      } finally { wrapper.unmount(); }
+    },
+  );
 
   it("a large transfer waits for renewed handles and resets the range anchor", async () => {
     const { wrapper, store, items, transfer, selectBatch } = await largeFileSelection();

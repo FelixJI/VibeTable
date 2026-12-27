@@ -77,7 +77,7 @@ export function useFileTransfers(blocked: () => boolean) {
   const moveError = ref("");
   const recheck = ref(0);
   let pendingCut: readonly FileMoveEntry[] | null = null;
-  let submittedMove: readonly FileMoveEntry[] | null = null;
+  let submittedMove: { entries: readonly FileMoveEntry[]; replaced: boolean } | null = null;
   const transferBusy = ref(false);
   const transferMessage = ref("");
   const folderLoadFailed = ref(false);
@@ -233,7 +233,12 @@ export function useFileTransfers(blocked: () => boolean) {
       const name = names[index]!;
       return name === basenameOf(entry.expectedPath) ? entry : { ...entry, targetName: name };
     });
-    submittedMove = entries;
+    const attempt = { entries, replaced: false };
+    submittedMove = attempt;
+    const finish = (message: string) => {
+      clearCut();
+      transferMessage.value = attempt.replaced ? message + " " + t("files.transfer.notQueued") : message;
+    };
     try {
       const result = await requestWorkspaceV2UiAction({
         method: "fileHistory.organize", params: { folder: destination, entries: targets },
@@ -241,10 +246,12 @@ export function useFileTransfers(blocked: () => boolean) {
       if (!current() || cutEntries.value !== entries) return;
       if (result.count !== entries.length) throw Error("incomplete move response");
       const moved = entries.filter((entry, i) => entry.expectedPath !== targetPath(destination, names[i]!));
-      clearCut();
-      transferMessage.value = t("files.transfer.moveDone", { count: moved.length });
+      finish(t("files.transfer.moveDone", { count: moved.length }));
     } catch (error) {
       if (!current() || cutEntries.value !== entries) return;
+      // A conflict normally keeps the batch available to retry in another
+      // folder. Never make a superseded batch eligible for that retry.
+      if (attempt.replaced) return finish(transferError(error, "move"));
       if (isMoveSourceInvalid(error)) {
         invalidateMove();
         return;
@@ -262,7 +269,7 @@ export function useFileTransfers(blocked: () => boolean) {
       }
       throw error;
     } finally {
-      if (submittedMove === entries) submittedMove = null;
+      if (submittedMove === attempt) submittedMove = null;
     }
   }
 
@@ -336,12 +343,16 @@ export function useFileTransfers(blocked: () => boolean) {
     if (action !== "paste" && !handles.length) return;
     // A replacement during an export must retire an older cut before run's busy
     // guard. Once organize has been sent, keep its receipt and don't queue input.
-    const waiting = pendingCut ?? (transferBusy.value && cutEntries.value !== submittedMove ? cutEntries.value : null);
+    const waiting = pendingCut ?? (transferBusy.value ? cutEntries.value : null);
     if (waiting?.length && (action === "cut" || action === "copy")) {
       const next = action === "cut" && handles.length === waiting.length ? cutSelection(handles) : [];
       if (next.length === waiting.length && waiting.every((item, i) =>
         item.documentId === next[i]?.documentId && item.expectedRevisionId === next[i]?.expectedRevisionId
         && item.expectedPath === next[i]?.expectedPath)) return;
+      if (submittedMove?.entries === waiting) {
+        submittedMove.replaced = true;
+        return;
+      }
       clearCut();
       transferMessage.value = t("files.transfer.cutReplaced");
       return;

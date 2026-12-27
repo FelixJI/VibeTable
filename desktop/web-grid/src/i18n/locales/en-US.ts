@@ -224,6 +224,7 @@ export const messages: Record<string, string> = {
   "files.transfer.exportDone": "Exported {count} file(s)",
   "files.history.syncing": "The version changed. Comparison will be available when the file list is up to date.",
   "files.transfer.cut": "Cut",
+  "files.transfer.notQueued": "The new selection was not queued. Cut or copy it again.",
   "files.transfer.cutReplaced": "The previous move was canceled. The new selection was not queued. Try cutting or copying again.",
   "files.transfer.cutDone": "Cut {count} item(s). Choose a folder and paste.",
   "files.move.review": "Review moves ({count})",
