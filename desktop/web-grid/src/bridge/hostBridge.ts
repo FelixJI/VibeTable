@@ -925,7 +925,11 @@ export function createHostBridge(options: HostBridgeOptions = {}): HostBridge {
     payload: WebPayloadMap[K],
   ): { readonly requestId: string; readonly sent: boolean; readonly promise: Promise<unknown> } {
     const requestId = generateRequestId();
-    const retiresWithWorkspace = type === "document.diffExportRequested"
+    // Only export opens a native folder picker and copies the full batch.
+    // Its host result can arrive long after the clipboard request timeout.
+    const fileExport = type === "document.transferRequested" && isPlainObject(payload)
+      && "action" in payload && payload.action === "export";
+    const retiresWithWorkspace = fileExport || type === "document.diffExportRequested"
       || type === "pluginPreservation.exportRequested"
       || type === "legacyLayout.reportRequested"
       || type === "legacyLayout.exportRequested"
@@ -955,7 +959,7 @@ export function createHostBridge(options: HostBridgeOptions = {}): HostBridge {
             ? null
           : HOST_OWNED_SCHEMA_LIFECYCLE_MESSAGES.has(type)
             ? null
-          : HOST_OWNED_TERMINAL_STATE_MESSAGES.has(type)
+          : fileExport || HOST_OWNED_TERMINAL_STATE_MESSAGES.has(type)
             ? null
           : type === "workspace.v2.request" && isWorkspaceBootstrapRequest(payload)
             ? workspaceBootstrapTimeoutMs

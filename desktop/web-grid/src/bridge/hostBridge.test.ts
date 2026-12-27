@@ -227,6 +227,7 @@ describe("HostBridge", () => {
         bridge.request("clipboard.writeText", { text: "copied" }),
         bridge.request("legacyLayout.reportRequested", {}),
         bridge.request("legacyLayout.exportRequested", {}),
+        bridge.request("document.transferRequested", { action: "export", handles: ["a"] }),
         bridge.request("settings.readWorkCalendar", {}),
         bridge.request("gridState.get", { table: "orders" }),
         bridge.request("lookup.query", lookupQueryPayload()),
@@ -256,7 +257,7 @@ describe("HostBridge", () => {
       await Promise.resolve();
       expect(vi.getTimerCount()).toBe(0);
       for (const result of await Promise.all(requests)) expect(result).toMatchObject({ name: "AbortError" });
-      expect(retired).toHaveBeenCalledTimes(12);
+      expect(retired).toHaveBeenCalledTimes(13);
       const lookupEnvelope = webview.postMessage.mock.calls
         .map(call => call[0] as BridgeMessage)
         .find(message => message.type === "lookup.query");
@@ -1100,6 +1101,50 @@ describe("HostBridge", () => {
     });
     await expect(pending).resolves.toEqual(reply);
     bridge.stop();
+  });
+
+  it.each(["complete", "cancel", "DOCUMENT_EXPORT_OCCUPIED", "DOCUMENT_EXPORT_INTERRUPTED"])(
+    "keeps a slow file export pending for its matching host result (%s)", async outcome => {
+      vi.useFakeTimers();
+      openWorkspaceSessionFixture(useWorkspaceSessionStore());
+      const bridge = createHostBridge({ webview, timeoutMs: 30_000 });
+      bridge.start();
+      try {
+        const { requestId, promise } = bridge.requestWithHandle("document.transferRequested", {
+          action: "export", handles: ["a", "b"],
+        });
+        const settled = vi.fn();
+        void promise.then(settled, settled);
+        await vi.advanceTimersByTimeAsync(31_000);
+        expect(settled).not.toHaveBeenCalled();
+        if (outcome === "complete" || outcome === "cancel") {
+          const payload = { action: "export", count: outcome === "cancel" ? 0 : 2 };
+          webview.emit({ type: "document.actionCompleted", requestId, payload });
+          await expect(promise).resolves.toEqual(payload);
+        } else {
+          webview.emit({ type: "operation.failed", requestId, payload: { code: outcome, message: "failed" } });
+          await expect(promise).rejects.toMatchObject({ code: outcome });
+        }
+        expect(settled).toHaveBeenCalledOnce();
+      } finally { bridge.stop(); }
+    },
+  );
+
+  it("keeps ordinary clipboard timeouts and settles outstanding exports on stop", async () => {
+    vi.useFakeTimers();
+    openWorkspaceSessionFixture(useWorkspaceSessionStore());
+    const bridge = createHostBridge({ webview, timeoutMs: 30_000 });
+    bridge.start();
+    try {
+      const transfer = (action: "copy" | "export") =>
+        bridge.request("document.transferRequested", { action, handles: ["file"] }).catch(error => error);
+      const copy = transfer("copy");
+      const exporting = transfer("export");
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(await copy).toMatchObject({ name: "BridgeTimeoutError" });
+      bridge.stop();
+      expect(await exporting).toMatchObject({ name: "BridgeTimeoutError", message: expect.stringContaining("bridge stopped") });
+    } finally { bridge.stop(); }
   });
 
   it("keeps a native-picker workspace request beyond the ordinary RPC timeout", async () => {

@@ -33,6 +33,7 @@ function transferError(error: unknown, context: Operation): string {
       case "DOCUMENT_EXPORT_INTERRUPTED": return t("files.transfer.exportInterrupted");
       case "DOCUMENT_MISSING":
       case "DOCUMENT_HANDLE_INVALID":
+      case "DOCUMENT_HANDLE_EXPIRED":
       case "DOCUMENT_CAPABILITY_DENIED":
       case "DOCUMENT_SESSION_STALE": return t("files.transfer.exportSourceUnavailable");
       default: return t("files.transfer.exportUnknown");

@@ -580,6 +580,7 @@ describe("FileWorkspaceView", () => {
     ["DOCUMENT_EXPORT_INTERRUPTED", "核对目标"],
     ["DOCUMENT_ACTION_FAILED", "核对目标"],
     ["DOCUMENT_HANDLE_INVALID", "重新选择文件"],
+    ["DOCUMENT_HANDLE_EXPIRED", "刷新列表后重新选择文件"],
   ])("explains a failed file export without losing the original selection (%s)", async (code, advice) => {
     const transfer = vi.spyOn(useHostBridge(), "request")
       .mockRejectedValueOnce(Object.assign(Error("private-path"), { code }))

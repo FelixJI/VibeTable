@@ -12,6 +12,7 @@ public sealed partial class WorkspaceDocumentOsAdapterTests
     [DataRow("workspace", "DOCUMENT_EXPORT_CONFLICT")]
     [DataRow("locked", "DOCUMENT_EXPORT_INTERRUPTED")]
     [DataRow("retired", "DOCUMENT_HANDLE_INVALID")]
+    [DataRow("expired", "DOCUMENT_HANDLE_EXPIRED")]
     [DataRow("cancel", null)]
     [DataRow("success", null)]
     public async Task FileExportReportsTheBatchOutcome(string scenario, string? code)
@@ -38,7 +39,8 @@ public sealed partial class WorkspaceDocumentOsAdapterTests
         using var handler = new RecordingHandler(_ => throw new AssertFailedException("Export must not mutate file history."));
         using var gateway = Gateway(handler);
         var binding = new WorkspaceDocumentBinding(WorkspaceId, 7, false, root, gateway, []);
-        var store = new DocumentCapabilityStore();
+        var now = DateTimeOffset.UtcNow;
+        var store = new DocumentCapabilityStore(() => now);
         string[] handles = names.Select(name =>
             store.Issue(WorkspaceId, 7, Guid.NewGuid(), name, RevisionId, ["dragOut"])).ToArray();
         var picker = new RecordingPicker
@@ -51,6 +53,7 @@ public sealed partial class WorkspaceDocumentOsAdapterTests
         var controller = new DocumentBrowseRequestController(sink);
         controller.SetWorkspace(adapter);
         if (scenario == "retired") controller.RotateCapabilityEpoch();
+        if (scenario == "expired") now += DocumentCapabilityStore.DefaultTtl;
         using (FileStream? held = scenario == "locked"
             ? new FileStream(paths[1], FileMode.Open, FileAccess.ReadWrite, FileShare.None)
             : null)
