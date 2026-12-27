@@ -15,7 +15,7 @@ import type { FileRevisionV2 } from "@/contracts/workspaceV2";
 import { useWorkspaceProtectionStore } from "@/stores/workspaceProtectionStore";
 import { t } from "@/i18n";
 import FileListFilters from "@/components/files/FileListFilters.vue";
-import { useFileTransfers, type Transfer } from "@/composables/useFileTransfers";
+import { MAX_TRANSFER_FILES, useFileTransfers, type Transfer } from "@/composables/useFileTransfers";
 import { formatBytes } from "@/i18n/formatBytes";
 import { formatRevisionTime, revisionLabel } from "@/i18n/formatRevision";
 import { useRevisionTimeFormat } from "@/composables/useSystemTimeZone";
@@ -225,6 +225,8 @@ function retryFailed(): void {
   requestList("retry");
 }
 const selectedCount = computed(() => store.selectedHandles.length);
+const selectionStatus = ref<HTMLElement | null>(null);
+const overTransferLimit = computed(() => selectedCount.value > MAX_TRANSFER_FILES);
 const currentRevisionTree = computed(() =>
   store.primaryEntry ? protection.fileTrees[store.primaryEntry.documentId] ?? null : null);
 // Entering history always re-reads the tree while a cached projection may
@@ -369,6 +371,13 @@ function selectAllVisible(): void {
   store.selectAllVisible();
 }
 
+function selectFirstBatch(): void {
+  browserReturn = null;
+  store.keepFirstSelected(MAX_TRANSFER_FILES);
+  // The reduction button disappears. Keep shortcuts and the next Tab in the toolbar.
+  if (!overTransferLimit.value) selectionStatus.value?.focus({ preventScroll: true });
+}
+
 function history(entry: DocumentEntry): void {
   const index = store.entries.findIndex(
     (candidate) => candidate.entryHandle === entry.entryHandle,
@@ -392,6 +401,15 @@ const {
   movePlan, moveError, recheck, reviewMove, confirmMove, invalidateMove, clearCut,
 } = useFileTransfers(() => locatingMaterial.value || store.renewingGrants);
 if (listSettings) browsingFolder.value = listSettings.folder;
+
+// Busy disables the toolbar's buttons and removes the folder picker's
+// tabindex. Keep focus inside the file view before WebView2 blurs either.
+watch(transferBusy, busy => {
+  const status = selectionStatus.value;
+  if (busy && status?.parentElement?.contains(document.activeElement)) {
+    status.focus({ preventScroll: true });
+  }
+}, { flush: "sync" });
 
 function browserSettings(): FileListSettings {
   return {
@@ -488,6 +506,7 @@ function onAction(action: DocumentMenuAction, entry: DocumentEntry): void {
     if (!session.writable) transferMessage.value = t("files.rename.readOnly");
     else if (canRename(entry)) startRename(entry);
   } else if (action === "copy" || action === "cut" || action === "paste" || action === "export") {
+    if (document.activeElement === document.body) selectionStatus.value?.focus({ preventScroll: true });
     transfer(action, entry);
   } else if (action === "preview" && !entry.capabilities.includes("preview") && entry.capabilities.includes("inlinePreview")) {
     detailTarget.value = { entryHandle: entry.entryHandle, mode: "inline" };
@@ -768,17 +787,24 @@ watch(
         <NSelect v-model:value="browsingFolder" size="small" class="destination-folder" :disabled="transferBusy" :aria-label="t('files.folder.destination')" :options="folderOptions" />
         <NButton size="tiny" :disabled="!session.writable || transferBusy" @click="folderName = ''">{{ t("files.folder.create") }}</NButton>
       </template>
-      <div class="file-counts" role="status">
+      <div ref="selectionStatus" class="file-counts" role="status" tabindex="-1">
         <span v-if="!locatingFile && !queryTimer && store.phase === 'ready' && !store.renewingGrants"
           data-testid="file-result-summary">
           {{ t(store.nextCursor ? "files.loadedWithMore" : "files.loaded", { count: store.entries.length }) }}
         </span>
         <span v-if="selectedCount" class="selection-count">{{ t("files.selected", { count: selectedCount }) }}</span>
       </div>
-      <NButton v-if="session.fileHistoryEnabled" size="tiny" :disabled="!session.writable || transferBusy || !selectedCount" @click="transfer('cut')">{{ t("files.transfer.cut") }}</NButton>
-      <NButton size="tiny" :disabled="transferBusy || !selectedCount" @click="transfer('copy')">{{ t("files.transfer.copy") }}</NButton>
+      <NButton v-if="session.fileHistoryEnabled" size="tiny" :disabled="!session.writable || transferBusy || !selectedCount || overTransferLimit" @click="transfer('cut')">{{ t("files.transfer.cut") }}</NButton>
+      <NButton size="tiny" :disabled="transferBusy || !selectedCount || overTransferLimit" @click="transfer('copy')">{{ t("files.transfer.copy") }}</NButton>
       <NButton size="tiny" :disabled="transferBusy" @click="transfer('paste')">{{ t("files.transfer.paste") }}</NButton>
-      <NButton size="tiny" :disabled="transferBusy || !selectedCount" @click="transfer('export')">{{ t("files.transfer.export") }}</NButton>
+      <NButton size="tiny" :disabled="transferBusy || !selectedCount || overTransferLimit" @click="transfer('export')">{{ t("files.transfer.export") }}</NButton>
+      <div v-if="overTransferLimit" class="transfer-limit">
+        <span role="status">{{ t("files.transfer.limit", { limit: MAX_TRANSFER_FILES, excess: selectedCount - MAX_TRANSFER_FILES }) }}</span>
+        <NButton data-testid="file-first-batch" size="tiny" secondary type="primary"
+          :disabled="transferBusy || store.renewingGrants" @click="selectFirstBatch">
+          {{ t("files.transfer.keepFirst", { limit: MAX_TRANSFER_FILES }) }}
+        </NButton>
+      </div>
       <span v-if="folderLoadFailed" role="alert">{{ t("files.folder.loadFailed") }}</span>
       <span role="status">{{ transferMessage }}</span>
       <NButton v-if="cutEntries.length" size="tiny" secondary type="primary" :disabled="transferBusy || !session.writable"
@@ -928,6 +954,7 @@ watch(
 
     <DocumentContextMenu v-if="menu" :entry="menu.entry" :x="menu.x" :y="menu.y"
       :can-rename="!locatingFile && canRename(menu.entry)"
+      :over-transfer-limit="overTransferLimit && store.selectedHandles.includes(menu.entry.entryHandle)"
       @action="(action, entry) => menu && onAction(action, entry)" @close="menu = null" />
     <DocumentMoveDialog v-if="movePlan" :plan="movePlan" :busy="transferBusy" :blocked="store.renewingGrants"
       :error="moveError" :recheck="recheck" @edit="moveError = ''" @cancel="movePlan = null"
@@ -1105,10 +1132,12 @@ watch(
 .reference-filter { flex: 0 0 130px; }
 .file-toolbar-actions { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 6px; margin-left: auto; }
 .file-query-builder { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; flex: 1 1 360px; max-width: 620px; min-width: 0; }
+.file-counts:focus-visible { outline: 2px solid var(--vt-focus-ring); outline-offset: 2px; }
 .file-counts { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-left: auto; font-size: var(--vt-font-caption); font-variant-numeric: tabular-nums; }
 .destination-folder { max-width: min(240px, 100%); }
 .file-selection-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 7px 16px; background: var(--vt-bg-subtle); border-bottom: 1px solid var(--vt-border); }
 .file-selection-actions span { color: var(--vt-fg-secondary); }
+.transfer-limit { display: flex; flex: 1 0 100%; align-items: center; flex-wrap: wrap; gap: 6px 12px; font-size: var(--vt-font-caption); }
 .file-divider { flex: 0 0 6px; background: var(--vt-bg-subtle); cursor: col-resize; touch-action: none; }
 .file-divider:hover, .file-divider:focus-visible { background: var(--vt-focus-ring); }
 .file-body { position: relative; display: flex; flex: 1; min-height: 0; }

@@ -225,6 +225,18 @@ export const useDocumentWorkspaceStore = defineStore("documentWorkspace", () => 
     inspectorTab.value = "preview";
   }
 
+  function keepFirstSelected(limit: number): void {
+    if (selectedHandles.value.length <= limit || limit < 1 || renewingGrants.value) return;
+    const selected = new Set(selectedHandles.value);
+    const kept: string[] = [];
+    for (const { entryHandle } of entries.value) {
+      if (selected.has(entryHandle)) kept.push(entryHandle);
+      if (kept.length === limit) break;
+    }
+    applySelection(kept, kept.at(-1) ?? null, kept[0] ?? null);
+    inspectorTab.value = "preview";
+  }
+
   function clearSelection(): void {
     applySelection([], null, null);
     inspectorTab.value = "preview";
@@ -414,6 +426,7 @@ export const useDocumentWorkspaceStore = defineStore("documentWorkspace", () => 
     setQuery,
     selectAt,
     selectAllVisible,
+    keepFirstSelected,
     clearSelection,
     showInspector,
     beginDiff,
