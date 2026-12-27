@@ -82,6 +82,39 @@ function harness(resolved: SearchHit | null) {
 }
 
 describe("workspace search navigation", () => {
+  it.each([
+    { relativePath: "moved-again/plan.md" },
+    { effectiveRevisionId: "newer" },
+    { status: "deleted" as const },
+  ])("revalidates a former-path result even after a failed location and retry (%o)", async changed => {
+    const h = harness(null);
+    h.navigation.openDocument("document-1", "revision-current", false, "preview", "docs/plan.md");
+    await nextTick();
+    h.phase.value = "failed";
+    await nextTick();
+    h.navigation.retryLocation();
+    await nextTick();
+    h.documents.value = [{ ...document(), ...changed }];
+    h.phase.value = "ready";
+    await nextTick();
+    expect(h.ports.warnStale).toHaveBeenCalledOnce();
+    expect(h.ports.selectDocument).not.toHaveBeenCalled();
+    expect(h.ports.readDocumentHistory).not.toHaveBeenCalled();
+    expect(h.navigation.confirmedDocumentId.value).toBeNull();
+  });
+
+  it("selects a revalidated former-path result by ID in preview", async () => {
+    const h = harness(null);
+    h.navigation.openDocument("document-1", "revision-current", false, "preview", "docs/plan.md");
+    await nextTick();
+    h.documents.value = [{ ...document(), documentId: "old-path-replacement" }, document()];
+    h.phase.value = "ready";
+    await nextTick();
+    expect(h.ports.selectDocument).toHaveBeenCalledWith(1);
+    expect(h.ports.showDocumentHistory).not.toHaveBeenCalled();
+    expect(h.navigation.confirmedDocumentId.value).toBe("document-1");
+  });
+
   it("keeps only the targeted handles when an earlier list request completes late", async () => {
     setActivePinia(createPinia());
     const store = useDocumentWorkspaceStore();

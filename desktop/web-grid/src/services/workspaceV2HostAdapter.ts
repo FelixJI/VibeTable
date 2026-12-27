@@ -113,6 +113,9 @@ export function createWorkspaceV2HostAdapter(bridge: HostBridge): {
     }
     if (method.startsWith("snapshot.")) return session.snapshotEnabled;
     if (method.startsWith("history.")) return session.historyRestoreEnabled;
+    if (method === "fileHistory.pathChanges") {
+      return session.capabilities.includes("fileHistory.pathChanges.v2");
+    }
     if (method.startsWith("fileHistory.")) return session.fileHistoryEnabled;
     if (method.startsWith("retention.")) return session.policyEnabled;
     if (method.startsWith("conflict.")) return session.conflictEnabled;

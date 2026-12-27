@@ -36,8 +36,9 @@ const reply = {
 } as const;
 
 it("derives the closed public method type from the renderer-public manifest", () => {
-  expect(Object.keys(WORKSPACE_V2_PUBLIC_METHOD_SCOPES)).toHaveLength(59);
+  expect(Object.keys(WORKSPACE_V2_PUBLIC_METHOD_SCOPES)).toHaveLength(60);
   expect(WORKSPACE_V2_PUBLIC_METHOD_SCOPES["fileHistory.previewMoves"]).toBe("workspace");
+  expect(WORKSPACE_V2_PUBLIC_METHOD_SCOPES["fileHistory.pathChanges"]).toBe("workspace");
   expect(WORKSPACE_V2_PUBLIC_METHOD_SCOPES["fileHistory.rename"]).toBe("workspace");
   expect(WORKSPACE_V2_PUBLIC_METHOD_SCOPES).not.toHaveProperty("workspace.relink");
   expect(WORKSPACE_V2_PUBLIC_METHOD_SCOPES).not.toHaveProperty("replica.synchronize");
@@ -57,6 +58,33 @@ it("accepts only the requested move flags and a bounded target list", () => {
     [{ ...target, relativePath: "extra" }], [{ ...target, documentId: "" }]]) {
     expect(() => preview(invalid)).toThrow();
   }
+});
+
+describe("file path history", () => {
+  const { documentId, effectiveRevisionId } = reply.result.documents[0];
+  const item = {
+    documentId, effectiveRevisionId, currentPath: "交接/现在.json", previousPath: "读数.json",
+    nextPath: "资料/读数.json", changeKind: "change", changedAt: "2026-09-12T09:00:00.1837634Z",
+  };
+  function read(items: unknown[], nextCursor: unknown = "", incomplete: unknown = false) {
+    return parseWorkspaceV2Reply({ ...reply, method: "fileHistory.pathChanges", result: { items, nextCursor, incomplete } });
+  }
+
+  it("retains continuation with no matches and explicit gaps", () => {
+    expect(read([], "older", true)).toMatchObject({ result: { items: [], nextCursor: "older", incomplete: true } });
+    expect(read([item])).toMatchObject({ result: { items: [item], nextCursor: "", incomplete: false } });
+  });
+
+  it("rejects ambiguous or invalid locations and oversized results", () => {
+    for (const problem of [
+      { documentId: "X" }, { effectiveRevisionId: "" }, { previousPath: "D:\\Docs\\local" },
+      { nextPath: "/server" }, { currentPath: "a/../b" }, { previousPath: "./sub" }, { nextPath: "a//b" },
+      { changedAt: "invalid" }, { changeKind: "guess" }, { contents: "unexpected" },
+    ]) expect(() => read([{ ...item, ...problem }])).toThrow();
+    expect(() => read(Array(51).fill(item))).toThrow();
+    expect(() => read([], null)).toThrow();
+    expect(() => read([], "", 1)).toThrow();
+  });
 });
 
 describe("workspace v2 document query reply", () => {

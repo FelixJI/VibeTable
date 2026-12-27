@@ -459,6 +459,98 @@ func (ledger *Ledger) load() error {
 	return verifyRecords(ledger.records)
 }
 
+func scanRecord(rows *sql.Rows, line int) (Record, error) {
+	var (
+		record     Record
+		payload    []byte
+		occurredAt string
+	)
+	if err := rows.Scan(
+		&record.LedgerSequence,
+		&record.Envelope.EventID,
+		&record.Envelope.SourceEpoch,
+		&record.Envelope.SourceSequence,
+		&record.Envelope.MutationIdentity,
+		&record.Envelope.PayloadHash,
+		&payload,
+		&occurredAt,
+		&record.PreviousHash,
+		&record.Hash,
+	); err != nil {
+		return Record{}, fmt.Errorf("%w: row %d: %v", ErrChainCorrupt, line, err)
+	}
+	record.Envelope.Payload = append(json.RawMessage(nil), payload...)
+	var err error
+	record.Envelope.OccurredAt, err = time.Parse(time.RFC3339Nano, occurredAt)
+	if err != nil {
+		return Record{}, fmt.Errorf("%w: row %d timestamp: %v", ErrChainCorrupt, line, err)
+	}
+	normalized, err := normalizeEnvelope(record.Envelope)
+	if err != nil {
+		return Record{}, fmt.Errorf("%w: row %d: %v", ErrChainCorrupt, line, err)
+	}
+	record.Envelope = normalized
+	return record, nil
+}
+
+const SourceWindowSize = 128
+
+// VerifiedSourceWindow reads at most one window of the named source, newest
+// first, through the supplied source sequence. A not-yet-drained publication
+// has no window. The ledger verified the entire chain on open. Compare every
+// returned field against that chain and check the durable tail in the same
+// statement. This is evidence for these rows only, not a full-ledger audit.
+func (ledger *Ledger) VerifiedSourceWindow(ctx context.Context, epoch string, through uint64) ([]Record, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	ledger.mu.Lock()
+	defer ledger.mu.Unlock()
+	if ledger.db == nil {
+		return nil, errors.New("audit.ledger_closed")
+	}
+	if through == 0 || through > ledger.sourceHigh[epoch] {
+		return nil, nil
+	}
+	count := min(through, SourceWindowSize)
+	rows, err := ledger.db.QueryContext(ctx, `
+		SELECT ledger_sequence, event_id, source_epoch, source_sequence,
+		       mutation_identity, payload_hash, payload, occurred_at,
+		       previous_hash, hash
+		FROM audit_ledger
+		WHERE source_epoch=? AND source_sequence>? AND source_sequence<=?
+		  AND (SELECT MAX(ledger_sequence) FROM audit_ledger)=?
+		ORDER BY source_sequence DESC`, epoch, through-count, through, len(ledger.records))
+	if err != nil {
+		return nil, fmt.Errorf("%w: read source: %w", ErrChainCorrupt, err)
+	}
+	defer rows.Close()
+	result := make([]Record, 0, count)
+	for rows.Next() {
+		record, err := scanRecord(rows, len(result)+1)
+		if err != nil {
+			return nil, err
+		}
+		if record.LedgerSequence == 0 || record.LedgerSequence > uint64(len(ledger.records)) ||
+			record.Envelope.SourceEpoch != epoch || record.Envelope.SourceSequence != through-uint64(len(result)) {
+			return nil, ErrChainCorrupt
+		}
+		expected := ledger.records[record.LedgerSequence-1]
+		if record.PreviousHash != expected.PreviousHash || record.Hash != expected.Hash ||
+			!envelopesEqual(record.Envelope, expected.Envelope) {
+			return nil, fmt.Errorf("%w: durable source changed at sequence %d", ErrChainCorrupt, record.LedgerSequence)
+		}
+		result = append(result, record)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("%w: scan source: %w", ErrChainCorrupt, err)
+	}
+	if uint64(len(result)) != count {
+		return nil, fmt.Errorf("%w: missing source evidence", ErrChainCorrupt)
+	}
+	return result, nil
+}
+
 func readRecords(ctx context.Context, db *sql.DB) ([]Record, error) {
 	rows, err := db.QueryContext(ctx, `
 		SELECT ledger_sequence, event_id, source_epoch, source_sequence,
@@ -473,35 +565,10 @@ func readRecords(ctx context.Context, db *sql.DB) ([]Record, error) {
 	line := 0
 	for rows.Next() {
 		line++
-		var (
-			record     Record
-			payload    []byte
-			occurredAt string
-		)
-		if err := rows.Scan(
-			&record.LedgerSequence,
-			&record.Envelope.EventID,
-			&record.Envelope.SourceEpoch,
-			&record.Envelope.SourceSequence,
-			&record.Envelope.MutationIdentity,
-			&record.Envelope.PayloadHash,
-			&payload,
-			&occurredAt,
-			&record.PreviousHash,
-			&record.Hash,
-		); err != nil {
-			return nil, fmt.Errorf("%w: row %d: %v", ErrChainCorrupt, line, err)
-		}
-		record.Envelope.Payload = append(json.RawMessage(nil), payload...)
-		record.Envelope.OccurredAt, err = time.Parse(time.RFC3339Nano, occurredAt)
+		record, err := scanRecord(rows, line)
 		if err != nil {
-			return nil, fmt.Errorf("%w: row %d timestamp: %v", ErrChainCorrupt, line, err)
+			return nil, err
 		}
-		normalized, err := normalizeEnvelope(record.Envelope)
-		if err != nil {
-			return nil, fmt.Errorf("%w: row %d: %v", ErrChainCorrupt, line, err)
-		}
-		record.Envelope = normalized
 		if record.LedgerSequence != uint64(line) {
 			return nil, fmt.Errorf(
 				"%w: row %d has sequence %d",

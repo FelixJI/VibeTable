@@ -213,6 +213,7 @@ export interface WorkspaceV2RpcParams {
     readonly expectedEffectiveRevisionId: string;
     readonly pathGrant: string;
   };
+  readonly "fileHistory.pathChanges": { readonly documentId: string; readonly keyword: string; readonly cursor: string };
   readonly "fileHistory.readTree": { readonly documentId: string };
   readonly "fileHistory.restore": {
     readonly documentId: string;
@@ -352,6 +353,16 @@ export interface WorkspaceConflictItem {
   readonly baseSummary: string;
   readonly dependencies: readonly string[];
   readonly selected: "local" | "replica" | "both" | null;
+}
+
+export interface FilePathChange {
+  readonly documentId: string;
+  readonly effectiveRevisionId: string;
+  readonly currentPath: string;
+  readonly previousPath: string;
+  readonly nextPath: string;
+  readonly changeKind: "change" | "snapshotRestore" | "reactivation";
+  readonly changedAt: string;
 }
 
 export interface FileRevisionTreeProjection {
@@ -512,6 +523,11 @@ export interface WorkspaceV2RpcResultMap {
   readonly "fileHistory.rename": { readonly count: number };
   readonly "fileHistory.unlink": FileDocumentV2;
   readonly "fileHistory.relink": FileDocumentV2;
+  readonly "fileHistory.pathChanges": {
+    readonly items: readonly FilePathChange[];
+    readonly nextCursor: string;
+    readonly incomplete: boolean;
+  };
   readonly "fileHistory.readTree": FileRevisionTreeProjection;
   readonly "fileHistory.restore": FileRevisionResult;
   readonly "fileHistory.upgrade": FileRevisionResult;
@@ -753,6 +769,33 @@ function parseWire(value: unknown): WireScopeV2 {
     : parseWorkspaceWireScope(source);
 }
 
+const fileUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+
+function parseFilePathChange(value: unknown): FilePathChange {
+  const source = object(value, "file path change");
+  exact(source, [
+    "documentId", "effectiveRevisionId", "currentPath", "previousPath", "nextPath", "changeKind", "changedAt",
+  ], "file path change");
+  const documentId = text(source.documentId, "documentId");
+  const effectiveRevisionId = text(source.effectiveRevisionId, "effectiveRevisionId");
+  const changedAt = text(source.changedAt, "changedAt");
+  if (!fileUuid.test(documentId) || !fileUuid.test(effectiveRevisionId) || !Number.isFinite(Date.parse(changedAt))) {
+    throw new Error("invalid file path change");
+  }
+  function path(key: string): string {
+    const value = text(source[key], key);
+    if (value.includes(":") || value.includes("\\") || value.split("/").some(part => !part || part === "." || part === "..")) {
+      throw new Error("file_history.path_invalid");
+    }
+    return value;
+  }
+  return {
+    documentId, effectiveRevisionId, changedAt,
+    changeKind: oneOf(source.changeKind, ["change", "snapshotRestore", "reactivation"] as const, "path change kind"),
+    currentPath: path("currentPath"), previousPath: path("previousPath"), nextPath: path("nextPath"),
+  };
+}
+
 function parseFileDocumentSummary(value: unknown): FileDocumentSummary {
   const source = object(value, "file document summary");
   exact(source, [
@@ -764,8 +807,7 @@ function parseFileDocumentSummary(value: unknown): FileDocumentSummary {
   if (source.contractVersion !== "2.0") throw new Error("file document summary version is invalid");
   const documentId = text(source.documentId, "file documentId");
   const effectiveRevisionId = text(source.effectiveRevisionId, "effectiveRevisionId");
-  const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
-  if (!uuid.test(documentId) || !uuid.test(effectiveRevisionId)) {
+  if (!fileUuid.test(documentId) || !fileUuid.test(effectiveRevisionId)) {
     throw new Error("file document summary identity is invalid");
   }
   const relativePath = text(source.relativePath, "file relativePath");
@@ -1452,6 +1494,16 @@ function parseResult<M extends WorkspaceV2RpcMethod>(
       documents: source.documents.map(parseFileDocumentSummary),
       nextCursor: nullableText(source.nextCursor, "file document nextCursor"),
       topologyRevision: integer(source.topologyRevision, "file topologyRevision"),
+    };
+  } else if (method === "fileHistory.pathChanges") {
+    exact(source, ["items", "nextCursor", "incomplete"], "file path changes");
+    if (!Array.isArray(source.items) || source.items.length > 50 || typeof source.nextCursor !== "string") {
+      throw new Error("invalid file path changes page");
+    }
+    parsed = {
+      items: source.items.map(parseFilePathChange),
+      nextCursor: source.nextCursor,
+      incomplete: bool(source.incomplete, "incomplete"),
     };
   } else if (method === "fileHistory.folders") {
     parsed = { folders: parseFileFolders(source) };
