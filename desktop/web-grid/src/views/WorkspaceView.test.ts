@@ -6331,7 +6331,7 @@ describe("WorkspaceView", () => {
     const filters = [{ field: "name", operator: "eq" as const, value: "陈工" }];
     const scope = { tableId: "orders", keyword: "项目", filters };
     const ordering = { sorts: [{ field: "name", direction: "desc" as const }] };
-    const source = { workspaceScope, title: "订单", fields: ["经办人"], scope, ordering };
+    const source = { workspaceScope, title: "订单", fields: [{ name: "name", title: "经办人", dataType: "text" as const, editable: true, nullable: true }], scope, ordering };
     const origin = {
       recordSource: source, query: "说明", folder: "", filters: [], logic: "and" as const,
       filtersOpen: false, compact: false, tab: "preview" as const, location: null,
@@ -6389,7 +6389,7 @@ describe("WorkspaceView", () => {
     const before = viewQuery.toQuery();
     const scope = { tableId: "customers", keyword: source?.view.search ?? "", filters: source?.view.filters ?? filters };
     files.vm.$emit("chooseRecord", {
-      recordSource: { workspaceScope, title: "客户", fields: ["名称"], scope,
+      recordSource: { workspaceScope, title: "客户", fields: [{ name: "name", title: "名称", dataType: "text" as const, editable: true, nullable: true }], scope,
         ordering: { sorts: source?.view.sorts ?? sorts }, presetId: source?.id },
       query: "", folder: "", filters: [], logic: "and" as const, filtersOpen: false, compact: false,
       tab: "preview" as const, location: null, page: { workspaceScope, documentId, linkId: null, offset: 0 },

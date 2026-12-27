@@ -2646,6 +2646,7 @@ watch([() => ui.activeView, platformViewsHidden], ([view, hidden], [previous]) =
           ref="fileBrowser"
           :resume="fileResume"
           :record-source="fileResults"
+          :filter-lookup="relationLookupService"
           :return-pending="resultReturnPending"
           :return-error="presetViews.dirty ? presetViews.error : null"
           @return-to-results="returnToResults"

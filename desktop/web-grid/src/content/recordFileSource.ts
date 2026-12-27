@@ -6,7 +6,7 @@ export interface RecordFileSource {
   readonly title: string;
   // Return-only state. Never part of the document query or its cursor.
   readonly presetId?: string | null;
-  readonly fields: readonly string[];
+  readonly fields: readonly ColumnSchema[];
   readonly scope: RecordDocumentScope;
   readonly ordering?: Pick<TableQuery, "sorts" | "groups" | "summaries">;
 }
@@ -56,11 +56,11 @@ export function recordFileSource(
   const fields = new Set<string>();
   function collect(filter: FilterExpression): void {
     if ("filters" in filter) filter.filters.forEach(collect);
-    else fields.add(columns.find(column => column.name === filter.field)?.title || filter.field);
+    else fields.add(filter.field.split(".")[0]!);
   }
   filters.forEach(collect);
   return {
-    workspaceScope, title, fields: [...fields],
+    workspaceScope, title, fields: columns.filter(column => fields.has(column.name)),
     scope: { tableId, keyword, filters: cloneGridQuery(filters) },
     ordering: cloneGridQuery({ sorts: query.sorts, groups: query.groups, summaries: query.summaries }),
   };

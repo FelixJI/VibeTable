@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeMount, onBeforeUnmount, ref, shallowRef, watch } from "vue";
 import type { RecordFileSource } from "@/content/recordFileSource";
+import type { FilterLookup } from "@/content/recordFilterLabel";
+import RecordFilterLabel from "@/components/files/RecordFilterLabel.vue";
 import type { FileListSettings, FileReferenceOrigin, ReferencePageAnchor } from "@/content/documentReferenceNavigation";
 import { NAlert, NButton, NIcon, NInput, NModal, NSelect } from "naive-ui";
 import { FileQuestion, FilePlus2, Files, History, ListFilter, Pin, RefreshCw, Search } from "@lucide/vue";
@@ -41,6 +43,7 @@ const props = withDefaults(defineProps<{
   resume?: FileReferenceOrigin | null;
   resumeList?: FileListSettings;
   recordSource?: RecordFileSource | null;
+  filterLookup?: FilterLookup;
   returnPending?: boolean;
   returnError?: string | null;
   confirmedDocumentId?: string | null;
@@ -121,15 +124,6 @@ watch([recordSource, () => store.entries, () => store.renewingGrants], ([batch, 
     unlinkTarget.value = null;
   }
 }, { flush: "sync" });
-const sourceLabel = computed(() => {
-  const batch = recordSource.value;
-  if (!batch) return "";
-  const terms = [
-    batch.scope.keyword && t("files.results.keyword", { keyword: batch.scope.keyword }),
-    batch.fields.length && t("files.results.fields", { fields: batch.fields.join(", ") }),
-  ].filter(Boolean);
-  return terms.join(" · ") || t("files.results.all");
-});
 const recordTotals = computed(() => {
   const summary = store.recordSummary;
   if (!summary || store.listPhase !== "ready" || store.renewingGrants) return "";
@@ -773,7 +767,7 @@ watch(
       <div class="record-source-details">
         <div class="record-source-title">
           <strong :title="visibleRecordSource.title">{{ t("files.results.title", { table: visibleRecordSource.title }) }}</strong>
-          <span :title="sourceLabel">{{ sourceLabel }}</span>
+          <RecordFilterLabel :source="visibleRecordSource" :lookup="filterLookup" :refreshing="store.renewingGrants" />
         </div>
         <div v-if="recordTotals" role="status">{{ recordTotals }}</div>
         <small>{{ t("files.results.versions") }}</small>
@@ -1157,9 +1151,11 @@ watch(
 .file-record-source { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 16px; padding: 9px 16px; background: var(--vt-color-primary-50); border-bottom: 1px solid var(--vt-border); }
 .record-source-details { min-width: 0; flex: 1 1 350px; font-size: var(--vt-font-caption); line-height: 1.55; color: var(--vt-fg); }
 .record-source-title { display: flex; align-items: baseline; gap: 10px; }
-.record-source-title > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.record-source-title strong { font-size: 14px; }
-.record-source-details small, .record-source-title span { color: var(--vt-fg-muted); font-size: inherit; }
+.record-source-title:has([aria-expanded="true"]) { flex-wrap: wrap; row-gap: 3px; }
+.record-source-title strong {
+  font-size: 14px; max-width: 50%; flex-shrink: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.record-source-details small { color: var(--vt-fg-muted); font-size: inherit; }
 .record-source-actions { display: flex; align-items: center; gap: 6px; margin-left: auto; }
 .file-workspace { display: flex; flex-direction: column; height: 100%; min-width: 0; background: var(--vt-bg); }
 .file-toolbar { display: flex; flex-wrap: wrap; flex: 0 0 auto; align-items: center; gap: 10px 16px; padding: 12px 16px; border-bottom: 1px solid var(--vt-border); background: var(--vt-bg); }

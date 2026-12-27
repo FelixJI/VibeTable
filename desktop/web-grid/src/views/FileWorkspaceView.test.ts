@@ -7,6 +7,7 @@ import { createPinia, setActivePinia } from "pinia";
 import { useWorkspaceSessionStore } from "@/stores/workspaceSessionStore";
 import { setWorkspaceV2UiPort } from "@/services/workspaceV2UiPort";
 import FileWorkspaceView from "./FileWorkspaceView.vue";
+import { recordFileSource } from "@/content/recordFileSource";
 import { setHostBridgeForTesting, useHostBridge } from "@/services/bridgeContext";
 import { createHostBridge, type HostBridge } from "@/bridge/hostBridge";
 import { parseDocumentDiffSessionResult, type DocumentDiffChange } from "@/contracts";
@@ -321,9 +322,46 @@ describe("FileWorkspaceView", () => {
   });
 
   const recordSource = {
-    workspaceScope: "scope:1", title: "移交资料", fields: ["经办人"],
+    workspaceScope: "scope:1", title: "移交资料", fields: [{ name: "owner", title: "经办人", dataType: "text" as const, editable: true, nullable: true }],
     scope: { tableId: "cases", keyword: "陈工", filters: [{ field: "owner", operator: "eq", value: "陈工" }] },
   } as const;
+
+  it.each(["小吴", "小宋"])("distinguishes the same original by its applied filter for %s", async person => {
+    const condition = { field: "person_name", operator: "eq" as const, value: person };
+    const scope = recordFileSource("scope:1", "cases", "家庭取件", [
+      { name: "person_name", title: "领取人", dataType: "text", editable: true, nullable: true },
+    ], { filters: [condition] }, {
+      table: "cases", normalizedQuery: { filters: [condition] },
+      databaseId: "db", snapshotId: "page", digest: "d", dataRevision: 4, schemaRevision: "s",
+    });
+    const wrapper = mount(FileWorkspaceView, { props: { workspaceScope: "scope:1", recordSource: scope } });
+    await flushPromises();
+    const banner = wrapper.get('[data-testid="file-record-source"]');
+    expect(banner.text()).toContain("领取人 等于 “" + person + "”");
+    expect(banner.text()).not.toContain("person_name");
+    const details = banner.get('[data-testid="record-filter-details"]');
+    expect(details.attributes("aria-expanded")).toBe("false");
+    await details.trigger("click");
+    expect(details.attributes("aria-expanded")).toBe("true");
+    expect(wrapper.emitted("intent")).toHaveLength(1);
+    expect(wrapper.emitted("returnToResults")).toBeUndefined();
+    wrapper.unmount();
+  });
+
+  it("does not expose unknown rule operands or internal column paths", async () => {
+    const filters = [{ field: "f_missing.f_private", operator: "eq" as const, value: "private value" }];
+    const source = recordFileSource("scope:1", "cases", "资料", [], { filters }, {
+      table: "cases", normalizedQuery: { filters },
+      databaseId: "db", snapshotId: "page", digest: "d", dataRevision: 4, schemaRevision: "s",
+    });
+    const wrapper = mount(FileWorkspaceView, { props: { workspaceScope: "scope:1", recordSource: source } });
+    await flushPromises();
+    const banner = wrapper.get('[data-testid="file-record-source"]');
+    expect(banner.text()).toContain("请回表核对");
+    expect(banner.html()).not.toMatch(/f_missing|f_private|private value/);
+    expect(banner.text()).not.toContain("全部记录");
+    wrapper.unmount();
+  });
 
   it("starts a table result across folders, keeps its totals apart from file search and exits explicitly", async () => {
     const store = useDocumentWorkspaceStore();
