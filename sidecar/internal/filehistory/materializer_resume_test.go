@@ -17,13 +17,21 @@ func TestMaterializerConflictPreservesPendingDestinations(t *testing.T) {
 		relinkFirst   bool
 		legacy        bool
 		missingDelete bool
+		deleteTarget  bool
+		applyFirst    bool
 	}{
 		{name: "rollback"},
 		{name: "startup", reopen: true},
 		{name: "prepared missing deletion", reopen: true, missingDelete: true},
 		{name: "previous journal", reopen: true, legacy: true},
+		{name: "previous unstarted replacement", reopen: true, legacy: true, existed: true},
 		{name: "relink first", relinkFirst: true, reopen: true},
 		{name: "edited after backup", existed: true, reopen: true},
+		{name: "first target edited after backup", existed: true, relinkFirst: true},
+		{name: "first target edited after backup on startup", existed: true, relinkFirst: true, reopen: true},
+		{name: "delete edited target on startup", existed: true, relinkFirst: true, reopen: true, deleteTarget: true},
+		{name: "replace before repair conflict", existed: true, relinkFirst: true, reopen: true, applyFirst: true},
+		{name: "delete before repair conflict", existed: true, relinkFirst: true, reopen: true, applyFirst: true, deleteTarget: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
@@ -58,12 +66,15 @@ func TestMaterializerConflictPreservesPendingDestinations(t *testing.T) {
 				t.Fatal(err)
 			}
 			if tc.existed {
-				if err := os.WriteFile(filepath.Join(pack, "z.txt"), []byte("draft"), 0600); err != nil {
+				if err := os.WriteFile(filepath.Join(files, relinkPath), []byte("draft"), 0600); err != nil {
 					t.Fatal(err)
 				}
 			}
 			current := map[string]Document{testDocumentOne: first.Document, testDocumentTwo: last.Document}
 			next := map[string]Document{testDocumentOne: first.Document, testDocumentTwo: relinked.Document}
+			if tc.deleteTarget {
+				delete(next, testDocumentTwo)
+			}
 			if tc.missingDelete {
 				delete(next, testDocumentOne)
 				next[testDocumentTwo] = last.Document
@@ -85,15 +96,19 @@ func TestMaterializerConflictPreservesPendingDestinations(t *testing.T) {
 				t.Fatal(err)
 			}
 			if tc.legacy {
-				// Older journals used a regular replacement for a missing relink.
+				// Older journals used a regular replacement even for a missing relink.
+				pending.Version = 1
 				pending.Operations[1].ExclusiveCreate = false
 			}
 			if err := m.writeJournal(pending); err != nil {
 				t.Fatal(err)
 			}
-			// A whole folder reappears after both paths were staged.
+			// One or both files arrive after both paths were staged.
 			// Neither ordering should overwrite an external file.
 			for _, name := range []string{"a.txt", "z.txt"} {
+				if tc.applyFirst && name == "a.txt" {
+					continue
+				}
 				if err := os.WriteFile(filepath.Join(pack, name), []byte("outside "+name), 0600); err != nil {
 					t.Fatal(err)
 				}
@@ -101,6 +116,17 @@ func TestMaterializerConflictPreservesPendingDestinations(t *testing.T) {
 			if !tc.missingDelete {
 				if err := m.apply(transaction, pending); !errors.Is(err, ErrPathConflict) {
 					t.Fatalf("late conflict: %v", err)
+				}
+			}
+			wantA := "outside a.txt"
+			if tc.applyFirst {
+				wantA = "draft"
+				if tc.deleteTarget {
+					if _, err := os.Lstat(filepath.Join(pack, "a.txt")); !errors.Is(err, os.ErrNotExist) {
+						t.Fatalf("first deletion not applied: %v", err)
+					}
+				} else {
+					assertMaterializedContent(t, files, "pack/a.txt", "last")
 				}
 			}
 			if !tc.reopen {
@@ -115,7 +141,7 @@ func TestMaterializerConflictPreservesPendingDestinations(t *testing.T) {
 			if err := reopened.Recover(CurrentHead{}, false); err != nil {
 				t.Fatal(err)
 			}
-			assertMaterializedContent(t, files, "pack/a.txt", "outside a.txt")
+			assertMaterializedContent(t, files, "pack/a.txt", wantA)
 			assertMaterializedContent(t, files, "pack/z.txt", "outside z.txt")
 			if entries, err := os.ReadDir(journal); err != nil || len(entries) != 0 {
 				t.Fatalf("journal after recovery: %v, %v", entries, err)

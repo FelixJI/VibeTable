@@ -2217,25 +2217,24 @@ func (service *Service) commitTopology(ctx context.Context, intent writecoordina
 			return CurrentHead{}, err
 		}
 	}
+	rollback := func(cause error) (CurrentHead, error) {
+		if err := service.materializer.Rollback(intent.MutationRevision); err != nil {
+			return CurrentHead{}, errors.Join(cause, err)
+		}
+		return CurrentHead{}, cause
+	}
 	var head CurrentHead
 	if builder, requested := operationReceiptBuilder(ctx); requested {
 		store, ok := service.headStore.(OperationReceiptHeadStore)
 		if !ok {
-			if service.materializer != nil {
-				_ = service.materializer.Rollback(intent.MutationRevision)
-			}
-			return CurrentHead{},
-				errors.New("filehistory.operation_receipt_store_required")
+			return rollback(errors.New("filehistory.operation_receipt_store_required"))
 		}
 		receipt, receiptErr := builder(Publication{
 			Head:      nextHead,
 			Documents: sortedDocuments(documents),
 		})
 		if receiptErr != nil {
-			if service.materializer != nil {
-				_ = service.materializer.Rollback(intent.MutationRevision)
-			}
-			return CurrentHead{}, receiptErr
+			return rollback(receiptErr)
 		}
 		head, err = store.CompareAndSwapWithAuditAndReceipt(
 			ctx,
@@ -2254,13 +2253,7 @@ func (service *Service) commitTopology(ctx context.Context, intent writecoordina
 		)
 	}
 	if err != nil {
-		if service.materializer != nil {
-			err = errors.Join(
-				err,
-				service.materializer.Rollback(intent.MutationRevision),
-			)
-		}
-		return CurrentHead{}, err
+		return rollback(err)
 	}
 	if head.WorkspaceID != authority.WorkspaceID ||
 		head.Root != root ||
