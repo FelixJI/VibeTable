@@ -70,7 +70,10 @@ export type WorkspaceProtectionAction = WorkspaceV2UiAction<
   | "retention.apply"
 >;
 
-const { mode } = defineProps<{ mode: "versions" | "storage" }>();
+const { mode, workspaceCenterOpen } = defineProps<{
+  mode: "versions" | "storage";
+  workspaceCenterOpen?: boolean;
+}>();
 const emit = defineEmits<{ action: [action: WorkspaceProtectionAction] }>();
 const ui = useUiStore();
 const session = useWorkspaceSessionStore();
@@ -864,7 +867,7 @@ function applyStoragePlan(): void {
     </NModal>
 
     <NModal
-      :show="protection.snapshotPackagePlan !== null"
+      :show="!workspaceCenterOpen && protection.snapshotPackagePlan !== null"
       preset="card"
       class="snapshot-restore-modal"
       :title="t('workspaceV2.snapshot.importTitle')"

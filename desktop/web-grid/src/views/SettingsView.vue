@@ -70,6 +70,7 @@ const ui = useUiStore();
 const workCalendar = useWorkCalendarStore();
 const current = ref<Section>("general");
 const requestedProtectionPlugin = ref<string | null>(null);
+defineProps<{ workspaceCenterOpen?: boolean }>();
 const emit = defineEmits<{
   reconnect: [];
   openHelp: [];
@@ -629,6 +630,7 @@ function setCalendarName(name: string): void {
         <template v-else-if="current === 'versions'">
           <WorkspaceProtectionSettings
             mode="versions"
+            :workspace-center-open="workspaceCenterOpen"
             @action="emit('workspaceV2Action', $event)"
           />
         </template>

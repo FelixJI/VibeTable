@@ -2550,6 +2550,7 @@ watch([() => ui.activeView, platformViewsHidden], ([view, hidden], [previous]) =
         </div>
         <SettingsView
           v-show="!platformViewsHidden && ui.activeView === 'settings'"
+          :workspace-center-open="showWorkspaceCenterScreen"
           @reconnect="openDatabase"
           @open-help="ui.openShortcuts"
           @workspace-v2-action="workspaceSessionUi.execute"
