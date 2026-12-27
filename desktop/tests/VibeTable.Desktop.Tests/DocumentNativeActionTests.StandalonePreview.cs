@@ -1,3 +1,4 @@
+using VibeTable.Contracts;
 using VibeTable.Desktop.Services;
 
 namespace VibeTable.Desktop.Tests;
@@ -59,6 +60,7 @@ public sealed partial class DocumentNativeActionTests
 
     [TestMethod]
     [DataRow("workspace", "DOCUMENT_SESSION_STALE")]
+    [DataRow("protecting", "DOCUMENT_SESSION_STALE")]
     [DataRow("revoked", "DOCUMENT_HANDLE_INVALID")]
     [DataRow("expired", "DOCUMENT_HANDLE_EXPIRED")]
     [DataRow("disposed", "PREVIEW_HOST_CREATE_FAILED")]
@@ -82,6 +84,10 @@ public sealed partial class DocumentNativeActionTests
             switch (change)
             {
                 case "workspace": fixture.SwitchTo(other); break;
+                case "protecting":
+                    fixture.Writable = false;
+                    fixture.Phase = WorkspaceSessionPhase.Protecting;
+                    break;
                 case "revoked": fixture.RevokePage(); break;
                 case "expired": now += DocumentCapabilityStore.DefaultTtl; break;
                 case "disposed": preview.Dispose(); break;
@@ -111,6 +117,7 @@ public sealed partial class DocumentNativeActionTests
 
     [TestMethod]
     [DataRow("workspace")]
+    [DataRow("draining")]
     [DataRow("inline")]
     public async Task QueuedStandalonePreviewUsesItsOriginalWorkspace(string change)
     {
@@ -129,6 +136,11 @@ public sealed partial class DocumentNativeActionTests
         try
         {
             if (change == "workspace") current.SwitchTo(other);
+            else if (change == "draining")
+            {
+                current.Writable = false;
+                current.Phase = WorkspaceSessionPhase.Draining;
+            }
             else
             {
                 var inline = await current.DispatchAsync("preview", current.Grant("inlinePreview"), "text")
@@ -141,11 +153,19 @@ public sealed partial class DocumentNativeActionTests
             release.TrySetResult();
         }
         var reply = await request.WaitAsync(TimeSpan.FromSeconds(5));
-        if (change == "workspace")
+        if (change is "workspace" or "draining")
         {
             Assert.AreEqual("DOCUMENT_SESSION_STALE", ErrorCode(reply));
             Assert.IsEmpty(windows.Started);
             Assert.IsEmpty(other.Calls);
+            if (change == "draining")
+            {
+                // A cancelled close resumes the same session, including read-only.
+                current.Phase = WorkspaceSessionPhase.Idle;
+                var retry = await current.DispatchAsync("preview", current.Grant("preview"));
+                Assert.AreEqual("document.actionCompleted", retry.Type);
+                CollectionAssert.AreEqual(new[] { "test file" }, windows.Started);
+            }
         }
         else
         {

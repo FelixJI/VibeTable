@@ -1,4 +1,5 @@
 using System.Text.Json;
+using VibeTable.Contracts;
 using VibeTable.Desktop.Services;
 
 namespace VibeTable.Desktop.Tests;
@@ -403,13 +404,15 @@ public sealed partial class DocumentNativeActionTests
             _gateway = new WorkspaceV2HttpGateway(
                 () => throw new AssertFailedException("Native file action should use its existing handle."),
                 _transport);
-            var binding = new WorkspaceDocumentBinding(_workspace, 1, true, _root, _gateway, []);
-            _adapter = new WorkspaceDocumentOsAdapter(() => binding, _capabilities, _shell, preview ?? _shell,
+            WorkspaceDocumentBinding Binding() => new(_workspace, 1, Writable, _root, _gateway, []) { Phase = this.Phase };
+            _adapter = new WorkspaceDocumentOsAdapter(Binding, _capabilities, _shell, preview ?? _shell,
                 new WindowsLocalDocumentFilePicker(), null, null, null, pane: pane);
             Controller = new DocumentBrowseRequestController(_sink) { QueueAction = queue ?? Task.Run };
             Controller.SetWorkspace(_adapter);
         }
 
+        internal WorkspaceSessionPhase Phase { get; set; } = WorkspaceSessionPhase.Idle;
+        internal bool Writable { get; set; } = true;
         internal string Path { get; }
         internal List<(string Action, string Path)> Calls => _shell.Calls;
         internal DocumentBrowseRequestController Controller { get; }

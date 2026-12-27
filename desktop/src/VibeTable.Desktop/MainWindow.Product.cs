@@ -933,6 +933,7 @@ public partial class MainWindow : Window
             capabilities.RpcMethods)
         {
             ReplicaRoot = string.IsNullOrWhiteSpace(workspace.ActivityRoot) ? null : workspace.SelectedRoot,
+            Phase = session.Phase,
         };
     }
 
