@@ -1551,7 +1551,7 @@ describe("FileWorkspaceView", () => {
     },
   );
 
-  it.each(["toolbar", "context menu"])(
+  it.each(["toolbar", "context menu", "destination"])(
     "a large transfer can replace the cut without refocusing after paste from the %s", async source => {
       const { wrapper, items, store, shortcut, button, request, selectBatch } = await largeFileSelection();
       try {
@@ -1565,6 +1565,13 @@ describe("FileWorkspaceView", () => {
           wrapper.getComponent({ name: "DocumentList" }).vm.$emit("context", items[3], { x: 20, y: 20 });
           await flushPromises();
           await contextMenuItem("粘贴").trigger("click");
+        } else if (source === "destination") {
+          const destination = wrapper.get<HTMLElement>(".destination-folder [tabindex='0']").element;
+          destination.focus();
+          expect(document.activeElement).toBe(destination);
+          destination.dispatchEvent(new KeyboardEvent("keydown", {
+            key: "v", ctrlKey: true, bubbles: true, cancelable: true,
+          }));
         } else {
           const paste = button("粘贴").element;
           paste.focus();
@@ -1572,8 +1579,9 @@ describe("FileWorkspaceView", () => {
         }
         await flushPromises();
         expect(request.mock.calls.at(-1)?.[0].method).toBe("fileHistory.organize");
-        // WebView2 drops focus on a disabled button, unlike some DOM emulators.
+        // WebView2 blurs a disabled button or a focus target that loses tabindex.
         expect(document.activeElement?.matches(":disabled")).toBe(false);
+        expect(document.activeElement?.closest(".destination-folder")).toBeNull();
         const key = new KeyboardEvent("keydown", { key: "x", ctrlKey: true, bubbles: true, cancelable: true });
         document.activeElement!.dispatchEvent(key);
         rejectMove(Object.assign(Error("private"), { code: "filehistory.path_conflict" }));

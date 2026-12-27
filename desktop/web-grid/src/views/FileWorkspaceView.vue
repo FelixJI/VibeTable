@@ -402,12 +402,11 @@ const {
 } = useFileTransfers(() => locatingMaterial.value || store.renewingGrants);
 if (listSettings) browsingFolder.value = listSettings.folder;
 
-// A busy transfer disables the whole selection toolbar, including Review.
-// Move focus synchronously, before WebView2 blurs its disabled button.
+// Busy disables the toolbar's buttons and removes the folder picker's
+// tabindex. Keep focus inside the file view before WebView2 blurs either.
 watch(transferBusy, busy => {
-  const active = document.activeElement;
   const status = selectionStatus.value;
-  if (busy && active instanceof HTMLButtonElement && status?.parentElement?.contains(active)) {
+  if (busy && status?.parentElement?.contains(document.activeElement)) {
     status.focus({ preventScroll: true });
   }
 }, { flush: "sync" });
