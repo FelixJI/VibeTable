@@ -249,7 +249,7 @@ export const messages: Record<string, string> = {
   "files.transfer.pasteDone": "已粘贴 {count} 个文件",
   "files.transfer.exportDuplicate": "所选文件中有同名项。可按原目录导出，或分开导出到不同文件夹。",
   "files.transfer.exportOccupied": "目标已有同名文件或文件夹。未导出文件，请选择其他文件夹。",
-  "files.transfer.exportConflict": "请在工作区以外选择可写的普通文件夹，避开链接目录。",
+  "files.transfer.exportConflict": "请在工作区以外选择可写的普通文件夹，避开链接目录。若已登记的副本暂时缺失，请换到另一上级目录下的独立文件夹再导出。",
   "files.transfer.exportSourceUnavailable": "原件不可用或访问权限已变化。请刷新列表后重新选择文件。",
   "files.transfer.exportInterrupted": "导出中断，部分文件可能已写入。请先核对目标文件夹。",
   "files.transfer.exportUnknown": "无法确认导出结果，请先核对目标文件夹。",
