@@ -179,17 +179,31 @@ describe("PluginCenterView", () => {
     } finally { wrapper.unmount(); }
   });
 
-  it("exports the selected installation through the Host and cancels the exact request on unmount", async () => {
+  function preservationBridge() {
     const posted: { type: string; requestId?: string; payload: unknown }[] = [];
     let listener: ((event: { data: unknown }) => void) | undefined;
     let sequence = 0;
     const bridge = createHostBridge({ generateRequestId: () => `preserve-${++sequence}`, webview: {
-      postMessage: message => posted.push(message as (typeof posted)[number]),
+      postMessage: message => {
+        const request = message as (typeof posted)[number];
+        posted.push(request);
+        if (request.type === "plugin.audit.page" || request.type === "plugin.cleanup.listPending") {
+          queueMicrotask(() => reply(request, request.type === "plugin.audit.page" ? { events: [], nextCursor: null } : []));
+        }
+      },
       addEventListener: (_type, handler) => { listener = handler; },
       removeEventListener: () => undefined,
     } });
     bridge.start();
     setHostBridgeForTesting(bridge);
+    function reply(request: (typeof posted)[number], payload: unknown, type = request.type) {
+      listener?.({ data: { type, requestId: request.requestId, payload } });
+    }
+    return { posted, bridge, reply };
+  }
+
+  it("exports the selected installation through the Host and cancels the exact request on unmount", async () => {
+    const { posted, bridge, reply } = preservationBridge();
     const wrapper = mount(PluginCenterView, { props: { autoLoad: false } });
     await wrapper.get('[data-testid="plugin-preservation-export"]').trigger("click");
     const request = posted.find(item => item.type === "pluginPreservation.exportRequested")!;
@@ -197,10 +211,73 @@ describe("PluginCenterView", () => {
       installationId: blockedPlugin.installationId, installationRevision: blockedPlugin.revision });
     wrapper.unmount();
     expect(posted.at(-1)).toMatchObject({ type: "pluginPreservation.cancelRequested", payload: { targetRequestId: request.requestId } });
-    listener?.({ data: { type: "operation.failed", requestId: request.requestId, payload: { code: "CANCELLED", message: "cancelled" } } });
+    reply(request, { code: "CANCELLED", message: "cancelled" }, "operation.failed");
     await flushPromises();
     bridge.stop();
   });
+
+  it("keeps one export and its receipt when the mount catalog refreshes the same installation", async () => {
+    const { posted, bridge, reply } = preservationBridge();
+    const wrapper = mount(PluginCenterView);
+    try {
+      const button = wrapper.get('[data-testid="plugin-preservation-export"]');
+      const catalog = posted.find(item => item.type === "plugin.catalog.list")!;
+      await button.trigger("click");
+      const request = posted.find(item => item.type === "pluginPreservation.exportRequested")!;
+      reply(catalog, [{ ...blockedPlugin, sourceChanged: true }]);
+      await flushPromises();
+      expect(wrapper.find('[data-testid="plugin-source-changed"]').exists()).toBe(true);
+      expect(posted.filter(item => item.type.startsWith("pluginPreservation."))).toEqual([request]);
+      expect(button.attributes("disabled")).toBeDefined();
+
+      reply(request, { cancelled: false, outputDisplayName: "history.zip", missingPackages: 0 },
+        "pluginPreservation.exportCompleted");
+      await flushPromises();
+      const status = wrapper.get(".plugin-preservation [role=status]");
+      expect(status.text()).toContain("已保存原包、设置与审计：history.zip");
+      expect(button.attributes("disabled")).toBeUndefined();
+      usePluginStore().replaceCatalog(blockedPlugin.projectKey, [{ ...blockedPlugin }]);
+      await flushPromises();
+      expect(status.text()).toContain("history.zip");
+    } finally {
+      wrapper.unmount();
+      bridge.stop();
+    }
+  });
+
+  it.each(["installation", "revision", "plugin", "project", "session", "cancel"])(
+    "retires the exact preservation request and ignores its late receipt on %s change",
+    async change => {
+      const { posted, bridge, reply } = preservationBridge();
+      const store = usePluginStore();
+      const session = useWorkspaceSessionStore();
+      openWorkspaceSession(session);
+      const wrapper = mount(PluginCenterView, { props: { autoLoad: false } });
+      try {
+        await wrapper.get('[data-testid="plugin-preservation-export"]').trigger("click");
+        const request = posted.find(item => item.type === "pluginPreservation.exportRequested")!;
+        if (change === "installation") store.applyPlugin({ ...blockedPlugin, installationId: "replacement" });
+        if (change === "revision") store.applyPlugin({ ...blockedPlugin, revision: blockedPlugin.revision + 1 });
+        if (change === "plugin") {
+          store.applyPlugin({ ...blockedPlugin, pluginId: "com.acme.other" });
+          store.selectPlugin("com.acme.other");
+        }
+        if (change === "project") store.replaceCatalog("other", [{ ...blockedPlugin, projectKey: "other" }]);
+        if (change === "session") session.sessionEpoch++;
+        if (change === "cancel") await wrapper.get(".plugin-preservation button:last-of-type").trigger("click");
+        expect(posted.filter(item => item.type === "pluginPreservation.cancelRequested")).toMatchObject([
+          { payload: { targetRequestId: request.requestId } },
+        ]);
+        reply(request, { cancelled: false, outputDisplayName: "old.zip", missingPackages: 0 },
+          "pluginPreservation.exportCompleted");
+        await flushPromises();
+        expect(wrapper.get(".plugin-preservation [role=status]").text()).toBe("");
+      } finally {
+        wrapper.unmount();
+        bridge.stop();
+      }
+    },
+  );
 
   it("projects canonical manifest blockers and permissions", () => {
     setHostBridgeForTesting(createHostBridge({ webview: { postMessage: () => undefined, addEventListener: () => undefined, removeEventListener: () => undefined } }));

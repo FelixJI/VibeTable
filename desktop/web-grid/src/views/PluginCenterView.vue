@@ -139,8 +139,15 @@ async function exportPlugin(): Promise<void> {
     if (generation === pluginPreservationGeneration) pluginPreservationBusy.value = false;
   }
 }
-watch(() => [store.selectedPlugin?.installationId, store.selectedPlugin?.revision, store.projectKey,
-  workspaceSession.sessionEpoch, workspaceSession.sessionState], () => {
+// Catalog refreshes replace snapshot objects while an export can still be in the Host.
+watch([
+  () => store.selectedPlugin?.pluginId,
+  () => store.selectedPlugin?.installationId,
+  () => store.selectedPlugin?.revision,
+  () => store.projectKey,
+  () => workspaceSession.sessionEpoch,
+  () => workspaceSession.sessionState,
+], () => {
   cancelPluginPreservation();
   pluginPreservationStatus.value = "";
 }, { flush: "sync" });
