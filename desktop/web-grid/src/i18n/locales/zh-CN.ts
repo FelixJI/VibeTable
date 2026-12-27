@@ -159,6 +159,8 @@ export const messages: Record<string, string> = {
   "files.paths.submit": "查找",
   "files.paths.scope": "在整个工作区查找现存文件的曾用路径，不受列表筛选限制。",
   "files.paths.loading": "正在核对路径记录…",
+  "files.paths.pageFailed": "本页加载失败。若重试仍失败，请从最新记录重新查找。",
+  "files.paths.restart": "从最新记录查起",
   "files.paths.failed": "无法核对路径记录。请重试，或刷新文件列表后再查。",
   "files.paths.incomplete": "部分历史无法核实，结果可能不完整。",
   "files.paths.before": "原路径",

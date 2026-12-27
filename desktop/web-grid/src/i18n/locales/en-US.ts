@@ -159,6 +159,8 @@ export const messages: Record<string, string> = {
   "files.paths.submit": "Find",
   "files.paths.scope": "Search past paths of active files across the workspace, regardless of list filters.",
   "files.paths.loading": "Checking path history…",
+  "files.paths.pageFailed": "Could not load this page. If retrying fails, start again from the latest changes.",
+  "files.paths.restart": "Start from latest",
   "files.paths.failed": "Could not verify path history. Retry or refresh the file list and check again.",
   "files.paths.incomplete": "Some history could not be verified. Results may be incomplete.",
   "files.paths.before": "From",

@@ -146,6 +146,58 @@ describe("FileWorkspaceView", () => {
       } finally { wrapper.unmount(); }
     });
 
+    it("retries the interrupted history page without losing earlier cursors or warnings", async () => {
+      const { wrapper, request, body } = openHistory();
+      try {
+        request.mockResolvedValueOnce({ ...page, nextCursor: "second", incomplete: true })
+          .mockResolvedValueOnce({ ...page, nextCursor: "third" })
+          .mockRejectedValueOnce(new Error("interrupted"));
+        await wrapper.get(find).trigger("click");
+        await flushPromises();
+        for (let i = 0; i < 2; i++) {
+          await body.get('[data-testid="path-older"]').trigger("click");
+          await flushPromises();
+        }
+        expect(body.find(locate).exists()).toBe(false);
+        await body.get('[data-testid="path-retry"]').trigger("click");
+        await flushPromises();
+        expect(request.mock.calls.map(([action]) => action.params.cursor)).toEqual(["", "second", "third", "third"]);
+        expect(body.get('[data-testid="path-incomplete"]').text()).toContain("不完整");
+        await body.get('[data-testid="path-newer"]').trigger("click");
+        await flushPromises();
+        expect(request).toHaveBeenLastCalledWith({ method: "fileHistory.pathChanges",
+          params: { keyword: "水位", documentId: "", cursor: "second" } });
+      } finally { wrapper.unmount(); }
+    });
+
+    it("restarts expired history from the latest page and discards a retry after typing", async () => {
+      const { wrapper, request, body } = openHistory();
+      try {
+        request.mockResolvedValueOnce({ ...page, nextCursor: "expired", incomplete: true })
+          .mockRejectedValueOnce(new Error("stale"))
+          .mockResolvedValueOnce({ ...page, nextCursor: "other" })
+          .mockRejectedValueOnce(new Error("interrupted"));
+        await wrapper.get(find).trigger("click");
+        await flushPromises();
+        await body.get('[data-testid="path-older"]').trigger("click");
+        await flushPromises();
+        await body.get('[data-testid="path-restart"]').trigger("click");
+        await flushPromises();
+        expect(body.find('[data-testid="path-newer"]').exists()).toBe(false);
+        expect(body.find('[data-testid="path-incomplete"]').exists()).toBe(false);
+        await body.get('[data-testid="path-older"]').trigger("click");
+        await flushPromises();
+        expect(body.find('[data-testid="path-retry"]').exists()).toBe(true);
+        await body.get('[data-testid="path-keyword"] input').setValue("档案");
+        expect(body.find('[data-testid="path-retry"]').exists()).toBe(false);
+        await body.get('[data-testid="path-submit"]').trigger("click");
+        await flushPromises();
+        expect(request.mock.calls.map(([action]) => action.params.cursor)).toEqual(["", "expired", "", "other", ""]);
+        expect(request).toHaveBeenLastCalledWith({ method: "fileHistory.pathChanges",
+          params: { keyword: "档案", documentId: "", cursor: "" } });
+      } finally { wrapper.unmount(); }
+    });
+
     it("only shows the selected document's history and retires it on selection loss", async () => {
       const { wrapper, request, store, body } = openHistory();
       try {
