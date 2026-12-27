@@ -9,47 +9,55 @@ import (
 	"path/filepath"
 )
 
-func (m *Materializer) stageDestination(transaction string, index int, op *materializerOperation) error {
-	if op.afterRemoval {
-		// The preceding removal owns the old spelling. Check the new spelling
-		// only after the removal, even on case-insensitive filesystems.
-		op.ExclusiveCreate = true
-		return nil
-	}
-	target, err := m.targetPath(op.Path)
+func (m *Materializer) workingFile(relative string) (string, bool, error) {
+	target, err := m.targetPath(relative)
 	if err != nil {
-		return err
-	}
-	if op.ExclusiveCreate {
-		if err := m.checkMoveDestination(op.Path, false); err != nil {
-			return err
-		}
+		return "", false, err
 	}
 	info, err := safeLstat(target, m.filesRoot)
 	if errors.Is(err, os.ErrNotExist) {
-		// A target can also disappear between planning and staging.
-		op.ExclusiveCreate = op.Desired
-		return nil
+		return target, false, nil
 	}
+	if err != nil || !info.Mode().IsRegular() {
+		return "", false, errors.Join(ErrUnsafeFilePath, err)
+	}
+	return target, true, nil
+}
+
+// Plan a deletion or replacement from the same open file that supplies its
+// backup. Staging may never adopt a later occupant or turn a replacement into
+// a creation. The claim still verifies the actual file taken at apply time.
+func (m *Materializer) planDestination(transaction string, index int, op *materializerOperation) (bool, error) {
+	target, present, err := m.workingFile(op.Path)
 	if err != nil {
-		return err
+		return false, err
 	}
-	if op.ExclusiveCreate {
-		return ErrPathConflict
-	}
-	if !info.Mode().IsRegular() {
-		return ErrUnsafeFilePath
+	if !present {
+		op.ExclusiveCreate = op.Desired
+		return false, nil
 	}
 	// Where supported, keep an unlinked original's file ID from being
 	// recycled before the claim. Its independent backup still detects edits.
-	source, err := pinIfSupported(target, moveSlot(transaction, index, "original"))
+	slot := moveSlot(transaction, index, "original")
+	source, err := pinIfSupported(target, slot)
 	if err != nil {
-		return err
+		return false, err
 	}
 	op.Existed = true
 	op.Backup = fmt.Sprintf("backup-%06d", index)
-	op.stagedOriginal, err = backupOriginal(source, filepath.Join(transaction, op.Backup))
-	return err
+	backup := filepath.Join(transaction, op.Backup)
+	matches, err := op.backupOriginal(source, backup)
+	if err != nil || !matches {
+		return false, err
+	}
+	// Matching bytes need no operation. Release only our transaction slots
+	// so the next operation can reuse this journal index.
+	if source == slot {
+		if err := os.Remove(slot); err != nil {
+			return false, err
+		}
+	}
+	return true, os.Remove(backup)
 }
 
 // A volume without hard links can still publish by exclusive rename. Never
@@ -64,26 +72,34 @@ func pinIfSupported(source, slot string) (string, error) {
 	return slot, nil
 }
 
-func backupOriginal(target, backup string) (os.FileInfo, error) {
+func (op *materializerOperation) backupOriginal(target, backup string) (bool, error) {
 	source, err := os.Open(target)
 	if err != nil {
-		return nil, err
+		return false, err
 	}
 	// On Windows Lstat can defer looking up the file ID until SameFile.
 	// Snapshot it from the same open handle that supplies the backup bytes.
 	info, err := source.Stat()
 	if err != nil || !info.Mode().IsRegular() {
-		return nil, errors.Join(ErrUnsafeFilePath, err, source.Close())
+		return false, errors.Join(ErrUnsafeFilePath, err, source.Close())
 	}
 	dest, err := os.OpenFile(backup, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	if err != nil {
-		return nil, errors.Join(err, source.Close())
+		return false, errors.Join(err, source.Close())
 	}
-	written, err := io.Copy(dest, io.LimitReader(source, info.Size()+1))
+	op.stagedOriginal = info
+	var written int64
+	var matches bool
+	if op.Desired && info.Size() == op.Size {
+		// Reuse the existing content check while capturing the original.
+		written, matches, err = copyMatchingContent(dest, source, op.Size, op.ContentHash)
+	} else {
+		written, err = io.Copy(dest, io.LimitReader(source, info.Size()+1))
+	}
 	if written != info.Size() {
 		err = errors.Join(ErrPathConflict, err)
 	}
-	return info, errors.Join(err, source.Close(), dest.Sync(), dest.Close())
+	return matches, errors.Join(err, source.Close(), dest.Sync(), dest.Close())
 }
 
 // Take the name first, then verify the actual file we took. Any failure,

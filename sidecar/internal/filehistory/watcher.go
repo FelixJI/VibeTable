@@ -326,20 +326,57 @@ func (watcher *Watcher) rescan(ctx context.Context, logger *slog.Logger) error {
 		return missing[left].RelativePath < missing[right].RelativePath
 	})
 	for _, document := range missing {
-		watcher.emit(WatchEvent{
-			Path:    document.RelativePath,
-			Missing: true,
-			Confirmation: &IdentityConfirmation{
-				Reason: "tracked file is missing; delete, rename, or move " +
-					"requires confirmation",
-				CandidateDocumentIDs: []string{document.DocumentID},
-			},
-		})
+		event, err := watcher.missingEvent(ctx, document)
+		if err != nil {
+			return err
+		}
+		// A callback can publish a repair. Recheck each candidate just
+		// before delivery and never invoke callbacks under the history lock.
+		if event != nil {
+			watcher.emit(*event)
+		}
 	}
 	if logger != nil {
 		logger.Info(fmt.Sprintf("filehistory.initial_scan.completed.%d", len(paths)))
 	}
 	return nil
+}
+
+// A name absent from WalkDir never passed through stableRead. It may have
+// been held temporarily by the materializer, or skipped after a read error.
+func (watcher *Watcher) missingEvent(ctx context.Context, expected Document) (*WatchEvent, error) {
+	service := watcher.ingestor.service
+	service.mu.RLock()
+	defer service.mu.RUnlock()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	current, ok := service.documents[expected.DocumentID]
+	if !ok || current.Status != DocumentActive || current.RelativePath != expected.RelativePath {
+		return nil, nil
+	}
+	// Losing files/ itself is a scan failure, not a removal of each leaf.
+	root, err := os.Lstat(watcher.filesRoot)
+	if err != nil || !root.IsDir() || pathHasReparsePoint(watcher.filesRoot) {
+		return nil, errors.Join(ErrUnsafeFilePath, err)
+	}
+	target := filepath.Join(watcher.filesRoot, filepath.FromSlash(expected.RelativePath))
+	info, err := safeLstat(target, watcher.filesRoot)
+	if !errors.Is(err, os.ErrNotExist) {
+		if err != nil || !info.Mode().IsRegular() {
+			return &WatchEvent{Path: expected.RelativePath, Err: errors.Join(ErrUnsafeFilePath, err)}, nil
+		}
+		return nil, nil
+	}
+	return &WatchEvent{
+		Path:    expected.RelativePath,
+		Missing: true,
+		Confirmation: &IdentityConfirmation{
+			Reason: "tracked file is missing; delete, rename, or move " +
+				"requires confirmation",
+			CandidateDocumentIDs: []string{expected.DocumentID},
+		},
+	}, nil
 }
 
 func (watcher *Watcher) ReadStable(

@@ -79,18 +79,16 @@ func TestMaterializerConflictPreservesPendingDestinations(t *testing.T) {
 				delete(next, testDocumentOne)
 				next[testDocumentTwo] = last.Document
 			}
-			ops, err := m.plan(ctx, current, next, reconcileFiles)
+			transaction := filepath.Join(journal, "txn-mixed")
+			checkFileStep(t, os.Mkdir(transaction, 0700))
+			ops, err := m.plan(ctx, current, next, reconcileFiles, transaction)
 			if err != nil || len(ops) != 2 || ops[0].Path != "pack/a.txt" || ops[1].Path != "pack/z.txt" {
 				t.Fatalf("mixed repair plan: %+v, %v", ops, err)
 			}
 			pending := materializerJournal{
-				Version: materializerJournalVersion, State: "prepared", Transaction: "txn-mixed",
+				Version: materializerJournalVersion, State: "prepared", Transaction: filepath.Base(transaction),
 				WorkspaceID: f.token.WorkspaceID, SessionEpoch: f.token.SessionEpoch, FenceEpoch: f.token.FenceEpoch,
 				ClaimID: f.token.ClaimID, MutationRevision: 4, Operations: ops,
-			}
-			transaction := filepath.Join(journal, pending.Transaction)
-			if err := os.Mkdir(transaction, 0700); err != nil {
-				t.Fatal(err)
 			}
 			if err := m.stage(ctx, transaction, &pending); err != nil {
 				t.Fatal(err)

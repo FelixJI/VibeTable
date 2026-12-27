@@ -241,21 +241,29 @@ func TestMaterializerRejectsObstructedPathsWithoutLosingOriginal(t *testing.T) {
 				checkFileStep(t, os.Remove(target))
 				next = current
 			}
-			ops, err := m.plan(t.Context(), current, next, reconcileFiles)
-			if err != nil || len(ops) != 1 {
-				t.Fatalf("plan: %#v %v", ops, err)
-			}
 			tx := filepath.Join(m.journalRoot, "txn-path")
 			checkFileStep(t, os.Mkdir(tx, 0700))
-			journal := materializerJournal{State: "prepared", Version: materializerJournalVersion, Operations: ops}
+			journal := materializerJournal{State: "prepared", Version: materializerJournalVersion}
+			planAndStage := func() error {
+				ops, err := m.plan(t.Context(), current, next, reconcileFiles, tx)
+				if err != nil {
+					return err
+				}
+				if len(ops) != 1 {
+					t.Fatalf("plan: %#v", ops)
+				}
+				journal.Operations = ops
+				return m.stage(t.Context(), tx, &journal)
+			}
 			staging := strings.HasPrefix(tc.phase, "stage")
 			restoring := tc.phase == "restore parent"
 			if !staging {
-				checkFileStep(t, m.stage(t.Context(), tx, &journal))
+				checkFileStep(t, planAndStage())
 			}
 			if restoring {
 				checkFileStep(t, m.apply(tx, journal))
 			}
+			var err error
 			obstruction := target
 			if tc.parent {
 				obstruction = filepath.Dir(target)
@@ -269,7 +277,7 @@ func TestMaterializerRejectsObstructedPathsWithoutLosingOriginal(t *testing.T) {
 			checkFileStep(t, err)
 			switch {
 			case staging:
-				err = m.stage(t.Context(), tx, &journal)
+				err = planAndStage()
 			case restoring:
 				err = m.rollback(tx, journal)
 			default:
@@ -317,17 +325,17 @@ func TestMaterializerInterruptedReplacementKeepsBothFiles(t *testing.T) {
 			m := f.materializer
 			target := filepath.Join(m.filesRoot, "a.txt")
 			raceWriteDisk(t, m.filesRoot, "draft")
-			ops, err := m.plan(t.Context(), nil, map[string]Document{testDocumentOne: saved.Document}, reconcileFiles)
+			tx := filepath.Join(m.journalRoot, "txn-interrupted")
+			checkFileStep(t, os.Mkdir(tx, 0700))
+			ops, err := m.plan(t.Context(), nil, map[string]Document{testDocumentOne: saved.Document}, reconcileFiles, tx)
 			if err != nil || len(ops) != 1 {
 				t.Fatalf("replacement plan: %v, %v", ops, err)
 			}
 			pending := materializerJournal{
-				Version: materializerJournalVersion, State: "prepared", Transaction: "txn-interrupted",
+				Version: materializerJournalVersion, State: "prepared", Transaction: filepath.Base(tx),
 				WorkspaceID: f.token.WorkspaceID, SessionEpoch: f.token.SessionEpoch, FenceEpoch: f.token.FenceEpoch,
 				ClaimID: f.token.ClaimID, MutationRevision: 2, Operations: ops,
 			}
-			tx := filepath.Join(m.journalRoot, pending.Transaction)
-			checkFileStep(t, os.Mkdir(tx, 0700))
 			checkFileStep(t, m.stage(t.Context(), tx, &pending))
 			checkFileStep(t, m.writeJournal(pending))
 			claim, backup := moveSlot(tx, 0, "claim"), filepath.Join(tx, ops[0].Backup)
@@ -396,13 +404,15 @@ func TestMaterializerRejectsOccupiedOwnershipSlots(t *testing.T) {
 			saved := f.importFile(t, testDocumentOne, "a.txt")
 			m := f.materializer
 			raceWriteDisk(t, m.filesRoot, "draft")
-			ops, err := m.plan(t.Context(), nil, map[string]Document{testDocumentOne: saved.Document}, reconcileFiles)
-			checkFileStep(t, err)
 			tx := filepath.Join(m.journalRoot, "txn-occupied")
 			checkFileStep(t, os.Mkdir(tx, 0700))
 			occupied := moveSlot(tx, 0, slot)
 			checkFileStep(t, os.WriteFile(occupied, []byte("other"), 0600))
-			if err := m.stage(t.Context(), tx, &materializerJournal{Operations: ops}); err == nil {
+			ops, err := m.plan(t.Context(), nil, map[string]Document{testDocumentOne: saved.Document}, reconcileFiles, tx)
+			if err == nil {
+				err = m.stage(t.Context(), tx, &materializerJournal{Operations: ops})
+			}
+			if err == nil {
 				t.Fatalf("used unrelated %s as ownership evidence", slot)
 			}
 			assertMaterializedContent(t, tx, filepath.Base(occupied), "other")

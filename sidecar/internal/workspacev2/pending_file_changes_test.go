@@ -14,6 +14,7 @@ import (
 	"github.com/vibetable/vibetable/sidecar/internal/auditledger"
 	"github.com/vibetable/vibetable/sidecar/internal/filehistory"
 	"github.com/vibetable/vibetable/sidecar/internal/protocolv2"
+	"github.com/vibetable/vibetable/sidecar/internal/writecoordinator"
 )
 
 func TestWatcherPendingCopyPersistsAndAppliesWithIdentityCAS(t *testing.T) {
@@ -86,6 +87,73 @@ func TestWatcherPendingCopyPersistsAndAppliesWithIdentityCAS(t *testing.T) {
 	)
 	if err != nil || len(remaining) != 0 {
 		t.Fatalf("pending change not cleared: %#v %v", remaining, err)
+	}
+}
+
+func TestWatcherPendingRepairAfterEnumerationPreservesEarlierReminder(t *testing.T) {
+	runtime, root := newPendingChangeRuntime(t)
+	ctx := t.Context()
+	token, _ := runtime.coordinator.Current()
+	files := filepath.Join(root, "files")
+	save := func(id, path, content string, expected *string) filehistory.Revision {
+		t.Helper()
+		result, err := runtime.history.Save(ctx, filehistory.SaveRequest{
+			Token: token, DocumentID: id, Path: path, ExpectedEffectiveRevision: expected,
+			Kind: filehistory.RevisionFormal, Content: []byte(content), MimeType: "text/plain",
+			CreatedBy: "test", DeviceID: testClaimID,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return result.Revision
+	}
+	first := save("22222222-2222-4222-8222-222222222222", "a.txt", "first", nil)
+	last := save("33333333-3333-4333-8333-333333333333", "z.txt", "last", nil)
+	if err := os.Remove(filepath.Join(files, "a.txt")); err != nil {
+		t.Fatal(err)
+	}
+	if err := runtime.watcher.Rescan(ctx); err != nil {
+		t.Fatal(err)
+	}
+	before, err := runtime.state.listPendingFileChanges(ctx)
+	if err != nil || len(before) != 1 || before[0].RelativePath != "a.txt" || !before[0].Missing {
+		t.Fatalf("missing pending observation: %#v, %v", before, err)
+	}
+
+	// The token callback runs between enumeration and missing delivery.
+	// A formal relink repairs both names while the two paths are candidates.
+	if err := os.Remove(filepath.Join(files, "z.txt")); err != nil {
+		t.Fatal(err)
+	}
+	watcher, err := filehistory.NewWatcher(files, runtime.ingestor, func() writecoordinator.Token {
+		save(last.DocumentID, "", "new", &last.RevisionID)
+		return token
+	}, runtime.recordWatchEvent, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := watcher.Rescan(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for name, content := range map[string]string{"a.txt": "first", "z.txt": "new"} {
+		if data, err := os.ReadFile(filepath.Join(files, name)); err != nil || string(data) != content {
+			t.Fatalf("repair %s: %q, %v", name, data, err)
+		}
+	}
+	params, err := json.Marshal(map[string]any{
+		"changeId": before[0].ChangeID, "action": "delete",
+		"documentId": first.DocumentID, "expectedEffectiveRevisionId": first.RevisionID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rejected := dispatch(t, runtime, 1, "fileHistory.applyPendingChange", string(params))
+	if rejected.Error == nil || rejected.Error.Code != "file_history.pending_change_stale" {
+		t.Fatalf("repaired name accepted old deletion: %#v", rejected)
+	}
+	after, err := runtime.state.listPendingFileChanges(ctx)
+	if err != nil || !reflect.DeepEqual(before, after) {
+		t.Fatalf("repair changed pending observations: %#v, %v", after, err)
 	}
 }
 

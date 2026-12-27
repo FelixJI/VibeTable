@@ -547,7 +547,7 @@ func TestRepairCannotUseAnInvalidPathOrAFileAsAParent(t *testing.T) {
 	f, root, _ := raceSetup(t)
 	raceSaveFormal(t, f, testDocumentOne, "keep")
 	for _, relative := range []string{"../a.txt", "a.txt/extra.txt"} {
-		if _, err := f.service.materializer.planLeaf(relative, materializedLeaf{}, true); !errors.Is(err, ErrUnsafeFilePath) {
+		if _, _, err := f.service.materializer.workingFile(relative); !errors.Is(err, ErrUnsafeFilePath) {
 			t.Errorf("unsafe repair %q: %v", relative, err)
 		}
 	}
@@ -664,15 +664,16 @@ func TestConfirmedPublicationRepairsOnlyUnoccupiedMissingLeaves(t *testing.T) {
 			if late {
 				m := fixture.service.materializer
 				current := fixture.service.documents
-				ops, err := m.plan(ctx, current, current, reconcileFiles)
-				if err != nil || len(ops) != 1 || ops[0].Path != "absent.txt" {
-					t.Fatalf("repair plan: %#v, %v", ops, err)
-				}
-				if err := os.WriteFile(missing, []byte("late"), 0o600); err != nil {
-					t.Fatal(err)
-				}
 				intent := writecoordinator.WriteIntent{Token: fixture.token, MutationRevision: 3}
-				if err := m.prepare(ctx, intent, ops); !errors.Is(err, ErrPathConflict) {
+				err := m.prepareTransaction(ctx, intent, func(tx string) ([]materializerOperation, error) {
+					ops, err := m.plan(ctx, current, current, reconcileFiles, tx)
+					if err != nil || len(ops) != 1 || ops[0].Path != "absent.txt" {
+						t.Fatalf("repair plan: %#v, %v", ops, err)
+					}
+					checkFileStep(t, os.WriteFile(missing, []byte("late"), 0o600))
+					return ops, nil
+				})
+				if !errors.Is(err, ErrPathConflict) {
 					t.Fatalf("late occupant was not protected: %v", err)
 				}
 				assertMaterializedContent(t, root, "absent.txt", "late")
