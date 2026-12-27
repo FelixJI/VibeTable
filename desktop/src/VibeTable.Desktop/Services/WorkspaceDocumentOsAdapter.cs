@@ -223,8 +223,23 @@ public sealed class WorkspaceDocumentOsAdapter : IWorkspaceDocumentCommands, IDi
         return result;
     }
 
-    public void Preview(string handle)
-        => _preview.Show(ResolveExisting(handle, "preview"));
+    public void Preview(string handle) => Preview(handle, static () => { });
+
+    internal void Preview(string handle, Action requireCurrent)
+    {
+        requireCurrent();
+        string path = ResolveExisting(handle, "preview");
+        _preview.Show(path, () =>
+        {
+            requireCurrent();
+            WorkspaceDocumentBinding binding = RequireBinding();
+            // Drain and protection begin before the old epoch is retired.
+            if (binding.Phase != WorkspaceSessionPhase.Idle)
+                throw new DocumentFileOperationException(
+                    "工作区正在切换，请稍后重新预览。", "DOCUMENT_SESSION_STALE");
+            Resolve(handle, "preview", binding);
+        });
+    }
 
     public async Task<int> TransferAsync(string action, string[] handles, string folder, Action filePasted)
     {
@@ -1398,6 +1413,7 @@ public sealed record WorkspaceDocumentBinding(
     IReadOnlyCollection<string> RpcMethods)
 {
     internal string? ReplicaRoot { get; init; }
+    internal WorkspaceSessionPhase Phase { get; init; } = WorkspaceSessionPhase.Idle;
 }
 
 public sealed record WorkspaceDocumentImportResult(

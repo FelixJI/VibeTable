@@ -1,10 +1,11 @@
 using System.Text.Json;
+using VibeTable.Contracts;
 using VibeTable.Desktop.Services;
 
 namespace VibeTable.Desktop.Tests;
 
 [TestClass]
-public sealed class DocumentNativeActionTests
+public sealed partial class DocumentNativeActionTests
 {
     [TestMethod]
     [DataRow("open")]
@@ -393,7 +394,8 @@ public sealed class DocumentNativeActionTests
         private readonly WorkspaceDocumentOsAdapter _adapter;
 
         internal ActionFixture(string fileName = "local.txt", DocumentPreviewPane? pane = null,
-            Func<DateTimeOffset>? clock = null)
+            Func<DateTimeOffset>? clock = null, ILocalDocumentPreview? preview = null,
+            Func<Func<Task>, Task>? queue = null)
         {
             _capabilities = new DocumentCapabilityStore(clock);
             string files = Directory.CreateDirectory(System.IO.Path.Combine(_root, "files")).FullName;
@@ -402,18 +404,28 @@ public sealed class DocumentNativeActionTests
             _gateway = new WorkspaceV2HttpGateway(
                 () => throw new AssertFailedException("Native file action should use its existing handle."),
                 _transport);
-            var binding = new WorkspaceDocumentBinding(_workspace, 1, true, _root, _gateway, []);
-            _adapter = new WorkspaceDocumentOsAdapter(() => binding, _capabilities, _shell, _shell,
+            WorkspaceDocumentBinding Binding() => new(_workspace, 1, Writable, _root, _gateway, []) { Phase = this.Phase };
+            _adapter = new WorkspaceDocumentOsAdapter(Binding, _capabilities, _shell, preview ?? _shell,
                 new WindowsLocalDocumentFilePicker(), null, null, null, pane: pane);
-            Controller = new DocumentBrowseRequestController(_sink);
+            Controller = new DocumentBrowseRequestController(_sink) { QueueAction = queue ?? Task.Run };
             Controller.SetWorkspace(_adapter);
         }
 
+        internal WorkspaceSessionPhase Phase { get; set; } = WorkspaceSessionPhase.Idle;
+        internal bool Writable { get; set; } = true;
         internal string Path { get; }
         internal List<(string Action, string Path)> Calls => _shell.Calls;
         internal DocumentBrowseRequestController Controller { get; }
         internal string Grant(params string[] actions) =>
             _capabilities.Issue(_workspace, 1, Guid.NewGuid(), System.IO.Path.GetFileName(Path), null, actions);
+
+        internal string AddPreview(string relative, string contents)
+        {
+            string path = System.IO.Path.Combine(_root, "files", relative);
+            Directory.CreateDirectory(System.IO.Path.GetDirectoryName(path)!);
+            File.WriteAllText(path, contents);
+            return _capabilities.Issue(_workspace, 1, Guid.NewGuid(), relative, null, ["preview"]);
+        }
 
         internal void RevokePage() => _capabilities.RevokeAll();
         internal void SwitchTo(ActionFixture next) => Controller.SetWorkspace(next._adapter);

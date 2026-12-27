@@ -21,6 +21,7 @@ public sealed class DocumentBrowseRequestController
     private readonly TimeSpan _readRecoveryTimeout;
     private readonly ConcurrentDictionary<string, DiffRequestState> _diffRequests = [];
     private readonly object _workspaceGate = new();
+    private long _standalonePreview;
     private WorkspaceGeneration _workspace = WorkspaceGeneration.CreateEmpty();
 
     public DocumentBrowseRequestController(
@@ -62,6 +63,7 @@ public sealed class DocumentBrowseRequestController
                 documents,
                 checked(_workspace.Generation + 1),
                 CreateReplacementSignal());
+            Interlocked.Increment(ref _standalonePreview);
             _workspace = next;
         }
         replacement.TrySetResult(next);
@@ -385,10 +387,19 @@ public sealed class DocumentBrowseRequestController
         }
     }
 
-    private Task RunActionAsync(RoutedWebRequest request, string action)
-        => Task.Run(() => RunAction(request, action));
+    internal Func<Func<Task>, Task> QueueAction { get; init; } = Task.Run;
 
-    private async Task RunAction(RoutedWebRequest request, string action)
+    private Task RunActionAsync(RoutedWebRequest request, string action)
+    {
+        // Reserve in dispatch order, before the thread pool can reorder two
+        // clicks. Inline excerpts and the embedded pane have separate owners.
+        long preview = action == "preview" && GetString(request.Payload, "mode") is not ("inline" or "text")
+            ? Interlocked.Increment(ref _standalonePreview)
+            : 0;
+        return QueueAction(() => RunAction(request, action, preview));
+    }
+
+    private async Task RunAction(RoutedWebRequest request, string action, long previewRequest)
     {
         WorkspaceDocumentOsAdapter? documents = RequireWorkspace(request);
         if (documents is null)
@@ -412,7 +423,14 @@ public sealed class DocumentBrowseRequestController
             }
             switch (action)
             {
-                case "preview": documents.Preview(handle); break;
+                case "preview":
+                    documents.Preview(handle, () =>
+                    {
+                        if (Volatile.Read(ref _standalonePreview) != previewRequest)
+                            throw new DocumentFileOperationException(
+                                "预览请求已失效，请重新选择文件。", "DOCUMENT_SESSION_STALE");
+                    });
+                    break;
                 case "reveal": documents.Reveal(handle); break;
                 case "open":
                     await OpenAsync(request, documents, handle).ConfigureAwait(false);

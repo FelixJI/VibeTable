@@ -9,6 +9,12 @@ public interface ILocalDocumentPreview : IDisposable
 {
     bool CanPreview(string fullPath);
     void Show(string fullPath);
+
+    void Show(string fullPath, Action requireCurrent)
+    {
+        requireCurrent();
+        Show(fullPath);
+    }
 }
 
 /// <summary>
@@ -70,8 +76,16 @@ public sealed class ShellDocumentPreview : ILocalDocumentPreview
     private readonly ShellPreviewHandlerResolver _resolver;
     private readonly string _appBaseDirectory;
     private readonly string? _testEvidenceDirectory;
-    private Process? _process;
+    private IDisposable? _window;
     private bool _disposed;
+
+    internal Func<PreviewHostLaunchSpec, IDisposable> StartWindow { get; init; }
+        = spec => new PreviewWindow(StartHelper(spec));
+
+    private sealed class PreviewWindow(Process process) : IDisposable
+    {
+        public void Dispose() => StopHelper(process);
+    }
 
     public ShellDocumentPreview(ShellPreviewHandlerResolver? resolver = null)
         : this(resolver ?? new ShellPreviewHandlerResolver(), AppContext.BaseDirectory)
@@ -105,8 +119,11 @@ public sealed class ShellDocumentPreview : ILocalDocumentPreview
         }
     }
 
-    public void Show(string fullPath)
+    public void Show(string fullPath) => Show(fullPath, static () => { });
+
+    public void Show(string fullPath, Action requireCurrent)
     {
+        ArgumentNullException.ThrowIfNull(requireCurrent);
         ArgumentException.ThrowIfNullOrWhiteSpace(fullPath);
         string normalizedPath = Path.GetFullPath(fullPath);
         if (!File.Exists(normalizedPath))
@@ -134,35 +151,52 @@ public sealed class ShellDocumentPreview : ILocalDocumentPreview
             normalizedPath,
             handlerClsid.Value,
             _testEvidenceDirectory);
-        Process next = StartHelper(launchSpec);
-        Process? previous;
         lock (_gate)
         {
-            if (_disposed)
-            {
-                StopHelper(next);
-                TraceFixedFailure("start", "PREVIEW_HOST_DISPOSED");
-                throw new DocumentPreviewException(
-                    "预览服务已关闭。",
-                    "PREVIEW_HOST_CREATE_FAILED");
-            }
-            previous = _process;
-            _process = next;
+            ThrowIfDisposed();
+            requireCurrent();
         }
-        StopHelper(previous);
+
+        // The helper may need several seconds to become responsive. Do not
+        // hold the gate while it starts or while either window is closing.
+        IDisposable next = StartWindow(launchSpec);
+        IDisposable? previous;
+        try
+        {
+            lock (_gate)
+            {
+                ThrowIfDisposed();
+                requireCurrent();
+                previous = _window;
+                _window = next;
+            }
+        }
+        catch
+        {
+            next.Dispose();
+            throw;
+        }
+        previous?.Dispose();
+    }
+
+    private void ThrowIfDisposed()
+    {
+        if (!_disposed) return;
+        TraceFixedFailure("start", "PREVIEW_HOST_DISPOSED");
+        throw new DocumentPreviewException("预览服务已关闭。", "PREVIEW_HOST_CREATE_FAILED");
     }
 
     public void Dispose()
     {
-        Process? process;
+        IDisposable? window;
         lock (_gate)
         {
             if (_disposed) return;
             _disposed = true;
-            process = _process;
-            _process = null;
+            window = _window;
+            _window = null;
         }
-        StopHelper(process);
+        window?.Dispose();
     }
 
     private static Process StartHelper(PreviewHostLaunchSpec launchSpec)
