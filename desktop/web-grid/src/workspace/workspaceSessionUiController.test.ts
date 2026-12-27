@@ -2,6 +2,11 @@ import { createPinia, setActivePinia } from "pinia";
 import { ref } from "vue";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import { createHostBridge } from "@/bridge/hostBridge";
+import { createWorkspaceV2HostAdapter } from "@/services/workspaceV2HostAdapter";
+import { useFileExportStore } from "@/composables/useFileTransfers";
+import type { WorkspaceV2UiAction } from "@/services/workspaceV2UiPort";
+import { setHostBridgeForTesting } from "@/services/bridgeContext";
 import { useDocumentWorkspaceStore } from "@/stores/documentWorkspaceStore";
 import { useWorkspaceProtectionStore } from "@/stores/workspaceProtectionStore";
 import { useWorkspaceSessionStore } from "@/stores/workspaceSessionStore";
@@ -10,6 +15,145 @@ import { createWorkspaceSessionUiController } from "./workspaceSessionUiControll
 
 describe("workspaceSessionUiController", () => {
   beforeEach(() => setActivePinia(createPinia()));
+
+  function openFileSession() {
+    const session = useWorkspaceSessionStore();
+    session.configureCapabilities(["workspace.session.v2"]);
+    const workspaceId = "11111111-1111-4111-8111-111111111111";
+    session.setWorkspaces([{
+      contractVersion: "2.0", workspaceId, displayName: "Workspace",
+      selectedRoot: "D:\\Workspaces\\Two", activityRoot: null, storageKind: "fixed",
+      coordinationStrength: "strong", lastOpenedAt: null, lastKnownHealth: "healthy",
+      lastSnapshotAt: null, lastSyncAt: null, pendingSync: false,
+    }]);
+    session.applySession({
+      contractVersion: "2.0", workspaceId, sessionEpoch: 7, state: "openedWritable",
+      openMode: "writable", phase: "idle", writable: true, provisional: false, errorCode: null,
+    });
+    const postMessage = vi.fn();
+    let receive!: (event: { data: unknown }) => void;
+    const bridge = createHostBridge({ timeoutMs: 30_000, webview: {
+      postMessage, addEventListener: (_, listener) => { receive = listener; }, removeEventListener: vi.fn(),
+    } });
+    bridge.start();
+    setHostBridgeForTesting(bridge);
+    return { session, bridge, workspaceId, receive, postMessage };
+  }
+
+  it.each(["close", "switch"])("preserves an unfinished file export before a rejected %s", async action => {
+    const { session, bridge, workspaceId, receive, postMessage } = openFileSession();
+    try {
+      const exports = useFileExportStore();
+      const request = vi.fn().mockRejectedValue(Error("protection failed"));
+      const protection = useWorkspaceProtectionStore();
+      const dependencies = {
+        session, protection, documents: useDocumentWorkspaceStore(), showCenter: ref(false),
+        request, errorMessage: () => "protection failed", initializeConsumers: vi.fn(),
+        canLeaveWorkspace: () => exports.pendingCount === 0,
+      };
+      const controller = createWorkspaceSessionUiController(dependencies);
+      const leave = () => action === "close"
+        ? controller.execute({ method: "workspace.close", params: { reason: "user" } })
+        : controller.open("22222222-2222-4222-8222-222222222222");
+      const delivery = exports.submit(["a", "b"], "");
+      const { requestId } = postMessage.mock.lastCall![0];
+      await expect(leave()).resolves.toBe(false);
+      expect.soft(request).not.toHaveBeenCalled();
+      expect.soft(exports.pendingCount).toBe(2);
+      expect(session.isTransitioning).toBe(false);
+      expect(protection.busyOperation).toBeNull();
+      void exports.submit(["c"], "");
+      expect.soft(postMessage).toHaveBeenCalledTimes(1);
+      receive({ data: { type: "operation.failed", requestId,
+        payload: { code: "DOCUMENT_EXPORT_INTERRUPTED", message: "host-private" } } });
+      await delivery;
+      expect(exports.message).toContain("核对目标文件夹");
+      expect(exports.pendingCount).toBe(0);
+
+      await expect(leave()).resolves.toBe(false);
+      expect(request).toHaveBeenCalledOnce();
+      expect(session.activeWorkspaceId).toBe(workspaceId);
+      expect(session.sessionEpoch).toBe(7);
+      expect(session.isTransitioning).toBe(false);
+      expect(exports.message).toContain("核对目标文件夹");
+    } finally {
+      bridge.stop();
+      setHostBridgeForTesting(null);
+    }
+  });
+
+  const switchingActions: WorkspaceV2UiAction[] = [
+    { method: "snapshot.import", params: {
+      planId: "restore", targetMode: "newWorkspace", credential: null, targetWorkspaceId: null,
+    } },
+    { method: "snapshot.openAsNewWorkspace", params: { snapshotId: "source" } },
+    { method: "snapshot.applyRestore", params: { planId: "replace", confirmed: true } },
+    { method: "workspace.storage.apply", params: { planId: "relocate", confirmation: "Workspace" } },
+    { method: "repository.applyKeyRotation", params: { planId: "rotate", confirmed: true, targetMode: "protected" } },
+  ];
+
+  it.each(switchingActions)("holds exports until a slow $method reaches a host terminal", async action => {
+    vi.useFakeTimers();
+    const { session, bridge, postMessage, receive } = openFileSession();
+    session.configureCapabilities(["workspace.session.v2", "snapshot.timeline.v2", "snapshot.package.v2",
+      "snapshot.open-as-new.v2", "repository.key-rotation.v2"]);
+    const adapter = createWorkspaceV2HostAdapter(bridge);
+    try {
+      const protection = useWorkspaceProtectionStore();
+      const exports = useFileExportStore();
+      const controller = createWorkspaceSessionUiController({
+        session, protection, documents: useDocumentWorkspaceStore(), showCenter: ref(false),
+        canLeaveWorkspace: () => exports.pendingCount === 0, request: adapter.port.request,
+        errorMessage: () => "host rejected", initializeConsumers: vi.fn(),
+      });
+      const current = controller.execute(action);
+      await vi.advanceTimersByTimeAsync(31_000);
+      expect(postMessage).toHaveBeenCalledTimes(1);
+      const { requestId, payload } = postMessage.mock.calls[0][0];
+      expect(payload.method).toBe(action.method);
+      expect(protection.busyOperation).toBe(action.method);
+      expect(exports.workspaceChanging).toBe(true);
+      receive({ data: { type: "operation.failed", requestId,
+        payload: { code: "workspace.operation_failed", message: "host rejected" } } });
+      await expect(current).resolves.toBe(false);
+      expect(protection.busyOperation).toBeNull();
+      expect(exports.workspaceChanging).toBe(false);
+    } finally {
+      adapter.dispose();
+      bridge.stop();
+      setHostBridgeForTesting(null);
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(switchingActions)("waits for file export before $method without owning its transition", async action => {
+    const session = useWorkspaceSessionStore();
+    session.configureCapabilities(["workspace.session.v2"]);
+    const failSwitch = vi.spyOn(session, "failSwitch");
+    const protection = useWorkspaceProtectionStore();
+    const request = vi.fn().mockResolvedValueOnce({}).mockRejectedValue(Error("request rejected"));
+    const canLeaveWorkspace = vi.fn().mockReturnValue(false);
+    const controller = createWorkspaceSessionUiController({
+      session, protection, canLeaveWorkspace, documents: useDocumentWorkspaceStore(), showCenter: ref(false),
+      request, errorMessage: () => "request rejected", initializeConsumers: vi.fn(),
+    });
+
+    await expect(controller.execute({ method: "snapshot.inspectPackage", params: {
+      pathGrant: "host-picker://snapshot-import", credential: null,
+    } })).resolves.toBe(true);
+    expect(canLeaveWorkspace).not.toHaveBeenCalled();
+    await expect(controller.execute(action)).resolves.toBe(false);
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(protection.operationError).toBeNull();
+
+    canLeaveWorkspace.mockReturnValue(true);
+    await expect(controller.execute(action)).resolves.toBe(false);
+    expect(request).toHaveBeenLastCalledWith(action);
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(protection.operationError).toBe("request rejected");
+    expect(failSwitch).not.toHaveBeenCalled();
+    expect(session.isTransitioning).toBe(false);
+  });
 
   it.each(["success", "failure"] as const)("关闭在请求发出前退役读取并按结果结算：%s", async (outcome) => {
     const session = useWorkspaceSessionStore();
@@ -31,6 +175,7 @@ describe("workspaceSessionUiController", () => {
     const pending = new Promise<void>(resolve => { finish = resolve; });
     let transitioningAtSend = false;
     const controller = createWorkspaceSessionUiController({
+      canLeaveWorkspace: () => true,
       session, protection, documents: useDocumentWorkspaceStore(), showCenter: ref(false),
       request: async () => {
         transitioningAtSend = session.isTransitioning;
@@ -62,6 +207,7 @@ describe("workspaceSessionUiController", () => {
     const showCenter = ref(false);
     const initializeConsumers = vi.fn();
     const controller = createWorkspaceSessionUiController({
+      canLeaveWorkspace: () => true,
       session,
       protection,
       documents: useDocumentWorkspaceStore(),
@@ -104,6 +250,7 @@ describe("workspaceSessionUiController", () => {
     let pendingWhenInitialized: boolean | null = null;
     let controller!: ReturnType<typeof createWorkspaceSessionUiController>;
     controller = createWorkspaceSessionUiController({
+      canLeaveWorkspace: () => true,
       session,
       protection,
       documents: useDocumentWorkspaceStore(),
@@ -141,6 +288,7 @@ describe("workspaceSessionUiController", () => {
     const activeLease = protection.beginOperation("retention.get");
     const request = vi.fn();
     const controller = createWorkspaceSessionUiController({
+      canLeaveWorkspace: () => true,
       session,
       protection,
       documents: useDocumentWorkspaceStore(),
@@ -166,6 +314,7 @@ describe("workspaceSessionUiController", () => {
     const protection = useWorkspaceProtectionStore();
     const request = vi.fn();
     const controller = createWorkspaceSessionUiController({
+      canLeaveWorkspace: () => true,
       session,
       protection,
       documents: useDocumentWorkspaceStore(),
@@ -202,6 +351,7 @@ describe("workspaceSessionUiController", () => {
     const showCenter = ref(false);
     const initializeConsumers = vi.fn();
     const controller = createWorkspaceSessionUiController({
+      canLeaveWorkspace: () => true,
       session,
       protection,
       documents: useDocumentWorkspaceStore(),

@@ -14,7 +14,7 @@ type MenuItem =
 
 // canRename is opt-in: only an explicit `true` offers the rename entry, so
 // the parent decides per target (available, writable, not a folder...).
-const props = defineProps<{ entry: DocumentEntry; x: number; y: number; canRename?: boolean; overTransferLimit?: boolean }>();
+const props = defineProps<{ entry: DocumentEntry; x: number; y: number; canRename?: boolean; overTransferLimit?: boolean; exportBlocked?: boolean }>();
 const emit = defineEmits<{
   action: [action: DocumentMenuAction, entry: DocumentEntry];
   close: [];
@@ -70,7 +70,8 @@ const options = computed(() => {
   items.push({ key: "properties", label: t("files.action.properties"), icon: menuIcon(Info), props: { role: "menuitem" } });
   for (const key of ["copy", "cut", "export", "paste"] as const) {
     if (key === "paste" || (key === "cut" ? capabilities.includes("unlink") : capabilities.includes("dragOut")))
-      items.push({ key, label: t(`files.transfer.${key}`), disabled: key !== "paste" && props.overTransferLimit,
+      items.push({ key, label: t(`files.transfer.${key}`),
+        disabled: (key !== "paste" && props.overTransferLimit) || (key === "export" && props.exportBlocked),
         props: { role: "menuitem" } });
   }
   if (capabilities.includes("preview") || capabilities.includes("inlinePreview")) {

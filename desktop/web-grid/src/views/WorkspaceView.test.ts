@@ -499,6 +499,51 @@ describe("WorkspaceView", () => {
     expect(wrapper.find(".workspace").exists()).toBe(true);
   });
 
+  it.each(["center", "settings"])("shows one focused package inspection from %s after visiting versions", async place => {
+    const { bridge } = makeRecordingBridge();
+    setHostBridgeForTesting(bridge);
+    const { session } = configureWorkspaceEpochPair();
+    session.configureCapabilities(["workspace.session.v2", "snapshot.timeline.v2", "snapshot.package.v2"]);
+    const protection = useWorkspaceProtectionStore();
+    let finish!: () => void;
+    const inspection = new Promise<void>(resolve => { finish = resolve; });
+    setWorkspaceV2UiPort({ request: vi.fn().mockImplementation(({ method }: { method: string }) =>
+      method === "snapshot.inspectPackage" ? inspection : Promise.resolve({})) });
+    const wrapper = mountView({ realTransitions: true });
+    await flushPromises();
+    useUiStore().openSettings("versions");
+    await flushPromises();
+    expect(wrapper.find('[data-testid="snapshot-import"]').exists()).toBe(true);
+    if (place === "center") {
+      wrapper.getComponent(WorkspaceSwitcher).vm.$emit("center");
+      await flushPromises();
+    }
+    const id = place === "center" ? "workspace-import-package" : "snapshot-import";
+    const trigger = wrapper.get(`[data-testid="${id}"]`);
+    await trigger.trigger("click");
+    expect(protection.busyOperation).toBe("snapshot.inspectPackage");
+    protection.setSnapshotPackagePlan({
+      planId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", trusted: false,
+      workspaceId: "11111111-1111-4111-8111-111111111111",
+      sourceSnapshotId: "22222222-2222-4222-8222-222222222222",
+      snapshotCount: 1, encrypted: false, verified: true, expiresAt: "2099-01-01T00:00:00Z",
+    });
+    await wrapper.vm.$nextTick();
+    finish();
+    await flushPromises();
+    const buttons = document.querySelectorAll('[data-testid="workspace-import-apply"],[data-testid="snapshot-import-apply"]');
+    expect(buttons).toHaveLength(1);
+    const apply = buttons[0]!;
+    expect(apply.getAttribute("data-testid")).toBe(place === "center" ? "workspace-import-apply" : "snapshot-import-apply");
+    expect(apply.closest('[role="dialog"]')?.contains(document.activeElement)).toBe(true);
+    expect(document.activeElement?.closest('[aria-hidden="true"]')).toBeNull();
+    const cancel = Array.from(apply.parentElement!.querySelectorAll("button")).find(item => item.textContent.includes("取消"))!;
+    cancel.click();
+    await flushPromises();
+    expect(protection.snapshotPackagePlan).toBeNull();
+    expect(document.activeElement).toBe(trigger.element);
+  });
+
   it("lets navigation leave the workspace center before a workspace is open", async () => {
     const { bridge } = makeRecordingBridge();
     setHostBridgeForTesting(bridge);

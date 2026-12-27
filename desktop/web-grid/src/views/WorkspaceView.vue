@@ -101,6 +101,7 @@ import {
   workspaceV2ErrorMessage,
 } from "@/services/notificationPolicy";
 import { useKeyboard } from "@/composables/useKeyboard";
+import { useFileExportStore } from "@/composables/useFileTransfers";
 import { useDataIoTask } from "@/composables/useDataIoTask";
 import { useUiStore, type AppView } from "@/stores/uiStore";
 import { useTableAdminStore } from "@/stores/tableAdminStore";
@@ -261,7 +262,13 @@ const showWorkspaceCenterScreen = computed(() =>
     || (!workspaceSession.hasOpenWorkspace && ui.activeView === "home")));
 const tableSurfaceVisible = computed(() => ui.activeView === "tables" && !ui.activePluginApp
   && !showWorkspaceCenterScreen.value && !fieldManagementOpen.value);
+const fileExport = useFileExportStore();
 const workspaceSessionUi = createWorkspaceSessionUiController({
+  canLeaveWorkspace: () => {
+    if (!fileExport.pendingCount) return true;
+    message.warning(t("files.transfer.waitBeforeLeaving", { count: fileExport.pendingCount }));
+    return false;
+  },
   session: workspaceSession,
   protection: workspaceProtection,
   documents: documentWorkspace,
@@ -2543,6 +2550,7 @@ watch([() => ui.activeView, platformViewsHidden], ([view, hidden], [previous]) =
         </div>
         <SettingsView
           v-show="!platformViewsHidden && ui.activeView === 'settings'"
+          :workspace-center-open="showWorkspaceCenterScreen"
           @reconnect="openDatabase"
           @open-help="ui.openShortcuts"
           @workspace-v2-action="workspaceSessionUi.execute"

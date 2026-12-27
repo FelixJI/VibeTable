@@ -573,6 +573,200 @@ describe("FileWorkspaceView", () => {
     wrapper.unmount();
   });
 
+  it.each([
+    ["DOCUMENT_EXPORT_DUPLICATE", "分开导出"],
+    ["DOCUMENT_EXPORT_OCCUPIED", "其他文件夹"],
+    ["DOCUMENT_EXPORT_CONFLICT", "工作区以外"],
+    ["DOCUMENT_EXPORT_INTERRUPTED", "核对目标"],
+    ["DOCUMENT_ACTION_FAILED", "核对目标"],
+    ["DOCUMENT_HANDLE_INVALID", "重新选择文件"],
+    ["DOCUMENT_HANDLE_EXPIRED", "刷新列表后重新选择文件"],
+  ])("explains a failed file export without losing the original selection (%s)", async (code, advice) => {
+    const transfer = vi.spyOn(useHostBridge(), "request")
+      .mockRejectedValueOnce(Object.assign(Error("private-path"), { code }))
+      .mockResolvedValueOnce({ count: 2 });
+    const store = useDocumentWorkspaceStore();
+    store.setEntries(["a", "b"].map(id => entry({
+      documentId: id, entryHandle: id, displayName: id + ".txt", capabilities: ["dragOut"],
+    })));
+    const wrapper = mount(FileWorkspaceView);
+    try {
+      store.selectAllVisible();
+      await flushPromises();
+      const button = wrapper.get(".file-selection-actions").findAll("button").find(b => b.text() === "导出到…")!;
+      await button.trigger("click");
+      await flushPromises();
+      expect(wrapper.text()).toContain(advice);
+      expect(wrapper.text()).not.toContain("private-path");
+      expect(wrapper.text()).not.toContain("请刷新后重试");
+      expect(store.selectedHandles).toEqual(["a", "b"]);
+      await button.trigger("click");
+      await flushPromises();
+      expect(transfer.mock.calls.map(([, payload]) => payload)).toEqual([
+        { action: "export", handles: ["a", "b"], folder: "" },
+        { action: "export", handles: ["a", "b"], folder: "" },
+      ]);
+      expect(wrapper.text()).not.toContain(advice);
+      expect(wrapper.text()).toContain("已导出 2 个文件");
+    } finally { wrapper.unmount(); }
+  });
+
+  it("asks to check the destination on an incomplete export receipt", async () => {
+    const { wrapper, transfer, store, button } = await largeFileSelection();
+    try {
+      store.selectAt(0);
+      store.selectAt(1, { toggle: true });
+      await flushPromises();
+      transfer.mockResolvedValueOnce({ action: "export", count: 1 });
+      await button("导出到…").trigger("click");
+      await flushPromises();
+      expect(wrapper.text()).toContain("核对目标文件夹");
+      expect(wrapper.text()).not.toContain("已导出");
+      expect(store.selectedHandles).toEqual(["h0", "h1"]);
+    } finally { wrapper.unmount(); }
+  });
+
+  it.each([
+    ["success", "已导出 2 个文件"],
+    ["interrupted", "核对目标文件夹"],
+    ["canceled", ""],
+  ])("keeps a pending export across file view remounts until %s", async (result, hint) => {
+    const { wrapper, store, button, transfer } = await largeFileSelection();
+    let finish!: () => void;
+    transfer.mockReturnValueOnce(new Promise<{ count: number }>((resolve, reject) => {
+      finish = () => result === "interrupted"
+        ? reject(Object.assign(Error("private-path"), { code: "DOCUMENT_EXPORT_INTERRUPTED" }))
+        : resolve({ count: result === "success" ? 2 : 0 });
+    }));
+    store.selectAt(0);
+    store.selectAt(1, { toggle: true });
+    await flushPromises();
+    await button("导出到…").trigger("click");
+    wrapper.unmount();
+    const second = mount(FileWorkspaceView, { global: { stubs: { DocumentList: true } } });
+    try {
+      store.selectAt(2);
+      await flushPromises();
+      const again = second.get(".file-selection-actions").findAll("button").find(b => b.text() === "导出到…")!;
+      expect(again.attributes("disabled")).toBeDefined();
+      expect(second.text()).toContain("正在导出 2 个文件");
+      await again.trigger("click");
+      expect(transfer).toHaveBeenCalledTimes(1);
+      finish();
+      await flushPromises();
+      expect(again.attributes("disabled")).toBeUndefined();
+      expect(second.text()).not.toContain("正在导出");
+      expect(second.text()).not.toContain("private-path");
+      if (hint) expect(second.text()).toContain(hint);
+      else expect(second.text()).not.toMatch(/导出中断|已导出/);
+    } finally { second.unmount(); }
+  });
+
+  it("holds exports while a package may switch workspace, including a menu opened beforehand", async () => {
+    const { wrapper, store, items, button, transfer } = await largeFileSelection();
+    const protection = useWorkspaceProtectionStore();
+    try {
+      store.selectAt(0);
+      wrapper.getComponent({ name: "DocumentList" }).vm.$emit("context", items[0], { x: 20, y: 20 });
+      await flushPromises();
+      const menu = wrapper.getComponent(DocumentContextMenu);
+      const importing = protection.beginOperation("snapshot.import")!;
+      await flushPromises();
+      expect(button("导出到…").attributes("disabled")).toBeDefined();
+      expect(wrapper.text()).toContain("工作区操作完成后可以导出");
+      await contextMenuItem("导出到…").trigger("click");
+      await flushPromises();
+      expect(menu.emitted("action")).toBeUndefined();
+      menu.vm.$emit("action", "export", items[0]);
+      await button("导出到…").trigger("click");
+      await flushPromises();
+      expect(transfer).not.toHaveBeenCalled();
+
+      protection.finishOperation(importing, "failed");
+      const inspecting = protection.beginOperation("snapshot.inspectPackage")!;
+      await flushPromises();
+      expect(button("导出到…").attributes("disabled")).toBeUndefined();
+      await button("导出到…").trigger("click");
+      await flushPromises();
+      expect(transfer).toHaveBeenCalledTimes(1);
+      protection.finishOperation(inspecting);
+    } finally { wrapper.unmount(); }
+  });
+
+  it("keeps a new session's export busy when a retired request fails", async () => {
+    const { wrapper, store, button, transfer } = await largeFileSelection();
+    let reject!: (e: Error) => void;
+    let finish!: (v: { count: number }) => void;
+    transfer.mockReturnValueOnce(new Promise<never>((_, fail) => { reject = fail; }))
+      .mockReturnValueOnce(new Promise<{ count: number }>(ok => { finish = ok; }));
+    try {
+      store.selectAt(0);
+      await flushPromises();
+      await button("导出到…").trigger("click");
+      useWorkspaceSessionStore().sessionEpoch++;
+      store.selectAt(1);
+      store.selectAt(2, { toggle: true });
+      await flushPromises();
+      await button("导出到…").trigger("click");
+      reject(Object.assign(Error("retired"), { code: "DOCUMENT_EXPORT_INTERRUPTED" }));
+      await flushPromises();
+      expect(button("导出到…").attributes("disabled")).toBeDefined();
+      expect(wrapper.text()).toContain("正在导出 2 个文件");
+      expect(wrapper.text()).not.toContain("核对目标文件夹");
+      finish({ count: 2 });
+      await flushPromises();
+      expect(wrapper.text()).toContain("已导出 2 个文件");
+    } finally { wrapper.unmount(); }
+  });
+
+  it.each(["same", "reopened"])("delivers export feedback only to its owning session while away (%s)", async mode => {
+    const { wrapper, store, button, transfer } = await largeFileSelection();
+    let interrupt!: () => void;
+    transfer.mockReturnValueOnce(new Promise<never>((_, reject) => {
+      interrupt = () => reject(Object.assign(Error("private-path"), { code: "DOCUMENT_EXPORT_INTERRUPTED" }));
+    }));
+    store.selectAt(0);
+    await flushPromises();
+    await button("导出到…").trigger("click");
+    wrapper.unmount();
+    if (mode === "reopened") useWorkspaceSessionStore().sessionEpoch++;
+    interrupt();
+    await flushPromises();
+    const second = mount(FileWorkspaceView, { global: { stubs: { DocumentList: true } } });
+    try {
+      await flushPromises();
+      expect(second.text().includes("核对目标文件夹")).toBe(mode === "same");
+      expect(second.text()).not.toContain("private-path");
+    } finally { second.unmount(); }
+  });
+
+  it("clears canceled export feedback and ignores replies from the previous workspace", async () => {
+    const { wrapper, transfer, store, button } = await largeFileSelection();
+    try {
+      store.selectAt(0);
+      await flushPromises();
+      const submit = () => button("导出到…").trigger("click");
+      await submit();
+      await flushPromises();
+      expect(wrapper.text()).toContain("已导出 1 个文件");
+      transfer.mockResolvedValueOnce({ count: 0 });
+      await submit();
+      await flushPromises();
+      expect(wrapper.text()).not.toContain("已导出");
+      expect(store.selectedHandles).toEqual(["h0"]);
+
+      let reject!: (error: Error) => void;
+      transfer.mockReturnValueOnce(new Promise<never>((_, fail) => { reject = fail; }));
+      await submit();
+      expect(transfer).toHaveBeenCalledTimes(3);
+      useWorkspaceSessionStore().sessionEpoch++;
+      reject(Object.assign(Error("private-path"), { code: "DOCUMENT_EXPORT_INTERRUPTED" }));
+      await flushPromises();
+      expect(wrapper.text()).not.toContain("导出中断");
+      expect(wrapper.text()).not.toContain("private-path");
+    } finally { wrapper.unmount(); }
+  });
+
   it("shows a recoverable transfer message for malformed counts and private host errors", async () => {
     const clipboard = vi.spyOn(useHostBridge(), "request")
       .mockResolvedValueOnce({ count: -1 })

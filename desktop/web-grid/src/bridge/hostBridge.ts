@@ -78,6 +78,7 @@ import type {
   ReleaseUpdateWebPayloadMap,
 } from "@/contracts/releaseUpdateContracts";
 import { useWorkspaceSessionStore } from "@/stores/workspaceSessionStore";
+import { mayEndWorkspaceSession } from "@/workspace/workspaceSessionLifecycle";
 import {
   configureWorkspaceWire,
   nextWorkspaceWire,
@@ -329,12 +330,6 @@ const WORKSPACE_BOOTSTRAP_METHODS = new Set([
   "workspace.register",
   "workspace.relink",
 ]);
-const HOST_OWNED_WORKSPACE_LIFECYCLE_METHODS = new Set([
-  "workspace.open",
-  "workspace.switch",
-  "workspace.close",
-  "snapshot.openAsNewWorkspace",
-]);
 const HOST_OWNED_SCHEMA_LIFECYCLE_MESSAGES: ReadonlySet<WebMessageType> = new Set([
   "tableAdmin.createRequested",
   "tableAdmin.duplicateRequested",
@@ -378,7 +373,7 @@ function isWorkspaceBootstrapRequest(value: unknown): boolean {
 
 function isHostOwnedWorkspaceLifecycleRequest(value: unknown): boolean {
   if (!isPlainObject(value) || typeof value.method !== "string") return false;
-  return HOST_OWNED_WORKSPACE_LIFECYCLE_METHODS.has(value.method);
+  return mayEndWorkspaceSession(value.method);
 }
 
 function responseTypesFor(type: WebMessageType): ReadonlySet<HostMessageType> {
@@ -925,7 +920,11 @@ export function createHostBridge(options: HostBridgeOptions = {}): HostBridge {
     payload: WebPayloadMap[K],
   ): { readonly requestId: string; readonly sent: boolean; readonly promise: Promise<unknown> } {
     const requestId = generateRequestId();
-    const retiresWithWorkspace = type === "document.diffExportRequested"
+    // Only export opens a native folder picker and copies the full batch.
+    // Its host result can arrive long after the clipboard request timeout.
+    const fileExport = type === "document.transferRequested" && isPlainObject(payload)
+      && "action" in payload && payload.action === "export";
+    const retiresWithWorkspace = fileExport || type === "document.diffExportRequested"
       || type === "pluginPreservation.exportRequested"
       || type === "legacyLayout.reportRequested"
       || type === "legacyLayout.exportRequested"
@@ -948,14 +947,13 @@ export function createHostBridge(options: HostBridgeOptions = {}): HostBridge {
     const env = outboundEnvelope(type, payload, requestId);
     const requestTimeoutMs: number | null = type === "update.check"
         ? updateCheckTimeoutMs
-        : type === "workspace.v2.request" && containsHostPickerSentinel(payload)
-          ? nativePickerTimeoutMs
-          : type === "workspace.v2.request"
-              && isHostOwnedWorkspaceLifecycleRequest(payload)
-            ? null
+        : type === "workspace.v2.request" && isHostOwnedWorkspaceLifecycleRequest(payload)
+          ? null
+          : type === "workspace.v2.request" && containsHostPickerSentinel(payload)
+            ? nativePickerTimeoutMs
           : HOST_OWNED_SCHEMA_LIFECYCLE_MESSAGES.has(type)
             ? null
-          : HOST_OWNED_TERMINAL_STATE_MESSAGES.has(type)
+          : fileExport || HOST_OWNED_TERMINAL_STATE_MESSAGES.has(type)
             ? null
           : type === "workspace.v2.request" && isWorkspaceBootstrapRequest(payload)
             ? workspaceBootstrapTimeoutMs

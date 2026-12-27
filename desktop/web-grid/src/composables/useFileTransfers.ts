@@ -1,16 +1,19 @@
 import { computed, onBeforeUnmount, ref, shallowRef, watch } from "vue";
+import { defineStore } from "pinia";
 import { parseFileFolders, type FileMoveEntry } from "@/contracts/workspaceV2Bridge";
 import { basenameOf, targetPath } from "@/components/files/fileNames";
 import { t } from "@/i18n";
 import { useHostBridge } from "@/services/bridgeContext";
 import { requestWorkspaceV2UiAction } from "@/services/workspaceV2UiPort";
 import { useDocumentWorkspaceStore, type DocumentEntry } from "@/stores/documentWorkspaceStore";
+import { useWorkspaceProtectionStore } from "@/stores/workspaceProtectionStore";
 import { useWorkspaceSessionStore } from "@/stores/workspaceSessionStore";
+import { mayEndWorkspaceSession } from "@/workspace/workspaceSessionLifecycle";
 
 // DocumentBrowseRequestController.TransferAsync accepts at most 500 handles per request.
 export const MAX_TRANSFER_FILES = 500;
 export type Transfer = "copy" | "cut" | "export" | "paste";
-type Operation = "transfer" | "createFolder" | "rename" | "move";
+type Operation = "transfer" | "export" | "createFolder" | "rename" | "move";
 
 export interface MovePlan {
   readonly folder: string;
@@ -25,6 +28,20 @@ export function isMoveSourceInvalid(error: unknown): boolean {
 
 function transferError(error: unknown, context: Operation): string {
   const code = error instanceof Error && "code" in error ? error.code : "";
+  if (context === "export") {
+    switch (code) {
+      case "DOCUMENT_EXPORT_DUPLICATE": return t("files.transfer.exportDuplicate");
+      case "DOCUMENT_EXPORT_OCCUPIED": return t("files.transfer.exportOccupied");
+      case "DOCUMENT_EXPORT_CONFLICT": return t("files.transfer.exportConflict");
+      case "DOCUMENT_EXPORT_INTERRUPTED": return t("files.transfer.exportInterrupted");
+      case "DOCUMENT_MISSING":
+      case "DOCUMENT_HANDLE_INVALID":
+      case "DOCUMENT_HANDLE_EXPIRED":
+      case "DOCUMENT_CAPABILITY_DENIED":
+      case "DOCUMENT_SESSION_STALE": return t("files.transfer.exportSourceUnavailable");
+      default: return t("files.transfer.exportUnknown");
+    }
+  }
   if (context === "createFolder") {
     if (code === "filehistory.path_conflict") return t("files.folder.nameConflict");
     if (code === "filehistory.path_invalid") return t("files.folder.invalidName");
@@ -58,6 +75,44 @@ function transferCount(value: unknown): number {
   return value.count;
 }
 
+// The native picker and copy can outlive the files page. Keep only their
+// status for this session, never the selection, handles or clipboard state.
+export const useFileExportStore = defineStore("fileExport", () => {
+  const session = useWorkspaceSessionStore();
+  const protection = useWorkspaceProtectionStore();
+  const workspaceChanging = computed(() =>
+    session.isTransitioning || mayEndWorkspaceSession(protection.busyOperation));
+  const pendingCount = ref(0);
+  const message = ref("");
+  let generation = 0;
+  watch([() => session.activeWorkspaceId, () => session.sessionEpoch], () => {
+    generation++;
+    pendingCount.value = 0;
+    message.value = "";
+  }, { flush: "sync" });
+
+  async function submit(handles: string[], folder: string): Promise<void> {
+    if (workspaceChanging.value || pendingCount.value || !handles.length) return;
+    const request = ++generation;
+    pendingCount.value = handles.length;
+    message.value = "";
+    try {
+      const result = await useHostBridge().request("document.transferRequested", { action: "export", handles, folder });
+      if (request !== generation) return;
+      const count = transferCount(result);
+      if (count) message.value = count === handles.length
+        ? t("files.transfer.exportDone", { count })
+        : t("files.transfer.exportUnknown");
+    } catch (error) {
+      if (request === generation) message.value = transferError(error, "export");
+    } finally {
+      if (request === generation) pendingCount.value = 0;
+    }
+  }
+
+  return { pendingCount, workspaceChanging, message, submit };
+});
+
 export function useFileTransfers(blocked: () => boolean) {
   const session = useWorkspaceSessionStore();
   const store = useDocumentWorkspaceStore();
@@ -78,8 +133,20 @@ export function useFileTransfers(blocked: () => boolean) {
   const recheck = ref(0);
   let pendingCut: readonly FileMoveEntry[] | null = null;
   let submittedMove: { entries: readonly FileMoveEntry[]; replaced: boolean } | null = null;
-  const transferBusy = ref(false);
-  const transferMessage = ref("");
+  const fileExport = useFileExportStore();
+  const localBusy = ref(false);
+  const localMessage = ref("");
+  const transferBusy = computed(() => localBusy.value || fileExport.pendingCount > 0);
+  const exportBlocked = computed(() => transferBusy.value || fileExport.workspaceChanging);
+  const transferMessage = computed({
+    get: () => fileExport.pendingCount
+      ? t("files.transfer.exporting", { count: fileExport.pendingCount })
+      : fileExport.message || localMessage.value || (fileExport.workspaceChanging ? t("files.transfer.waitForWorkspace") : ""),
+    set(value: string) {
+      fileExport.message = "";
+      localMessage.value = value;
+    },
+  });
   const folderLoadFailed = ref(false);
   const folderOptions = computed(() => [
     { label: t("files.folder.all"), value: "/" },
@@ -91,7 +158,7 @@ export function useFileTransfers(blocked: () => boolean) {
   function retire(): void {
     owner++;
     folderRead++;
-    transferBusy.value = false;
+    localBusy.value = false;
     transferMessage.value = "";
     folderLoadFailed.value = false;
     folderName.value = null;
@@ -120,21 +187,28 @@ export function useFileTransfers(blocked: () => boolean) {
     }
   }, { immediate: true });
 
+  function canRun(context: Operation): boolean {
+    return !transferBusy.value && !blocked() && (!movePlan.value || context === "move");
+  }
+
   async function run(
     operation: (current: () => boolean) => Promise<void>,
-    context: Operation = "transfer",
+    context: Exclude<Operation, "export"> = "transfer",
   ): Promise<void> {
-    if (transferBusy.value || blocked() || (movePlan.value && context !== "move")) return;
+    if (!canRun(context)) return;
     const epoch = owner;
-    const feedback = { createFolder: folderFailure, rename: renameError, transfer: transferMessage, move: moveError }[context];
-    transferBusy.value = true;
+    const feedback = {
+      createFolder: folderFailure, rename: renameError,
+      transfer: transferMessage, move: moveError,
+    }[context];
+    localBusy.value = true;
     feedback.value = "";
     try {
       await operation(() => epoch === owner);
     } catch (error) {
       if (epoch === owner) feedback.value = transferError(error, context);
     } finally {
-      if (epoch === owner) transferBusy.value = false;
+      if (epoch === owner) localBusy.value = false;
     }
   }
 
@@ -341,6 +415,12 @@ export function useFileTransfers(blocked: () => boolean) {
     const handles = action === "paste" ? [] : entry && !store.selectedHandles.includes(entry.entryHandle)
       ? [entry.entryHandle] : [...store.selectedHandles];
     if (action !== "paste" && !handles.length) return;
+    if (action === "export") {
+      if (!canRun(action) || handles.length > MAX_TRANSFER_FILES) return;
+      localMessage.value = "";
+      void fileExport.submit(handles, folder.value);
+      return;
+    }
     // A replacement during an export must retire an older cut before run's busy
     // guard. Once organize has been sent, keep its receipt and don't queue input.
     const waiting = pendingCut ?? (transferBusy.value ? cutEntries.value : null);
@@ -403,7 +483,7 @@ export function useFileTransfers(blocked: () => boolean) {
     browsingFolder, folder, folderReload, folderName, folderFeedback, invalidFolderName,
     folderOptions, folderLoadFailed, createFolder,
     renameTarget, renameError, canRename, startRename, renameFile,
-    cutEntries, transferBusy, transferMessage, transfer, openWith,
+    cutEntries, transferBusy, exportBlocked, transferMessage, transfer, openWith,
     movePlan, moveError, recheck, reviewMove, confirmMove, invalidateMove, clearCut,
   };
 }
