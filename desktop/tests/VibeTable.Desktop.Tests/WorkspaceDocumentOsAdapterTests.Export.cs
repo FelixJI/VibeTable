@@ -294,6 +294,60 @@ public sealed partial class WorkspaceDocumentOsAdapterTests
         Assert.AreEqual(WorkspaceId, WorkspaceLayout.ReadManifest(layout.SelectedRoot).WorkspaceId);
     }
 
+    [TestMethod]
+    [DataRow("REPORT~1/last.txt", "Reports Archive/first.txt", "exportFolders")]
+    [DataRow("REPORT~1.TXT", "Reports Archive.txt", "exportFolders")]
+    [DataRow("REPORT~1", "Reports Archive/notes.txt", "exportFolders")]
+    [DataRow("sub/REPORT~1/last.txt", "sub/Reports Archive/PROJEC~1.TXT", "exportFolders")]
+    [DataRow("A/REPORT~1.TXT", "B/Reports Archive.txt", "export")]
+    public async Task LiteralShortNamesSurviveBothSelectionOrders(string literal, string longer, string action)
+    {
+        using var directory = new TemporaryDirectory();
+        string root = Path.Combine(directory.Path, "workspace");
+        using var handler = new RecordingHandler(_ => throw new AssertFailedException("No metadata writes."));
+        using var gateway = Gateway(handler);
+        var binding = new WorkspaceDocumentBinding(WorkspaceId, 7, false, root, gateway, []);
+        var store = new DocumentCapabilityStore();
+        // This order lets both names coexist even when the volume generates aliases.
+        string[] names = [literal, longer];
+        string[] sources = names.Select(name => WorkspaceDocumentOsAdapter.ResolveWorkspacePath(root, name)).ToArray();
+        for (int i = 0; i < sources.Length; ++i)
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(sources[i])!);
+            File.WriteAllText(sources[i], $"original {i}");
+        }
+
+        foreach (bool longFirst in new[] { false, true })
+        {
+            string destination = Directory.CreateDirectory(
+                Path.Combine(directory.Path, longFirst ? "long-first" : "short-first")).FullName;
+            var picker = new RecordingPicker { Selected = destination };
+            using var adapter = new WorkspaceDocumentOsAdapter(
+                () => binding, store, new NoopActions(), new NoopPreview(), picker);
+            var sink = new FakeWebReplySink();
+            var controller = new DocumentBrowseRequestController(sink);
+            controller.SetWorkspace(adapter);
+            string[] handles = names.Select(name =>
+                store.Issue(WorkspaceId, 7, Guid.NewGuid(), name, RevisionId, ["dragOut"])).ToArray();
+            if (longFirst) Array.Reverse(handles);
+            await controller.DispatchAsync(Request("document.transferRequested", "export-literal",
+                JsonSerializer.Serialize(new { action, handles })));
+
+            string[] expected = names.Select(name => action == "export" ? Path.GetFileName(name) : name).ToArray();
+            string[] actual = Directory.GetFiles(destination, "*", SearchOption.AllDirectories)
+                .Select(file => Path.GetRelativePath(destination, file).Replace('\\', '/')).ToArray();
+            var reply = sink.Replies.Single();
+            Assert.AreEqual("document.actionCompleted", reply.Type,
+                $"longFirst={longFirst}, delivered: {string.Join(", ", actual)}, {JsonSerializer.Serialize(reply.Payload)}");
+            CollectionAssert.AreEquivalent(expected, actual);
+            for (int i = 0; i < names.Length; ++i)
+            {
+                Assert.AreEqual($"original {i}", File.ReadAllText(Path.Combine(destination, expected[i])));
+                Assert.AreEqual($"original {i}", File.ReadAllText(sources[i]));
+            }
+        }
+    }
+
     // Exercise another Windows name for the same directory without creating a drive mapping.
     private static string VolumePath(string path)
     {

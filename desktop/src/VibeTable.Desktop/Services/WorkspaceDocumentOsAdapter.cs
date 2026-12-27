@@ -305,11 +305,14 @@ public sealed class WorkspaceDocumentOsAdapter : IWorkspaceDocumentCommands, IDi
                 throw ExportOccupied();
         }
 
+        var ordered = plan.OrderByDescending(
+            item => WorkspaceExportBoundary.ShortNamePriority(item.Relative), StringComparer.Ordinal).ToArray();
+
         // A target can still arrive after preflight. Never overwrite or remove
         // files in the user's folder, including copies already handed off.
         try
         {
-            foreach (var (source, target, relative) in plan)
+            foreach (var (source, target, relative) in ordered)
             {
                 ValidateExportDirectory(binding, directory);
                 string currentDirectory = boundary.Check(directory);

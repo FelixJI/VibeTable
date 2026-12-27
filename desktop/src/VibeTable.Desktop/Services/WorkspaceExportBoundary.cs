@@ -92,6 +92,29 @@ internal sealed class WorkspaceExportBoundary(WorkspaceDocumentBinding binding)
         return name.ToString().TrimEnd(Path.DirectorySeparatorChar);
     }
 
+    // Creating a long name can make Windows reserve a sibling like REPORT~1.
+    // Rank literal short names first at each depth, ancestors before leaves.
+    // Equal keys keep the original order, including every ordinary selection.
+    public static string ShortNamePriority(string relative)
+    {
+        if (!relative.Contains('~')) return string.Empty;
+        string[] parts = relative.Split(Path.DirectorySeparatorChar);
+        var priority = new char[parts.Length];
+        for (int i = 0; i < parts.Length; ++i)
+        {
+            priority[i] = '0';
+            if (!parts[i].Contains('~')) continue;
+            if (CheckNameLegalDOS8Dot3W(parts[i], IntPtr.Zero, 0, out int spaces, out int legal) == 0)
+                throw Unavailable();
+            if (legal != 0 && spaces == 0) priority[i] = '1';
+        }
+        return new string(priority).TrimEnd('0');
+    }
+
+    [DllImport("kernel32.dll", ExactSpelling = true, CharSet = CharSet.Unicode)]
+    private static extern int CheckNameLegalDOS8Dot3W(
+        string name, IntPtr oemName, uint size, out int hasSpaces, out int isLegal);
+
     private static DocumentFileOperationException Unavailable() => new(
         "无法核对实际目录，请选择其他导出目录。", "DOCUMENT_EXPORT_CONFLICT");
 
