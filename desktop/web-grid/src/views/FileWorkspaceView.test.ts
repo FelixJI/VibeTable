@@ -1586,6 +1586,33 @@ describe("FileWorkspaceView", () => {
     },
   );
 
+  it.each(["x", "c"])("a large transfer replaces a cut directly from the review button (%s)", async key => {
+    const { wrapper, store, shortcut, transfer, selectBatch } = await largeFileSelection();
+    try {
+      store.selectAt(1);
+      await shortcut("x");
+      await flushPromises();
+      await selectBatch();
+      let finish!: (result: { count: number }) => void;
+      transfer.mockReturnValueOnce(new Promise<{ count: number }>(resolve => { finish = resolve; }));
+      const review = wrapper.get<HTMLButtonElement>('[data-testid="file-move-review"]').element;
+      review.focus();
+      review.click();
+      await flushPromises();
+      expect(transfer.mock.calls.at(-1)?.[1]).toEqual({ action: "checkCut", handles: [] });
+      expect(document.activeElement?.matches(":disabled")).toBe(false);
+      const event = new KeyboardEvent("keydown", { key, ctrlKey: true, bubbles: true, cancelable: true });
+      document.activeElement!.dispatchEvent(event);
+      finish({ count: 1 });
+      await flushPromises();
+      expect(event.defaultPrevented).toBe(true);
+      expect(document.querySelector('[data-testid="file-move-dialog"]')).toBeNull();
+      expect(wrapper.find('[data-testid="file-move-review"]').exists()).toBe(false);
+      expect(wrapper.text()).toContain("重新剪切");
+      expect(transfer).toHaveBeenCalledTimes(2);
+    } finally { wrapper.unmount(); }
+  });
+
   it("a large transfer waits for renewed handles and resets the range anchor", async () => {
     const { wrapper, store, items, transfer, selectBatch } = await largeFileSelection();
     try {

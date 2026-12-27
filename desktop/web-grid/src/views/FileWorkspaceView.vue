@@ -397,22 +397,20 @@ const {
   browsingFolder, folder, folderReload, folderName, folderFeedback, invalidFolderName,
   folderOptions, folderLoadFailed, createFolder,
   renameTarget, renameError, canRename, startRename, renameFile,
-  cutEntries, transferBusy, transferMessage, transfer: requestTransfer, openWith,
+  cutEntries, transferBusy, transferMessage, transfer, openWith,
   movePlan, moveError, recheck, reviewMove, confirmMove, invalidateMove, clearCut,
 } = useFileTransfers(() => locatingMaterial.value || store.renewingGrants);
 if (listSettings) browsingFolder.value = listSettings.folder;
 
-function transfer(action: Transfer, entry?: DocumentEntry): void {
-  // WebView2 blurs disabled buttons. Keep subsequent shortcuts inside this
-  // file view when the command disables its button or closes a floating menu.
+// A busy transfer disables the whole selection toolbar, including Review.
+// Move focus synchronously, before WebView2 blurs its disabled button.
+watch(transferBusy, busy => {
   const active = document.activeElement;
   const status = selectionStatus.value;
-  if ((active instanceof HTMLButtonElement && status?.parentElement?.contains(active))
-    || (entry && active === document.body)) {
-    status?.focus({ preventScroll: true });
+  if (busy && active instanceof HTMLButtonElement && status?.parentElement?.contains(active)) {
+    status.focus({ preventScroll: true });
   }
-  requestTransfer(action, entry);
-}
+}, { flush: "sync" });
 
 function browserSettings(): FileListSettings {
   return {
@@ -509,6 +507,7 @@ function onAction(action: DocumentMenuAction, entry: DocumentEntry): void {
     if (!session.writable) transferMessage.value = t("files.rename.readOnly");
     else if (canRename(entry)) startRename(entry);
   } else if (action === "copy" || action === "cut" || action === "paste" || action === "export") {
+    if (document.activeElement === document.body) selectionStatus.value?.focus({ preventScroll: true });
     transfer(action, entry);
   } else if (action === "preview" && !entry.capabilities.includes("preview") && entry.capabilities.includes("inlinePreview")) {
     detailTarget.value = { entryHandle: entry.entryHandle, mode: "inline" };
