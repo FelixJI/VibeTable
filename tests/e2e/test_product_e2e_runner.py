@@ -4232,8 +4232,154 @@ def test_s11_only_allows_native_rejection_in_controlled_ci(monkeypatch: pytest.M
         {"buttonId": "plugin-confirm-approve"},
         {"stage": "approved"},
         {"hwnd": 1},
+        {"requestId": ""},
+        {"requestId": "x" * 129},
     ):
         assert not runner._allows_s11_native_rejection(request | changes)
+
+
+@pytest.mark.parametrize(
+    ("case", "failure"),
+    [
+        ("queued", "pickup-expired"),
+        ("unlink", "pickup-expired"),
+        ("foreground", "foreground-expired"),
+        ("uia", "uia-timeout"),
+        ("late", "observation-expired"),
+        ("prepare-input", "input-expired"),
+        ("background", "target-changed"),
+        ("obscured", "target-changed"),
+        ("foreign", "target-changed"),
+        ("resume", "unauthorized"),
+        ("normal", None),
+    ],
+)
+def test_s11_rejection_uses_one_publication_deadline(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str, failure: str | None
+) -> None:
+    from unittest.mock import Mock
+
+    from tests.e2e import plugin_application_native as native
+
+    request = {
+        "requestId": "native-plugin-1234567890123-abc",
+        "action": "click",
+        "buttonId": "plugin-confirm-reject",
+        "stage": "rejected",
+    }
+    slot = tmp_path / "plugin-native-request.json"
+    slot.write_text(json.dumps(request), encoding="utf-8")
+    published = slot.stat().st_mtime
+    elapsed = 15.0 if case == "queued" else 0.04
+    clock = SimpleNamespace(
+        monotonic=lambda: elapsed, time=lambda: published + elapsed, sleep=lambda seconds: None
+    )
+    monkeypatch.setattr(runner, "time", clock)
+    monkeypatch.setattr(native, "time", clock)
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    monkeypatch.setenv("CI", "true")
+    unlink = Path.unlink
+
+    def consume(path: Path) -> None:
+        nonlocal elapsed
+        unlink(path)
+        if case == "unlink":
+            elapsed = 15.02
+
+    monkeypatch.setattr(Path, "unlink", consume)
+    node = Mock(returncode=0)
+    node.poll.side_effect = [None, 0]
+    node.communicate.return_value = ("", "")
+    monkeypatch.setattr(runner.subprocess, "Popen", lambda *args, **kwargs: node)
+    button = {
+        "id": request["buttonId"],
+        "pid": 12,
+        "enabled": True,
+        "x": 10,
+        "y": 20,
+        "width": 30,
+        "height": 40,
+    }
+    observed = {"pid": 12, "hwnd": 14, "buttons": [button]}
+    timeouts = []
+    foreground_limits = []
+
+    def foreground(hwnd, pid, *, settle_deadline=None):
+        nonlocal elapsed
+        assert (hwnd, pid) == (14, 12)
+        foreground_limits.append(settle_deadline)
+        if case == "foreground":
+            elapsed = 15.02
+
+    def observe(command, *, timeout, **kwargs):
+        nonlocal elapsed
+        timeouts.append(timeout)
+        if case == "uia":
+            raise subprocess.TimeoutExpired(
+                command,
+                timeout,
+                output=b"PRIVATE_STDOUT",
+                stderr=b"UIA_STAGE plugin-tree begin elapsedMs=10\nPRIVATE_STDERR",
+            )
+        # A fresh 15 s at pickup would still allow a click at 15,020 ms.
+        elapsed = 15.02 if case == "late" else 14.99
+        return SimpleNamespace(stdout=json.dumps(observed))
+
+    def metrics(index):
+        nonlocal elapsed
+        if case == "prepare-input":
+            elapsed = 15.02
+        return 0 if index in {76, 77} else 100
+
+    send = Mock(return_value=3)
+    window = SimpleNamespace(
+        windows=lambda: [
+            {"pid": 12, "hwnd": 13, "visible": True, "title": "VibeTable"},
+            {"pid": 12, "hwnd": 14, "visible": True, "title": "VibeTable 插件确认"},
+        ],
+        foreground=foreground,
+        foreground_observation={},
+        owner=lambda hwnd: 999 if timeouts and case == "foreign" else 12,
+        win32_owner=lambda hwnd: 13 if hwnd == 14 else 0,
+        user32=SimpleNamespace(
+            SendInput=send,
+            GetSystemMetrics=metrics,
+            GetForegroundWindow=lambda: 99 if case == "background" else 14,
+        ),
+        _root_at=lambda x, y: 99 if case == "obscured" else 14,
+        close=lambda: None,
+    )
+    monkeypatch.setattr(native.subprocess, "run", observe)
+    prepare = Mock()
+    monkeypatch.setattr(runner, "_prepare_native_uia_observer", prepare)
+    monkeypatch.setattr(runner, "_DocumentNativeWindows", lambda: window)
+    phase = "resume" if case == "resume" else "seed"
+    runner._run_node_runner_guarded(
+        ["node", "--scenario", "11-plugin-mutation", "--persistent-phase", phase],
+        scenario_dir=tmp_path,
+        local_data=tmp_path,
+        host_scope=SimpleNamespace(root=SimpleNamespace(pid=12)),
+    )
+    assert not slot.exists()
+    result = json.loads((tmp_path / "plugin-native-result.json").read_text(encoding="utf-8"))
+    assert result["requestId"] == request["requestId"]
+    if failure:
+        send.assert_not_called()
+        assert result["status"] == "failed"
+        assert result["error"] == failure
+        assert "PRIVATE" not in json.dumps(result)
+    else:
+        send.assert_called_once()
+        assert result["status"] == "completed"
+        assert result["input"] == "SendInput"
+    if case in {"queued", "unlink", "resume"}:
+        prepare.assert_not_called()
+        assert foreground_limits == []
+    else:
+        assert foreground_limits == [pytest.approx(15)]
+        assert timeouts == ([] if case == "foreground" else [pytest.approx(14.96)])
+    if case == "uia":
+        assert result["uiaStage"] == "plugin-tree begin"
 
 
 def test_plugin_invalid_upgrade_is_recorded_as_an_expected_bridge_failure() -> None:

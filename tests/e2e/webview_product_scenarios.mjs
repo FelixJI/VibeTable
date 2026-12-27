@@ -13101,6 +13101,7 @@ async function main() {
         : scenarios[args.scenario];
     if (implementation) {
       const runtime = {
+        scenario: args.scenario,
         evidenceDir,
         controlsDir: path.resolve(args["controls-dir"]),
         pythonExecutable: args["python-executable"],
