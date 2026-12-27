@@ -505,6 +505,55 @@ func TestWatcherRescanStillAutosavesTrueExternalChanges(t *testing.T) {
 	}
 }
 
+func TestWatcherDoesNotTreatMissingRootAsEmptyScan(t *testing.T) {
+	f, root, _ := raceSetup(t)
+	seam := &raceSeam{}
+	watcher := raceWatcher(t, f, root, seam)
+	rev := raceSaveFormal(t, f, testDocumentOne, "saved")
+	head := f.service.Root()
+	for _, name := range []string{"a.txt", "zz-oversize.bin", ""} {
+		if err := os.Remove(filepath.Join(root, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := watcher.Rescan(t.Context()); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("lost files root should fail the scan: %v", err)
+	}
+	doc, err := f.service.Inspect(testDocumentOne)
+	if err != nil || f.service.Root() != head || doc.EffectiveRevisionID != rev.RevisionID || len(seam.events) != 0 {
+		t.Fatalf("missing root changed history or emitted per-file observations: %v %v", err, seam.events)
+	}
+}
+
+func TestObservationMustNotRemoveAnActiveLeaf(t *testing.T) {
+	f, root, _ := raceSetup(t)
+	rev := raceSaveFormal(t, f, testDocumentOne, "saved")
+	doc, err := f.service.Inspect(testDocumentOne)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := f.service.materializer
+	err = m.prepareLeaves(t.Context(), writecoordinator.WriteIntent{}, map[string]Document{rev.DocumentID: doc}, nil, observeFile)
+	if !errors.Is(err, ErrStateCorrupt) {
+		t.Fatalf("an observation prepared removal: %v", err)
+	}
+	if _, err := os.Lstat(m.journalPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("unexpected journal after a rejected observation: %v", err)
+	}
+	assertMaterializedContent(t, root, doc.RelativePath, "saved")
+}
+
+func TestRepairCannotUseAnInvalidPathOrAFileAsAParent(t *testing.T) {
+	f, root, _ := raceSetup(t)
+	raceSaveFormal(t, f, testDocumentOne, "keep")
+	for _, relative := range []string{"../a.txt", "a.txt/extra.txt"} {
+		if _, err := f.service.materializer.planLeaf(relative, materializedLeaf{}, true); !errors.Is(err, ErrUnsafeFilePath) {
+			t.Errorf("unsafe repair %q: %v", relative, err)
+		}
+	}
+	assertMaterializedContent(t, root, "a.txt", "keep")
+}
+
 func TestConfirmedPublicationConflictPreservesExternalFiles(t *testing.T) {
 	ctx := t.Context()
 	f, root, _ := raceSetup(t)
