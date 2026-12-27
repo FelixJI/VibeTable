@@ -397,7 +397,7 @@ const {
   browsingFolder, folder, folderReload, folderName, folderFeedback, invalidFolderName,
   folderOptions, folderLoadFailed, createFolder,
   renameTarget, renameError, canRename, startRename, renameFile,
-  cutEntries, transferBusy, transferMessage, transfer, openWith,
+  cutEntries, transferBusy, exportBlocked, transferMessage, transfer, openWith,
   movePlan, moveError, recheck, reviewMove, confirmMove, invalidateMove, clearCut,
 } = useFileTransfers(() => locatingMaterial.value || store.renewingGrants);
 if (listSettings) browsingFolder.value = listSettings.folder;
@@ -797,7 +797,7 @@ watch(
       <NButton v-if="session.fileHistoryEnabled" size="tiny" :disabled="!session.writable || transferBusy || !selectedCount || overTransferLimit" @click="transfer('cut')">{{ t("files.transfer.cut") }}</NButton>
       <NButton size="tiny" :disabled="transferBusy || !selectedCount || overTransferLimit" @click="transfer('copy')">{{ t("files.transfer.copy") }}</NButton>
       <NButton size="tiny" :disabled="transferBusy" @click="transfer('paste')">{{ t("files.transfer.paste") }}</NButton>
-      <NButton size="tiny" :disabled="transferBusy || !selectedCount || overTransferLimit" @click="transfer('export')">{{ t("files.transfer.export") }}</NButton>
+      <NButton size="tiny" :disabled="exportBlocked || !selectedCount || overTransferLimit" @click="transfer('export')">{{ t("files.transfer.export") }}</NButton>
       <div v-if="overTransferLimit" class="transfer-limit">
         <span role="status">{{ t("files.transfer.limit", { limit: MAX_TRANSFER_FILES, excess: selectedCount - MAX_TRANSFER_FILES }) }}</span>
         <NButton data-testid="file-first-batch" size="tiny" secondary type="primary"
@@ -953,7 +953,7 @@ watch(
     </div>
 
     <DocumentContextMenu v-if="menu" :entry="menu.entry" :x="menu.x" :y="menu.y"
-      :can-rename="!locatingFile && canRename(menu.entry)"
+      :can-rename="!locatingFile && canRename(menu.entry)" :export-blocked="exportBlocked"
       :over-transfer-limit="overTransferLimit && store.selectedHandles.includes(menu.entry.entryHandle)"
       @action="(action, entry) => menu && onAction(action, entry)" @close="menu = null" />
     <DocumentMoveDialog v-if="movePlan" :plan="movePlan" :busy="transferBusy" :blocked="store.renewingGrants"

@@ -227,6 +227,7 @@ export const messages: Record<string, string> = {
   "files.transfer.exportSourceUnavailable": "原件不可用或访问权限已变化。请刷新列表后重新选择文件。",
   "files.transfer.exportInterrupted": "导出中断，部分文件可能已写入。请先核对目标文件夹。",
   "files.transfer.exportUnknown": "无法确认导出结果，请先核对目标文件夹。",
+  "files.transfer.waitForWorkspace": "当前工作区操作完成后可以导出。",
   "files.transfer.waitBeforeLeaving": "正在导出 {count} 个文件，完成后再关闭或切换工作区。",
   "files.transfer.exporting": "正在导出 {count} 个文件…",
   "files.transfer.exportDone": "已导出 {count} 个文件",

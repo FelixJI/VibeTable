@@ -662,6 +662,37 @@ describe("FileWorkspaceView", () => {
     } finally { second.unmount(); }
   });
 
+  it("holds exports while a package may switch workspace, including a menu opened beforehand", async () => {
+    const { wrapper, store, items, button, transfer } = await largeFileSelection();
+    const protection = useWorkspaceProtectionStore();
+    try {
+      store.selectAt(0);
+      wrapper.getComponent({ name: "DocumentList" }).vm.$emit("context", items[0], { x: 20, y: 20 });
+      await flushPromises();
+      const menu = wrapper.getComponent(DocumentContextMenu);
+      const importing = protection.beginOperation("snapshot.import")!;
+      await flushPromises();
+      expect(button("导出到…").attributes("disabled")).toBeDefined();
+      expect(wrapper.text()).toContain("工作区操作完成后可以导出");
+      await contextMenuItem("导出到…").trigger("click");
+      await flushPromises();
+      expect(menu.emitted("action")).toBeUndefined();
+      menu.vm.$emit("action", "export", items[0]);
+      await button("导出到…").trigger("click");
+      await flushPromises();
+      expect(transfer).not.toHaveBeenCalled();
+
+      protection.finishOperation(importing, "failed");
+      const inspecting = protection.beginOperation("snapshot.inspectPackage")!;
+      await flushPromises();
+      expect(button("导出到…").attributes("disabled")).toBeUndefined();
+      await button("导出到…").trigger("click");
+      await flushPromises();
+      expect(transfer).toHaveBeenCalledTimes(1);
+      protection.finishOperation(inspecting);
+    } finally { wrapper.unmount(); }
+  });
+
   it("keeps a new session's export busy when a retired request fails", async () => {
     const { wrapper, store, button, transfer } = await largeFileSelection();
     let reject!: (e: Error) => void;

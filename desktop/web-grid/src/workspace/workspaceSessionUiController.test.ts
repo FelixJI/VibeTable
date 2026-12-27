@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { createHostBridge } from "@/bridge/hostBridge";
 import { useFileExportStore } from "@/composables/useFileTransfers";
+import type { WorkspaceV2UiAction } from "@/services/workspaceV2UiPort";
 import { setHostBridgeForTesting } from "@/services/bridgeContext";
 import { useDocumentWorkspaceStore } from "@/stores/documentWorkspaceStore";
 import { useWorkspaceProtectionStore } from "@/stores/workspaceProtectionStore";
@@ -73,6 +74,45 @@ describe("workspaceSessionUiController", () => {
       bridge.stop();
       setHostBridgeForTesting(null);
     }
+  });
+
+  const switchingActions: WorkspaceV2UiAction[] = [
+    { method: "snapshot.import", params: {
+      planId: "restore", targetMode: "newWorkspace", credential: null, targetWorkspaceId: null,
+    } },
+    { method: "snapshot.openAsNewWorkspace", params: { snapshotId: "source" } },
+    { method: "snapshot.applyRestore", params: { planId: "replace", confirmed: true } },
+    { method: "workspace.storage.apply", params: { planId: "relocate", confirmation: "Workspace" } },
+    { method: "repository.applyKeyRotation", params: { planId: "rotate", confirmed: true, targetMode: "protected" } },
+  ];
+
+  it.each(switchingActions)("waits for file export before $method without owning its transition", async action => {
+    const session = useWorkspaceSessionStore();
+    session.configureCapabilities(["workspace.session.v2"]);
+    const failSwitch = vi.spyOn(session, "failSwitch");
+    const protection = useWorkspaceProtectionStore();
+    const request = vi.fn().mockResolvedValueOnce({}).mockRejectedValue(Error("request rejected"));
+    const canLeaveWorkspace = vi.fn().mockReturnValue(false);
+    const controller = createWorkspaceSessionUiController({
+      session, protection, canLeaveWorkspace, documents: useDocumentWorkspaceStore(), showCenter: ref(false),
+      request, errorMessage: () => "request rejected", initializeConsumers: vi.fn(),
+    });
+
+    await expect(controller.execute({ method: "snapshot.inspectPackage", params: {
+      pathGrant: "host-picker://snapshot-import", credential: null,
+    } })).resolves.toBe(true);
+    expect(canLeaveWorkspace).not.toHaveBeenCalled();
+    await expect(controller.execute(action)).resolves.toBe(false);
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(protection.operationError).toBeNull();
+
+    canLeaveWorkspace.mockReturnValue(true);
+    await expect(controller.execute(action)).resolves.toBe(false);
+    expect(request).toHaveBeenLastCalledWith(action);
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(protection.operationError).toBe("request rejected");
+    expect(failSwitch).not.toHaveBeenCalled();
+    expect(session.isTransitioning).toBe(false);
   });
 
   it.each(["success", "failure"] as const)("关闭在请求发出前退役读取并按结果结算：%s", async (outcome) => {

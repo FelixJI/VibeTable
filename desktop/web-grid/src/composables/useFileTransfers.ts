@@ -6,7 +6,9 @@ import { t } from "@/i18n";
 import { useHostBridge } from "@/services/bridgeContext";
 import { requestWorkspaceV2UiAction } from "@/services/workspaceV2UiPort";
 import { useDocumentWorkspaceStore, type DocumentEntry } from "@/stores/documentWorkspaceStore";
+import { useWorkspaceProtectionStore } from "@/stores/workspaceProtectionStore";
 import { useWorkspaceSessionStore } from "@/stores/workspaceSessionStore";
+import { mayEndWorkspaceSession } from "@/workspace/workspaceSessionUiController";
 
 // DocumentBrowseRequestController.TransferAsync accepts at most 500 handles per request.
 export const MAX_TRANSFER_FILES = 500;
@@ -77,6 +79,9 @@ function transferCount(value: unknown): number {
 // status for this session, never the selection, handles or clipboard state.
 export const useFileExportStore = defineStore("fileExport", () => {
   const session = useWorkspaceSessionStore();
+  const protection = useWorkspaceProtectionStore();
+  const workspaceChanging = computed(() =>
+    session.isTransitioning || mayEndWorkspaceSession(protection.busyOperation));
   const pendingCount = ref(0);
   const message = ref("");
   let generation = 0;
@@ -87,7 +92,7 @@ export const useFileExportStore = defineStore("fileExport", () => {
   }, { flush: "sync" });
 
   async function submit(handles: string[], folder: string): Promise<void> {
-    if (pendingCount.value || !handles.length) return;
+    if (workspaceChanging.value || pendingCount.value || !handles.length) return;
     const request = ++generation;
     pendingCount.value = handles.length;
     message.value = "";
@@ -105,7 +110,7 @@ export const useFileExportStore = defineStore("fileExport", () => {
     }
   }
 
-  return { pendingCount, message, submit };
+  return { pendingCount, workspaceChanging, message, submit };
 });
 
 export function useFileTransfers(blocked: () => boolean) {
@@ -132,10 +137,11 @@ export function useFileTransfers(blocked: () => boolean) {
   const localBusy = ref(false);
   const localMessage = ref("");
   const transferBusy = computed(() => localBusy.value || fileExport.pendingCount > 0);
+  const exportBlocked = computed(() => transferBusy.value || fileExport.workspaceChanging);
   const transferMessage = computed({
     get: () => fileExport.pendingCount
       ? t("files.transfer.exporting", { count: fileExport.pendingCount })
-      : fileExport.message || localMessage.value,
+      : fileExport.message || localMessage.value || (fileExport.workspaceChanging ? t("files.transfer.waitForWorkspace") : ""),
     set(value: string) {
       fileExport.message = "";
       localMessage.value = value;
@@ -477,7 +483,7 @@ export function useFileTransfers(blocked: () => boolean) {
     browsingFolder, folder, folderReload, folderName, folderFeedback, invalidFolderName,
     folderOptions, folderLoadFailed, createFolder,
     renameTarget, renameError, canRename, startRename, renameFile,
-    cutEntries, transferBusy, transferMessage, transfer, openWith,
+    cutEntries, transferBusy, exportBlocked, transferMessage, transfer, openWith,
     movePlan, moveError, recheck, reviewMove, confirmMove, invalidateMove, clearCut,
   };
 }
