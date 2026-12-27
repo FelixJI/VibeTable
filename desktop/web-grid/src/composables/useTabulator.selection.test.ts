@@ -128,6 +128,39 @@ it.each([
   }
 });
 
+it("repaints and publishes only the surviving cell when Down collapses two ranges at the last row", async () => {
+  const { change, chooseB, grid, host } = await mountLeases(leases);
+  await chooseB();
+  const cell = host.querySelectorAll<HTMLElement>('.tabulator-cell[tabulator-field="notes"]')[2]!;
+  for (const type of ["pointerdown", "mousedown", "mouseup", "click"]) {
+    cell.dispatchEvent(new MouseEvent(type, { bubbles: true, ctrlKey: true }));
+  }
+  const selected = () => Array.from(host.querySelectorAll(".tabulator-cell.tabulator-range-selected"));
+  const holder = host.querySelector<HTMLElement>(".tabulator-tableholder")!;
+  const press = async (key: string, keyCode: number) => {
+    for (const type of ["keydown", "keyup"]) {
+      holder.dispatchEvent(new KeyboardEvent(type, { key, keyCode, bubbles: true, cancelable: true }));
+    }
+    await flushPromises();
+  };
+  await vi.waitFor(() => expect(grid.value!.getRanges()).toHaveLength(2));
+  await flushPromises();
+  expect(selected()).toHaveLength(2);
+  change.mockClear();
+
+  await press("ArrowDown", 40);
+  const ranges = grid.value!.getRanges();
+  expect(ranges).toHaveLength(1);
+  expect(ranges[0]!.getRows().map(row => row.getData().rowKey)).toEqual(["lease-c"]);
+  expect(ranges[0]!.getColumns().map(column => column.getField())).toEqual(["notes"]);
+  expect.soft(selected()).toEqual([cell]);
+  expect.soft(change).toHaveBeenLastCalledWith({ rowKeys: ["lease-c"], fields: ["notes"] });
+
+  await press("ArrowUp", 38);
+  expect(selected()).toEqual([host.querySelectorAll('.tabulator-cell[tabulator-field="notes"]')[1]]);
+  expect(change).toHaveBeenLastCalledWith({ rowKeys: ["lease-b"], fields: ["notes"] });
+});
+
 it("does not treat an uninitialized range as a right-click selection on the first column", async () => {
   const { grid, host, clearUserRange } = await mountLeases([entry]);
   clearUserRange();
