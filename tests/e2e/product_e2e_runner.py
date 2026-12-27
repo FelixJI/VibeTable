@@ -2262,6 +2262,8 @@ def _allows_s11_native_rejection(request: Mapping[str, Any]) -> bool:
     return (
         os.environ.get("GITHUB_ACTIONS") == "true"
         and os.environ.get("CI") == "true"
+        and isinstance(request.get("requestId"), str)
+        and 1 <= len(request["requestId"]) <= 128
         and request
         == {
             "requestId": request.get("requestId"),
@@ -2286,6 +2288,10 @@ def _run_node_runner_guarded(
     storage_request = scenario_dir / "storage-proof-request.json"
     storage_result = scenario_dir / "storage-proof-result.json"
     process_network_path = scenario_dir / "process-network-observations.json"
+    scenario = command[command.index("--scenario") + 1] if "--scenario" in command else ""
+    # Until an empty slot is observed the request could have been published
+    # as early as Node startup. Wall-clock corrections must never grant time.
+    s11_not_before = time.monotonic() if scenario == "11-plugin-mutation" else 0.0
     node_process = subprocess.Popen(
         command,
         cwd=ROOT,
@@ -2312,7 +2318,6 @@ def _run_node_runner_guarded(
         "errors": [],
     }
     next_network_sample = 0.0
-    scenario = command[command.index("--scenario") + 1] if "--scenario" in command else ""
     # Existing interoperability: 180s; .base terminal receipt: 180s; native
     # controls and reopen: 120s.
     timeout_seconds = 480 if scenario == "35-data-io-interoperability" else 180
@@ -2481,9 +2486,29 @@ def _run_node_runner_guarded(
                 )
         plugin_native_path = scenario_dir / "plugin-native-request.json"
         plugin_native_request = _read_json(plugin_native_path)
+        if scenario == "11-plugin-mutation" and plugin_native_request is None:
+            checked_at = time.monotonic()
+            try:
+                plugin_native_path.stat()
+            except FileNotFoundError:
+                s11_not_before = checked_at
+            except OSError:
+                # A sharing violation is not evidence of an empty slot.
+                # Retain the earlier (more conservative) input deadline.
+                pass
         if plugin_native_request is not None:
             native_id = plugin_native_request.get("requestId")
             if isinstance(native_id, str) and native_id not in handled_plugin_native_ids:
+                input_deadline = deadline
+                if scenario == "11-plugin-mutation":
+                    # The temporary file is closed before Node publishes it by rename.
+                    # Anchor once before consuming the slot so unlink also costs time.
+                    published = plugin_native_path.stat().st_mtime
+                    now = time.monotonic()
+                    age = time.time() - published
+                    input_deadline = min(
+                        deadline, s11_not_before + 15, now + (15 - age if age >= 0 else 0)
+                    )
                 plugin_native_path.unlink()
                 handled_plugin_native_ids.add(native_id)
                 if "--scenario" not in command or command[command.index("--scenario") + 1] not in {
@@ -2509,14 +2534,25 @@ def _run_node_runner_guarded(
                         "status": "failed",
                         "error": "native plugin scenario not authorized",
                     }
-                elif scenario == "11-plugin-mutation" and not _allows_s11_native_rejection(
-                    plugin_native_request
-                ):
-                    native_result = {
-                        "requestId": native_id,
-                        "status": "failed",
-                        "error": "scenario 11 only allows owned native rejection in controlled GitHub CI",
-                    }
+                elif scenario == "11-plugin-mutation":
+                    from tests.e2e.plugin_application_native import handle_s11_native_rejection
+
+                    if (
+                        "--persistent-phase" in command
+                        and command[command.index("--persistent-phase") + 1] == "seed"
+                    ):
+                        native_result = handle_s11_native_rejection(
+                            plugin_native_request,
+                            host_pid=host_scope.root.pid,
+                            evidence=scenario_dir,
+                            deadline=input_deadline,
+                        )
+                    else:
+                        native_result = {
+                            "requestId": native_id,
+                            "status": "failed",
+                            "error": "unauthorized",
+                        }
                 elif scenario != "52-plugin-capability-services" and str(
                     plugin_native_request.get("buttonId", "")
                 ).startswith("plugin-service-"):
@@ -2546,6 +2582,9 @@ def _run_node_runner_guarded(
                     native_result = handle_plugin_native_request(
                         plugin_native_request, host_pid=host_scope.root.pid, evidence=scenario_dir
                     )
+                if scenario == "11-plugin-mutation":
+                    # The next rejection cannot be issued until this one returns.
+                    s11_not_before = time.monotonic()
                 _write_json_atomic(scenario_dir / "plugin-native-result.json", native_result)
         if process_network is not None and time.monotonic() >= next_network_sample:
             _record_process_network(host_scope, process_network)

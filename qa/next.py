@@ -1385,6 +1385,81 @@ def _is_confined_to_run_root(path: Path, run_source: Path) -> bool:
     return not (run_source.is_symlink() or run_source.is_junction())
 
 
+def _persist_s11_rejection(source: Path, destination: Path, run_source: Path) -> None:
+    """Only keep the synthetic receipt, even if a failed observer left extra diagnostics."""
+    if (
+        source.is_symlink()
+        or not _is_confined_to_run_root(source, run_source)
+        or not source.is_file()
+    ):
+        return
+    if source.stat().st_size > 4096:
+        return
+    try:
+        receipt = json.loads(source.read_text(encoding="utf-8"))
+    except ValueError, RecursionError:
+        return
+    if not isinstance(receipt, dict):
+        return
+    request_id = receipt.get("requestId")
+    if not isinstance(request_id, str) or not re.fullmatch(
+        r"native-plugin-[0-9]{13}-[a-f0-9]{1,16}", request_id
+    ):
+        return
+    # A seed rejects twice. When the second receipt times out, the first
+    # response can still be in the shared slot. Bind any late evidence to the
+    # request named by the caller, without archiving extra request files.
+    caller = destination.with_name("11-plugin-mutation-result.json")
+    if caller.is_file():
+        try:
+            report = json.loads(caller.read_text(encoding="utf-8"))
+        except OSError, ValueError, RecursionError:
+            return
+        if not isinstance(report, dict):
+            return
+        error = report.get("error")
+        if (
+            isinstance(error, dict)
+            and error.get("code") == "S11_NATIVE_RECEIPT_TIMEOUT"
+            and error.get("requestId") != request_id
+        ):
+            return
+    result = {"requestId": request_id}
+    status = receipt.get("status")
+    reason = receipt.get("error")
+    if status == "completed" and receipt.get("input") == "SendInput":
+        result.update(status="completed", input="SendInput")
+    elif (
+        status == "failed"
+        and isinstance(reason, str)
+        and reason
+        in {
+            "unauthorized",
+            "pickup-expired",
+            "foreground-expired",
+            "foreground-failed",
+            "observation-expired",
+            "target-changed",
+            "uia-timeout",
+            "uia-failed",
+            "input-expired",
+            "input-failed",
+        }
+    ):
+        result.update(status="failed", error=reason)
+        stage = receipt.get("uiaStage")
+        if (
+            reason in {"uia-timeout", "uia-failed"}
+            and isinstance(stage, str)
+            and re.fullmatch(r"plugin-(?:root|tree|capture|serialize) (?:begin|end)", stage)
+        ):
+            result["uiaStage"] = stage
+    else:
+        return
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    destination.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
+
+
 def _persist_s35_audit_drain_measurements(run_source: Path, destination: Path) -> frozenset[str]:
     """Archive bounded S35 audit-drain measurements from the log whitelist.
 
@@ -2034,6 +2109,12 @@ def persist_product_e2e_evidence(
                         f"{scenario_id}.png",
                     ):
                         _copy_if_file(phase_run / filename, retained / filename)
+                    if scenario_id == "11-plugin-mutation" and phase == "seed":
+                        _persist_s11_rejection(
+                            phase_run / "plugin-native-result.json",
+                            retained / "plugin-native-result.json",
+                            run_source,
+                        )
                     if scenario_id == "54-plugin-models":
                         for filename in (
                             "model-native-combos.json",

@@ -81,13 +81,22 @@ export async function nativePluginInput(runtime, action, buttonId, stage, origin
   const target = path.join(runtime.evidenceDir, "plugin-native-request.json");
   await fs.writeFile(`${target}.tmp`, JSON.stringify({ requestId, action, buttonId, stage, origin }));
   await fs.rename(`${target}.tmp`, target);
-  const deadline = Date.now() + (origin ? 18000 : 15000);
-  while (Date.now() < deadline) {
+  const rejection = runtime.scenario === "11-plugin-mutation" && action === "click"
+    && buttonId === "plugin-confirm-reject" && stage === "rejected" && !origin;
+  // Only S11 waits beyond the 15 s input limit. _write_json_atomic can spend
+  // 1,450 ms on Windows sharing conflicts. Leave one more poll to read it.
+  const now = rejection ? () => performance.now() : Date.now;
+  const deadline = now() + (rejection ? 15000 + 1450 + 50 : origin ? 18000 : 15000);
+  while (now() < deadline) {
     const result = await fs.readFile(path.join(runtime.evidenceDir, "plugin-native-result.json"), "utf8")
       .then(JSON.parse).catch(error => { if (error.code === "ENOENT") return null; throw error; });
+    if (rejection && now() >= deadline) break;
     if (result?.requestId === requestId) return result;
     await new Promise(resolve => setTimeout(resolve, 50));
   }
+  if (rejection) throw Object.assign(new Error(`S11 native rejection receipt deadline for ${requestId}`), {
+    code: "S11_NATIVE_RECEIPT_TIMEOUT", requestId,
+  });
   throw new Error("owned native plugin input deadline");
 }
 

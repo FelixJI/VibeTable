@@ -1921,6 +1921,81 @@ def test_product_e2e_failure_evidence_retains_host_restart_phases(
     assert not list(destination.rglob("seed-state.json"))
 
 
+@pytest.mark.parametrize(
+    ("error", "stage"), [("pickup-expired", None), ("uia-timeout", "plugin-tree begin")]
+)
+def test_failed_s11_archives_only_bounded_seed_rejection(
+    tmp_path: Path, error: str, stage: str | None
+) -> None:
+    run = tmp_path / "source" / "20261226T010000Z"
+    run.mkdir(parents=True)
+    scenario = "11-plugin-mutation"
+    other = "33-host-grid-presentation"
+    report = {
+        "status": "failed",
+        "scenarios": [{"scenario": name, "status": "failed"} for name in (scenario, other)],
+    }
+    (run / "product-e2e-report.json").write_text(json.dumps(report), encoding="utf-8")
+    expected = {"requestId": "native-plugin-1234567890123-abc", "status": "failed", "error": error}
+    if stage:
+        expected["uiaStage"] = stage
+    source = {**expected, "stderr": "PRIVATE", "stdout": "PRIVATE", "screenshot": "PRIVATE"}
+    for name, phase in ((scenario, "seed"), (scenario, "resume"), (other, "seed")):
+        folder = run / name / phase / "20261226T010101Z"
+        folder.mkdir(parents=True)
+        (folder / "plugin-native-result.json").write_text(json.dumps(source), encoding="utf-8")
+        for filename in ("plugin-native-observation.json", "plugin-native-request.json", "unknown"):
+            (folder / filename).write_text("PRIVATE", encoding="utf-8")
+    destination = next_gate.persist_product_e2e_evidence(run.parent, tmp_path / "destination")
+    assert destination is not None
+    retained = destination / scenario / "seed" / "20261226T010101Z" / "plugin-native-result.json"
+    assert json.loads(retained.read_text(encoding="utf-8")) == expected
+    assert {p for p in destination.rglob("*") if p.is_file()} == {
+        destination / "product-e2e-report.json",
+        retained,
+    }
+
+
+@pytest.mark.parametrize(
+    "receipt_id", ["PRIVATE", "native-plugin-1234567890123-abc", "native-plugin-1234567890124-def"]
+)
+def test_s11_delivery_timeout_only_keeps_its_own_receipt(tmp_path: Path, receipt_id: str) -> None:
+    run = tmp_path / "source" / "20261226T010000Z"
+    scenario = "11-plugin-mutation"
+    seed = run / scenario / "seed" / "20261226T010101Z"
+    seed.mkdir(parents=True)
+    report = {"status": "failed", "scenarios": [{"scenario": scenario, "status": "failed"}]}
+    (run / "product-e2e-report.json").write_text(json.dumps(report), encoding="utf-8")
+    current = "native-plugin-1234567890124-def"
+    node = {
+        "status": "failed",
+        "error": {
+            "code": "S11_NATIVE_RECEIPT_TIMEOUT",
+            "requestId": current,
+        },
+    }
+    (seed / f"{scenario}-result.json").write_text(json.dumps(node), encoding="utf-8")
+    # The second rejection can time out with the first rejection's completed
+    # receipt still on disk. A late receipt for this request is useful evidence.
+    receipt = (
+        {"requestId": receipt_id, "status": "failed", "error": "uia-timeout"}
+        if receipt_id == "PRIVATE"
+        else {"requestId": receipt_id, "status": "completed", "input": "SendInput"}
+    )
+    (seed / "plugin-native-result.json").write_text(json.dumps(receipt), encoding="utf-8")
+    destination = next_gate.persist_product_e2e_evidence(run.parent, tmp_path / "destination")
+    assert destination is not None
+    retained = destination / seed.relative_to(run)
+    result = retained / f"{scenario}-result.json"
+    assert json.loads(result.read_text(encoding="utf-8")) == node
+    if receipt_id == current:
+        proof = retained / "plugin-native-result.json"
+        assert json.loads(proof.read_text(encoding="utf-8")) == receipt
+        assert set(retained.iterdir()) == {result, proof}
+    else:
+        assert list(retained.iterdir()) == [result]
+
+
 def test_product_e2e_failure_evidence_retains_replica_host_phases(tmp_path: Path) -> None:
     source_root = tmp_path / "source"
     run_root = source_root / "20260910T091449Z"
