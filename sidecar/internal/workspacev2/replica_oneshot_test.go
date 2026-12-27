@@ -13,7 +13,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/pocketbase/pocketbase"
+	"github.com/pocketbase/pocketbase/core"
+	_ "github.com/pocketbase/pocketbase/migrations"
 	"github.com/vibetable/vibetable/sidecar/internal/auditledger"
 	contractsv2 "github.com/vibetable/vibetable/sidecar/internal/contracts/v2"
 	"github.com/vibetable/vibetable/sidecar/internal/filehistory"
@@ -22,7 +23,7 @@ import (
 	"github.com/vibetable/vibetable/sidecar/internal/snapshot"
 	"github.com/vibetable/vibetable/sidecar/internal/startup"
 	"github.com/vibetable/vibetable/sidecar/internal/writecoordinator"
-	"github.com/vibetable/vibetable/sidecar/migrations"
+	_ "github.com/vibetable/vibetable/sidecar/migrations"
 	_ "modernc.org/sqlite"
 )
 
@@ -544,14 +545,15 @@ func TestReplicaOneShotInitializeVerifyRecoverRoundTrip(t *testing.T) {
 	activity := createWorkspace(t, testWorkspaceID)
 	setReplicaOneShotManifestMirrored(t, activity)
 	dataDir := filepath.Join(activity, ".vibetable", "data")
-	app := pocketbase.NewWithConfig(pocketbase.Config{
-		DefaultDataDir:  dataDir,
-		HideStartBanner: true,
-	})
-	migrations.Register(app)
+	// Only seed the two sets of migrations registered above. The CLI launcher
+	// also starts a background dependency check that can log during teardown.
+	app := core.NewBaseApp(core.BaseAppConfig{DataDir: dataDir})
 	if err := app.Bootstrap(); err != nil {
 		t.Fatal(err)
 	}
+	// As in PocketBase's test app, keep asynchronous auxiliary log writes
+	// from racing ResetBootstrapState on this short-lived fixture.
+	app.Settings().Logs.MaxDays = 0
 	bootstrapOpen := true
 	t.Cleanup(func() {
 		if bootstrapOpen {
