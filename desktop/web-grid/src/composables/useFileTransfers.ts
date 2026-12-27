@@ -1,4 +1,5 @@
 import { computed, onBeforeUnmount, ref, shallowRef, watch } from "vue";
+import { defineStore } from "pinia";
 import { parseFileFolders, type FileMoveEntry } from "@/contracts/workspaceV2Bridge";
 import { basenameOf, targetPath } from "@/components/files/fileNames";
 import { t } from "@/i18n";
@@ -72,6 +73,41 @@ function transferCount(value: unknown): number {
   return value.count;
 }
 
+// The native picker and copy can outlive the files page. Keep only their
+// status for this session, never the selection, handles or clipboard state.
+const useFileExportStore = defineStore("fileExport", () => {
+  const session = useWorkspaceSessionStore();
+  const pendingCount = ref(0);
+  const message = ref("");
+  let generation = 0;
+  watch([() => session.activeWorkspaceId, () => session.sessionEpoch], () => {
+    generation++;
+    pendingCount.value = 0;
+    message.value = "";
+  }, { flush: "sync" });
+
+  async function submit(handles: string[], folder: string): Promise<void> {
+    if (pendingCount.value || !handles.length) return;
+    const request = ++generation;
+    pendingCount.value = handles.length;
+    message.value = "";
+    try {
+      const result = await useHostBridge().request("document.transferRequested", { action: "export", handles, folder });
+      if (request !== generation) return;
+      const count = transferCount(result);
+      if (count) message.value = count === handles.length
+        ? t("files.transfer.exportDone", { count })
+        : t("files.transfer.exportUnknown");
+    } catch (error) {
+      if (request === generation) message.value = transferError(error, "export");
+    } finally {
+      if (request === generation) pendingCount.value = 0;
+    }
+  }
+
+  return { pendingCount, message, submit };
+});
+
 export function useFileTransfers(blocked: () => boolean) {
   const session = useWorkspaceSessionStore();
   const store = useDocumentWorkspaceStore();
@@ -92,8 +128,19 @@ export function useFileTransfers(blocked: () => boolean) {
   const recheck = ref(0);
   let pendingCut: readonly FileMoveEntry[] | null = null;
   let submittedMove: { entries: readonly FileMoveEntry[]; replaced: boolean } | null = null;
-  const transferBusy = ref(false);
-  const transferMessage = ref("");
+  const fileExport = useFileExportStore();
+  const localBusy = ref(false);
+  const localMessage = ref("");
+  const transferBusy = computed(() => localBusy.value || fileExport.pendingCount > 0);
+  const transferMessage = computed({
+    get: () => fileExport.pendingCount
+      ? t("files.transfer.exporting", { count: fileExport.pendingCount })
+      : fileExport.message || localMessage.value,
+    set(value: string) {
+      fileExport.message = "";
+      localMessage.value = value;
+    },
+  });
   const folderLoadFailed = ref(false);
   const folderOptions = computed(() => [
     { label: t("files.folder.all"), value: "/" },
@@ -105,7 +152,7 @@ export function useFileTransfers(blocked: () => boolean) {
   function retire(): void {
     owner++;
     folderRead++;
-    transferBusy.value = false;
+    localBusy.value = false;
     transferMessage.value = "";
     folderLoadFailed.value = false;
     folderName.value = null;
@@ -134,24 +181,28 @@ export function useFileTransfers(blocked: () => boolean) {
     }
   }, { immediate: true });
 
+  function canRun(context: Operation): boolean {
+    return !transferBusy.value && !blocked() && (!movePlan.value || context === "move");
+  }
+
   async function run(
     operation: (current: () => boolean) => Promise<void>,
-    context: Operation = "transfer",
+    context: Exclude<Operation, "export"> = "transfer",
   ): Promise<void> {
-    if (transferBusy.value || blocked() || (movePlan.value && context !== "move")) return;
+    if (!canRun(context)) return;
     const epoch = owner;
     const feedback = {
       createFolder: folderFailure, rename: renameError,
-      transfer: transferMessage, export: transferMessage, move: moveError,
+      transfer: transferMessage, move: moveError,
     }[context];
-    transferBusy.value = true;
+    localBusy.value = true;
     feedback.value = "";
     try {
       await operation(() => epoch === owner);
     } catch (error) {
       if (epoch === owner) feedback.value = transferError(error, context);
     } finally {
-      if (epoch === owner) transferBusy.value = false;
+      if (epoch === owner) localBusy.value = false;
     }
   }
 
@@ -358,6 +409,12 @@ export function useFileTransfers(blocked: () => boolean) {
     const handles = action === "paste" ? [] : entry && !store.selectedHandles.includes(entry.entryHandle)
       ? [entry.entryHandle] : [...store.selectedHandles];
     if (action !== "paste" && !handles.length) return;
+    if (action === "export") {
+      if (!canRun(action) || handles.length > MAX_TRANSFER_FILES) return;
+      localMessage.value = "";
+      void fileExport.submit(handles, folder.value);
+      return;
+    }
     // A replacement during an export must retire an older cut before run's busy
     // guard. Once organize has been sent, keep its receipt and don't queue input.
     const waiting = pendingCut ?? (transferBusy.value ? cutEntries.value : null);
@@ -406,12 +463,8 @@ export function useFileTransfers(blocked: () => boolean) {
       const result = await bridge.request("document.transferRequested", { action, handles, folder: destination });
       if (!current()) return;
       const count = transferCount(result);
-      if (action === "export" && count > 0 && count !== handles.length) {
-        transferMessage.value = t("files.transfer.exportUnknown");
-        return;
-      }
       if (count) transferMessage.value = t(`files.transfer.${action}Done`, { count });
-    }, action === "export" ? "export" : "transfer");
+    });
   }
 
   function openWith(entryHandle: string): void {

@@ -227,6 +227,7 @@ export const messages: Record<string, string> = {
   "files.transfer.exportSourceUnavailable": "A source file is unavailable or access has changed. Refresh the list and select the files again.",
   "files.transfer.exportInterrupted": "Export stopped. Some files may have been copied. Check the destination folder before trying again.",
   "files.transfer.exportUnknown": "Could not confirm the export. Check the destination folder before trying again.",
+  "files.transfer.exporting": "Exporting {count} file(s)…",
   "files.transfer.exportDone": "Exported {count} file(s)",
   "files.history.syncing": "The version changed. Comparison will be available when the file list is up to date.",
   "files.transfer.cut": "Cut",
