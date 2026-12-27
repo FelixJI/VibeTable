@@ -297,7 +297,7 @@ export function createWorkspaceV2HostAdapter(bridge: HostBridge): {
     } else if (method === "fileHistory.listPendingChanges") {
       protection.setPendingFileChanges(result.changes);
     } else if (method === "fileHistory.queryDocuments") {
-      protection.setDocuments(result.documents);
+      if (action?.purpose !== "pendingCandidates") protection.setDocuments(result.documents);
     } else if (method === "fileHistory.applyPendingChange") {
       protection.removePendingFileChange(result.changeId);
       void port.request({ method: "fileHistory.listPendingChanges", params: {} });

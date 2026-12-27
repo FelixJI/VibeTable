@@ -268,6 +268,8 @@ export type WorkspaceV2UiAction<M extends WorkspaceV2RpcMethod = WorkspaceV2RpcM
   readonly [K in M]: {
     readonly method: K;
     readonly params: WorkspaceV2RpcParams[K];
+    // Local UI projection only. Never sent to the host as an RPC parameter.
+    readonly purpose?: K extends "fileHistory.queryDocuments" ? "pendingCandidates" : never;
   };
 }[M];
 

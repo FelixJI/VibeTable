@@ -307,6 +307,34 @@ describe("workspace v2 production host adapter", () => {
     expect(sequences[1]).toBeGreaterThan(sequences[0]);
   });
 
+  it("keeps pending candidate reads local without suppressing regular catalog updates", async () => {
+    const fake = fakeBridge();
+    const { port } = createWorkspaceV2HostAdapter(fake.bridge);
+    const session = useWorkspaceSessionStore();
+    session.configureCapabilities(bootstrap().capabilities);
+    session.applySession(bootstrap().session);
+    const protection = useWorkspaceProtectionStore();
+    const catalog = [{
+      contractVersion: "2.0", documentId: NEW_SNAPSHOT_ID,
+      relativePath: "已关联/收据.json", displayName: "收据.json", extension: "json",
+      mimeType: "application/json", sizeBytes: 47, status: "active", formalVersion: 1,
+      effectiveRevisionId: WORKSPACE_ID, effectiveRevisionCreatedAt: "2026-07-28T08:00:00Z",
+    }] as const;
+    protection.setDocuments(catalog);
+    const action = {
+      method: "fileHistory.queryDocuments",
+      params: {
+        logic: "and", filters: [{ field: "documentId", operator: "in", value: [SNAPSHOT_ID] }],
+        sort: [], limit: 1, cursor: null,
+      },
+    } as const;
+    await expect(port.request({ ...action, purpose: "pendingCandidates" })).resolves.toMatchObject({ documents: [] });
+    expect(fake.request.mock.calls[0]![1]).not.toHaveProperty("purpose");
+    expect(protection.documents).toEqual(catalog);
+    await port.request(action);
+    expect(protection.documents).toEqual([]);
+  });
+
   it("sends complete document query params for hydration, legacy and filtered requests", async () => {
     const fake = fakeBridge();
     const { port } = createWorkspaceV2HostAdapter(fake.bridge);
