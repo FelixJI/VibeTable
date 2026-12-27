@@ -295,6 +295,66 @@ public sealed partial class WorkspaceDocumentOsAdapterTests
     }
 
     [TestMethod]
+    [DataRow("REPORT~1", "Reports Archive/last.txt", "exportFolders", false)]
+    [DataRow("REPORT~1/copy", "Reports Archive/last.txt", "exportFolders", false)]
+    [DataRow("sub/REPORT~1", "sub/Reports Archive/last.txt", "exportFolders", false)]
+    [DataRow("REPORT~1.TXT", "Reports Archive.txt", "export", false)]
+    [DataRow("REPORT~1", "B/last.txt", "exportFolders", true)]
+    [DataRow("REPORT~1", "Existing delivery/last.txt", "exportFolders", true)]
+    [DataRow("other/REPORT~1", "Reports Archive/last.txt", "exportFolders", true)]
+    public async Task MissingReplicaKeepsItsShortName(string replica, string second, string action, bool allowed)
+    {
+        using var directory = new TemporaryDirectory();
+        var layout = WorkspaceLayout.Create(Path.Combine(directory.Path, "mirror"), "Test mirror",
+            WorkspaceStorageMode.Mirrored, WorkspaceEncryptionMode.Convenient,
+            Path.Combine(directory.Path, "activity"), WorkspaceId);
+        string root = layout.ActivityRoot;
+        string dest = Directory.CreateDirectory(Path.Combine(directory.Path, "handover")).FullName;
+        Directory.CreateDirectory(Path.Combine(dest, "Existing delivery"));
+        string missing = Path.Combine(dest, replica);
+        string[] names = ["A/first.txt", second];
+        string[] sources = names.Select(name => WorkspaceDocumentOsAdapter.ResolveWorkspacePath(root, name)).ToArray();
+        for (int i = 0; i < names.Length; ++i)
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(sources[i])!);
+            File.WriteAllText(sources[i], $"original {i}");
+        }
+
+        using var handler = new RecordingHandler(_ => throw new AssertFailedException("No metadata writes."));
+        using var gateway = Gateway(handler);
+        var binding = new WorkspaceDocumentBinding(WorkspaceId, 7, false, root, gateway, []) { ReplicaRoot = missing };
+        var store = new DocumentCapabilityStore();
+        string[] handles = names.Select(name =>
+            store.Issue(WorkspaceId, 7, Guid.NewGuid(), name, RevisionId, ["dragOut"])).ToArray();
+        var picker = new RecordingPicker { Selected = VolumePath(dest) };
+        using var adapter = new WorkspaceDocumentOsAdapter(
+            () => binding, store, new NoopActions(), new NoopPreview(), picker);
+        var sink = new FakeWebReplySink();
+        var controller = new DocumentBrowseRequestController(sink);
+        controller.SetWorkspace(adapter);
+        var before = Directory.GetFileSystemEntries(dest, "*", SearchOption.AllDirectories);
+        await controller.DispatchAsync(Request("document.transferRequested", "short-replica",
+            JsonSerializer.Serialize(new { action, handles })));
+
+        var reply = sink.Replies.Single();
+        Assert.IsFalse(Directory.Exists(missing) || File.Exists(missing), $"Occupied {replica} during {action}");
+        if (allowed)
+        {
+            Assert.AreEqual("document.actionCompleted", reply.Type);
+            for (int i = 0; i < names.Length; ++i)
+                Assert.AreEqual($"original {i}", File.ReadAllText(Path.Combine(dest, names[i])));
+        }
+        else
+        {
+            CollectionAssert.AreEquivalent(before, Directory.GetFileSystemEntries(dest, "*", SearchOption.AllDirectories));
+            Assert.AreEqual("operation.failed", reply.Type);
+            Assert.AreEqual("DOCUMENT_EXPORT_CONFLICT", JsonSerializer.SerializeToElement(reply.Payload).GetProperty("code").GetString());
+        }
+        for (int i = 0; i < names.Length; ++i)
+            Assert.AreEqual($"original {i}", File.ReadAllText(sources[i]));
+    }
+
+    [TestMethod]
     [DataRow("REPORT~1/last.txt", "Reports Archive/first.txt", "exportFolders")]
     [DataRow("REPORT~1.TXT", "Reports Archive.txt", "exportFolders")]
     [DataRow("REPORT~1", "Reports Archive/notes.txt", "exportFolders")]

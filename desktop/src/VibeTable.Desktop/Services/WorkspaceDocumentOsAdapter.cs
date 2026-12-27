@@ -300,7 +300,7 @@ public sealed class WorkspaceDocumentOsAdapter : IWorkspaceDocumentCommands, IDi
         // Check every destination before creating even the first subfolder.
         foreach (var item in plan)
         {
-            CheckExportParents(boundary, directory, item.Relative, create: false);
+            CheckExportParents(boundary, directory, openedDirectory, item.Relative, create: false);
             if (ExportAttributes(item.Target) is not null)
                 throw ExportOccupied();
         }
@@ -317,9 +317,9 @@ public sealed class WorkspaceDocumentOsAdapter : IWorkspaceDocumentCommands, IDi
                 ValidateExportDirectory(binding, directory);
                 string currentDirectory = boundary.Check(directory);
                 boundary.CheckTarget(currentDirectory, relative);
-                if (keepFolders)
-                    CheckExportParents(boundary, directory, relative, create: true);
+                string parent = CheckExportParents(boundary, directory, currentDirectory, relative, create: true);
                 File.Copy(source, target, overwrite: false);
+                boundary.CheckCreated(parent);
             }
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or DocumentFileOperationException)
@@ -329,29 +329,34 @@ public sealed class WorkspaceDocumentOsAdapter : IWorkspaceDocumentCommands, IDi
         }
     }
 
-    private static void CheckExportParents(WorkspaceExportBoundary boundary, string directory, string relative, bool create)
+    private static string CheckExportParents(
+        WorkspaceExportBoundary boundary, string directory, string opened, string relative, bool create)
     {
         // Normalizing the combined target may already expand a DOS short name.
         // Preserve each original segment for comparison with the opened folder.
-        string? folders = Path.GetDirectoryName(relative);
-        if (string.IsNullOrEmpty(folders)) return;
+        string[] parts = relative.Split(Path.DirectorySeparatorChar);
         string parent = directory;
-        foreach (string segment in folders.Split(Path.DirectorySeparatorChar))
+        for (int i = 0; i < parts.Length - 1; ++i)
         {
+            string segment = parts[i];
             parent = Path.Combine(parent, segment);
             FileAttributes? attributes = ExportAttributes(parent);
             if (attributes is null)
             {
-                if (!create) return;
+                boundary.CheckNewNames(opened, parts, i);
+                if (!create) return opened;
                 Directory.CreateDirectory(parent);
+                boundary.CheckCreated(opened);
                 attributes = File.GetAttributes(parent);
             }
             if (attributes.Value.HasFlag(FileAttributes.ReparsePoint))
                 throw new DocumentFileOperationException(
                     "导出目录包含链接，请选择其他文件夹。", "DOCUMENT_EXPORT_CONFLICT");
             if (!attributes.Value.HasFlag(FileAttributes.Directory)) throw ExportOccupied();
-            boundary.Check(parent, segment);
+            opened = boundary.Check(parent, segment);
         }
+        boundary.CheckNewNames(opened, parts, parts.Length - 1);
+        return opened;
     }
 
     private static FileAttributes? ExportAttributes(string path)

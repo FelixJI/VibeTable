@@ -11,7 +11,8 @@ namespace VibeTable.Desktop.Services;
 internal sealed class WorkspaceExportBoundary(WorkspaceDocumentBinding binding)
 {
     private readonly string _active = DirectoryName(binding.Root);
-    private readonly string? _replica = binding.ReplicaRoot is null
+    private readonly string? _registeredReplica = binding.ReplicaRoot;
+    private readonly (string Name, int ExistingLength)? _replica = binding.ReplicaRoot is null
         ? null : ReplicaName(binding.ReplicaRoot);
 
     public string Check(string directory, string? expectedSegment = null)
@@ -32,10 +33,42 @@ internal sealed class WorkspaceExportBoundary(WorkspaceDocumentBinding binding)
     private void CheckName(string name, bool file = false)
     {
         // A file occupying a missing ancestor would also prevent recovery.
-        if (Contains(_active, name) || (_replica is not null &&
-            (Contains(_replica, name) || (file && Contains(name, _replica)))))
+        if (Contains(_active, name) || (_replica is { } replica &&
+            (Contains(replica.Name, name) || (file && Contains(name, replica.Name)))))
             throw new DocumentFileOperationException(
                 "请选择工作区以外的导出目录。", "DOCUMENT_EXPORT_CONFLICT");
+    }
+
+    // A new long name can take a missing replica's name as its 8.3 alias.
+    // The volume chooses the alias. Check only siblings that we would create,
+    // never pre-existing delivery directories or unrelated subtrees.
+    public void CheckNewNames(string parent, string[] parts, int start)
+    {
+        if (MissingBelow(parent) is not { } missing) return;
+        string[] reserved = missing.Split(Path.DirectorySeparatorChar);
+        for (int i = 0; i < reserved.Length && start + i < parts.Length; ++i)
+        {
+            string proposed = parts[start + i];
+            if (string.Equals(reserved[i], proposed, StringComparison.OrdinalIgnoreCase)) continue;
+            if (reserved[i].Contains('~') && IsShortName(reserved[i]) && !IsShortName(proposed))
+                throw new DocumentFileOperationException(
+                    "新名称可能占用暂缺的工作区目录，请选择其他导出目录。", "DOCUMENT_EXPORT_CONFLICT");
+            return;
+        }
+    }
+
+    private string? MissingBelow(string parent) =>
+        _replica is { } replica && parent.Length >= replica.ExistingLength &&
+        parent.Length < replica.Name.Length && Contains(parent, replica.Name)
+            ? replica.Name[(parent.Length + 1)..] : null;
+
+    // Not all volumes use tilde aliases. If creating a sibling unexpectedly
+    // changes what the registered path resolves to, stop before continuing.
+    public void CheckCreated(string parent)
+    {
+        if (_registeredReplica is not null && MissingBelow(parent) is not null &&
+            !string.Equals(_replica?.Name, ReplicaName(_registeredReplica)?.Name, StringComparison.OrdinalIgnoreCase))
+            throw Unavailable();
     }
 
     // NT names are for comparison only. Do not pass them back to Path.GetFullPath.
@@ -46,14 +79,14 @@ internal sealed class WorkspaceExportBoundary(WorkspaceDocumentBinding binding)
     // A registered replica can be temporarily missing even on an accessible
     // volume. Resolve its nearest existing ancestor, then restore the suffix
     // for comparison, without creating or reading any workspace contents.
-    private static string? ReplicaName(string replica)
+    private static (string Name, int ExistingLength)? ReplicaName(string replica)
     {
         string path = Path.TrimEndingDirectorySeparator(replica);
         string missing = "";
         while (true)
         {
             string? name = TryDirectoryName(path, out int error);
-            if (name is not null) return name + missing;
+            if (name is not null) return (name + missing, name.Length);
             // An unavailable volume/share has no accessible ancestor to resolve.
             // Keep the registered path check; avoid probing it at every depth.
             if (error is 15 or 21 or 53 or 67 or 1167) return null;
@@ -103,12 +136,16 @@ internal sealed class WorkspaceExportBoundary(WorkspaceDocumentBinding binding)
         for (int i = 0; i < parts.Length; ++i)
         {
             priority[i] = '0';
-            if (!parts[i].Contains('~')) continue;
-            if (CheckNameLegalDOS8Dot3W(parts[i], IntPtr.Zero, 0, out int spaces, out int legal) == 0)
-                throw Unavailable();
-            if (legal != 0 && spaces == 0) priority[i] = '1';
+            if (parts[i].Contains('~') && IsShortName(parts[i])) priority[i] = '1';
         }
         return new string(priority).TrimEnd('0');
+    }
+
+    private static bool IsShortName(string name)
+    {
+        if (CheckNameLegalDOS8Dot3W(name, IntPtr.Zero, 0, out int spaces, out int legal) == 0)
+            throw Unavailable();
+        return legal != 0 && spaces == 0;
     }
 
     [DllImport("kernel32.dll", ExactSpelling = true, CharSet = CharSet.Unicode)]
