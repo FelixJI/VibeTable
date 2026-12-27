@@ -45,7 +45,20 @@ type pathHistoryCursor struct {
 	At         uint64
 	AtRoot     objectrepo.ManifestID
 	// An explicit empty string resumes at a whole publication, never within a batch.
-	LastID *string
+	LastID      *string
+	BatchOffset int
+}
+
+func (c pathHistoryCursor) validBoundary() bool {
+	if c.LastID == nil || c.BatchOffset < 0 {
+		return false
+	}
+	if c.BatchOffset == 0 {
+		return c.At > 0 && *c.LastID == ""
+	}
+	// A page may contain the end of a newer publication. Only the
+	// newest publication is certain to start at the top of a page.
+	return validUUID(*c.LastID) && (c.At > 0 || c.BatchOffset%pathHistoryPageSize == 0)
 }
 
 const (
@@ -95,9 +108,8 @@ func (service *Service) PathHistory(ctx context.Context, req PathHistoryRequest)
 		data, err := base64.RawURLEncoding.DecodeString(req.Cursor)
 		var after pathHistoryCursor
 		if err != nil || decodeStrict(data, &after) != nil || after.Keyword != needle || after.DocumentID != target ||
-			after.AtRoot == "" || after.At >= after.Revision || after.LastID == nil ||
-			after.At == 0 && (after.AtRoot != after.Root || *after.LastID == "") ||
-			*after.LastID != "" && !validUUID(*after.LastID) {
+			after.AtRoot == "" || after.At >= after.Revision || after.At == 0 && after.AtRoot != after.Root ||
+			!after.validBoundary() {
 			return PathHistoryResult{}, ErrDocumentQueryInvalid
 		}
 		if after.Root != root || after.Revision != revision {
@@ -309,6 +321,7 @@ func (r *pathHistoryReader) read(ctx context.Context, states map[string]pathStat
 		earlierLocations(states)
 		r.index += advanced
 		*r.cursor.LastID = ""
+		r.cursor.BatchOffset = 0
 	}
 	return nil
 }
@@ -334,14 +347,13 @@ func (r *pathHistoryReader) capture(after, before map[string]pathState, result *
 		}
 	}
 	sort.Strings(ids)
-	if last := *r.cursor.LastID; last != "" {
-		// Only a split batch has a last item. It must still be a match
-		// with a successor. The first batch starts on a full page.
-		i := sort.SearchStrings(ids, last)
-		if i+1 >= len(ids) || ids[i] != last || r.cursor.At == 0 && (i+1)%pathHistoryPageSize != 0 {
+	if offset := r.cursor.BatchOffset; offset > 0 {
+		// Rebuild the same match order from the two already loaded roots.
+		// A different matching ID must not silently skip the next record.
+		if offset >= len(ids) || ids[offset-1] != *r.cursor.LastID {
 			return ErrDocumentQueryInvalid
 		}
-		ids = ids[i+1:]
+		ids = ids[offset:]
 	}
 	for _, id := range ids {
 		if len(result.Items) == pathHistoryPageSize {
@@ -361,6 +373,7 @@ func (r *pathHistoryReader) capture(after, before map[string]pathState, result *
 			PreviousPath: before[id].path, NextPath: nextPath, ChangeKind: kind, ChangedAt: r.chain[r.index].at,
 		})
 		*r.cursor.LastID = id
+		r.cursor.BatchOffset++
 	}
 	return nil
 }
