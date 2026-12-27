@@ -42,7 +42,8 @@ for (const outcome of ["completed", "failed", "stale", "missing", "read-overrun"
       assert.equal(reads, 1);
     } else {
       await assert.rejects(result, error =>
-        error.code === "S11_NATIVE_RECEIPT_TIMEOUT" && error.message.includes(request.requestId));
+        error.code === "S11_NATIVE_RECEIPT_TIMEOUT" && error.requestId === request.requestId
+          && error.message.includes(request.requestId));
       if (outcome !== "read-overrun") assert.ok(now >= 16500 && now <= 16600);
     }
     assert.equal(publish.mock.callCount(), 1);

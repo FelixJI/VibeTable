@@ -1406,6 +1406,24 @@ def _persist_s11_rejection(source: Path, destination: Path, run_source: Path) ->
         r"native-plugin-[0-9]{13}-[a-f0-9]{1,16}", request_id
     ):
         return
+    # A seed rejects twice. When the second receipt times out, the first
+    # response can still be in the shared slot. Bind any late evidence to the
+    # request named by the caller, without archiving extra request files.
+    caller = destination.with_name("11-plugin-mutation-result.json")
+    if caller.is_file():
+        try:
+            report = json.loads(caller.read_text(encoding="utf-8"))
+        except OSError, ValueError, RecursionError:
+            return
+        if not isinstance(report, dict):
+            return
+        error = report.get("error")
+        if (
+            isinstance(error, dict)
+            and error.get("code") == "S11_NATIVE_RECEIPT_TIMEOUT"
+            and error.get("requestId") != request_id
+        ):
+            return
     result = {"requestId": request_id}
     status = receipt.get("status")
     reason = receipt.get("error")
