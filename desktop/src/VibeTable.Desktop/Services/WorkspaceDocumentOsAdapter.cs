@@ -268,15 +268,17 @@ public sealed class WorkspaceDocumentOsAdapter : IWorkspaceDocumentCommands, IDi
         }
         string? destination = await _filePicker.PickFileAsync(DocumentFilePickPurpose.ExportFolder, null, CancellationToken.None).ConfigureAwait(false);
         if (destination is null) return 0;
-        string directory = ValidateExportDirectory(binding.Root, destination);
+        string directory = ValidateExportDirectory(binding, destination);
         string[] paths = handles.Select(ResolveDragOutPath).ToArray();
-        ExportFiles(binding.Root, directory, paths, action == "exportFolders");
+        ExportFiles(binding, directory, paths, action == "exportFolders");
         return paths.Length;
     }
 
-    private static void ExportFiles(string root, string directory, string[] sources, bool keepFolders)
+    private static void ExportFiles(WorkspaceDocumentBinding binding, string directory, string[] sources, bool keepFolders)
     {
-        string files = Path.Combine(root, "files");
+        var boundary = new WorkspaceExportBoundary(binding);
+        boundary.Check(directory);
+        string files = Path.Combine(binding.Root, "files");
         var targets = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var plan = new List<(string Source, string Target)>(sources.Length);
         foreach (string source in sources)
@@ -285,7 +287,7 @@ public sealed class WorkspaceDocumentOsAdapter : IWorkspaceDocumentCommands, IDi
             string target = Path.GetFullPath(Path.Combine(directory, relative));
             // A user may pick an ancestor of the workspace. Check the expanded
             // target, even though the picker directory itself was validated.
-            if (!IsWithin(directory, target) || IsWithin(root, target))
+            if (!IsWithin(directory, target) || InWorkspace(binding, target))
                 throw new DocumentFileOperationException(
                     "请选择工作区以外的导出目录。", "DOCUMENT_EXPORT_CONFLICT");
             if (!targets.Add(target))
@@ -297,7 +299,7 @@ public sealed class WorkspaceDocumentOsAdapter : IWorkspaceDocumentCommands, IDi
         // Check every destination before creating even the first subfolder.
         foreach (var item in plan)
         {
-            CheckExportParents(directory, item.Target, create: false);
+            CheckExportParents(boundary, directory, item.Target, create: false);
             if (ExportAttributes(item.Target) is not null)
                 throw ExportOccupied();
         }
@@ -310,8 +312,9 @@ public sealed class WorkspaceDocumentOsAdapter : IWorkspaceDocumentCommands, IDi
             {
                 if (keepFolders)
                 {
-                    ValidateExportDirectory(root, directory);
-                    CheckExportParents(directory, target, create: true);
+                    ValidateExportDirectory(binding, directory);
+                    boundary.Check(directory);
+                    CheckExportParents(boundary, directory, target, create: true);
                 }
                 File.Copy(source, target, overwrite: false);
             }
@@ -323,7 +326,7 @@ public sealed class WorkspaceDocumentOsAdapter : IWorkspaceDocumentCommands, IDi
         }
     }
 
-    private static void CheckExportParents(string directory, string target, bool create)
+    private static void CheckExportParents(WorkspaceExportBoundary boundary, string directory, string target, bool create)
     {
         string relative = Path.GetRelativePath(directory, Path.GetDirectoryName(target)!);
         if (relative == ".") return;
@@ -342,14 +345,18 @@ public sealed class WorkspaceDocumentOsAdapter : IWorkspaceDocumentCommands, IDi
                 throw new DocumentFileOperationException(
                     "导出目录包含链接，请选择其他文件夹。", "DOCUMENT_EXPORT_CONFLICT");
             if (!attributes.Value.HasFlag(FileAttributes.Directory)) throw ExportOccupied();
+            boundary.Check(parent);
         }
     }
 
     private static FileAttributes? ExportAttributes(string path)
     {
-        try { return File.GetAttributes(path); }
-        catch (FileNotFoundException) { return null; }
-        catch (DirectoryNotFoundException) { return null; }
+        try
+        {
+            // A missing name is normal for every new target and most ancestors.
+            FileAttributes attributes = new FileInfo(path).Attributes;
+            return attributes == (FileAttributes)(-1) ? null : attributes;
+        }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
             throw new DocumentFileOperationException(
@@ -589,11 +596,16 @@ public sealed class WorkspaceDocumentOsAdapter : IWorkspaceDocumentCommands, IDi
             !coordinator.HasSession(sessionId))
             return DocumentDiffExportResult.Failed(sessionId, format, "stale");
         if (destination is null) return DocumentDiffExportResult.Cancelled(sessionId, format);
-        string directory = ValidateExportDirectory(binding.Root, destination);
+        string directory = ValidateExportDirectory(binding, destination);
+        new WorkspaceExportBoundary(binding).Check(directory);
         return await coordinator.ExportAsync(binding, request, directory, cancellationToken).ConfigureAwait(false);
     }
 
-    private static string ValidateExportDirectory(string workspaceRoot, string destination)
+    private static bool InWorkspace(WorkspaceDocumentBinding binding, string target)
+        => IsWithin(binding.Root, target) ||
+            (binding.ReplicaRoot is not null && IsWithin(binding.ReplicaRoot, target));
+
+    private static string ValidateExportDirectory(WorkspaceDocumentBinding binding, string destination)
     {
         if (!Path.IsPathFullyQualified(destination))
             throw new DocumentFileOperationException("导出目录不可用。", "DOCUMENT_EXPORT_CONFLICT");
@@ -604,7 +616,7 @@ public sealed class WorkspaceDocumentOsAdapter : IWorkspaceDocumentCommands, IDi
                 throw new DocumentFileOperationException(
                     "导出目录不存在或已移动，请重新选择。", "DOCUMENT_EXPORT_CONFLICT");
         }
-        if (IsWithin(workspaceRoot, directory.FullName))
+        if (InWorkspace(binding, directory.FullName))
             throw new DocumentFileOperationException(
                 "请选择工作区以外的导出目录。", "DOCUMENT_EXPORT_CONFLICT");
         return directory.FullName;
@@ -1373,7 +1385,10 @@ public sealed record WorkspaceDocumentBinding(
     bool Writable,
     string Root,
     WorkspaceV2HttpGateway Gateway,
-    IReadOnlyCollection<string> RpcMethods);
+    IReadOnlyCollection<string> RpcMethods)
+{
+    internal string? ReplicaRoot { get; init; }
+}
 
 public sealed record WorkspaceDocumentImportResult(
     Guid WorkspaceId,

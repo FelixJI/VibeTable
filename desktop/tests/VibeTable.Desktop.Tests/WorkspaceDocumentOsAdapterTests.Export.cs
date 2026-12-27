@@ -1,5 +1,7 @@
 using System.Text.Json;
+using VibeTable.Contracts;
 using VibeTable.Desktop.Services;
+using VibeTable.Infrastructure.Workspace;
 
 namespace VibeTable.Desktop.Tests;
 
@@ -170,4 +172,106 @@ public sealed partial class WorkspaceDocumentOsAdapterTests
         if (scenario == "shared") Assert.AreEqual("other", File.ReadAllText(Path.Combine(parent, "keep")));
         Assert.IsFalse(File.Exists(Path.Combine(root, "item.txt")));
     }
+
+    [TestMethod]
+    [DataRow("replica", "exportFolders")]
+    [DataRow("replica", "export")]
+    [DataRow("common parent", "exportFolders")]
+    [DataRow("volume parent", "exportFolders")]
+    [DataRow("volume activity", "export")]
+    [DataRow("volume child", "exportFolders")]
+    [DataRow("missing replica", "exportFolders")]
+    [DataRow("volume replica", "exportFolders")]
+    [DataRow("outside", "exportFolders")]
+    public async Task ExportKeepsBothMirroredRootsIntact(string location, string action)
+    {
+        using var directory = new TemporaryDirectory();
+        var layout = WorkspaceLayout.Create(Path.Combine(directory.Path, "replica"), "Test mirror",
+            WorkspaceStorageMode.Mirrored, WorkspaceEncryptionMode.Convenient,
+            Path.Combine(directory.Path, "activity"), WorkspaceId);
+        string root = layout.ActivityRoot;
+        string outside = Directory.CreateDirectory(Path.Combine(directory.Path, "activity-delivery")).FullName;
+        // An unrelated handover directory may have a similarly named backup.
+        // It is private and not needed to determine the destination.
+        string other = Directory.CreateDirectory(Path.Combine(outside, ".vibetable")).FullName;
+        string privateFile = Path.Combine(other, "workspace.json");
+        File.WriteAllText(privateFile, "unrelated");
+        using var locked = new FileStream(privateFile, FileMode.Open, FileAccess.Read, FileShare.None);
+        string[] names = ["A/first.txt", location == "volume parent" ? "activity/last.txt" : "replica/last.txt"];
+        string[] sources = names.Select(name => WorkspaceDocumentOsAdapter.ResolveWorkspacePath(root, name)).ToArray();
+        for (int i = 0; i < sources.Length; ++i)
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(sources[i])!);
+            File.WriteAllText(sources[i], $"original {i}");
+        }
+
+        using var handler = new RecordingHandler(_ => throw new AssertFailedException("No metadata writes."));
+        using var gateway = Gateway(handler);
+        var binding = new WorkspaceDocumentBinding(WorkspaceId, 7, false, root, gateway, [])
+        {
+            ReplicaRoot = location == "missing replica"
+                ? Path.Combine(directory.Path, "offline") : layout.SelectedRoot,
+        };
+        var store = new DocumentCapabilityStore();
+        string[] handles = names.Select(name =>
+            store.Issue(WorkspaceId, 7, Guid.NewGuid(), name, RevisionId, ["dragOut"])).ToArray();
+        var picker = new RecordingPicker
+        {
+            Selected = location switch
+            {
+                "outside" or "missing replica" => outside,
+                "volume child" => VolumePath(Path.Combine(root, "files")),
+                "common parent" => directory.Path,
+                "volume parent" => VolumePath(directory.Path),
+                "volume activity" => VolumePath(root),
+                "volume replica" => VolumePath(layout.SelectedRoot),
+                _ => layout.SelectedRoot,
+            },
+        };
+        using var adapter = new WorkspaceDocumentOsAdapter(
+            () => binding, store, new NoopActions(), new NoopPreview(), picker);
+        var sink = new FakeWebReplySink();
+        var controller = new DocumentBrowseRequestController(sink);
+        controller.SetWorkspace(adapter);
+        string[] before = Directory.GetFileSystemEntries(directory.Path, "*", SearchOption.AllDirectories);
+        await controller.DispatchAsync(Request("document.transferRequested", "mirror-export",
+            JsonSerializer.Serialize(new { action, handles })));
+
+        var reply = sink.Replies.Single();
+        var result = JsonSerializer.SerializeToElement(reply.Payload);
+        if (location is "outside" or "missing replica")
+        {
+            Assert.AreEqual("document.actionCompleted", reply.Type);
+            for (int i = 0; i < names.Length; ++i)
+                Assert.AreEqual($"original {i}", File.ReadAllText(Path.Combine(outside, names[i])));
+        }
+        else
+        {
+            string[] after = Directory.GetFileSystemEntries(directory.Path, "*", SearchOption.AllDirectories);
+            CollectionAssert.AreEquivalent(before, after,
+                string.Join(", ", after.Except(before).Select(path => Path.GetRelativePath(directory.Path, path))));
+            Assert.AreEqual("operation.failed", reply.Type);
+            Assert.AreEqual("DOCUMENT_EXPORT_CONFLICT", result.GetProperty("code").GetString());
+        }
+        for (int i = 0; i < sources.Length; ++i)
+            Assert.AreEqual($"original {i}", File.ReadAllText(sources[i]));
+        Assert.AreEqual(WorkspaceId, WorkspaceLayout.ReadManifest(root).WorkspaceId);
+        Assert.AreEqual(WorkspaceId, WorkspaceLayout.ReadManifest(layout.SelectedRoot).WorkspaceId);
+    }
+
+    // Exercise another Windows name for the same directory without creating a drive mapping.
+    private static string VolumePath(string path)
+    {
+        string drive = Path.GetPathRoot(path)!;
+        var volume = new System.Text.StringBuilder(64);
+        Assert.IsTrue(GetVolumeNameForVolumeMountPointW(drive, volume, (uint)volume.Capacity));
+        string alternate = Path.Combine(volume.ToString(), Path.GetRelativePath(drive, path));
+        Assert.IsTrue(Directory.Exists(alternate));
+        Assert.AreNotEqual(Path.GetPathRoot(path), Path.GetPathRoot(alternate));
+        return alternate;
+    }
+
+    [System.Runtime.InteropServices.DllImport("kernel32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode, ExactSpelling = true)]
+    private static extern bool GetVolumeNameForVolumeMountPointW(
+        string root, System.Text.StringBuilder volume, uint length);
 }
