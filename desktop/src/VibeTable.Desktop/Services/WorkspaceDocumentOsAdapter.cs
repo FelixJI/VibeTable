@@ -223,8 +223,18 @@ public sealed class WorkspaceDocumentOsAdapter : IWorkspaceDocumentCommands, IDi
         return result;
     }
 
-    public void Preview(string handle)
-        => _preview.Show(ResolveExisting(handle, "preview"));
+    public void Preview(string handle) => Preview(handle, static () => { });
+
+    internal void Preview(string handle, Action requireCurrent)
+    {
+        requireCurrent();
+        string path = ResolveExisting(handle, "preview");
+        _preview.Show(path, () =>
+        {
+            requireCurrent();
+            Resolve(handle, "preview", RequireBinding());
+        });
+    }
 
     public async Task<int> TransferAsync(string action, string[] handles, string folder, Action filePasted)
     {
