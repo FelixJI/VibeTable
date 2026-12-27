@@ -53,6 +53,7 @@ export const useWorkspaceProtectionStore = defineStore("workspace-protection-v2"
   const conflictSets = ref<readonly WorkspaceConflictSummary[]>([]);
   const fileTrees = ref<Readonly<Record<string, FileRevisionTreeProjection>>>({});
   const pendingFileChanges = ref<readonly PendingFileChange[]>([]);
+  const pendingRefresh = ref<"loading" | "failed" | null>(null);
   const documents = ref<readonly FileDocumentSummary[]>([]);
   const restorePlan = ref<RestorePlanResult | null>(null);
   const extractPlan = ref<SnapshotExtractPlan | null>(null);
@@ -82,6 +83,7 @@ export const useWorkspaceProtectionStore = defineStore("workspace-protection-v2"
     conflictSets.value = [];
     fileTrees.value = {};
     pendingFileChanges.value = [];
+    pendingRefresh.value = null;
     documents.value = [];
     restorePlan.value = null;
     extractPlan.value = null;
@@ -179,6 +181,7 @@ export const useWorkspaceProtectionStore = defineStore("workspace-protection-v2"
 
   function setPendingFileChanges(next: readonly PendingFileChange[]): void {
     pendingFileChanges.value = [...next];
+    pendingRefresh.value = null;
   }
 
   function setDocuments(next: readonly FileDocumentSummary[]): void {
@@ -255,6 +258,7 @@ export const useWorkspaceProtectionStore = defineStore("workspace-protection-v2"
     pendingConflictCount,
     fileTrees,
     pendingFileChanges,
+    pendingRefresh,
     documents,
     restorePlan,
     extractPlan,

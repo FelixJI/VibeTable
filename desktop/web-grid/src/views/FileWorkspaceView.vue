@@ -87,6 +87,18 @@ watch(() => store.previewFallback, handle => {
 const detailEntry = computed(() => store.entries.find(entry => entry.entryHandle === detailTarget.value?.entryHandle));
 const unlinkTarget = ref<DocumentEntry | null>(null);
 const pendingChangesOpen = ref(false);
+const pendingReplaced = ref(false);
+
+function applyPendingChange(action: WorkspaceV2UiAction<"fileHistory.applyPendingChange">): void {
+  if (!pendingChangesOpen.value || protection.pendingRefresh) return;
+  pendingReplaced.value = false;
+  emit("workspaceV2Action", action);
+}
+
+watch([pendingChangesOpen, () => protection.pendingRefresh], ([open, phase]) => {
+  if (!open) pendingReplaced.value = false;
+  else if (phase) pendingReplaced.value = true;
+}, { flush: "sync" });
 const dropDepth = ref(0);
 const dropActive = ref(false);
 const dropFeedback = ref(false);
@@ -1029,20 +1041,33 @@ watch(
       :auto-focus="true"
       @update:show="value => { pendingChangesOpen = value; }"
     >
-      <NAlert type="info" :show-icon="true">
-        {{ t("files.pending.hint") }}
+      <NAlert v-if="protection.pendingRefresh === 'failed'" type="error" :show-icon="true">
+        {{ t("files.pending.refreshFailed") }}
       </NAlert>
-      <div v-if="pendingChangesOpen" class="pending-change-list">
+      <NAlert v-else-if="protection.pendingRefresh" type="info" :show-icon="true">
+        {{ t("files.pending.refreshing") }}
+      </NAlert>
+      <NAlert v-else :type="pendingReplaced ? 'warning' : 'info'" :show-icon="true">
+        {{ pendingReplaced ? t("files.pending.replaced") : t("files.pending.hint") }}
+      </NAlert>
+      <div v-if="pendingChangesOpen && !protection.pendingRefresh" class="pending-change-list">
         <PendingFileChangeCard
           v-for="change in protection.pendingFileChanges"
           :key="change.changeId"
           :change="change"
           :time-format="revisionTimeFormat"
-          @apply="action => { if (pendingChangesOpen) emit('workspaceV2Action', action); }"
+          @apply="applyPendingChange"
         />
       </div>
       <template #footer>
         <div class="modal-actions">
+          <NButton
+            v-if="protection.pendingRefresh === 'failed'"
+            size="small" data-testid="pending-refresh-retry"
+            :disabled="!!protection.busyOperation || session.isTransitioning"
+            :loading="protection.busyOperation === 'fileHistory.listPendingChanges'"
+            @click="emit('workspaceV2Action', { method: 'fileHistory.listPendingChanges', params: {} })"
+          >{{ t("files.pending.refreshRetry") }}</NButton>
           <NButton @click="pendingChangesOpen = false">{{ t("common.close") }}</NButton>
         </div>
       </template>

@@ -117,6 +117,35 @@ describe("pending file originals", () => {
     },
   );
 
+  it("withholds stale actions while reloading and offers an in-place read-only retry", async () => {
+    const { wrapper, open, protection, decisions } = review();
+    await open();
+    protection.pendingRefresh = "loading";
+    await flushPromises();
+    expect(wrapper.find(`[data-testid="pending-new-${change.changeId}"]`).exists()).toBe(false);
+    protection.pendingRefresh = "failed";
+    await flushPromises();
+    const retry = wrapper.get<HTMLButtonElement>('[data-testid="pending-refresh-retry"]');
+    await retry.trigger("click");
+    expect(decisions()).toEqual([[{ method: "fileHistory.listPendingChanges", params: {} }]]);
+    const lease = protection.beginOperation("fileHistory.listPendingChanges")!;
+    await flushPromises();
+    expect(retry.element.disabled).toBe(true);
+    const replacement = { ...change, changeId: current.documentId, candidateDocumentIds: [current.documentId] };
+    protection.setPendingFileChanges([replacement]);
+    protection.finishOperation(lease);
+    await flushPromises();
+    expect(wrapper.find('[data-testid="pending-refresh-retry"]').exists()).toBe(false);
+    expect(wrapper.find(`[data-testid="pending-new-${replacement.changeId}"]`).exists()).toBe(true);
+    expect(wrapper.find(`[data-testid="pending-new-${change.changeId}"]`).exists()).toBe(false);
+    expect(decisions()).toHaveLength(1);
+    const notice = wrapper.get(".pending-changes-modal [role=alert]").text();
+    await wrapper.get(`[data-testid="pending-new-${replacement.changeId}"]`).trigger("click");
+    expect(decisions()).toHaveLength(2);
+    expect(wrapper.get(".pending-changes-modal [role=alert]").text()).not.toBe(notice);
+    wrapper.unmount();
+  });
+
   it("rejects unrelated replies and forged choices, and never treats a partial page as a unique original", async () => {
     const { wrapper, read, open, button, radio, decisions } = review();
     read.mockResolvedValueOnce(page(old, unrelated)).mockResolvedValueOnce(page(current));

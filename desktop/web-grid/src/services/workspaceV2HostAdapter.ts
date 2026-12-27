@@ -340,6 +340,20 @@ export function createWorkspaceV2HostAdapter(bridge: HostBridge): {
     }
   }
 
+  function refreshRejectedChange(changeId: string): void {
+    const pending = protection.pendingFileChanges;
+    if (protection.pendingRefresh || !pending.some(item => item.changeId === changeId)) return;
+    const sessionKey = currentSessionKey();
+    protection.pendingRefresh = "loading";
+    // The rejected request still owns the wire queue. Enqueue only the read,
+    // then let the original rejection reach its caller and release the queue.
+    void port.request({ method: "fileHistory.listPendingChanges", params: {} }).catch(() => {
+      if (sessionKey === currentSessionKey() && pending === protection.pendingFileChanges) {
+        protection.pendingRefresh = "failed";
+      }
+    });
+  }
+
   function processReply(
     raw: unknown,
     expected?: { readonly method: WorkspaceV2RpcMethod; readonly operationId: string },
@@ -358,6 +372,12 @@ export function createWorkspaceV2HostAdapter(bridge: HostBridge): {
       projectSuccessfulReply(reply, context);
     }
     if (!reply.ok) {
+      if (context?.method === "fileHistory.applyPendingChange"
+        && (reply.error.code === "file_history.pending_change_not_found"
+          || reply.error.code === "file_history.pending_change_stale"
+          || reply.error.code === "file_history.pending_change_identity_mismatch")) {
+        refreshRejectedChange(context.params.changeId);
+      }
       throw new WorkspaceV2RequestError(
         reply.error.code,
         reply.error.message,

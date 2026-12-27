@@ -307,6 +307,83 @@ describe("workspace v2 production host adapter", () => {
     expect(sequences[1]).toBeGreaterThan(sequences[0]);
   });
 
+  it.each(["file_history.pending_change_not_found", "file_history.pending_change_stale"])(
+    "reads the real pending list after %s, never resubmits the decision", async code => {
+      const fake = fakeBridge();
+      const { port } = createWorkspaceV2HostAdapter(fake.bridge);
+      const session = useWorkspaceSessionStore();
+      session.configureCapabilities(bootstrap().capabilities);
+      session.applySession(bootstrap().session);
+      const protection = useWorkspaceProtectionStore();
+      const first = {
+        changeId: SNAPSHOT_ID, relativePath: "待确认保修单.json", missing: false,
+        observedHash: "old", observedSize: 59, reason: "ambiguous", candidateDocumentIds: [WORKSPACE_ID],
+        createdAt: "2026-07-28T08:00:00Z", updatedAt: "2026-07-28T08:00:00Z",
+      };
+      const replacement = { ...first, changeId: NEW_SNAPSHOT_ID, candidateDocumentIds: [SNAPSHOT_ID] };
+      protection.setPendingFileChanges([first]);
+      fake.request.mockImplementationOnce(async (_, { method, wire }) => ({
+        method, wire, ok: false, result: null, error: { code, message: "out of date", retryable: false },
+      })).mockImplementationOnce(async (_, { method, wire }) => ({
+        method, wire, ok: true, result: { changes: [replacement] }, error: null,
+      }));
+      await expect(port.request({
+        method: "fileHistory.applyPendingChange",
+        params: { changeId: first.changeId, action: "new", documentId: null, expectedEffectiveRevisionId: null },
+      })).rejects.toMatchObject({ code });
+      await vi.waitFor(() => expect(protection.pendingFileChanges).toEqual([replacement]));
+      expect(fake.request.mock.calls.map(([, payload]) => payload.method)).toEqual([
+        "fileHistory.applyPendingChange", "fileHistory.listPendingChanges",
+      ]);
+    },
+  );
+
+  it.each(["same session", "new session"])("contains delayed pending refresh failure in the %s", async scope => {
+    const fake = fakeBridge();
+    const { port } = createWorkspaceV2HostAdapter(fake.bridge);
+    const session = useWorkspaceSessionStore();
+    session.configureCapabilities(bootstrap().capabilities);
+    session.applySession(bootstrap().session);
+    const protection = useWorkspaceProtectionStore();
+    const first = {
+      changeId: SNAPSHOT_ID, relativePath: "待确认保修单.json", missing: false,
+      observedHash: "first", observedSize: 59, reason: "ambiguous", candidateDocumentIds: [WORKSPACE_ID],
+      createdAt: "2026-07-28T08:00:00Z", updatedAt: "2026-07-28T08:00:00Z",
+    };
+    protection.setPendingFileChanges([first]);
+    let fail!: (error: Error) => void;
+    fake.request.mockImplementationOnce(async (_, { method, wire }) => ({
+      method, wire, ok: false, result: null,
+      error: { code: "file_history.pending_change_not_found", message: "missing", retryable: false },
+    })).mockImplementationOnce(() => new Promise((_resolve, reject) => { fail = reject; }));
+    await expect(port.request({
+      method: "fileHistory.applyPendingChange",
+      params: { changeId: first.changeId, action: "dismiss", documentId: null, expectedEffectiveRevisionId: null },
+    })).rejects.toMatchObject({ code: "file_history.pending_change_not_found" });
+    await vi.waitFor(() => expect(fake.request).toHaveBeenCalledTimes(2));
+    expect(protection.pendingRefresh).toBe("loading");
+    if (scope === "new session") {
+      session.applySession({ ...bootstrap().session, sessionEpoch: session.sessionEpoch + 1 });
+      protection.setPendingFileChanges([{ ...first, relativePath: "another.txt" }]);
+    }
+    fail(new Error("unavailable"));
+    // Wait for the queue to advance past the failed list read.
+    await port.request({ method: "fileHistory.queryDocuments", params: {
+      logic: "and", filters: [], sort: [], limit: 1, cursor: null,
+    } });
+    expect(protection.pendingRefresh).toBe(scope === "new session" ? null : "failed");
+    expect(protection.pendingFileChanges[0]?.relativePath)
+      .toBe(scope === "new session" ? "another.txt" : first.relativePath);
+    expect(fake.request.mock.calls.map(([, payload]) => payload.method)).toEqual([
+      "fileHistory.applyPendingChange", "fileHistory.listPendingChanges", "fileHistory.queryDocuments",
+    ]);
+    if (scope === "same session") {
+      await port.request({ method: "fileHistory.listPendingChanges", params: {} });
+      expect(protection.pendingRefresh).toBeNull();
+      expect(protection.pendingFileChanges).toEqual([]);
+    }
+  });
+
   it("keeps pending candidate reads local without suppressing regular catalog updates", async () => {
     const fake = fakeBridge();
     const { port } = createWorkspaceV2HostAdapter(fake.bridge);
