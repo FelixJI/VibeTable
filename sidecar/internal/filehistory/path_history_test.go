@@ -282,7 +282,7 @@ func TestPathHistorySplitsOneMoveWithoutDroppingOrRepeatingDocuments(t *testing.
 			}
 		}
 		if page == 0 {
-			checkDamagedMoveBoundary(t, f.service, result.NextCursor, entries)
+			checkDamagedBatchBoundary(t, f.service, "收件", result.NextCursor, entries[len(entries)-1].DocumentID, entries[3].DocumentID)
 		}
 		req.Cursor = result.NextCursor
 	}
@@ -291,7 +291,7 @@ func TestPathHistorySplitsOneMoveWithoutDroppingOrRepeatingDocuments(t *testing.
 	}
 }
 
-func checkDamagedMoveBoundary(t *testing.T, service *Service, cursor string, entries []MoveEntry) {
+func checkDamagedBatchBoundary(t *testing.T, service *Service, keyword, cursor, last, wrong string) {
 	t.Helper()
 	data, err := base64.RawURLEncoding.DecodeString(cursor)
 	if err != nil {
@@ -303,15 +303,18 @@ func checkDamagedMoveBoundary(t *testing.T, service *Service, cursor string, ent
 	}{
 		{"missing", nil}, {"null", nil}, {"empty", ""},
 		{"outside batch", "22222222-2222-4222-8222-000000000059"},
-		{"already at end", entries[len(entries)-1].DocumentID},
-		{"partial first page", entries[3].DocumentID},
+		{"already at end", last},
+		{"different matching item", wrong},
+		{"invalid count", -1}, {"past the batch", 60},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			var damaged map[string]any
 			if err := json.Unmarshal(data, &damaged); err != nil {
 				t.Fatal(err)
 			}
-			if test.name == "missing" {
+			if offset, ok := test.last.(int); ok {
+				damaged["BatchOffset"] = offset
+			} else if test.name == "missing" {
 				delete(damaged, "LastID")
 			} else {
 				damaged["LastID"] = test.last
@@ -320,7 +323,7 @@ func checkDamagedMoveBoundary(t *testing.T, service *Service, cursor string, ent
 			if err != nil {
 				t.Fatal(err)
 			}
-			req := PathHistoryRequest{Keyword: "收件", Cursor: base64.RawURLEncoding.EncodeToString(raw)}
+			req := PathHistoryRequest{Keyword: keyword, Cursor: base64.RawURLEncoding.EncodeToString(raw)}
 			got, err := service.PathHistory(t.Context(), req)
 			if !errors.Is(err, ErrDocumentQueryInvalid) {
 				t.Fatalf("unexpected continuation: %d items, more=%v, incomplete=%v, err=%v", len(got.Items), got.NextCursor != "", got.Incomplete, err)
@@ -680,7 +683,39 @@ func TestPathHistorySplitsSamePathReactivationsByDocument(t *testing.T) {
 				t.Fatal(page, i, item)
 			}
 		}
+		if page == 0 {
+			checkDamagedBatchBoundary(t, f.service, "退回", res.NextCursor, ids[51], ids[50])
+		}
 		req.Cursor = res.NextCursor
+	}
+
+	// A more recent move contributes the first row of this page. Only 49
+	// removals now fit. The resume point is within the older publication.
+	doc, err := f.service.Inspect(ids[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.service.Rename(t.Context(), f.token, ids[0], "已收/00.txt", &doc.EffectiveRevisionID); err != nil {
+		t.Fatal(err)
+	}
+	f.publish(t)
+	req.Cursor = ""
+	mixed, err := f.service.PathHistory(t.Context(), req)
+	if err != nil || mixed.Incomplete || len(mixed.Items) != 50 || mixed.Items[0].ChangeKind != "change" ||
+		mixed.Items[49].DocumentID != ids[48] || mixed.NextCursor == "" {
+		t.Fatalf("mixed page: %d rows, %v", len(mixed.Items), err)
+	}
+	checkDamagedBatchBoundary(t, f.service, "退回", mixed.NextCursor, ids[51], ids[49])
+	req.Cursor = mixed.NextCursor
+	f.probe.reads = 0
+	last, err := f.service.PathHistory(t.Context(), req)
+	if err != nil || last.Incomplete || len(last.Items) != 3 || last.NextCursor != "" || f.probe.reads > 32 || f.probe.opens != 0 {
+		t.Fatal("mixed continuation", last, err, f.probe.reads, f.probe.opens)
+	}
+	for i, item := range last.Items {
+		if item.DocumentID != ids[49+i] || item.ChangeKind != "reactivation" {
+			t.Fatal("mixed order", i, item)
+		}
 	}
 }
 
