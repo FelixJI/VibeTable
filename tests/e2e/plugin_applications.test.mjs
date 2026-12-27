@@ -4,8 +4,51 @@ import fs from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { relocateApplicationWorkspace, assertSidebarPluginReachable, commitInspectedApplicationUpgrade, installPluginUpgradeCaptureInPage } from "./plugin_applications.mjs";
+import { nativePluginInput, relocateApplicationWorkspace, assertSidebarPluginReachable, commitInspectedApplicationUpgrade, installPluginUpgradeCaptureInPage } from "./plugin_applications.mjs";
 import { captureCompletedInPage, waitForCapturedBridgeMessage } from "./bridge_capture_wait.mjs";
+
+for (const outcome of ["completed", "failed", "stale", "missing", "read-overrun", "other-scenario"]) {
+  test(`S11 native rejection respects the bounded receipt window: ${outcome}`, async t => {
+    let now = 0;
+    let request;
+    let reads = 0;
+    t.mock.method(Date, "now", () => 1700000000000 + now);
+    t.mock.method(performance, "now", () => now);
+    t.mock.method(globalThis, "setTimeout", (resolve, ms) => { now += ms; resolve(); });
+    t.mock.method(fs, "writeFile", async (_file, data) => { request = JSON.parse(data); });
+    const publish = t.mock.method(fs, "rename", async () => {});
+    t.mock.method(fs, "readFile", async () => {
+      reads++;
+      if (reads === 1) now = 14980;
+      if (outcome === "missing") throw Object.assign(new Error("no receipt"), { code: "ENOENT" });
+      if (reads === 1 || outcome === "stale")
+        return JSON.stringify({ requestId: "old", status: "completed", input: "SendInput" });
+      // Simulate Windows replacing the receipt after sharing conflicts.
+      now = outcome === "read-overrun" ? 17000 : 16450;
+      return JSON.stringify(outcome === "failed"
+        ? { requestId: request.requestId, status: "failed", error: "uia-timeout" }
+        : { requestId: request.requestId, status: "completed", input: "SendInput" });
+    });
+    const scenario = outcome === "other-scenario" ? "52-plugin-capability-services" : "11-plugin-mutation";
+    const result = nativePluginInput({ evidenceDir: ".", scenario }, "click", "plugin-confirm-reject", "rejected");
+    if (outcome === "completed" || outcome === "failed") {
+      const receipt = await result;
+      assert.equal(receipt.requestId, request.requestId);
+      assert.equal(receipt.status, outcome);
+      if (outcome === "failed") assert.equal(receipt.error, "uia-timeout");
+      else assert.equal(receipt.input, "SendInput");
+    } else if (outcome === "other-scenario") {
+      await assert.rejects(result, /owned native plugin input deadline/);
+      assert.equal(reads, 1);
+    } else {
+      await assert.rejects(result, error =>
+        error.code === "S11_NATIVE_RECEIPT_TIMEOUT" && error.message.includes(request.requestId));
+      if (outcome !== "read-overrun") assert.ok(now >= 16500 && now <= 16600);
+    }
+    assert.equal(publish.mock.callCount(), 1);
+    assert.deepEqual(Object.keys(request).sort(), ["action", "buttonId", "requestId", "stage"]);
+  });
+}
 
 test("recovered shell waits for the catalog-backed sidebar application before asserting reachability", async () => {
   let visible = false;

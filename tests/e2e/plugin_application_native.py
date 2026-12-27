@@ -293,6 +293,7 @@ def _send_input(
     vkeys: list[int] | None = None,
     wheel: int | None = None,
     recovery_menu: bool = False,
+    deadline: float | None = None,
 ) -> None:
     from ctypes import wintypes
 
@@ -381,6 +382,8 @@ def _send_input(
     send.argtypes = [wintypes.UINT, ctypes.POINTER(Input), ctypes.c_int]
     send.restype = wintypes.UINT
     inputs = (Input * len(events))(*events)
+    if deadline is not None and time.monotonic() >= deadline:
+        raise TimeoutError("native plugin input exceeded its request budget")
     if send(len(events), inputs, ctypes.sizeof(Input)) != len(events):
         raise OSError("native SendInput did not deliver all events")
 
@@ -840,6 +843,88 @@ def _handle_service_approval(
         "screenshot": str(screenshot),
         "input": "SendInput",
     }
+
+
+def handle_s11_native_rejection(
+    request: dict[str, Any], *, host_pid: int, evidence: Path, deadline: float
+) -> dict[str, Any]:
+    """Consume exactly one owned seed rejection. Never return raw UIA output or paths."""
+    from tests.e2e import product_e2e_runner as runner
+
+    def failed(reason: str) -> dict[str, Any]:
+        return {"requestId": request.get("requestId"), "status": "failed", "error": reason}
+
+    if not runner._allows_s11_native_rejection(request):
+        return failed("unauthorized")
+    if time.monotonic() >= deadline:
+        return failed("pickup-expired")
+    native = None
+    phase = "foreground"
+    try:
+        runner._prepare_native_uia_observer()
+        native = runner._DocumentNativeWindows()
+        windows = _confirmation_windows(native, host_pid)
+        if len(windows) != 1:
+            return failed("target-changed")
+        hwnd = windows[0]["hwnd"]
+        owner = _owned_confirmation_root(native, hwnd, host_pid)
+        if time.monotonic() >= deadline:
+            return failed("foreground-expired")
+        native.foreground(hwnd, host_pid, settle_deadline=deadline)
+        if time.monotonic() >= deadline:
+            return failed("foreground-expired")
+        phase = "observation"
+        _, button = _observe_owned_chrome(
+            native,
+            runner.NATIVE_UIA_OBSERVER_EXE,
+            hwnd,
+            host_pid,
+            request,
+            evidence / "48-native-rejected.png",
+            deadline=deadline,
+        )
+        if time.monotonic() >= deadline:
+            return failed("observation-expired")
+        x = button["x"] + button["width"] / 2
+        y = button["y"] + button["height"] / 2
+        # UIA crosses processes. Recheck the same visible, unobscured target
+        # and its foreground owner before the single physical input batch.
+        if (
+            _confirmation_windows(native, host_pid) != windows
+            or _owned_confirmation_root(native, hwnd, host_pid) != owner
+            or native.user32.GetForegroundWindow() != hwnd
+            or native._root_at(x, y) != hwnd
+        ):
+            return failed("target-changed")
+        phase = "input"
+        if time.monotonic() >= deadline:
+            return failed("input-expired")
+        _send_input(native, x=x, y=y, deadline=deadline)
+        return {"requestId": request["requestId"], "status": "completed", "input": "SendInput"}
+    except (subprocess.TimeoutExpired, subprocess.CalledProcessError) as error:
+        result = failed(
+            "uia-timeout" if isinstance(error, subprocess.TimeoutExpired) else "uia-failed"
+        )
+        stderr = error.stderr or ""
+        if isinstance(stderr, bytes):
+            stderr = stderr.decode("utf-8", errors="replace")
+        stages = re.findall(
+            r"^UIA_STAGE (plugin-(?:root|tree|capture|serialize) (?:begin|end)) elapsedMs=",
+            stderr[:4096],
+            re.MULTILINE,
+        )
+        if stages:
+            result["uiaStage"] = stages[-1]
+        return result
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
+        if phase == "input" and not isinstance(error, TimeoutError):
+            return failed("input-failed")
+        if time.monotonic() >= deadline:
+            return failed(f"{phase}-expired")
+        return failed("target-changed" if phase == "observation" else f"{phase}-failed")
+    finally:
+        if native is not None:
+            native.close()
 
 
 def handle_plugin_native_request(
