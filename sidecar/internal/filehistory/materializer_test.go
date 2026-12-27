@@ -359,7 +359,7 @@ func TestMaterializerPlansOnlyMissingOrDifferentBytes(t *testing.T) {
 			}
 			operations, err := materializer.plan(ctx, current, map[string]Document{
 				result.Document.DocumentID: result.Document,
-			})
+			}, reconcileFiles, t.TempDir())
 			if test.unsafe {
 				if !errors.Is(err, ErrUnsafeFilePath) {
 					t.Fatalf("unsafe target error = %v", err)

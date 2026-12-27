@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/fsnotify/fsnotify"
+	"github.com/vibetable/vibetable/sidecar/internal/objectrepo"
 	"github.com/vibetable/vibetable/sidecar/internal/writecoordinator"
 )
 
@@ -27,6 +28,7 @@ const (
 
 type WatchEvent struct {
 	Path                string
+	PreviousChangeID    string
 	Confirmation        *IdentityConfirmation
 	ObservedContentHash string
 	ObservedSize        int64
@@ -41,6 +43,7 @@ type Watcher struct {
 	token     func() writecoordinator.Token
 	maxSize   int64
 	onEvent   func(WatchEvent)
+	pending   func(context.Context) (map[string]string, error)
 	logger    *slog.Logger
 
 	mu      sync.Mutex
@@ -74,6 +77,13 @@ func NewWatcher(
 		onEvent:   onEvent,
 		logger:    logger,
 	}, nil
+}
+
+// WithPendingChanges binds a read-only snapshot provider before the first
+// scan. A delayed event may replace only the reminder seen by that scan.
+func (watcher *Watcher) WithPendingChanges(load func(context.Context) (map[string]string, error)) *Watcher {
+	watcher.pending = load
+	return watcher
 }
 
 // Start performs the initial reconciliation synchronously, then supervises an
@@ -236,13 +246,17 @@ func (watcher *Watcher) rescan(ctx context.Context, logger *slog.Logger) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	var pending map[string]string
+	if watcher.pending != nil {
+		var err error
+		pending, err = watcher.pending(ctx)
+		if err != nil {
+			return err
+		}
+	}
 	// Capture the CAS basis before reading bytes so a newer revision cannot
 	// authorize a stale snapshot.
 	documents := watcher.ingestor.service.List()
-	onDisk, err := watcher.scanStableFiles(ctx)
-	if err != nil {
-		return err
-	}
 	activeByPath := make(map[string]Document, len(documents))
 	for _, document := range documents {
 		if document.Status == DocumentActive {
@@ -255,6 +269,10 @@ func (watcher *Watcher) rescan(ctx context.Context, logger *slog.Logger) error {
 			}
 			activeByPath[key] = document
 		}
+	}
+	onDisk, err := watcher.scanStableFiles(ctx, activeByPath)
+	if err != nil {
+		return err
 	}
 	paths := make([]string, 0, len(onDisk))
 	for relative := range onDisk {
@@ -277,12 +295,7 @@ func (watcher *Watcher) rescan(ctx context.Context, logger *slog.Logger) error {
 		document, tracked := activeByPath[key]
 		if tracked {
 			delete(activeByPath, key)
-			effective := revisionByID(
-				document, document.EffectiveRevisionID,
-			)
-			if effective != nil &&
-				effective.ContentHash == contentHash(content) &&
-				effective.Size == int64(len(content)) {
+			if matchesEffectiveContent(document, content) {
 				continue
 			}
 		}
@@ -306,20 +319,20 @@ func (watcher *Watcher) rescan(ctx context.Context, logger *slog.Logger) error {
 			// gained a tracked identity while the scan was running.
 			change.DocumentID = watcher.ingestor.newID()
 		}
-		result, err := watcher.ingestor.Ingest(ctx, change)
+		result, err := watcher.ingestor.ingest(ctx, change, observeFile)
 		if err != nil {
 			watcher.emit(WatchEvent{Path: relative, Err: err})
 			continue
 		}
 		if result.Confirmation != nil {
 			watcher.emit(WatchEvent{
-				Path: relative, Confirmation: result.Confirmation,
+				Path: relative, PreviousChangeID: pending[relative], Confirmation: result.Confirmation,
 				ObservedContentHash: contentHash(content),
 				ObservedSize:        int64(len(content)),
 			})
 		} else if (result.Save != nil && !result.Save.NoOp) ||
 			(result.Mutation != nil && !result.Mutation.NoOp) {
-			watcher.emit(WatchEvent{Path: relative, Mutated: true})
+			watcher.emit(WatchEvent{Path: relative, PreviousChangeID: pending[relative], Mutated: true})
 		}
 	}
 	missing := make([]Document, 0, len(activeByPath))
@@ -330,15 +343,16 @@ func (watcher *Watcher) rescan(ctx context.Context, logger *slog.Logger) error {
 		return missing[left].RelativePath < missing[right].RelativePath
 	})
 	for _, document := range missing {
-		watcher.emit(WatchEvent{
-			Path:    document.RelativePath,
-			Missing: true,
-			Confirmation: &IdentityConfirmation{
-				Reason: "tracked file is missing; delete, rename, or move " +
-					"requires confirmation",
-				CandidateDocumentIDs: []string{document.DocumentID},
-			},
-		})
+		event, err := watcher.missingEvent(ctx, document)
+		if err != nil {
+			return err
+		}
+		// A callback can publish a repair. Recheck each candidate just
+		// before delivery and never invoke callbacks under the history lock.
+		if event != nil {
+			event.PreviousChangeID = pending[event.Path]
+			watcher.emit(*event)
+		}
 	}
 	if logger != nil {
 		logger.Info(fmt.Sprintf("filehistory.initial_scan.completed.%d", len(paths)))
@@ -346,10 +360,51 @@ func (watcher *Watcher) rescan(ctx context.Context, logger *slog.Logger) error {
 	return nil
 }
 
+// A name absent from WalkDir never passed through stableRead. It may have
+// been held temporarily by the materializer, or skipped after a read error.
+func (watcher *Watcher) missingEvent(ctx context.Context, expected Document) (*WatchEvent, error) {
+	service := watcher.ingestor.service
+	service.mu.RLock()
+	defer service.mu.RUnlock()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	current, ok := service.documents[expected.DocumentID]
+	if !ok || current.Status != DocumentActive || current.RelativePath != expected.RelativePath {
+		return nil, nil
+	}
+	// Losing files/ itself is a scan failure, not a removal of each leaf.
+	root, err := os.Lstat(watcher.filesRoot)
+	if err != nil || !root.IsDir() || pathHasReparsePoint(watcher.filesRoot) {
+		return nil, errors.Join(ErrUnsafeFilePath, err)
+	}
+	target := filepath.Join(watcher.filesRoot, filepath.FromSlash(expected.RelativePath))
+	info, err := safeLstat(target, watcher.filesRoot)
+	if !errors.Is(err, os.ErrNotExist) {
+		if err != nil || !info.Mode().IsRegular() {
+			return &WatchEvent{Path: expected.RelativePath, Err: errors.Join(ErrUnsafeFilePath, err)}, nil
+		}
+		return nil, nil
+	}
+	return &WatchEvent{
+		Path:    expected.RelativePath,
+		Missing: true,
+		Confirmation: &IdentityConfirmation{
+			Reason: "tracked file is missing; delete, rename, or move " +
+				"requires confirmation",
+			CandidateDocumentIDs: []string{expected.DocumentID},
+		},
+	}, nil
+}
+
 func (watcher *Watcher) ReadStable(
 	ctx context.Context,
 	relative string,
 ) ([]byte, error) {
+	return watcher.readRelative(ctx, relative, nil)
+}
+
+func (watcher *Watcher) readRelative(ctx context.Context, relative string, observed *FileObservation) ([]byte, error) {
 	if watcher == nil {
 		return nil, errors.New("filehistory.watcher_required")
 	}
@@ -364,12 +419,42 @@ func (watcher *Watcher) ReadStable(
 	if _, err := safeLstat(target, watcher.filesRoot); err != nil {
 		return nil, err
 	}
-	return watcher.stableRead(ctx, target)
+	return watcher.stableRead(ctx, target, nil, observed)
+}
+
+// publishedFiles is private to one walk. Look only at the head seen while
+// reading a previously untracked file, never a later head from reconciliation.
+// Committed documents have unique paths (validatePaths). Use the exact spelling
+// here so an alias cannot suppress a real external identity conflict.
+type publishedFiles struct {
+	root   objectrepo.ManifestID
+	byPath map[string]Document
+}
+
+func (files *publishedFiles) refreshLocked(service *Service) {
+	if files.root == service.root {
+		return
+	}
+	files.root = service.root
+	files.byPath = make(map[string]Document, len(service.documents))
+	for _, document := range service.documents {
+		if document.Status == DocumentActive {
+			files.byPath[document.RelativePath] = document
+		}
+	}
+}
+
+func matchesEffectiveContent(document Document, content []byte) bool {
+	effective := revisionByID(document, document.EffectiveRevisionID)
+	return effective != nil && effective.Size == int64(len(content)) &&
+		effective.ContentHash == contentHash(content)
 }
 
 func (watcher *Watcher) scanStableFiles(
 	ctx context.Context,
+	activeByPath map[string]Document,
 ) (map[string][]byte, error) {
+	var published publishedFiles
 	result := map[string][]byte{}
 	err := filepath.WalkDir(watcher.filesRoot, func(
 		path string,
@@ -425,9 +510,23 @@ func (watcher *Watcher) scanStableFiles(
 			})
 			return nil
 		}
-		content, err := watcher.stableRead(ctx, path)
+		key, err := windowsPathKey(relative)
+		if err != nil {
+			return err
+		}
+		var atRead *publishedFiles
+		if _, tracked := activeByPath[key]; !tracked {
+			atRead = &published
+		}
+		content, err := watcher.stableRead(ctx, path, atRead, nil)
 		if err != nil {
 			watcher.emit(WatchEvent{Path: relative, Err: err})
+			return nil
+		}
+		// A successful import can materialize a new file after List but
+		// before this read. Only its unchanged publication is a no-op.
+		// Never use that identity to authorize a write or clear a pending event.
+		if atRead != nil && matchesEffectiveContent(atRead.byPath[relative], content) {
 			return nil
 		}
 		result[relative] = content
@@ -439,6 +538,8 @@ func (watcher *Watcher) scanStableFiles(
 func (watcher *Watcher) stableRead(
 	ctx context.Context,
 	path string,
+	atRead *publishedFiles,
+	observed *FileObservation,
 ) ([]byte, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -453,6 +554,20 @@ func (watcher *Watcher) stableRead(
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	if atRead != nil {
+		atRead.refreshLocked(watcher.ingestor.service)
+	}
+	if observed != nil && observed.move {
+		m := watcher.ingestor.service.materializer
+		if m == nil {
+			return nil, ErrStateCorrupt
+		}
+		info, err := m.observedFile(observed.source.ExpectedPath)
+		if err != nil {
+			return nil, err
+		}
+		observed.original = info
+	}
 	for attempt := 0; attempt < 3; attempt++ {
 		before, err := os.Stat(path)
 		if err != nil || !before.Mode().IsRegular() ||
@@ -466,6 +581,12 @@ func (watcher *Watcher) stableRead(
 		if err != nil {
 			return nil, err
 		}
+		if observed != nil {
+			observed.target, err = file.Stat()
+			if err != nil {
+				return nil, errors.Join(err, file.Close())
+			}
+		}
 		content, readErr := io.ReadAll(io.LimitReader(file, watcher.maxSize+1))
 		closeErr := file.Close()
 		if err := errors.Join(readErr, closeErr); err != nil {
@@ -475,6 +596,9 @@ func (watcher *Watcher) stableRead(
 			return nil, errors.New("filehistory.watcher_file_too_large")
 		}
 		after, err := os.Stat(path)
+		if observed != nil && (err != nil || !os.SameFile(observed.target, after)) {
+			return nil, errors.Join(ErrPathStale, err)
+		}
 		if err == nil &&
 			before.Size() == after.Size() &&
 			before.ModTime() == after.ModTime() {

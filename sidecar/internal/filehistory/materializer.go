@@ -17,7 +17,10 @@ import (
 	"github.com/vibetable/vibetable/sidecar/internal/writecoordinator"
 )
 
-const materializerJournalVersion = 1
+// Version 3 binds recovery to the directory where the files were changed.
+// Version 2 claims the actual working file before any replacement or removal.
+// Version 1 journals record only a pre-application copy of that file.
+const materializerJournalVersion = 3
 
 var (
 	ErrImportRecoveryRequired   = errors.New("filehistory.import_recovery_required")
@@ -30,6 +33,7 @@ var (
 type materializerJournal struct {
 	Version          int                     `json:"version"`
 	WorkspaceID      string                  `json:"workspaceId"`
+	FilesRootID      string                  `json:"filesRootId,omitempty"`
 	MutationRevision uint64                  `json:"mutationRevision"`
 	SessionEpoch     uint64                  `json:"sessionEpoch"`
 	FenceEpoch       uint64                  `json:"fenceEpoch"`
@@ -39,7 +43,20 @@ type materializerJournal struct {
 	Operations       []materializerOperation `json:"operations"`
 }
 
+func (j materializerJournal) changesFiles() bool {
+	for _, op := range j.Operations {
+		if op.Desired || op.Existed || op.MoveFrom != "" {
+			return true
+		}
+	}
+	return false
+}
+
 type materializerOperation struct {
+	stagedOriginal os.FileInfo // Used only by apply. Recovery returns the claim itself.
+	afterRemoval   bool        // A case-only rename has one original, owned by the removal.
+	requireMissing bool        // Precondition only. Recovery relies on Existed.
+
 	ExclusiveCreate bool   `json:"exclusiveCreate,omitempty"`
 	MoveFrom        string `json:"moveFrom,omitempty"`
 	Path            string `json:"path"`
@@ -53,16 +70,19 @@ type materializerOperation struct {
 }
 
 type materializedLeaf struct {
+	DocumentID  string
+	RevisionID  string
 	ObjectID    objectrepo.ObjectID
 	ContentHash string
 	Size        int64
 }
 
-// Materializer makes the authoritative effective leaf of every active
-// document visible under files/. Its journal is deliberately independent from
-// the topology head so startup can prove which side of the commit boundary won.
+// Materializer publishes changes to effective leaves under files/.
+// The journal is independent from the topology head so startup can prove
+// which side of the commit boundary won.
 type Materializer struct {
 	filesRoot   string
+	openedRoot  os.FileInfo
 	journalRoot string
 	journalPath string
 	repository  objectrepo.Repository
@@ -94,12 +114,43 @@ func OpenMaterializer(
 	if err := ensureSafeDirectory(journalRoot); err != nil {
 		return nil, err
 	}
+	// Keep the physical directory observed at open. A same-named replacement
+	// is not evidence that a previously tracked leaf was removed.
+	openedRoot, err := openedFileInfo(filesRoot)
+	if err != nil || !openedRoot.IsDir() {
+		return nil, errors.Join(ErrUnsafeFilePath, err)
+	}
 	return &Materializer{
 		filesRoot:   filesRoot,
+		openedRoot:  openedRoot,
 		journalRoot: journalRoot,
 		journalPath: filepath.Join(journalRoot, "journal.json"),
 		repository:  repository,
 	}, nil
+}
+
+// Keep the directory handle during each short disk operation. A reopened
+// materializer also needs the binding from the interrupted transaction:
+// its own openedRoot may already describe a substitute directory.
+func (m *Materializer) checkedRoot(expectedID string) (*os.File, error) {
+	if m == nil || m.openedRoot == nil {
+		return nil, ErrStateCorrupt
+	}
+	root, err := os.Open(m.filesRoot)
+	if err != nil {
+		return nil, errors.Join(ErrPathStale, err)
+	}
+	info, err := root.Stat()
+	if err != nil || !info.IsDir() || pathHasReparsePoint(m.filesRoot) || !os.SameFile(info, m.openedRoot) {
+		return nil, errors.Join(ErrPathStale, err, root.Close())
+	}
+	if expectedID != "" {
+		id, err := materializerRootID(root)
+		if err != nil || id != expectedID {
+			return nil, errors.Join(ErrPathStale, err, root.Close())
+		}
+	}
+	return root, nil
 }
 
 func (materializer *Materializer) PrepareAndApply(
@@ -111,21 +162,54 @@ func (materializer *Materializer) PrepareAndApply(
 	if materializer == nil {
 		return nil
 	}
-	operations, err := materializer.plan(ctx, current, next)
-	if err != nil {
-		return err
-	}
-	return materializer.prepare(ctx, intent, operations)
+	return materializer.prepareLeaves(ctx, intent, current, next, reconcileFiles)
 }
 
+func (materializer *Materializer) prepareLeaves(
+	ctx context.Context,
+	intent writecoordinator.WriteIntent,
+	current, next map[string]Document,
+	mode materializationMode,
+) error {
+	if mode == observeFile {
+		// Observations verify repository bytes without creating a transaction
+		// directory or materializing anything under files/.
+		if _, err := materializer.plan(ctx, current, next, mode, ""); err != nil {
+			return err
+		}
+		return materializer.checkNoJournal()
+	}
+	return materializer.prepareTransaction(ctx, intent, func(transaction string) ([]materializerOperation, error) {
+		return materializer.plan(ctx, current, next, mode, transaction)
+	})
+}
+
+// Imports and moves arrive with their own exclusive operations.
 func (materializer *Materializer) prepare(ctx context.Context, intent writecoordinator.WriteIntent, operations []materializerOperation) error {
+	if len(operations) == 0 {
+		return materializer.checkNoJournal()
+	}
+	return materializer.prepareTransaction(ctx, intent, func(string) ([]materializerOperation, error) {
+		return operations, nil
+	})
+}
+
+func (materializer *Materializer) checkNoJournal() error {
 	if _, err := os.Lstat(materializer.journalPath); err == nil {
 		return errors.Join(ErrMaterializerCorrupt, errors.New("journal already exists"))
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	if len(operations) == 0 {
-		return nil
+	return nil
+}
+
+func (materializer *Materializer) prepareTransaction(
+	ctx context.Context,
+	intent writecoordinator.WriteIntent,
+	plan func(string) ([]materializerOperation, error),
+) error {
+	if err := materializer.checkNoJournal(); err != nil {
+		return err
 	}
 	transaction := fmt.Sprintf("txn-%020d", intent.MutationRevision)
 	transactionPath, err := materializer.transactionPath(transaction)
@@ -134,6 +218,10 @@ func (materializer *Materializer) prepare(ctx context.Context, intent writecoord
 	}
 	if err := os.Mkdir(transactionPath, 0o700); err != nil {
 		return err
+	}
+	operations, err := plan(transactionPath)
+	if err != nil || len(operations) == 0 {
+		return errors.Join(err, removeTransaction(transactionPath))
 	}
 	journal := materializerJournal{
 		Version:          materializerJournalVersion,
@@ -147,12 +235,10 @@ func (materializer *Materializer) prepare(ctx context.Context, intent writecoord
 		Operations:       operations,
 	}
 	if err := materializer.stage(ctx, transactionPath, &journal); err != nil {
-		_ = removeTransaction(transactionPath)
-		return err
+		return errors.Join(err, removeTransaction(transactionPath))
 	}
 	if err := materializer.writeJournal(journal); err != nil {
-		_ = removeTransaction(transactionPath)
-		return err
+		return errors.Join(err, removeTransaction(transactionPath))
 	}
 	if err := materializer.apply(transactionPath, journal); err != nil {
 		rollbackErr := materializer.rollback(transactionPath, journal)
@@ -246,6 +332,8 @@ func (materializer *Materializer) plan(
 	ctx context.Context,
 	current map[string]Document,
 	next map[string]Document,
+	mode materializationMode,
+	transaction string,
 ) ([]materializerOperation, error) {
 	currentLeaves, err := activeLeaves(current)
 	if err != nil {
@@ -271,89 +359,85 @@ func (materializer *Materializer) plan(
 	removedKeys := make(map[string]struct{})
 	// Case-only renames share one Windows path, so removals must precede writes.
 	for _, relative := range paths {
-		if _, exists := nextLeaves[relative]; !exists {
-			key, _ := windowsPathKey(relative) // activeLeaves already validated every path.
-			removedKeys[key] = struct{}{}
-			operations = append(operations, materializerOperation{Path: relative})
-		}
-	}
-	for _, relative := range paths {
-		newLeaf, newExists := nextLeaves[relative]
-		if !newExists {
+		if _, exists := nextLeaves[relative]; exists {
 			continue
+		}
+		if mode == observeFile {
+			return nil, ErrStateCorrupt
+		}
+		key, _ := windowsPathKey(relative) // activeLeaves already validated every path.
+		removedKeys[key] = struct{}{}
+		op := materializerOperation{Path: relative, requireMissing: mode == confirmMissing}
+		if !op.requireMissing {
+			if _, err := materializer.planDestination(transaction, len(operations), &op); err != nil {
+				return nil, err
+			}
+		}
+		operations = append(operations, op)
+	}
+
+	// Finish capturing every working file before opening even a matching
+	// repository object. Each read can outlive an external save to another path.
+	var verify []materializedLeaf
+	for _, relative := range paths {
+		leaf, exists := nextLeaves[relative]
+		if !exists {
+			continue
+		}
+		previous, existed := currentLeaves[relative]
+		unchanged := existed && previous == leaf
+		if unchanged && mode == observeFile {
+			continue
+		}
+		if !unchanged && mode == confirmObserved {
+			// A confirmed target is evidence for publication. Never give a
+			// later occupant to the repair or replacement machinery.
+			verify = append(verify, leaf)
+			continue
+		}
+		if unchanged || mode == observeFile {
+			_, present, err := materializer.workingFile(relative)
+			if err != nil {
+				return nil, err
+			}
+			if mode == observeFile {
+				// Verify the captured object even if the observation is already stale.
+				verify = append(verify, leaf)
+				continue
+			}
+			if present {
+				continue // Repair missing unchanged leaves without reading live edits.
+			}
 		}
 		key, _ := windowsPathKey(relative)
 		_, removed := removedKeys[key]
-		// External ingestion may already have installed the exact desired bytes.
-		if !removed {
-			matches, matchErr := materializer.diskLeafMatches(
-				relative,
-				newLeaf,
-			)
-			if matchErr != nil {
-				return nil, matchErr
+		op := materializerOperation{
+			Path: relative, Desired: true, ExclusiveCreate: unchanged || removed, afterRemoval: removed,
+			ObjectID: string(leaf.ObjectID), ContentHash: leaf.ContentHash, Size: leaf.Size,
+		}
+		if !op.ExclusiveCreate {
+			matches, err := materializer.planDestination(transaction, len(operations), &op)
+			if err != nil {
+				return nil, err
 			}
 			if matches {
-				oldLeaf, oldExists := currentLeaves[relative]
-				if !oldExists || oldLeaf != newLeaf {
-					// Matching disk bytes cannot replace proof of the referenced repository content.
-					reader, err := materializer.repository.Open(ctx, newLeaf.ObjectID)
-					if err != nil {
-						return nil, err
-					}
-					verifyErr := copyAndVerifyContent(io.Discard, reader, newLeaf.Size, newLeaf.ContentHash)
-					closeErr := reader.Close()
-					if err := errors.Join(verifyErr, closeErr); err != nil {
-						return nil, err
-					}
-				}
+				verify = append(verify, leaf)
 				continue
 			}
 		}
-		operations = append(operations, materializerOperation{
-			Path: relative, Desired: true, ObjectID: string(newLeaf.ObjectID),
-			ContentHash: newLeaf.ContentHash, Size: newLeaf.Size,
-		})
+		operations = append(operations, op)
+	}
+	for _, leaf := range verify {
+		reader, err := materializer.repository.Open(ctx, leaf.ObjectID)
+		if err != nil {
+			return nil, err
+		}
+		verifyErr := copyAndVerifyContent(io.Discard, reader, leaf.Size, leaf.ContentHash)
+		if err := errors.Join(verifyErr, reader.Close()); err != nil {
+			return nil, err
+		}
 	}
 	return operations, nil
-}
-
-func (materializer *Materializer) diskLeafMatches(
-	relative string,
-	leaf materializedLeaf,
-) (bool, error) {
-	target, err := materializer.targetPath(relative)
-	if err != nil {
-		return false, err
-	}
-	info, err := safeLstat(target, materializer.filesRoot)
-	if errors.Is(err, os.ErrNotExist) {
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	if !info.Mode().IsRegular() || info.Size() != leaf.Size {
-		if !info.Mode().IsRegular() {
-			return false, ErrUnsafeFilePath
-		}
-		return false, nil
-	}
-	file, err := os.Open(target)
-	if err != nil {
-		return false, err
-	}
-	hasher := sha256.New()
-	written, copyErr := io.Copy(
-		hasher,
-		io.LimitReader(file, leaf.Size+1),
-	)
-	closeErr := file.Close()
-	if err := errors.Join(copyErr, closeErr); err != nil {
-		return false, err
-	}
-	actual := "sha256:" + hex.EncodeToString(hasher.Sum(nil))
-	return written == leaf.Size && actual == leaf.ContentHash, nil
 }
 
 func activeLeaves(
@@ -382,6 +466,7 @@ func activeLeaves(
 		}
 		seen[key] = struct{}{}
 		result[relative] = materializedLeaf{
+			DocumentID: document.DocumentID, RevisionID: revision.RevisionID,
 			ObjectID: revision.ObjectID, ContentHash: revision.ContentHash,
 			Size: revision.Size,
 		}
@@ -396,43 +481,20 @@ func (materializer *Materializer) stage(
 ) error {
 	for index := range journal.Operations {
 		operation := &journal.Operations[index]
+		if operation.requireMissing {
+			// No removal or backup: apply checks for a returning occupant.
+			continue
+		}
 		if operation.MoveFrom != "" {
 			if err := materializer.stageMove(transactionPath, index, *operation); err != nil {
 				return err
 			}
 			continue
 		}
-		target, err := materializer.targetPath(operation.Path)
-		if err != nil {
-			return err
-		}
-		if operation.ExclusiveCreate {
+		if operation.ExclusiveCreate && !operation.afterRemoval {
 			if err := materializer.checkMoveDestination(operation.Path, false); err != nil {
 				return err
 			}
-		}
-		info, err := safeLstat(target, materializer.filesRoot)
-		switch {
-		case err == nil:
-			if operation.ExclusiveCreate {
-				return ErrPathConflict
-			}
-			if !info.Mode().IsRegular() {
-				return ErrUnsafeFilePath
-			}
-			operation.Existed = true
-			operation.Backup = fmt.Sprintf("backup-%06d", index)
-			if err := copyRegularFile(
-				target,
-				filepath.Join(transactionPath, operation.Backup),
-				-1,
-				"",
-			); err != nil {
-				return err
-			}
-		case errors.Is(err, os.ErrNotExist):
-		default:
-			return err
 		}
 		if operation.Desired {
 			operation.Stage = fmt.Sprintf("stage-%06d", index)
@@ -450,11 +512,20 @@ func (materializer *Materializer) stage(
 			if err := errors.Join(copyErr, closeErr); err != nil {
 				return err
 			}
-			if operation.ExclusiveCreate {
-				// A retained identity permits rollback without deleting later occupants.
-				// Volumes without hard links can still publish by exclusive rename.
-				_ = os.Link(stagePath, moveSlot(transactionPath, index, "pin"))
+			// Rollback keeps the journal if it cannot prove ownership.
+			if _, err := pinIfSupported(stagePath, moveSlot(transactionPath, index, "pin")); err != nil {
+				return err
 			}
+		}
+	}
+	if journal.changesFiles() {
+		root, err := materializer.checkedRoot("")
+		if err != nil {
+			return err
+		}
+		journal.FilesRootID, err = materializerRootID(root)
+		if err := errors.Join(err, root.Close()); err != nil {
+			return err
 		}
 	}
 	return syncDirectoryDurable(transactionPath)
@@ -464,6 +535,11 @@ func (materializer *Materializer) apply(
 	transactionPath string,
 	journal materializerJournal,
 ) error {
+	root, err := materializer.checkedRoot(journal.FilesRootID)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
 	for index, operation := range journal.Operations {
 		if operation.MoveFrom != "" {
 			if err := materializer.applyMove(transactionPath, index, operation); err != nil {
@@ -475,30 +551,16 @@ func (materializer *Materializer) apply(
 		if err != nil {
 			return err
 		}
-		if operation.Desired {
-			if err := ensureSafeParent(materializer.filesRoot, target); err != nil {
+		if operation.Existed {
+			if err := materializer.claimOriginal(transactionPath, index, operation, target); err != nil {
 				return err
 			}
-			stage := filepath.Join(transactionPath, operation.Stage)
-			if operation.ExclusiveCreate {
-				if err := materializer.checkMoveDestination(operation.Path, false); err != nil {
-					return err
-				}
-				if err := moveExclusive(stage, target); err != nil {
-					if _, occupied := os.Lstat(target); occupied == nil {
-						return ErrPathConflict
-					}
-					return err
-				}
-				if err := errors.Join(syncDirectoryDurable(filepath.Dir(target)), syncDirectoryDurable(transactionPath)); err != nil {
-					return err
-				}
+		}
+		if !operation.Desired {
+			if operation.Existed {
 				continue
 			}
-			if err := replaceMaterializedFile(stage, target); err != nil {
-				return err
-			}
-		} else {
+			// An empty slot at staging never authorized deleting a later occupant.
 			info, err := safeLstat(target, materializer.filesRoot)
 			if errors.Is(err, os.ErrNotExist) {
 				continue
@@ -509,21 +571,50 @@ func (materializer *Materializer) apply(
 			if !info.Mode().IsRegular() {
 				return ErrUnsafeFilePath
 			}
-			if err := os.Remove(target); err != nil {
-				return err
+			if operation.requireMissing {
+				return ErrPathStale
 			}
-			if err := syncDirectoryDurable(filepath.Dir(target)); err != nil {
-				return err
-			}
+			return ErrPathConflict
+		}
+		if err := materializer.installStage(transactionPath, operation, target); err != nil {
+			return err
 		}
 	}
 	return nil
+}
+
+func (materializer *Materializer) installStage(transactionPath string, operation materializerOperation, target string) error {
+	if err := ensureSafeParent(materializer.filesRoot, target); err != nil {
+		return err
+	}
+	if operation.ExclusiveCreate {
+		if err := materializer.checkMoveDestination(operation.Path, false); err != nil {
+			return err
+		}
+	}
+	if err := moveExclusive(filepath.Join(transactionPath, operation.Stage), target); err != nil {
+		if _, occupied := os.Lstat(target); occupied == nil {
+			return errors.Join(ErrPathConflict, err)
+		}
+		return err
+	}
+	return errors.Join(syncDirectoryDurable(filepath.Dir(target)), syncDirectoryDurable(transactionPath))
 }
 
 func (materializer *Materializer) rollback(
 	transactionPath string,
 	journal materializerJournal,
 ) error {
+	// A missing-only confirmation changed nothing on disk and can always
+	// release its journal. Otherwise neither a vacant name nor a successful
+	// restore in a substitute directory proves recovery of the original.
+	if journal.changesFiles() {
+		root, err := materializer.checkedRoot(journal.FilesRootID)
+		if err != nil {
+			return errors.Join(writecoordinator.ErrRecoveryRequired, err)
+		}
+		defer root.Close()
+	}
 	for index := len(journal.Operations) - 1; index >= 0; index-- {
 		operation := journal.Operations[index]
 		if operation.ExclusiveCreate {
@@ -538,42 +629,12 @@ func (materializer *Materializer) rollback(
 			}
 			continue
 		}
-		target, err := materializer.targetPath(operation.Path)
-		if err != nil {
-			return err
-		}
-		if operation.Existed {
-			if err := ensureSafeParent(materializer.filesRoot, target); err != nil {
-				return err
-			}
-			backup := filepath.Join(transactionPath, operation.Backup)
-			restoreCopy := filepath.Join(
-				transactionPath,
-				fmt.Sprintf("restore-%06d", index),
-			)
-			if err := copyRegularFile(backup, restoreCopy, -1, ""); err != nil {
-				return err
-			}
-			if err := replaceMaterializedFile(restoreCopy, target); err != nil {
-				return err
-			}
+		if !operation.Desired && !operation.Existed {
+			// No file was removed, even if the path is now occupied.
 			continue
 		}
-		info, err := safeLstat(target, materializer.filesRoot)
-		if errors.Is(err, os.ErrNotExist) {
-			continue
-		}
-		if err != nil {
-			return err
-		}
-		if !info.Mode().IsRegular() {
-			return ErrUnsafeFilePath
-		}
-		if err := os.Remove(target); err != nil {
-			return err
-		}
-		if err := syncDirectoryDurable(filepath.Dir(target)); err != nil {
-			return err
+		if err := materializer.undoOriginal(transactionPath, index, journal); err != nil {
+			return errors.Join(writecoordinator.ErrRecoveryRequired, err)
 		}
 	}
 	return materializer.removeJournalAndTransaction(transactionPath)
@@ -656,7 +717,8 @@ func (materializer *Materializer) loadJournal() (materializerJournal, bool, erro
 	if err := decoder.Decode(&journal); err != nil {
 		return materializerJournal{}, false, ErrMaterializerCorrupt
 	}
-	if journal.Version != materializerJournalVersion ||
+	if journal.Version < 1 || journal.Version > materializerJournalVersion ||
+		(journal.Version >= 3 && journal.changesFiles()) != (journal.FilesRootID != "") ||
 		!validUUID(journal.WorkspaceID) ||
 		journal.MutationRevision == 0 ||
 		journal.SessionEpoch == 0 ||
@@ -675,15 +737,18 @@ func (materializer *Materializer) loadJournal() (materializerJournal, bool, erro
 				return materializerJournal{}, false, ErrMaterializerCorrupt
 			}
 		}
-		if operation.ExclusiveCreate && (!operation.Desired || operation.Existed || operation.MoveFrom != "" || operation.Stage != fmt.Sprintf("stage-%06d", index)) {
+		if operation.ExclusiveCreate && (!operation.Desired || operation.Existed || operation.MoveFrom != "") {
 			return materializerJournal{}, false, ErrMaterializerCorrupt
 		}
 		if operation.Desired &&
-			(operation.Stage == "" || operation.ObjectID == "" ||
+			(operation.Stage != fmt.Sprintf("stage-%06d", index) || operation.ObjectID == "" ||
 				operation.ContentHash == "" || operation.Size < 0) {
 			return materializerJournal{}, false, ErrMaterializerCorrupt
 		}
-		if operation.Existed && operation.Backup == "" {
+		if operation.Existed && operation.Backup != fmt.Sprintf("backup-%06d", index) {
+			return materializerJournal{}, false, ErrMaterializerCorrupt
+		}
+		if journal.Version >= 2 && operation.Desired && !operation.Existed && !operation.ExclusiveCreate {
 			return materializerJournal{}, false, ErrMaterializerCorrupt
 		}
 	}
@@ -734,60 +799,21 @@ func copyAndVerifyContent(destination io.Writer, reader io.Reader, expectedSize 
 	if expectedSize < 0 {
 		return ErrStateCorrupt
 	}
-	hasher := sha256.New()
-	written, err := io.Copy(io.MultiWriter(destination, hasher), io.LimitReader(reader, expectedSize+1))
+	_, matches, err := copyMatchingContent(destination, reader, expectedSize, expectedHash)
 	if err != nil {
 		return err
 	}
-	actualHash := "sha256:" + hex.EncodeToString(hasher.Sum(nil))
-	if written != expectedSize || actualHash != expectedHash {
+	if !matches {
 		return ErrStateCorrupt
 	}
 	return nil
 }
 
-func copyRegularFile(
-	source string,
-	destination string,
-	maxSize int64,
-	expectedHash string,
-) error {
-	sourceFile, err := os.Open(source)
-	if err != nil {
-		return err
-	}
-	info, err := sourceFile.Stat()
-	if err != nil || !info.Mode().IsRegular() {
-		_ = sourceFile.Close()
-		return errors.Join(ErrUnsafeFilePath, err)
-	}
-	if maxSize < 0 {
-		maxSize = info.Size()
-	}
-	err = copyReaderVerified(
-		sourceFile,
-		destination,
-		min(info.Size(), maxSize),
-		hashOrComputed(expectedHash, source),
-	)
-	closeErr := sourceFile.Close()
-	return errors.Join(err, closeErr)
-}
-
-func hashOrComputed(expected string, source string) string {
-	if expected != "" {
-		return expected
-	}
-	file, err := os.Open(source)
-	if err != nil {
-		return ""
-	}
-	defer file.Close()
+func copyMatchingContent(destination io.Writer, reader io.Reader, expectedSize int64, expectedHash string) (int64, bool, error) {
 	hasher := sha256.New()
-	if _, err := io.Copy(hasher, file); err != nil {
-		return ""
-	}
-	return "sha256:" + hex.EncodeToString(hasher.Sum(nil))
+	written, err := io.Copy(io.MultiWriter(destination, hasher), io.LimitReader(reader, expectedSize+1))
+	actualHash := "sha256:" + hex.EncodeToString(hasher.Sum(nil))
+	return written, written == expectedSize && actualHash == expectedHash, err
 }
 
 func cleanAbsoluteRoot(value string) (string, error) {

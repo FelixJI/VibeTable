@@ -141,209 +141,112 @@ func (runtime *Runtime) applyPendingFileChange(
 					receipt,
 				)
 		} else {
-			deleteErr = runtime.state.deletePendingFileChange(
-				ctx,
-				params.ChangeID,
-			)
+			deleteErr = deletePendingChange(ctx, runtime.state.db, params.ChangeID)
 		}
 		if deleteErr != nil {
 			return nil, deleteErr
 		}
 		return result, nil
 	}
-	var content []byte
+	var source *filehistory.Document
+	switch params.Action {
+	case "new":
+		if pending.Missing || params.DocumentID != nil || params.ExpectedEffectiveRevision != nil {
+			return nil, errors.New("file_history.request_invalid")
+		}
+	case "move", "copy", "delete":
+		if pending.Missing != (params.Action == "delete") ||
+			params.DocumentID == nil || params.ExpectedEffectiveRevision == nil ||
+			!validUUID(*params.DocumentID) || !validUUID(*params.ExpectedEffectiveRevision) ||
+			!containsString(pending.CandidateDocumentIDs, *params.DocumentID) {
+			return nil, errors.New("file_history.request_invalid")
+		}
+		candidate, inspectErr := runtime.history.Inspect(*params.DocumentID)
+		if inspectErr != nil || candidate.Status != filehistory.DocumentActive ||
+			candidate.EffectiveRevisionID != *params.ExpectedEffectiveRevision {
+			return nil, errors.Join(filehistory.ErrRevisionConflict, inspectErr)
+		}
+		source = &candidate
+	default:
+		return nil, errors.New("file_history.request_invalid")
+	}
+
+	var observation *filehistory.FileObservation
 	if pending.Missing {
-		if _, readErr := runtime.watcher.ReadStable(
-			ctx,
-			pending.RelativePath,
-		); readErr == nil || !errors.Is(readErr, os.ErrNotExist) {
-			return nil, errors.New(
-				"file_history.pending_change_stale",
-			)
+		if _, readErr := runtime.watcher.ReadStable(ctx, pending.RelativePath); !errors.Is(readErr, os.ErrNotExist) {
+			return nil, errors.New("file_history.pending_change_stale")
 		}
 	} else {
-		content, err = runtime.watcher.ReadStable(
-			ctx,
-			pending.RelativePath,
-		)
-		if err != nil ||
-			int64(len(content)) != pending.ObservedSize ||
-			digestBytes(content) != pending.ObservedHash {
-			return nil, errors.Join(
-				errors.New("file_history.pending_change_stale"),
-				err,
-			)
+		observation, err = runtime.watcher.ReadForConfirmation(ctx, pending.RelativePath, source, params.Action == "move")
+		if err != nil || int64(len(observation.Content)) != pending.ObservedSize || digestBytes(observation.Content) != pending.ObservedHash {
+			return nil, errors.New("file_history.pending_change_stale")
 		}
+		if source != nil {
+			var effectiveHash string
+			for _, revision := range source.Revisions {
+				if revision.RevisionID == source.EffectiveRevisionID {
+					effectiveHash = revision.ContentHash
+					break
+				}
+			}
+			if effectiveHash == "" || effectiveHash != pending.ObservedHash {
+				return nil, errors.New("file_history.pending_change_identity_mismatch")
+			}
+		}
+	}
+
+	// The user chose the identity. Never run the ambiguity resolver a
+	// second time, and never treat a confirmation as permission to relink.
+	var documentID string
+	if params.Action == "new" || params.Action == "copy" {
+		documentID = uuid.NewString()
+	} else {
+		documentID = source.DocumentID
+	}
+	publication := pendingChangePublication{store: runtime.state, changeID: params.ChangeID}
+	defer publication.rollback()
+	mutationContext, err := publication.receiptContext(ctx, documentID)
+	if err != nil {
+		return nil, err
 	}
 	token, _ := runtime.coordinator.Current()
 	var document filehistory.Document
 	switch params.Action {
-	case "new":
-		if pending.Missing || params.DocumentID != nil ||
-			params.ExpectedEffectiveRevision != nil {
-			return nil, errors.New("file_history.request_invalid")
+	case "delete":
+		result, applyErr := runtime.history.ConfirmMissing(mutationContext, token, documentID, params.ExpectedEffectiveRevision, pending.RelativePath)
+		document, err = result.Document, applyErr
+	case "move":
+		result, applyErr := runtime.history.ConfirmMove(mutationContext, token, observation)
+		document, err = result.Document, applyErr
+	case "new", "copy":
+		comment := "Confirmed as a new external file"
+		if params.Action == "copy" {
+			comment = "Confirmed as an external copy"
 		}
-		documentID := uuid.NewString()
-		mutationContext, bindErr := pendingChangeReceiptContext(
-			ctx,
-			params.ChangeID,
-			documentID,
-		)
-		if bindErr != nil {
-			return nil, bindErr
-		}
-		result, applyErr := runtime.ingestor.Ingest(
-			mutationContext,
-			filehistory.ExternalChange{
-				Token: token, Kind: filehistory.ExternalStableSave,
-				DocumentID: documentID,
-				TargetPath: pending.RelativePath,
-				Content:    content, ContentProvided: true,
-				RevisionKind: filehistory.RevisionAutosave,
-				MimeType:     filehistory.SourceMediaType(pending.RelativePath),
-				CreatedBy:    "pending-change:" + params.ChangeID,
-				DeviceID:     token.ClaimID,
-				Comment:      "Confirmed as a new external file",
-			},
-		)
-		if applyErr != nil || result.Save == nil {
-			return nil, errors.Join(
-				errors.New("file_history.pending_change_apply_failed"),
-				applyErr,
-			)
-		}
-		document = result.Save.Document
-	case "move", "copy", "delete":
-		if params.DocumentID == nil ||
-			params.ExpectedEffectiveRevision == nil ||
-			!validUUID(*params.DocumentID) ||
-			!validUUID(*params.ExpectedEffectiveRevision) ||
-			!containsString(
-				pending.CandidateDocumentIDs,
-				*params.DocumentID,
-			) {
-			return nil, errors.New("file_history.request_invalid")
-		}
-		source, inspectErr := runtime.history.Inspect(
-			*params.DocumentID,
-		)
-		if inspectErr != nil ||
-			source.EffectiveRevisionID !=
-				*params.ExpectedEffectiveRevision {
-			return nil, errors.Join(
-				filehistory.ErrRevisionConflict,
-				inspectErr,
-			)
-		}
-		if params.Action == "delete" {
-			if !pending.Missing {
-				return nil, errors.New("file_history.request_invalid")
-			}
-
-			mutationContext, bindErr := pendingChangeReceiptContext(
-				ctx,
-				params.ChangeID,
-				source.DocumentID,
-			)
-			if bindErr != nil {
-				return nil, bindErr
-			}
-			result, applyErr := runtime.history.Delete(
-				mutationContext,
-				token,
-				source.DocumentID,
-				params.ExpectedEffectiveRevision,
-				pending.RelativePath,
-			)
-			if errors.Is(applyErr, filehistory.ErrPathStale) {
-				return nil, errors.New("file_history.pending_change_stale")
-			}
-			if applyErr != nil {
-				return nil, applyErr
-			}
-			document = result.Document
-			break
-		}
-		if pending.Missing {
-			return nil, errors.New("file_history.request_invalid")
-		}
-		var effectiveHash string
-		for index := range source.Revisions {
-			if source.Revisions[index].RevisionID ==
-				source.EffectiveRevisionID {
-				effectiveHash = source.Revisions[index].ContentHash
-				break
-			}
-		}
-		if effectiveHash == "" ||
-			effectiveHash != pending.ObservedHash {
-			return nil, errors.New(
-				"file_history.pending_change_identity_mismatch",
-			)
-		}
-		if params.Action == "move" {
-			mutationContext, bindErr := pendingChangeReceiptContext(
-				ctx,
-				params.ChangeID,
-				source.DocumentID,
-			)
-			if bindErr != nil {
-				return nil, bindErr
-			}
-			result, applyErr := runtime.history.Rename(
-				mutationContext,
-				token,
-				source.DocumentID,
-				pending.RelativePath,
-				params.ExpectedEffectiveRevision,
-			)
-			if applyErr != nil {
-				return nil, applyErr
-			}
-			document = result.Document
-		} else {
-			newDocumentID := uuid.NewString()
-			mutationContext, bindErr := pendingChangeReceiptContext(
-				ctx,
-				params.ChangeID,
-				newDocumentID,
-			)
-			if bindErr != nil {
-				return nil, bindErr
-			}
-			result, applyErr := runtime.ingestor.Ingest(
-				mutationContext,
-				filehistory.ExternalChange{
-					Token: token, Kind: filehistory.ExternalCopy,
-					SourceDocumentID: source.DocumentID,
-					NewDocumentID:    newDocumentID,
-					SourcePath:       source.RelativePath,
-					TargetPath:       pending.RelativePath,
-					Content:          content,
-					ContentProvided:  true,
-					MimeType:         filehistory.SourceMediaType(pending.RelativePath),
-					CreatedBy:        "pending-change:" + params.ChangeID,
-					DeviceID:         token.ClaimID,
-					Comment:          "Confirmed as an external copy",
-				},
-			)
-			if applyErr != nil || result.Save == nil {
-				return nil, errors.Join(
-					errors.New(
-						"file_history.pending_change_apply_failed",
-					),
-					applyErr,
-				)
-			}
-			document = result.Save.Document
-		}
-	default:
-		return nil, errors.New("file_history.request_invalid")
+		result, applyErr := runtime.history.ConfirmFile(mutationContext, filehistory.SaveRequest{
+			Token: token, DocumentID: documentID, Kind: filehistory.RevisionAutosave,
+			MimeType:  filehistory.SourceMediaType(pending.RelativePath),
+			CreatedBy: "pending-change:" + params.ChangeID, DeviceID: token.ClaimID, Comment: comment,
+		}, observation)
+		document, err = result.Document, applyErr
 	}
-	_ = runtime.state.deletePendingFileChange(
-		context.WithoutCancel(ctx),
-		params.ChangeID,
-	)
+	if err != nil {
+		// Rollback can require recovery as well as report a stale read.
+		// Preserve the public recovery code across the RPC boundary.
+		if errors.Is(err, writecoordinator.ErrRecoveryRequired) {
+			return nil, writecoordinator.ErrRecoveryRequired
+		}
+		if errors.Is(err, filehistory.ErrImportRecoveryRequired) {
+			return nil, filehistory.ErrImportRecoveryRequired
+		}
+		if errors.Is(err, filehistory.ErrPathStale) || errors.Is(err, filehistory.ErrPathConflict) {
+			return nil, errors.New("file_history.pending_change_stale")
+		}
+		return nil, err
+	}
+	if err := publication.commit(); err != nil {
+		return nil, err
+	}
 	runtime.tryDrainFileHistoryAudit(context.WithoutCancel(ctx))
 	projected, err := projectFileDocument(document)
 	if err != nil {
@@ -955,9 +858,8 @@ func fileRevisionReceiptContext(
 	)
 }
 
-func pendingChangeReceiptContext(
+func (p *pendingChangePublication) receiptContext(
 	ctx context.Context,
-	changeID string,
 	documentID string,
 ) (context.Context, error) {
 	return fileHistoryReceiptContext(
@@ -971,8 +873,11 @@ func pendingChangeReceiptContext(
 			if err != nil {
 				return nil, err
 			}
+			if err := p.reserve(ctx); err != nil {
+				return nil, err
+			}
 			return map[string]any{
-				"changeId": changeID,
+				"changeId": p.changeID,
 				"state":    "applied",
 				"document": projected,
 			}, nil

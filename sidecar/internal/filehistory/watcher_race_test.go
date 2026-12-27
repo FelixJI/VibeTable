@@ -212,6 +212,176 @@ func TestWatcherStableReadCancellation(t *testing.T) {
 	})
 }
 
+// Both names are imported with the same bytes during one scan. The root
+// file was read before publication; the subdirectory is enumerated after it.
+func TestWatcherImportAtReadBoundary(t *testing.T) {
+	for _, edit := range []bool{false, true} {
+		name := "unchanged"
+		if edit {
+			name = "edited after import"
+		}
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			fixture, root, _ := raceSetup(t)
+			raceWriteDisk(t, root, "same")
+			if err := os.Mkdir(filepath.Join(root, "zzz"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			const nested = "zzz/a.txt"
+			target := filepath.Join(root, filepath.FromSlash(nested))
+			expected := "same"
+			imports := map[string]Document{}
+			seam := &raceSeam{}
+			seam.inject = func() {
+				if err := os.Rename(filepath.Join(root, "a.txt"), filepath.Join(filepath.Dir(root), "outside.txt")); err != nil {
+					t.Fatal(err)
+				}
+				for _, path := range []string{"a.txt", nested} {
+					result, err := fixture.save(ctx, SaveRequest{
+						Token: fixture.token, DocumentID: uuid.NewString(), CreateOnly: true,
+						Path: path, Kind: RevisionFormal, Content: []byte("same"),
+					})
+					if err != nil {
+						t.Fatal(err)
+					}
+					imports[path] = result.Document
+				}
+				if edit {
+					expected = "edit"
+					if err := os.WriteFile(target, []byte(expected), 0o600); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			watcher := raceWatcher(t, fixture, root, seam)
+			if err := watcher.Rescan(ctx); err != nil {
+				t.Fatal(err)
+			}
+			documents := fixture.service.List()
+			if !seam.fired || len(documents) != 2 || raceReadDisk(t, root) != "same" {
+				t.Fatalf("expected both imports, got %#v", documents)
+			}
+			for _, document := range documents {
+				original := imports[document.RelativePath]
+				if document.DocumentID != original.DocumentID || len(document.Revisions) != 1 ||
+					document.EffectiveRevisionID != original.EffectiveRevisionID {
+					t.Fatalf("scan changed the import: %#v", document)
+				}
+			}
+			if data, err := os.ReadFile(target); err != nil || string(data) != expected {
+				t.Fatalf("nested bytes = %q, err = %v", data, err)
+			}
+			want := map[string]string{"a.txt": "same"}
+			if edit {
+				want[nested] = expected
+			}
+			for _, event := range seam.events {
+				if filepath.Base(event.Path) == "zz-oversize.bin" && event.Err != nil {
+					continue
+				}
+				content, needed := want[event.Path]
+				if !needed || event.Err != nil || event.Mutated || event.Missing || event.Confirmation == nil ||
+					len(event.Confirmation.CandidateDocumentIDs) != 1 ||
+					event.Confirmation.CandidateDocumentIDs[0] != imports[event.Path].DocumentID ||
+					event.ObservedContentHash != contentHash([]byte(content)) {
+					t.Fatalf("unexpected scan event for %q: %#v", event.Path, event)
+				}
+				delete(want, event.Path)
+			}
+			if len(want) != 0 {
+				t.Fatalf("missing identity confirmation for %v", want)
+			}
+		})
+	}
+}
+
+// A different file accepted earlier in this scan cannot repair away bytes
+// that still await identification, or resurrect a file awaiting confirmation.
+func TestWatcherSavePreservesOtherExternalChanges(t *testing.T) {
+	for _, tracked := range []bool{false, true} {
+		name := "new"
+		if tracked {
+			name = "tracked"
+		}
+		t.Run(name, func(t *testing.T) {
+			ctx := t.Context()
+			fixture, root, _ := raceSetup(t)
+			const nested = "zzz/a.txt"
+			if err := os.Mkdir(filepath.Join(root, "zzz"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			save := func(path, content string) Document {
+				r, err := fixture.save(ctx, SaveRequest{
+					Token: fixture.token, DocumentID: uuid.NewString(), CreateOnly: true, Path: path,
+					Kind: RevisionFormal, Content: []byte(content),
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				return r.Document
+			}
+			var prior, imported Document
+			if tracked {
+				prior = save("a.txt", "initial")
+			}
+			gone := save("gone.txt", "gone")
+			if err := os.Remove(filepath.Join(root, "gone.txt")); err != nil {
+				t.Fatal(err)
+			}
+			raceWriteDisk(t, root, "solo")
+			seam := &raceSeam{}
+			seam.inject = func() {
+				imported = save(nested, "same")
+				if err := os.WriteFile(filepath.Join(root, "zzz", "a.txt"), []byte("edit"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := raceWatcher(t, fixture, root, seam).Rescan(ctx); err != nil {
+				t.Fatal(err)
+			}
+			assertMaterializedContent(t, root, nested, "edit")
+			if _, err := os.Lstat(filepath.Join(root, "gone.txt")); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("missing file was recreated: %v", err)
+			}
+			assertMaterializedContent(t, root, "a.txt", "solo")
+			if len(fixture.service.List()) != 3 {
+				t.Fatal("expected exactly three documents after the scan")
+			}
+			effective := raceEffective(t, fixture)
+			if effective.Kind != RevisionAutosave || effective.ContentHash != contentHash([]byte("solo")) ||
+				(tracked && (effective.DocumentID != prior.DocumentID || effective.ParentRevisionID == nil ||
+					*effective.ParentRevisionID != prior.EffectiveRevisionID)) ||
+				(!tracked && effective.ParentRevisionID != nil) {
+				t.Fatalf("unexpected ingestion: %#v", effective)
+			}
+			pending := map[string]Document{nested: imported, "gone.txt": gone}
+			for _, event := range seam.events {
+				if event.Path == "a.txt" && event.Mutated && event.Err == nil ||
+					filepath.Base(event.Path) == "zz-oversize.bin" && event.Err != nil {
+					continue
+				}
+				original, ok := pending[event.Path]
+				if !ok || event.Confirmation == nil || event.Mutated || event.Err != nil ||
+					len(event.Confirmation.CandidateDocumentIDs) != 1 ||
+					event.Confirmation.CandidateDocumentIDs[0] != original.DocumentID ||
+					event.Missing != (event.Path == "gone.txt") ||
+					(!event.Missing && (event.ObservedSize != 4 || event.ObservedContentHash != contentHash([]byte("edit")))) {
+					t.Fatalf("wrong confirmation: %#v", event)
+				}
+				doc, err := fixture.service.Inspect(original.DocumentID)
+				if err != nil || doc.RelativePath != event.Path || doc.Status != DocumentActive ||
+					doc.EffectiveRevisionID != original.EffectiveRevisionID || len(doc.Revisions) != 1 {
+					t.Fatalf("unconfirmed history changed: %#v, %v", doc, err)
+				}
+				delete(pending, event.Path)
+			}
+			if len(pending) != 0 {
+				t.Fatalf("missing confirmations: %v", pending)
+			}
+		})
+	}
+}
+
 // A file snapshot taken before a mid-scan formal commit must never replace
 // the racing revision as effective or materialize its stale bytes back over
 // the newly committed content.
@@ -335,13 +505,263 @@ func TestWatcherRescanStillAutosavesTrueExternalChanges(t *testing.T) {
 	}
 }
 
-// The watcher snapshot is stale relative to a further mid-scan disk write;
-// the ingest of the stale bytes enters commit and its materializer apply
-// has already staged a transaction when the operation-receipt builder
-// (existing ctx seam) makes the publication fail. The failed ingest must
-// keep the old head, the old effective revision, and materialization
-// consistent with the last external bytes, and a follow-up rescan must
-// autosave the real external content.
+func TestWatcherDoesNotTreatMissingRootAsEmptyScan(t *testing.T) {
+	f, root, _ := raceSetup(t)
+	seam := &raceSeam{}
+	watcher := raceWatcher(t, f, root, seam)
+	rev := raceSaveFormal(t, f, testDocumentOne, "saved")
+	head := f.service.Root()
+	for _, name := range []string{"a.txt", "zz-oversize.bin", ""} {
+		if err := os.Remove(filepath.Join(root, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := watcher.Rescan(t.Context()); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("lost files root should fail the scan: %v", err)
+	}
+	doc, err := f.service.Inspect(testDocumentOne)
+	if err != nil || f.service.Root() != head || doc.EffectiveRevisionID != rev.RevisionID || len(seam.events) != 0 {
+		t.Fatalf("missing root changed history or emitted per-file observations: %v %v", err, seam.events)
+	}
+}
+
+func TestObservationMustNotRemoveAnActiveLeaf(t *testing.T) {
+	f, root, _ := raceSetup(t)
+	rev := raceSaveFormal(t, f, testDocumentOne, "saved")
+	doc, err := f.service.Inspect(testDocumentOne)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := f.service.materializer
+	err = m.prepareLeaves(t.Context(), writecoordinator.WriteIntent{}, map[string]Document{rev.DocumentID: doc}, nil, observeFile)
+	if !errors.Is(err, ErrStateCorrupt) {
+		t.Fatalf("an observation prepared removal: %v", err)
+	}
+	if _, err := os.Lstat(m.journalPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("unexpected journal after a rejected observation: %v", err)
+	}
+	assertMaterializedContent(t, root, doc.RelativePath, "saved")
+}
+
+func TestRepairCannotUseAnInvalidPathOrAFileAsAParent(t *testing.T) {
+	f, root, _ := raceSetup(t)
+	raceSaveFormal(t, f, testDocumentOne, "keep")
+	for _, relative := range []string{"../a.txt", "a.txt/extra.txt"} {
+		if _, _, err := f.service.materializer.workingFile(relative); !errors.Is(err, ErrUnsafeFilePath) {
+			t.Errorf("unsafe repair %q: %v", relative, err)
+		}
+	}
+	assertMaterializedContent(t, root, "a.txt", "keep")
+}
+
+func TestConfirmedPublicationConflictPreservesExternalFiles(t *testing.T) {
+	t.Run("relink", func(t *testing.T) { checkLatePublicationConflict(t, "relink", true) })
+	t.Run("delete then repair", func(t *testing.T) { checkLatePublicationConflict(t, "delete", true) })
+	t.Run("delete edited target then repair", func(t *testing.T) { checkLatePublicationConflict(t, "edited", true) })
+	t.Run("relink edited target then repair", func(t *testing.T) { checkLatePublicationConflict(t, "edited-relink", true) })
+	t.Run("only deleted path reappears", func(t *testing.T) { checkLatePublicationConflict(t, "delete", false) })
+	t.Run("confirm missing then repair", func(t *testing.T) { checkLatePublicationConflict(t, "confirm", true) })
+}
+
+func checkLatePublicationConflict(t *testing.T, action string, both bool) {
+	t.Helper()
+	ctx := t.Context()
+	f, root, _ := raceSetup(t)
+	first := raceSaveFormal(t, f, testDocumentOne, "first")
+	last, err := f.save(ctx, SaveRequest{Token: f.token, DocumentID: testDocumentTwo,
+		Path: "z.txt", Kind: RevisionFormal, Content: []byte("last")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := f.service.Root()
+	for _, name := range []string{"a.txt", "z.txt"} {
+		if name == "a.txt" && (action == "edited" || action == "edited-relink") {
+			raceWriteDisk(t, root, "draft")
+			continue
+		}
+		if err := os.Remove(filepath.Join(root, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Opening the last object happens after both destinations were inspected.
+	f.service.materializer.repository = &restoreReadFailureRepository{
+		Repository: f.repository, target: last.Revision.ObjectID,
+		beforeOpen: func() {
+			for _, name := range []string{"a.txt", "z.txt"} {
+				if !both && name == "z.txt" {
+					continue
+				}
+				if err := os.WriteFile(filepath.Join(root, name), []byte("external "+name), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+		},
+	}
+	want := ErrPathConflict
+	switch action {
+	case "confirm":
+		want = ErrPathStale
+		_, err = f.service.ConfirmMissing(ctx, f.token, first.DocumentID, stringRef(first.RevisionID), "a.txt")
+	case "edited-relink":
+		_, err = f.save(ctx, SaveRequest{Token: f.token, DocumentID: first.DocumentID,
+			ExpectedEffectiveRevision: stringRef(first.RevisionID), Kind: RevisionFormal, Content: []byte("first")})
+	case "delete", "edited":
+		_, err = f.service.Delete(ctx, f.token, first.DocumentID, stringRef(first.RevisionID), "a.txt")
+	case "relink":
+		_, err = f.save(ctx, SaveRequest{Token: f.token, DocumentID: testDocumentTwo,
+			ExpectedEffectiveRevision: stringRef(last.Revision.RevisionID), Kind: RevisionFormal, Content: []byte("last")})
+	default:
+		t.Fatal(action)
+	}
+	if !errors.Is(err, want) || f.service.Root() != before {
+		t.Fatalf("conflicted publication: %v, root changed: %v", err, f.service.Root() != before)
+	}
+	assertUnchanged := func(service *Service) {
+		t.Helper()
+		for _, r := range []Revision{first, last.Revision} {
+			doc, err := service.Inspect(r.DocumentID)
+			if err != nil || doc.Status != DocumentActive || doc.EffectiveRevisionID != r.RevisionID || len(doc.Revisions) != 1 {
+				t.Fatalf("conflict changed history: %#v, %v", doc, err)
+			}
+			if !both && doc.RelativePath == "z.txt" {
+				if _, err := os.Lstat(filepath.Join(root, doc.RelativePath)); !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("unexpected repair after conflict: %v", err)
+				}
+				continue
+			}
+			assertMaterializedContent(t, root, doc.RelativePath, "external "+doc.RelativePath)
+		}
+	}
+	assertUnchanged(f.service)
+	reopened, err := OpenCurrent(ctx, f.repository, f.coordinator, f.service.headStore, WithMaterializer(f.service.materializer))
+	if err != nil || reopened.Root() != before {
+		t.Fatalf("reopen after rejected publication: %v", err)
+	}
+	assertUnchanged(reopened)
+}
+
+func TestConfirmedPublicationRepairsOnlyUnoccupiedMissingLeaves(t *testing.T) {
+	for _, late := range []bool{false, true} {
+		name := "repair"
+		if late {
+			name = "later occupant"
+		}
+		t.Run(name, func(t *testing.T) {
+			ctx := t.Context()
+			fixture, root, _ := raceSetup(t)
+			rev := raceSaveFormal(t, fixture, testDocumentOne, "before")
+			other, err := fixture.save(ctx, SaveRequest{
+				Token: fixture.token, DocumentID: testDocumentTwo, Path: "absent.txt", Kind: RevisionFormal, Content: []byte("source"),
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			missing := filepath.Join(root, "absent.txt")
+			if err := os.Remove(missing); err != nil {
+				t.Fatal(err)
+			}
+			raceWriteDisk(t, root, "edited")
+			if late {
+				m := fixture.service.materializer
+				current := fixture.service.documents
+				intent := writecoordinator.WriteIntent{Token: fixture.token, MutationRevision: 3}
+				err := m.prepareTransaction(ctx, intent, func(tx string) ([]materializerOperation, error) {
+					ops, err := m.plan(ctx, current, current, reconcileFiles, tx)
+					if err != nil || len(ops) != 1 || ops[0].Path != "absent.txt" {
+						t.Fatalf("repair plan: %#v, %v", ops, err)
+					}
+					checkFileStep(t, os.WriteFile(missing, []byte("late"), 0o600))
+					return ops, nil
+				})
+				if !errors.Is(err, ErrPathConflict) {
+					t.Fatalf("late occupant was not protected: %v", err)
+				}
+				assertMaterializedContent(t, root, "absent.txt", "late")
+			} else {
+				_, err := fixture.save(ctx, SaveRequest{
+					Token: fixture.token, DocumentID: uuid.NewString(), Path: "added.txt", Kind: RevisionFormal, Content: []byte("added"),
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				assertMaterializedContent(t, root, "absent.txt", "source")
+				assertMaterializedContent(t, root, "added.txt", "added")
+			}
+			assertMaterializedContent(t, root, "a.txt", "edited")
+			for _, original := range []Revision{rev, other.Revision} {
+				doc, err := fixture.service.Inspect(original.DocumentID)
+				if err != nil || doc.EffectiveRevisionID != original.RevisionID || len(doc.Revisions) != 1 {
+					t.Fatalf("unchanged document: %#v, %v", doc, err)
+				}
+			}
+		})
+	}
+}
+
+// The first stable observation remains history, never an instruction to
+// rewrite a later external edit or to recreate a subsequently removed file.
+func TestWatcherPreservesNewerDiskSave(t *testing.T) {
+	for _, removed := range []bool{false, true} {
+		name := "second save"
+		if removed {
+			name = "removed"
+		}
+		t.Run(name, func(t *testing.T) {
+			fixture, root, _ := raceSetup(t)
+			first := raceSaveFormal(t, fixture, uuid.NewString(), "orig")
+			raceWriteDisk(t, root, "ext1")
+			seam := &raceSeam{inject: func() {
+				if removed {
+					if err := os.Remove(filepath.Join(root, "a.txt")); err != nil {
+						t.Fatal(err)
+					}
+				} else {
+					raceWriteDisk(t, root, "ext2")
+				}
+			}}
+			watcher := raceWatcher(t, fixture, root, seam)
+			if err := watcher.Rescan(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			effective := raceEffective(t, fixture)
+			if effective.ContentHash != contentHash([]byte("ext1")) || effective.ParentRevisionID == nil || *effective.ParentRevisionID != first.RevisionID {
+				t.Fatalf("missing stable observation: %#v", effective)
+			}
+			if removed {
+				if _, err := os.Lstat(filepath.Join(root, "a.txt")); !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("removed file was recreated: %v", err)
+				}
+			} else {
+				assertMaterializedContent(t, root, "a.txt", "ext2")
+			}
+			seam.events = nil
+			if err := watcher.Rescan(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			latest := raceEffective(t, fixture)
+			if removed {
+				for _, event := range seam.events {
+					if event.Path == "a.txt" && event.Missing && event.Confirmation != nil &&
+						len(event.Confirmation.CandidateDocumentIDs) == 1 &&
+						event.Confirmation.CandidateDocumentIDs[0] == first.DocumentID &&
+						latest.RevisionID == effective.RevisionID {
+						return
+					}
+				}
+				t.Fatalf("missing change not confirmed: %#v", seam.events)
+			}
+			if latest.DocumentID != first.DocumentID || latest.ContentHash != contentHash([]byte("ext2")) ||
+				latest.ParentRevisionID == nil || *latest.ParentRevisionID != effective.RevisionID {
+				t.Fatalf("latest external edit lost: %#v", latest)
+			}
+			assertMaterializedContent(t, root, "a.txt", "ext2")
+		})
+	}
+}
+
+// A rejected receipt must leave the old head and the newest disk bytes
+// intact. The next scan should recover that newer edit, without requiring
+// the watcher to reinstall an earlier observation first.
 func TestWatcherIngestRollbackKeepsOldRootAndMaterializationConsistent(
 	t *testing.T,
 ) {
@@ -372,6 +792,9 @@ func TestWatcherIngestRollbackKeepsOldRootAndMaterializationConsistent(
 		ctx,
 		func(Publication) (protocolv2.OperationReceipt, error) {
 			builderCalled = true
+			if disk := raceReadDisk(t, filesRoot); disk != "ext2" {
+				t.Errorf("receipt observed rewritten external content %q", disk)
+			}
 			return protocolv2.OperationReceipt{},
 				errors.New("race-test receipt failure")
 		},

@@ -14,6 +14,7 @@ import (
 	"github.com/vibetable/vibetable/sidecar/internal/auditledger"
 	"github.com/vibetable/vibetable/sidecar/internal/filehistory"
 	"github.com/vibetable/vibetable/sidecar/internal/protocolv2"
+	"github.com/vibetable/vibetable/sidecar/internal/writecoordinator"
 )
 
 func TestWatcherPendingCopyPersistsAndAppliesWithIdentityCAS(t *testing.T) {
@@ -86,6 +87,73 @@ func TestWatcherPendingCopyPersistsAndAppliesWithIdentityCAS(t *testing.T) {
 	)
 	if err != nil || len(remaining) != 0 {
 		t.Fatalf("pending change not cleared: %#v %v", remaining, err)
+	}
+}
+
+func TestWatcherPendingRepairAfterEnumerationPreservesEarlierReminder(t *testing.T) {
+	runtime, root := newPendingChangeRuntime(t)
+	ctx := t.Context()
+	token, _ := runtime.coordinator.Current()
+	files := filepath.Join(root, "files")
+	save := func(id, path, content string, expected *string) filehistory.Revision {
+		t.Helper()
+		result, err := runtime.history.Save(ctx, filehistory.SaveRequest{
+			Token: token, DocumentID: id, Path: path, ExpectedEffectiveRevision: expected,
+			Kind: filehistory.RevisionFormal, Content: []byte(content), MimeType: "text/plain",
+			CreatedBy: "test", DeviceID: testClaimID,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return result.Revision
+	}
+	first := save("22222222-2222-4222-8222-222222222222", "a.txt", "first", nil)
+	last := save("33333333-3333-4333-8333-333333333333", "z.txt", "last", nil)
+	if err := os.Remove(filepath.Join(files, "a.txt")); err != nil {
+		t.Fatal(err)
+	}
+	if err := runtime.watcher.Rescan(ctx); err != nil {
+		t.Fatal(err)
+	}
+	before, err := runtime.state.listPendingFileChanges(ctx)
+	if err != nil || len(before) != 1 || before[0].RelativePath != "a.txt" || !before[0].Missing {
+		t.Fatalf("missing pending observation: %#v, %v", before, err)
+	}
+
+	// The token callback runs between enumeration and missing delivery.
+	// A formal relink repairs both names while the two paths are candidates.
+	if err := os.Remove(filepath.Join(files, "z.txt")); err != nil {
+		t.Fatal(err)
+	}
+	watcher, err := filehistory.NewWatcher(files, runtime.ingestor, func() writecoordinator.Token {
+		save(last.DocumentID, "", "new", &last.RevisionID)
+		return token
+	}, runtime.recordWatchEvent, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := watcher.Rescan(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for name, content := range map[string]string{"a.txt": "first", "z.txt": "new"} {
+		if data, err := os.ReadFile(filepath.Join(files, name)); err != nil || string(data) != content {
+			t.Fatalf("repair %s: %q, %v", name, data, err)
+		}
+	}
+	params, err := json.Marshal(map[string]any{
+		"changeId": before[0].ChangeID, "action": "delete",
+		"documentId": first.DocumentID, "expectedEffectiveRevisionId": first.RevisionID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rejected := dispatch(t, runtime, 1, "fileHistory.applyPendingChange", string(params))
+	if rejected.Error == nil || rejected.Error.Code != "file_history.pending_change_stale" {
+		t.Fatalf("repaired name accepted old deletion: %#v", rejected)
+	}
+	after, err := runtime.state.listPendingFileChanges(ctx)
+	if err != nil || !reflect.DeepEqual(before, after) {
+		t.Fatalf("repair changed pending observations: %#v, %v", after, err)
 	}
 }
 
@@ -256,17 +324,67 @@ func newPendingChangeRuntime(t *testing.T) (*Runtime, string) {
 }
 
 // coordinator.acquire evaluates ctx.Done before selecting the write gate.
-// This supplies a deterministic external Rename after the caller's observation,
+// This supplies a deterministic external change after the caller's observation,
 // without a production hook, timing sleep, or a second dispatched UI operation.
 type pendingDeleteInterleaveContext struct {
 	context.Context
 	once   sync.Once
-	rename func()
+	change func()
 }
 
 func (ctx *pendingDeleteInterleaveContext) Done() <-chan struct{} {
-	ctx.once.Do(ctx.rename)
+	ctx.once.Do(ctx.change)
 	return ctx.Context.Done()
+}
+
+func TestPendingDeleteRejectsReappearanceBeforeWriteGate(t *testing.T) {
+	runtime, root := newPendingChangeRuntime(t)
+	ctx := t.Context()
+	token, _ := runtime.coordinator.Current()
+	first, err := runtime.history.Save(ctx, filehistory.SaveRequest{
+		Token: token, DocumentID: "22222222-2222-4222-8222-222222222222",
+		Path: "original.txt", Kind: filehistory.RevisionFormal, Content: []byte("first"),
+		MimeType: "text/plain", CreatedBy: "test", DeviceID: testClaimID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(root, "files", "original.txt")
+	if err := os.Remove(target); err != nil {
+		t.Fatal(err)
+	}
+	if err := runtime.watcher.Rescan(ctx); err != nil {
+		t.Fatal(err)
+	}
+	changes, err := runtime.state.listPendingFileChanges(ctx)
+	if err != nil || len(changes) != 1 || !changes[0].Missing {
+		t.Fatalf("missing pending = %#v, %v", changes, err)
+	}
+	if _, err := runtime.watcher.ReadStable(ctx, changes[0].RelativePath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("preflight: %v", err)
+	}
+	before := runtime.history.Root()
+	gate := &pendingDeleteInterleaveContext{Context: ctx, change: func() {
+		if err := os.WriteFile(target, []byte("replacement"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}}
+	_, err = runtime.history.ConfirmMissing(gate, token, first.Document.DocumentID,
+		&first.Document.EffectiveRevisionID, changes[0].RelativePath)
+	if !errors.Is(err, filehistory.ErrPathStale) {
+		t.Errorf("missing confirmation after arrival: %v", err)
+	}
+	if data, err := os.ReadFile(target); err != nil || string(data) != "replacement" {
+		t.Errorf("late arrival: %q, %v", data, err)
+	}
+	doc, err := runtime.history.Inspect(first.Document.DocumentID)
+	if err != nil || runtime.history.Root() != before || !reflect.DeepEqual(doc, first.Document) {
+		t.Errorf("history changed on conflict: %v, %v", doc.Status, err)
+	}
+	remaining, err := runtime.state.listPendingFileChanges(ctx)
+	if err != nil || !reflect.DeepEqual(changes, remaining) {
+		t.Fatalf("pending change lost: %#v, %v", remaining, err)
+	}
 }
 
 func TestPendingDeletePathBindingRejectsRenameBeforeWriteGate(t *testing.T) {
@@ -314,7 +432,7 @@ func TestPendingDeletePathBindingRejectsRenameBeforeWriteGate(t *testing.T) {
 	operationID := "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
 	builderCalled := false
 	mutationContext, err := filehistory.WithOperationReceiptBuilder(
-		&pendingDeleteInterleaveContext{Context: ctx, rename: func() {
+		&pendingDeleteInterleaveContext{Context: ctx, change: func() {
 			moved, err := runtime.ingestor.Ingest(ctx, filehistory.ExternalChange{
 				Token: token, Kind: filehistory.ExternalRename,
 				DocumentID: observed.DocumentID, SourcePath: observed.RelativePath,
@@ -350,7 +468,7 @@ func TestPendingDeletePathBindingRejectsRenameBeforeWriteGate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = runtime.history.Delete(mutationContext, token, observed.DocumentID,
+	_, err = runtime.history.ConfirmMissing(mutationContext, token, observed.DocumentID,
 		&observed.EffectiveRevisionID, pending.RelativePath)
 	if !errors.Is(err, filehistory.ErrPathStale) {
 		t.Errorf("delete after rename error=%v, want path stale", err)

@@ -34,6 +34,12 @@ func TestMaterializationJournalRejectsAmbiguousRecoveryOperation(t *testing.T) {
 			o.Stage = "stage-000001"
 			o.ObjectID = string(first.Revision.ObjectID)
 		}},
+		{"replacement names another staging slot", func(o *materializerOperation) {
+			o.MoveFrom = ""
+			o.Desired = true
+			o.Stage = "stage-000001"
+			o.ObjectID = string(first.Revision.ObjectID)
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			damaged := journal

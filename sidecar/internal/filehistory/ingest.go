@@ -204,6 +204,14 @@ func (ingestor *Ingestor) Ingest(
 	ctx context.Context,
 	change ExternalChange,
 ) (IngestResult, error) {
+	return ingestor.ingest(ctx, change, reconcileFiles)
+}
+
+func (ingestor *Ingestor) ingest(
+	ctx context.Context,
+	change ExternalChange,
+	mode materializationMode,
+) (IngestResult, error) {
 	if ingestor == nil || ingestor.service == nil ||
 		(change.Kind != ExternalStableSave &&
 			change.Kind != ExternalRename &&
@@ -263,7 +271,7 @@ func (ingestor *Ingestor) Ingest(
 			}
 			expected = stringPointer(document.EffectiveRevisionID)
 		}
-		result, err := ingestor.service.Save(ctx, SaveRequest{
+		result, err := ingestor.service.save(ctx, SaveRequest{
 			Token: change.Token, DocumentID: documentID,
 			Path:                      change.TargetPath,
 			ExpectedEffectiveRevision: expected,
@@ -272,7 +280,7 @@ func (ingestor *Ingestor) Ingest(
 			CreatedBy: change.CreatedBy,
 			DeviceID:  change.DeviceID,
 			Comment:   change.Comment,
-		})
+		}, publicationFiles{mode: mode})
 		if err != nil {
 			return IngestResult{}, err
 		}
@@ -380,15 +388,32 @@ func (ingestor *Ingestor) copy(
 	if mimeType == "" {
 		mimeType = effective.MimeType
 	}
-	createdBy := change.CreatedBy
-	deviceID := change.DeviceID
-	result, err := ingestor.service.Save(ctx, SaveRequest{
+	request := SaveRequest{
 		Token: change.Token, DocumentID: documentID,
-		Path: change.TargetPath,
-		Kind: RevisionAutosave, Content: content,
-		MimeType: mimeType, CreatedBy: createdBy,
-		DeviceID: deviceID, Comment: change.Comment,
-	})
+		Path: change.TargetPath, Kind: RevisionAutosave, Content: content,
+		MimeType: mimeType, CreatedBy: change.CreatedBy,
+		DeviceID: change.DeviceID, Comment: change.Comment,
+	}
+	var result SaveResult
+	if m := ingestor.service.materializer; change.ContentProvided && m != nil {
+		// The caller supplied observed bytes. Bind them to the selected
+		// source and the existing target before entering the write gate.
+		if change.SourcePath != "" && change.SourcePath != source.RelativePath {
+			return IngestResult{}, ErrPathStale
+		}
+		if err := requireExpected(source, change.ExpectedEffectiveRevision); err != nil {
+			return IngestResult{}, err
+		}
+		target, readErr := m.observedFile(change.TargetPath)
+		if readErr != nil || target == nil {
+			return IngestResult{}, errors.Join(ErrPathStale, readErr)
+		}
+		result, err = ingestor.service.ConfirmFile(ctx, request, &FileObservation{
+			path: change.TargetPath, target: target, Content: content, source: observedSource(source),
+		})
+	} else {
+		result, err = ingestor.service.Save(ctx, request)
+	}
 	if err != nil {
 		return IngestResult{}, err
 	}

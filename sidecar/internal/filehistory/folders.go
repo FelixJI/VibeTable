@@ -331,7 +331,7 @@ func (service *Service) organize(ctx context.Context, token writecoordinator.Tok
 				}
 			}
 		}
-		head, err = service.commitTopology(ctx, intent, documents, folders, nil, moveFiles)
+		head, err = service.commitTopology(ctx, intent, documents, folders, nil, publicationFiles{mode: moveFiles})
 		return err
 	})
 	if locked {
