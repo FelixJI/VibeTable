@@ -130,6 +130,14 @@ def test_version_scope_preserves_old_requests_and_rejects_unknown_scopes() -> No
         wire = payload if version is None else {**payload, "versionScope": version}
         assert decoded.model_dump(by_alias=True) == wire
     assert request.model_validate(payload).version_scope is None
+    detail = {**payload, "detailTableId": "cases", "detailFieldId": "subject"}
+    assert request.model_validate(detail).model_dump(by_alias=True) == detail
+    assert (
+        request.model_validate(
+            {**payload, "detailTableId": None, "detailFieldId": None}
+        ).model_dump(by_alias=True)
+        == payload
+    )
     with pytest.raises(ValidationError):
         request.model_validate({**payload, "versionScope": "current"})
     result = generated_workbench.RecordDocumentLinkByDocumentResult

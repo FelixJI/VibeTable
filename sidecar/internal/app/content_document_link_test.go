@@ -133,6 +133,94 @@ func TestContentProductRuntimeDocumentLinksKeepPinAcrossSaveRestoreAndDelete(t *
 	}
 }
 
+func TestDocumentReferenceDetailDistinguishesEqualLabelsByExplicitTextField(t *testing.T) {
+	f := newContentRuntimeFixture(t)
+	table := f.request.TableID
+	doc := f.importDocument(1, "protocol.txt")
+	task := createSchemaProductField(t, f.pb, table, v2.LogicalText, "事项", "reference-task")
+	body := createSchemaProductField(t, f.pb, table, v2.LogicalEditor, "正文", "reference-body")
+	collection, err := f.pb.FindCollectionByNameOrId(f.definition.PhysicalName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expected := map[string]string{}
+	for _, name := range []string{"北馆签约", "北馆复核"} {
+		record := core.NewRecord(collection)
+		for _, field := range []v2.FieldDefinition{f.definition.Snapshot.Fields[0], *task.Definition, *body.Definition} {
+			if flag := field.Value.Presence.PhysicalName; flag != "" {
+				record.Set(flag, true)
+			}
+		}
+		record.Set(f.field, "陈工")
+		record.Set(task.Definition.Identity.PhysicalName, name)
+		record.Set(body.Definition.Identity.PhysicalName, "未选正文")
+		if err := f.pb.Save(record); err != nil {
+			t.Fatal(err)
+		}
+		link := map[string]any{"contractVersion": "1.0", "linkId": "usage-" + record.Id, "tableId": table,
+			"recordId": record.Id, "documentId": doc.DocumentID, "role": "supporting", "order": 0}
+		if result := f.call("recordDocumentLink.commit", map[string]any{"link": link, "expectedRevision": nil, "idempotencyKey": record.Id}, schemaListWire); result.Error != nil {
+			t.Fatal(result.Error)
+		}
+		expected[record.Id] = name
+	}
+	db := f.pb.NonconcurrentDB().(*dbx.DB)
+	previous := db.QueryLogFunc
+	defer func() { db.QueryLogFunc = previous }()
+	var reads []string
+	db.QueryLogFunc = func(_ context.Context, _ time.Duration, statement string, _ *sql.Rows, _ error) {
+		if strings.Contains(statement, collection.Name) {
+			reads = append(reads, statement)
+		}
+	}
+	for _, tc := range []struct {
+		tableID, fieldID string
+		show             bool
+	}{
+		{"", "", false},
+		{table, task.FieldID, true},
+		{"another", task.FieldID, false},
+		{table, body.FieldID, false},
+		{table, "removed", false},
+		{table, task.Definition.Identity.PhysicalName, false},
+	} {
+		request := map[string]any{"documentId": doc.DocumentID, "offset": 0, "limit": 20, "versionScope": "follow"}
+		if tc.tableID != "" {
+			request["detailTableId"], request["detailFieldId"] = tc.tableID, tc.fieldID
+		}
+		reads = nil
+		reply := f.call("recordDocumentLink.listByDocument", request, schemaListWire)
+		var page workbench.RecordDocumentLinkByDocumentResult
+		if reply.Error != nil || json.Unmarshal(reply.Result, &page) != nil || len(page.Items) != 2 ||
+			strings.Contains(string(reply.Result), "未选正文") {
+			t.Fatalf("read %+v: %s %+v", tc, reply.Result, reply.Error)
+		}
+		if len(reads) != 1 || strings.Contains(reads[0], body.Definition.Identity.PhysicalName) ||
+			strings.Contains(reads[0], task.Definition.Identity.PhysicalName) != tc.show {
+			t.Fatalf("expected a single bounded projection for %+v: %v", tc, reads)
+		}
+		if tc.show {
+			got := map[string]string{}
+			for _, item := range page.Items {
+				if item.RecordDetail != nil {
+					got[item.Link.RecordId] = *item.RecordDetail
+				}
+			}
+			if page.DetailFieldName == nil || *page.DetailFieldName != "事项" || !reflect.DeepEqual(got, expected) {
+				t.Fatalf("wrong field or values: %+v", page)
+			}
+		} else if strings.Contains(string(reply.Result), "北馆") || strings.Contains(string(reply.Result), `"recordDetail"`) ||
+			strings.Contains(string(reply.Result), `"detailFieldName"`) {
+			t.Fatalf("read unrelated field: %s", reply.Result)
+		}
+		for _, item := range page.Items {
+			if item.RecordTitle == nil || *item.RecordTitle != "陈工" || item.Link.Role != "supporting" || item.Link.RevisionId != nil {
+				t.Fatalf("unexpected change in title or use: %+v", item)
+			}
+		}
+	}
+}
+
 func TestDocumentReferenceLabelsFollowTheLiveProfileAndArchive(t *testing.T) {
 	f := newContentRuntimeFixture(t)
 	table := f.request.TableID
@@ -168,7 +256,7 @@ func TestDocumentReferenceLabelsFollowTheLiveProfileAndArchive(t *testing.T) {
 	if created.Error != nil || json.Unmarshal(created.Result, &saved) != nil {
 		t.Fatalf("create link: %+v", created)
 	}
-	lookup := func() workbench.RecordDocumentReference {
+	lookup := func(expectedArea string) workbench.RecordDocumentReference {
 		t.Helper()
 		res := f.call("recordDocumentLink.listByDocument", map[string]any{"documentId": doc.DocumentID, "offset": 0, "limit": 20}, schemaListWire)
 		var page workbench.RecordDocumentLinkByDocumentResult
@@ -180,9 +268,26 @@ func TestDocumentReferenceLabelsFollowTheLiveProfileAndArchive(t *testing.T) {
 		if !reflect.DeepEqual(ref.Link, saved.Link) || ref.Revision != saved.Revision {
 			t.Fatalf("label lookup changed the link: %+v", ref)
 		}
+		// The extra projection must not suppress the existing profile or reveal archived data.
+		res = f.call("recordDocumentLink.listByDocument", map[string]any{
+			"documentId": doc.DocumentID, "offset": 0, "limit": 20,
+			"detailTableId": table, "detailFieldId": summary.FieldID,
+		}, schemaListWire)
+		var detailed workbench.RecordDocumentLinkByDocumentResult
+		if res.Error != nil || json.Unmarshal(res.Result, &detailed) != nil || len(detailed.Items) != 1 ||
+			strings.Contains(string(res.Result), "不应带出") {
+			t.Fatalf("extra projection: %s, %+v", res.Result, res.Error)
+		}
+		want := ref
+		if expectedArea != "" {
+			want.RecordDetail = &expectedArea
+		}
+		if !reflect.DeepEqual(detailed.Items[0], want) {
+			t.Fatalf("unexpected extra projection: %s, want %s", res.Result, previewJSON(t, want))
+		}
 		return ref
 	}
-	ref := lookup()
+	ref := lookup("西区")
 	if !ref.RecordAvailable || ref.TableDisplayName == nil || *ref.TableDisplayName != "Mutation HTTP" ||
 		ref.RecordTitle == nil || *ref.RecordTitle != "工单 101" || ref.RecordSummary != nil {
 		t.Fatalf("missing primary display before profile: %s", previewJSON(t, ref))
@@ -193,7 +298,7 @@ func TestDocumentReferenceLabelsFollowTheLiveProfileAndArchive(t *testing.T) {
 	if res := f.call("contentProfile.commit", map[string]any{"profile": profile, "expectedRevision": nil, "idempotencyKey": "profile-project"}, schemaListWire); res.Error != nil {
 		t.Fatal(res.Error)
 	}
-	ref = lookup()
+	ref = lookup("西区")
 	if ref.RecordTitle == nil || *ref.RecordTitle != "清河项目" || ref.RecordSummary == nil || *ref.RecordSummary != "西区" {
 		t.Fatalf("wrong configured labels: %s", previewJSON(t, ref))
 	}
@@ -206,7 +311,7 @@ func TestDocumentReferenceLabelsFollowTheLiveProfileAndArchive(t *testing.T) {
 	if err := f.pb.Save(tableRecord); err != nil {
 		t.Fatal(err)
 	}
-	ref = lookup()
+	ref = lookup(strings.Repeat("验", 159) + "…")
 	if ref.TableDisplayName == nil || *ref.TableDisplayName != "施工合同" || ref.RecordTitle == nil || *ref.RecordTitle != "清河 项目二期" ||
 		ref.RecordSummary == nil || *ref.RecordSummary != strings.Repeat("验", 159)+"…" {
 		t.Fatalf("stale or unbounded labels: %s", previewJSON(t, ref))
@@ -228,7 +333,7 @@ func TestDocumentReferenceLabelsFollowTheLiveProfileAndArchive(t *testing.T) {
 	}
 	record.Set(deleted.Definition.Identity.PhysicalName, "2026-01-01 00:00:00.000Z")
 	save("归档后不可见", "西区")
-	ref = lookup()
+	ref = lookup("")
 	if ref.RecordAvailable || ref.RecordTitle != nil || ref.RecordSummary != nil {
 		t.Fatalf("archived record exposed: %s", previewJSON(t, ref))
 	}

@@ -267,6 +267,41 @@ describe("DocumentInspector record references", () => {
       } finally { wrapper.unmount(); }
     });
 
+    it.each(["removed", "unconfirmed"])("does not hide a late opening error behind the detail picker (%s)", async outcome => {
+      const page = { items: [pin], total: 1 };
+      let finish!: (value: RecordDocumentLinkByDocumentResult) => void;
+      const request = vi.fn(async (type: string, payload: RecordDocumentLinkByDocumentRequest) => {
+        if (type === "schema.getTable") return { tableId: "articles", fields: [
+          { identity: { fieldId: "subject" }, displayName: "事项", logicalType: "text", lifecycle: { state: "active" } },
+        ] };
+        if (type === "document.openRequested") return { action: "open", entryHandle: "other" };
+        if (payload.limit === 1) return new Promise<RecordDocumentLinkByDocumentResult>(resolve => { finish = resolve; });
+        return page;
+      });
+      setHostBridgeForTesting({ request } as unknown as HostBridge);
+      const wrapper = returnInspector(anchorOf("source"), scope, selected);
+      const picker = selector("reference-choose-detail");
+      try {
+        await flushPromises();
+        await wrapper.get(open).trigger("click");
+        await wrapper.get(picker).trigger("click");
+        await flushPromises();
+        finish(outcome === "removed" ? { total: 0, items: [] } : page);
+        await flushPromises();
+        expect(wrapper.get(problem).isVisible()).toBe(true);
+        expect(wrapper.get(problem).text()).toContain(t(outcome === "removed" ? "recordLinks.referenceChanged" : "recordLinks.openUnconfirmed"));
+        expect(wrapper.find(selector("reference-detail-choice")).exists()).toBe(false);
+        expect(request.mock.calls.filter(([type]) => type === "document.openRequested")).toHaveLength(outcome === "removed" ? 0 : 1);
+        if (outcome === "removed") {
+          expect(wrapper.find(picker).exists()).toBe(false);
+          await wrapper.get(selector("document-references-refresh")).trigger("click");
+          await flushPromises();
+        }
+        await wrapper.get(picker).trigger("click");
+        await flushPromises();
+        expect(wrapper.get(selector("reference-detail-choice")).text()).toBe("事项");
+      } finally { wrapper.unmount(); }
+    });
 
     it("reports the missing open acknowledgement alongside an outdated count, without a second open", async () => {
       const request = vi.fn().mockResolvedValueOnce(allPinned)
@@ -453,6 +488,157 @@ describe("DocumentInspector record references", () => {
     pending[0]!({ items: [reference("older-same-document")], total: 1 });
     await flushPromises();
     expect(wrapper.findAll(selector("document-reference")).map(row => row.attributes("data-link-id"))).toEqual(["current"]);
+    wrapper.unmount();
+  });
+
+  it("distinguishes identical references by one chosen field and rereads it on return", async () => {
+    const items = [
+      reference("first", {}, true, { tableDisplayName: "移交记录", recordTitle: "陈工", recordSummary: "既有摘要" }),
+      reference("second", { recordId: "r2" }, true, { tableDisplayName: "移交记录", recordTitle: "陈工" }),
+      reference("other", { tableId: "other" }, true, { tableDisplayName: "验收", recordTitle: "陈工" }),
+    ];
+    let field: string | null = "事项";
+    let second = "北馆复核";
+    const request = vi.fn(async (method: string, payload: RecordDocumentLinkByDocumentRequest) => {
+      if (method === "schema.getTable") return { tableId: "articles", fields: [
+        { identity: { fieldId: "subject" }, displayName: "事项", logicalType: "text", lifecycle: { state: "active" } },
+        { identity: { fieldId: "old" }, displayName: "历史事项", logicalType: "text", lifecycle: { state: "retired" } },
+        { identity: { fieldId: "body" }, displayName: "正文", logicalType: "editor", lifecycle: { state: "active" } },
+      ] };
+      if (!payload.detailFieldId) return { items, total: items.length };
+      return { total: items.length, detailFieldName: field,
+        items: items.map((row, i) => ({ ...row, recordDetail: ["北馆签约", second, "另一张表"][i] })) };
+    });
+    setHostBridgeForTesting({ request } as unknown as HostBridge);
+    const wrapper = mountInspector();
+    await wrapper.get(selector("document-references-toggle")).trigger("click");
+    await flushPromises();
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(wrapper.text()).not.toContain("北馆");
+    await wrapper.get(selector("reference-choose-detail")).trigger("click");
+    await wrapper.get('[data-testid="reference-detail-table"][data-table-id="articles"]').trigger("click");
+    await flushPromises();
+    expect(request).toHaveBeenLastCalledWith("schema.getTable", { tableId: "articles" });
+    expect(wrapper.findAll(selector("reference-detail-choice")).map(el => el.text())).toEqual(["事项"]);
+    await wrapper.get(selector("reference-detail-choice")).trigger("click");
+    await flushPromises();
+    expect(request).toHaveBeenCalledTimes(3);
+    expect(request).toHaveBeenLastCalledWith("recordDocumentLink.listByDocument", {
+      documentId: entry.documentId, versionScope: "all", limit: 20, offset: 0, detailTableId: "articles", detailFieldId: "subject",
+    });
+    const [first, target, other] = wrapper.findAll(selector("document-reference"));
+    expect(first!.text()).toContain("既有摘要");
+    expect(first!.text()).toContain("北馆签约");
+    expect(target!.text()).toContain("北馆复核");
+    expect(other!.text()).not.toContain("另一张表");
+    await target!.get(selector("document-reference-locate")).trigger("click");
+    const anchor = wrapper.emitted<[string, string, ReferencePageAnchor]>("locateRecord")![0]!;
+    expect(anchor.slice(0, 2)).toEqual(["articles", "r2"]);
+    expect(anchor[2].linkId).toBe("second");
+    expect(JSON.stringify(anchor[2])).not.toContain(second);
+    wrapper.unmount();
+
+    field = "签约事项";
+    second = "<b>复核完成</b>";
+    const returned = returnInspector(anchor[2]);
+    await flushPromises();
+    expect(current(returned)).toEqual(["second"]);
+    expect(returned.text()).toContain("签约事项");
+    expect(returned.text()).toContain(second);
+    expect(returned.find(selector("reference-detail-value") + " b").exists()).toBe(false);
+    expect(request).toHaveBeenCalledTimes(4);
+    field = null;
+    await returned.get(selector("document-references-refresh")).trigger("click");
+    await flushPromises();
+    expect(returned.text()).not.toContain(second);
+    expect(returned.text()).not.toContain("签约事项");
+    expect(returned.get(selector("reference-detail-unavailable")).text()).toContain("不可用");
+    await returned.get(selector("reference-clear-detail")).trigger("click");
+    await flushPromises();
+    expect(request).toHaveBeenLastCalledWith("recordDocumentLink.listByDocument", {
+      documentId: entry.documentId, versionScope: "all", limit: 20, offset: 0,
+    });
+    expect(returned.find(selector("reference-clear-detail")).exists()).toBe(false);
+    returned.unmount();
+  });
+
+  it("keeps the last table choice through out-of-order schema replies, failure and retry", async () => {
+    const items = [reference("one"), reference("two", { tableId: "other" })];
+    const field = (name: string) => ({
+      identity: { fieldId: "subject" }, displayName: name, logicalType: "text", lifecycle: { state: "active" },
+    });
+    const schema = { tableId: "articles", fields: [field("旧表列")] };
+    const list = { total: 2, items };
+    let finish!: (value: typeof schema) => void;
+    const request = vi.fn().mockResolvedValueOnce(list)
+      .mockImplementationOnce(() => new Promise<typeof schema>(resolve => { finish = resolve; }))
+      .mockRejectedValueOnce(new Error("unavailable"))
+      .mockResolvedValueOnce({ tableId: "other", fields: [field("事项")] })
+      .mockResolvedValueOnce({ ...list, detailFieldName: "事项" });
+    setHostBridgeForTesting({ request } as unknown as HostBridge);
+    const wrapper = mountInspector();
+    const button = selector("reference-choose-detail");
+    await wrapper.get(selector("document-references-toggle")).trigger("click");
+    await flushPromises();
+    await wrapper.get(button).trigger("click");
+    const tables = wrapper.findAll(selector("reference-detail-table"));
+    await tables[0]!.trigger("click");
+    await tables[1]!.trigger("click");
+    await flushPromises();
+    expect(wrapper.get('[role="alert"]').text()).toContain(t("recordLinks.detail.failed"));
+    await wrapper.get('[role="alert"] button').trigger("click");
+    await flushPromises();
+    expect(request).toHaveBeenLastCalledWith("schema.getTable", { tableId: "other" });
+    finish(schema);
+    await flushPromises();
+    const choice = wrapper.get(selector("reference-detail-choice"));
+    expect(choice.text()).toBe("事项");
+    await choice.trigger("click");
+    await flushPromises();
+    expect(request).toHaveBeenLastCalledWith("recordDocumentLink.listByDocument", {
+      documentId: entry.documentId, versionScope: "all", offset: 0, limit: 20,
+      detailTableId: "other", detailFieldId: "subject",
+    });
+    expect(wrapper.get(selector("reference-detail-value")).text()).toContain(t("recordLinks.detail.blank"));
+    await wrapper.get(button).trigger("click");
+    await wrapper.get(button).trigger("click");
+    expect(wrapper.get(selector("reference-detail-value")).text()).toContain("事项");
+    expect(request).toHaveBeenCalledTimes(5);
+    wrapper.unmount();
+  });
+
+  it.each(["file", "workspace", "close"])("discards a late detail and its choice after %s", async action => {
+    const item = reference("same", {}, true, { recordTitle: "陈工" });
+    let finish!: (value: RecordDocumentLinkByDocumentResult) => void;
+    const request = vi.fn(async (method: string, payload: RecordDocumentLinkByDocumentRequest) => {
+      if (method === "schema.getTable") return { tableId: "articles", fields: [
+        { identity: { fieldId: "subject" }, displayName: "事项", logicalType: "text", lifecycle: { state: "active" } },
+      ] };
+      if (payload.detailFieldId) return new Promise<RecordDocumentLinkByDocumentResult>(resolve => { finish = resolve; });
+      return { items: [{ ...item, link: { ...item.link, documentId: payload.documentId } }], total: 1 };
+    });
+    setHostBridgeForTesting({ request } as unknown as HostBridge);
+    const wrapper = mountInspector();
+    await wrapper.get(selector("document-references-toggle")).trigger("click");
+    await flushPromises();
+    await wrapper.get(selector("reference-choose-detail")).trigger("click");
+    await flushPromises();
+    await wrapper.get(selector("reference-detail-choice")).trigger("click");
+    await flushPromises();
+    if (action === "file") await wrapper.setProps({ entry: { ...entry, documentId: "other", entryHandle: "handle-b" } });
+    if (action === "workspace") await wrapper.setProps({ workspaceScope: "workspace-b:2" });
+    if (action === "close") {
+      await wrapper.get(selector("document-references-toggle")).trigger("click");
+      await wrapper.get(selector("document-references-toggle")).trigger("click");
+    }
+    await flushPromises();
+    finish({ total: 1, detailFieldName: "事项", items: [{ ...item, recordDetail: "上个文件" }] });
+    await flushPromises();
+    expect(wrapper.text()).not.toContain("上个文件");
+    expect(wrapper.find(selector("reference-clear-detail")).exists()).toBe(false);
+    expect(request).toHaveBeenLastCalledWith("recordDocumentLink.listByDocument", {
+      documentId: action === "file" ? "other" : entry.documentId, versionScope: "all", limit: 20, offset: 0,
+    });
     wrapper.unmount();
   });
 

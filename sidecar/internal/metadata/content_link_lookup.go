@@ -183,6 +183,9 @@ func (service *ContentService) ListLinksByDocument(ctx context.Context, request 
 				ids = append(ids, id)
 			}
 			fields := query.RowLabelFields{}
+			if request.DetailTableId != nil && *request.DetailTableId == tableID {
+				fields.DetailID = *request.DetailFieldId
+			}
 			profile, err := service.current(tx, NamespaceContentProfiles, tableID)
 			if err != nil {
 				return linkReadError(ctx)
@@ -201,6 +204,9 @@ func (service *ContentService) ListLinksByDocument(ctx context.Context, request 
 			if err := linkRecordLookupError(ctx, err); err != nil {
 				return err
 			}
+			if fields.DetailID != "" {
+				result.DetailFieldName = referenceLabel(found.DetailFieldName, 256)
+			}
 			labels[tableID] = found
 		}
 		for i := range result.Items {
@@ -211,6 +217,7 @@ func (service *ContentService) ListLinksByDocument(ctx context.Context, request 
 			item.RecordAvailable = ok
 			item.RecordTitle = referenceLabel(row.Title, query.RowLabelLimit)
 			item.RecordSummary = referenceLabel(row.Summary, query.RowLabelLimit)
+			item.RecordDetail = referenceLabel(row.Detail, query.RowLabelLimit)
 		}
 		return ctx.Err()
 	})

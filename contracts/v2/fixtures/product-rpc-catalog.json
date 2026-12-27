@@ -22958,6 +22958,18 @@
                   }
                 ],
                 "default": null
+              },
+              "recordDetail": {
+                "anyOf": [
+                  {
+                    "maxLength": 160,
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
               }
             },
             "required": [
@@ -23033,6 +23045,18 @@
               {
                 "minimum": 0,
                 "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "detailFieldName": {
+            "anyOf": [
+              {
+                "maxLength": 256,
+                "type": "string"
               },
               {
                 "type": "null"

@@ -92,6 +92,30 @@ public sealed class ProductDataRpcRegistryTests
     }
 
     [TestMethod]
+    public void ReferenceDetailRequiresBothStableIdentifiersAndDoesNotApplyToMaterials()
+    {
+        Assert.IsTrue(ProductDataRpcRegistry.TryGet("recordDocumentLink.listByDocument", out var links));
+        Assert.IsTrue(ProductDataRpcRegistry.TryGet("materialGroup.listByDocument", out var materials));
+        var request = JsonSerializer.SerializeToElement(new
+        {
+            documentId = "original", offset = 0, limit = 20, versionScope = "pinned",
+            detailTableId = "cases", detailFieldId = "subject"
+        });
+        Assert.IsTrue(links.IsValidPayload(request));
+        Assert.IsFalse(materials.IsValidPayload(request));
+        Assert.IsTrue(links.IsValidPayload(JsonSerializer.SerializeToElement(
+            new { documentId = "original", offset = 0, limit = 20, detailTableId = "cases", detailFieldId = "subject" })));
+        Assert.IsFalse(links.IsValidPayload(JsonSerializer.SerializeToElement(
+            new { documentId = "original", offset = 0, limit = 20, detailTableId = "cases" })));
+        Assert.IsFalse(links.IsValidPayload(JsonSerializer.SerializeToElement(
+            new { documentId = "original", offset = 0, limit = 20, detailFieldId = "subject" })));
+        Assert.IsFalse(links.IsValidPayload(JsonSerializer.SerializeToElement(
+            new { documentId = "original", offset = 0, limit = 20, detailTableId = "cases", detailFieldId = " " })));
+        Assert.IsFalse(links.IsValidPayload(JsonSerializer.SerializeToElement(
+            new { documentId = "original", offset = 0, limit = 20, detailTableId = "cases", detailFieldId = "subject", extra = true })));
+    }
+
+    [TestMethod]
     public void VersionScopeOnlyNarrowsBusinessReferences()
     {
         Assert.IsTrue(ProductDataRpcRegistry.TryGet("recordDocumentLink.listByDocument", out var links));
