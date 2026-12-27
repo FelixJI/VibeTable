@@ -627,10 +627,13 @@ describe("FileWorkspaceView", () => {
   });
 
   it.each([
-    ["success", "已导出 2 个文件"],
-    ["interrupted", "核对目标文件夹"],
-    ["canceled", ""],
-  ])("keeps a pending export across file view remounts until %s", async (result, hint) => {
+    ["导出到…", "success", "已导出 2 个文件"],
+    ["导出到…", "interrupted", "核对目标文件夹"],
+    ["导出到…", "canceled", ""],
+    ["按原目录导出…", "success", "已按原目录导出 2 个文件"],
+    ["按原目录导出…", "interrupted", "核对目标文件夹"],
+    ["按原目录导出…", "canceled", ""],
+  ])("keeps a pending %s across file view remounts until %s", async (label, result, hint) => {
     const { wrapper, store, button, transfer } = await largeFileSelection();
     let finish!: () => void;
     transfer.mockReturnValueOnce(new Promise<{ count: number }>((resolve, reject) => {
@@ -641,24 +644,29 @@ describe("FileWorkspaceView", () => {
     store.selectAt(0);
     store.selectAt(1, { toggle: true });
     await flushPromises();
-    await button("导出到…").trigger("click");
+    await button(label).trigger("click");
     wrapper.unmount();
     const second = mount(FileWorkspaceView, { global: { stubs: { DocumentList: true } } });
     try {
       store.selectAt(2);
       await flushPromises();
-      const again = second.get(".file-selection-actions").findAll("button").find(b => b.text() === "导出到…")!;
+      const buttons = second.get(".file-selection-actions").findAll("button");
+      const again = buttons.find(b => b.text() === "导出到…")!;
+      const folders = buttons.find(b => b.text() === "按原目录导出…")!;
       expect(again.attributes("disabled")).toBeDefined();
+      expect(folders.attributes("disabled")).toBeDefined();
       expect(second.text()).toContain("正在导出 2 个文件");
       await again.trigger("click");
+      await folders.trigger("click");
       expect(transfer).toHaveBeenCalledTimes(1);
       finish();
       await flushPromises();
       expect(again.attributes("disabled")).toBeUndefined();
+      expect(folders.attributes("disabled")).toBeUndefined();
       expect(second.text()).not.toContain("正在导出");
       expect(second.text()).not.toContain("private-path");
       if (hint) expect(second.text()).toContain(hint);
-      else expect(second.text()).not.toMatch(/导出中断|已导出/);
+      else expect(second.text()).not.toMatch(/导出中断|已导出|已按原目录导出/);
     } finally { second.unmount(); }
   });
 
