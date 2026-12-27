@@ -43,35 +43,45 @@ type recordSelection struct {
 	matched, linked int64
 	ids             []string
 	version         recordSelectionVersion
+	versionJSON     string
 }
 
-// A nil page requests distinct documents. Otherwise only the requested
-// slice of record keys without a direct use crosses the SQLite driver.
-func (service *ContentService) selectRecords(
-	ctx context.Context, tx core.App, table string, input query.TableQuery, page *UnlinkedRecordWindow,
-) (recordSelection, error) {
+type recordSelectionPlan struct {
+	query.CompiledQuery
+	version     recordSelectionVersion
+	versionJSON string
+}
+
+// Capture the same source, predicate dependencies and link revision for both
+// projections and for a final version-only check before installing a row.
+func (service *ContentService) planRecordSelection(
+	ctx context.Context, tx core.App, table string, input query.TableQuery,
+) (recordSelectionPlan, error) {
 	var version recordSelectionVersion
 	descriptor, err := service.source.DescribeQueryTable(ctx, tx, table)
 	if err != nil {
-		return recordSelection{}, err
+		return recordSelectionPlan{}, err
+	}
+	if descriptor.SchemaRevision == "" {
+		return recordSelectionPlan{}, linkReadError(ctx)
 	}
 	plan, err := query.Compile(descriptor, input)
 	if err != nil {
-		return recordSelection{}, err
+		return recordSelectionPlan{}, err
 	}
 	params := dbx.Params(plan.Params)
 	if plan.PendingSQL != "" {
 		var pending bool
 		if err := tx.DB().NewQuery(plan.PendingSQL).WithContext(ctx).Bind(params).Row(&pending); err != nil {
-			return recordSelection{}, err
+			return recordSelectionPlan{}, err
 		}
 		if pending {
-			return recordSelection{}, linkReadError(ctx)
+			return recordSelectionPlan{}, linkReadError(ctx)
 		}
 	}
 	version.Links, err = currentMetadataRevision(ctx, tx, NamespaceRecordDocumentLinks)
 	if err != nil {
-		return recordSelection{}, err
+		return recordSelectionPlan{}, err
 	}
 	version.Records = filehistory.RecordQueryVersion{
 		Schema: descriptor.SchemaRevision, Data: descriptor.DataRevision, ClockPeriod: descriptor.ClockPeriod,
@@ -80,7 +90,7 @@ func (service *ContentService) selectRecords(
 		version.Related = make(map[string]filehistory.RecordQueryVersion, len(plan.FilterRelations))
 		for id, target := range plan.FilterRelations {
 			if id == "" || target.SchemaRevision == "" {
-				return recordSelection{}, linkReadError(ctx)
+				return recordSelectionPlan{}, linkReadError(ctx)
 			}
 			version.Related[id] = filehistory.RecordQueryVersion{
 				Schema: target.SchemaRevision, Data: target.DataRevision, ClockPeriod: target.ClockPeriod,
@@ -88,6 +98,43 @@ func (service *ContentService) selectRecords(
 		}
 	}
 
+	observed, err := json.Marshal(version)
+	if err != nil {
+		return recordSelectionPlan{}, err
+	}
+	return recordSelectionPlan{CompiledQuery: plan, version: version, versionJSON: string(observed)}, ctx.Err()
+}
+
+// ReadRecordSelectionVersion never materializes matching keys, counts or labels.
+func (service *ContentService) ReadRecordSelectionVersion(ctx context.Context, table string, input query.TableQuery) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	var version string
+	err := service.store.app.RunInTransaction(func(tx core.App) error {
+		plan, err := service.planRecordSelection(ctx, tx, table, input)
+		if err != nil {
+			return err
+		}
+		version = plan.versionJSON
+		return ctx.Err()
+	})
+	if err != nil {
+		return "", linkReadError(ctx)
+	}
+	return version, nil
+}
+
+// A nil page requests distinct documents. Otherwise only the requested
+// slice of record keys without a direct use crosses the SQLite driver.
+func (service *ContentService) selectRecords(
+	ctx context.Context, tx core.App, table string, input query.TableQuery, page *UnlinkedRecordWindow,
+) (recordSelection, error) {
+	plan, err := service.planRecordSelection(ctx, tx, table, input)
+	if err != nil {
+		return recordSelection{}, err
+	}
+	params := dbx.Params(plan.Params)
 	var rows []struct {
 		Totals  bool   `db:"totals"`
 		Records int64  `db:"records"`
@@ -105,7 +152,7 @@ func (service *ContentService) selectRecords(
 	if err := tx.DB().NewQuery(statement).WithContext(ctx).Bind(params).All(&rows); err != nil {
 		return recordSelection{}, err
 	}
-	result := recordSelection{version: version}
+	result := recordSelection{version: plan.version, versionJSON: plan.versionJSON}
 	found := false
 	for _, row := range rows {
 		if row.Totals {
@@ -148,6 +195,7 @@ func (service *ContentService) ReadRecordDocuments(
 		}
 		result.Summary = &filehistory.RecordDocumentSummary{
 			MatchedRecords: set.matched, LinkedRecords: set.linked, DocumentCount: len(result.Linked),
+			Version: set.versionJSON,
 		}
 		return ctx.Err()
 	})
@@ -221,13 +269,10 @@ func (service *ContentService) ReadUnlinkedRecords(
 		if err != nil {
 			return err
 		}
-		// Return the observed revisions verbatim. Recheck them across pages
-		// and before opening a record, including one-hop predicates.
-		observed, err := json.Marshal(set.version)
-		if err != nil {
-			return err
+		result = UnlinkedRecords{
+			TableID: table, Offset: page.Offset, MatchedRecords: set.matched, LinkedRecords: set.linked,
+			Version: set.versionJSON, Items: make([]UnlinkedRecord, 0, len(set.ids)),
 		}
-		result = UnlinkedRecords{TableID: table, Offset: page.Offset, MatchedRecords: set.matched, LinkedRecords: set.linked, Version: string(observed), Items: make([]UnlinkedRecord, 0, len(set.ids))}
 		for _, key := range set.ids {
 			row, ok := labels.ByID[key]
 			if !ok || key == "" {

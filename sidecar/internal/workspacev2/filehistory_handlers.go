@@ -40,6 +40,7 @@ func (runtime *Runtime) registerFileHistoryHandlers() {
 		runtime.queryRecordDocuments,
 	)
 	runtime.dispatcher.Register("fileHistory.queryUnlinkedRecords", protocolv2.WorkspaceScope, runtime.queryUnlinkedRecords)
+	runtime.dispatcher.Register("fileHistory.readRecordSelectionVersion", protocolv2.WorkspaceScope, runtime.readRecordSelectionVersion)
 	runtime.dispatcher.Register(
 		"fileHistory.listPendingChanges",
 		protocolv2.WorkspaceScope,
@@ -467,6 +468,25 @@ func (runtime *Runtime) queryUnlinkedRecords(ctx context.Context, _ json.RawMess
 		return nil, referenceQueryError(ctx)
 	}
 	return records, nil
+}
+
+func (runtime *Runtime) readRecordSelectionVersion(ctx context.Context, _ json.RawMessage, raw json.RawMessage) (any, error) {
+	scope, err := decodeRecordScope(raw)
+	if err != nil {
+		return nil, err
+	}
+	source, err := queryschema.New(runtime.app.DataDir())
+	if err != nil {
+		return nil, referenceQueryError(ctx)
+	}
+	service := metadata.NewContentService(runtime.app, source, runtime.ValidateDocumentLink)
+	version, err := service.ReadRecordSelectionVersion(ctx, scope.TableID, query.TableQuery{
+		Keyword: *scope.Keyword, Filters: *scope.Filters,
+	})
+	if err != nil {
+		return nil, referenceQueryError(ctx)
+	}
+	return map[string]string{"tableId": scope.TableID, "version": version}, nil
 }
 
 func referenceQueryError(ctx context.Context) error {

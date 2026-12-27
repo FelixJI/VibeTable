@@ -29,6 +29,12 @@ import {
   RealtimeTaskTracker,
 } from "./realtimeReconciler";
 
+interface TableQueryOverride {
+  readonly query: TableQuery;
+  readonly isCurrent: () => boolean;
+  readonly beforeApply?: (page: TablePageLoadedPayload) => Promise<boolean>;
+}
+
 /**
  * tableService — wires inbound host events to `tableStore` and exposes the
  * outbound table selection and view refresh operations.
@@ -54,7 +60,7 @@ export function useTableService(refreshProjection?: (reason: ProjectionRefresh) 
   requestViewQuery: (table: string, query: TableQuery) => void;
   isQueryPending: () => boolean;
   loadNextWindow: () => void;
-  reloadCurrentQuery: (override?: { query: TableQuery; isCurrent: () => boolean }) => Promise<TableQueryReloadResult>;
+  reloadCurrentQuery: (override?: TableQueryOverride) => Promise<TableQueryReloadResult>;
 } {
   const bridge = useHostBridge();
   const tableStore = useTableStore();
@@ -492,7 +498,7 @@ export function useTableService(refreshProjection?: (reason: ProjectionRefresh) 
   }
 
   async function reloadCurrentQuery(
-    override?: { query: TableQuery; isCurrent: () => boolean },
+    override?: TableQueryOverride,
     refreshQuery?: TableQuery,
   ): Promise<TableQueryReloadResult> {
     if (!initialized || disposed) return "retired";
@@ -558,6 +564,11 @@ export function useTableService(refreshProjection?: (reason: ProjectionRefresh) 
       // cursor state, and datasetReady atomically rather than only replacing
       // the visible page.
       if (page.table !== table || !page.revision) return failRead();
+      if (override?.beforeApply) {
+        const accepted = await override.beforeApply(page);
+        if (!stillCurrent()) return "retired";
+        if (!accepted) return failRead();
+      }
       if (refreshView) {
         if (!acceptWindow(page, true)) return "failed";
       } else if (!tableStore.setDatasetReady(page)) return failRead();

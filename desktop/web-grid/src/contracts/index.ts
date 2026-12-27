@@ -1609,6 +1609,7 @@ export type WebMessageType =
   // Web-first document workspace requests. Every local action uses an opaque handle.
   | "document.listRequested"
   | "document.unlinkedRecordsRequested"
+  | "document.recordSelectionVersionRequested"
   | "document.importRequested"
   | "document.externalDropRequested"
   | "document.dragOutRequested"
@@ -1759,6 +1760,7 @@ export type HostMessageType =
   // Web-first document workspace outcomes.
   | "document.listLoaded"
   | "document.unlinkedRecordsLoaded"
+  | "document.recordSelectionVersionLoaded"
   | "document.actionCompleted"
   | "document.diffCompleted"
   | "document.diffCancelCompleted"
@@ -2098,6 +2100,7 @@ export interface HostPayloadMap {
   "history.restoreApplied": RestoreResult;
   "document.listLoaded": DocumentListLoadedPayload;
   "document.unlinkedRecordsLoaded": UnlinkedRecordPage;
+  "document.recordSelectionVersionLoaded": Pick<UnlinkedRecordPage, "tableId" | "version">;
   "document.actionCompleted": DocumentActionCompletedPayload;
   "document.diffCompleted": DocumentDiffCompletedPayload;
   "document.diffCancelCompleted": DocumentDiffCancelCompletedPayload;
@@ -2321,6 +2324,7 @@ export interface WebPayloadMap {
   "history.applyRestoreRequested": HistoryApplyRestorePayload;
   "document.listRequested": DocumentListRequestedPayload;
   "document.unlinkedRecordsRequested": UnlinkedRecordQuery;
+  "document.recordSelectionVersionRequested": RecordDocumentScope;
   "document.importRequested": DocumentImportRequestedPayload;
   "document.externalDropRequested": DocumentImportRequestedPayload;
   "document.dragOutRequested": DocumentOpaqueHandlePayload;
@@ -2692,6 +2696,7 @@ export interface RecordDocumentSummary {
   readonly matchedRecords: number;
   readonly linkedRecords: number;
   readonly documentCount: number;
+  readonly version: string;
 }
 
 // The host selects the dedicated read method for scoped requests. The

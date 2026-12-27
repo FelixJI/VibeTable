@@ -387,6 +387,7 @@ describe("HostBridge", () => {
       const retired = vi.fn();
       window.addEventListener("vibetable:bridge-request-retired", retired);
       const requests = [
+        bridge.request("document.recordSelectionVersionRequested", { tableId: "tbl_orders", filters: [], keyword: "" }),
         bridge.request("document.unlinkedRecordsRequested", {
           recordScope: { tableId: "tbl_orders", filters: [], keyword: "" }, offset: 0, limit: 50, labelFields: [],
         }),
@@ -428,12 +429,12 @@ describe("HostBridge", () => {
         expect(result).toMatchObject({ name: "AbortError" });
         expect(result).not.toBeInstanceOf(BridgeOperationError);
       }
-      expect(retired).toHaveBeenCalledTimes(5);
+      expect(retired).toHaveBeenCalledTimes(6);
       if (retirementTrigger === "beginSwitch") {
         await expect(bridge.request("mutation.apply", {
           tableId: "tbl_orders", operations: [],
         })).rejects.toMatchObject({ name: "AbortError" });
-        expect(webview.postMessage).toHaveBeenCalledTimes(5);
+        expect(webview.postMessage).toHaveBeenCalledTimes(6);
       }
       window.removeEventListener("vibetable:bridge-request-retired", retired);
       bridge.stop();

@@ -6,11 +6,12 @@ import type { RecordFileSource } from "@/content/recordFileSource";
 import { t } from "@/i18n";
 import { useHostBridge } from "@/services/bridgeContext";
 
-const props = defineProps<{ source: RecordFileSource; summary: RecordDocumentSummary }>();
+const props = defineProps<{ source: RecordFileSource; summary: RecordDocumentSummary | null }>();
 const emit = defineEmits<{ close: []; refresh: []; locate: [recordId: string] }>();
 const bridge = useHostBridge();
 const limit = 50;
-const count = props.summary.matchedRecords - props.summary.linkedRecords;
+const labelFields = props.source.labelFields ?? [];
+const count = props.summary ? props.summary.matchedRecords - props.summary.linkedRecords : 0;
 const page = shallowRef<UnlinkedRecordPage | null>(null);
 const body = ref<HTMLElement | null>(null);
 const loading = ref(false);
@@ -30,31 +31,32 @@ onMounted(async () => {
 });
 
 function validPage(value: unknown, offset: number): value is UnlinkedRecordPage {
-  if (!value || typeof value !== "object") return false;
+  if (!value || typeof value !== "object" || Object.keys(value).length !== 6) return false;
   const data = value as Partial<UnlinkedRecordPage>;
   return data.tableId === props.source.scope.tableId && data.offset === offset
     && Number.isSafeInteger(data.matchedRecords) && Number.isSafeInteger(data.linkedRecords)
-    && typeof data.version === "string" && data.version !== "" && Array.isArray(data.items)
-    && data.items.every((row: UnlinkedRecord) => row && typeof row.recordId === "string" && row.recordId
-      && (typeof row.title === "string" || row.title === null)
-      && (typeof row.summary === "string" || row.summary === null));
+    && typeof data.version === "string" && !!data.version.trim() && Array.isArray(data.items)
+    && data.items.every((row: UnlinkedRecord) => row && Object.keys(row).length === 3
+      && typeof row.recordId === "string" && row.recordId.trim()
+      && (row.title === null || (labelFields.length > 0 && typeof row.title === "string"))
+      && (row.summary === null || (labelFields.length > 1 && typeof row.summary === "string")));
 }
 
-// Only retain one page. Check the observed table and link revisions before
-// switching pages or opening a row, even when the total did not change.
+// Bind even the first page to the file summary. A relation change can
+// replace every matching record without changing either count.
 async function read(offset: number, target?: UnlinkedRecord): Promise<void> {
-  if (closed || loading.value) return;
+  if (closed || !props.summary || loading.value) return;
   loading.value = true;
   const previous = page.value;
   try {
     const data = await bridge.request("document.unlinkedRecordsRequested", {
-      recordScope: props.source.scope, labelFields: props.source.labelFields ?? [], offset, limit,
+      recordScope: props.source.scope, labelFields, offset, limit,
     });
-    if (closed) return;
+    if (closed || !props.summary) return;
     if (!validPage(data, offset)) {
       problem.value = "readError";
-    } else if (data.matchedRecords !== props.summary.matchedRecords || data.linkedRecords !== props.summary.linkedRecords
-      || (previous && data.version !== previous.version)) {
+    } else if (data.version !== props.summary.version || data.matchedRecords !== props.summary.matchedRecords
+      || data.linkedRecords !== props.summary.linkedRecords || (previous && data.version !== previous.version)) {
       problem.value = "changed";
     } else if (data.items.length !== Math.min(limit, count - offset)
       || new Set(data.items.map(row => row.recordId)).size !== data.items.length) {
@@ -79,10 +81,10 @@ async function read(offset: number, target?: UnlinkedRecord): Promise<void> {
   <NModal :show="true" :auto-focus="false" preset="card" :title="t('files.results.unlinked')" style="width: min(580px, 94vw)"
     @update:show="value => { if (!value) close(); }">
     <div ref="body" class="unlinked-records" data-testid="unlinked-records" tabindex="-1"
-      role="group" :aria-label="t('files.results.unlinked')" :aria-busy="loading">
+      role="group" :aria-label="t('files.results.unlinked')" :aria-busy="!!summary && loading">
       <div class="hint">{{ t("files.results.unlinkedHint", { table: source.title }) }}</div>
-      <template v-if="problem">
-        <div role="alert">{{ problem === "changed" ? t("files.results.changed") : t("files.results.readError") }}</div>
+      <template v-if="!summary || problem">
+        <div role="alert">{{ !summary || problem === "changed" ? t("files.results.changed") : t("files.results.readError") }}</div>
         <NButton size="small" data-testid="unlinked-refresh" @click="emit('refresh')">{{ t("files.results.refresh") }}</NButton>
       </template>
       <template v-else-if="page">

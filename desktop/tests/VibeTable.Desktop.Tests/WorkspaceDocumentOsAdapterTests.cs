@@ -18,6 +18,7 @@ public sealed partial class WorkspaceDocumentOsAdapterTests
         {
             "document.listRequested",
             "document.unlinkedRecordsRequested",
+            "document.recordSelectionVersionRequested",
             "document.openRequested",
             "document.revealRequested",
             "document.previewRequested",
@@ -143,6 +144,11 @@ public sealed partial class WorkspaceDocumentOsAdapterTests
             await Reject(Request(type, "bad", invalid, WorkspaceScope()), "FILE_QUERY_INVALID");
         Assert.HasCount(1, calls);
 
+        // An older responder must not populate labels outside the current visible fields.
+        foreach (string fields in new[] { "[]", """["name"]""" })
+            await Reject(Request(type, "hidden", query.Replace("""["name","project"]""", fields), WorkspaceScope()),
+                "DOCUMENT_LIST_INVALID");
+
         foreach (string invalid in new[]
         {
             page.Replace("orders", "other"), page.Replace("50", "49"),
@@ -154,6 +160,70 @@ public sealed partial class WorkspaceDocumentOsAdapterTests
             result = invalid;
             await Reject(valid, "DOCUMENT_LIST_INVALID");
         }
+    }
+
+    [TestMethod]
+    public async Task RecordSelectionVersionUsesTheSamePredicateAndRequiresItsOwnCapability()
+    {
+        using var directory = new TemporaryDirectory();
+        const string type = "document.recordSelectionVersionRequested";
+        const string method = "fileHistory.readRecordSelectionVersion";
+        const string query = """
+            {"tableId":"orders","keyword":"陈工","filters":[
+              {"field":"station.number","operator":"in","value":[9007199254740993,1.0000000000000001]}]}
+            """;
+        const string receipt = """{"tableId":"orders","version":"selection-2"}""";
+        var result = receipt;
+        var calls = new List<JsonElement>();
+        using var handler = new RecordingHandler(request =>
+        {
+            using var body = JsonDocument.Parse(request.Content!.ReadAsStringAsync().GetAwaiter().GetResult());
+            calls.Add(body.RootElement.Clone());
+            return RpcSuccess(body.RootElement, result);
+        });
+        using var gateway = Gateway(handler);
+        using var adapter = Adapter(directory.Path, gateway, [method]);
+        var sink = new FakeWebReplySink();
+        var controller = new DocumentBrowseRequestController(sink);
+        controller.SetWorkspace(adapter);
+
+        var valid = Request(type, "check", query, WorkspaceScope());
+        await controller.DispatchAsync(valid);
+        var reply = sink.Replies.Single();
+        Assert.AreEqual("document.recordSelectionVersionLoaded", reply.Type);
+        Assert.IsTrue(JsonElement.DeepEquals(JsonDocument.Parse(receipt).RootElement,
+            JsonSerializer.SerializeToElement(reply.Payload)));
+        Assert.AreEqual(method, calls.Single().GetProperty("method").GetString());
+        Assert.IsTrue(JsonElement.DeepEquals(valid.Payload, calls.Single().GetProperty("params")));
+
+        async Task Reject(RoutedWebRequest request, string code)
+        {
+            int before = sink.Replies.Count;
+            await controller.DispatchAsync(request);
+            Assert.HasCount(before + 1, sink.Replies);
+            var failure = sink.Replies.Last();
+            Assert.AreEqual("operation.failed", failure.Type);
+            Assert.AreEqual(code, JsonSerializer.SerializeToElement(failure.Payload).GetProperty("code").GetString());
+        }
+        await Reject(Request(type, "stale", query), "DOCUMENT_SESSION_STALE");
+        await Reject(Request(type, "bad", query.Replace("orders", ""), WorkspaceScope()), "FILE_QUERY_INVALID");
+        await Reject(Request(type, "extra", query.Replace("{\"tableId\"", "{\"limit\":1,\"tableId\""), WorkspaceScope()),
+            "FILE_QUERY_INVALID");
+        Assert.HasCount(1, calls);
+        foreach (string invalid in new[]
+        {
+            receipt.Replace("orders", "elsewhere"), receipt.Replace("selection-2", " "),
+            """{"tableId":"orders","version":1}""", """{"tableId":"orders","version":"selection-2","items":[]}""",
+        })
+        {
+            result = invalid;
+            await Reject(valid, "DOCUMENT_LIST_INVALID");
+        }
+        using var older = Adapter(directory.Path, gateway, ["fileHistory.queryUnlinkedRecords"]);
+        controller.SetWorkspace(older);
+        int previous = calls.Count;
+        await Reject(valid, "DOCUMENT_LIST_UNAVAILABLE");
+        Assert.HasCount(previous, calls);
     }
 
     private const string WholeTableScope = """{"tableId":"orders","keyword":"","filters":[]}""";
@@ -175,7 +245,10 @@ public sealed partial class WorkspaceDocumentOsAdapterTests
     public async Task RecordFilesKeepTheTableExpressionAndReturnWholeScopeCountsOnContinuation()
     {
         using var directory = new TemporaryDirectory();
-        var summary = new { matchedRecords = 504, linkedRecords = 3, documentCount = 5 };
+        const string version = """
+            {"records":{"schema":"v1","data":9007199254740993},"related":{"places":{"schema":"v2","data":7}},"links":4}
+            """;
+        var summary = new { matchedRecords = 504, linkedRecords = 3, documentCount = 5, version };
         JsonElement sent = default;
         using var handler = new RecordingHandler(request =>
         {
@@ -315,12 +388,12 @@ public sealed partial class WorkspaceDocumentOsAdapterTests
 
         static string Page(string summary, string documents = "")
             => $$"""{"documents":[{{documents}}],"nextCursor":null,"topologyRevision":4,"recordSummary":{{summary}} }""";
-        const string noLinks = """{"matchedRecords":4,"linkedRecords":0,"documentCount":0}""";
+        const string noLinks = """{"matchedRecords":4,"linkedRecords":0,"documentCount":0,"version":"v1"}""";
         result = Page(noLinks);
         await controller.DispatchAsync(RecordFilesRequest(WholeTableScope));
         Assert.AreEqual("document.listLoaded", sink.Replies.Single().Type);
         var page = (DocumentListPayload)sink.Replies.Single().Payload!;
-        Assert.AreEqual(new DocumentRecordSummary(4, 0, 0), page.RecordSummary);
+        Assert.AreEqual(new DocumentRecordSummary(4, 0, 0, "v1"), page.RecordSummary);
         Assert.IsEmpty(page.Entries);
 
         async Task ExpectInvalid(RoutedWebRequest request)
@@ -341,14 +414,18 @@ public sealed partial class WorkspaceDocumentOsAdapterTests
         foreach (string invalid in new[]
         {
             "null",
-            """{"matchedRecords":4,"linkedRecords":0}""",
-            """{"matchedRecords":4,"linkedRecords":0,"documentCount":0,"extra":0}""",
-            """{"matchedRecords":-1,"linkedRecords":0,"documentCount":0}""",
-            """{"matchedRecords":4,"linkedRecords":0.5,"documentCount":1}""",
-            """{"matchedRecords":4,"linkedRecords":1,"documentCount":"1"}""",
-            """{"matchedRecords":1,"linkedRecords":2,"documentCount":1}""",
-            """{"matchedRecords":4,"linkedRecords":0,"documentCount":1}""",
-            """{"matchedRecords":4,"linkedRecords":1,"documentCount":0}""",
+            """{"matchedRecords":4,"linkedRecords":0,"version":"v1"}""",
+            """{"matchedRecords":4,"linkedRecords":0,"documentCount":0}""",
+            """{"matchedRecords":4,"linkedRecords":0,"documentCount":0,"version":""}""",
+            """{"matchedRecords":4,"linkedRecords":0,"documentCount":0,"version":"  "}""",
+            """{"matchedRecords":4,"linkedRecords":0,"documentCount":0,"version":5}""",
+            """{"matchedRecords":4,"linkedRecords":0,"documentCount":0,"version":"v1","extra":0}""",
+            """{"matchedRecords":-1,"linkedRecords":0,"documentCount":0,"version":"v1"}""",
+            """{"matchedRecords":4,"linkedRecords":0.5,"documentCount":1,"version":"v1"}""",
+            """{"matchedRecords":4,"linkedRecords":1,"documentCount":"1","version":"v1"}""",
+            """{"matchedRecords":1,"linkedRecords":2,"documentCount":1,"version":"v1"}""",
+            """{"matchedRecords":4,"linkedRecords":0,"documentCount":1,"version":"v1"}""",
+            """{"matchedRecords":4,"linkedRecords":1,"documentCount":0,"version":"v1"}""",
         })
         {
             result = Page(invalid);

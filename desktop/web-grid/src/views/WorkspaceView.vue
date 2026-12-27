@@ -21,8 +21,9 @@
  */
 import { computed, onBeforeUnmount, onMounted, provide, ref, shallowRef, watch } from "vue";
 import type { FilePathChange } from "@/contracts/workspaceV2Bridge";
-import { recordFileSource, type RecordFileSource } from "@/content/recordFileSource";
+import { recordFileSource, recordLabelFields, type RecordFileSource } from "@/content/recordFileSource";
 import type { FileListSettings, FileReferenceOrigin, RecordResultsOrigin, SourceDocument } from "@/content/documentReferenceNavigation";
+import { parseRecordSelectionVersion } from "@/contracts/documentListPage";
 import type { RecordDocumentLinkSnapshot } from "@/contracts/generated/workbench";
 import { useMessage } from "naive-ui";
 import { NButton, NDropdown, NIcon, NModal } from "naive-ui";
@@ -1122,6 +1123,14 @@ const resultFiles = computed(() => {
   return recordFileSource(scope, table, collectionLabelOf(table) ?? table, tableStore.schema ?? [],
     viewQuery.toQuery(), page.querySnapshot, viewQuery.visibleFields);
 });
+function currentRecordLabels(source: RecordFileSource): readonly string[] {
+  const table = source.scope.tableId;
+  if (recordLinkScope.value !== source.workspaceScope || workspace.currentTable !== table
+    || viewQuery.collection !== table || !tableStore.datasetReady || tableStore.pages[0]?.table !== table
+    || presetViewController.presentationLoading.value || presetViews.error
+    || !workspace.collections.some(item => item.collection === table)) return [];
+  return recordLabelFields(tableStore.schema ?? [], viewQuery.visibleFields);
+}
 const fileResults = shallowRef<RecordFileSource | null>(null);
 function openResultFiles(): void {
   if (!resultFiles.value) return;
@@ -1763,8 +1772,33 @@ async function readLocatedRecord(
   // Retire older Lookup projections before installing the raw one-record window.
   authoritativeLookups.setQueryOverride(null);
   const stillCurrent = () => referenceRead.value === read && isCurrent();
-  const result = await tableService.reloadCurrentQuery({ query, isCurrent: stillCurrent });
+  const origin = lookupProvenance.isLocatingRecord() ? sourceFile.value?.origin : null;
+  const unlinked = origin && !("page" in origin) ? origin : null;
+  let changed = false;
+  const result = await tableService.reloadCurrentQuery({
+    query, isCurrent: stillCurrent,
+    // The click receipt can be delayed while a related record or direct use
+    // changes. Revalidate the same selection after the key read, before publication.
+    beforeApply: unlinked ? async page => {
+      const { scope, workspaceScope } = unlinked.recordSource;
+      if (workspaceScope !== recordLinkScope.value || page.table !== scope.tableId) return false;
+      if (page.rows.length !== 1 || String(page.rows[0]?.rowKey) !== itemId) {
+        changed = true;
+        return false;
+      }
+      const response = await hostBridge.request("document.recordSelectionVersionRequested", scope);
+      const version = parseRecordSelectionVersion(response, scope.tableId);
+      if (!version) return false;
+      changed = version !== unlinked.recordVersion;
+      return !changed;
+    } : undefined,
+  });
   if (!stillCurrent()) return "retired" as const;
+  if (unlinked && result === "failed") {
+    message.warning(t(changed ? "files.results.changed" : "files.results.readError"));
+    resumeFile(unlinked);
+    return "retired" as const;
+  }
   if (result === "applied") {
     referenceRead.value = { itemId, displaced: { rowKey: itemId }, withdrawing: false };
     authoritativeLookups.setQueryOverride(query);
@@ -2664,6 +2698,7 @@ watch([() => ui.activeView, platformViewsHidden], ([view, hidden], [previous]) =
           :filter-lookup="relationLookupService"
           :return-pending="resultReturnPending"
           :return-error="presetViews.dirty ? presetViews.error : null"
+          :resolve-record-labels="currentRecordLabels"
           @return-to-results="returnToResults"
           :resume-list="pausedBrowser?.scope === recordLinkScope ? pausedBrowser.settings : undefined"
           @resume-consumed="fileResume = null; pausedBrowser = undefined"

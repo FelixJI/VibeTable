@@ -47,6 +47,7 @@ const props = withDefaults(defineProps<{
   filterLookup?: FilterLookup;
   returnPending?: boolean;
   returnError?: string | null;
+  resolveRecordLabels?: (source: RecordFileSource) => readonly string[];
   confirmedDocumentId?: string | null;
   sourceRevisionId?: string | null;
   requestedRevisionId?: string | null;
@@ -116,7 +117,14 @@ const resume = props.resume && "page" in props.resume && props.resume.page.works
 const listSettings = props.resume && !("page" in props.resume) && props.resume.recordSource.workspaceScope === props.workspaceScope
   ? props.resume : resume ?? props.resumeList;
 const source = listSettings ? listSettings.recordSource : props.recordSource;
-const recordSource = shallowRef(source?.workspaceScope === props.workspaceScope ? source : null);
+const activeSource = shallowRef(source?.workspaceScope === props.workspaceScope ? source : null);
+const recordSource = computed(() => {
+  const batch = activeSource.value;
+  if (!batch) return null;
+  // Restoring the predicate does not restore permission to use the old labels.
+  const labelFields = props.resolveRecordLabels?.(batch) ?? (listSettings ? [] : batch.labelFields);
+  return { ...batch, labelFields };
+});
 watch([recordSource, () => store.entries, () => store.renewingGrants], ([batch, entries, renewing], [previous]) => {
   menu.value = null;
   if (!previous) return;
@@ -143,7 +151,7 @@ const emptyResultTitle = computed(() => {
   return t("files.results.noVisible");
 });
 function exitRecordScope(): void {
-  recordSource.value = null;
+  activeSource.value = null;
   store.beginLoad({ clearPage: true });
   requestList();
 }
@@ -336,6 +344,7 @@ function currentQuery(cursor: string | null = null): DocumentListQuery {
 
 function requestList(reason?: "retry"): void {
   if (locatingMaterial.value) return;
+  gaps.value = null;
   retireReturn();
   if (props.locatingFile) return exitLocation();
   loadBrowserPage(reason === "retry");
@@ -469,16 +478,27 @@ defineExpose({ browserSettings, visibleRecordSource });
 const canChooseRecord = computed(() => store.singleSelectedEntry === locatedEntry.value && store.phase === "ready"
   && !store.renewingGrants && locatedEntry.value?.status === "active");
 
-const gapsOpen = ref(false);
-watch([recordSource, () => store.recordSummary, () => store.listPhase, () => store.renewingGrants], () => {
-  gapsOpen.value = false;
+const gaps = ref<"open" | "changed" | null>(null);
+watch([
+  activeSource, () => recordSource.value?.labelFields?.[0], () => recordSource.value?.labelFields?.[1],
+  () => store.recordSummary, () => store.listPhase, () => store.renewingGrants,
+], () => {
+  // Retire the old rows immediately, but keep an explanation and a way
+  // back when the file list or the record labels change during a click.
+  if (gaps.value) gaps.value = activeSource.value ? "changed" : null;
 }, { flush: "sync" });
 
+function refreshGaps(): void {
+  gaps.value = null;
+  if (!store.listPending) requestList();
+}
+
 function openUnlinked(recordId: string): void {
-  if (!gapsOpen.value || !recordSource.value || !recordTotals.value ||
+  const recordVersion = store.recordSummary?.version;
+  if (gaps.value !== "open" || !recordSource.value || !recordTotals.value || !recordVersion?.trim() ||
     recordSource.value.workspaceScope !== props.workspaceScope) return;
-  gapsOpen.value = false;
-  emit("locateUnlinked", recordId, { ...browserSettings(), recordSource: recordSource.value });
+  gaps.value = null;
+  emit("locateUnlinked", recordId, { ...browserSettings(), recordSource: recordSource.value, recordVersion });
 }
 
 function fileOrigin(page: ReferencePageAnchor): FileReferenceOrigin | null {
@@ -526,7 +546,7 @@ watch(() => props.workspaceScope, () => {
   retireReturn();
   if (recordSource.value) {
     cancelPendingQuery();
-    recordSource.value = null;
+    activeSource.value = null;
     store.retirePage();
   }
 }, { flush: "sync" });
@@ -791,11 +811,11 @@ watch(
       </div>
       <div class="record-source-actions">
         <NButton v-if="recordTotals && store.recordSummary && store.recordSummary.matchedRecords > store.recordSummary.linkedRecords"
-          size="small" data-testid="file-record-gaps" :disabled="queryTimer !== null" @click="gapsOpen = true">
+          size="small" data-testid="file-record-gaps" :disabled="queryTimer !== null" @click="gaps = 'open'">
           {{ t("files.results.showUnlinked") }}
         </NButton>
-        <UnlinkedRecordDialog v-if="gapsOpen && store.recordSummary" :source="visibleRecordSource" :summary="store.recordSummary"
-          @close="gapsOpen = false" @refresh="requestList()" @locate="openUnlinked" />
+        <UnlinkedRecordDialog v-if="gaps" :source="visibleRecordSource" :summary="gaps === 'open' ? store.recordSummary : null"
+          @close="gaps = null" @refresh="refreshGaps" @locate="openUnlinked" />
         <NButton size="small" type="primary" secondary data-testid="file-record-return"
           :disabled="returnPending" @click="emit('returnToResults', visibleRecordSource)">
           {{ t(returnPending ? "files.results.viewPending" : returnError ? "files.results.retryReturn" : "files.results.back") }}

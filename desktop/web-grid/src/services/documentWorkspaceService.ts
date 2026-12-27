@@ -239,7 +239,7 @@ export function useDocumentWorkspaceService(): {
         // last page can legitimately stop short of the document count.
         const count = previous.length + entries.length + payload.entries.length;
         const current = payload.recordSummary;
-        if ((summary && (summary.matchedRecords !== current.matchedRecords
+        if ((summary && (summary.version !== current.version || summary.matchedRecords !== current.matchedRecords
           || summary.linkedRecords !== current.linkedRecords || summary.documentCount !== current.documentCount))
           || count > current.documentCount
           || (payload.nextCursor && (count === current.documentCount || payload.nextCursor === query.cursor))

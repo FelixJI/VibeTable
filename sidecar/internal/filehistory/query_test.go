@@ -251,7 +251,7 @@ func TestRecordScopePagesUseWholeQueryAndBindTheRecordSnapshot(t *testing.T) {
 	other.RelativePath = "other/outside.txt"
 	service.documents[other.DocumentID] = other
 
-	summary := RecordDocumentSummary{MatchedRecords: 501, LinkedRecords: 2, DocumentCount: len(linked)}
+	summary := RecordDocumentSummary{MatchedRecords: 501, LinkedRecords: 2, DocumentCount: len(linked), Version: "set-1"}
 	version := RecordQueryVersion{Schema: "s1", Data: 7, ClockPeriod: "period-1"}
 	snapshot := DocumentReferences{Linked: linked, Revision: 4, RecordVersion: version, Summary: &summary}
 	reads := 0
@@ -265,6 +265,16 @@ func TestRecordScopePagesUseWholeQueryAndBindTheRecordSnapshot(t *testing.T) {
 		Filters: []DocumentFilter{{Field: "sizeBytes", Operator: "lte", Value: 199}, {Field: "sizeBytes", Operator: "gt", Value: 200}},
 		Sort:    []DocumentSort{{Field: "documentId", Direction: "asc"}},
 	}
+	for _, invalid := range []string{"", "  "} {
+		unversioned := summary
+		unversioned.Version = invalid
+		snapshot.Summary = &unversioned
+		if _, err := service.QueryDocumentsWithReferences(request, read); !errors.Is(err, ErrDocumentReferencesUnavailable) {
+			t.Fatalf("accepted a record scope without a version: %v", err)
+		}
+	}
+	snapshot.Summary = &summary
+	reads = 0
 	var got []string
 	for pageIndex, count := range []int{100, 4} {
 		page, err := service.QueryDocumentsWithReferences(request, read)

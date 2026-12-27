@@ -37,6 +37,7 @@ export interface FileListSettings {
 }
 
 export interface RecordResultsOrigin extends FileListSettings {
+  readonly recordVersion: string;
   readonly recordSource: RecordFileSource;
 }
 

@@ -396,6 +396,12 @@
       "scope": "workspace",
       "capabilityId": "file-history",
       "audience": "hostOnly"
+    },
+    {
+      "method": "fileHistory.readRecordSelectionVersion",
+      "scope": "workspace",
+      "capabilityId": "file-history",
+      "audience": "hostOnly"
     }
   ]
 }

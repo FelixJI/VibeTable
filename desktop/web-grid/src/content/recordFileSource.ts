@@ -41,6 +41,18 @@ function sameFilters(
   });
 }
 
+export function recordLabelFields(columns: readonly ColumnSchema[], visibleFields: readonly string[]): string[] {
+  const byName = new Map(columns.map(column => [column.name, column]));
+  const labelFields: string[] = [];
+  for (const name of visibleFields) {
+    const column = byName.get(name);
+    if (column?.kind === "scalar" && column.dataType === "text" && column.fieldId
+      && !labelFields.includes(column.fieldId)) labelFields.push(column.fieldId);
+    if (labelFields.length === 2) break;
+  }
+  return labelFields;
+}
+
 // Never substitute an older window or an in-flight search for the visible
 // controls. Keep the authored expressions, including groups and typed values.
 export function recordFileSource(
@@ -61,16 +73,8 @@ export function recordFileSource(
     else fields.add(filter.field.split(".")[0]!);
   }
   filters.forEach(collect);
-  const byName = new Map(columns.map(column => [column.name, column]));
-  const labelFields: string[] = [];
-  for (const name of visibleFields) {
-    const column = byName.get(name);
-    if (column?.kind === "scalar" && column.dataType === "text" && column.fieldId
-      && !labelFields.includes(column.fieldId)) labelFields.push(column.fieldId);
-    if (labelFields.length === 2) break;
-  }
   return {
-    workspaceScope, title, fields: columns.filter(column => fields.has(column.name)), labelFields,
+    workspaceScope, title, fields: columns.filter(column => fields.has(column.name)), labelFields: recordLabelFields(columns, visibleFields),
     scope: { tableId, keyword, filters: cloneGridQuery(filters) },
     ordering: cloneGridQuery({ sorts: query.sorts, groups: query.groups, summaries: query.summaries }),
   };

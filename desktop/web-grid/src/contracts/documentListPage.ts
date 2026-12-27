@@ -39,13 +39,19 @@ function optionalString(value: unknown): value is string | null | undefined {
   return value == null || typeof value === "string";
 }
 
+export function parseRecordSelectionVersion(value: unknown, tableId: string): string | null {
+  if (!object(value) || Object.keys(value).length !== 2 || value.tableId !== tableId) return null;
+  return typeof value.version === "string" && value.version.trim() ? value.version : null;
+}
+
 function parseRecordSummary(value: unknown, count: number): RecordDocumentSummary | null {
-  if (!object(value) || Object.keys(value).length !== 3) return null;
-  const { matchedRecords, linkedRecords, documentCount } = value;
-  if (!nonNegativeInteger(matchedRecords) || !nonNegativeInteger(linkedRecords)
+  if (!object(value) || Object.keys(value).length !== 4) return null;
+  const { matchedRecords, linkedRecords, documentCount, version } = value;
+  if (typeof version !== "string" || !version.trim()
+    || !nonNegativeInteger(matchedRecords) || !nonNegativeInteger(linkedRecords)
     || !nonNegativeInteger(documentCount) || linkedRecords > matchedRecords
     || (linkedRecords === 0) !== (documentCount === 0) || count > documentCount) return null;
-  return { matchedRecords, linkedRecords, documentCount };
+  return { matchedRecords, linkedRecords, documentCount, version };
 }
 
 // Validate the whole page before publishing any session-bound handles.

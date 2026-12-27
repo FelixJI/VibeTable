@@ -1896,6 +1896,7 @@ RPC_REGISTRY: tuple[Rpc, ...] = (
                 "matchedRecords": nonnegative_integer(4),
                 "linkedRecords": nonnegative_integer(3),
                 "documentCount": nonnegative_integer(1),
+                "version": ContractValue("view-1", {"type": "string", "minLength": 1}),
             },
         },
     ),
@@ -1922,7 +1923,7 @@ RPC_REGISTRY: tuple[Rpc, ...] = (
             "offset": nonnegative_integer(),
             "matchedRecords": nonnegative_integer(4),
             "linkedRecords": nonnegative_integer(3),
-            "version": "view-1",
+            "version": ContractValue("view-1", {"type": "string", "minLength": 1}),
             "items": typed_array(
                 {
                     "recordId": "record-4",
@@ -1930,6 +1931,17 @@ RPC_REGISTRY: tuple[Rpc, ...] = (
                     "summary": nullable_string("Handover"),
                 }
             ),
+        },
+    ),
+    Rpc(
+        "fileHistory.readRecordSelectionVersion",
+        "workspace",
+        "RecordDocumentScope",
+        "RecordSelectionVersionResult",
+        record_scope(),
+        {
+            "tableId": ContractValue("projects", {"type": "string", "minLength": 1}),
+            "version": ContractValue("view-1", {"type": "string", "minLength": 1}),
         },
     ),
 )

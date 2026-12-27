@@ -34,6 +34,7 @@
     {"method": "fileHistory.import", "capabilityId": "file-history", "audience": "rendererPublic"},
     {"method": "fileHistory.queryRecordDocuments", "capabilityId": "file-history", "audience": "hostOnly"},
     {"method": "fileHistory.queryUnlinkedRecords", "capabilityId": "file-history", "audience": "hostOnly"},
+    {"method": "fileHistory.readRecordSelectionVersion", "capabilityId": "file-history", "audience": "hostOnly"},
     {"method": "fileHistory.queryDocuments", "capabilityId": "file-history", "audience": "rendererPublic"},
     {"method": "fileHistory.listPendingChanges", "capabilityId": "file-history", "audience": "rendererPublic"},
     {"method": "workspaceSearch.query", "capabilityId": "workspace-search", "audience": "rendererPublic"},

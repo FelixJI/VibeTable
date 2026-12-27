@@ -941,18 +941,40 @@ public sealed class WorkspaceDocumentOsAdapter : IWorkspaceDocumentCommands, IDi
         return response.Result ?? throw InvalidList();
     }
 
-    internal async Task<JsonElement> ReadUnlinkedRecordsAsync(
-        UnlinkedRecordQuery query,
-        WorkspaceWireScope? scope,
-        CancellationToken cancellationToken)
+    private static string ReadListKey(JsonElement value)
+        => value.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(value.GetString())
+            ? value.GetString()! : throw InvalidList();
+
+    private WorkspaceDocumentBinding RequireRecordBinding(WorkspaceWireScope? scope)
     {
         WorkspaceDocumentBinding binding = RequireBinding();
         if (scope?.Scope != "workspace" || scope.WorkspaceId != binding.WorkspaceId ||
             scope.SessionEpoch != binding.SessionEpoch)
             throw new DocumentFileOperationException("工作区会话已切换。", "DOCUMENT_SESSION_STALE");
+        return binding;
+    }
 
-        JsonElement result = await ReadDocumentPageAsync(
-            binding, "fileHistory.queryUnlinkedRecords", query, cancellationToken).ConfigureAwait(false);
+    internal async Task<JsonElement> ReadRecordSelectionVersionAsync(
+        DocumentRecordScopeInput query,
+        WorkspaceWireScope? scope,
+        CancellationToken cancellationToken)
+    {
+        JsonElement result = await ReadDocumentPageAsync(RequireRecordBinding(scope),
+            "fileHistory.readRecordSelectionVersion", query, cancellationToken).ConfigureAwait(false);
+        RequireExactProperties(result, "tableId", "version");
+        if (ReadListKey(result.GetProperty("tableId")) != query.TableId)
+            throw InvalidList();
+        _ = ReadListKey(result.GetProperty("version"));
+        return result;
+    }
+
+    internal async Task<JsonElement> ReadUnlinkedRecordsAsync(
+        UnlinkedRecordQuery query,
+        WorkspaceWireScope? scope,
+        CancellationToken cancellationToken)
+    {
+        JsonElement result = await ReadDocumentPageAsync(RequireRecordBinding(scope),
+            "fileHistory.queryUnlinkedRecords", query, cancellationToken).ConfigureAwait(false);
         RequireExactProperties(result, "tableId", "offset", "matchedRecords", "linkedRecords", "version", "items");
         long Count(string name)
         {
@@ -960,26 +982,25 @@ public sealed class WorkspaceDocumentOsAdapter : IWorkspaceDocumentCommands, IDi
             return value.ValueKind == JsonValueKind.Number && value.TryGetInt64(out long count)
                 && count is >= 0 and <= 9_007_199_254_740_991 ? count : throw InvalidList();
         }
-        static string Key(JsonElement value)
-            => value.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(value.GetString())
-                ? value.GetString()! : throw InvalidList();
+        static bool ValidLabel(JsonElement value, bool requested)
+            => value.ValueKind == JsonValueKind.Null || (requested && value.ValueKind == JsonValueKind.String);
 
         long matched = Count("matchedRecords");
         long linked = Count("linkedRecords");
         JsonElement rows = result.GetProperty("items");
-        if (Key(result.GetProperty("tableId")) != query.RecordScope.TableId ||
+        if (ReadListKey(result.GetProperty("tableId")) != query.RecordScope.TableId ||
             Count("offset") != query.Offset || linked > matched ||
             rows.ValueKind != JsonValueKind.Array ||
             rows.GetArrayLength() != Math.Clamp(matched - linked - query.Offset, 0, query.Limit))
             throw InvalidList();
-        _ = Key(result.GetProperty("version"));
+        _ = ReadListKey(result.GetProperty("version"));
         var ids = new HashSet<string>(StringComparer.Ordinal);
         foreach (JsonElement row in rows.EnumerateArray())
         {
             RequireExactProperties(row, "recordId", "title", "summary");
-            if (!ids.Add(Key(row.GetProperty("recordId"))) ||
-                row.GetProperty("title").ValueKind is not (JsonValueKind.String or JsonValueKind.Null) ||
-                row.GetProperty("summary").ValueKind is not (JsonValueKind.String or JsonValueKind.Null))
+            if (!ids.Add(ReadListKey(row.GetProperty("recordId"))) ||
+                !ValidLabel(row.GetProperty("title"), query.LabelFields.Count > 0) ||
+                !ValidLabel(row.GetProperty("summary"), query.LabelFields.Count > 1))
                 throw InvalidList();
         }
         return result;
@@ -1035,7 +1056,7 @@ public sealed class WorkspaceDocumentOsAdapter : IWorkspaceDocumentCommands, IDi
 
     private static DocumentRecordSummary ReadRecordSummary(JsonElement value, int pageSize)
     {
-        RequireExactProperties(value, "matchedRecords", "linkedRecords", "documentCount");
+        RequireExactProperties(value, "matchedRecords", "linkedRecords", "documentCount", "version");
         ulong Count(string name)
         {
             JsonElement property = value.GetProperty(name);
@@ -1050,7 +1071,7 @@ public sealed class WorkspaceDocumentOsAdapter : IWorkspaceDocumentCommands, IDi
         // The summary covers the whole table scope, before file filters and pagination.
         if (linked > matched || (linked == 0) != (documents == 0) || (ulong)pageSize > documents)
             throw InvalidList();
-        return new DocumentRecordSummary(matched, linked, documents);
+        return new DocumentRecordSummary(matched, linked, documents, ReadListKey(value.GetProperty("version")));
     }
 
     private DocumentBridgeEntry CreateEntry(
@@ -1536,7 +1557,8 @@ public sealed record DocumentListPayload(
 public sealed record DocumentRecordSummary(
     ulong MatchedRecords,
     ulong LinkedRecords,
-    ulong DocumentCount);
+    ulong DocumentCount,
+    string Version);
 
 internal sealed record DocumentQueryPage(
     IReadOnlyList<FileDocumentSummaryV2> Documents,
