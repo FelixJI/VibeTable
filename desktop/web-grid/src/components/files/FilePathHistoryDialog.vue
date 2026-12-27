@@ -50,6 +50,8 @@ async function search(chain: readonly string[] = [""]): Promise<void> {
   if (phase.value === "loading" || (!props.target && !query.value)) return;
   if (chain.length === 1) reset();
   const request = ++generation;
+  // Remember the requested page even if its response never arrives.
+  pages.value = chain;
   phase.value = "loading";
   try {
     const result = await requestWorkspaceV2UiAction({
@@ -59,13 +61,13 @@ async function search(chain: readonly string[] = [""]): Promise<void> {
     if (request !== generation) return;
     if (props.target && result.items.some(item => item.documentId !== props.target?.documentId
         || item.currentPath !== props.target?.relativePath || item.effectiveRevisionId !== props.target?.effectiveRevisionId)) {
+      reset();
       phase.value = "failed";
       return;
     }
     rows.value = result.items;
     older.value = result.nextCursor;
     incomplete.value ||= result.incomplete;
-    pages.value = chain;
     phase.value = "ready";
   } catch {
     if (request === generation) phase.value = "failed";
@@ -107,8 +109,15 @@ onBeforeUnmount(reset);
       </template>
       <div v-if="phase === 'loading'" role="status">{{ t("files.paths.loading") }}</div>
       <div v-else-if="phase === 'failed'" role="alert" class="actions">
-        <span>{{ t("files.paths.failed") }}</span>
-        <NButton size="small" data-testid="path-retry" @click="search()">{{ t("files.retry") }}</NButton>
+        <span>{{ t(pages.length > 1 ? "files.paths.pageFailed" : "files.paths.failed") }}</span>
+        <div class="actions">
+          <NButton size="small" data-testid="path-retry" @click="search(pages.length > 1 ? pages : undefined)">
+            {{ t("files.retry") }}
+          </NButton>
+          <NButton v-if="pages.length > 1" size="small" data-testid="path-restart" @click="search()">
+            {{ t("files.paths.restart") }}
+          </NButton>
+        </div>
       </div>
       <template v-else-if="phase === 'ready'">
         <NAlert v-if="incomplete" type="warning" role="alert" data-testid="path-incomplete">
