@@ -2,6 +2,7 @@ package filehistory
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -280,10 +281,51 @@ func TestPathHistorySplitsOneMoveWithoutDroppingOrRepeatingDocuments(t *testing.
 				t.Fatal(page, j, item, row)
 			}
 		}
+		if page == 0 {
+			checkDamagedMoveBoundary(t, f.service, result.NextCursor, entries)
+		}
 		req.Cursor = result.NextCursor
 	}
 	if f.probe.opens != 0 {
 		t.Fatal("path lookup opened file bodies", f.probe.opens)
+	}
+}
+
+func checkDamagedMoveBoundary(t *testing.T, service *Service, cursor string, entries []MoveEntry) {
+	t.Helper()
+	data, err := base64.RawURLEncoding.DecodeString(cursor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		name string
+		last any
+	}{
+		{"missing", nil}, {"null", nil}, {"empty", ""},
+		{"outside batch", "22222222-2222-4222-8222-000000000059"},
+		{"already at end", entries[len(entries)-1].DocumentID},
+		{"partial first page", entries[3].DocumentID},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var damaged map[string]any
+			if err := json.Unmarshal(data, &damaged); err != nil {
+				t.Fatal(err)
+			}
+			if test.name == "missing" {
+				delete(damaged, "LastID")
+			} else {
+				damaged["LastID"] = test.last
+			}
+			raw, err := json.Marshal(damaged)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req := PathHistoryRequest{Keyword: "收件", Cursor: base64.RawURLEncoding.EncodeToString(raw)}
+			got, err := service.PathHistory(t.Context(), req)
+			if !errors.Is(err, ErrDocumentQueryInvalid) {
+				t.Fatalf("unexpected continuation: %d items, more=%v, incomplete=%v, err=%v", len(got.Items), got.NextCursor != "", got.Incomplete, err)
+			}
+		})
 	}
 }
 

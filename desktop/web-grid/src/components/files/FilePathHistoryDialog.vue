@@ -3,8 +3,8 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch 
 import { NAlert, NButton, NIcon, NInput, NModal, type InputInst } from "naive-ui";
 import { ArrowDown, Search } from "@lucide/vue";
 import type { FilePathChange } from "@/contracts/workspaceV2Bridge";
-import { useRevisionTimeFormat } from "@/composables/useSystemTimeZone";
-import { t } from "@/i18n";
+import { useSystemTimeZone } from "@/composables/useSystemTimeZone";
+import { currentLocale, t } from "@/i18n";
 import { formatRevisionTime } from "@/i18n/formatRevision";
 import { requestWorkspaceV2UiAction } from "@/services/workspaceV2UiPort";
 
@@ -13,7 +13,11 @@ const props = defineProps<{
   initialQuery: string;
 }>();
 const emit = defineEmits<{ close: []; locate: [item: FilePathChange] }>();
-const format = useRevisionTimeFormat();
+const timeZone = useSystemTimeZone();
+const format = computed(() => new Intl.DateTimeFormat(currentLocale.value, {
+  year: "numeric", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit",
+  second: "2-digit", fractionalSecondDigits: 3, timeZone: timeZone.value,
+}));
 const input = ref<InputInst | null>(null);
 const currentPath = ref<HTMLElement | null>(null);
 // No editable field exists in the single-file view. Give the modal a real,
