@@ -188,7 +188,9 @@ function dragDivider(event: PointerEvent): void {
 // controls intact, but never apply their hidden destination to a located file.
 const materialTarget = ref<{ documentId: string; revisionId: string } | null>(null);
 const locatingMaterial = computed(() => materialTarget.value !== null);
-const visibleRecordSource = computed(() => props.locatingFile || locatingMaterial.value ? null : recordSource.value);
+// Returning to a confirmed query is tied to the original browser batch.
+// A preset save can refresh visible label fields while that return is pending.
+const visibleRecordSource = computed(() => props.locatingFile || locatingMaterial.value ? null : activeSource.value);
 // A pending exact lookup owns the retry, but only its successful selection
 // can restore the reference page, including after a browser-page miss.
 const confirmedReturnPage = computed(() => {
@@ -814,7 +816,7 @@ watch(
           size="small" data-testid="file-record-gaps" :disabled="queryTimer !== null" @click="gaps = 'open'">
           {{ t("files.results.showUnlinked") }}
         </NButton>
-        <UnlinkedRecordDialog v-if="gaps" :source="visibleRecordSource" :summary="gaps === 'open' ? store.recordSummary : null"
+        <UnlinkedRecordDialog v-if="gaps && recordSource" :source="recordSource" :summary="gaps === 'open' ? store.recordSummary : null"
           @close="gaps = null" @refresh="refreshGaps" @locate="openUnlinked" />
         <NButton size="small" type="primary" secondary data-testid="file-record-return"
           :disabled="returnPending" @click="emit('returnToResults', visibleRecordSource)">

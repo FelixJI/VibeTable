@@ -583,7 +583,7 @@ describe("FileWorkspaceView", () => {
       });
       receive({ data: { type: "document.listLoaded", requestId: lists().at(-1)![0].requestId, payload: {
         entries: [file], topologyRevision: 1, nextCursor: null,
-        recordSummary: { matchedRecords: 4, linkedRecords: 1, documentCount: 1 },
+        recordSummary: { matchedRecords: 4, linkedRecords: 1, documentCount: 1, version: "set-a" },
       } } });
       await vi.advanceTimersByTimeAsync(0);
       return file;
