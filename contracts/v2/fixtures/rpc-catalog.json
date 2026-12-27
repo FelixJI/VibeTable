@@ -10133,12 +10133,12 @@
       },
       "request": {
         "jsonrpc": "2.0",
-        "id": "v2-065",
+        "id": "v2-066",
         "method": "fileHistory.queryUnlinkedRecords",
         "wire": {
           "scope": "workspace",
           "operationId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-          "sequence": 65,
+          "sequence": 66,
           "workspaceId": "11111111-1111-4111-8111-111111111111",
           "sessionEpoch": 7
         },
@@ -10164,11 +10164,11 @@
       },
       "success": {
         "jsonrpc": "2.0",
-        "id": "v2-065",
+        "id": "v2-066",
         "wire": {
           "scope": "workspace",
           "operationId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-          "sequence": 65,
+          "sequence": 66,
           "workspaceId": "11111111-1111-4111-8111-111111111111",
           "sessionEpoch": 7
         },
@@ -10189,11 +10189,11 @@
       },
       "error": {
         "jsonrpc": "2.0",
-        "id": "v2-065",
+        "id": "v2-066",
         "wire": {
           "scope": "workspace",
           "operationId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-          "sequence": 65,
+          "sequence": 66,
           "workspaceId": "11111111-1111-4111-8111-111111111111",
           "sessionEpoch": 7
         },
@@ -10483,12 +10483,12 @@
       },
       "request": {
         "jsonrpc": "2.0",
-        "id": "v2-066",
+        "id": "v2-067",
         "method": "fileHistory.readRecordSelectionVersion",
         "wire": {
           "scope": "workspace",
           "operationId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-          "sequence": 66,
+          "sequence": 67,
           "workspaceId": "11111111-1111-4111-8111-111111111111",
           "sessionEpoch": 7
         },
@@ -10506,11 +10506,11 @@
       },
       "success": {
         "jsonrpc": "2.0",
-        "id": "v2-066",
+        "id": "v2-067",
         "wire": {
           "scope": "workspace",
           "operationId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-          "sequence": 66,
+          "sequence": 67,
           "workspaceId": "11111111-1111-4111-8111-111111111111",
           "sessionEpoch": 7
         },
@@ -10521,11 +10521,11 @@
       },
       "error": {
         "jsonrpc": "2.0",
-        "id": "v2-066",
+        "id": "v2-067",
         "wire": {
           "scope": "workspace",
           "operationId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-          "sequence": 66,
+          "sequence": 67,
           "workspaceId": "11111111-1111-4111-8111-111111111111",
           "sessionEpoch": 7
         },
