@@ -2,7 +2,7 @@ import { createPinia, setActivePinia } from "pinia";
 import { effectScope } from "vue";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createHostBridge } from "@/bridge/hostBridge";
-import type { BridgeMessage, DataChangedEvent, FilterExpression } from "@/contracts";
+import type { BridgeMessage, DataChangedEvent, FilterExpression, RecordDocumentSummary } from "@/contracts";
 import { useDocumentWorkspaceStore } from "@/stores/documentWorkspaceStore";
 import { useRelationLookupStore } from "@/stores/relationLookupStore";
 import { useWorkspaceSessionStore } from "@/stores/workspaceSessionStore";
@@ -26,10 +26,11 @@ const entry = {
 };
 const first = {
   topologyRevision: 1, entries: [entry], nextCursor: null,
-  recordSummary: { matchedRecords: 501, linkedRecords: 1, documentCount: 1 },
+  recordSummary: { matchedRecords: 501, linkedRecords: 1, documentCount: 1, version: "linked" } satisfies RecordDocumentSummary,
 };
 const empty = {
-  ...first, entries: [], recordSummary: { matchedRecords: 501, linkedRecords: 0, documentCount: 0 },
+  ...first, entries: [],
+  recordSummary: { matchedRecords: 501, linkedRecords: 0, documentCount: 0, version: "unlinked" } satisfies RecordDocumentSummary,
 };
 
 describe("live documents for an applied table query", () => {
