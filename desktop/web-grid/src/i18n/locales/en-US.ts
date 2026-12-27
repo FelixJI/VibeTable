@@ -249,7 +249,7 @@ export const messages: Record<string, string> = {
   "files.transfer.pasteDone": "Pasted {count} file(s)",
   "files.transfer.exportDuplicate": "Some selected files have the same name. Use Export with folders or export them separately to different folders.",
   "files.transfer.exportOccupied": "A file or folder with that name already exists. Nothing was exported. Choose another folder.",
-  "files.transfer.exportConflict": "Choose a writable folder outside the workspace without linked folders in its path.",
+  "files.transfer.exportConflict": "Choose a writable folder outside the workspace with no links in its path. If a registered replica is missing, export to a folder under a different parent.",
   "files.transfer.exportSourceUnavailable": "A source file is unavailable or access has changed. Refresh the list and select the files again.",
   "files.transfer.exportInterrupted": "Export stopped. Some files may have been copied. Check the destination folder before trying again.",
   "files.transfer.exportUnknown": "Could not confirm the export. Check the destination folder before trying again.",
