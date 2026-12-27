@@ -1123,14 +1123,41 @@ const resultFiles = computed(() => {
   return recordFileSource(scope, table, collectionLabelOf(table) ?? table, tableStore.schema ?? [],
     viewQuery.toQuery(), page.querySnapshot, viewQuery.visibleFields);
 });
+// Keep only the source view's field IDs for this trip. A shared document can
+// lead to another table, whose columns cannot describe the original results.
+const awayLabels = shallowRef<{
+  scope: RecordFileSource["scope"];
+  schemaRevision: string;
+  fields: readonly string[];
+}>();
 function currentRecordLabels(source: RecordFileSource): readonly string[] {
   const table = source.scope.tableId;
-  if (recordLinkScope.value !== source.workspaceScope || workspace.currentTable !== table
-    || viewQuery.collection !== table || !tableStore.datasetReady || tableStore.pages[0]?.table !== table
-    || presetViewController.presentationLoading.value || presetViews.error
+  if (recordLinkScope.value !== source.workspaceScope
     || !workspace.collections.some(item => item.collection === table)) return [];
+  if (workspace.currentTable !== table) {
+    const saved = awayLabels.value;
+    return saved?.scope === source.scope ? saved.fields : [];
+  }
+  if (viewQuery.collection !== table || !tableStore.datasetReady || tableStore.pages[0]?.table !== table
+    || presetViewController.presentationLoading.value || presetViews.error) return [];
   return recordLabelFields(tableStore.schema ?? [], viewQuery.visibleFields);
 }
+// A user choosing a record can hide a column before switching tables.
+// Capture that change before the new table replaces the source view.
+watch(() => {
+  const source = fileLink.value?.origin.recordSource ?? sourceFile.value?.origin.recordSource;
+  if (!source || workspace.currentTable !== source.scope.tableId) return;
+  const schemaRevision = tableStore.schemaRevision;
+  return schemaRevision && source.workspaceScope === recordLinkScope.value
+    ? { scope: source.scope, schemaRevision, fields: currentRecordLabels(source) }
+    : null;
+}, labels => {
+  if (labels !== undefined) awayLabels.value = labels ?? undefined;
+}, { flush: "sync" });
+watch(() => workspace.collections, tables => {
+  const source = awayLabels.value?.scope;
+  if (source && !tables.some(item => item.collection === source.tableId)) awayLabels.value = undefined;
+}, { flush: "sync" });
 const fileResults = shallowRef<RecordFileSource | null>(null);
 function openResultFiles(): void {
   if (!resultFiles.value) return;
@@ -1449,6 +1476,7 @@ function retireRendererRecovery(): void {
 }
 
 function onRealtimeRecovered(): void {
+  awayLabels.value = undefined;
   // A posted recovery may arrive after local draining starts. Keep its task
   // projection in tableService, but do not start reads against a retiring
   // workspace. The next opened projection initializes the new workspace.
@@ -1542,6 +1570,10 @@ function initializeBusinessConsumers(): void {
   // 表说明的本地最后修改时间：每个权威 data.changed（任意表）刷新一次本地
   // 时间戳；仅展示用，不足以作为任何写入/同步依据。
   stopTableModificationTouch = hostBridge.on("data.changed", (payload) => {
+    const saved = awayLabels.value;
+    if (saved && payload?.tableId === saved.scope.tableId && payload.schemaRevision !== saved.schemaRevision) {
+      awayLabels.value = undefined;
+    }
     if (typeof payload?.tableId === "string") ui.touchTable(payload.tableId);
   });
   // Source writes reconcile through tableService/mutationService. Target-only
@@ -2044,6 +2076,7 @@ watch(() => workspace.currentTable, table => {
   if (table !== referenceGridTable.value) clearReferenceGrid(false);
 }, { flush: "sync" });
 watch(recordLinkScope, (scope, previous) => {
+  awayLabels.value = undefined;
   // Preserve only the query, never entries or grants. A rejected switch can
   // visit the workspace center before the user returns to the same session.
   if (previous && workspaceSession.isTransitioning && fileBrowser.value) {

@@ -6670,6 +6670,88 @@ describe("WorkspaceView", () => {
     },
   );
 
+  function setFilePageWithMissingRecord(documentId: string) {
+    const summary = { matchedRecords: 4, linkedRecords: 3, documentCount: 5, version: "a" };
+    useDocumentWorkspaceStore().setPage([{
+      documentId, displayName: "a.txt", entryHandle: "renewed", relativePath: "docs/a.txt", extension: ".txt",
+      availability: "available", mimeType: "text/plain", sizeBytes: 1, capabilities: [],
+      effectiveRevisionCreatedAt: "2026-08-12T00:00:00Z", formalVersion: 1, status: "active",
+    }], null, 1, false, false, summary);
+  }
+
+  it.each(["reference", "hidden", "schema", "removed", "recovered", "unrelated"])(
+    "uses only confirmed source labels after a cross-table file detour (%s)", async state => {
+      const context = state === "reference"
+        ? await showFileReferences("customers", true)
+        : await startFileRecordSearch(undefined, ["person", "topic"]);
+      const { wrapper, posted, emit, viewQuery, revision, documentId, workspace, present, schema } = context;
+      const text = { editable: false, nullable: false, kind: "scalar" as const, dataType: "text" as const };
+      const columns = [
+        { ...text, name: "name", fieldId: "person", title: "经办人" },
+        { ...text, name: "matter", fieldId: "topic", title: "事项" },
+      ];
+      useTableStore().setDatasetReady({
+        table: "customers", columns, revision, mode: "remote", offset: 0, limit: 500, totalRows: 1,
+        rows: [{ rowKey: "new", name: "陈工", matter: "新馆立项" }],
+      });
+      await flushPromises();
+      viewQuery.visibleFields = ["name", "matter"];
+      if (state === "reference") {
+        const files = wrapper.getComponent(FileWorkspaceView);
+        const workspaceScope = files.props("workspaceScope")!;
+        const scope = { tableId: "customers", keyword: "陈工", filters: [] };
+        files.vm.$emit("locateRecord", "orders", "signed", {
+          recordSource: { workspaceScope, title: "客户", fields: [], scope, labelFields: ["person", "topic"] },
+          query: "", folder: "", filters: [], logic: "and", filtersOpen: false, compact: false, tab: "preview", location: null,
+          page: { workspaceScope, documentId, tableId: "orders", recordId: "signed", linkId: "receipt", offset: 0 },
+        });
+      } else {
+        if (state === "hidden") viewQuery.visibleFields = ["name"];
+        wrapper.getComponent(AppToolbar).vm.$emit("selectTable", "orders");
+      }
+      await flushPromises();
+      expect(workspace.currentTable).toBe("orders");
+      useRelationLookupStore().schema = schema("orders");
+      emit({ type: "table.datasetReady", payload: {
+        table: "orders", columns: [{ ...columns[0]!, fieldId: "other" }], revision,
+        rows: [{ rowKey: "signed", name: "签收" }], offset: 0, limit: 500, totalRows: 1, mode: "remote",
+      } });
+      await present("orders");
+      if (state === "unrelated") {
+        workspace.setCollections([{ collection: "customers" }, { collection: "orders" }, { collection: "notes" }],
+          { customers: "客户", orders: "订单", notes: "备注" });
+      }
+      if (state === "recovered") emit({ type: "realtime.recovered", payload: {
+        contractVersion: "2.0", topic: "realtime.recovered", activeFormulaTasks: [], terminalNotifications: [],
+      } });
+      if (state === "schema") emit({ type: "data.changed", payload: {
+        contractVersion: "2.0", topic: "data.changed", eventId: "external", sequence: 1,
+        occurredAt: "2026-09-09T01:00:00Z", schemaRevision: "changed", dataRevision: "data_0002",
+        changeSetId: "external", tableId: "customers", recordIds: [], operation: "update",
+      } });
+      if (state === "removed") {
+        workspace.setCollections([{ collection: "orders" }], { orders: "订单" });
+        workspace.setCollections([{ collection: "customers" }, { collection: "orders" }], { customers: "客户", orders: "订单" });
+      }
+      await wrapper.get(state === "reference"
+        ? '[data-testid="document-reference-return"]'
+        : '[data-testid="file-record-cancel"]').trigger("click");
+      await flushPromises();
+      setFilePageWithMissingRecord(documentId);
+      await flushPromises();
+      posted.length = 0;
+      await wrapper.get('[data-testid="file-record-gaps"]').trigger("click");
+      await flushPromises();
+      const requests = posted.filter(item => item.type === "document.unlinkedRecordsRequested");
+      expect(requests).toHaveLength(1);
+      expect(requests[0]!.payload).toMatchObject({
+        recordScope: { tableId: "customers" },
+        labelFields: state === "reference" || state === "unrelated" ? ["person", "topic"] : state === "hidden" ? ["person"] : [],
+        offset: 0, limit: 50,
+      });
+    },
+  );
+
   it("recomputes visible labels when cancelling a record choice and retrying its file list", async () => {
     const { wrapper, posted, emit, viewQuery, revision, filters, scope, documentId } =
       await startFileRecordSearch(undefined, ["person", "topic"]);
@@ -6695,12 +6777,7 @@ describe("WorkspaceView", () => {
     const open = async (labelFields: string[]) => {
       const list = posted.filter(item => item.type === "document.listRequested").at(-1)!;
       expect(list.payload).toMatchObject({ query: { recordScope: scope } });
-      const summary = { matchedRecords: 4, linkedRecords: 3, documentCount: 5, version: "a" };
-      useDocumentWorkspaceStore().setPage([{
-        documentId, displayName: "a.txt", entryHandle: "renewed", relativePath: "docs/a.txt", extension: ".txt",
-        availability: "available", mimeType: "text/plain", sizeBytes: 1, capabilities: [],
-        effectiveRevisionCreatedAt: "2026-08-12T00:00:00Z", formalVersion: 1, status: "active",
-      }], null, 1, false, false, summary);
+      setFilePageWithMissingRecord(documentId);
       await flushPromises();
       await wrapper.get('[data-testid="file-record-gaps"]').trigger("click");
       await flushPromises();
