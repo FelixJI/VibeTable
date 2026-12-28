@@ -130,7 +130,7 @@ func TestKeysetCompilerUsesNullValueAndPrimaryKeyTupleWithoutOffset(t *testing.T
 		t.Fatal(err)
 	}
 	if strings.Contains(plan.SQL, "OFFSET") ||
-		!strings.Contains(plan.SQL, `"amount" IS NULL >`) ||
+		!strings.Contains(plan.SQL, `("amount" IS NULL) >`) ||
 		!strings.Contains(plan.SQL, `"amount" <`) ||
 		!strings.Contains(plan.SQL, `"id" >`) ||
 		!strings.HasSuffix(plan.SQL, "LIMIT {:limit}") {

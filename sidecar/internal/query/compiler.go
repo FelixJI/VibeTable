@@ -296,7 +296,8 @@ func (c *compiler) keysetTerms(sorts []SortCondition) ([]keysetTerm, error) {
 			nullDirection = SortDescending
 		}
 		terms = append(terms, keysetTerm{
-			sql: field.sql + " IS NULL", direction: nullDirection,
+			// Compare the whole rank. In SQLite, > and < bind more tightly than IS.
+			sql: "(" + field.sql + " IS NULL)", direction: nullDirection,
 			field: sortCondition.Field, nullRank: true,
 		})
 		terms = append(terms, keysetTerm{

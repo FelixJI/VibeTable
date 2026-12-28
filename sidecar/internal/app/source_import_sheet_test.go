@@ -41,6 +41,61 @@ func importLocalSheetForCursor(t *testing.T, table sourceimport.Table) (string, 
 	return id, pb, port
 }
 
+func TestLocalSheetContinuesAcrossBlankSortValues(t *testing.T) {
+	ctx := t.Context()
+	table := sourceimport.Table{
+		ID: "sheet", Name: "登记", Version: "v1", PrimaryFieldID: "f001",
+		Fields: []sourceimport.Field{
+			{ID: "f001", Name: "编号", Kind: "text", ValueKind: v2.LogicalText},
+			{ID: "f002", Name: "审批", Kind: "text", ValueKind: v2.LogicalText},
+		},
+	}
+	for i, status := range []any{nil, "B", nil, "A", nil, "B", nil, nil} {
+		code := fmt.Sprintf("%03d", i+1)
+		table.Records = append(table.Records, sourceimport.Record{
+			ID: code, Values: map[string]any{"f001": code, "f002": status},
+		})
+	}
+	id, pb, port := importLocalSheetForCursor(t, table)
+	description, err := schemaexecution.Describe(ctx, pb, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	code := description.Snapshot.Fields[0].Identity.PhysicalName
+	status := description.Snapshot.Fields[1].Identity.PhysicalName
+	f := cursorHTTPFixture{mux: cursorProductHTTPMux(t, pb, port)}
+	for _, tc := range []struct {
+		nullsLast bool
+		direction query.SortDirection
+		want      []string
+	}{
+		{true, query.SortAscending, []string{"004", "002", "006", "001", "003", "005", "007", "008"}},
+		{false, query.SortDescending, []string{"001", "003", "005", "007", "008", "002", "006", "004"}},
+	} {
+		t.Run(fmt.Sprintf("nullsLast=%t", tc.nullsLast), func(t *testing.T) {
+			q := query.TableQuery{Limit: 2, Sorts: []query.SortCondition{
+				{Field: status, Direction: tc.direction, NullsLast: &tc.nullsLast},
+				{Field: code, Direction: query.SortAscending},
+			}}
+			w := cursorHTTPWindow(t, f.request(t, ctx, "query.cursorOpen", map[string]any{"tableId": id, "query": q}))
+			for start := 0; start < len(tc.want); start += q.Limit {
+				if start > 0 {
+					w = cursorHTTPWindow(t, f.request(t, ctx, "query.cursorFetch", map[string]any{"cursor": *w.NextCursor}))
+				}
+				end := start + q.Limit
+				if len(w.Rows) != q.Limit || w.HasMore != (end < len(tc.want)) || w.HasMore != (w.NextCursor != nil) {
+					t.Fatalf("offset %d: rows=%d more=%t", start, len(w.Rows), w.HasMore)
+				}
+				for i, row := range w.Rows {
+					if row[code] != tc.want[start+i] {
+						t.Fatalf("row %d: got %v, want %s", start+i, row[code], tc.want[start+i])
+					}
+				}
+			}
+		})
+	}
+}
+
 func TestLocalSheetContinuesPastTiedLongSortKeys(t *testing.T) {
 	ctx := t.Context()
 	table := sourceimport.Table{ID: "sheet", Name: "登记", Version: "v1", PrimaryFieldID: "f001"}
