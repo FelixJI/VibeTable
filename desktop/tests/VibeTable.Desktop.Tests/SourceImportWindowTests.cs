@@ -65,6 +65,42 @@ public sealed class SourceImportWindowTests
     }
 
     [TestMethod]
+    public async Task SheetPreflightLocatesALongHeaderWithoutRepeatingItOrSuggestingATableRename()
+    {
+        var log = new EventLog();
+        var session = new FakeWizardSession(log);
+        var opener = new FakeLocalFileOpener(log);
+        using var fixture = new NativeWizardStaFixture(opener.Invoke, session, sheet: true);
+        await fixture.ShowAsync();
+        var file = JsonSerializer.SerializeToElement(new
+        {
+            sheet = (string?)null,
+            headers = new[] { new string('A', 10001) },
+            rows = new[] { new[] { "001" } },
+        });
+        opener.CompleteWith(LocalSheetSource.Parse("csv", "短名.csv", file, default));
+        await fixture.SettleAsync();
+        await ClickAsync(fixture, "preview-button");
+        session.CompletePending(JsonSerializer.SerializeToElement(new
+        {
+            canApply = false, tables = new[] { new { name = "短名", recordCount = 1 } },
+            diagnostics = new[] { new
+            {
+                blocking = true, tableId = "sheet", fieldId = "f001",
+                code = "source_import.field_invalid", message = "列名最多 10000 个字符，请缩短列名。",
+            } },
+        }));
+        await fixture.SettleAsync();
+        string report = await fixture.ReadAsync(w => Require<TextBlock>(w, "report-text").Text);
+        StringAssert.Contains(report, "第 1 列");
+        StringAssert.Contains(report, "10000 个字符");
+        StringAssert.Contains(report, "修正原文件");
+        Assert.IsFalse(report.Contains("修改表名", StringComparison.Ordinal));
+        Assert.IsFalse(report.Contains(new string('A', 513), StringComparison.Ordinal));
+        Assert.IsFalse(await fixture.ReadAsync(w => Require<Button>(w, "start-button").IsEnabled));
+    }
+
+    [TestMethod]
     public async Task WorksheetShowsAnUnsubmittedSampleAndRequiresFreshPreflightAfterRename()
     {
         var log = new EventLog();

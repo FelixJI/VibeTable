@@ -87,7 +87,12 @@ internal static class LocalSheetSource
         {
             string? fieldId = field.GetString();
             int column = Array.FindIndex(table.Fields, value => value.Id == fieldId);
-            if (column >= 0) parts.Add($"第 {column + 1} 列「{table.Fields[column].Name}」");
+            if (column >= 0)
+            {
+                string name = table.Fields[column].Name;
+                // Keep the remedy visible even when the header itself is too long.
+                parts.Add(name.Length > 64 ? $"第 {column + 1} 列" : $"第 {column + 1} 列「{name}」");
+            }
         }
         return string.Join("，", parts);
     }

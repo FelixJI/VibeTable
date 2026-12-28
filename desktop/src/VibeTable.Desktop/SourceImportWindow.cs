@@ -510,20 +510,20 @@ internal sealed class SourceImportWindow : Window
         var lines = new List<string>();
         foreach (JsonElement table in plan.GetProperty("tables").EnumerateArray())
             lines.Add($"{table.GetProperty("name").GetString()}：{table.GetProperty("recordCount").GetInt32()} 条记录");
-        bool invalidRow = false;
+        bool invalidSource = false;
         foreach (JsonElement item in plan.GetProperty("diagnostics").EnumerateArray())
         {
             bool blocking = item.GetProperty("blocking").GetBoolean();
             string? location = _sheet && _connection is not null
                 ? LocalSheetSource.DiagnosticLocation(_connection, item)
                 : item.TryGetProperty("tableId", out var tableId) ? tableId.GetString() : null;
-            invalidRow |= blocking && item.TryGetProperty("recordId", out _);
+            invalidSource |= blocking && (item.TryGetProperty("recordId", out _) || item.TryGetProperty("fieldId", out _));
             string detail = string.IsNullOrEmpty(location) ? "" : $"{location} · ";
             lines.Add($"{(blocking ? "需处理" : "提示")} · {detail}{item.GetProperty("message").GetString()}");
         }
         if (plan.GetProperty("canApply").GetBoolean())
             lines.Add("预检通过。确认后只新建所列目标表；导入进度和结果会显示在导入管理中。");
-        else if (_sheet && invalidRow)
+        else if (_sheet && invalidSource)
             lines.Add("未通过预检。请按提示修正原文件，关闭导入窗口再重新选择。");
         else
             lines.Add(_sheet ? "未通过预检。请修改表名后重新预检，或修正文件后重新选择。"

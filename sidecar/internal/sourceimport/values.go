@@ -14,7 +14,10 @@ import (
 )
 
 const (
-	maxAttachments = 10000
+	// vibetable_fields.display_name is a PocketBase TextField. Enforce the
+	// persisted limit before the first table is committed, even for zero rows.
+	maxFieldNameRunes = 10000
+	maxAttachments    = 10000
 	// The attachment Manager stages at most 256MiB/1000 files globally. This
 	// migration never promises beyond that capability: selected transfers stay
 	// within half of the global budget, single files within the staged limit,
@@ -39,6 +42,11 @@ func validatePlanValues(ctx context.Context, plan *Plan, rows map[Key]bool, add 
 				return err
 			}
 			if field.Policy == PolicySkip {
+				continue
+			}
+			if utf8.RuneCountInString(field.Draft.DisplayName) > maxFieldNameRunes {
+				add("source_import.field_invalid", table.SourceID, field.Source.ID, "",
+					fmt.Sprintf("列名最多 %d 个字符，请缩短列名。", maxFieldNameRunes), true)
 				continue
 			}
 			definition, err := previewDefinition(ctx, field)

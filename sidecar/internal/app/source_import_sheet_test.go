@@ -12,6 +12,63 @@ import (
 	"github.com/vibetable/vibetable/sidecar/internal/sourceimport"
 )
 
+func TestLocalSheetPreflightAndStoredNamesAgree(t *testing.T) {
+	tableLimit := strings.Repeat("合", 128)
+	headerLimit := strings.Repeat("名", 10000)
+	for _, tc := range []struct {
+		label, target, header, want, fieldID string
+	}{
+		{"at both limits", tableLimit, headerLimit, "", ""},
+		{"long table", strings.Repeat("A", 129), "编号", "128", ""},
+		{"control character", "合同\t登记", "编号", "控制字符", ""},
+		{"long header", "归档", strings.Repeat("A", 10001), "10000", "f001"},
+	} {
+		t.Run(tc.label, func(t *testing.T) {
+			ctx := context.Background()
+			fixture := newSourceImportAuthorityFixture(t)
+			source := sourceExecutionSnapshot()
+			source.Provider, source.DisplayName = "csv", "交接.csv"
+			source.Tables = []sourceimport.Table{{
+				ID: "sheet", Name: "交接", Version: "v1", PrimaryFieldID: "f001",
+				Fields:  []sourceimport.Field{{ID: "f001", Name: tc.header, Kind: "text", ValueKind: v2.LogicalText}},
+				Records: []sourceimport.Record{{ID: "r0001", Values: map[string]any{"f001": "001"}}},
+			}}
+			plan, err := sourceimport.Preview(ctx, source, sourceimport.Options{
+				SelectedTableIDs: []string{"sheet"},
+				TargetNames:      []sourceimport.TargetName{{TableID: "sheet", Name: tc.target}},
+			}, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			executor := sourceimport.NewExecutor(fixture.authority, sourceimport.NewJournal(fixture.app), nil)
+			result, executeErr := executor.Execute(ctx, plan, "sheet-names", 7)
+			tables, err := fixture.app.FindAllRecords("vibetable_tables")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.want != "" {
+				if plan.CanApply || executeErr == nil || len(tables) != 0 || len(plan.Diagnostics) != 1 {
+					t.Fatalf("invalid name: canApply=%v, diagnostics=%d, tables=%d, state=%s, execution=%v",
+						plan.CanApply, len(plan.Diagnostics), len(tables), result.State, executeErr)
+				}
+				d := plan.Diagnostics[0]
+				if !d.Blocking || d.TableID != "sheet" || d.FieldID != tc.fieldID || !strings.Contains(d.Message, tc.want) {
+					t.Fatalf("missing name correction: %+v", d)
+				}
+				return
+			}
+			if !plan.CanApply || executeErr != nil || result.State != "succeeded" || result.Created != 1 || len(tables) != 1 {
+				t.Fatalf("names at limit: canApply=%v, tables=%d, state=%s, execution=%v", plan.CanApply, len(tables), result.State, executeErr)
+			}
+			table, err := schemaexecution.Describe(ctx, fixture.app, tables[0].GetString("table_id"))
+			if err != nil || table.Snapshot.DisplayName != tc.target || len(table.Snapshot.Fields) != 1 ||
+				table.Snapshot.Fields[0].DisplayName != tc.header {
+				t.Fatalf("names must round-trip without truncation: %v", err)
+			}
+		})
+	}
+}
+
 func TestLocalSheetIdentifiesOversizedTextOutsideTheSample(t *testing.T) {
 	source := sourceExecutionSnapshot()
 	source.Provider, source.DisplayName = "csv", "交接.csv"

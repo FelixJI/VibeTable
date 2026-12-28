@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 	_ "time/tzdata"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/vibetable/vibetable/sidecar/internal/jsonschemavalidation"
@@ -26,6 +27,14 @@ type ProductError struct {
 
 func (err *ProductError) Error() string {
 	return err.Code + " at " + err.Path + ": " + err.Message
+}
+
+const MaxTableDisplayNameRunes = 128
+
+// ValidTableDisplayName checks a trimmed display name at preview and creation.
+func ValidTableDisplayName(name string) bool {
+	return name != "" && utf8.RuneCountInString(name) <= MaxTableDisplayNameRunes &&
+		strings.IndexFunc(name, unicode.IsControl) == -1
 }
 
 // ValidateSnapshot applies the complete public SchemaSnapshot contract after
