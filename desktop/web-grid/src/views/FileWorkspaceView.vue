@@ -510,8 +510,10 @@ function refreshAfterMatch(): void {
 
 const gaps = ref<"open" | "changed" | null>(null);
 const pins = ref<"open" | "changed" | null>(null);
+// A shallow ref as a direct watch source forces the callback even when
+// recomputing the visible columns yields the same two label IDs.
 watch([
-  activeSource, () => recordSource.value?.labelFields?.[0], () => recordSource.value?.labelFields?.[1],
+  () => activeSource.value, () => recordSource.value?.labelFields?.[0], () => recordSource.value?.labelFields?.[1],
   () => store.recordSummary, () => store.listPhase, () => store.renewingGrants, () => store.topologyRevision,
   () => session.sessionEpoch, () => session.activeWorkspaceId, () => session.isTransitioning,
 ], () => {

@@ -453,6 +453,8 @@ describe("FileWorkspaceView", () => {
     await flushPromises();
     expect(request).not.toHaveBeenCalled();
     await wrapper.get('[data-testid="file-record-gaps"]').trigger("click");
+    // The table can finish resolving the same visible columns after the file summary.
+    await wrapper.setProps({ resolveRecordLabels: () => [...source.labelFields] });
     await flushPromises();
     expect(request).toHaveBeenCalledWith("document.unlinkedRecordsRequested", {
       recordScope: source.scope, labelFields: source.labelFields, limit: 50, offset: 0,
