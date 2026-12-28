@@ -176,6 +176,28 @@ public sealed partial class WorkspaceDocumentOsAdapter : IWorkspaceDocumentComma
 
     internal Task OpenRevisionAsync(string handle, Guid documentId, Guid revisionId,
         bool requireEffective, Func<bool> isCurrentWorkspace)
+        => UseRevisionAsync(handle, documentId, revisionId, requireEffective, isCurrentWorkspace, export: false);
+
+    private int _exportingRevision;
+
+    internal async Task<string?> ExportRevisionAsync(string handle, Guid documentId, Guid revisionId,
+        Func<bool> isCurrentWorkspace)
+    {
+        if (Interlocked.CompareExchange(ref _exportingRevision, 1, 0) != 0)
+            throw new DocumentFileOperationException("正在导出固定版。", "DOCUMENT_EXPORT_BUSY");
+        try
+        {
+            return await UseRevisionAsync(handle, documentId, revisionId, requireEffective: false,
+                isCurrentWorkspace, export: true).ConfigureAwait(false);
+        }
+        finally
+        {
+            Volatile.Write(ref _exportingRevision, 0);
+        }
+    }
+
+    private async Task<string?> UseRevisionAsync(string handle, Guid documentId, Guid revisionId,
+        bool requireEffective, Func<bool> isCurrentWorkspace, bool export)
     {
         WorkspaceDocumentBinding binding = RequireBinding();
         // Managed copies use immutable history, not the presence or permissions of a local working file.
@@ -187,15 +209,29 @@ public sealed partial class WorkspaceDocumentOsAdapter : IWorkspaceDocumentComma
             !binding.RpcMethods.Contains(AssertEffectiveRevisionMethod))
             throw new DocumentFileOperationException("无法读取引用的文件版本。", "DOCUMENT_REVISION_UNAVAILABLE");
         var format = new RevisionCopyFormat(descriptor.RelativePath, requireEffective);
-        return _diffCoordinator.OpenRevisionAsync(binding, documentId, revisionId, effective, format, path =>
+
+        void Reauthorize()
         {
             if (!isCurrentWorkspace() || _disposed || _bindingProvider() is not { } current ||
                 current.WorkspaceId != binding.WorkspaceId || current.SessionEpoch != binding.SessionEpoch ||
                 !ReferenceEquals(current.Gateway, binding.Gateway))
                 throw new DocumentFileOperationException("工作区会话已切换。", "DOCUMENT_SESSION_STALE");
             _ = Resolve(handle, "diff", current);
-            _actions.Open(path);
-        });
+        }
+
+        string? directory = null;
+        if (export)
+        {
+            Reauthorize();
+            directory = await _filePicker.PickFileAsync(
+                DocumentFilePickPurpose.ExportFolder, null, CancellationToken.None).ConfigureAwait(false);
+            if (directory is null) return null;
+            Reauthorize();
+        }
+        using var target = directory is null ? null : new RevisionExport(binding, directory, descriptor.RelativePath);
+        await _diffCoordinator.UseRevisionAsync(binding, documentId, revisionId, effective, format,
+            Reauthorize, _actions.Open, target).ConfigureAwait(false);
+        return target?.FileName;
     }
 
     public void Reveal(string handle)

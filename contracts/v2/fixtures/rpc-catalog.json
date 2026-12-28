@@ -6876,6 +6876,8 @@
           "historicalContentHash",
           "effectiveContentHash",
           "historicalMimeType",
+          "historicalRevisionOrdinal",
+          "historicalFormalVersion",
           "effectiveMimeType"
         ],
         "properties": {
@@ -6896,6 +6898,17 @@
           },
           "historicalMimeType": {
             "type": "string"
+          },
+          "historicalRevisionOrdinal": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "historicalFormalVersion": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1
           },
           "effectiveMimeType": {
             "type": "string"
@@ -6938,6 +6951,8 @@
           "historicalContentHash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
           "effectiveContentHash": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
           "historicalMimeType": "text/plain",
+          "historicalRevisionOrdinal": 2,
+          "historicalFormalVersion": 1,
           "effectiveMimeType": "text/plain"
         }
       },

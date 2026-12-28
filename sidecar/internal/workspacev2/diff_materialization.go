@@ -27,13 +27,15 @@ type materializeDiffPairParams struct {
 }
 
 type materializeDiffPairResult struct {
-	DocumentID            string `json:"documentId"`
-	HistoricalRevisionID  string `json:"historicalRevisionId"`
-	HistoricalContentHash string `json:"historicalContentHash"`
-	EffectiveRevisionID   string `json:"effectiveRevisionId"`
-	EffectiveContentHash  string `json:"effectiveContentHash"`
-	HistoricalMimeType    string `json:"historicalMimeType"`
-	EffectiveMimeType     string `json:"effectiveMimeType"`
+	DocumentID                string  `json:"documentId"`
+	HistoricalRevisionID      string  `json:"historicalRevisionId"`
+	HistoricalContentHash     string  `json:"historicalContentHash"`
+	EffectiveRevisionID       string  `json:"effectiveRevisionId"`
+	EffectiveContentHash      string  `json:"effectiveContentHash"`
+	HistoricalMimeType        string  `json:"historicalMimeType"`
+	HistoricalRevisionOrdinal uint64  `json:"historicalRevisionOrdinal"`
+	HistoricalFormalVersion   *uint64 `json:"historicalFormalVersion"`
+	EffectiveMimeType         string  `json:"effectiveMimeType"`
 }
 
 func (runtime *Runtime) materializeDiffPair(
@@ -119,13 +121,15 @@ func (runtime *Runtime) materializeDiffPair(
 	}
 	cleanup = false
 	return materializeDiffPairResult{
-		DocumentID:            params.DocumentID,
-		HistoricalRevisionID:  pair.HistoricalRevision.RevisionID,
-		HistoricalContentHash: pair.HistoricalRevision.ContentHash,
-		EffectiveRevisionID:   pair.EffectiveRevision.RevisionID,
-		EffectiveContentHash:  pair.EffectiveRevision.ContentHash,
-		HistoricalMimeType:    pair.HistoricalRevision.MimeType,
-		EffectiveMimeType:     pair.EffectiveRevision.MimeType,
+		DocumentID:                params.DocumentID,
+		HistoricalRevisionID:      pair.HistoricalRevision.RevisionID,
+		HistoricalContentHash:     pair.HistoricalRevision.ContentHash,
+		EffectiveRevisionID:       pair.EffectiveRevision.RevisionID,
+		EffectiveContentHash:      pair.EffectiveRevision.ContentHash,
+		HistoricalMimeType:        pair.HistoricalRevision.MimeType,
+		HistoricalRevisionOrdinal: pair.HistoricalRevision.RevisionOrdinal,
+		HistoricalFormalVersion:   pair.HistoricalRevision.FormalVersion,
+		EffectiveMimeType:         pair.EffectiveRevision.MimeType,
 	}, nil
 }
 

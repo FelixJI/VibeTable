@@ -42,8 +42,9 @@ internal sealed class WorkspaceDocumentDiffCoordinator
         _artifacts.SessionClosed += id => _sessions.TryRemove(id, out _);
     }
 
-    internal async Task OpenRevisionAsync(WorkspaceDocumentBinding binding, Guid documentId,
-        Guid historicalId, Guid effectiveId, WorkspaceDocumentOsAdapter.RevisionCopyFormat format, Action<string> open)
+    internal async Task UseRevisionAsync(WorkspaceDocumentBinding binding, Guid documentId,
+        Guid historicalId, Guid effectiveId, WorkspaceDocumentOsAdapter.RevisionCopyFormat format,
+        Action reauthorize, Action<string> open, WorkspaceDocumentOsAdapter.RevisionExport? export)
     {
         Guid operationId = Guid.NewGuid();
         if (!_epochLeaseSource.TryCaptureHost(binding.WorkspaceId, binding.SessionEpoch, operationId,
@@ -53,7 +54,7 @@ internal sealed class WorkspaceDocumentDiffCoordinator
         using (lease)
         using (var timeout = CancellationTokenSource.CreateLinkedTokenSource(lease.CancellationToken))
         {
-            timeout.CancelAfter(TimeSpan.FromSeconds(30));
+            timeout.CancelAfter(export is null ? TimeSpan.FromSeconds(30) : ExportBudget);
             CancellationToken token = timeout.Token;
             try
             {
@@ -71,20 +72,36 @@ internal sealed class WorkspaceDocumentDiffCoordinator
                 inputs.ConfirmSourceStable();
                 Guid sessionId = Guid.NewGuid();
                 artifacts.Complete(sessionId);
+                bool keepForShell = false;
                 try
                 {
-                    if (!_epochLeaseSource.TryUseCurrent(lease,
-                        () => !token.IsCancellationRequested && _artifacts.TryOpenRevision(sessionId, open)))
+                    if (export is not null)
+                    {
+                        reauthorize();
+                        await using var source = _artifacts.OpenRead(sessionId, binding.WorkspaceId,
+                            binding.SessionEpoch, DocumentDiffArtifactKind.RevisionCopy);
+                        await export.StageAsync(source.Stream, pair.HistoricalLabel, extension, token).ConfigureAwait(false);
+                        // A long copy must not publish after the workspace or effective revision changed.
+                        if (await AssertPairAsync(binding, pair, lease, token).ConfigureAwait(false) is not null)
+                            throw Unavailable();
+                    }
+                    if (!_epochLeaseSource.TryUseCurrent(lease, () =>
+                        !token.IsCancellationRequested && _artifacts.TryOpenRevision(sessionId, path =>
+                        {
+                            reauthorize();
+                            if (export is null) open(path);
+                            else export.Commit();
+                        })))
                         throw Unavailable();
+                    keepForShell = export is null;
                 }
-                catch
+                finally
                 {
-                    _artifacts.CloseSession(sessionId);
-                    throw;
+                    if (!keepForShell) _artifacts.CloseSession(sessionId);
                 }
             }
             catch (Exception error) when (error is DocumentDiffSidecarException or DocumentDiffArtifactStaleException
-                or IOException or UnauthorizedAccessException or JsonException or OperationCanceledException
+                or DocumentDiffArtifactUnavailableException or IOException or UnauthorizedAccessException or JsonException or OperationCanceledException
                 or TimeoutException or System.Net.Http.HttpRequestException or System.ComponentModel.Win32Exception)
             {
                 throw Unavailable();
@@ -749,6 +766,8 @@ internal sealed class WorkspaceDocumentDiffCoordinator
             "historicalRevisionId",
             "effectiveRevisionId",
             "historicalMimeType",
+            "historicalRevisionOrdinal",
+            "historicalFormalVersion",
             "effectiveMimeType",
             "historicalContentHash",
             "effectiveContentHash");
@@ -756,6 +775,7 @@ internal sealed class WorkspaceDocumentDiffCoordinator
             RequiredGuid(result, "documentId"),
             RequiredGuid(result, "historicalRevisionId"),
             RequiredGuid(result, "effectiveRevisionId"),
+            HistoricalLabel(result, historicalRevisionId),
             RequiredString(result, "historicalMimeType"),
             RequiredString(result, "effectiveMimeType"),
             RequiredString(result, "historicalContentHash"),
@@ -888,6 +908,19 @@ internal sealed class WorkspaceDocumentDiffCoordinator
             throw new JsonException("Diff result shape is invalid.");
     }
 
+    private static string HistoricalLabel(JsonElement result, Guid revision)
+    {
+        JsonElement ordinal = result.GetProperty("historicalRevisionOrdinal");
+        JsonElement formal = result.GetProperty("historicalFormalVersion");
+        if (ordinal.ValueKind != JsonValueKind.Number || !ordinal.TryGetUInt64(out ulong number))
+            throw new JsonException("Invalid revision ordinal.");
+        if (formal.ValueKind == JsonValueKind.Null)
+            return number == 0 ? $"rev-{revision:N}" : FormattableString.Invariant($"r{number}");
+        if (formal.ValueKind != JsonValueKind.Number || !formal.TryGetUInt64(out ulong version) || version == 0)
+            throw new JsonException("Invalid formal version.");
+        return FormattableString.Invariant($"V{version}");
+    }
+
     private static Guid RequiredGuid(JsonElement value, string property)
     {
         if (!value.TryGetProperty(property, out JsonElement element) ||
@@ -945,6 +978,7 @@ internal sealed class WorkspaceDocumentDiffCoordinator
         Guid DocumentId,
         Guid HistoricalRevisionId,
         Guid EffectiveRevisionId,
+        string HistoricalLabel,
         string HistoricalMimeType,
         string EffectiveMimeType,
         string HistoricalContentHash,

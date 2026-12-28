@@ -2369,7 +2369,9 @@ export interface WebPayloadMap {
   "document.importRequested": DocumentImportRequestedPayload;
   "document.externalDropRequested": DocumentImportRequestedPayload;
   "document.dragOutRequested": DocumentOpaqueHandlePayload;
-  "document.transferRequested": { readonly action: "copy" | "export" | "exportFolders" | "paste" | "cut" | "checkCut"; readonly handles: readonly string[]; readonly folder?: string };
+  "document.transferRequested":
+    | { readonly action: "copy" | "export" | "exportFolders" | "paste" | "cut" | "checkCut"; readonly handles: readonly string[]; readonly folder?: string }
+    | { readonly action: "exportRevision"; readonly entryHandle: string; readonly documentId: string; readonly revisionId: string };
   "document.openRequested": DocumentHandlePayload & (
     | { readonly mode?: "chooseApplication"; readonly documentId?: never; readonly revisionId?: never }
     | { readonly mode: "revision" | "effective"; readonly documentId: string; readonly revisionId: string }
@@ -2847,8 +2849,14 @@ export interface DocumentListLoadedPayload {
 }
 
 export type DocumentActionCompletedPayload = {
-  readonly action: WebPayloadMap["document.transferRequested"]["action"];
+  readonly action: Exclude<WebPayloadMap["document.transferRequested"]["action"], "exportRevision">;
   readonly count: number;
+} | {
+  readonly action: "exportRevision";
+  readonly entryHandle: string;
+  readonly revisionId: string;
+  readonly count: 0 | 1;
+  readonly fileName: string | null;
 } | {
   readonly entryHandle: string;
   readonly action: "open" | "preview" | "reveal";

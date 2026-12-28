@@ -508,12 +508,13 @@ public sealed partial class WorkspaceDocumentOsAdapterTests
     }
 
     private static WorkspaceDocumentOsAdapter RevisionAdapter(string root, WorkspaceV2HttpGateway gateway,
-        FakeEpochLeaseSource epochs, ILocalDocumentActions actions)
+        FakeEpochLeaseSource epochs, ILocalDocumentActions actions, ILocalDocumentFilePicker? picker = null,
+        string? replicaRoot = null)
         => Adapter(Path.Combine(root, "workspace"), gateway,
             [WorkspaceDocumentOsAdapter.QueryDocumentsMethod, WorkspaceDocumentOsAdapter.MaterializeDiffPairMethod,
                 WorkspaceDocumentOsAdapter.AssertEffectiveRevisionMethod], epochs,
             new ScriptedDiffEngine(() => throw new AssertFailedException("Opening must not compare.")),
-            Path.Combine(root, "sessions"), actions: actions);
+            Path.Combine(root, "sessions"), picker: picker, actions: actions, replicaRoot: replicaRoot);
 
     private static RecordingHandler RevisionHandler(List<string> calls, string scenario, bool comparison = false,
         string? currentName = null, string? targetMime = null)
@@ -565,7 +566,16 @@ public sealed partial class WorkspaceDocumentOsAdapterTests
             {
                 var pair = System.Text.Json.Nodes.JsonNode.Parse(result)!;
                 pair["historicalMimeType"] = targetMime;
-                if (same) pair["effectiveMimeType"] = targetMime;
+                if (same)
+                {
+                    pair["effectiveMimeType"] = targetMime;
+                    pair["historicalFormalVersion"] = 2;
+                }
+                if (scenario == "draft")
+                {
+                    pair["historicalRevisionOrdinal"] = 8;
+                    pair["historicalFormalVersion"] = null;
+                }
                 result = pair.ToJsonString();
             }
             if (same && scenario != "same-different-hashes") result = result.Replace(BeforeHash, AfterHash);

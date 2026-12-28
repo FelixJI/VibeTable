@@ -345,11 +345,47 @@ public sealed class DocumentBrowseRequestController
             CancellationToken.None).ConfigureAwait(false);
     }
 
+    private async Task ExportRevisionAsync(RoutedWebRequest request, WorkspaceDocumentOsAdapter documents)
+    {
+        JsonElement payload = request.Payload;
+        if (!HasExactProperties(payload, "action", "entryHandle", "documentId", "revisionId") ||
+            GetString(payload, "entryHandle") is not { Length: > 0 } handle ||
+            !TryReadId(payload, "documentId", out Guid documentId) ||
+            !TryReadId(payload, "revisionId", out Guid revisionId))
+        {
+            Reject(request, "固定版导出参数无效。", "BAD_PAYLOAD");
+            return;
+        }
+        if (request.Scope is null || !documents.MatchesScope(request.Scope))
+        {
+            Reject(request, "工作区会话已切换。", "DOCUMENT_SESSION_STALE");
+            return;
+        }
+        try
+        {
+            string? fileName = await documents.ExportRevisionAsync(handle, documentId, revisionId,
+                () => ReferenceEquals(documents, CurrentWorkspace())).ConfigureAwait(false);
+            _reply.PostResponse("document.actionCompleted", request.RequestId, new
+            {
+                action = "exportRevision", entryHandle = handle, revisionId, count = fileName is null ? 0 : 1, fileName,
+            });
+        }
+        catch (Exception exception)
+        {
+            PostFailure(request, exception, "DOCUMENT_REVISION_EXPORT_FAILED");
+        }
+    }
+
     private async Task TransferAsync(RoutedWebRequest request)
     {
         var documents = RequireWorkspace(request);
         if (documents is null) return;
         string? action = GetString(request.Payload, "action");
+        if (action == "exportRevision")
+        {
+            await ExportRevisionAsync(request, documents).ConfigureAwait(false);
+            return;
+        }
         if (action is not ("copy" or "export" or "exportFolders" or "paste" or "cut" or "checkCut") ||
             !TryGetProperty(request.Payload, "handles", out var array) || array.ValueKind != JsonValueKind.Array ||
             array.GetArrayLength() > 500 || (action is "paste" or "checkCut") != (array.GetArrayLength() == 0) ||
@@ -523,19 +559,19 @@ public sealed class DocumentBrowseRequestController
         }
         if (mode is not ("revision" or "effective") ||
             !HasExactProperties(payload, "entryHandle", "mode", "documentId", "revisionId") ||
-            !TryReadId("documentId", out Guid documentId) || !TryReadId("revisionId", out Guid revisionId))
+            !TryReadId(payload, "documentId", out Guid documentId) || !TryReadId(payload, "revisionId", out Guid revisionId))
             throw new DocumentRequestPayloadException("文档打开参数无效。", "BAD_PAYLOAD");
         if (request.Scope is null)
             throw new DocumentRequestPayloadException("缺少工作区会话。", "BAD_WORKSPACE_SCOPE");
         return documents.OpenRevisionAsync(handle, documentId, revisionId, requireEffective: mode == "effective",
             isCurrentWorkspace: () => ReferenceEquals(documents, CurrentWorkspace()));
+    }
 
-        bool TryReadId(string name, out Guid id)
-        {
-            string? value = GetString(payload, name);
-            return Guid.TryParseExact(value, "D", out id) && id != Guid.Empty &&
-                string.Equals(value, id.ToString("D"), StringComparison.OrdinalIgnoreCase);
-        }
+    private static bool TryReadId(JsonElement payload, string name, out Guid id)
+    {
+        string? value = GetString(payload, name);
+        return Guid.TryParseExact(value, "D", out id) && id != Guid.Empty &&
+            string.Equals(value, id.ToString("D"), StringComparison.OrdinalIgnoreCase);
     }
 
     private async Task DiffAsync(RoutedWebRequest request)
@@ -853,6 +889,14 @@ public sealed class DocumentBrowseRequestController
                 (candidateCode, "差异报告导出失败，请重试。"),
             "DOCUMENT_DIFF_EXPORT_UNAVAILABLE" =>
                 (candidateCode, "当前桌面宿主未提供差异报告导出能力。"),
+            "DOCUMENT_EXPORT_BUSY" =>
+                (candidateCode, "正在导出固定版，请等待本次操作完成。"),
+            "DOCUMENT_EXPORT_OCCUPIED" =>
+                (candidateCode, "导出目标已存在，请选择其他文件夹。"),
+            "DOCUMENT_EXPORT_INTERRUPTED" =>
+                (candidateCode, "导出中断，请先核对目标文件夹。"),
+            "DOCUMENT_REVISION_EXPORT_FAILED" =>
+                (candidateCode, "固定版导出失败，请检查目标文件夹。"),
             "DOCUMENT_EXPORT_CONFLICT" =>
                 (candidateCode, "导出目标不可用：请选择工作区以外、没有同名文件的文件夹。"),
             _ => GetSafeFallback(fallbackCode),
@@ -867,6 +911,8 @@ public sealed class DocumentBrowseRequestController
                 (fallbackCode, "版本历史加载失败，请稍后重试。"),
             "DOCUMENT_ACTION_FAILED" =>
                 (fallbackCode, "文档操作失败，请稍后重试。"),
+            "DOCUMENT_REVISION_EXPORT_FAILED" =>
+                (fallbackCode, "固定版导出结果未知，请核对目标文件夹。"),
             "DOCUMENT_DIFF_EXPORT_FAILED" =>
                 (fallbackCode, "差异报告导出失败，请重试。"),
             _ => ("DOCUMENT_OPERATION_FAILED", "文档操作失败，请稍后重试。"),

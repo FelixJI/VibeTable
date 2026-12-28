@@ -54,6 +54,10 @@ export function useContentModelService() {
     return checked(bridge.request("recordDocumentLink.listByDocument", request));
   }
 
+  function listLinks(tableId: string, recordId: string): Promise<RecordDocumentLinkListResult> {
+    return checked(bridge.request("recordDocumentLink.list", { tableId, recordId }));
+  }
+
   async function authorizeDocument(documentId: string, isCurrent: () => boolean): Promise<DocumentBridgeEntry | null> {
     // A new global query revokes earlier handles, including those in other batches.
     const page = await listDocuments({
@@ -73,6 +77,20 @@ export function useContentModelService() {
   function requireReadable(document: DocumentEntry | DocumentBridgeEntry): void {
     if (!hasRevisionGrant(document)) throw new Error(t("recordLinks.noRevisionGrant"));
     if (!supportsLinkContent(document)) throw new Error(t("recordLinks.unsupported"));
+  }
+
+  async function authorizeLink(link: RecordDocumentLink | MaterialMember, isCurrent: () => boolean) {
+    const { documentId } = link;
+    if (!workspaceUuid.test(documentId)) throw new Error(t("recordLinks.documentUnavailable"));
+    // Material pins never use the record link's optional follow-current mode.
+    if ("purpose" in link && !workspaceUuid.test(link.revisionId)) throw new Error(t("recordLinks.revisionUnavailable"));
+    const document = await authorizeDocument(documentId, isCurrent);
+    if (!document || !isCurrent()) return null;
+    requireReadable(document);
+    const revisionId = link.revisionId ?? document.effectiveRevisionId;
+    if (typeof revisionId !== "string" || !workspaceUuid.test(revisionId)) throw new Error(t("recordLinks.revisionUnavailable"));
+    if (hasFollowMimeMismatch(document, link.revisionId)) throw new FollowMimeMismatchError(document);
+    return { document, revisionId };
   }
 
   async function openVersion(entryHandle: string, documentId: string, revisionId: string, follow: boolean): Promise<void> {
@@ -131,11 +149,7 @@ export function useContentModelService() {
         expectedDigest: input.expectedDigest,
       }) as Promise<MutationReceipt>);
     },
-    listLinks(tableId: string, recordId: string): Promise<RecordDocumentLinkListResult> {
-      return checked(bridge.request("recordDocumentLink.list", {
-        tableId, recordId,
-      }) as Promise<RecordDocumentLinkListResult>);
-    },
+    listLinks,
     listLinksByDocument,
     listMaterialGroups(request: MaterialGroupByDocumentRequest): Promise<MaterialGroupByDocumentResult> {
       return checked(bridge.request("materialGroup.listByDocument", request));
@@ -242,18 +256,23 @@ export function useContentModelService() {
       await openVersion(document.entryHandle, documentId, revisionId, false);
     },
     async openLink(link: RecordDocumentLink | MaterialMember, isCurrent: () => boolean): Promise<DocumentBridgeEntry | null> {
-      const { documentId } = link;
-      if (!workspaceUuid.test(documentId)) throw new Error(t("recordLinks.documentUnavailable"));
-      // Material pins never use the record link's optional follow-current mode.
-      if ("purpose" in link && !workspaceUuid.test(link.revisionId)) throw new Error(t("recordLinks.revisionUnavailable"));
-      const document = await authorizeDocument(documentId, isCurrent);
-      if (!document || !isCurrent()) return null;
-      requireReadable(document);
-      const revisionId = link.revisionId ?? document.effectiveRevisionId;
-      if (typeof revisionId !== "string" || !workspaceUuid.test(revisionId)) throw new Error(t("recordLinks.revisionUnavailable"));
-      if (hasFollowMimeMismatch(document, link.revisionId)) throw new FollowMimeMismatchError(document);
-      await openVersion(document.entryHandle, documentId, revisionId, link.revisionId == null);
-      return document;
+      const current = await authorizeLink(link, isCurrent);
+      if (!current || !isCurrent()) return null;
+      await openVersion(current.document.entryHandle, link.documentId, current.revisionId, link.revisionId == null);
+      return current.document;
+    },
+    async preparePinnedExport(expected: RecordDocumentLinkSnapshot, isCurrent: () => boolean) {
+      const { link } = expected;
+      if (!link.revisionId || !workspaceUuid.test(link.revisionId)) throw new Error(t("recordLinks.exportUnavailable"));
+      const page = await listLinks(link.tableId, link.recordId);
+      if (!isCurrent()) return null;
+      const entry = page.items.find(item => item.link.linkId === link.linkId);
+      if (!entry || !entry.revision || entry.revision !== expected.revision || entry.link.role !== link.role ||
+          entry.link.tableId !== link.tableId || entry.link.recordId !== link.recordId ||
+          entry.link.documentId !== link.documentId || entry.link.revisionId !== link.revisionId) {
+        return null;
+      }
+      return authorizeLink(link, isCurrent);
     },
     previewMatches(request: DocumentMatchRequest) {
       return checked(bridge.request("recordDocumentLink.previewMatches", request));

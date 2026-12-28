@@ -148,6 +148,8 @@ func verifyDiffMaterialization(t *testing.T, historicalOnly bool) {
 	projection := result.(materializeDiffPairResult)
 	if projection.DocumentID != documentID ||
 		projection.HistoricalRevisionID != first.Revision.RevisionID ||
+		projection.HistoricalRevisionOrdinal != first.Revision.RevisionOrdinal ||
+		projection.HistoricalFormalVersion == nil || *projection.HistoricalFormalVersion != 1 ||
 		projection.HistoricalContentHash != first.Revision.ContentHash ||
 		projection.EffectiveRevisionID != second.Revision.RevisionID ||
 		projection.EffectiveContentHash != second.Revision.ContentHash {
