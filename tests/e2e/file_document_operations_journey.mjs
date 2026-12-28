@@ -342,14 +342,16 @@ async function batchRename(page, recorder, helpers, fixture, sources) {
     unchanged.some(item => item.documentId === source.documentId && item.relativePath === source.relativePath)));
   await open.click();
   await page.getByTestId("batch-script").click();
-  await dialog.locator("textarea").fill('stem.replaceAll("page", "归档")');
+  await dialog.locator("textarea").fill('stem.replaceAll("page", "归档  副本")');
+  const example = await dialog.locator(".rule-sample").innerText();
+  recorder.check("the live name example shows both spaces in the replacement", example.includes("归档  副本-01"));
   await page.getByTestId("batch-fill").click();
   await page.getByTestId("file-move-submit").click();
   await dialog.waitFor({ state: "detached" });
   const after = (await query(page, helpers)).documents;
   for (const [index, source] of sources.entries()) {
     const current = after.find(item => item.documentId === source.documentId);
-    const expected = `归档-01${index}.txt`;
+    const expected = `归档  副本-01${index}.txt`;
     recorder.check(`batch rename preserves the original revision tree for ${source.relativePath}`,
       current?.relativePath === expected && current.effectiveRevisionId === source.effectiveRevisionId
         && isDeepStrictEqual(await tree(page, helpers, source.documentId), before[index]));

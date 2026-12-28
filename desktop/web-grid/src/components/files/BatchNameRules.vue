@@ -105,7 +105,7 @@ function apply(): void {
 <style scoped>
 .name-rules { display: grid; gap: 6px; min-width: 0; }
 .rule-line { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
-.rule-sample { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.rule-sample { flex: 1; white-space: pre; overflow: hidden; text-overflow: ellipsis; line-height: 1.5; max-height: 1.5em; }
 .rule-end { margin-left: auto; }
 .rule-line > span, #batch-help { font-size: var(--vt-font-caption); color: var(--vt-fg-secondary); }
 textarea, code { font: 13px/1.5 Consolas, monospace; overflow-wrap: anywhere; }
