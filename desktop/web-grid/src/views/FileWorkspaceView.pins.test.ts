@@ -83,6 +83,25 @@ describe("fixed versions across matching records", () => {
     expect(wrapper.emitted("intent")).toHaveLength(1);
   });
 
+  it.each(["DOCUMENT_HANDLE_EXPIRED", "DOCUMENT_HANDLE_INVALID"])(
+    "offers a scoped refresh instead of reusing a stale file grant (%s)", async code => {
+      const { request, store } = await review(page);
+      request.mockResolvedValueOnce(page).mockRejectedValueOnce(Object.assign(Error("private-path"), { code }));
+      await body().get(open).trigger("click");
+      await flushPromises();
+      expect(request).toHaveBeenCalledTimes(3);
+      const warning = body().get('[role="alert"]').text();
+      expect(warning).toContain("授权已失效");
+      expect(warning).not.toContain("private-path");
+      expect(body().find(open).exists()).toBe(false);
+      await body().get('[data-testid="record-pins-refresh"]').trigger("click");
+      await flushPromises();
+      expect(wrapper.emitted("intent")?.at(-1)?.[0]).toMatchObject({ query: { recordScope: recordSource.scope, cursor: null } });
+      expect(store.listPhase).toBe("loading");
+      expect(request).toHaveBeenCalledTimes(3);
+    },
+  );
+
   it("reauthorizes a filtered-out original before rechecking the pin, then restores the scoped file list", async () => {
     const { request, store } = await review(page, []);
     request.mockResolvedValueOnce({ nextCursor: null, entries: [{ ...visible, entryHandle: "fresh" }] })

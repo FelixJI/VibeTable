@@ -365,6 +365,7 @@ export const messages: Record<string, string> = {
   "files.results.pinMissing": "Pinned version unavailable",
   "files.results.originalMissing": "Original unavailable",
   "files.results.pinChanged": "A record, link or file version changed. Refresh matching files to check again.",
+  "files.results.pinGrantExpired": "Access to the original file expired. Refresh matching files and check pinned versions again.",
   "files.results.pinReadError": "Could not verify pinned versions. Refresh matching files and try again.",
   "files.results.returnToBatch": "Back to matching files",
   "files.results.showUnlinked": "View unlinked records",

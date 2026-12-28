@@ -24,7 +24,7 @@ const labelFields = props.source.labelFields ?? [];
 const page = shallowRef<RecordPinPage | null>(null);
 const body = ref<HTMLElement | null>(null);
 const busy = ref(false);
-const problem = ref<"pinChanged" | "pinReadError" | null>(null);
+const problem = ref<"pinChanged" | "pinReadError" | "pinGrantExpired" | null>(null);
 const openFailed = ref(false);
 let replacedGrants = false;
 let closed = false;
@@ -93,8 +93,15 @@ async function open(pin: RecordPin, index: number): Promise<void> {
       }
       return true;
     });
-  } catch {
-    if (current()) openFailed.value = true;
+  } catch (error) {
+    if (!current()) return;
+    if (error instanceof Error && "code" in error
+      && (error.code === "DOCUMENT_HANDLE_EXPIRED" || error.code === "DOCUMENT_HANDLE_INVALID")) {
+      replacedGrants = true;
+      problem.value = "pinGrantExpired";
+    } else {
+      openFailed.value = true;
+    }
   } finally {
     busy.value = false;
   }
@@ -108,7 +115,7 @@ async function open(pin: RecordPin, index: number): Promise<void> {
       role="group" :aria-label="t('files.results.pins')" :aria-busy="busy">
       <div class="hint">{{ t("files.results.pinHint", { table: source.title }) }}</div>
       <template v-if="!summary || topologyRevision === null || problem">
-        <div role="alert">{{ t(problem === "pinReadError" ? "files.results.pinReadError" : "files.results.pinChanged") }}</div>
+        <div role="alert">{{ t(`files.results.${problem ?? "pinChanged"}`) }}</div>
         <NButton size="small" data-testid="record-pins-refresh" @click="close(true)">{{ t("files.results.refresh") }}</NButton>
       </template>
       <template v-else-if="page && page.total">

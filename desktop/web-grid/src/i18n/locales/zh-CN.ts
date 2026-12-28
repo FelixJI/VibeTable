@@ -365,6 +365,7 @@ export const messages: Record<string, string> = {
   "files.results.pinMissing": "固定版不可用",
   "files.results.originalMissing": "原件不可用",
   "files.results.pinChanged": "记录、引用或文件版本已变化，请刷新关联原件后重新核对。",
+  "files.results.pinGrantExpired": "原件授权已失效。请刷新关联原件，再重新核对固定版。",
   "files.results.pinReadError": "无法核实固定版，请刷新关联原件后重试。",
   "files.results.returnToBatch": "返回关联原件",
   "files.results.showUnlinked": "查看无引用记录",
