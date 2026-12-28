@@ -813,6 +813,22 @@ test(`retirement only settles ${method} with matching type and epoch`, () => {
 });
 }
 
+test("a superseded table read remains an identifiable failure without recording its message", () => {
+  const { postScoped, lateFailure } = installRetirementHarness("table.queryRequested");
+  try {
+    installBridgeDiagnosticsInPage();
+    postScoped("reload-143", 1);
+    lateFailure("reload-143", "QUERY_CANCELLED", "Table query was cancelled.");
+    const result = readBridgeDiagnosticsInPage();
+    assert.equal(result.pending.length, 0);
+    assert.equal(result.acknowledgedFailures.length, 0);
+    assert.deepEqual(result.failures.map(({ requestId, code }) => [requestId, code]), [["reload-143", "QUERY_CANCELLED"]]);
+    assert.equal(JSON.stringify(result).includes("Table query was cancelled."), false);
+  } finally {
+    delete globalThis.window;
+  }
+});
+
 function installRetirementHarness(method) {
   const listeners = new Map();
   const webview = { postMessage() {}, addEventListener(type, listener) { listeners.set(type, listener); } };
