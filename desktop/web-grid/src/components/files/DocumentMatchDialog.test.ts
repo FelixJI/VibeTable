@@ -159,6 +159,35 @@ describe("matching originals from filtered records", () => {
     expect(get("match-select")).toBeNull();
   });
 
+  it("starts each review at its summary and returns to the candidates being edited", async () => {
+    const request = vi.spyOn(useHostBridge(), "request").mockResolvedValueOnce(schema)
+      .mockResolvedValueOnce(result(ready(101)));
+    render(101);
+    await flushPromises();
+    await click("match-select-page");
+    await click("match-next");
+    expect(get("match-row").textContent).toContain("HT-51");
+    expect(document.activeElement).toBe(get("match-row").parentElement);
+    await click("match-select");
+    const dialog = get("document-match");
+    dialog.scrollTop = 240;
+    await click("match-review");
+    expect(dialog.scrollTop).toBe(0);
+    expect(document.activeElement).toBe(dialog);
+    expect(get("match-review-summary").textContent).toContain("51");
+    expect(get("match-row").textContent).toContain("HT-1");
+    await click("match-next");
+    expect(document.querySelectorAll('[data-testid="match-row"]')).toHaveLength(1);
+    expect(get("match-row").textContent).toContain("HT-51");
+    await click("match-previous");
+    dialog.scrollTop = 150;
+    await click("match-back");
+    expect(dialog.scrollTop).toBe(0);
+    expect(get("match-row").textContent).toContain("HT-51");
+    expect(get("match-select").matches(":checked")).toBe(true);
+    expect(request).toHaveBeenCalledTimes(2);
+  });
+
   it("keeps selections across pages, enforces 100 and releases capacity on deselect", async () => {
     vi.spyOn(useHostBridge(), "request").mockResolvedValueOnce(schema).mockResolvedValueOnce(result(ready(101)));
     render(101);

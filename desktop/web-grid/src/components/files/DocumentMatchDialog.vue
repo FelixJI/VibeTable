@@ -40,6 +40,8 @@ const modeOptions = computed(() => [
   { value: "pinned", label: t("recordLinks.pin") },
 ]);
 const body = ref<HTMLElement | null>(null);
+const list = ref<HTMLElement | null>(null);
+let selectionPage = 0;
 const selected = ref(new Set<string>());
 const page = ref(0);
 const pageSize = 50;
@@ -56,6 +58,9 @@ const picks = computed(() => groups.value.ready.filter(item => selected.value.ha
 const unsupported = computed(() => mode.value === "pinned" && picks.value.some(item => !item.document?.pinnable));
 const shown = computed(() => reviewing.value ? picks.value : groups.value[category.value]);
 const rows = computed(() => shown.value.slice(page.value * pageSize, (page.value + 1) * pageSize));
+const range = computed(() => t("files.results.range", {
+  start: page.value * pageSize + 1, end: page.value * pageSize + rows.value.length, total: shown.value.length,
+}));
 const available = computed(() => rows.value.filter(item => item.state === "ready"));
 const fullPage = computed(() => available.value.length > 0 && available.value.every(item => selected.value.has(item.recordId)));
 const canAddPage = computed(() => picks.value.length + available.value.filter(item => !selected.value.has(item.recordId)).length <= maxMatchBatch);
@@ -144,13 +149,23 @@ function togglePage(): void {
 
 async function focusBody(): Promise<void> {
   await nextTick();
-  if (!closed) body.value?.focus({ preventScroll: true });
+  if (closed || !body.value) return;
+  body.value.scrollTop = 0;
+  body.value.focus({ preventScroll: true });
+}
+
+async function changePage(index: number): Promise<void> {
+  if (saving.value || index < 0 || index * pageSize >= shown.value.length) return;
+  page.value = index;
+  await nextTick();
+  if (!closed) list.value?.focus();
 }
 
 function review(value: boolean): void {
   if (saving.value || (value && (!picks.value.length || unsupported.value))) return;
+  if (value) selectionPage = page.value;
   reviewing.value = value;
-  page.value = 0;
+  page.value = value ? 0 : selectionPage;
   void focusBody();
 }
 
@@ -190,7 +205,7 @@ async function confirm(): Promise<void> {
     preset="card" :title="t(reviewing ? 'fileMatch.reviewTitle' : 'fileMatch.title')" style="width: min(800px, 95vw)"
     @update:show="value => { if (!value) close(); }">
     <div ref="body" class="match" data-testid="document-match" tabindex="-1" role="group"
-      :aria-label="t('fileMatch.title')" :aria-busy="loading || saving">
+      :aria-label="t(reviewing ? 'fileMatch.reviewTitle' : 'fileMatch.title')" :aria-busy="loading || saving">
       <div class="context">
         <strong>{{ source.title }}</strong>
         <RecordFilterLabel :source="source" :lookup="lookup" :refreshing="false" />
@@ -238,7 +253,8 @@ async function confirm(): Promise<void> {
               {{ t(fullPage ? "fileMatch.clearPage" : "fileMatch.selectPage", { count: available.length }) }}
             </NButton>
           </div>
-          <div :key="`${category}-${reviewing}-${page}`" class="list">
+          <div ref="list" :key="`${category}-${reviewing}-${page}`" class="list" tabindex="0"
+            role="group" :aria-label="rows.length ? range : t('fileMatch.empty')">
             <div v-for="item in rows" :key="item.recordId" class="match-row" data-testid="match-row"
               :data-state="item.state" :class="{ selected: selected.has(item.recordId) }">
               <label v-if="item.document" class="pair">
@@ -261,10 +277,10 @@ async function confirm(): Promise<void> {
             <span v-if="!rows.length" class="empty">{{ t("fileMatch.empty") }}</span>
           </div>
           <div v-if="shown.length > pageSize" class="pager">
-            <span>{{ t("files.results.range", { start: page * pageSize + 1, end: page * pageSize + rows.length, total: shown.length }) }}</span>
-            <NButton size="small" :disabled="!page || saving" data-testid="match-previous" @click="page--">{{ t("files.results.previous") }}</NButton>
+            <span>{{ range }}</span>
+            <NButton size="small" :disabled="!page || saving" data-testid="match-previous" @click="changePage(page - 1)">{{ t("files.results.previous") }}</NButton>
             <NButton size="small" :disabled="(page + 1) * pageSize >= shown.length || saving" data-testid="match-next"
-              @click="page++">{{ t("files.results.next") }}</NButton>
+              @click="changePage(page + 1)">{{ t("files.results.next") }}</NButton>
           </div>
           <div v-if="unsupported" role="alert">{{ t("fileMatch.unsupported") }}</div>
         </template>
@@ -300,6 +316,7 @@ async function confirm(): Promise<void> {
 .choice[aria-pressed="true"] { border-color: var(--vt-fg-accent); color: var(--vt-fg-accent); background: var(--vt-color-primary-50); }
 .bar .n-button { margin-left: auto; }
 .list { min-height: 6rem; overflow: auto; border-block: 1px solid var(--vt-border); }
+.list:focus-visible { outline: 2px solid var(--vt-focus-ring); outline-offset: -2px; }
 .match-row + .match-row { border-top: 1px solid var(--vt-border); }
 .pair, .exception { display: grid; align-items: center; gap: 10px; padding: 9px 12px; overflow-wrap: anywhere; }
 .pair { grid-template-columns: 18px minmax(100px, 1fr) minmax(120px, 2fr) auto; }
@@ -328,7 +345,7 @@ small { display: block; }
   .stamp { grid-area: 1 / 3; }
 }
 @media (max-height: 560px) {
-  .match { max-height: none; overflow: visible; }
-  .list { overflow: visible; }
+  .match { gap: 7px; }
+  .list { min-height: min(9rem, 36dvh); }
 }
 </style>
