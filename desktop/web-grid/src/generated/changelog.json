@@ -1,14 +1,169 @@
 {
-  "version": "0.5.11",
+  "version": "0.5.12",
   "entries": [
     {
-      "subject": "fix(workspace): 修复搜索与文件操作竞态，优化版本历史和系统预览 (#682)",
-      "commit": "7dedc4b2",
+      "subject": "fix(grid): 末行多选收为单格时同步着色和记录目标 (#761)",
+      "commit": "53bd8caf",
       "category": "changes"
     },
     {
-      "subject": "fix(desktop): 修复插件导航与通知，嵌入系统文件预览并优化版本树和退出流程 (#680)",
-      "commit": "653165f2",
+      "subject": "fix(files): 说明副本暂缺时如何避开导出目录冲突 (#760)",
+      "commit": "975c0d76",
+      "category": "changes"
+    },
+    {
+      "subject": "feat(files): 按来源表选列辨认引用同一文件的同名记录 (#752)",
+      "commit": "4c75d9a9",
+      "category": "changes"
+    },
+    {
+      "subject": "fix(plugins): 在同一安装刷新目录时保留原包导出 (#759)",
+      "commit": "26e4dd05",
+      "category": "changes"
+    },
+    {
+      "subject": "feat(files): 从原件汇总定位没有直接引用的记录 (#751)",
+      "commit": "e63d2873",
+      "category": "changes"
+    },
+    {
+      "subject": "feat(files): 从表格筛选结果跨目录核对关联原件并返回原记录 (#750)",
+      "commit": "71906357",
+      "category": "changes"
+    },
+    {
+      "subject": "feat(files): 在待确认变化中按路径选择原件并核实当前修订 (#749)",
+      "commit": "e084d051",
+      "category": "changes"
+    },
+    {
+      "subject": "fix(files): 避免批量导入误报身份变化并保留真实外部改动 (#748)",
+      "commit": "3ac05719",
+      "category": "changes"
+    },
+    {
+      "subject": "fix(files): 连续预览原件时保留最后选中的窗口并关闭迟到窗口 (#746)",
+      "commit": "306c9399",
+      "category": "changes"
+    },
+    {
+      "subject": "feat(files): 按曾用路径查找并定位改名或移动后的原件 (#745)",
+      "commit": "a9467dc2",
+      "category": "changes"
+    },
+    {
+      "subject": "perf(files): 减少连续归档时重复读取历史清单 (#739)",
+      "commit": "018e233d",
+      "category": "changes"
+    },
+    {
+      "subject": "fix(qa): 让原生拒绝操作共用请求时限并保留匹配的回执 (#737)",
+      "commit": "b1d76b8a",
+      "category": "changes"
+    },
+    {
+      "subject": "feat(files): 按原目录一次导出跨文件夹的同名原件 (#735)",
+      "commit": "0dab2b25",
+      "category": "changes"
+    },
+    {
+      "subject": "fix(files): 导出前区分批内重名和目录占用并提示核对中断结果 (#732)",
+      "commit": "f47712c2",
+      "category": "changes"
+    },
+    {
+      "subject": "feat(files): 标明批量传输上限并按列表顺序缩小选区 (#729)",
+      "commit": "abf2d67b",
+      "category": "changes"
+    },
+    {
+      "subject": "fix(files): 让排队和恢复后的清单读取按界面顺序入队 (#727)",
+      "commit": "ee0fdefc",
+      "category": "changes"
+    },
+    {
+      "subject": "feat(files): 在原件核对跟随与固定用途并打开所指版本 (#724)",
+      "commit": "722b4c99",
+      "category": "changes"
+    },
+    {
+      "subject": "feat(files): 在原剪切清单核对同名来源并改名归档 (#721)",
+      "commit": "55e828b7",
+      "category": "changes"
+    },
+    {
+      "subject": "feat(files): 区分已加载和已选数量并在表格筛选恢复后开放导出 (#716)",
+      "commit": "1e87ae07",
+      "category": "changes"
+    },
+    {
+      "subject": "feat(files): 跨目录筛查有无记录引用的原件 (#714)",
+      "commit": "db7aed17",
+      "category": "changes"
+    },
+    {
+      "subject": "feat(files): 从文件发起关联并回原件核验目标记录 (#709)",
+      "commit": "16a66263",
+      "category": "changes"
+    },
+    {
+      "subject": "feat(files): 从引用记录返回来源文件并恢复浏览位置 (#702)",
+      "commit": "211f251e",
+      "category": "changes"
+    },
+    {
+      "subject": "fix(workspace): 恢复快照和回滚前结清数据库事务日志 (#711)",
+      "commit": "3776d459",
+      "category": "changes"
+    },
+    {
+      "subject": "fix(records): 让单条记录直达关联文档并防止跨行误绑 (#695)",
+      "commit": "c53228ce",
+      "category": "changes"
+    },
+    {
+      "subject": "fix(files): 换发文件授权时明确停用刷新按钮 (#704)",
+      "commit": "f72cc393",
+      "category": "changes"
+    },
+    {
+      "subject": "feat(files): 支持在列表中重命名文件并保留修订与引用 (#698)",
+      "commit": "fac4079a",
+      "category": "changes"
+    },
+    {
+      "subject": "fix(files): 正常结束列表刷新时已撤下的文件预览 (#697)",
+      "commit": "4cacc71a",
+      "category": "changes"
+    },
+    {
+      "subject": "feat(files): 在文件引用列表按表名、标题和摘要辨认记录 (#691)",
+      "commit": "fd92d560",
+      "category": "changes"
+    },
+    {
+      "subject": "fix(grid): 支持单击切换复选框并在创建字段后定位新列 (#688)",
+      "commit": "40f0cbc9",
+      "category": "changes"
+    },
+    {
+      "subject": "feat(sidebar): 支持按工作区在本机分组管理数据表 (#687)",
+      "commit": "80460afe",
+      "category": "changes"
+    },
+    {
+      "subject": "fix(views): 修复视图标签截断并整合导入入口与取消处理 (#686)",
+      "commit": "91a70f71",
+      "category": "changes"
+    },
+    {
+      "subject": "fix(fields): 优化字段设置提示并补齐公式默认预设和高级页空状态 (#685)",
+      "commit": "050336f9",
+      "category": "changes"
+    },
+    {
+      "subject": "fix(qa): 为 Windows 文件选择器观察分配共享时限 (#684)",
+      "commit": "854b138c",
       "category": "changes"
     }
   ]
