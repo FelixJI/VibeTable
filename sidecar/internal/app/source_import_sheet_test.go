@@ -2,15 +2,141 @@ package app
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 
+	"github.com/pocketbase/pocketbase"
 	"github.com/vibetable/vibetable/sidecar/internal/query"
 	"github.com/vibetable/vibetable/sidecar/internal/queryschema"
 	v2 "github.com/vibetable/vibetable/sidecar/internal/schema/v2"
 	"github.com/vibetable/vibetable/sidecar/internal/schemaexecution"
 	"github.com/vibetable/vibetable/sidecar/internal/sourceimport"
 )
+
+// The worker sends arrays, while the desktop query returns the physical
+// field name on every cell. A valid sheet can exceed one Product RPC frame.
+func TestLocalSheetOpensAndContinuesAcrossProductFrames(t *testing.T) {
+	ctx := t.Context()
+	fixture := newSourceImportAuthorityFixture(t)
+	source := sourceExecutionSnapshot()
+	source.Provider, source.DisplayName = "csv", "登记.csv"
+	table := sourceimport.Table{ID: "sheet", Name: "登记", Version: "v1", PrimaryFieldID: "f001"}
+	value := strings.Repeat("A", 400)
+	for n := 1; n <= 20; n++ {
+		table.Fields = append(table.Fields, sourceimport.Field{
+			ID: fmt.Sprintf("f%03d", n), Name: fmt.Sprintf("c%02d", n), Kind: "text", ValueKind: v2.LogicalText,
+		})
+	}
+	for n := 1; n <= 500; n++ {
+		row := sourceimport.Record{ID: fmt.Sprintf("r%04d", n), Values: map[string]any{}}
+		for _, field := range table.Fields {
+			row.Values[field.ID] = value
+		}
+		table.Records = append(table.Records, row)
+	}
+	source.Tables = []sourceimport.Table{table}
+	plan, err := sourceimport.Preview(ctx, source, sourceimport.Options{SelectedTableIDs: []string{"sheet"}}, nil)
+	if err != nil || !plan.CanApply {
+		t.Fatalf("preview: %v, %v", err, plan.Diagnostics)
+	}
+	executor := sourceimport.NewExecutor(fixture.authority, sourceimport.NewJournal(fixture.app), nil)
+	result, err := executor.Execute(ctx, plan, "sheet-wide", 7)
+	if err != nil || result.State != "succeeded" || result.Created != len(table.Records) || len(result.Targets) != 1 {
+		t.Fatalf("commit: %v, created=%d state=%s", err, result.Created, result.State)
+	}
+	id := result.Targets[0].TableID
+	schema, err := queryschema.New(fixture.app.DataDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := query.NewPort(fixture.app, schema)
+	pb := fixture.app.(*pocketbase.PocketBase)
+	mux := selectionProductHTTPMux(t, pb, port)
+	response := schemaProductRequestForMethod(t, mux, ctx, "query.selectionOpen",
+		`{"tableId":"`+id+`","query":{"limit":500}}`, schemaListWire)
+	if response.Error != nil {
+		t.Fatalf("after importing %d records, opening table: %+v", result.Created, response.Error)
+	}
+	var opened struct {
+		Window query.CursorWindow `json:"cursorWindow"`
+	}
+	if err := json.Unmarshal(response.Result, &opened); err != nil {
+		t.Fatal(err)
+	}
+	w := opened.Window
+	if !w.HasMore || w.NextCursor == nil {
+		t.Fatal("expected a continuation for the wide sheet")
+	}
+	cursors := cursorProductHTTPMux(t, pb, port)
+	seen := map[string]bool{}
+	for {
+		if len(w.Rows) == 0 || int(w.TotalRows) != len(table.Records) || w.FilteredRows != w.TotalRows ||
+			w.Snapshot.SnapshotID != opened.Window.Snapshot.SnapshotID || w.HasMore != (w.NextCursor != nil) {
+			t.Fatalf("invalid window after %d records", len(seen))
+		}
+		t.Logf("received %d complete rows, more=%v", len(w.Rows), w.HasMore)
+		for _, row := range w.Rows {
+			key, _ := row["id"].(string)
+			if key == "" || seen[key] {
+				t.Fatal("missing or repeated record")
+			}
+			seen[key] = true
+			cells := 0
+			for _, cell := range row {
+				if cell == value {
+					cells++
+				}
+			}
+			if cells != len(table.Fields) {
+				t.Fatalf("expected %d full text fields, got %d", len(table.Fields), cells)
+			}
+		}
+		if !w.HasMore {
+			break
+		}
+		w = cursorHTTPWindow(t, schemaProductRequestForMethod(t, cursors, ctx, "query.cursorFetch",
+			`{"cursor":"`+*w.NextCursor+`"}`, schemaListWire))
+	}
+	if len(seen) != len(table.Records) {
+		t.Fatalf("received only %d records", len(seen))
+	}
+}
+
+func TestLocalSheetBlocksHeadersThatCannotOpenWithoutAnyRecords(t *testing.T) {
+	ctx := t.Context()
+	fixture := newSourceImportAuthorityFixture(t)
+	source := sourceExecutionSnapshot()
+	source.Provider, source.DisplayName = "xlsx", "交接.xlsx"
+	table := sourceimport.Table{ID: "sheet", Name: "交接", Version: "v1", PrimaryFieldID: "f001"}
+	// Each name fits the field limit. Escaping the names in a schema
+	// response already exceeds the RPC frame even on a header-only sheet.
+	for n := 1; n <= 71; n++ {
+		id := fmt.Sprintf("f%03d", n)
+		table.Fields = append(table.Fields, sourceimport.Field{
+			ID: id, Name: id + strings.Repeat("&", 9996), Kind: "text", ValueKind: v2.LogicalText,
+		})
+	}
+	source.Tables = []sourceimport.Table{table}
+	plan, err := sourceimport.Preview(ctx, source, sourceimport.Options{SelectedTableIDs: []string{"sheet"}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	executor := sourceimport.NewExecutor(fixture.authority, sourceimport.NewJournal(fixture.app), nil)
+	result, executeErr := executor.Execute(ctx, plan, "sheet-wide-header", 7)
+	tables, err := fixture.app.FindAllRecords("vibetable_tables")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plan.CanApply || len(plan.Diagnostics) != 1 || executeErr == nil || len(tables) != 0 {
+		t.Fatalf("canApply=%v diagnostics=%d tables=%d state=%s err=%v", plan.CanApply, len(plan.Diagnostics), len(tables), result.State, executeErr)
+	}
+	d := plan.Diagnostics[0]
+	if !d.Blocking || d.TableID != "sheet" || d.FieldID == "" || !strings.Contains(d.Message, "缩短列名") {
+		t.Fatalf("no header remedy: %+v", d)
+	}
+}
 
 func TestLocalSheetPreflightAndStoredNamesAgree(t *testing.T) {
 	tableLimit := strings.Repeat("合", 128)

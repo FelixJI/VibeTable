@@ -17,7 +17,11 @@ const (
 	// vibetable_fields.display_name is a PocketBase TextField. Enforce the
 	// persisted limit before the first table is committed, even for zero rows.
 	maxFieldNameRunes = 10000
-	maxAttachments    = 10000
+	// A local sheet opens with its schema and first cursor window. The
+	// definitions cannot be paged. Leave room within the 3 MiB projection
+	// for table metadata, capabilities and at least one 512 KiB insert row.
+	maxSheetFieldBytes = 2 << 20
+	maxAttachments     = 10000
 	// The attachment Manager stages at most 256MiB/1000 files globally. This
 	// migration never promises beyond that capability: selected transfers stay
 	// within half of the global budget, single files within the staged limit,
@@ -33,6 +37,7 @@ type addDiagnostic func(string, string, string, string, string, bool)
 func validatePlanValues(ctx context.Context, plan *Plan, rows map[Key]bool, add addDiagnostic) error {
 	kernel := fieldvalue.New()
 	for _, table := range plan.Tables {
+		fieldBytes := 0
 		ordinaryValues := make(map[string]map[string]any, len(table.Records))
 		for _, row := range table.Records {
 			ordinaryValues[row.ID] = map[string]any{}
@@ -58,6 +63,18 @@ func validatePlanValues(ctx context.Context, plan *Plan, rows map[Key]bool, add 
 				}
 				add("source_import.field_invalid", table.SourceID, field.Source.ID, "", err.Error(), true)
 				continue
+			}
+			if plan.Provider == "csv" || plan.Provider == "xlsx" {
+				encoded, err := json.Marshal(definition)
+				if err != nil {
+					return err
+				}
+				fieldBytes += len(encoded) + 1
+				if fieldBytes > maxSheetFieldBytes {
+					add("source_import.field_invalid", table.SourceID, field.Source.ID, "",
+						"列定义合计超过 2 MiB，请缩短列名或将部分列移到另一份文件。", true)
+					break
+				}
 			}
 			for _, row := range table.Records {
 				if err := ctx.Err(); err != nil {

@@ -3424,6 +3424,105 @@ describe("WorkspaceView", () => {
     expect(wrapper.find('[data-testid="table-summary"]').exists()).toBe(false);
   });
 
+  it("loads a short cursor window without scrolling and retires the button with the query", async () => {
+    const { wrapper, posted, emit, columns } = await mountOrdersForRefresh(false);
+    const store = useTableStore();
+    const controls = wrapper.getComponent({ name: "ViewQueryControls" });
+    const queries = () => posted.filter(item => item.type === "table.queryRequested");
+    controls.vm.$emit("keywordChange", "合同");
+    await flushPromises();
+    const query = queries().at(-1)!.payload as TableQueryRequestedPayload;
+    const first = {
+      table: "orders", mode: "remote" as const,
+      columns, revision: store.revision!,
+      rows: [{ rowKey: "A", name: "合同甲" }], offset: 0, limit: 500, totalRows: 2, filteredRows: 2,
+      querySnapshot: { snapshotId: "q", digest: "d", table: "orders", databaseId: "pocketbase",
+        schemaRevision: "schema_0001", dataRevision: 11, normalizedQuery: { keyword: "合同" } },
+      nextCursor: "more", hasMore: true,
+    };
+    emit({ type: "table.datasetReady", payload: { ...first, windowRequestId: query.windowRequestId } });
+    await flushPromises();
+    const button = '[data-testid="table-load-more"]';
+    const requests = () => posted.filter(item => item.type === "table.cursorRequested");
+    const grid = wrapper.getComponent(GridHost);
+    expect(wrapper.get(button).text()).toContain("加载更多");
+    await wrapper.get(button).trigger("click");
+    grid.vm.$emit("windowBoundary");
+    await flushPromises();
+    expect(requests().map(item => item.payload)).toEqual([
+      { cursor: "more", windowRequestId: expect.stringMatching(/\S/) },
+    ]);
+    const { windowRequestId } = requests()[0]!.payload as { windowRequestId: string };
+    emit({ type: "table.windowLoaded", payload: {
+      ...first, windowRequestId, rows: [{ rowKey: "B", name: "合同乙" }], nextCursor: null, hasMore: false,
+    } });
+    await flushPromises();
+    expect(store.allRows.map(row => row.rowKey)).toEqual(["A", "B"]);
+    expect(wrapper.find(button).exists()).toBe(false);
+
+    store.setDatasetReady(first);
+    await flushPromises();
+    expect(wrapper.find(button).exists()).toBe(true);
+    controls.vm.$emit("keywordChange", "甲");
+    await flushPromises();
+    expect(queries().at(-1)?.payload).toMatchObject({ query: { keyword: "甲" } });
+    expect(wrapper.find(button).exists()).toBe(false);
+    grid.vm.$emit("windowBoundary");
+    await flushPromises();
+    expect(requests()).toHaveLength(1);
+  });
+
+  it("returns to the start of a filtered result after earlier rows leave the five-window cache", async () => {
+    const { wrapper, posted, emit, columns } = await mountOrdersForRefresh(false);
+    const store = useTableStore();
+    const reads = () => posted.filter(item => item.type === "table.queryRequested");
+    wrapper.getComponent({ name: "ViewQueryControls" }).vm.$emit("keywordChange", "合同");
+    await flushPromises();
+    const request = reads().at(-1)!.payload as TableQueryRequestedPayload;
+    const first = {
+      table: "orders", mode: "remote" as const, columns, revision: store.revision!,
+      rows: [{ rowKey: 1, name: "合同一" }, { rowKey: 2, name: "合同二" }],
+      offset: 0, limit: 500, totalRows: 23, filteredRows: 7,
+      querySnapshot: { snapshotId: "q", digest: "d", table: "orders", databaseId: "pocketbase",
+        schemaRevision: "schema_0001", dataRevision: 11, normalizedQuery: { keyword: "合同" } },
+      nextCursor: "3", hasMore: true,
+    };
+    emit({ type: "table.datasetReady", payload: { ...first, windowRequestId: request.windowRequestId } });
+    await flushPromises();
+    const start = '[data-testid="table-first-window"]';
+    for (let rowKey = 3; rowKey <= 7; rowKey++) {
+      expect(wrapper.find(start).exists()).toBe(false);
+      await wrapper.get('[data-testid="table-load-more"]').trigger("click");
+      const cursor = posted.filter(item => item.type === "table.cursorRequested").at(-1)!;
+      expect(cursor.payload).toMatchObject({ cursor: String(rowKey) });
+      const { windowRequestId } = cursor.payload as { windowRequestId: string };
+      emit({ type: "table.windowLoaded", payload: {
+        ...first, windowRequestId, rows: [{ rowKey, name: "合同" + rowKey }],
+        nextCursor: rowKey < 7 ? String(rowKey + 1) : null, hasMore: rowKey < 7,
+      } });
+      await flushPromises();
+    }
+    expect(store.allRows.map(row => row.rowKey)).toEqual([3, 4, 5, 6, 7]);
+    expect(wrapper.get(start).text()).toContain("前 2 行未显示");
+    expect(wrapper.get('[data-testid="table-summary"]').text()).toBe("命中 7 行 · 全表 23 行");
+    const history = useHistoryStore();
+    history.push({ id: "seed", kind: "updateCell", label: "seed", timestamp: 0,
+      undo: async () => {}, redo: async () => {} });
+    await wrapper.get(start).trigger("click");
+    await flushPromises();
+    const restart = reads().at(-1)!;
+    expect(restart.requestId).toBeTruthy();
+    expect(restart.payload).toMatchObject({ table: "orders", query: { keyword: "合同", offset: 0 } });
+    emit({ type: "table.pageLoaded", requestId: restart.requestId, payload: {
+      ...first, editSchema: { table: "orders", schemaRevision: "schema_0001", columns: [] },
+    } });
+    await flushPromises();
+    expect(store.allRows).toEqual(first.rows);
+    expect(wrapper.find(start).exists()).toBe(false);
+    expect(wrapper.find('[data-testid="table-load-more"]').exists()).toBe(true);
+    expect(history.canUndo).toBe(true);
+  });
+
   it("opens the applied table predicate without selecting a row and returns without changing it", async () => {
     const { bridge, posted } = makeRecordingBridge();
     setHostBridgeForTesting(bridge);

@@ -150,7 +150,7 @@ func (port *Port) OpenSelectionProjection(
 			)
 		}
 		window, windowErr := port.cursorWindowInTransaction(
-			ctx, txApp, descriptor, normalized, nil, nil,
+			ctx, txApp, descriptor, normalized, nil, nil, &schema,
 		)
 		if windowErr != nil {
 			return windowErr
@@ -201,7 +201,7 @@ func (port *Port) cursorWindow(
 			return err
 		}
 		result, err = port.cursorWindowInTransaction(
-			ctx, txApp, descriptor, normalized, after, expected,
+			ctx, txApp, descriptor, normalized, after, expected, nil,
 		)
 		return err
 	})
@@ -211,6 +211,38 @@ func (port *Port) cursorWindow(
 	return result, nil
 }
 
+// Keep schema and projected rows within 3 MiB of the 4 MiB Product
+// response. The rest covers schema defaults, snapshot, cursor and envelope.
+// Count escaped JSON after label and row-guard projection. A single row
+// cannot be split: always make progress and let the transport enforce its
+// hard limit if that row itself cannot be returned.
+func cursorRowCount(rows []map[string]any, schema *v2.SchemaSnapshot) (int, error) {
+	if len(rows) < 2 {
+		return len(rows), nil
+	}
+	remaining := 3 << 20
+	var buffer bytes.Buffer
+	encoder := json.NewEncoder(&buffer)
+	if schema != nil {
+		if err := encoder.Encode(schema); err != nil {
+			return 0, err
+		}
+		remaining -= buffer.Len()
+	}
+	for i, row := range rows {
+		buffer.Reset()
+		if err := encoder.Encode(row); err != nil {
+			return 0, err
+		}
+		// The encoder's newline accounts for the separator between rows.
+		remaining -= buffer.Len()
+		if remaining < 0 {
+			return max(i, 1), nil
+		}
+	}
+	return len(rows), nil
+}
+
 func (port *Port) cursorWindowInTransaction(
 	ctx context.Context,
 	app core.App,
@@ -218,6 +250,7 @@ func (port *Port) cursorWindowInTransaction(
 	normalized TableQuery,
 	after []any,
 	expected *QuerySnapshot,
+	schema *v2.SchemaSnapshot,
 ) (CursorWindow, error) {
 	if expected != nil {
 		if descriptor.DatabaseID != expected.DatabaseID ||
@@ -238,10 +271,14 @@ func (port *Port) cursorWindowInTransaction(
 	if err != nil {
 		return CursorWindow{}, operationError(err)
 	}
-	hasMore := len(rows) > normalized.Limit
-	if hasMore {
-		rows = rows[:normalized.Limit]
+	// A short page still needs a cursor from its last delivered row, with
+	// the original sort order, requested limit and revision-bound snapshot.
+	count, err := cursorRowCount(rows[:min(len(rows), normalized.Limit)], schema)
+	if err != nil {
+		return CursorWindow{}, operationError(err)
 	}
+	hasMore := len(rows) > count
+	rows = rows[:count]
 	filteredRows, totalRows, err := pageCounts(ctx, app, plan)
 	if err != nil {
 		return CursorWindow{}, operationError(err)

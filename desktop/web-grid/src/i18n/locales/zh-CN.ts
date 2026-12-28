@@ -653,6 +653,8 @@ export const messages: Record<string, string> = {
   "toolbar.locatedRowCount": "定位 1 行 · 全表 {count} 行",
   "toolbar.matchedRowCount": "命中 {matches} 行 · 全表 {count} 行",
   "toolbar.totalRowCount": "全表 {count} 行",
+  "toolbar.loadMoreRows": "加载更多",
+  "toolbar.earlierRows": "前 {count} 行未显示 · 回到开头",
   "toolbar.rowCount": "{count} 行",
   "toolbar.theme.system": "跟随系统",
   "toolbar.theme.light": "浅色",

@@ -222,6 +222,12 @@ describe("tableStore", () => {
     }))).toBe(false);
     expect(s.windowLoading).toBe(false);
     expect(s.allRows.map(row => row.rowKey)).toEqual([2, 3, 4, 5, 6]);
+    expect(s.earlierRows).toBe(2);
+
+    // An authoritative replacement without a cursor cannot page the old result.
+    s.appendPage(makePage([{ rowKey: 10 }], { querySnapshot: cursorSnapshot(8) }));
+    expect(s.earlierRows).toBe(0);
+    expect(s.beginNextWindow()).toBeNull();
   });
 
   it("appends independently paged authoritative group rows", () => {

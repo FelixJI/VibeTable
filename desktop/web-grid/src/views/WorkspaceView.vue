@@ -1133,6 +1133,10 @@ const visibleRecordColumns = computed(() => {
   return tableStore.schema?.filter(column => visible.has(column.name)) ?? [];
 });
 const tableGridVisible = computed(() => tableSurfaceVisible.value && activeViewKind.value === "table");
+// A wide table can outgrow the five-window cache without filling a screen.
+const canBrowseRows = computed(() => tableGridVisible.value && canExecuteGridCommand()
+  && referenceGridTable.value === null && !pendingOrdinaryPage.value && !tableService.isQueryPending()
+  && tableStore.pages[0]?.table === workspace.currentTable);
 const resultFiles = computed(() => {
   const table = workspace.currentTable;
   const scope = recordLinkScope.value;
@@ -2714,6 +2718,15 @@ watch([() => ui.activeView, platformViewsHidden], ([view, hidden], [previous]) =
             <div v-if="workspace.currentTable && tableStore.datasetReady && !fieldManagementOpen && !gridRowsSuspended"
               class="table-summary">
               <span data-testid="table-summary">{{ tableRowSummary }}</span>
+              <NButton v-if="canBrowseRows && tableStore.earlierRows" text type="primary" size="tiny"
+                data-testid="table-first-window" :disabled="tableStore.windowLoading"
+                @click="tableService.refresh({ preserveHistory: true })">
+                {{ t("toolbar.earlierRows", { count: tableStore.earlierRows }) }}
+              </NButton>
+              <NButton v-if="canBrowseRows && tableStore.hasMoreWindows && tableStore.nextCursor" text type="primary" size="tiny"
+                data-testid="table-load-more" :loading="tableStore.windowLoading" @click="tableService.loadNextWindow">
+                {{ t("toolbar.loadMoreRows") }}
+              </NButton>
               <NButton v-if="referenceGridTable === null && !fileLink && (!workspaceSession.enabled || workspaceSession.fileHistoryEnabled)"
                 text type="primary" size="tiny" data-testid="table-result-files" :disabled="!resultFiles"
                 :title="t(resultFiles ? 'files.results.hint' : 'files.results.pending')" @click="openResultFiles">
@@ -3502,8 +3515,10 @@ watch([() => ui.activeView, platformViewsHidden], ([view, hidden], [previous]) =
   display: flex;
   align-items: center;
   justify-content: flex-end;
-  gap: 14px;
-  flex: 0 0 26px;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  flex: 0 0 auto;
+  min-height: 26px;
   padding: 4px 12px;
   color: var(--vt-fg-muted);
   font-size: var(--vt-font-caption);

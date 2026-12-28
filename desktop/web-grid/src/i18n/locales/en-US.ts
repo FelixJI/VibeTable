@@ -653,6 +653,8 @@ export const messages: Record<string, string> = {
   "toolbar.locatedRowCount": "1 located · {count} total",
   "toolbar.matchedRowCount": "{matches} matched · {count} total",
   "toolbar.totalRowCount": "{count} total rows",
+  "toolbar.loadMoreRows": "Load more",
+  "toolbar.earlierRows": "Back to start ({count} above)",
   "toolbar.rowCount": "{count} rows",
   "toolbar.theme.system": "System",
   "toolbar.theme.light": "Light",
