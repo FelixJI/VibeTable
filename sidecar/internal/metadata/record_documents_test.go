@@ -60,7 +60,7 @@ func TestRecordDocumentsMatchFullQueryNotLoadedRows(t *testing.T) {
 	check := func(input query.TableQuery, matched, linked int64, ids ...string) {
 		t.Helper()
 		got, err := service.ReadRecordDocuments(ctx, "articles", input)
-		missing, pageErr := service.ReadUnlinkedRecords(ctx, "articles", input, UnlinkedRecordWindow{Limit: 1})
+		missing, pageErr := service.ReadUnlinkedRecords(ctx, "articles", input, RecordWindow{Limit: 1})
 		if pageErr != nil || missing.Version == "" {
 			t.Fatalf("missing record version: %+v %v", missing, pageErr)
 		}
@@ -79,7 +79,7 @@ func TestRecordDocumentsMatchFullQueryNotLoadedRows(t *testing.T) {
 	check(input, 501, 2, shared, last)
 	var version string
 	for offset := 0; offset < 499; offset += 100 {
-		page, err := service.ReadUnlinkedRecords(ctx, "articles", input, UnlinkedRecordWindow{Offset: offset, Limit: 100})
+		page, err := service.ReadUnlinkedRecords(ctx, "articles", input, RecordWindow{Offset: offset, Limit: 100})
 		if err != nil || page.TableID != "articles" || page.Offset != offset || page.MatchedRecords != 501 || page.LinkedRecords != 2 || page.Version == "" || len(page.Items) != min(100, 499-offset) {
 			t.Fatalf("missing page %d: %+v, %v", offset, page, err)
 		}
@@ -93,7 +93,7 @@ func TestRecordDocumentsMatchFullQueryNotLoadedRows(t *testing.T) {
 			}
 		}
 	}
-	for _, invalid := range []UnlinkedRecordWindow{
+	for _, invalid := range []RecordWindow{
 		{Limit: 0}, {Limit: 101}, {Offset: -1, Limit: 1}, {Limit: 1, LabelFields: []string{"a", "b", "c"}},
 		{Limit: 1, LabelFields: []string{"a", "a"}}, {Limit: 1, LabelFields: []string{""}},
 	} {
@@ -115,7 +115,7 @@ func TestRecordDocumentsMatchFullQueryNotLoadedRows(t *testing.T) {
 	if _, err := service.ReadRecordDocuments(ctx, "articles", query.TableQuery{}); err == nil {
 		t.Fatal("ambiguous table must not appear as a complete query")
 	}
-	if _, err := service.ReadUnlinkedRecords(ctx, "articles", query.TableQuery{}, UnlinkedRecordWindow{Limit: 50}); err == nil {
+	if _, err := service.ReadUnlinkedRecords(ctx, "articles", query.TableQuery{}, RecordWindow{Limit: 50}); err == nil {
 		t.Fatal("invalid links reported as missing documents")
 	}
 }
@@ -124,7 +124,7 @@ func TestRecordSelectionVersionChangesWhenLinkingAnUnlinkedRecord(t *testing.T) 
 	_, service := contentFixture(t)
 	ctx := t.Context()
 	input := query.TableQuery{}
-	page, err := service.ReadUnlinkedRecords(ctx, "articles", input, UnlinkedRecordWindow{Limit: 50})
+	page, err := service.ReadUnlinkedRecords(ctx, "articles", input, RecordWindow{Limit: 50})
 	if err != nil || len(page.Items) != 2 || page.Items[0].RecordID != "record-1" {
 		t.Fatalf("initial unlinked rows: %+v %v", page, err)
 	}
@@ -192,6 +192,7 @@ func TestRecordDocumentsInvalidateCursorWhenRelationTargetsSwap(t *testing.T) {
 	}
 	name := addField(places.TableID, "Name", v2.LogicalText, nil, nil)
 	title := addField(records.TableID, "Title", v2.LogicalText, nil, nil)
+	body := addField(records.TableID, "Body", v2.LogicalEditor, nil, nil)
 	place := addField(records.TableID, "Place", v2.LogicalRelation,
 		&v2.RelationSpec{TargetTableID: places.TableID, Cardinality: "one", DisplayField: name.FieldID, DeletePolicy: "setNull"},
 		&v2.RelationPairDraft{SourceDisplayFieldID: title.FieldID, ReciprocalDisplayName: "Entries", ReciprocalCardinality: "many"})
@@ -258,7 +259,7 @@ func TestRecordDocumentsInvalidateCursorWhenRelationTargetsSwap(t *testing.T) {
 	}
 	missingVersion := func(input query.TableQuery) string {
 		t.Helper()
-		page, err := service.ReadUnlinkedRecords(ctx, records.TableID, input, UnlinkedRecordWindow{Limit: 10})
+		page, err := service.ReadUnlinkedRecords(ctx, records.TableID, input, RecordWindow{Limit: 10})
 		if err != nil || page.Version == "" || page.Items == nil || len(page.Items) != 0 || page.MatchedRecords != 1 || page.LinkedRecords != 1 {
 			t.Fatalf("all linked: %+v %v", page, err)
 		}
@@ -301,10 +302,18 @@ func TestRecordDocumentsInvalidateCursorWhenRelationTargetsSwap(t *testing.T) {
 		t.Fatal("unchanged counts masked a changed relation target")
 	}
 	r3 := "record000000003"
-	write(records.TableID, "add-gap", mutation.Operation{Kind: mutation.OperationInsert, RecordID: &r3, Values: map[string]any{titleField: "  Exhibit  C ", placeField: p2}})
-	page, err := service.ReadUnlinkedRecords(ctx, records.TableID, related(), UnlinkedRecordWindow{Limit: 20, LabelFields: []string{title.FieldID}})
+	write(records.TableID, "add-gap", mutation.Operation{Kind: mutation.OperationInsert, RecordID: &r3, Values: map[string]any{
+		titleField: "  Exhibit  C ", placeField: p2, body.Definition.Identity.PhysicalName: "Full contract text",
+	}})
+	// The grid reports editor columns as text. Neither automatic label slot
+	// may project an editor, even when its column is visible.
+	page, err := service.ReadUnlinkedRecords(ctx, records.TableID, related(), RecordWindow{Limit: 20, LabelFields: []string{title.FieldID, body.FieldID}})
 	if err != nil || page.MatchedRecords != 2 || page.LinkedRecords != 1 || len(page.Items) != 1 || page.Items[0].RecordID != r3 || page.Items[0].Title == nil || *page.Items[0].Title != "Exhibit C" || page.Items[0].Summary != nil {
 		t.Fatalf("visible title on new unlinked record: %+v %v", page, err)
+	}
+	swapped, err := service.ReadUnlinkedRecords(ctx, records.TableID, related(), RecordWindow{Limit: 20, LabelFields: []string{body.FieldID, title.FieldID}})
+	if err != nil || len(swapped.Items) != 1 || swapped.Items[0].Title != nil || swapped.Items[0].Summary == nil || *swapped.Items[0].Summary != "Exhibit C" {
+		t.Fatalf("editor promoted to automatic title or plain label lost: %+v %v", swapped, err)
 	}
 	if current, err := service.ReadRecordSelectionVersion(ctx, records.TableID, related()); err != nil || current == afterSwap || current != page.Version {
 		t.Fatalf("source write did not advance selection: %q %v", current, err)

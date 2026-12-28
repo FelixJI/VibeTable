@@ -10165,27 +10165,27 @@ async function scenario17(page, recorder, _network, runtime) {
   });
 }
 
-async function checkLinkedVersions(page, recorder, runtime, document, pinned, following) {
+async function checkLinkedVersions(page, recorder, runtime, document, pinned, following, titleCell) {
   const { documentId, effectiveRevisionId: first } = document;
   const control = (name) => path.join(runtime.controlsDir, name);
   const original = await fs.readFile(control("content-reference-b.json"));
   const replacement = Buffer.from(JSON.stringify({ title: "Second evidence", body: "V2" }));
-  const observe = async (card, bytes, fixed) => {
+  const observe = async (button, bytes, description) => {
     const operationId = crypto.randomUUID();
     await fs.writeFile(control("document-open-arm.txt"), operationId, "utf8");
     // The test host replaces the previous receipt before replying. On Windows
     // even a reader of that old receipt can prevent the replacement.
     await beginBridgeMessageCapture(page, ["document.actionCompleted", "operation.failed"]);
-    await card.getByTestId("content-link-open-content").click();
+    await button.click();
     const reply = await waitForCapturedBridgeMessage(page, 30_000);
     if (reply.type !== "document.actionCompleted" || reply.payload?.action !== "open") {
       throw new Error(`Linked document open failed: ${JSON.stringify(reply)}`);
     }
     const observed = JSON.parse(await fs.readFile(control("document-open-result.json"), "utf8"));
-    recorder.check(fixed ? "pinned evidence opens the immutable original bytes" : "following evidence opens the effective bytes",
+    recorder.check(description,
       observed.operationId === operationId && observed.action === "open" && observed.readOnly === true
         && Buffer.from(observed.bytesBase64, "base64").equals(bytes),
-      { fixed, readOnly: observed.readOnly, expectedLength: bytes.length });
+      { readOnly: observed.readOnly, expectedLength: bytes.length });
   };
   await fs.writeFile(control("file-upgrade-source.txt"), control("reference-v2.json") + "\n", "utf8");
   await fs.writeFile(control("reference-v2.json"), replacement);
@@ -10205,8 +10205,29 @@ async function checkLinkedVersions(page, recorder, runtime, document, pinned, fo
   }, 20_000, ["document.listLoaded"]);
   recorder.check("candidate search renews the available document handles",
     search.payload?.entries?.[0]?.documentId === documentId, { documentId });
-  await observe(pinned, original, true);
-  await observe(following, replacement, false);
+  await observe(pinned.getByTestId("content-link-open-content"), original, "pinned evidence opens the immutable original bytes");
+  await observe(following.getByTestId("content-link-open-content"), replacement, "following evidence opens the effective bytes");
+
+  // Inspect the same record from the whole table. Its follow-current
+  // reference must not appear alongside the one historical source.
+  await page.locator(".n-drawer-header__close").last().click();
+  await page.getByTestId("content-record-panel").waitFor({ state: "hidden", timeout: 30_000 });
+  await page.getByTestId("table-result-files").click();
+  await page.getByTestId("file-record-pins").click();
+  const pin = page.getByTestId("record-pin");
+  await pin.waitFor({ state: "visible", timeout: 30_000 });
+  const label = await pin.innerText();
+  recorder.check("the table lists one historical source with both versions and no record body",
+    await pin.count() === 1 && ["E2E content record edited", "content-reference-b.json", "来源", "固定 V1", "当前 V2"].every(part => label.includes(part))
+      && !label.includes("Durable violet body"), { label });
+  await observe(pin.getByTestId("record-pin-open"), original, "table pin opens the exact original read-only bytes");
+  await page.keyboard.press("Escape");
+  await page.getByTestId("record-pins").waitFor({ state: "hidden", timeout: 30_000 });
+  await page.getByTestId("file-record-return").click();
+  await titleCell.click();
+  await page.getByTestId("toolbar-content-record").click();
+  await pinned.getByText("正常", { exact: true }).waitFor({ state: "visible", timeout: 30_000 });
+
   const restored = await rawWorkspaceV2Request(page, "fileHistory.restore", {
     documentId, expectedEffectiveRevisionId: second, historicalRevisionId: first,
   });
@@ -10222,8 +10243,8 @@ async function checkLinkedVersions(page, recorder, runtime, document, pinned, fo
       && await pinned.getAttribute("data-revision-id") === first
       && await following.getAttribute("data-mode") === "follow",
     { first, second, third });
-  await observe(pinned, original, true);
-  await observe(following, original, false);
+  await observe(pinned.getByTestId("content-link-open-content"), original, "pinned evidence opens the immutable original bytes");
+  await observe(following.getByTestId("content-link-open-content"), original, "following evidence opens the restored bytes");
 }
 
 async function materialDocuments(page) {
@@ -10581,7 +10602,7 @@ async function scenario18(page, recorder, _network, runtime) {
   const sourceCard = documentLinkCards(page, jsonDocument.documentId).and(page.locator('[data-role="source"]'));
   await sourceCard.getByText("正常", { exact: true }).waitFor({ timeout: 30_000 });
   const followingCard = documentLinkCards(page, jsonDocument.documentId).and(page.locator('[data-role="reference"]'));
-  await checkLinkedVersions(page, recorder, runtime, jsonDocument, sourceCard, followingCard);
+  await checkLinkedVersions(page, recorder, runtime, jsonDocument, sourceCard, followingCard, titleCell);
   await sourceCard.getByTestId("content-link-open").click();
   await contentPanel.waitFor({ state: "hidden", timeout: 30_000 });
   await page.getByTestId("document-references-toggle").click();

@@ -258,6 +258,7 @@ func TestRecordDocumentScopeRejectsUnboundedOrAmbiguousRequests(t *testing.T) {
 		{"fileHistory.readRecordSelectionVersion", `{"tableId":"records","keyword":"","filters":[],"tableId":"other"}`},
 		{"fileHistory.queryUnlinkedRecords", `{"offset":0,"limit":50,"labelFields":[]}`},
 		{"fileHistory.queryUnlinkedRecords", `{"offset":0,"limit":101,"labelFields":[]` + valid + "}"},
+		{"fileHistory.queryRecordPins", `{"offset":0,"limit":101,"labelFields":[]` + valid + "}"},
 		{"fileHistory.queryUnlinkedRecords", `{"offset":0,"limit":50,"labelFields":["same","same"]` + valid + "}"},
 		{"fileHistory.queryUnlinkedRecords", `{"offset":0,"limit":50,"labelFields":["x"],"folder":null` + valid + "}"},
 		{"fileHistory.queryUnlinkedRecords", `{"offset":0,"limit":50,"labelFields":[]` + valid + valid + "}"},
@@ -315,6 +316,24 @@ func (pair savedReferencePair) verifyReferenceFilter(t *testing.T, runtime *Runt
 	expected := filehistory.RecordDocumentSummary{MatchedRecords: 2, LinkedRecords: 2, DocumentCount: 1, Version: page.Version}
 	if scoped.RecordSummary == nil || *scoped.RecordSummary != expected {
 		t.Fatalf("restored table summary: %+v", scoped.RecordSummary)
+	}
+
+	result, err = runtime.queryRecordPins(t.Context(), nil, gaps)
+	requireSnapshotRestore(t, err)
+	pins := result.(metadata.RecordPinPage)
+	if pins.Version != page.Version || pins.TopologyRevision != scoped.TopologyRevision || pins.Total != 1 || len(pins.Items) != 1 {
+		t.Fatalf("restored scope should contain one historical pin: %+v", pins)
+	}
+	// Installing a snapshot can create a new effective restore revision with
+	// the captured bytes. Only the explicit pin retains its original ID.
+	use := pins.Items[0]
+	if use.LinkID != "fixed" || use.RecordID != pair.record || use.DocumentID != pair.document || use.Role != "reference" ||
+		use.RevisionID != pair.pinned.RevisionID || use.Versions.Pinned == nil || use.Versions.Effective == nil ||
+		use.Versions.Pinned.RevisionID != pair.pinned.RevisionID || use.Versions.Effective.RevisionID != scoped.Documents[0].EffectiveRevisionID ||
+		use.Versions.Effective.RevisionID == pair.pinned.RevisionID || use.Versions.RelativePath == nil ||
+		*use.Versions.RelativePath != "archive/reference.txt" ||
+		(use.Versions.Effective.RevisionID != pair.current.RevisionID && use.Versions.Effective.Kind != filehistory.RevisionRestore) {
+		t.Fatalf("restored pin no longer identifies the original revisions: %+v", use)
 	}
 
 	observed, err := runtime.readRecordSelectionVersion(t.Context(), nil, scope)

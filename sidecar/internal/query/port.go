@@ -611,6 +611,8 @@ type RowLabelProjection struct {
 
 type RowLabelFields struct {
 	TitleID, SummaryID, DetailID string
+	// Automatic labels from grid columns must not project rich text bodies.
+	ExcludeEditors bool
 }
 
 const RowLabelLimit = 160

@@ -391,6 +391,9 @@ describe("HostBridge", () => {
         bridge.request("document.unlinkedRecordsRequested", {
           recordScope: { tableId: "tbl_orders", filters: [], keyword: "" }, offset: 0, limit: 50, labelFields: [],
         }),
+        bridge.request("document.recordPinsRequested", {
+          recordScope: { tableId: "tbl_orders", filters: [], keyword: "" }, offset: 0, limit: 50, labelFields: [],
+        }),
         bridge.request("query.page", { tableId: "tbl_orders", query: { offset: 0, limit: 100 } }),
         bridge.request("mutation.apply", { tableId: "tbl_orders", operations: [] }),
         bridge.request("file.list", {
@@ -429,12 +432,12 @@ describe("HostBridge", () => {
         expect(result).toMatchObject({ name: "AbortError" });
         expect(result).not.toBeInstanceOf(BridgeOperationError);
       }
-      expect(retired).toHaveBeenCalledTimes(6);
+      expect(retired).toHaveBeenCalledTimes(requests.length);
       if (retirementTrigger === "beginSwitch") {
         await expect(bridge.request("mutation.apply", {
           tableId: "tbl_orders", operations: [],
         })).rejects.toMatchObject({ name: "AbortError" });
-        expect(webview.postMessage).toHaveBeenCalledTimes(6);
+        expect(webview.postMessage).toHaveBeenCalledTimes(requests.length);
       }
       window.removeEventListener("vibetable:bridge-request-retired", retired);
       bridge.stop();

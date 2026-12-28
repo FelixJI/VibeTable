@@ -18,6 +18,7 @@ public sealed partial class WorkspaceDocumentOsAdapterTests
         {
             "document.listRequested",
             "document.unlinkedRecordsRequested",
+            "document.recordPinsRequested",
             "document.recordSelectionVersionRequested",
             "document.openRequested",
             "document.revealRequested",

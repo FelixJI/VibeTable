@@ -234,6 +234,35 @@ def record_scope() -> CatalogObject:
     }
 
 
+def record_window() -> CatalogObject:
+    return {
+        "recordScope": record_scope(),
+        "labelFields": ContractValue(
+            ["owner", "project"],
+            {
+                "type": "array",
+                "items": {"type": "string", "minLength": 1},
+                "maxItems": 2,
+            },
+        ),
+        "offset": ContractValue(0, {"type": "integer", "minimum": 0, "maximum": 2147483647}),
+        "limit": ContractValue(50, {"type": "integer", "minimum": 1, "maximum": 100}),
+    }
+
+
+def pin_version(revision_id: str, version: int) -> ContractValue:
+    example: CatalogObject = {
+        "revisionId": revision_id,
+        "kind": enum_string("formal", "formal", "restore", "autosave"),
+        "revisionOrdinal": nonnegative_integer(version),
+        "localSequence": nullable_positive_integer(),
+        "formalVersion": nullable_positive_integer(version),
+    }
+    schema = _require_json_object(_schema_from_example(example))
+    schema["allOf"] = [provisional_identity_constraint()]
+    return ContractValue(example, {"oneOf": [schema, {"type": "null"}]})
+
+
 def record_filters(depth: int = 0) -> JsonObject:
     # The table compiler accepts a root predicate and up to three nested groups.
     logic: JsonObject = {"type": "string", "enum": ["AND", "OR"]}
@@ -1905,19 +1934,7 @@ RPC_REGISTRY: tuple[Rpc, ...] = (
         "workspace",
         "QueryUnlinkedRecordsParams",
         "UnlinkedRecordsResult",
-        {
-            "recordScope": record_scope(),
-            "labelFields": ContractValue(
-                ["owner", "project"],
-                {
-                    "type": "array",
-                    "items": {"type": "string", "minLength": 1},
-                    "maxItems": 2,
-                },
-            ),
-            "offset": ContractValue(0, {"type": "integer", "minimum": 0, "maximum": 2147483647}),
-            "limit": ContractValue(50, {"type": "integer", "minimum": 1, "maximum": 100}),
-        },
+        record_window(),
         {
             "tableId": "projects",
             "offset": nonnegative_integer(),
@@ -1942,6 +1959,36 @@ RPC_REGISTRY: tuple[Rpc, ...] = (
         {
             "tableId": ContractValue("projects", {"type": "string", "minLength": 1}),
             "version": ContractValue("view-1", {"type": "string", "minLength": 1}),
+        },
+    ),
+    Rpc(
+        "fileHistory.queryRecordPins",
+        "workspace",
+        "QueryRecordPinsParams",
+        "RecordPinPage",
+        record_window(),
+        {
+            "tableId": "projects",
+            "offset": nonnegative_integer(),
+            "total": nonnegative_integer(1),
+            "version": ContractValue("view-1", {"type": "string", "minLength": 1}),
+            "topologyRevision": nonnegative_integer(2),
+            "items": typed_array(
+                {
+                    "linkId": "receipt-source",
+                    "recordId": "record-1",
+                    "title": nullable_string("Project A"),
+                    "summary": nullable_string("Signed contract"),
+                    "role": enum_string("source", "source", "reference", "supporting", "output"),
+                    "documentId": "22222222-2222-4222-8222-222222222222",
+                    "revisionId": "33333333-3333-4333-8333-333333333333",
+                    "versions": {
+                        "relativePath": nullable_string("contracts/signed.json"),
+                        "pinned": pin_version("33333333-3333-4333-8333-333333333333", 1),
+                        "effective": pin_version("44444444-4444-4444-8444-444444444444", 2),
+                    },
+                }
+            ),
         },
     ),
 )
