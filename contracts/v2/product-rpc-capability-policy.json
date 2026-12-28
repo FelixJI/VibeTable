@@ -11,6 +11,7 @@
     {"method":"data.generateTemplate","scope":"workspace","audience":"rendererPublic","capabilityId":"data.transfer"},
     {"method":"data.importHistory","scope":"workspace","audience":"rendererPublic","capabilityId":"data.transfer"},
     {"method":"data.previewImport","scope":"workspace","audience":"rendererPublic","capabilityId":"data.transfer"},
+    {"method":"data.readSheet","scope":"workspace","audience":"hostOnly","capabilityId":"data.transfer"},
     {"method":"events.reconcile","scope":"workspace","audience":"rendererPublic","capabilityId":"realtime"},
     {"method":"field.change.apply","scope":"workspace","audience":"rendererPublic","capabilityId":"schema.definition"},
     {"method":"field.change.cancel","scope":"workspace","audience":"rendererPublic","capabilityId":"schema.definition"},

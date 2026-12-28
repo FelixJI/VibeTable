@@ -43,6 +43,22 @@ def write_native(
     }
 
 
+def write_active_sheet(path: Path) -> dict[str, int]:
+    workbook = Workbook()
+    first = workbook.active
+    assert first is not None
+    first.append(["未选择的表"])
+    first.append(["不得导入"])
+    sheet = workbook.create_sheet("已签收")
+    workbook.active = sheet
+    sheet.append(["凭证", "金额", "完成", "日期", "说明"])
+    sheet.append(["0007", 0, False, date(2026, 11, 2)])
+    sheet.append(["0088", 12.25, True, None, "中文"])
+    workbook.save(path)
+    workbook.close()
+    return {"sheets": 2, "records": 2}
+
+
 def write_slow_preview(path: Path, field: str) -> dict[str, int]:
     # Many unmapped cells make parsing observable without exceeding atomic row limits.
     workbook = Workbook(write_only=True)
@@ -120,6 +136,8 @@ def main() -> None:
         result = write_native(
             path, payload["columns"], payload["date"], payload["stamp"], payload["notes"]
         )
+    elif action == "active-sheet":
+        result = write_active_sheet(path)
     elif action == "slow-preview":
         result = write_slow_preview(path, payload["field"])
     elif action in {"verify", "verify-values"}:

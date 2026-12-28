@@ -863,9 +863,8 @@ describe("buildColumns (with editSchema — Task M3)", () => {
     const cols = buildColumns(page, editSchema);
     expect((cols[0] as { editable: boolean }).editable).toBe(false);
     expect((cols[1] as { editable: boolean }).editable).toBe(true);
-    // The editable column carries a Tabulator editor name (input for text).
-    expect((cols[0] as { editor?: string }).editor).toBeUndefined();
-    expect((cols[1] as { editor?: string }).editor).toBe("input");
+    expect(cols[0].editor).toBeUndefined();
+    expect(cols[1].editor).toBeTypeOf("function");
   });
 
   it("attaches the real multi_select list editor", () => {
@@ -1030,6 +1029,23 @@ describe("buildEditEventHandlers (Task M3)", () => {
     value = 5;
     handlers.cellEdited(cell);
     expect(onCellEdited).toHaveBeenCalledWith("order-1", "quantity", 4, 5, null);
+  });
+
+  it("drops the original when an edit is cancelled, even when cell keys are reused", () => {
+    const onCellEdited = vi.fn();
+    const handlers = buildEditEventHandlers(undefined, onCellEdited)!;
+    const cell = (value: string) => ({
+      getField: () => "note", getRow: () => ({ getData: () => ({ rowKey: "1" }) }),
+      getValue: () => value, setValue: vi.fn(),
+    });
+    const oldCell = cell("old workspace");
+    const current = cell("new workspace");
+    handlers.cellEditing(oldCell);
+    handlers.cellEditing(current);
+    handlers.cellEditCancelled(oldCell);
+    current.getValue = () => "corrected";
+    handlers.cellEdited(current);
+    expect(onCellEdited.mock.calls).toEqual([["1", "note", "new workspace", "corrected", null]]);
   });
 
   it("captures oldValue in cellEditing and forwards (rk, col, old, new) in cellEdited", () => {

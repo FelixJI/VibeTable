@@ -23,6 +23,7 @@ from backend.adapters.pocketbase.relation_io import (
 from backend.application.export_service import ExportService, QueryPagePort
 from backend.application.import_service import ImportService
 from backend.application.paste_service import PasteError
+from backend.application.table_source import read_table_source
 from backend.application.task_runtime import CancellationToken, ProgressReporter
 from backend.application.task_service import TaskService
 from backend.contracts.data_io import (
@@ -33,6 +34,8 @@ from backend.contracts.data_io import (
     GenerateTemplateParams,
     ImportPlan,
     PreviewImportParams,
+    ReadSheetParams,
+    SheetData,
     TemplateResult,
 )
 from backend.contracts.data_profile import (
@@ -203,6 +206,9 @@ class ProductDataIoRuntime:
             files=self._task_service.files,
             lookup_provider=PocketBaseLookupExportProvider(client=self._client),
         )
+
+    async def read_sheet(self, params: ReadSheetParams) -> SheetData:
+        return await read_table_source(self._task_service.files, params.grant_id)
 
     async def preview_import(
         self,

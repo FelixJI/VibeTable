@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
 import { NButton, NIcon, NTag } from "naive-ui";
-import { ChevronDown, CloudUpload, Table2 } from "@lucide/vue";
+import { ChevronDown, FileSpreadsheet, Table2 } from "@lucide/vue";
 import type { SourceImportEntry, SourceImportState } from "@/contracts/importManagement";
 import { getLocale, t } from "@/i18n";
 
@@ -111,10 +111,10 @@ function toggleExpanded(jobId: string): void {
 </script>
 
 <template>
-  <section class="source-import-history" data-testid="source-import-history" aria-labelledby="source-import-history-title">
+  <section v-if="sortedEntries.length" class="source-import-history" data-testid="source-import-history" aria-labelledby="source-import-history-title">
     <h3 id="source-import-history-title">{{ t("importManagement.migration.title") }}</h3>
     <p class="source-import-history-hint">{{ t("importManagement.migration.subtitle") }}</p>
-    <ol v-if="sortedEntries.length > 0" class="source-import-list" data-testid="source-import-list">
+    <ol class="source-import-list" data-testid="source-import-list">
       <li
         v-for="entry in sortedEntries"
         :key="entry.jobId"
@@ -126,9 +126,10 @@ function toggleExpanded(jobId: string): void {
       >
         <div class="source-import-main">
           <div class="source-import-title">
-            <span class="source-import-source"><NIcon :size="14"><CloudUpload /></NIcon></span>
+            <span class="source-import-source"><NIcon :size="14"><FileSpreadsheet /></NIcon></span>
             <strong :title="entry.jobId">{{ entry.sourceName }}</strong>
-            <NTag size="small" :bordered="false">{{ entry.provider }}</NTag>
+            <NTag size="small" :bordered="false">{{ entry.provider === "csv" || entry.provider === "xlsx"
+              ? t(`importManagement.source.${entry.provider}`) : entry.provider }}</NTag>
             <NTag size="small" :type="stateOf(entry).kind" :bordered="false">{{ stateOf(entry).label }}</NTag>
             <NTag
               v-if="entry.state !== 'succeeded'"
@@ -267,7 +268,6 @@ function toggleExpanded(jobId: string): void {
         </div>
       </li>
     </ol>
-    <p v-else class="source-import-empty">{{ t("importManagement.migration.empty") }}</p>
   </section>
 </template>
 
@@ -380,5 +380,4 @@ function toggleExpanded(jobId: string): void {
 }
 .source-import-actions { display: flex; flex: 0 0 auto; flex-direction: column; align-items: flex-end; gap: 6px; }
 .source-import-chevron--open { transform: rotate(180deg); }
-.source-import-empty { margin: 0; color: var(--vt-fg-muted); font-size: var(--vt-font-caption); }
 </style>

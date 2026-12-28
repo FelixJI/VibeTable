@@ -11,6 +11,7 @@ PRODUCT_RPC_METHODS_BY_CURRENT_OWNER = {
         "data.export",
         "data.generateTemplate",
         "data.previewImport",
+        "data.readSheet",
         "system.handshake",
         "task.cancelExecution",
         "task.settleExport",

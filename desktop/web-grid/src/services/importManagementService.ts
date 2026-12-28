@@ -267,6 +267,10 @@ export function useImportManagementService() {
   /** Current-session source-migration jobs (Host overlay of the live job). */
   const activeSourceEntries = computed(() =>
     (sourceEntries.value ?? []).filter((entry) => entry.state === "queued" || entry.state === "running"));
+  // The wizard returns a task ID before Go necessarily has its receipt. Bind
+  // the first read to the corresponding Host terminal event, even if the
+  // read initially fails or sees no queued job for the regular poller.
+  const submitted = new Set<string>();
   let requestGeneration = 0;
   let resolveScope: () => ImportManagementScope = () => ({
     workspaceId: null,
@@ -295,6 +299,20 @@ export function useImportManagementService() {
     return { items: candidate.items.map(validateEntry), migrations };
   }
 
+  function observeSubmissions(visible: () => boolean): () => void {
+    return bridge.on("task.changed", task => {
+      if (task.taskType !== "import" || !["succeeded", "failed", "cancelled"].includes(task.state)
+        || !submitted.delete(task.taskId)) return;
+      // An event invalidates a read. Only a durable receipt can confirm a write.
+      if (visible()) void refresh();
+    });
+  }
+
+  function refreshAfterSubmission(taskId: string | null): Promise<void> {
+    if (taskId) submitted.add(taskId);
+    return refresh();
+  }
+
   async function refresh(): Promise<void> {
     const captured = resolveScope();
     const generation = ++requestGeneration;
@@ -307,6 +325,9 @@ export function useImportManagementService() {
       const history = validateHistory(result);
       items.value = history.items;
       sourceEntries.value = history.migrations;
+      for (const entry of history.migrations) {
+        if (entry.finishedAt) submitted.delete(entry.jobId);
+      }
       error.value = null;
       loaded.value = true;
     } catch (cause) {
@@ -323,6 +344,7 @@ export function useImportManagementService() {
   /** Drop all projections when the workspace session is retired/switched. */
   function retire(): void {
     requestGeneration += 1;
+    submitted.clear();
     items.value = null;
     sourceEntries.value = null;
     error.value = null;
@@ -344,6 +366,8 @@ export function useImportManagementService() {
     activeEntries,
     activeSourceEntries,
     bindScope,
+    observeSubmissions,
+    refreshAfterSubmission,
     refresh,
     retire,
     cancelTask,

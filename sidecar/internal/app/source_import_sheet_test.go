@@ -1,0 +1,91 @@
+package app
+
+import (
+	"context"
+	"testing"
+
+	"github.com/vibetable/vibetable/sidecar/internal/query"
+	"github.com/vibetable/vibetable/sidecar/internal/queryschema"
+	v2 "github.com/vibetable/vibetable/sidecar/internal/schema/v2"
+	"github.com/vibetable/vibetable/sidecar/internal/schemaexecution"
+	"github.com/vibetable/vibetable/sidecar/internal/sourceimport"
+)
+
+// A worksheet has no required key. An empty primary cell is different from
+// losing a row, and a header-only file must still yield an editable table.
+func TestLocalSheetPreservesEmptyCellsAndLiteralTextThroughQuery(t *testing.T) {
+	for _, input := range []struct {
+		name string
+		rows []sourceimport.Record
+	}{
+		{"header only", []sourceimport.Record{}},
+		{"empty key and literal cells", []sourceimport.Record{
+			{ID: "r0001", Values: map[string]any{"f001": nil, "f002": "000.50", "f003": "  甲  "}},
+			{ID: "r0002", Values: map[string]any{"f001": "00123", "f002": nil, "f003": "东区, \"一组\"\r\n交接"}},
+		}},
+	} {
+		t.Run(input.name, func(t *testing.T) {
+			ctx := context.Background()
+			fixture := newSourceImportAuthorityFixture(t)
+			source := sourceExecutionSnapshot()
+			source.Provider, source.DisplayName = "csv", "交接清单.csv"
+			source.Tables = []sourceimport.Table{{
+				ID: "sheet", Name: "交接清单", Version: "v1", PrimaryFieldID: "f001",
+				Fields: []sourceimport.Field{
+					{ID: "f001", Name: "编号", Kind: "text", ValueKind: v2.LogicalText},
+					{ID: "f002", Name: "金额", Kind: "text", ValueKind: v2.LogicalText},
+					{ID: "f003", Name: "备注", Kind: "text", ValueKind: v2.LogicalText},
+				},
+				Records: input.rows,
+			}}
+			options := sourceimport.Options{SelectedTableIDs: []string{"sheet"}}
+			plan, err := sourceimport.Preview(ctx, source, options, nil)
+			if err != nil || !plan.CanApply {
+				t.Fatalf("preview: %v, %+v", err, plan.Diagnostics)
+			}
+			executor := sourceimport.NewExecutor(fixture.authority, sourceimport.NewJournal(fixture.app), nil)
+			result, err := executor.Execute(ctx, plan, "sheet-job", 7)
+			if err != nil || result.State != "succeeded" || len(result.Targets) != 1 || result.Created != len(input.rows) {
+				t.Fatalf("commit: %v, %+v", err, result)
+			}
+
+			id := result.Targets[0].TableID
+			// Read in the same order as schema.describe, not the internal metadata key order.
+			table, err := schemaexecution.Describe(ctx, fixture.app, id)
+			if err != nil || len(table.Snapshot.Fields) != len(source.Tables[0].Fields) {
+				t.Fatalf("describe: %v, got %d fields", err, len(table.Snapshot.Fields))
+			}
+			for index, field := range table.Snapshot.Fields {
+				if field.DisplayName != source.Tables[0].Fields[index].Name || field.LogicalType != v2.LogicalText {
+					t.Fatalf("unexpected column %d: %s (%s)", index, field.DisplayName, field.LogicalType)
+				}
+			}
+			schema, err := queryschema.New(fixture.app.DataDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			page, err := query.NewPort(fixture.app, schema).QueryPage(ctx, id, query.TableQuery{Limit: 10})
+			if err != nil || len(page.Rows) != len(input.rows) {
+				t.Fatalf("query: %v, got %d rows", err, len(page.Rows))
+			}
+			mapping := sourceExecutionMappings(t, result)
+			byID := map[string]map[string]any{}
+			for _, row := range page.Rows {
+				byID[row["id"].(string)] = row
+			}
+			for _, record := range input.rows {
+				key := sourceimport.Key{Provider: source.Provider, ContainerID: source.ContainerID, TableID: "sheet", RecordID: record.ID}
+				row := byID[mapping[key].LocalID]
+				if row == nil {
+					t.Fatalf("missing source row %s", record.ID)
+				}
+				for index, field := range table.Snapshot.Fields {
+					expected := record.Values[source.Tables[0].Fields[index].ID]
+					if value, ok := row[field.Identity.PhysicalName]; !ok || value != expected {
+						t.Fatalf("%s/%s: got %#v (present=%v), want %#v", record.ID, field.DisplayName, value, ok, expected)
+					}
+				}
+			}
+		})
+	}
+}

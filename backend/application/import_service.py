@@ -59,6 +59,7 @@ from backend.rpc.framing import MAX_FRAME_BYTES
 # The CSV parser limit counts characters. Set it once for all import workers;
 # the serialized preview still has to fit the byte-based host frame budget.
 csv.field_size_limit(MAX_FRAME_BYTES)
+MAX_SHEET_COLUMNS = 512
 
 #: How long an import preview token remains valid (seconds). The Go import
 #: plan owner enforces this frozen TTL; the value stays here as the public
@@ -242,10 +243,16 @@ class SourceFile:
         source_hash = digest.hexdigest()
         self._stream.seek(0)
         self._report(0, 0, "解析来源文件")
+        header, rows, _ = self.read_cells(max_rows=max_rows, sheet=sheet)
+        return header, rows, source_hash
+
+    def read_cells(
+        self, *, max_rows: int, sheet: str | None = None, literals_only: bool = False
+    ) -> tuple[list[str], list[list[object]], str | None]:
+        """Read one sheet. New tables need literals, existing mappings use cached values."""
         suffix = Path(self._display_name).suffix.lower()
         if suffix in (".xlsx", ".xlsm"):
-            header, rows = self._read_xlsx(max_rows=max_rows, sheet=sheet)
-            return header, rows, source_hash
+            return self._read_xlsx(max_rows=max_rows, sheet=sheet, literals_only=literals_only)
         if suffix == ".csv":
             try:
                 header, rows = self._read_csv(max_rows=max_rows)
@@ -254,13 +261,15 @@ class SourceFile:
                     "无法按 UTF-8 读取 CSV。请将文件另存为 UTF-8 CSV 后重新导入。",
                     code="import_invalid_encoding",
                 ) from exc
-            return header, rows, source_hash
+            return header, rows, None
         raise ImportFlowError(
             f"unsupported file type {suffix!r}",
             code="import_unsupported_format",
         )
 
-    def _read_xlsx(self, *, max_rows: int, sheet: str | None) -> tuple[list[str], list[list[Any]]]:
+    def _read_xlsx(
+        self, *, max_rows: int, sheet: str | None, literals_only: bool
+    ) -> tuple[list[str], list[list[object]], str]:
         from openpyxl import load_workbook
         from openpyxl.styles.numbers import is_datetime
         from openpyxl.utils.datetime import CALENDAR_WINDOWS_1900
@@ -275,37 +284,75 @@ class SourceFile:
                     or sum(entry.file_size for entry in entries) > self._maximum_expanded_bytes
                 ):
                     raise ImportFlowError(
-                        "workbook exceeds the plugin expansion budget",
+                        "workbook exceeds the expansion budget",
                         code="import_source_expansion_limit",
                     )
             self._stream.seek(0)
-        wb = load_workbook(self._stream, read_only=True, data_only=True)
+        wb = load_workbook(
+            self._stream, read_only=True, data_only=not literals_only, keep_links=not literals_only
+        )
         try:
             ws = wb[sheet] if sheet and sheet in wb.sheetnames else wb.active
-            if ws is None:
+            if ws is None or not hasattr(ws, "iter_rows"):
                 raise ImportFlowError(
                     "workbook has no readable worksheet",
                     code="import_empty_workbook",
                 )
             # Dimensions can be stale. Stream stored cells to EOF, retaining the
             # rectangular blank tails that sized worksheets expose to import.
+            # Shared strings occupy little space in a workbook, but each use
+            # becomes a separate value in the native preview response.
+            remaining = MAX_FRAME_BYTES
+
+            def check_literal(kind: str, value: object, row: int, column: int) -> None:
+                nonlocal remaining
+                if kind in {"f", "e"}:
+                    raise _non_literal_cell(row, column)
+                if isinstance(value, str):
+                    remaining -= len(value.encode())
+                    if remaining < 0:
+                        raise ImportFlowError(
+                            "解析结果过大，请拆分文件。", code="import_preview_oversize"
+                        )
+
             declared_width = ws.max_column or 0
             ws.reset_dimensions()
             rows_iter = ws.iter_rows()
             try:
-                header = [str(c.value) if c.value is not None else "" for c in next(rows_iter)]
+                first = next(rows_iter)
             except StopIteration:
-                return [], []
+                return [], [], ws.title
             try:
-                header.extend([""] * (declared_width - len(header)))
-                data: list[list[Any]] = []
+                header = []
+                for index, cell in enumerate(first, 1):
+                    if literals_only:
+                        check_literal(cell.data_type, cell.value, 1, index)
+                    header.append(str(cell.value) if cell.value is not None else "")
+                if literals_only:
+                    while header and header[-1] == "":
+                        header.pop()
+                    if not 1 <= len(header) <= MAX_SHEET_COLUMNS:
+                        raise ImportFlowError("首行需要 1–512 个列名。", code="import_sheet_header")
+                else:
+                    header.extend([""] * (declared_width - len(header)))
+                data: list[list[object]] = []
                 for row in rows_iter:
                     self._check()
                     if len(data) >= max_rows:
                         raise _import_row_limit(max_rows)
-                    values: list[Any] = []
-                    for cell in row:
+                    values: list[object] = []
+                    for index, cell in enumerate(row, 1):
                         value = cell.value
+                        if literals_only:
+                            check_literal(cell.data_type, value, len(data) + 2, index)
+                            if index > len(header):
+                                if value is None:
+                                    continue
+                                raise ImportFlowError(
+                                    "存在没有列名的数据。",
+                                    code="import_sheet_width",
+                                    data={"row": len(data) + 2},
+                                )
                         if isinstance(value, (datetime_time, timedelta)):
                             raise ImportFlowError(
                                 "native Excel time/duration is unsupported; use ISO text",
@@ -336,27 +383,28 @@ class SourceFile:
                         elif isinstance(value, date):
                             value = value.isoformat()
                         values.append(value)
-                    values.extend([None] * (declared_width - len(values)))
+                    if not literals_only:
+                        values.extend([None] * (declared_width - len(values)))
                     data.append(values)
                     if len(data) % 100 == 0:
                         self._report(len(data), 0, f"解析来源文件：{len(data)} 行")
-                return header, data
+                return header, data, ws.title
             finally:
                 rows_iter.close()
         finally:
             wb.close()
 
-    def _read_csv(self, *, max_rows: int) -> tuple[list[str], list[list[Any]]]:
+    def _read_csv(self, *, max_rows: int) -> tuple[list[str], list[list[object]]]:
         with text_stream(self._stream) as fh:
             reader = csv.reader(fh, strict=True)
             try:
                 header = next(reader, [])
-                data: list[list[Any]] = []
+                data: list[list[object]] = []
                 for row in reader:
                     self._check()
                     if len(data) >= max_rows:
                         raise _import_row_limit(max_rows)
-                    data.append(row)
+                    data.append(list(row))
                     if len(data) % 100 == 0:
                         self._report(len(data), 0, f"解析来源文件：{len(data)} 行")
             except csv.Error as exc:
@@ -366,6 +414,14 @@ class SourceFile:
                     data={"line": reader.line_num},
                 ) from exc
         return header, data
+
+
+def _non_literal_cell(row: int, column: int) -> ImportFlowError:
+    return ImportFlowError(
+        "工作表包含公式或错误值，请先将其转换为普通值。",
+        code="import_sheet_literal",
+        data={"row": row, "column": column},
+    )
 
 
 def _import_row_limit(max_rows: int) -> ImportFlowError:

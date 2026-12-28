@@ -1787,6 +1787,12 @@ def persist_product_e2e_evidence(
                 "47-plugin-surface-api-trace.zip",
             ),
             "35-data-io-interoperability": (
+                "35-sheet-cancel.png",
+                "35-sheet-csv.png",
+                "35-sheet-csv-edit.png",
+                "35-sheet-xlsx.png",
+                "35-sheet-xlsx-edit.png",
+                "35-sheet-conflict.png",
                 "35-file-preview-progress.png",
                 "35-file-preview-cancel.json",
                 "35-picker-import-unicode-csv-select.png",

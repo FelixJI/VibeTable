@@ -512,6 +512,48 @@
       ]
     },
     {
+      "id": "rpc.data-sheet-read",
+      "kind": "rpc",
+      "names": [
+        "data.readSheet"
+      ],
+      "currentPath": [
+        "wpfHost",
+        "pythonBff"
+      ],
+      "currentRoute": "pythonBff",
+      "classification": "PYTHON_WORKER",
+      "targetOwner": "PYTHON_WORKER",
+      "authority": "PYTHON_WORKER",
+      "effects": {
+        "read": [
+          "data.readSheet"
+        ],
+        "write": [],
+        "notification": [],
+        "state": []
+      },
+      "stateHolders": [
+        "wpfHost",
+        "pythonBff"
+      ],
+      "stateLifetime": "request",
+      "cancellation": "clientPendingOnly",
+      "timeout": "perHopBounded",
+      "productScenarios": [
+        "35-data-io-interoperability"
+      ],
+      "targetSlice": "L8",
+      "targetPr": null,
+      "deleteWhen": "The Host requests literal sheet values from its on-demand format worker. Only the native wizard retains the selected sheet for confirmation. The Go source import owner performs preflight and writes.",
+      "evidence": [
+        "backend/__main__.py",
+        "backend/application/table_source.py",
+        "backend/adapters/pocketbase/data_io.py",
+        "tests/backend/application/test_table_source.py"
+      ]
+    },
+    {
       "id": "rpc.data-transfer",
       "kind": "rpc",
       "names": [

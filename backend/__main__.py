@@ -25,6 +25,7 @@ from backend.contracts.data_io import (
     ExportParams,
     GenerateTemplateParams,
     PreviewImportParams,
+    ReadSheetParams,
 )
 from backend.contracts.plugin_rpc import (
     CommitInstallExecutionParams,
@@ -112,6 +113,7 @@ def _configure_pocketbase_data_io(
     runtime = ProductDataIoRuntime(client=client, task_service=task_service)
     runtime.register_tasks()
     dispatcher.register("data.previewImport", runtime.preview_import, PreviewImportParams)
+    dispatcher.register("data.readSheet", runtime.read_sheet, ReadSheetParams)
     dispatcher.register("data.applyImport", runtime.apply_import, ApplyImportParams)
     dispatcher.register("data.export", runtime.export, ExportParams)
     dispatcher.register(

@@ -98,6 +98,7 @@ class HostFiles:
         run_id: str | None = None,
         cancelled: Callable[[], bool] | None = None,
         progress: Progress | None = None,
+        check_size: Callable[[str, int], None] | None = None,
     ) -> AsyncIterator[FileBuffer]:
         opened = await self._call("openRead", self._grant_params(grant_id, run_id))
         transfer_id = _string(opened, "transferId")
@@ -115,8 +116,10 @@ class HostFiles:
                         raise RuntimeError("Invalid Host file EOF acknowledgement")
                     if len(content) > BLOCK_BYTES or (not content and not block["eof"]):
                         raise RuntimeError("Invalid Host file block")
-                    spool.write(content)
                     read_bytes += len(content)
+                    if check_size:
+                        check_size(_string(opened, "displayName"), read_bytes)
+                    spool.write(content)
                     if self._maximum_bytes is not None and read_bytes > self._maximum_bytes:
                         raise RuntimeError("Plugin DataIO source exceeds its byte budget")
                     if progress:

@@ -320,6 +320,79 @@ public sealed class HostProductRpcCompositionTests
     }
 
     [TestMethod]
+    [DataRow(true)]
+    [DataRow(false)]
+    public async Task SheetUsesTheRealWorkerAndReleasesTheGrantEvenOnRejection(bool valid)
+    {
+        await using var fixture = await Fixture.OpenAsync(useTestPolicy: false);
+        fixture.BackendOptions.Arguments = "run --frozen --no-sync python -m backend";
+        var binding = fixture.Factory.CaptureHostProductRpcBinding()!;
+        using var gateway = binding.CreateGateway(fixture.Leases, fixture.Http);
+        var files = gateway.EnableHostFiles();
+        string path = fixture.SheetPath;
+        File.WriteAllText(path, valid ? "编号,金额\r\n0012,0\r\n" : "编号,金额\r\n0012\r\n");
+        var grant = await gateway.RegisterImportSourceAsync(
+            JsonSerializer.SerializeToElement(new { path }), CancellationToken.None);
+        string id = grant.GetProperty("grantId").GetString()!;
+
+        if (valid)
+        {
+            using var sheet = await binding.OpenSheetAsync(fixture.Leases, id, CancellationToken.None);
+            Assert.IsNotNull(sheet);
+            Assert.AreEqual("交接清单.csv", sheet.Name);
+            Assert.AreEqual("交接清单", sheet.Tables.Single().Name);
+            CollectionAssert.AreEqual(new[] { "0012", "0" }, sheet.Sample!.Rows.Single());
+        }
+        else
+        {
+            var error = await Assert.ThrowsExactlyAsync<RpcRemoteException>(() =>
+                binding.OpenSheetAsync(fixture.Leases, id, CancellationToken.None));
+            StringAssert.Contains(LocalSheetSource.DescribeError(error), "第 2 行与首行的列数不一致");
+        }
+        Assert.AreEqual(0, fixture.Http.ProductCalls);
+        await Assert.ThrowsExactlyAsync<HostPathGrantException>(() =>
+            files.DescribeAsync(id, CancellationToken.None));
+    }
+
+    [TestMethod]
+    public async Task SheetCannotConsumeAnExistingImportOrReuseThePickerDuringCancellation()
+    {
+        await using var fixture = await Fixture.OpenAsync(useTestPolicy: false);
+        var binding = fixture.Factory.CaptureHostProductRpcBinding()!;
+        using var gateway = binding.CreateGateway(fixture.Leases, fixture.Http);
+        var files = gateway.EnableHostFiles();
+        File.WriteAllText(fixture.SheetPath, "编号\r\n0012");
+        var grant = await files.IssueAsync(fixture.SheetPath, false, null, CancellationToken.None);
+        string grantId = grant.GetProperty("grantId").GetString()!;
+        var reservation = await files.HandleAsync("reserveImport",
+            JsonSerializer.SerializeToElement(new { grantId, token = "current-table" }), CancellationToken.None);
+        await Assert.ThrowsExactlyAsync<HostPathGrantException>(() =>
+            binding.OpenSheetAsync(fixture.Leases, grantId, CancellationToken.None));
+        string reservationId = reservation.GetProperty("reservationId").GetString()!;
+        await files.HandleAsync("settleImport",
+            JsonSerializer.SerializeToElement(new { reservationId, outcome = "released" }), CancellationToken.None);
+
+        fixture.BackendOptions.Environment["__VIBETABLE_HANDSHAKE_DELAY_SECONDS"] = "30";
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        fixture.Backend.StateChanged += (_, state) =>
+        {
+            if (state == BackendState.Starting) started.TrySetResult();
+        };
+        using var cancellation = new CancellationTokenSource();
+        var pending = binding.OpenSheetAsync(fixture.Leases, grantId, cancellation.Token);
+        try
+        {
+            await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await Assert.ThrowsExactlyAsync<HostPathGrantException>(() =>
+                files.DescribeAsync(grantId, CancellationToken.None));
+        }
+        finally { cancellation.Cancel(); }
+        await Assert.ThrowsAsync<OperationCanceledException>(() => pending.WaitAsync(TimeSpan.FromSeconds(5)));
+        await Assert.ThrowsExactlyAsync<HostPathGrantException>(() =>
+            files.DescribeAsync(grantId, CancellationToken.None));
+    }
+
+    [TestMethod]
     public async Task GrantSurvivesFirstAttachAndGatewayDisposeButNeverAClientRetirement()
     {
         await using var fixture = await Fixture.OpenAsync(useTestPolicy: false);
@@ -1148,6 +1221,7 @@ public sealed class HostProductRpcCompositionTests
         internal HttpPeer Http { get; }
         internal Action? BeforeSidecarReady { get; set; }
         internal Action<BackendState>? BeforeBackendState { get; set; }
+        internal string SheetPath => Path.Combine(_root, "交接清单.csv");
         internal WorkspaceSessionV2 Session => _sessions.Current;
         internal WorkspaceSessionManager Sessions => _sessions;
 

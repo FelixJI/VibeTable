@@ -28,6 +28,54 @@ public sealed class SourceImportWindowTests
     private static string DescribeSafe(Exception error) => "SAFE-" + error.GetType().Name;
 
     [TestMethod]
+    public async Task WorksheetShowsAnUnsubmittedSampleAndRequiresFreshPreflightAfterRename()
+    {
+        var log = new EventLog();
+        var session = new FakeWizardSession(log);
+        var opener = new FakeLocalFileOpener(log);
+        using var fixture = new NativeWizardStaFixture(opener.Invoke, session, sheet: true);
+        await fixture.ShowAsync();
+        var file = JsonSerializer.SerializeToElement(new
+        {
+            sheet = "签收",
+            headers = new[] { "编号", "说明" },
+            rows = new[] { new string?[] { "0007", "东区\n已收" }, new string?[] { "0011", null } },
+        });
+        opener.CompleteWith(LocalSheetSource.Parse("xlsx", "合同.xlsx", file, default));
+        await fixture.SettleAsync();
+        Assert.IsNull(await fixture.ReadAsync(w => FindByAutomationId<Button>(w, "source-file-button")));
+        Assert.IsNull(await fixture.ReadAsync(w => FindByAutomationId<Expander>(w, "table-policy-sheet")));
+        string status = await fixture.ReadAsync(w => Require<TextBlock>(w, "status-text").Text);
+        StringAssert.Contains(status, "合同.xlsx");
+        StringAssert.Contains(status, "签收");
+        StringAssert.Contains(status, "2 条记录");
+        Assert.AreEqual("编号", await fixture.ReadAsync(w => Require<TextBlock>(w, "sheet-cell-0-1").Text));
+        Assert.AreEqual("0007", await fixture.ReadAsync(w => Require<TextBlock>(w, "sheet-cell-1-1").Text));
+        Assert.AreEqual("合同", await fixture.ReadAsync(w => Require<TextBox>(w, "table-target-sheet").Text));
+        Assert.IsEmpty(session.SnapshotCalls());
+        Assert.IsFalse(await fixture.ReadAsync(w => Require<Button>(w, "start-button").IsEnabled));
+        await ClickAsync(fixture, "preview-button");
+        PrepareCall call = session.SnapshotCalls().Single();
+        CollectionAssert.AreEqual(new[] { "sheet" }, call.Options.SelectedTableIds);
+        Assert.IsEmpty(call.Options.Decisions);
+        session.CompletePending();
+        await fixture.SettleAsync();
+        Assert.IsTrue(await fixture.ReadAsync(w => Require<Button>(w, "start-button").IsEnabled));
+        await fixture.DoAsync(w => Require<TextBox>(w, "table-target-sheet").Text = "合同台账");
+        Assert.IsFalse(await fixture.ReadAsync(w => Require<Button>(w, "start-button").IsEnabled));
+        await ClickAsync(fixture, "start-button");
+        Assert.IsNull(session.StartedPreview);
+        await ClickAsync(fixture, "preview-button");
+        Assert.AreEqual("合同台账", session.SnapshotCalls().Last().Options.TargetNames.Single().Name);
+        var fresh = session.CompletePending();
+        await fixture.SettleAsync();
+        await ClickAsync(fixture, "start-button");
+        await fixture.Closed.Task.WaitAsync(NativeWizardStaFixture.WaitBudget);
+        Assert.AreSame(fresh, session.StartedPreview);
+        Assert.AreEqual(1, opener.Calls);
+    }
+
+    [TestMethod]
     public async Task LoadedOpensPickerDirectlyThenPreviewConfirmReturnsTaskId()
     {
         var log = new EventLog();
@@ -1023,7 +1071,7 @@ public sealed class SourceImportWindowTests
             _dispatcher ?? throw new AssertFailedException("Native wizard dispatcher was not constructed.");
 
         internal NativeWizardStaFixture(Func<Window, CancellationToken, Task<NativeSourceConnection?>> opener,
-            FakeWizardSession session, HostAppearanceService? appearance = null)
+            FakeWizardSession session, HostAppearanceService? appearance = null, bool sheet = false)
         {
             _thread = new Thread(() =>
             {
@@ -1033,7 +1081,7 @@ public sealed class SourceImportWindowTests
                 {
                     _dispatcher = Dispatcher.CurrentDispatcher;
                     window = new SourceImportWindow(opener, session,
-                        DescribeSafe, CancellationToken.None, appearance);
+                        DescribeSafe, CancellationToken.None, appearance, sheet);
                     // Composition-only presentation: no taskbar entry, no
                     // focus stealing and parked far off-screen.
                     window.WindowStartupLocation = WindowStartupLocation.Manual;

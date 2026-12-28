@@ -107,6 +107,19 @@ describe("ImportManagementView", () => {
     expect((wrapper.get('[data-testid="import-source-csv"]').element as HTMLButtonElement).disabled).toBe(true);
   });
 
+  it("offers a distinct create action for an empty or populated workspace", async () => {
+    const wrapper = mountView({ pendingSourceName: "contracts.csv", canCreateTable: true });
+    expect(wrapper.findAll('[data-testid="import-target-option"]')).toHaveLength(2);
+    await wrapper.get('[data-testid="import-target-new"]').trigger("click");
+    expect(wrapper.emitted("createTable")).toHaveLength(1);
+    expect(wrapper.emitted("chooseTarget")).toBeUndefined();
+    useWorkspaceStore().setOpened([], {});
+    await wrapper.vm.$nextTick();
+    expect(wrapper.find('[data-testid="import-target-option"]').exists()).toBe(false);
+    expect(wrapper.get('[data-testid="import-target-new"]').text()).toContain("新建数据表");
+    expect(wrapper.get('[data-testid="import-target"]').text()).toContain("文本");
+  });
+
   it("shows the target picker for a granted source and emits the chosen target", async () => {
     const wrapper = mountView({ pendingSourceName: "orders.xlsx" });
 
@@ -125,6 +138,13 @@ describe("ImportManagementView", () => {
   it("renders an empty state before any history exists", () => {
     const wrapper = mountView({ loaded: false, items: [] });
     expect(wrapper.get('[data-testid="import-management"]').text()).toContain("还没有导入记录");
+    expect(wrapper.find('[data-testid="source-import-history"]').exists()).toBe(false);
+  });
+
+  it("focuses on the target once the first file has been chosen", () => {
+    const wrapper = mountView({ pendingSourceName: "合同台账 2026.csv", items: [], canCreateTable: true });
+    expect(wrapper.get('[data-testid="import-target"]').text()).toContain("合同台账 2026.csv");
+    expect(wrapper.text()).not.toContain("还没有导入记录");
   });
 
   it("shows a load error instead of pretending the history is empty", () => {

@@ -82,6 +82,14 @@
       "effect": "read"
     },
     {
+      "method": "data.readSheet",
+      "scope": "workspace",
+      "audience": "hostOnly",
+      "capabilityId": "data.transfer",
+      "owner": "pythonBff",
+      "effect": "read"
+    },
+    {
       "method": "events.reconcile",
       "scope": "workspace",
       "audience": "rendererPublic",

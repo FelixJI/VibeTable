@@ -34,6 +34,7 @@ import type {
   TablePage,
 } from "@/contracts";
 import { tabulatorEditor, validateLocally } from "./editorFactory";
+import type { TextCellEditor } from "./textCellEditor";
 import type { CalendarDateEditor } from "./calendarDateEditor";
 import { isRowIdColumn } from "./gridState";
 import { lookupFormatter, relationFormatter } from "./relationLookupRenderer";
@@ -104,11 +105,11 @@ export interface GridColumnDefinition {
   /** Whether NULL is allowed (display hint). */
   readonly nullable?: boolean;
   /**
-   * Tabulator editor name (e.g. "input", "number", "tickbox", "select",
+   * Tabulator editor function or name (e.g. "input", "number", "tickbox", "select",
    * "datetime"). Present only on editable columns; undefined means read-only.
    * Set via `editorFactory.tabulatorEditor` from the host's `Editor` spec.
    */
-  readonly editor?: string | CalendarDateEditor;
+  readonly editor?: string | CalendarDateEditor | TextCellEditor;
   /** Tabulator editor params (e.g. `{ min, max }`, `{ values, autocomplete }`). */
   readonly editorParams?: Record<string, unknown>;
   readonly width?: number;
@@ -793,31 +794,20 @@ function attachmentFormatter(cell: { getValue(): unknown }): HTMLElement {
   return element;
 }
 
-/**
- * Module-level cache of pre-edit cell values, keyed by `${rowKey}:${field}`.
- *
- * Tabulator fires `cellEditing` BEFORE the value changes (so `cell.getValue()`
- * is still the old value) and `cellEdited` AFTER (so the old value is gone).
- * We stash the old value here between the two callbacks so `cellEdited` can
- * forward `(rowKey, column, oldValue, newValue)` to the host.
- *
- * Module-scoped (not per-grid): there is only one grid per WebView, so a single
- * map is sufficient and avoids plumbing a closure through buildOptions. Entries
- * are deleted in `cellEdited` as they're consumed; the map never grows beyond
- * the number of in-flight edits (typically one).
- */
-const editingOldValues = new Map<string, unknown>();
-const editingExpectedDigests = new Map<string, string | null>();
+// Tabulator reuses each cell component across editing, cancellation and
+// commit. Row keys can recur in a replacement table, so scope the original
+// value to that component and release it when the editor closes.
+const pendingEdits = new WeakMap<TabulatorCellLike, {
+  oldValue: unknown;
+  expectedDigest: string | null;
+}>();
 
 function captureBeforeEdit(cell: TabulatorCellLike): void {
-  const row = cell.getRow().getData();
-  const key = `${row[ROW_KEY_FIELD]}:${cell.getField()}`;
-  const digest = row.__vibetableDigest;
-  editingOldValues.set(key, cell.getValue());
-  editingExpectedDigests.set(
-    key,
-    typeof digest === "string" && /^sha256:[0-9a-f]{64}$/u.test(digest) ? digest : null,
-  );
+  const digest = cell.getRow().getData().__vibetableDigest;
+  pendingEdits.set(cell, {
+    oldValue: cell.getValue(),
+    expectedDigest: typeof digest === "string" && /^sha256:[0-9a-f]{64}$/u.test(digest) ? digest : null,
+  });
 }
 
 export function buildEditEventHandlers(
@@ -826,6 +816,7 @@ export function buildEditEventHandlers(
   onValidationError?: CellValidationErrorHandler,
 ): {
   cellEditing: (cell: TabulatorCellLike) => void;
+  cellEditCancelled: (cell: TabulatorCellLike) => void;
   cellEdited: (cell: TabulatorCellLike) => void;
 } | null {
   if (!onCellEdited) return null;
@@ -834,15 +825,13 @@ export function buildEditEventHandlers(
   );
   return {
     cellEditing: captureBeforeEdit,
+    cellEditCancelled: cell => { pendingEdits.delete(cell); },
     cellEdited: (cell) => {
       const row = cell.getRow().getData();
       const rowKey = row[ROW_KEY_FIELD] as number | string;
       const field = cell.getField();
-      const key = `${rowKey}:${field}`;
-      const oldValue = editingOldValues.get(key);
-      const expectedDigest = editingExpectedDigests.get(key) ?? null;
-      editingOldValues.delete(key);
-      editingExpectedDigests.delete(key);
+      const { oldValue, expectedDigest = null } = pendingEdits.get(cell) ?? {};
+      pendingEdits.delete(cell);
       const newValue = cell.getValue();
       const editCol = editByName.get(field);
       if (editCol) {
@@ -1080,6 +1069,7 @@ export function createGrid(
       on(event: string, handler: (cell: TabulatorCellLike) => void): void;
     };
     eventGrid.on("cellEditing", editHandlers.cellEditing);
+    eventGrid.on("cellEditCancelled", editHandlers.cellEditCancelled);
     eventGrid.on("cellEdited", editHandlers.cellEdited);
   }
   return grid;

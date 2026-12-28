@@ -43,7 +43,7 @@ if TYPE_CHECKING:
 
 
 # Closed window identity: the wizard's fixed WPF title and root automation id.
-SOURCE_IMPORT_WINDOW_TITLES = frozenset({"从飞书 .base 文件导入"})
+SOURCE_IMPORT_WINDOW_TITLES = frozenset({"从飞书 .base 文件导入", "从文件新建数据表"})
 SOURCE_IMPORT_WINDOW_ID = "source-import-window"
 # Closed click surface: fixed wizard buttons plus the per-table selection
 # checkboxes (prefix-scoped to the observed fixture tables).

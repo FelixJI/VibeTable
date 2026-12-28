@@ -72,6 +72,28 @@ internal sealed class HostSessionFileBroker : IHostFileRequestHandler
         finally { _gate.Release(); }
     }
 
+    // Transfer a still-available picker grant to the wizard under a private
+    // handle. A concurrent existing-table import cannot reuse it, and the
+    // wizard cannot take a reserved grant or revoke someone else's transfer.
+    internal async Task<string> TakeSheetGrantAsync(string id, CancellationToken token)
+    {
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(token, _retired.Token);
+        await _gate.WaitAsync(linked.Token).ConfigureAwait(false);
+        try
+        {
+            Grant source = Available(id, write: false, runId: null);
+            var selected = source with { Id = "grant-" + Guid.NewGuid().ToString("N") };
+            _commitCurrent(() =>
+            {
+                linked.Token.ThrowIfCancellationRequested();
+                _grants.Add(selected.Id, selected);
+                _grants.Remove(id);
+            });
+            return selected.Id;
+        }
+        finally { _gate.Release(); }
+    }
+
     internal Task<JsonElement> DescribeAsync(string id, CancellationToken token)
         => HandleAsync("describe", JsonSerializer.SerializeToElement(new { grantId = id }), token);
 

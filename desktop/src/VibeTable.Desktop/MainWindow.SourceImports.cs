@@ -8,21 +8,21 @@ namespace VibeTable.Desktop;
 public partial class MainWindow
 {
     private Task<HostSourceImportOpenResult> OpenSourceImportAsync(
-        string provider, Action ensureCurrent, CancellationToken token)
+        HostSourceImportRequest source, Action ensureCurrent, CancellationToken token)
     {
-        if (provider != HostSourceImportRequestController.BaseFileProvider)
-            throw new ArgumentException("Unknown source import provider.", nameof(provider));
+        bool sheet = source.Provider == HostSourceImportRequestController.LocalSheetProvider;
+        if (sheet ? source.GrantId is null : source.Provider != HostSourceImportRequestController.BaseFileProvider)
+            throw new ArgumentException("Unknown source import provider.", nameof(source));
         ensureCurrent();
         HostProductRpcBinding binding = _runtime.CaptureHostProductRpcBinding()
             ?? throw new BackendUnavailableException("Source import workspace is unavailable.");
         using IHostSourceImportWizardSession session =
             binding.CreateSourceImportWizardSession(_workspaceSessionFilter, ensureCurrent);
-        // The wizard's single entry is the Host-owned .base file picker: no
-        // credentials exist on this path and no source text is ever typed.
-        // The window itself is the picker's explicit native owner.
         var window = new SourceImportWindow(
-            (owner, cancellation) => OpenFeishuBaseFileAsync(owner, cancellation),
-            session, DescribeSourceImportError, token, _appearance) { Owner = this };
+            sheet ? (_, cancellation) => binding.OpenSheetAsync(
+                _workspaceSessionFilter, source.GrantId!, cancellation) : OpenFeishuBaseFileAsync,
+            session, sheet ? LocalSheetSource.DescribeError : DescribeSourceImportError,
+            token, _appearance, sheet) { Owner = this };
         window.ShowDialog();
         return Task.FromResult(window.Result);
     }

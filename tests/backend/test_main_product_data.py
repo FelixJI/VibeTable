@@ -133,6 +133,7 @@ async def test_product_rpc_registration_is_closed_and_provider_neutral(
         "task.cancelExecution",
         "task.settleExport",
         "data.previewImport",
+        "data.readSheet",
         "data.applyImport",
         "data.export",
         "data.generateTemplate",

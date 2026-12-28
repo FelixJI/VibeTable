@@ -17,6 +17,7 @@ import type {
   ValidationRule,
 } from "@/contracts";
 import { createCalendarDateEditor, type CalendarDateEditor } from "./calendarDateEditor";
+import { createTextCellEditor, type TextCellEditor } from "./textCellEditor";
 
 /** Outcome of local validation for one cell value. */
 export interface LocalValidation {
@@ -227,7 +228,7 @@ export function parseValue(editor: Editor, raw: string): unknown {
  * wires up separately (Task 6 integration).
  */
 export function tabulatorEditor(editor: Editor, readOverrides: () => readonly WorkCalendarOverride[] | null = () => []): {
-  editor: string | CalendarDateEditor;
+  editor: string | CalendarDateEditor | TextCellEditor;
   editorParams?: Record<string, unknown>;
 } {
   switch (editor.kind) {
@@ -288,6 +289,6 @@ export function tabulatorEditor(editor: Editor, readOverrides: () => readonly Wo
       return { editor: "input" };
     case "text":
     default:
-      return { editor: editor.multiline ? "textarea" : "input" };
+      return { editor: createTextCellEditor(editor.multiline) };
   }
 }

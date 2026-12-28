@@ -32,6 +32,33 @@ public sealed class HostSourceImportRequestControllerTests
     }
 
     [TestMethod]
+    public async Task LocalSheetRequiresOnlyTheNativeGrantForThisWorkspace()
+    {
+        using var fixture = new Fixture();
+        await fixture.OpenAsync();
+        string grantId = "grant-" + Guid.NewGuid().ToString("N");
+        foreach (var invalid in new object[]
+        {
+            new { provider = "localSheet" },
+            new { provider = "localSheet", grantId = "" },
+            new { provider = "localSheet", grantId = @"C:\private.csv" },
+            new { provider = "localSheet", grantId, path = @"C:\private.csv" },
+            new { provider = "localSheet", grantId, rows = new[] { "value" } },
+            new { provider = "feishuBase", grantId },
+        })
+        {
+            await fixture.RequestAsync(JsonSerializer.Serialize(invalid));
+            Assert.AreEqual("SOURCE_IMPORT_BAD_PAYLOAD", fixture.Error);
+        }
+        Assert.AreEqual(0, fixture.Opens);
+        await fixture.RequestAsync(JsonSerializer.Serialize(new { provider = "localSheet", grantId }));
+        Assert.AreEqual(1, fixture.Opens);
+        Assert.AreEqual("localSheet", fixture.Provider);
+        Assert.AreEqual(grantId, fixture.GrantId);
+        Assert.IsFalse(fixture.Result.GetRawText().Contains(grantId, StringComparison.Ordinal));
+    }
+
+    [TestMethod]
     public async Task RetiredOnlineProvidersAreRejectedAndNeverMisroutedToFiles()
     {
         using var fixture = new Fixture();
@@ -123,6 +150,7 @@ public sealed class HostSourceImportRequestControllerTests
         public string? ErrorMessage { get; private set; }
         public int Opens { get; private set; }
         public string? Provider { get; private set; }
+        public string? GrantId { get; private set; }
         public Func<string, CancellationToken, Task<HostSourceImportOpenResult>> Action { get; set; }
             = (_, _) => Task.FromResult(new HostSourceImportOpenResult(false, "task-one"));
         public async Task OpenAsync()
@@ -153,12 +181,13 @@ public sealed class HostSourceImportRequestControllerTests
             return Controller.DispatchAsync(new RoutedWebRequest("sourceImport.open", Guid.NewGuid().ToString("N"),
                 document.RootElement.Clone(), "", scope));
         }
-        public Task<HostSourceImportOpenResult> OpenAsync(string provider, Action ensureCurrent, CancellationToken token)
+        public Task<HostSourceImportOpenResult> OpenAsync(HostSourceImportRequest source, Action ensureCurrent, CancellationToken token)
         {
             ensureCurrent();
             Opens++;
-            Provider = provider;
-            return Action(provider, token);
+            Provider = source.Provider;
+            GrantId = source.GrantId;
+            return Action(source.Provider, token);
         }
         public IWorkspaceRuntime Create(WorkspaceRegistryEntryV2 workspace, ulong epoch) => new Runtime(workspace.WorkspaceId, epoch);
         public void PostResponse(string type, string? requestId, object? payload)

@@ -647,6 +647,114 @@ describe("WorkspaceView", () => {
     expect(wrapper.find('[data-testid="import-target"]').exists()).toBe(false);
   });
 
+  it.each(["cancel", "success", "retire"])("previews a file in an empty workspace and handles %s", async (outcome) => {
+    const { bridge, posted, emit } = makeRecordingBridge();
+    setHostBridgeForTesting(bridge);
+    const { wrapper, rotate } = await mountImportsPage({ posted, emit });
+    useWorkspaceStore().setOpened([], {});
+    await flushPromises();
+
+    expect(wrapper.get('[data-testid="import-source-csv"]').attributes("disabled")).toBeUndefined();
+    expect(wrapper.get('[data-testid="import-source-xlsx"]').attributes("disabled")).toBeUndefined();
+    await wrapper.get('[data-testid="import-source-csv"]').trigger("click");
+    await flushPromises();
+    const picker = posted.find((item) => item.type === "data.importSourceRequested")!;
+    emit({
+      type: "data.importSourceRequested", requestId: picker.requestId,
+      payload: {
+        grantId: "grant-sheet", purpose: "import_source", direction: "read",
+        displayName: "交接.csv", sizeBytes: 48, mimeType: null, expiresAt: 1,
+      },
+    });
+    await flushPromises();
+    expect(posted.some((item) => item.type === "sourceImport.open")).toBe(false);
+    const create = wrapper.get('[data-testid="import-target-new"]');
+    await Promise.all([create.trigger("click"), create.trigger("click")]);
+    await flushPromises();
+    const opened = posted.filter((item) => item.type === "sourceImport.open");
+    expect(opened).toHaveLength(1);
+    expect(opened[0]!.payload).toEqual({ provider: "localSheet", grantId: "grant-sheet" });
+    expect(wrapper.get('[data-testid="import-source-csv"]').attributes("disabled")).toBeDefined();
+    expect(posted.some((item) => item.type === "task.create" || item.type === "table.selected")).toBe(false);
+    if (outcome === "retire") {
+      rotate();
+      await flushPromises();
+    }
+    posted.length = 0;
+    emit({
+      type: "sourceImport.open", requestId: opened[0]!.requestId,
+      payload: outcome === "cancel" ? { cancelled: true, taskId: null } : { cancelled: false, taskId: "sheet-1" },
+    });
+    await flushPromises();
+    const history = posted.filter((item) => item.type === "data.importHistory");
+    expect(history).toHaveLength(outcome === "success" ? 1 : 0);
+    if (outcome === "success") {
+      emit({ type: "data.importHistory", requestId: history[0]!.requestId, payload: { items: [] } });
+      await flushPromises();
+    }
+    expect(wrapper.find('[data-testid="import-target"]').exists()).toBe(false);
+    if (outcome === "cancel") {
+      expect(wrapper.get('[data-testid="import-source-csv"]').attributes("disabled")).toBeUndefined();
+    }
+  });
+
+  it.each(["empty", "unavailable", "in-flight", "retired"])(
+    "follows a confirmed source task when its first receipt read is %s", async firstRead => {
+      const { bridge, posted, emit } = makeRecordingBridge();
+      setHostBridgeForTesting(bridge);
+      const { wrapper, rotate } = await mountImportsPage({ posted, emit });
+      await wrapper.get('[data-testid="import-source-feishuBase"]').trigger("click");
+      await flushPromises();
+      const wizard = posted.find(item => item.type === "sourceImport.open")!;
+      const histories = () => posted.filter(item => item.type === "data.importHistory");
+      const opened = makeBaseImportHistoryPayload();
+      const jobId = opened.migrations[0]!.jobId;
+      const finished = (taskId: string) => emit({ type: "task.changed", payload: {
+        contractVersion: "2.0", topic: "task.changed", eventId: "terminal-" + taskId,
+        occurredAt: "2026-10-04T08:00:05Z", sequence: 9, taskType: "import",
+        taskId, state: "succeeded", progress: 1, cursor: null, error: null,
+      } });
+      emit({ type: "sourceImport.open", requestId: wizard.requestId, payload: { cancelled: false, taskId: jobId } });
+      await flushPromises();
+      expect(histories()).toHaveLength(1);
+      const first = histories()[0]!.requestId;
+      const empty = { type: "data.importHistory", requestId: first, payload: { items: [] } };
+      if (firstRead === "unavailable") {
+        emit({ type: "operation.failed", requestId: first, payload: {
+          code: "BACKEND_UNAVAILABLE", message: "receipt unavailable", operation: "data.importHistory",
+        } });
+      } else if (firstRead !== "in-flight") emit(empty);
+      await flushPromises();
+      if (firstRead === "unavailable") {
+        expect(wrapper.get('[data-testid="import-history-error"]').text()).toContain("BACKEND_UNAVAILABLE");
+      }
+      if (firstRead === "retired") {
+        rotate();
+        await flushPromises();
+      }
+      const before = histories().length;
+      finished("unrelated");
+      await flushPromises();
+      expect(histories()).toHaveLength(before);
+      finished(jobId);
+      await flushPromises();
+      if (firstRead === "retired") {
+        expect(histories()).toHaveLength(before);
+        return;
+      }
+      expect(histories()).toHaveLength(before + 1);
+      emit({ type: "data.importHistory", requestId: histories().at(-1)!.requestId, payload: opened });
+      if (firstRead === "in-flight") emit(empty);
+      await flushPromises();
+      expect(wrapper.get('[data-testid="source-import-row"]').attributes("data-state")).toBe("succeeded");
+      expect(wrapper.find('[data-testid="import-history-error"]').exists()).toBe(false);
+      finished(jobId);
+      await flushPromises();
+      expect(histories()).toHaveLength(before + 1);
+      expect(posted.filter(item => item.type === "sourceImport.open")).toHaveLength(1);
+    },
+  );
+
   it("opens the .base wizard exclusively and refreshes the unified history on success", async () => {
     const { bridge, posted, emit } = makeRecordingBridge();
     setHostBridgeForTesting(bridge);

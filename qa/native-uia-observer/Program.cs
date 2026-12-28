@@ -170,18 +170,18 @@ internal static class Program
         return 0;
     }
 
-    // Read-only QA for the .base source import wizard: actual native
+    // Read-only QA for the local source import wizard: actual native
     // bounds/state of the fixed WPF control surface and an onscreen
     // screenshot. No UIA InvokePattern, product messages or mutation.
     private static readonly string[] SourceImportExactIds =
     [
         "source-import-scroll", "source-file-button", "notice-acknowledge-checkbox", "preview-button",
-        "start-button", "cancel-button", "status-text", "report-text", "reverse-checkbox",
+        "start-button", "cancel-button", "status-text", "report-text", "reverse-checkbox", "sheet-rules",
     ];
     private static readonly string[] SourceImportPrefixes =
     [
         "table-select-", "table-target-", "table-policy-", "field-policy-", "field-snapshot-kind-",
-        "field-reverse-name-", "notice-",
+        "field-reverse-name-", "notice-", "sheet-cell-",
     ];
 
     private static int ObserveSourceImportWindow(string[] args)
