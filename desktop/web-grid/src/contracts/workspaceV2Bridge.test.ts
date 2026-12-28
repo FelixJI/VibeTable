@@ -36,7 +36,9 @@ const reply = {
 } as const;
 
 it("derives the closed public method type from the renderer-public manifest", () => {
-  expect(Object.keys(WORKSPACE_V2_PUBLIC_METHOD_SCOPES)).toHaveLength(60);
+  expect(Object.keys(WORKSPACE_V2_PUBLIC_METHOD_SCOPES)).toHaveLength(62);
+  expect(WORKSPACE_V2_PUBLIC_METHOD_SCOPES["fileHistory.previewFolders"]).toBe("workspace");
+  expect(WORKSPACE_V2_PUBLIC_METHOD_SCOPES["fileHistory.createFolders"]).toBe("workspace");
   expect(WORKSPACE_V2_PUBLIC_METHOD_SCOPES["fileHistory.previewMoves"]).toBe("workspace");
   expect(WORKSPACE_V2_PUBLIC_METHOD_SCOPES["fileHistory.pathChanges"]).toBe("workspace");
   expect(WORKSPACE_V2_PUBLIC_METHOD_SCOPES["fileHistory.rename"]).toBe("workspace");
@@ -46,6 +48,18 @@ it("derives the closed public method type from the renderer-public manifest", ()
     WorkspaceV2RpcMethod,
     "workspace.relink" | "replica.synchronize"
   >>().toEqualTypeOf<never>();
+});
+
+it("accepts only a bounded list of named folder outcomes", () => {
+  const target = { name: "HT-001", state: "available" };
+  const preview = (targets: unknown) => parseWorkspaceV2Reply({
+    ...reply, method: "fileHistory.previewFolders", result: { previewId: "p", missingParent: false, targets },
+  });
+  expect(preview([target])).toMatchObject({ ok: true, result: { targets: [target] } });
+  for (const invalid of [null, [], Array(501).fill(target), [{ ...target, state: "other" }],
+    [{ ...target, extra: null }], [{ ...target, name: "" }]]) {
+    expect(() => preview(invalid)).toThrow();
+  }
 });
 
 it("accepts only the requested move flags and a bounded target list", () => {

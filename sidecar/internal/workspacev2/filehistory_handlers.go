@@ -21,6 +21,8 @@ import (
 func (runtime *Runtime) registerFileHistoryHandlers() {
 	runtime.dispatcher.Register("fileHistory.pathChanges", protocolv2.WorkspaceScope, runtime.queryPathChanges)
 	runtime.dispatcher.Register("fileHistory.folders", protocolv2.WorkspaceScope, runtime.listFileFolders)
+	runtime.dispatcher.Register("fileHistory.previewFolders", protocolv2.WorkspaceScope, runtime.previewFolders)
+	runtime.dispatcher.Register("fileHistory.createFolders", protocolv2.WorkspaceScope, runtime.createFolders)
 	runtime.dispatcher.Register("fileHistory.previewMoves", protocolv2.WorkspaceScope, runtime.previewMoves)
 	runtime.dispatcher.Register("fileHistory.organize", protocolv2.WorkspaceScope, runtime.organizeFiles)
 	runtime.dispatcher.Register("fileHistory.rename", protocolv2.WorkspaceScope, runtime.renameFile)
@@ -578,6 +580,34 @@ func (runtime *Runtime) listFileFolders(_ context.Context, _ json.RawMessage, pa
 		return nil, errors.New("file_history.request_invalid")
 	}
 	return map[string]any{"folders": runtime.history.Folders()}, nil
+}
+
+func (runtime *Runtime) previewFolders(_ context.Context, wireRaw, paramsRaw json.RawMessage) (any, error) {
+	var params struct {
+		Folder *string  `json:"folder"`
+		Names  []string `json:"names"`
+	}
+	_, err := decodeStrict[contractsv2.WorkspaceWireScope](wireRaw)
+	if err != nil || jsonv2.Unmarshal(paramsRaw, &params, jsonv2.RejectUnknownMembers(true)) != nil || params.Folder == nil || len(params.Names) == 0 {
+		return nil, errors.New("file_history.request_invalid")
+	}
+	return runtime.history.PreviewFolders(*params.Folder, params.Names)
+}
+
+func (runtime *Runtime) createFolders(ctx context.Context, wireRaw, paramsRaw json.RawMessage) (any, error) {
+	var params struct {
+		Folder    *string  `json:"folder"`
+		Names     []string `json:"names"`
+		PreviewID string   `json:"previewId"`
+	}
+	_, err := decodeStrict[contractsv2.WorkspaceWireScope](wireRaw)
+	if err != nil || jsonv2.Unmarshal(paramsRaw, &params, jsonv2.RejectUnknownMembers(true)) != nil ||
+		params.Folder == nil || len(params.Names) == 0 || !validUUID(params.PreviewID) {
+		return nil, errors.New("file_history.request_invalid")
+	}
+	return runtime.applyFileOrganization(ctx, len(params.Names), func(ctx context.Context, token writecoordinator.Token) error {
+		return runtime.history.CreateFolders(ctx, token, params.PreviewID, *params.Folder, params.Names)
+	})
 }
 
 // Keep overrides out of the standalone rename source. An explicit null

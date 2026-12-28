@@ -360,9 +360,35 @@ async function batchRename(page, recorder, helpers, fixture, sources) {
   }
 }
 
+async function createSiblingFolders(page, recorder, fixture, helpers) {
+  const names = ["left", "right", "HT-003"];
+  const dialog = page.getByTestId("folder-dialog");
+  const submit = page.getByTestId("folder-submit");
+  const folders = async () => (await helpers.rawWorkspaceV2Request(page, "fileHistory.folders", {})).result.folders;
+  const listedBefore = await folders();
+  const diskBefore = await fs.readdir(fixture.files);
+  await page.getByTestId("file-folder-create").click();
+  await page.getByTestId("folder-mode").click();
+  await dialog.locator("textarea").fill([...names, "LEFT", "", "CON.txt"].join("\n"));
+  const preview = await helpers.replicaUiMethod(page, recorder, "fileHistory.previewFolders", () => submit.click());
+  recorder.check("folder review excludes duplicate, blank and invalid lines before any writes",
+    isDeepStrictEqual(preview.result.targets.map(row => row.name), names)
+      && preview.result.targets.every(row => row.state === "available")
+      && isDeepStrictEqual(await folders(), listedBefore)
+      && isDeepStrictEqual((await fs.readdir(fixture.files)).sort(), diskBefore.sort()));
+  const created = await helpers.replicaUiMethod(page, recorder, "fileHistory.createFolders", () => submit.click());
+  await dialog.waitFor({ state: "hidden", timeout: 30000 });
+  const listed = await folders();
+  const entries = await fs.readdir(fixture.files, { withFileTypes: true });
+  recorder.check("one folder list creates both destinations and an empty sibling on disk",
+    created.result.count === names.length && names.every(name =>
+      listed.includes(name) && entries.some(item => item.name === name && item.isDirectory())));
+}
+
 export async function runFileDocumentOperationsJourney(page, recorder, runtime, helpers) {
   const fixture = await workspace(page, recorder, runtime, helpers);
   const imported = await importFile(page, recorder, runtime, helpers, "identity-source.txt", "S41 original identity\n");
+  await createSiblingFolders(page, recorder, fixture, helpers);
   const fixtures = [{ relativePath: imported.relativePath, text: "S41 original identity\n" },
     ...Array.from({ length: 98 }, (_, index) => ({
       relativePath: `page-${String(index).padStart(3, "0")}.txt`, text: `S41 distinct content ${index}\n`,
@@ -372,10 +398,13 @@ export async function runFileDocumentOperationsJourney(page, recorder, runtime, 
   await closeWorkspace(page, recorder, helpers);
   // One batch while closed, then the normal startup watcher discovers all files.
   for (const item of fixtures.slice(1)) {
-    await fs.mkdir(path.dirname(path.join(fixture.files, item.relativePath)), { recursive: true });
-    await fs.writeFile(path.join(fixture.files, item.relativePath), item.text, "utf8");
+    await fs.writeFile(path.join(fixture.files, item.relativePath), item.text, { flag: "wx", encoding: "utf8" });
   }
   await reopen(page, recorder, helpers, fixture);
+  const folders = (await helpers.rawWorkspaceV2Request(page, "fileHistory.folders", {})).result.folders;
+  recorder.check("empty sibling and populated folders survive the same workspace reopen",
+    ["left", "right", "HT-003"].every(name => folders.includes(name))
+      && (await fs.readdir(path.join(fixture.files, "HT-003"))).length === 0);
   const all = await query(page, helpers);
   await page.locator('[data-testid^="document-row-"]').nth(99).waitFor({ state: "visible", timeout: 30000 });
   await page.waitForFunction(() => Object.values(window.__vibetableE2EBridgeDiagnostics?.pending ?? {})

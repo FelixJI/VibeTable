@@ -11,8 +11,8 @@
     },
     "methods": {
       "type": "array",
-      "minItems": 68,
-      "maxItems": 68,
+      "minItems": 70,
+      "maxItems": 70,
       "uniqueItems": true,
       "items": {
         "type": "object",

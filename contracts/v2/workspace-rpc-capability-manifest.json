@@ -408,6 +408,18 @@
       "scope": "workspace",
       "capabilityId": "file-history",
       "audience": "hostOnly"
+    },
+    {
+      "method": "fileHistory.previewFolders",
+      "scope": "workspace",
+      "capabilityId": "file-history",
+      "audience": "rendererPublic"
+    },
+    {
+      "method": "fileHistory.createFolders",
+      "scope": "workspace",
+      "capabilityId": "file-history",
+      "audience": "rendererPublic"
     }
   ]
 }

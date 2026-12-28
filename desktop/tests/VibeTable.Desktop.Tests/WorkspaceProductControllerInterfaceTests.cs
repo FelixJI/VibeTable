@@ -560,7 +560,7 @@ public sealed class WorkspaceProductControllerInterfaceTests
     private static string FileChangeResult(string method) => method switch
     {
         "fileHistory.applyPendingChange" => """{"changeId":"c-1","state":"applied","document":null}""",
-        "fileHistory.organize" or "fileHistory.rename" => """{"count":1}""",
+        "fileHistory.organize" or "fileHistory.rename" or "fileHistory.createFolders" => """{"count":1}""",
         _ => """{"revisionId":"33333333-3333-4333-8333-333333333333"}""",
     };
 
@@ -570,6 +570,7 @@ public sealed class WorkspaceProductControllerInterfaceTests
     [DataRow("fileHistory.activateLeaf", "activate")]
     [DataRow("fileHistory.unlink", "unlink")]
     [DataRow("fileHistory.organize", "organize")]
+    [DataRow("fileHistory.createFolders", "organize")]
     [DataRow("fileHistory.rename", "organize")]
     [DataRow("fileHistory.applyPendingChange", "pendingChange")]
     public async Task SuccessfulFileChangeForwardsNotifyTheDocumentList(
