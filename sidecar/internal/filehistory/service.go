@@ -578,176 +578,193 @@ func (service *Service) save(
 	}
 	provisional := request.Provisional ||
 		service.isProvisionalClaim(request.Token.ClaimID)
-	var (
-		result           SaveResult
-		pendingDocuments map[string]Document
-		pendingHead      CurrentHead
-		stateLocked      bool
-	)
-	receipt, err := service.coordinator.Write(
-		ctx,
-		request.Token,
-		func(ctx context.Context, intent writecoordinator.WriteIntent) error {
-			service.mu.Lock()
-			stateLocked = true
-
-			next := cloneDocuments(service.documents)
-			document, exists := next[request.DocumentID]
-			if request.CreateOnly && exists {
-				return ErrPathConflict
-			}
-			if !exists {
-				normalized, err := normalizePath(request.Path)
-				if err != nil {
-					return err
-				}
-				if request.ParentRevisionID != "" {
-					return ErrRevisionNotFound
-				}
-				document = Document{
-					ContractVersion:     contractVersion,
-					WorkspaceID:         request.Token.WorkspaceID,
-					DocumentID:          request.DocumentID,
-					RelativePath:        normalized,
-					Status:              DocumentActive,
-					TopologyRevision:    1,
-					NextRevisionOrdinal: 1,
-					NextFormalVersion:   1,
-					Revisions:           []Revision{},
-				}
-			} else {
-				if document.Status == DocumentDeleted {
-					return ErrDocumentDeleted
-				}
-				if err := requireExpected(document, request.ExpectedEffectiveRevision); err != nil {
-					return err
-				}
-				if request.Path != "" {
-					requestKey, keyErr := windowsPathKey(request.Path)
-					if keyErr != nil {
-						return keyErr
-					}
-					documentKey, keyErr := windowsPathKey(
-						document.RelativePath,
-					)
-					if keyErr != nil {
-						return keyErr
-					}
-					if requestKey != documentKey {
-						return ErrPathConflict
-					}
-				}
-			}
-			if err := pathAvailable(
-				next, document.DocumentID, document.RelativePath,
-			); err != nil {
-				return err
-			}
-
-			parentID := request.ParentRevisionID
-			if exists && parentID == "" {
-				parentID = document.EffectiveRevisionID
-			}
-			var parent *Revision
-			if parentID != "" {
-				found := revisionByID(document, parentID)
-				if found == nil {
-					return ErrRevisionNotFound
-				}
-				parent = found
-			}
-			contentID := contentObjectID(request.Content)
-			if parent != nil &&
-				parent.RevisionID == document.EffectiveRevisionID &&
-				parent.ContentHash == contentHash(request.Content) &&
-				request.Kind == RevisionAutosave {
-				result = SaveResult{
-					Document:         cloneDocument(document),
-					Revision:         *cloneRevision(parent),
-					Root:             service.root,
-					MutationRevision: intent.MutationRevision - 1,
-					NoOp:             true,
-				}
-				return errNoOp
-			}
-
-			revisionID, err := service.newID()
-			if err != nil || !validUUID(revisionID) {
-				if err == nil {
-					err = errors.New("invalid revision id")
-				}
-				return fmt.Errorf("create file revision id: %w", err)
-			}
-			if revisionByID(document, revisionID) != nil {
-				return errors.New("filehistory.revision_id_conflict")
-			}
-			revision := Revision{
-				ContractVersion: contractVersion,
-				RevisionID:      revisionID,
-				DocumentID:      document.DocumentID,
-				Kind:            request.Kind,
-				ObjectID:        contentID,
-				ContentHash:     contentHash(request.Content),
-				Size:            int64(len(request.Content)),
-				MimeType:        request.MimeType,
-				CreatedAt:       service.now().UTC(),
-				CreatedBy:       request.CreatedBy,
-				DeviceID:        request.DeviceID,
-				Comment:         optionalString(request.Comment),
-			}
-			if provisional {
-				localSequence, err := nextLocalSequence(next, request.DeviceID)
-				if err != nil {
-					return err
-				}
-				revision.LocalSequence = uint64Pointer(localSequence)
-			} else {
-				revision.RevisionOrdinal = document.NextRevisionOrdinal
-				document.NextRevisionOrdinal++
-			}
-			if parent != nil {
-				revision.ParentRevisionID = stringPointer(parent.RevisionID)
-			}
-			if request.Kind == RevisionFormal && !provisional {
-				revision.FormalVersion = uint64Pointer(
-					document.NextFormalVersion,
-				)
-				document.NextFormalVersion++
-			}
-			document.Revisions = append(document.Revisions, revision)
-			document.EffectiveRevisionID = revision.RevisionID
-			next[document.DocumentID] = document
-
-			head, err := service.commitTopology(ctx, intent, next, service.folders, &objectrepo.ObjectInput{Name: "content", Content: request.Content}, files)
-			if err != nil {
-				return err
-			}
-			pendingDocuments = next
-			pendingHead = head
-			result = SaveResult{
-				Document: cloneDocument(document),
-				Revision: revision,
-				Root:     head.Root,
-			}
-			return nil
-		},
-	)
-	if stateLocked {
-		defer service.mu.Unlock()
+	var result SaveResult
+	stage := func(next map[string]Document, intent writecoordinator.WriteIntent) ([]objectrepo.ObjectInput, error) {
+		var stageErr error
+		result, stageErr = service.stageSave(next, request, provisional, intent)
+		if stageErr != nil {
+			return nil, stageErr
+		}
+		return []objectrepo.ObjectInput{{Name: "content", Content: request.Content}}, nil
 	}
-	if errors.Is(err, errNoOp) {
+	head, err := service.publishSaves(ctx, request.Token, files, stage)
+	if err == errNoOp {
 		return result, nil
 	}
 	if err != nil {
 		return SaveResult{}, err
 	}
+	result.Root = head.Root
+	result.MutationRevision = head.MutationRevision
+	return result, nil
+}
+
+// Keep the prospective documents private until both head publication and
+// the coordinator's durable mutation have completed.
+func (service *Service) publishSaves(
+	ctx context.Context, token writecoordinator.Token, files publicationFiles,
+	stage func(map[string]Document, writecoordinator.WriteIntent) ([]objectrepo.ObjectInput, error),
+) (CurrentHead, error) {
+	var pendingDocuments map[string]Document
+	var pendingHead CurrentHead
+	var stateLocked bool
+	receipt, err := service.coordinator.Write(ctx, token, func(ctx context.Context, intent writecoordinator.WriteIntent) error {
+		service.mu.Lock()
+		stateLocked = true
+		next := cloneDocuments(service.documents)
+		objects, err := stage(next, intent)
+		if err != nil {
+			return err
+		}
+		head, err := service.commitTopology(ctx, intent, next, service.folders, objects, files)
+		if err != nil {
+			return err
+		}
+		pendingDocuments, pendingHead = next, head
+		return nil
+	})
+	if stateLocked {
+		defer service.mu.Unlock()
+	}
+	if err != nil {
+		return CurrentHead{}, err
+	}
 	service.documents = pendingDocuments
 	service.installHeadLocked(pendingHead)
-	result.MutationRevision = receipt.MutationRevision
 	if service.materializer != nil {
 		_ = service.materializer.Finalize(receipt.MutationRevision)
 	}
-	return result, nil
+	return pendingHead, nil
+}
+
+func (service *Service) stageSave(
+	next map[string]Document, request SaveRequest, provisional bool, intent writecoordinator.WriteIntent,
+) (SaveResult, error) {
+	document, exists := next[request.DocumentID]
+	if request.CreateOnly && exists {
+		return SaveResult{}, ErrPathConflict
+	}
+	if !exists {
+		normalized, err := normalizePath(request.Path)
+		if err != nil {
+			return SaveResult{}, err
+		}
+		if request.ParentRevisionID != "" {
+			return SaveResult{}, ErrRevisionNotFound
+		}
+		document = Document{
+			ContractVersion:     contractVersion,
+			WorkspaceID:         request.Token.WorkspaceID,
+			DocumentID:          request.DocumentID,
+			RelativePath:        normalized,
+			Status:              DocumentActive,
+			TopologyRevision:    1,
+			NextRevisionOrdinal: 1,
+			NextFormalVersion:   1,
+			Revisions:           []Revision{},
+		}
+	} else {
+		if document.Status == DocumentDeleted {
+			return SaveResult{}, ErrDocumentDeleted
+		}
+		if err := requireExpected(document, request.ExpectedEffectiveRevision); err != nil {
+			return SaveResult{}, err
+		}
+		if request.Path != "" {
+			requestKey, keyErr := windowsPathKey(request.Path)
+			if keyErr != nil {
+				return SaveResult{}, keyErr
+			}
+			documentKey, keyErr := windowsPathKey(
+				document.RelativePath,
+			)
+			if keyErr != nil {
+				return SaveResult{}, keyErr
+			}
+			if requestKey != documentKey {
+				return SaveResult{}, ErrPathConflict
+			}
+		}
+	}
+	if err := pathAvailable(
+		next, document.DocumentID, document.RelativePath,
+	); err != nil {
+		return SaveResult{}, err
+	}
+
+	parentID := request.ParentRevisionID
+	if exists && parentID == "" {
+		parentID = document.EffectiveRevisionID
+	}
+	var parent *Revision
+	if parentID != "" {
+		found := revisionByID(document, parentID)
+		if found == nil {
+			return SaveResult{}, ErrRevisionNotFound
+		}
+		parent = found
+	}
+	contentID := contentObjectID(request.Content)
+	if parent != nil &&
+		parent.RevisionID == document.EffectiveRevisionID &&
+		parent.ContentHash == contentHash(request.Content) &&
+		request.Kind == RevisionAutosave {
+		return SaveResult{
+			Document:         cloneDocument(document),
+			Revision:         *cloneRevision(parent),
+			Root:             service.root,
+			MutationRevision: intent.MutationRevision - 1,
+			NoOp:             true,
+		}, errNoOp
+	}
+
+	revisionID, err := service.newID()
+	if err != nil || !validUUID(revisionID) {
+		if err == nil {
+			err = errors.New("invalid revision id")
+		}
+		return SaveResult{}, fmt.Errorf("create file revision id: %w", err)
+	}
+	if revisionByID(document, revisionID) != nil {
+		return SaveResult{}, errors.New("filehistory.revision_id_conflict")
+	}
+	revision := Revision{
+		ContractVersion: contractVersion,
+		RevisionID:      revisionID,
+		DocumentID:      document.DocumentID,
+		Kind:            request.Kind,
+		ObjectID:        contentID,
+		ContentHash:     contentHash(request.Content),
+		Size:            int64(len(request.Content)),
+		MimeType:        request.MimeType,
+		CreatedAt:       service.now().UTC(),
+		CreatedBy:       request.CreatedBy,
+		DeviceID:        request.DeviceID,
+		Comment:         optionalString(request.Comment),
+	}
+	if provisional {
+		localSequence, err := nextLocalSequence(next, request.DeviceID)
+		if err != nil {
+			return SaveResult{}, err
+		}
+		revision.LocalSequence = uint64Pointer(localSequence)
+	} else {
+		revision.RevisionOrdinal = document.NextRevisionOrdinal
+		document.NextRevisionOrdinal++
+	}
+	if parent != nil {
+		revision.ParentRevisionID = stringPointer(parent.RevisionID)
+	}
+	if request.Kind == RevisionFormal && !provisional {
+		revision.FormalVersion = uint64Pointer(
+			document.NextFormalVersion,
+		)
+		document.NextFormalVersion++
+	}
+	document.Revisions = append(document.Revisions, revision)
+	document.EffectiveRevisionID = revision.RevisionID
+	next[document.DocumentID] = document
+	return SaveResult{Document: cloneDocument(document), Revision: revision}, nil
 }
 
 // AcceptProvisional serially assigns canonical ordinals (and Vn for
@@ -859,7 +876,7 @@ func (service *Service) AcceptPublishedProvisional(
 				}
 				return errNoOp
 			}
-			head, err := service.commit(ctx, intent, next, nil)
+			head, err := service.commit(ctx, intent, next)
 			if err != nil {
 				return err
 			}
@@ -1105,9 +1122,7 @@ func (service *Service) Restore(
 			document.Revisions = append(document.Revisions, revision)
 			document.EffectiveRevisionID = revision.RevisionID
 			next[document.DocumentID] = document
-			head, err := service.commit(
-				ctx, intent, next, nil,
-			)
+			head, err := service.commit(ctx, intent, next)
 			if err != nil {
 				return err
 			}
@@ -2081,9 +2096,8 @@ func (service *Service) commit(
 	ctx context.Context,
 	intent writecoordinator.WriteIntent,
 	documents map[string]Document,
-	object *objectrepo.ObjectInput,
 ) (CurrentHead, error) {
-	return service.commitTopology(ctx, intent, documents, service.folders, object, publicationFiles{mode: reconcileFiles})
+	return service.commitTopology(ctx, intent, documents, service.folders, nil, publicationFiles{mode: reconcileFiles})
 }
 
 type materializationMode int
@@ -2103,7 +2117,14 @@ type publicationFiles struct {
 	missingPath string
 }
 
-func (service *Service) commitTopology(ctx context.Context, intent writecoordinator.WriteIntent, documents map[string]Document, folders []string, object *objectrepo.ObjectInput, files publicationFiles) (CurrentHead, error) {
+func (service *Service) commitTopology(
+	ctx context.Context,
+	intent writecoordinator.WriteIntent,
+	documents map[string]Document,
+	folders []string,
+	objects []objectrepo.ObjectInput,
+	files publicationFiles,
+) (CurrentHead, error) {
 	if files.mode == confirmMissing {
 		if err := service.materializer.verifyMissing(files.missingPath); err != nil {
 			return CurrentHead{}, err
@@ -2151,6 +2172,7 @@ func (service *Service) commitTopology(ctx context.Context, intent writecoordina
 	}
 	request := objectrepo.CommitRequest{
 		Authority: authority,
+		Objects:   objects,
 		Manifests: []objectrepo.ManifestInput{{
 			Name: "filehistory-root",
 			Labels: map[string]string{
@@ -2160,8 +2182,8 @@ func (service *Service) commitTopology(ctx context.Context, intent writecoordina
 			Payload: raw,
 		}},
 	}
-	if object != nil {
-		request.Objects = []objectrepo.ObjectInput{*object}
+	if err := ctx.Err(); err != nil {
+		return CurrentHead{}, err
 	}
 	receipt, err := service.repository.Commit(ctx, request)
 	if err != nil {
@@ -2179,7 +2201,7 @@ func (service *Service) commitTopology(ctx context.Context, intent writecoordina
 	if !exists || root == "" {
 		return CurrentHead{}, errors.New("filehistory.root_missing")
 	}
-	if object != nil {
+	for _, object := range objects {
 		expected := contentObjectID(object.Content)
 		if receipt.Objects[object.Name] != expected {
 			return CurrentHead{}, errors.New(
@@ -2287,6 +2309,13 @@ func (service *Service) commitTopology(ctx context.Context, intent writecoordina
 	if files.observed != nil {
 		if err := files.observed.verifyPublication(service.materializer); err != nil {
 			return rollback(err)
+		}
+	}
+	// An observation has no working-file writes to undo. The repository may
+	// already contain objects, but they are unreachable until the head CAS.
+	if files.mode == observeFile {
+		if err := ctx.Err(); err != nil {
+			return CurrentHead{}, err
 		}
 	}
 	var head CurrentHead
