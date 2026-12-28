@@ -55,8 +55,11 @@ function describe(value: unknown, exact?: string): string {
 }
 
 watch(() => props.plan, () => { page.value = 0; });
-watch([page, () => props.plan], () => {
-  if (viewport.value) viewport.value.scrollTop = 0;
+watch([page, () => props.plan], ([current, plan], [previous, priorPlan]) => {
+  const list = viewport.value;
+  if (!list) return;
+  list.scrollTop = 0;
+  if (current !== previous && plan === priorPlan) list.focus();
 }, { flush: "post" });
 </script>
 

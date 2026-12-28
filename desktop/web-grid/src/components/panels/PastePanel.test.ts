@@ -194,16 +194,35 @@ describe("PastePanel", () => {
       summary: { updateRows: rows.length, insertRows: 0, skipRows: 0, errorCount: 0, warningCount: 0 },
     }));
     useUiStore().openPastePanel();
-    const wrapper = await openPanel();
+    // The transition stub wraps the modal card and breaks Naive UI's focus trap.
+    const wrapper = mount(PastePanel, { attachTo: document.body, global: { stubs: { transition: false } } });
+    await flushPromises();
     expect(bodyEl("paste-changes").text()).toContain("record-0");
     expect(bodyEl("paste-changes").text()).not.toContain("record-25");
     expect(bodyEl("paste-undo-hint").text()).toContain("无法");
+    const viewport = bodyEl("paste-changes").element.closest<HTMLElement>('[role="region"]')!;
+    viewport.scrollTop = 180;
+    const next = bodyEl("paste-next").element as HTMLElement;
+    next.focus();
+    expect(document.activeElement).toBe(next);
     await bodyEl("paste-next").trigger("click");
     expect(bodyEl("paste-changes").text()).toContain("record-25");
+    expect(document.activeElement).toBe(viewport);
+    expect(viewport.scrollTop).toBe(0);
+    viewport.scrollTop = 120;
+    (bodyEl("paste-previous").element as HTMLElement).focus();
+    await bodyEl("paste-previous").trigger("click");
+    expect(bodyEl("paste-changes").text()).toContain("record-0");
+    expect(document.activeElement).toBe(viewport);
+    expect(viewport.scrollTop).toBe(0);
+    await bodyEl("paste-next").trigger("click");
+    const cancel = bodyEl("paste-cancel").element as HTMLElement;
+    cancel.focus();
     paste.setPlan(makePlan({ rows: rows.slice(0, 1) }));
     await flushPromises();
     expect(bodyEl("paste-changes").text()).toContain("record-0");
     expect(bodyFind("paste-next")).toBeNull();
+    expect(document.activeElement).toBe(cancel);
     wrapper.unmount();
   });
 
