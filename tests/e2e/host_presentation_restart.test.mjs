@@ -4,6 +4,7 @@ import test from "node:test";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { JSDOM } from "../../desktop/web-grid/node_modules/jsdom/lib/api.js";
+import { drainCorrelatedQueryReloads } from "./table_query_readiness.mjs";
 
 // The packaged runner has a CLI entry point. Exercise its small async seam
 // without importing that entry point or starting a browser/Host.
@@ -73,6 +74,43 @@ function restartedWorkspaceHarness({ start = "home", switches }) {
     run: () => activateRestartedWorkspace(page, workspaceId),
   };
 }
+
+test("snapshot restore must own the table and finish its view and correlated query before moving on", async () => {
+  const dom = new JSDOM(`
+    <div class="table-row" data-table-id="orders"><button class="table-select" aria-current="page"></button></div>
+    <div data-testid="view-query-controls" aria-busy="true"></div>
+    <div class="tabulator-cell">150%</div>`);
+  const diagnostics = { workspaceSession: { sessionEpoch: 9 }, pending: {} };
+  dom.window.__vibetableE2EBridgeDiagnostics = diagnostics;
+  globalThis.window = dom.window;
+  globalThis.document = dom.window.document;
+  try {
+    const page = {
+      waitForFunction(check, expected) {
+        const ready = () => check(expected);
+        const row = document.querySelector(".table-row");
+        const controls = document.querySelector('[data-testid="view-query-controls"]');
+        assert.equal(ready(), false, "first cells precede saved view restoration");
+        diagnostics.workspaceSession.sessionEpoch = 8;
+        controls.setAttribute("aria-busy", "false");
+        assert.equal(ready(), false, "the previous workspace session is still visible");
+        diagnostics.workspaceSession.sessionEpoch = 9;
+        row.dataset.tableId = "other";
+        assert.equal(ready(), false, "a different active table cannot qualify");
+        row.dataset.tableId = "orders";
+        diagnostics.pending.reload = { requestType: "table.queryRequested" };
+        assert.equal(ready(), false, "the second read can outlive the visible cells");
+        delete diagnostics.pending.reload;
+        assert.equal(ready(), true);
+      },
+    };
+    await drainCorrelatedQueryReloads(page, { tableId: "orders", sessionEpoch: 9 });
+  } finally {
+    dom.window.close();
+    delete globalThis.document;
+    delete globalThis.window;
+  }
+});
 
 test("restarted workspace activation binds the UUID through the direct switch response", async () => {
   const switched = { result: { workspaceId: "11111111-1111-4111-8111-111111111111", sessionEpoch: 2, state: "openedWritable" } };

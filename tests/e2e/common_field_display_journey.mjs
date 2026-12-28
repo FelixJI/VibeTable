@@ -1,4 +1,5 @@
 import path from "node:path";
+import { drainCorrelatedQueryReloads } from "./table_query_readiness.mjs";
 
 /** Real WPF/WebView2 settings journey for the common field display families (scenario 45). */
 export async function runCommonFieldDisplayJourney(page, recorder, runtime, deps) {
@@ -189,15 +190,20 @@ export async function runCommonFieldDisplayJourney(page, recorder, runtime, deps
   await beginWritableWorkspaceBootstrapCapture(page, sourceEpoch); await advance.click();
   await page.locator(".snapshot-restore-modal").waitFor({ state: "hidden" });
   const restoredBootstrap = await waitForCapturedBridgeMessage(page, 60_000);
-  await page.getByTestId("nav-tables").click(); await selectTable(page, tableName); await waitTexts(progress, ["150%"]);
+  // Restoring the same workspace already reselects its table. Clicking it
+  // again is a manual refresh and can cancel the recovery query.
+  await page.getByTestId("nav-tables").click();
+  await page.getByTestId("table-summary").waitFor({ timeout: 30_000 });
+  await drainCorrelatedQueryReloads(page, { tableId, sessionEpoch: restoredBootstrap.payload.session.sessionEpoch });
+  await waitTexts(progress, ["150%"]);
   const snapshotDisplay = (await describe(progress)).payload.definition.display;
   recorder.check("real current-format snapshot restore recovers the original canonical display configuration and 1.5 raw value",
-    restoredBootstrap.payload.session.sessionEpoch > sourceEpoch
+    restoredBootstrap.payload.session.workspaceId === originalSession.workspaceId
+      && restoredBootstrap.payload.session.sessionEpoch > sourceEpoch
       && snapshotDisplay.progressStart === 1 && snapshotDisplay.progressTarget === 2
       && (await query()).payload.rows.some(row => row[progress.physicalName] === 1.5), { snapshotId, restoredBootstrap, snapshotDisplay });
   await page.screenshot({ path: path.join(runtime.evidenceDir, "45-common-field-display-restored.png"), fullPage: true });
   // Verify bare Lookup values before creating any alternative-view preset.
-  await selectTable(page, tableName);
   const lookupSourceName = "E2E Lookup 来源";
   const lookupSourceId = await createEmptyTable(page, lookupSourceName);
   const sourcePhone = await createV2Field(page, lookupSourceId, "电话", "text");
