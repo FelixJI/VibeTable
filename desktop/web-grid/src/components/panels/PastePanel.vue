@@ -33,6 +33,11 @@ const emit = defineEmits<{
 }>();
 
 const titleKey = computed(() => {
+  if (paste.origin === "transform") {
+    if (paste.phase === "applied") return "transform.result";
+    if (paste.phase === "error") return "transform.error";
+    return "transform.pending";
+  }
   if (paste.phase === "applied") return "paste.title.result";
   if (paste.phase === "error") return "paste.title.error";
   return "paste.title.preview";
