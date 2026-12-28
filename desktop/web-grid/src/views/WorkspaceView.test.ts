@@ -3640,6 +3640,49 @@ describe("WorkspaceView", () => {
     expect(posted.filter(item => item.type === "document.listRequested").at(-1)?.payload).not.toHaveProperty("query.recordScope");
   });
 
+  it("waits for the visible ID fields if the filtered source table reloads after its file summary", async () => {
+    const { wrapper, posted } = await mountOrdersForRefresh(false);
+    useWorkspaceSessionStore().configureCapabilities(["workspace.session.v2", "fileHistory.tree.v2"]);
+    const table = useTableStore();
+    const query = useViewQueryStore();
+    const columns: ColumnSchema[] = [
+      { name: "name", fieldId: "number", kind: "scalar", title: "合同编号", dataType: "text", editable: true, nullable: true },
+    ];
+    query.search = "东区";
+    query.visibleFields = ["name"];
+    const page = {
+      table: "orders", mode: "remote" as const, offset: 0, limit: 100, totalRows: 5, filteredRows: 4,
+      columns, rows: [{ rowKey: "A", name: "东区-001" }],
+      revision: { databaseSessionId: "pocketbase", schemaRevision: "schema_0001", dataRevision: 11 },
+      querySnapshot: { snapshotId: "q", digest: "d", databaseId: "db", table: "orders",
+        schemaRevision: "schema_0001", dataRevision: 11, normalizedQuery: { keyword: "东区" } },
+    };
+    table.setDatasetReady(page);
+    await flushPromises();
+    await wrapper.get('[data-testid="table-result-files"]').trigger("click");
+    await flushPromises();
+    // Realtime data-only reconciliation clears the table schema until the
+    // correlated query answers. The refreshed file summary may arrive first.
+    table.reset({ preserveEditSchema: true });
+    table.beginLoad();
+    setFilePageWithMissingRecord("doc-1");
+    await flushPromises();
+    const match = () => wrapper.get('[data-testid="file-record-match"]');
+    expect(match().attributes("disabled")).toBeDefined();
+    expect(wrapper.get('[data-testid="file-record-gaps"]').attributes("disabled")).toBeDefined();
+    expect(document.querySelector('[data-testid="match-problem"]')).toBeNull();
+    table.setDatasetReady({ ...page, revision: { ...page.revision, dataRevision: 12 },
+      querySnapshot: { ...page.querySnapshot, dataRevision: 12 } });
+    await flushPromises();
+    expect(match().attributes("disabled")).toBeUndefined();
+    expect(wrapper.get('[data-testid="file-record-gaps"]').attributes("disabled")).toBeUndefined();
+    const before = posted.filter(item => item.type === "schema.getTable").length;
+    await match().trigger("click");
+    await flushPromises();
+    expect(posted.filter(item => item.type === "schema.getTable")).toHaveLength(before + 1);
+    expect(document.querySelector('[data-testid="match-problem"]')).toBeNull();
+  });
+
   it.each(["edit", "relation path", "relation id", "unchanged"])(
     "only reuses a current result window on return from files (%s)", async scenario => {
       const { wrapper, posted, emit, columns } = await mountOrdersForRefresh(false);

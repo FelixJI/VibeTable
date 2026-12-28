@@ -352,18 +352,7 @@ func historyRestoreProductFixture(
 		WorkspaceID: capabilities.WorkspaceID, SessionEpoch: capabilities.SessionEpoch,
 		FenceEpoch: capabilities.FenceEpoch, ClaimID: capabilities.ClaimID,
 	},
-		append([]productrpc.Registration{
-			unrelatedContentRegistration(t, "contentProfile.commit"),
-			unrelatedContentRegistration(t, "contentProfile.delete"),
-			unrelatedContentRegistration(t, "contentProfile.load"),
-			unrelatedContentRegistration(t, "materialGroup.commit"),
-			unrelatedContentRegistration(t, "materialGroup.delete"),
-			unrelatedContentRegistration(t, "materialGroup.listByDocument"),
-			unrelatedContentRegistration(t, "recordDocumentLink.commit"),
-			unrelatedContentRegistration(t, "recordDocumentLink.delete"),
-			unrelatedContentRegistration(t, "recordDocumentLink.list"),
-			unrelatedContentRegistration(t, "recordDocumentLink.listByDocument"),
-			unrelatedContentRegistration(t, "recordDocumentLink.repair"),
+		append(withUnrelatedContent(t,
 			unrelatedPluginCatalogRegistration(t, "plugin.listCatalog"),
 			unrelatedPluginCatalogRegistration(t, "plugin.listAudit"),
 			unrelatedPluginCatalogRegistration(t, "plugin.listAuditPage"),
@@ -420,7 +409,7 @@ func historyRestoreProductFixture(
 			queryCursorFetchRegistration(unrelatedQueryCursorMustNotRun{t: t}),
 			querySelectionOpenRegistration(unrelatedSelectionMustNotRun{t: t}),
 			workCalendarReadRegistration(nil), workCalendarCommitRegistration(nil),
-		}, append(unrelatedSchemaFieldChangeRegistrations(t),
+		), append(unrelatedSchemaFieldChangeRegistrations(t),
 			append(unrelatedFormulaProductRegistrations(t), unrelatedRelationWriteRegistrations(t)...)...)...)...)
 	if err != nil {
 		t.Fatal(err)

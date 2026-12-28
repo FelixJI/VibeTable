@@ -1,0 +1,180 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { flushPromises, mount, type VueWrapper } from "@vue/test-utils";
+import { createPinia, setActivePinia } from "pinia";
+import { NSelect } from "naive-ui";
+import type { DocumentMatchItem } from "@/contracts/documentMatches";
+import { matchFields } from "@/content/documentMatches";
+import { setHostBridgeForTesting, useHostBridge } from "@/services/bridgeContext";
+import DocumentMatchDialog from "./DocumentMatchDialog.vue";
+
+const raw = JSON.parse(readFileSync(resolve(import.meta.dirname,
+  "../../../../../contracts/schema-v2/fixtures/field-definition.json"), "utf8"));
+function field(id: string, type = "text") {
+  return { ...raw, logicalType: type, displayName: id, identity: { ...raw.identity, fieldId: id } };
+}
+const schema = {
+  contract: "vibetable.schema.v2", tableId: "orders", displayName: "订单", schemaRevision: "s",
+  kind: "base", dataRevision: 4, archivePolicy: { mode: "none", fieldId: null, archivedValue: null },
+  fields: [field("hidden"), field("body", "editor"), field("number"), field("batch")], capabilities: [],
+};
+const source = {
+  title: "订单", workspaceScope: "workspace:3", fields: [],
+  scope: { tableId: "orders", keyword: "2026", filters: [{ field: "amount", operator: "eq" as const, value: 0 }] },
+};
+function candidate(n: number): DocumentMatchItem {
+  return {
+    recordId: "row-" + n, key: "HT-" + n, state: "ready",
+    document: {
+      documentId: "doc-" + n, revisionId: "rev-" + n, revisionOrdinal: 3,
+      formalVersion: 2, localSequence: null, relativePath: "签收/HT-" + n + ".txt", pinnable: true,
+    },
+  };
+}
+
+const ready = (n: number) => Array.from({ length: n }, (_, i) => candidate(i + 1));
+const summary = { matchedRecords: 2, linkedRecords: 0, documentCount: 0, version: "scope-1" };
+function result(items = ready(2)) {
+  return { tableId: "orders", fieldId: "number", recordVersion: summary.version, fileVersion: "head-1",
+    activeDocuments: items.length, items };
+}
+function pendingResponse() {
+  let resolve!: (value: unknown) => void;
+  const promise = new Promise<unknown>(done => { resolve = done; });
+  return { promise, resolve };
+}
+
+const confirmReceipt = { status: "applied", applied: 1, changeSetId: "set-1", emittedEvents: ["event"] };
+const get = (id: string) => document.querySelector<HTMLElement>(`[data-testid="${id}"]`)!;
+const click = async (id: string) => { get(id).click(); await flushPromises(); };
+let wrapper: VueWrapper;
+
+function render(count = 2, fieldIds = ["number", "body"]) {
+  const mounted = mount(DocumentMatchDialog, {
+    attachTo: document.body, props: { source, summary: { ...summary, matchedRecords: count }, fieldIds },
+    global: { stubs: { transition: false } },
+  });
+  wrapper = mounted;
+  return mounted;
+}
+
+describe("matching originals from filtered records", () => {
+  beforeEach(() => setActivePinia(createPinia()));
+  afterEach(() => {
+    wrapper?.unmount();
+    vi.restoreAllMocks();
+    setHostBridgeForTesting(null);
+    document.body.replaceChildren();
+  });
+
+  it("intersects visible IDs with active logical text, excluding editor lookalikes", () => {
+    expect(matchFields(schema, "orders", ["batch", "body", "number"]).map(item => item.value))
+      .toEqual(["batch", "number"]);
+  });
+
+  it("never writes on preview, page selection, review or cancellation", async () => {
+    const items: DocumentMatchItem[] = [...ready(2), {
+      recordId: "r3", key: "HT-3", state: "multipleFiles", fileCount: 2, examplePaths: ["a/HT-3.pdf", "b/HT-3.pdf"],
+    }, { recordId: "r4", key: "HT-4", state: "missing" }];
+    const request = vi.spyOn(useHostBridge(), "request").mockResolvedValueOnce(schema).mockResolvedValueOnce(result(items));
+    render(items.length);
+    await flushPromises();
+    expect(request).toHaveBeenCalledWith("recordDocumentLink.previewMatches", {
+      recordScope: source.scope, fieldId: "number", recordVersion: summary.version,
+    });
+    expect(document.querySelectorAll('[data-testid="match-select"]')).toHaveLength(2);
+    expect(get("match-review").hasAttribute("disabled")).toBe(true);
+    expect(get("document-match").textContent).toContain("b/HT-3.pdf");
+    await click("match-select-page");
+    await click("match-review");
+    expect(document.querySelectorAll('[data-testid="match-row"]')).toHaveLength(2);
+    expect(get("document-match").textContent).toContain("V2");
+    await click("match-back");
+    await click("match-close");
+    expect(wrapper.emitted("close")).toHaveLength(1);
+    expect(request).toHaveBeenCalledTimes(2);
+  });
+
+  it("sends only checked identities once and accepts an in-flight notification before the receipt", async () => {
+    const gate = pendingResponse();
+    const request = vi.spyOn(useHostBridge(), "request").mockResolvedValueOnce(schema)
+      .mockResolvedValueOnce(result()).mockReturnValueOnce(gate.promise);
+    const modal = render();
+    await flushPromises();
+    modal.findAllComponents(NSelect)[2]!.vm.$emit("update:value", "pinned");
+    await click("match-select");
+    await click("match-review");
+    get("match-confirm").click();
+    get("match-confirm").click();
+    await modal.setProps({ summary: null });
+    expect(request).toHaveBeenCalledTimes(3);
+    expect(request).toHaveBeenLastCalledWith("recordDocumentLink.applyMatches", {
+      preview: { recordScope: source.scope, fieldId: "number", recordVersion: "scope-1" },
+      items: [{ recordId: "row-1", documentId: "doc-1", revisionId: "rev-1" }],
+      fileVersion: "head-1", versionMode: "pinned", role: "source", idempotencyKey: expect.any(String),
+    });
+    gate.resolve(confirmReceipt);
+    await flushPromises();
+    expect(get("match-done").textContent).toContain("1 条记录");
+    expect(modal.emitted("settled")).toHaveLength(1);
+  });
+
+  it.each([
+    ["partial", { ...confirmReceipt, applied: 2 }, "无法确认"],
+    ["missing", null, "无法确认"],
+    ["stale", { error: { code: "record_document_link.match_stale", message: "stale" } }, "可能已变化"],
+    ["unreadable", { error: { code: "record_document_link.document_lookup_failed", message: "missing" } }, "整批未写入"],
+  ] as const)("retires the entire choice after %s without blind retry", async (_name, response, message) => {
+    const request = vi.spyOn(useHostBridge(), "request").mockResolvedValueOnce(schema)
+      .mockResolvedValueOnce(result()).mockResolvedValueOnce(response);
+    render();
+    await flushPromises();
+    await click("match-select");
+    await click("match-review");
+    await click("match-confirm");
+    expect(get("match-problem").textContent).toContain(message);
+    expect(get("match-confirm")).toBeNull();
+    expect(get("match-done")).toBeNull();
+    expect(request).toHaveBeenCalledTimes(3);
+  });
+
+  it("retires a pending response when visibility changes", async () => {
+    const gate = pendingResponse();
+    vi.spyOn(useHostBridge(), "request").mockResolvedValueOnce(schema).mockReturnValueOnce(gate.promise);
+    const modal = render();
+    await flushPromises();
+    await modal.setProps({ fieldIds: ["body"] });
+    gate.resolve(result());
+    await flushPromises();
+    expect(get("match-problem").textContent).toContain("可能已变化");
+    expect(get("match-select")).toBeNull();
+  });
+
+  it("never offers the first page of an incomplete response", async () => {
+    vi.spyOn(useHostBridge(), "request").mockResolvedValueOnce(schema).mockResolvedValueOnce(result());
+    render(52);
+    await flushPromises();
+    expect(get("match-problem")).not.toBeNull();
+    expect(get("match-select")).toBeNull();
+  });
+
+  it("keeps selections across pages, enforces 100 and releases capacity on deselect", async () => {
+    vi.spyOn(useHostBridge(), "request").mockResolvedValueOnce(schema).mockResolvedValueOnce(result(ready(101)));
+    render(101);
+    await flushPromises();
+    await click("match-select-page");
+    await click("match-next");
+    await click("match-select-page");
+    await click("match-next");
+    expect(get("match-select").hasAttribute("disabled")).toBe(true);
+    expect(get("match-select-page").hasAttribute("disabled")).toBe(true);
+    await click("match-previous");
+    await click("match-select");
+    await click("match-next");
+    expect(get("match-select").hasAttribute("disabled")).toBe(false);
+    await click("match-select");
+    await click("match-review");
+    expect(get("match-review-summary").textContent).toContain("100");
+  });
+});

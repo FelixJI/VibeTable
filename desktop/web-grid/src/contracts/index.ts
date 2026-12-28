@@ -31,6 +31,9 @@ import type {
 } from "./relationsLookup";
 import type { FileDocumentQuery } from "./fileDocumentQuery";
 import type {
+  ApplyDocumentMatchesRequest, DocumentMatchPreview, DocumentMatchReceipt, DocumentMatchRequest,
+} from "./documentMatches";
+import type {
   ContentProfileCommitRequest,
   ContentProfileDeleteRequest,
   ContentProfileDeleteResult,
@@ -1546,6 +1549,8 @@ export type WebMessageType =
   | "contentProfile.delete"
   | "recordDocumentLink.list"
   | "recordDocumentLink.listByDocument"
+  | "recordDocumentLink.previewMatches"
+  | "recordDocumentLink.applyMatches"
   | "recordDocumentLink.commit"
   | "recordDocumentLink.repair"
   | "recordDocumentLink.delete"
@@ -1712,6 +1717,8 @@ export type HostMessageType =
   | "contentProfile.delete"
   | "recordDocumentLink.list"
   | "recordDocumentLink.listByDocument"
+  | "recordDocumentLink.previewMatches"
+  | "recordDocumentLink.applyMatches"
   | "recordDocumentLink.commit"
   | "recordDocumentLink.repair"
   | "recordDocumentLink.delete"
@@ -2056,6 +2063,8 @@ export interface HostPayloadMap {
   "contentProfile.delete": ContentProfileDeleteResult;
   "recordDocumentLink.list": RecordDocumentLinkListResult;
   "recordDocumentLink.listByDocument": RecordDocumentLinkByDocumentResult;
+  "recordDocumentLink.previewMatches": DocumentMatchPreview;
+  "recordDocumentLink.applyMatches": DocumentMatchReceipt;
   "recordDocumentLink.commit": RecordDocumentLinkSnapshot;
   "recordDocumentLink.repair": RecordDocumentLinkSnapshot;
   "recordDocumentLink.delete": RecordDocumentLinkDeleteResult;
@@ -2179,6 +2188,8 @@ export interface WebPayloadMap {
   "contentProfile.delete": ContentProfileDeleteRequest;
   "recordDocumentLink.list": RecordDocumentLinkListRequest;
   "recordDocumentLink.listByDocument": RecordDocumentLinkByDocumentRequest;
+  "recordDocumentLink.previewMatches": DocumentMatchRequest;
+  "recordDocumentLink.applyMatches": ApplyDocumentMatchesRequest;
   "recordDocumentLink.commit": RecordDocumentLinkCommitRequest;
   "recordDocumentLink.repair": RecordDocumentLinkRepairRequest;
   "recordDocumentLink.delete": RecordDocumentLinkDeleteRequest;

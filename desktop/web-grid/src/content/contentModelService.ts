@@ -17,6 +17,7 @@ import type {
 } from "@/contracts/generated/workbench";
 import type { DocumentBridgeEntry, DocumentListLoadedPayload, FileRevisionV2, MutationReceipt, RecordPin } from "@/contracts";
 import type { DocumentEntry } from "@/contracts/documentListPage";
+import type { ApplyDocumentMatchesRequest, DocumentMatchRequest } from "@/contracts/documentMatches";
 import type { FileDocumentQuery } from "@/contracts/workspaceV2Bridge";
 import { requestWorkspaceV2UiAction } from "@/services/workspaceV2UiPort";
 import { t } from "@/i18n";
@@ -253,6 +254,14 @@ export function useContentModelService() {
       if (hasFollowMimeMismatch(document, link.revisionId)) throw new FollowMimeMismatchError(document);
       await openVersion(document.entryHandle, documentId, revisionId, link.revisionId == null);
       return document;
+    },
+    previewMatches(request: DocumentMatchRequest) {
+      return checked(bridge.request("recordDocumentLink.previewMatches", request));
+    },
+    applyMatches(request: Omit<ApplyDocumentMatchesRequest, "idempotencyKey">) {
+      return checked(bridge.request("recordDocumentLink.applyMatches", {
+        ...request, idempotencyKey: crypto.randomUUID(),
+      }));
     },
     commitLink(
       link: RecordDocumentLink,

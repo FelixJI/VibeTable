@@ -84,6 +84,11 @@ type FileDocumentSummary struct {
 	Status                     DocumentStatus `json:"status"`
 }
 
+// CanPinRevision uses the same media type and path rules as a new direct link.
+func (summary FileDocumentSummary) CanPinRevision() bool {
+	return canPinRevision(summary.RelativePath, summary.MimeType)
+}
+
 type DocumentQueryResult struct {
 	RecordSummary    *RecordDocumentSummary `json:"recordSummary,omitempty"`
 	Documents        []FileDocumentSummary  `json:"documents"`

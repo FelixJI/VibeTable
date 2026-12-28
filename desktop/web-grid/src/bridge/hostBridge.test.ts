@@ -2227,6 +2227,29 @@ describe("HostBridge", () => {
     },
   );
 
+  it("routes matching preview and confirmation separately through the product bridge", async () => {
+    const bridge = createHostBridge({ webview });
+    bridge.start();
+    try {
+      const preview = {
+        recordScope: { tableId: "orders", keyword: "", filters: [] }, fieldId: "number", recordVersion: "r1",
+      };
+      const read = bridge.requestWithHandle("recordDocumentLink.previewMatches", preview);
+      const batch = {
+        preview, fileVersion: "files1", versionMode: "follow", role: "source", idempotencyKey: "batch-1",
+        items: [{ recordId: "row", documentId: "doc", revisionId: "rev" }],
+      } as const;
+      const write = bridge.requestWithHandle("recordDocumentLink.applyMatches", batch);
+      const receipt = { status: "applied", applied: 1, changeSetId: "set-1", emittedEvents: ["event"] };
+      const readResult = { tableId: "orders", fieldId: "number", recordVersion: "r1",
+        fileVersion: "files1", activeDocuments: 1, items: [] };
+      webview.emit({ type: "recordDocumentLink.applyMatches", requestId: write.requestId, payload: receipt });
+      webview.emit({ type: "recordDocumentLink.previewMatches", requestId: read.requestId, payload: readResult });
+      await expect(Promise.all([read.promise, write.promise])).resolves.toEqual([readResult, receipt]);
+      expect(webview.postMessage).toHaveBeenCalledTimes(2);
+    } finally { bridge.stop(); }
+  });
+
   it("keeps the native source wizard pending and correlates only its safe result", async () => {
     vi.useFakeTimers();
     const bridge = createHostBridge({ webview, timeoutMs: 1000, generateRequestId: () => "source-open" });

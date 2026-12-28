@@ -217,6 +217,25 @@ func TestGenericContentWritesAreRetiredWhileMetadataReadsRemain(t *testing.T) {
 	}
 }
 
+func withUnrelatedContent(t *testing.T, registrations ...productrpc.Registration) []productrpc.Registration {
+	t.Helper()
+	return append([]productrpc.Registration{
+		unrelatedContentRegistration(t, "contentProfile.commit"),
+		unrelatedContentRegistration(t, "contentProfile.delete"),
+		unrelatedContentRegistration(t, "contentProfile.load"),
+		unrelatedContentRegistration(t, "materialGroup.commit"),
+		unrelatedContentRegistration(t, "materialGroup.delete"),
+		unrelatedContentRegistration(t, "materialGroup.listByDocument"),
+		unrelatedContentRegistration(t, "recordDocumentLink.commit"),
+		unrelatedContentRegistration(t, "recordDocumentLink.delete"),
+		unrelatedContentRegistration(t, "recordDocumentLink.list"),
+		unrelatedContentRegistration(t, "recordDocumentLink.listByDocument"),
+		unrelatedContentRegistration(t, "recordDocumentLink.repair"),
+		unrelatedContentRegistration(t, "recordDocumentLink.previewMatches"),
+		unrelatedContentRegistration(t, "recordDocumentLink.applyMatches"),
+	}, registrations...)
+}
+
 func unrelatedContentRegistration(t *testing.T, method string) productrpc.Registration {
 	t.Helper()
 	registration := contentMetadataRegistration(method, nil)

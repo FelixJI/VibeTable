@@ -46,6 +46,7 @@ public sealed class ProductDataRpcRegistryTests
             "contentProfile.load", "contentProfile.commit", "contentProfile.delete",
             "recordDocumentLink.list", "recordDocumentLink.listByDocument", "recordDocumentLink.commit",
             "recordDocumentLink.repair", "recordDocumentLink.delete",
+            "recordDocumentLink.previewMatches", "recordDocumentLink.applyMatches",
             "materialGroup.listByDocument", "materialGroup.commit", "materialGroup.delete",
             "mutation.preview", "mutation.apply",
             "data.previewImport", "data.applyImport", "data.export", "data.importHistory",
@@ -68,6 +69,48 @@ public sealed class ProductDataRpcRegistryTests
             Assert.IsTrue(ProductDataRpcRegistry.TryGet(type, out var endpoint), type);
             Assert.AreEqual(type, endpoint.Type);
         }
+    }
+
+    private const string DocumentMatchBatch = """
+        {"preview":{"recordScope":{"tableId":"orders","keyword":"","filters":[]},"fieldId":"fld_code","recordVersion":"r1"},"fileVersion":"v1","role":"source","versionMode":"follow","items":[{"recordId":"r","documentId":"d","revisionId":"v"}],"idempotencyKey":"match"}
+        """;
+
+    [TestMethod]
+    public void DocumentMatchingKeepsTheQueryAndLimitsTheProtectedWriteToDistinctRows()
+    {
+        Assert.IsTrue(ProductDataRpcRegistry.TryGet("recordDocumentLink.previewMatches", out var read));
+        Assert.IsTrue(ProductDataRpcRegistry.TryGet("recordDocumentLink.applyMatches", out var write));
+        Assert.IsFalse(read.MutatesWorkspace);
+        Assert.IsNull(read.ProtectionPolicy);
+        Assert.IsTrue(write.MutatesWorkspace);
+        JsonElement original = JsonSerializer.Deserialize<JsonElement>(DocumentMatchBatch);
+        Assert.IsTrue(read.IsValidPayload(original.GetProperty("preview")));
+        Assert.IsTrue(write.IsValidPayload(original));
+        foreach (string invalid in new[]
+        {
+            DocumentMatchBatch.Replace("\"filters\":[]", "\"filters\":{}"),
+            DocumentMatchBatch.Replace("\"filters\":[]", "\"filters\":[],\"tableId\":\"other\""),
+            DocumentMatchBatch.Replace("\"keyword\":\"\"", "\"keyword\":null"),
+            DocumentMatchBatch.Replace("\"fieldId\"", "\"physicalName\""),
+            DocumentMatchBatch.Replace("\"source\"", "\"custom\""),
+            DocumentMatchBatch.Replace("\"follow\"", "\"latest\""),
+            DocumentMatchBatch.Replace("\"revisionId\":\"v\"", "\"revisionId\":\"\""),
+        })
+        {
+            Assert.IsFalse(write.IsValidPayload(JsonSerializer.Deserialize<JsonElement>(invalid)));
+        }
+
+        JsonElement Batch(int count, bool repeat = false)
+        {
+            var payload = JsonNode.Parse(DocumentMatchBatch)!.AsObject();
+            payload["items"] = JsonSerializer.SerializeToNode(Enumerable.Range(0, count)
+                .Select(i => new { recordId = repeat ? "r" : $"r{i}", documentId = $"d{i}", revisionId = $"v{i}" }));
+            return JsonSerializer.SerializeToElement(payload);
+        }
+        Assert.IsFalse(write.IsValidPayload(Batch(0)));
+        Assert.IsFalse(write.IsValidPayload(Batch(2, repeat: true)));
+        Assert.IsTrue(write.IsValidPayload(Batch(100)));
+        Assert.IsFalse(write.IsValidPayload(Batch(101)));
     }
 
     [TestMethod]
@@ -394,6 +437,7 @@ public sealed class ProductDataRpcRegistryTests
             ("contentProfile.delete", JsonDocument.Parse(
                 """{"tableId":"tbl_orders","expectedRevision":"rev-1","idempotencyKey":"op-2"}""")
                 .RootElement.Clone(), true, null),
+            ("recordDocumentLink.applyMatches", JsonSerializer.Deserialize<JsonElement>(DocumentMatchBatch), true, null),
             ("recordDocumentLink.commit", JsonDocument.Parse(
                 """{"link":{},"expectedRevision":null,"idempotencyKey":"op-3"}""")
                 .RootElement.Clone(), true, null),

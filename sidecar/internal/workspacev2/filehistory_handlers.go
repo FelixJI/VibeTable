@@ -3,7 +3,6 @@ package workspacev2
 import (
 	"context"
 	"encoding/json"
-	"encoding/json/jsontext"
 	jsonv2 "encoding/json/v2"
 	"errors"
 	"os"
@@ -388,33 +387,6 @@ func (runtime *Runtime) queryFileDocuments(
 	})
 }
 
-type recordDocumentScope struct {
-	TableID string                    `json:"tableId"`
-	Keyword *string                   `json:"keyword"`
-	Filters *[]query.FilterExpression `json:"filters"`
-}
-
-func decodeRecordScope(raw json.RawMessage) (recordDocumentScope, error) {
-	var scope recordDocumentScope
-	// TableQuery uses json.Number. Keep the same literal for a filter value
-	// (including in a list) while retaining strict v2 object decoding.
-	numbers := jsonv2.UnmarshalFromFunc(func(dec *jsontext.Decoder, v *any) error {
-		if dec.PeekKind() != '0' {
-			return errors.ErrUnsupported
-		}
-		value, err := dec.ReadValue()
-		if err == nil {
-			*v = json.Number(value)
-		}
-		return err
-	})
-	if jsonv2.Unmarshal(raw, &scope, jsonv2.RejectUnknownMembers(true), jsonv2.WithUnmarshalers(numbers)) != nil ||
-		scope.TableID == "" || scope.Keyword == nil || scope.Filters == nil {
-		return recordDocumentScope{}, filehistory.ErrDocumentQueryInvalid
-	}
-	return scope, nil
-}
-
 func (runtime *Runtime) queryRecordDocuments(
 	ctx context.Context,
 	_ json.RawMessage,
@@ -424,7 +396,7 @@ func (runtime *Runtime) queryRecordDocuments(
 	if jsonv2.Unmarshal(paramsRaw, &params, jsonv2.RejectUnknownMembers(true)) != nil || params.ReferenceState != nil {
 		return nil, filehistory.ErrDocumentQueryInvalid
 	}
-	scope, err := decodeRecordScope(params.RecordScope)
+	scope, err := metadata.DecodeRecordScope(params.RecordScope)
 	if err != nil {
 		return nil, err
 	}
@@ -462,7 +434,7 @@ func (runtime *Runtime) queryRecordWindow(ctx context.Context, raw json.RawMessa
 	if jsonv2.Unmarshal(raw, &req, jsonv2.RejectUnknownMembers(true)) != nil || req.Offset == nil || req.Limit == nil || req.LabelFields == nil {
 		return nil, filehistory.ErrDocumentQueryInvalid
 	}
-	scope, err := decodeRecordScope(req.Scope)
+	scope, err := metadata.DecodeRecordScope(req.Scope)
 	page := metadata.RecordWindow{Offset: *req.Offset, Limit: *req.Limit, LabelFields: *req.LabelFields}
 	if err != nil || !page.Valid() {
 		return nil, filehistory.ErrDocumentQueryInvalid
@@ -486,7 +458,7 @@ func (runtime *Runtime) queryRecordWindow(ctx context.Context, raw json.RawMessa
 }
 
 func (runtime *Runtime) readRecordSelectionVersion(ctx context.Context, _ json.RawMessage, raw json.RawMessage) (any, error) {
-	scope, err := decodeRecordScope(raw)
+	scope, err := metadata.DecodeRecordScope(raw)
 	if err != nil {
 		return nil, err
 	}

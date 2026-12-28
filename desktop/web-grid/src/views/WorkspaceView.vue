@@ -21,7 +21,7 @@
  */
 import { computed, onBeforeUnmount, onMounted, provide, ref, shallowRef, watch } from "vue";
 import type { FilePathChange } from "@/contracts/workspaceV2Bridge";
-import { recordFileSource, recordLabelFields, type RecordFileSource } from "@/content/recordFileSource";
+import { recordFileSource, visibleTextFieldIds, type RecordFileSource } from "@/content/recordFileSource";
 import type { FileListSettings, FileReferenceOrigin, RecordResultsOrigin, SourceDocument } from "@/content/documentReferenceNavigation";
 import { parseRecordSelectionVersion } from "@/contracts/documentListPage";
 import type { RecordDocumentLinkSnapshot } from "@/contracts/generated/workbench";
@@ -1174,9 +1174,21 @@ function currentRecordLabels(source: RecordFileSource): readonly string[] {
     const saved = awayLabels.value;
     return saved?.scope === source.scope ? saved.fields : [];
   }
+  return currentMatchFields(source)?.slice(0, 2) ?? [];
+}
+
+// A return from another table can use saved labels for navigation. New
+// links require the source table's current visible columns.
+function currentMatchFields(source: RecordFileSource): readonly string[] | null {
+  const table = source.scope.tableId;
+  if (recordLinkScope.value !== source.workspaceScope || workspace.currentTable !== table
+    || !workspace.collections.some(item => item.collection === table)) return [];
+  // The file summary can settle first during realtime reconciliation. An
+  // absent grid schema during that read is not an empty list of columns.
+  if ((!tableStore.datasetReady && tableStore.loading) || presetViews.loading) return null;
   if (viewQuery.collection !== table || !tableStore.datasetReady || tableStore.pages[0]?.table !== table
     || presetViewController.presentationLoading.value || presetViews.error) return [];
-  return recordLabelFields(tableStore.schema ?? [], viewQuery.visibleFields);
+  return visibleTextFieldIds(tableStore.schema ?? [], viewQuery.visibleFields);
 }
 // A user choosing a record can hide a column before switching tables.
 // Capture that change before the new table replaces the source view.
@@ -2803,6 +2815,7 @@ watch([() => ui.activeView, platformViewsHidden], ([view, hidden], [previous]) =
           :return-pending="resultReturnPending"
           :return-error="presetViews.dirty ? presetViews.error : null"
           :resolve-record-labels="currentRecordLabels"
+          :resolve-match-fields="currentMatchFields"
           @return-to-results="returnToResults"
           :resume-list="pausedBrowser?.scope === recordLinkScope ? pausedBrowser.settings : undefined"
           @resume-consumed="fileResume = null; pausedBrowser = undefined"

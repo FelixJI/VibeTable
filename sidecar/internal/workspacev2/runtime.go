@@ -471,6 +471,18 @@ func (runtime *Runtime) Dispatcher() *protocolv2.Dispatcher {
 	return runtime.dispatcher
 }
 
+// Use the published file head, not the last document topology change.
+// Moving a folder also changes the path shown during confirmation.
+func (runtime *Runtime) DocumentMatchVersion() string {
+	token, _ := runtime.coordinator.Current()
+	_, revision := runtime.history.Head()
+	return fmt.Sprintf("%s/%d/%d", token.WorkspaceID, token.SessionEpoch, revision)
+}
+
+func (runtime *Runtime) DocumentMatchFiles(ctx context.Context) ([]filehistory.FileDocumentSummary, error) {
+	return runtime.history.SnapshotSummaries(ctx, filehistory.MaxRootDocuments)
+}
+
 // ValidateDocumentLink binds link writes to this workspace inside the
 // serialized business-write gate, before the PocketBase transaction commits.
 func (runtime *Runtime) ValidateDocumentLink(ctx context.Context, documentID string, revisionID *string, unchangedPin bool) error {

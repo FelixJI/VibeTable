@@ -18,6 +18,7 @@ import (
 // ContentService owns profile, document link and material group validation, CAS and durable
 // results. Its query source always receives the metadata transaction's app handle.
 type ContentService struct {
+	matchSource      DocumentMatchSource
 	store            *Service
 	source           query.Source
 	validateDocument func(context.Context, string, *string, bool) error
@@ -29,6 +30,11 @@ func NewContentService(app core.App, source query.Source, validateDocument func(
 		table, err := schemaapi.New(tx).Describe(ctx, tableID)
 		return table.Snapshot, err
 	}}
+}
+
+func (service *ContentService) WithDocumentMatches(source DocumentMatchSource) *ContentService {
+	service.matchSource = source
+	return service
 }
 
 type ContentError struct {
@@ -224,6 +230,13 @@ func (service *ContentService) replace(tx core.App, namespace Namespace, logical
 	return service.store.upsert(tx, namespace, ItemMutation{LogicalID: logicalID, Payload: canonical, ExpectedRevision: expected}, "")
 }
 
+func contentRequestHash(method string, request any) (string, error) {
+	return hashValue(struct {
+		Method  string `json:"method"`
+		Request any    `json:"request"`
+	}{method, request})
+}
+
 func (service *ContentService) write(ctx context.Context, method, key string, request any, apply func(core.App) (Item, metadataChange, error)) (MutationReceipt, error) {
 	if err := ctx.Err(); err != nil {
 		return MutationReceipt{}, err
@@ -231,10 +244,7 @@ func (service *ContentService) write(ctx context.Context, method, key string, re
 	if err := validateIdempotencyKey(key); err != nil {
 		return MutationReceipt{}, contentPersistenceError(err, false)
 	}
-	requestHash, err := hashValue(struct {
-		Method  string `json:"method"`
-		Request any    `json:"request"`
-	}{method, request})
+	requestHash, err := contentRequestHash(method, request)
 	if err != nil {
 		return MutationReceipt{}, err
 	}
@@ -255,10 +265,7 @@ func (service *ContentService) remove(ctx context.Context, method string, namesp
 	if err := validateIdempotencyKey(key); err != nil {
 		return contentPersistenceError(err, true)
 	}
-	requestHash, err := hashValue(struct {
-		Method  string `json:"method"`
-		Request any    `json:"request"`
-	}{method, request})
+	requestHash, err := contentRequestHash(method, request)
 	if err != nil {
 		return err
 	}

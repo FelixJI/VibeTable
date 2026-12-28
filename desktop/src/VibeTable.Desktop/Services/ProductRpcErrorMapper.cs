@@ -29,7 +29,8 @@ internal static class ProductRpcErrorMapper
         bool materialGroup = method is "materialGroup.listByDocument" or "materialGroup.commit" or "materialGroup.delete";
         if (!materialGroup && method is not ("contentProfile.load" or "contentProfile.commit" or "contentProfile.delete"
             or "recordDocumentLink.list" or "recordDocumentLink.listByDocument" or "recordDocumentLink.commit"
-            or "recordDocumentLink.repair" or "recordDocumentLink.delete"))
+            or "recordDocumentLink.repair" or "recordDocumentLink.delete"
+            or "recordDocumentLink.previewMatches" or "recordDocumentLink.applyMatches"))
             return false;
         bool hasPath = data.ValueKind == JsonValueKind.Object && data.TryGetProperty("path", out _);
         if (!HasContentProperties(data, hasPath)
@@ -59,6 +60,9 @@ internal static class ProductRpcErrorMapper
             or "record_document_link.duplicate"
             or "record_document_link.edit_conflict"
             or "record_document_link.invalid_page"
+            or "record_document_link.match_field"
+            or "record_document_link.match_limit"
+            or "record_document_link.match_stale"
             or "record_document_link.not_found"
             or "record_document_link.read_failed"
             or "record_document_link.record_lookup_failed"

@@ -533,7 +533,9 @@ def test_rpc_catalog_covers_every_registered_product_method_and_event() -> None:
             "materialGroup.commit",
             "materialGroup.delete",
             "materialGroup.listByDocument",
+            "recordDocumentLink.applyMatches",
             "recordDocumentLink.commit",
+            "recordDocumentLink.previewMatches",
             "recordDocumentLink.repair",
             "recordDocumentLink.delete",
         }

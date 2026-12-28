@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { parseGridStateJson } from "@/contracts/gridStateJson";
 import type { QuerySnapshot, TableQuery } from "@/contracts";
-import { recordFileSource } from "./recordFileSource";
+import { recordFileSource, visibleTextFieldIds } from "./recordFileSource";
 
 describe("record file sources", () => {
   const base: QuerySnapshot = {
@@ -20,6 +20,8 @@ describe("record file sources", () => {
     const source = recordFileSource("db:1", "records", "Records", columns, {}, base,
       ["computed", "owner", "project", "description"]);
     expect(source?.labelFields).toEqual(["person", "topic"]);
+    expect(visibleTextFieldIds(columns, ["computed", "owner", "project", "description", "owner"]))
+      .toEqual(["person", "topic", "third"]);
     expect(recordFileSource("db:1", "records", "Records", columns, {}, base, [])?.labelFields).toEqual([]);
   });
 

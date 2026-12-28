@@ -11,6 +11,7 @@ import (
 	"github.com/vibetable/vibetable/sidecar/internal/metadata"
 	"github.com/vibetable/vibetable/sidecar/internal/productrpc"
 	"github.com/vibetable/vibetable/sidecar/internal/realtime"
+	"github.com/vibetable/vibetable/sidecar/internal/writecoordinator"
 )
 
 func recordDocumentLinkRegistrations(
@@ -35,6 +36,8 @@ func recordDocumentLinkRegistrations(
 	return []productrpc.Registration{
 		contentMetadataRegistration("recordDocumentLink.list", service, gate),
 		contentMetadataRegistration("recordDocumentLink.listByDocument", service),
+		contentMetadataRegistration("recordDocumentLink.previewMatches", service),
+		contentMetadataRegistration("recordDocumentLink.applyMatches", service, write),
 		contentMetadataRegistration("recordDocumentLink.commit", service, write),
 		contentMetadataRegistration("recordDocumentLink.repair", service, write),
 		contentMetadataRegistration("recordDocumentLink.delete", service, write),
@@ -54,6 +57,8 @@ func contentMetadataRegistration(method string, service *metadata.ContentService
 			}
 			key := ""
 			switch value := params.(type) {
+			case metadata.ApplyDocumentMatchesRequest:
+				key = value.IdempotencyKey
 			case workbench.ContentProfileCommitRequest:
 				key = value.IdempotencyKey
 			case workbench.ContentProfileDeleteRequest:
@@ -73,6 +78,10 @@ func contentMetadataRegistration(method string, service *metadata.ContentService
 			apply := func(call context.Context) error {
 				var err error
 				switch value := params.(type) {
+				case metadata.DocumentMatchRequest:
+					result, err = service.PreviewDocumentMatches(call, value)
+				case metadata.ApplyDocumentMatchesRequest:
+					result, err = service.ApplyDocumentMatches(call, value)
 				case workbench.ContentProfileLoadRequest:
 					result, err = service.LoadProfile(call, value.TableId)
 				case workbench.ContentProfileCommitRequest:
@@ -104,6 +113,9 @@ func contentMetadataRegistration(method string, service *metadata.ContentService
 				err = runBusinessWrite(ctx, gates, metadata.ContentWriteKind(method), key, apply)
 			}
 			if err != nil {
+				if errors.Is(err, writecoordinator.ErrExternalCommitted) {
+					return nil, writecoordinator.ErrExternalCommitted
+				}
 				var domain *metadata.ContentError
 				if errors.As(err, &domain) {
 					return nil, &productrpc.ContentModelError{Code: domain.Code, Message: domain.Message, Path: domain.Path}
