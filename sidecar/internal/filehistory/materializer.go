@@ -328,6 +328,22 @@ func (materializer *Materializer) Recover(
 	return materializer.rollback(transactionPath, journal)
 }
 
+// Capture only failures of the live working paths. Repository, journal and
+// topology errors cannot be attributed to individual observations.
+type observedPathFailures struct {
+	byDocument map[string]error
+}
+
+func (e *observedPathFailures) Error() string { return ErrUnsafeFilePath.Error() }
+
+func (e *observedPathFailures) Unwrap() []error {
+	errs := make([]error, 0, len(e.byDocument))
+	for _, err := range e.byDocument {
+		errs = append(errs, err)
+	}
+	return errs
+}
+
 func (materializer *Materializer) plan(
 	ctx context.Context,
 	current map[string]Document,
@@ -379,6 +395,7 @@ func (materializer *Materializer) plan(
 	// Finish capturing every working file before opening even a matching
 	// repository object. Each read can outlive an external save to another path.
 	var verify []materializedLeaf
+	var invalid map[string]error
 	for _, relative := range paths {
 		leaf, exists := nextLeaves[relative]
 		if !exists {
@@ -398,7 +415,14 @@ func (materializer *Materializer) plan(
 		if unchanged || mode == observeFile {
 			_, present, err := materializer.workingFile(relative)
 			if err != nil {
-				return nil, err
+				if mode != observeFile || !errors.Is(err, ErrUnsafeFilePath) {
+					return nil, err
+				}
+				if invalid == nil {
+					invalid = make(map[string]error)
+				}
+				invalid[leaf.DocumentID] = err
+				continue
 			}
 			if mode == observeFile {
 				// Verify the captured object even if the observation is already stale.
@@ -426,6 +450,9 @@ func (materializer *Materializer) plan(
 			}
 		}
 		operations = append(operations, op)
+	}
+	if len(invalid) != 0 {
+		return nil, &observedPathFailures{byDocument: invalid}
 	}
 	for _, leaf := range verify {
 		reader, err := materializer.repository.Open(ctx, leaf.ObjectID)

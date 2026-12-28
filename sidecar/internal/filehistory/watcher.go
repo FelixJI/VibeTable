@@ -24,6 +24,11 @@ const (
 	watcherDebounce           = 250 * time.Millisecond
 	watcherStabilityDelay     = 75 * time.Millisecond
 	watcherPeriodicRescan     = 30 * time.Second
+
+	// Finish each startup progress interval before reporting it. Also bound
+	// the bytes held by one repository writer when scanning larger files.
+	initialScanInterval   = 25
+	initialScanBatchBytes = 16 << 20
 )
 
 type WatchEvent struct {
@@ -103,7 +108,7 @@ func (watcher *Watcher) Start(ctx context.Context) error {
 	watcher.done = make(chan struct{})
 	watcher.started = true
 	watcher.mu.Unlock()
-	if err := watcher.rescan(ctx, watcher.logger); err != nil {
+	if err := watcher.rescan(ctx, true); err != nil {
 		cancel()
 		close(watcher.done)
 		return err
@@ -236,10 +241,14 @@ func (watcher *Watcher) addDirectoryTree(
 }
 
 func (watcher *Watcher) Rescan(ctx context.Context) error {
-	return watcher.rescan(ctx, nil)
+	return watcher.rescan(ctx, false)
 }
 
-func (watcher *Watcher) rescan(ctx context.Context, logger *slog.Logger) error {
+func (watcher *Watcher) rescan(ctx context.Context, initial bool) error {
+	var logger *slog.Logger
+	if initial {
+		logger = watcher.logger
+	}
 	if logger != nil {
 		logger.Info("filehistory.initial_scan.started")
 	}
@@ -283,9 +292,23 @@ func (watcher *Watcher) rescan(ctx context.Context, logger *slog.Logger) error {
 		logger.Info(fmt.Sprintf("filehistory.initial_scan.enumerated.%d", len(paths)))
 	}
 	token := watcher.token()
+	_, conservative := watcher.ingestor.resolver.(ConservativeIdentityResolver)
+	var batch []ExternalChange
+	batchBytes := 0
+	flush := func() error {
+		err := watcher.ingestScanGroup(ctx, batch, pending)
+		batch = batch[:0]
+		batchBytes = 0
+		return err
+	}
 	for index, relative := range paths {
-		if logger != nil && index > 0 && index%25 == 0 {
-			logger.Info(fmt.Sprintf("filehistory.initial_scan.progress.%d_of_%d", index, len(paths)))
+		if index > 0 && index%initialScanInterval == 0 {
+			if err := flush(); err != nil {
+				return err
+			}
+			if logger != nil {
+				logger.Info(fmt.Sprintf("filehistory.initial_scan.progress.%d_of_%d", index, len(paths)))
+			}
 		}
 		content := onDisk[relative]
 		key, keyErr := windowsPathKey(relative)
@@ -319,21 +342,22 @@ func (watcher *Watcher) rescan(ctx context.Context, logger *slog.Logger) error {
 			// gained a tracked identity while the scan was running.
 			change.DocumentID = watcher.ingestor.newID()
 		}
-		result, err := watcher.ingestor.ingest(ctx, change, observeFile)
-		if err != nil {
-			watcher.emit(WatchEvent{Path: relative, Err: err})
-			continue
+		// An oversized original gets its own publication.
+		collect := initial && conservative && !tracked
+		if !collect || batchBytes+len(content) > initialScanBatchBytes {
+			if err := flush(); err != nil {
+				return err
+			}
 		}
-		if result.Confirmation != nil {
-			watcher.emit(WatchEvent{
-				Path: relative, PreviousChangeID: pending[relative], Confirmation: result.Confirmation,
-				ObservedContentHash: contentHash(content),
-				ObservedSize:        int64(len(content)),
-			})
-		} else if (result.Save != nil && !result.Save.NoOp) ||
-			(result.Mutation != nil && !result.Mutation.NoOp) {
-			watcher.emit(WatchEvent{Path: relative, PreviousChangeID: pending[relative], Mutated: true})
+		if collect {
+			batch = append(batch, change)
+			batchBytes += len(content)
+		} else {
+			watcher.ingestOne(ctx, change, pending[relative])
 		}
+	}
+	if err := flush(); err != nil {
+		return err
 	}
 	missing := make([]Document, 0, len(activeByPath))
 	for _, document := range activeByPath {

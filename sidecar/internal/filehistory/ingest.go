@@ -172,6 +172,26 @@ type IdentityConfirmation struct {
 	CandidateDocumentIDs []string
 }
 
+func (resolution IdentityResolution) confirmation() *IdentityConfirmation {
+	return &IdentityConfirmation{
+		Reason:               resolution.Reason,
+		CandidateDocumentIDs: append([]string(nil), resolution.CandidateDocumentIDs...),
+	}
+}
+
+func (change ExternalChange) saveRequest(documentID string, expected *string) SaveRequest {
+	kind := change.RevisionKind
+	if kind == "" {
+		kind = RevisionAutosave
+	}
+	return SaveRequest{
+		Token: change.Token, DocumentID: documentID,
+		Path: change.TargetPath, ExpectedEffectiveRevision: expected,
+		Kind: kind, Content: change.Content, MimeType: change.MimeType,
+		CreatedBy: change.CreatedBy, DeviceID: change.DeviceID, Comment: change.Comment,
+	}
+}
+
 type IngestResult struct {
 	Save         *SaveResult
 	Mutation     *MutationResult
@@ -232,15 +252,7 @@ func (ingestor *Ingestor) ingest(
 		return IngestResult{}, err
 	}
 	if resolution.RequiresConfirmation {
-		return IngestResult{
-			Confirmation: &IdentityConfirmation{
-				Reason: resolution.Reason,
-				CandidateDocumentIDs: append(
-					[]string(nil),
-					resolution.CandidateDocumentIDs...,
-				),
-			},
-		}, nil
+		return IngestResult{Confirmation: resolution.confirmation()}, nil
 	}
 	documentID := resolution.DocumentID
 	if resolution.NewDocument && documentID == "" {
@@ -259,10 +271,6 @@ func (ingestor *Ingestor) ingest(
 				"filehistory.external_content_required",
 			)
 		}
-		kind := change.RevisionKind
-		if kind == "" {
-			kind = RevisionAutosave
-		}
 		expected := change.ExpectedEffectiveRevision
 		if !resolution.NewDocument && expected == nil {
 			document, err := ingestor.service.Inspect(documentID)
@@ -271,16 +279,7 @@ func (ingestor *Ingestor) ingest(
 			}
 			expected = stringPointer(document.EffectiveRevisionID)
 		}
-		result, err := ingestor.service.save(ctx, SaveRequest{
-			Token: change.Token, DocumentID: documentID,
-			Path:                      change.TargetPath,
-			ExpectedEffectiveRevision: expected,
-			Kind:                      kind, Content: change.Content,
-			MimeType:  change.MimeType,
-			CreatedBy: change.CreatedBy,
-			DeviceID:  change.DeviceID,
-			Comment:   change.Comment,
-		}, publicationFiles{mode: mode})
+		result, err := ingestor.service.save(ctx, change.saveRequest(documentID, expected), publicationFiles{mode: mode})
 		if err != nil {
 			return IngestResult{}, err
 		}
@@ -342,15 +341,7 @@ func (ingestor *Ingestor) copy(
 	if resolution.RequiresConfirmation ||
 		resolution.NewDocument ||
 		!validUUID(resolution.DocumentID) {
-		return IngestResult{
-			Confirmation: &IdentityConfirmation{
-				Reason: resolution.Reason,
-				CandidateDocumentIDs: append(
-					[]string(nil),
-					resolution.CandidateDocumentIDs...,
-				),
-			},
-		}, nil
+		return IngestResult{Confirmation: resolution.confirmation()}, nil
 	}
 	source, err := ingestor.service.Inspect(resolution.DocumentID)
 	if err != nil {
