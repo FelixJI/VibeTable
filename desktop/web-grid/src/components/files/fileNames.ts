@@ -31,6 +31,11 @@ export function targetPath(folder: string, name: string): string {
   return folder ? folder + "/" + name : name;
 }
 
+export function parentFolderOf(relativePath: string): string {
+  const separator = Math.max(relativePath.lastIndexOf("/"), relativePath.lastIndexOf("\\"));
+  return separator < 0 ? "" : relativePath.slice(0, separator);
+}
+
 export function basenameOf(relativePath: string): string {
   return relativePath.slice(Math.max(relativePath.lastIndexOf("/"), relativePath.lastIndexOf("\\")) + 1);
 }

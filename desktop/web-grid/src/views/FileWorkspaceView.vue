@@ -451,7 +451,7 @@ function locatePath(item: FilePathChange): void {
 const {
   browsingFolder, folder, folderReload, folderName, folderFeedback, invalidFolderName,
   folderOptions, folderLoadFailed, createFolder,
-  renameTarget, renameError, canRename, startRename, renameFile,
+  renameTarget, renameError, canRename, startRename, renameFile, batchSelection, startBatchRename,
   cutEntries, transferBusy, exportBlocked, transferMessage, transfer, openWith,
   movePlan, moveError, recheck, reviewMove, confirmMove, invalidateMove, clearCut,
 } = useFileTransfers(() => locatingMaterial.value || store.renewingGrants);
@@ -914,6 +914,10 @@ watch(
         </span>
         <span v-if="selectedCount" class="selection-count">{{ t("files.selected", { count: selectedCount }) }}</span>
       </div>
+      <NButton v-if="!locatingFile && batchSelection" size="tiny" data-testid="file-batch-rename"
+        :disabled="transferBusy || !!queryTimer || typeof batchSelection === 'string'" @click="startBatchRename">
+        {{ t("files.batch.action") }}
+      </NButton>
       <NButton v-if="session.fileHistoryEnabled" size="tiny" :disabled="!session.writable || transferBusy || !selectedCount || overTransferLimit" @click="transfer('cut')">{{ t("files.transfer.cut") }}</NButton>
       <NButton size="tiny" :disabled="transferBusy || !selectedCount || overTransferLimit" @click="transfer('copy')">{{ t("files.transfer.copy") }}</NButton>
       <NButton size="tiny" :disabled="transferBusy" @click="transfer('paste')">{{ t("files.transfer.paste") }}</NButton>
@@ -929,6 +933,7 @@ watch(
           {{ t("files.transfer.keepFirst", { limit: MAX_TRANSFER_FILES }) }}
         </NButton>
       </div>
+      <span v-if="!locatingFile && typeof batchSelection === 'string'" role="status">{{ t(batchSelection) }}</span>
       <span v-if="folderLoadFailed" role="alert">{{ t("files.folder.loadFailed") }}</span>
       <span role="status">{{ transferMessage }}</span>
       <NButton v-if="cutEntries.length" size="tiny" secondary type="primary" :disabled="transferBusy || !session.writable"
@@ -1084,7 +1089,8 @@ watch(
       :can-rename="!locatingFile && canRename(menu.entry)" :export-blocked="exportBlocked"
       :over-transfer-limit="overTransferLimit && store.selectedHandles.includes(menu.entry.entryHandle)"
       @action="(action, entry) => menu && onAction(action, entry)" @close="menu = null" />
-    <DocumentMoveDialog v-if="movePlan" :plan="movePlan" :busy="transferBusy" :blocked="store.renewingGrants"
+    <DocumentMoveDialog v-if="movePlan" :plan="movePlan" :busy="transferBusy"
+      :blocked="store.renewingGrants || (movePlan.kind === 'rename' && (!!queryTimer || !!locatingFile || store.listPending))"
       :error="moveError" :recheck="recheck" @edit="moveError = ''" @cancel="movePlan = null"
       @source-changed="invalidateMove" @confirm="confirmMove" />
     <DocumentRenameDialog v-if="renameTarget" :relative-path="renameTarget.expectedPath"

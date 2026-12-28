@@ -1727,6 +1727,22 @@ describe("FileWorkspaceView", () => {
     return { wrapper, session, clipboard, shortcut, request, dialog, moves, submit, correct };
   }
 
+  it("prefixes colliding names with their own source folders without taking a new cut", async () => {
+    const { wrapper, shortcut, dialog, submit, moves } = await cutBatch();
+    try {
+      await shortcut("v");
+      await flushPromises();
+      await dialog().get('[data-testid="batch-folder"]').trigger("click");
+      await vi.waitFor(() => expect(submit().element.disabled).toBe(false));
+      expect(moves()).toHaveLength(0);
+      await submit().trigger("click");
+      await flushPromises();
+      expect(moves()).toHaveLength(1);
+      expect(moves()[0]?.[0].params.entries.map((item: { targetName: string }) => item.targetName))
+        .toEqual(["东-说明.TXT", "西-说明.txt", "北-报告.txt"]);
+    } finally { wrapper.unmount(); }
+  });
+
   it("fixes in-batch collisions and existing names in the original cut, then confirms once", async () => {
     const { wrapper, shortcut, dialog, moves, submit, correct } = await cutBatch();
     try {
@@ -2535,6 +2551,7 @@ describe("FileWorkspaceView", () => {
       await selectBatch();
       const bar = wrapper.get(".file-selection-actions");
       expect(bar.text()).toContain("已选择 501 项");
+      expect(bar.find('[data-testid="file-batch-rename"]').exists()).toBe(false);
       expect(bar.text()).toContain("最多 500 项");
       for (const label of ["剪切", "复制", "导出到…"]) expect(button(label).attributes("disabled")).toBeDefined();
       expect(button("粘贴").attributes("disabled")).toBeUndefined();
