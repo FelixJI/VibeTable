@@ -62,12 +62,17 @@ func (s *Service) saveNewObservations(ctx context.Context, changes []ExternalCha
 	token := changes[0].Token
 	provisional := s.isProvisionalClaim(token.ClaimID)
 	results := make([]initialObservation, len(changes))
+	unsafe := make(map[string]error)
 	stage := func(next map[string]Document, intent writecoordinator.WriteIntent) ([]objectrepo.ObjectInput, error) {
 		documents := sortedDocuments(next)
 		objects := make([]objectrepo.ObjectInput, 0, len(changes))
 		for i, change := range changes {
 			if err := ctx.Err(); err != nil {
 				return nil, err
+			}
+			results[i] = initialObservation{rejected: unsafe[change.DocumentID]}
+			if results[i].rejected != nil {
+				continue
 			}
 			// Resolve against the current head and every earlier accepted
 			// document in scan order. An equal-content copy stays pending.
@@ -111,9 +116,25 @@ func (s *Service) saveNewObservations(ctx context.Context, changes []ExternalCha
 		}
 		return objects, nil
 	}
-	_, err := s.publishSaves(ctx, token, publicationFiles{mode: observeFile}, stage)
-	if err != nil && err != errNoOp {
-		return nil, err
+	for {
+		_, err := s.publishSaves(ctx, token, publicationFiles{mode: observeFile}, stage)
+		if err == nil || err == errNoOp {
+			return results, nil
+		}
+		// Only an unwrapped working-path rejection proves the coordinator
+		// aborted cleanly. A joined persistence error must stop the scan.
+		paths, ok := err.(*observedPathFailures)
+		if !ok {
+			return nil, err
+		}
+		// The next group is strictly smaller. Resolve it from scratch: a
+		// copy may now be the first valid observation of its content.
+		before := len(unsafe)
+		for id, cause := range paths.byDocument {
+			unsafe[id] = cause
+		}
+		if len(unsafe) == before {
+			return nil, err
+		}
 	}
-	return results, nil
 }

@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/vibetable/vibetable/sidecar/internal/objectrepo"
@@ -117,6 +119,90 @@ func TestInitialScanFailsBeforePublishingAnIncompleteGroup(t *testing.T) {
 				t.Fatalf("failed group was published: counters=%+v events=%+v", c, events)
 			}
 		})
+	}
+}
+
+func TestInitialScanIsolatesFileReplacedByDirectoryBeforePublication(t *testing.T) {
+	f, root, _ := raceSetup(t)
+	raceWriteDisk(t, root, "same")
+	for name, text := range map[string]string{"b.txt": "same", "c.txt": "other"} {
+		if err := os.WriteFile(filepath.Join(root, name), []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The oversize input is enumerated last, after the three stable reads.
+	// A replaced path must neither block its peers nor cause a false copy.
+	displaced := filepath.Join(t.TempDir(), "original.txt")
+	seam := &raceSeam{inject: func() {
+		target := filepath.Join(root, "a.txt")
+		if err := os.Rename(target, displaced); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Mkdir(target, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}}
+	w := raceWatcher(t, f, root, seam)
+	if err := w.Start(t.Context()); err != nil {
+		t.Fatalf("one replaced path blocked workspace startup: %v", err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	var reports []string
+	for _, event := range seam.events {
+		switch event.Path {
+		case "a.txt":
+			if !errors.Is(event.Err, ErrUnsafeFilePath) || event.Mutated || event.Confirmation != nil {
+				t.Fatalf("unsafe path was not rejected: %+v", event)
+			}
+		case "b.txt", "c.txt":
+			if event.Err != nil || !event.Mutated || event.Confirmation != nil {
+				t.Fatalf("healthy sibling did not commit independently: %+v", event)
+			}
+		default:
+			continue
+		}
+		reports = append(reports, event.Path)
+	}
+	_, counters := f.coordinator.Current()
+	if !seam.fired || !slices.Equal(reports, []string{"a.txt", "b.txt", "c.txt"}) || len(f.service.List()) != 2 || counters.MutationRevision != 1 {
+		t.Fatalf("unexpected scan results: events=%+v counters=%+v", seam.events, counters)
+	}
+	if info, err := os.Stat(filepath.Join(root, "a.txt")); err != nil || !info.IsDir() {
+		t.Fatalf("replacement was changed: %v %v", info, err)
+	}
+	assertMaterializedContent(t, filepath.Dir(displaced), "original.txt", "same")
+	assertMaterializedContent(t, root, "b.txt", "same")
+	assertMaterializedContent(t, root, "c.txt", "other")
+}
+
+type unavailableObservationRepository struct{ objectrepo.Repository }
+
+func (unavailableObservationRepository) Open(context.Context, objectrepo.ObjectID) (io.ReadCloser, error) {
+	return nil, ErrUnsafeFilePath
+}
+
+func TestInitialScanKeepsRepositoryPathFailureFatal(t *testing.T) {
+	f, root, _ := raceSetup(t)
+	raceWriteDisk(t, root, "original")
+	// The same error code from repository verification is not evidence
+	// that the working path was replaced. Do not skip this failure.
+	f.service.materializer.repository = unavailableObservationRepository{f.repository}
+	seam := &raceSeam{}
+	w := raceWatcher(t, f, root, seam)
+	defer w.Close()
+	if err := w.Start(t.Context()); !errors.Is(err, ErrUnsafeFilePath) {
+		t.Fatalf("repository failure did not stop the group: %v", err)
+	}
+	_, counters := f.coordinator.Current()
+	if counters.MutationRevision != 0 || len(f.service.List()) != 0 || raceReadDisk(t, root) != "original" {
+		t.Fatalf("repository failure allowed publication: %+v", counters)
+	}
+	for _, event := range seam.events {
+		if event.Path == "a.txt" || event.Mutated {
+			t.Fatalf("unexpected file notification: %+v", event)
+		}
 	}
 }
 
