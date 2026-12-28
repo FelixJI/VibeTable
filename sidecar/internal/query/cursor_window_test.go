@@ -37,3 +37,17 @@ func TestCursorWindowReservesSchemaOnlyOnOpenAndCountsEscapedValues(t *testing.T
 		t.Fatal("invalid JSON in a field default should fail the selection")
 	}
 }
+
+func TestCursorNeverIssuesAnUnreadableContinuation(t *testing.T) {
+	// A long filter is part of the snapshot and cannot be reconstructed
+	// from the last row. Reject it before advertising a next page.
+	envelope := cursorEnvelope{
+		Version: 1, PageSize: 1, After: []any{"last"},
+		Snapshot: QuerySnapshot{NormalizedQuery: TableQuery{Limit: 1, Filters: []FilterExpression{
+			{Field: "code", Operator: OperatorNotEqual, Value: strings.Repeat("&", 12000)},
+		}}},
+	}
+	if token, err := encodeCursor(envelope, "last"); err == nil || token != "" {
+		t.Fatal("issued a cursor with an oversized query snapshot")
+	}
+}

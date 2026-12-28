@@ -15,27 +15,12 @@ import (
 	"github.com/vibetable/vibetable/sidecar/internal/sourceimport"
 )
 
-// The worker sends arrays, while the desktop query returns the physical
-// field name on every cell. A valid sheet can exceed one Product RPC frame.
-func TestLocalSheetOpensAndContinuesAcrossProductFrames(t *testing.T) {
+func importLocalSheetForCursor(t *testing.T, table sourceimport.Table) (string, *pocketbase.PocketBase, *query.Port) {
+	t.Helper()
 	ctx := t.Context()
 	fixture := newSourceImportAuthorityFixture(t)
 	source := sourceExecutionSnapshot()
 	source.Provider, source.DisplayName = "csv", "登记.csv"
-	table := sourceimport.Table{ID: "sheet", Name: "登记", Version: "v1", PrimaryFieldID: "f001"}
-	value := strings.Repeat("A", 400)
-	for n := 1; n <= 20; n++ {
-		table.Fields = append(table.Fields, sourceimport.Field{
-			ID: fmt.Sprintf("f%03d", n), Name: fmt.Sprintf("c%02d", n), Kind: "text", ValueKind: v2.LogicalText,
-		})
-	}
-	for n := 1; n <= 500; n++ {
-		row := sourceimport.Record{ID: fmt.Sprintf("r%04d", n), Values: map[string]any{}}
-		for _, field := range table.Fields {
-			row.Values[field.ID] = value
-		}
-		table.Records = append(table.Records, row)
-	}
 	source.Tables = []sourceimport.Table{table}
 	plan, err := sourceimport.Preview(ctx, source, sourceimport.Options{SelectedTableIDs: []string{"sheet"}}, nil)
 	if err != nil || !plan.CanApply {
@@ -53,11 +38,144 @@ func TestLocalSheetOpensAndContinuesAcrossProductFrames(t *testing.T) {
 	}
 	port := query.NewPort(fixture.app, schema)
 	pb := fixture.app.(*pocketbase.PocketBase)
+	return id, pb, port
+}
+
+func TestLocalSheetContinuesPastTiedLongSortKeys(t *testing.T) {
+	ctx := t.Context()
+	table := sourceimport.Table{ID: "sheet", Name: "登记", Version: "v1", PrimaryFieldID: "f001"}
+	for i, name := range []string{"编号", "甲", "乙", "丙"} {
+		table.Fields = append(table.Fields, sourceimport.Field{
+			ID: fmt.Sprintf("f%03d", i+1), Name: name, Kind: "text", ValueKind: v2.LogicalText,
+		})
+	}
+	// Each field fits comfortably in a text cell. Their combined escaped
+	// JSON exceeds the cursor limit, and all three keys tie across pages.
+	value := strings.Repeat("&", 4000)
+	remaining := map[string]bool{}
+	for i := 1; i <= 48; i++ {
+		code := fmt.Sprintf("%03d", i)
+		remaining[code] = true
+		table.Records = append(table.Records, sourceimport.Record{
+			ID: code, Values: map[string]any{"f001": code, "f002": value, "f003": value, "f004": value},
+		})
+	}
+	id, pb, port := importLocalSheetForCursor(t, table)
+	description, err := schemaexecution.Describe(ctx, pb, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fields := description.Snapshot.Fields
+	q := query.TableQuery{Limit: 500}
+	for _, field := range fields[1:] {
+		q.Sorts = append(q.Sorts, query.SortCondition{Field: field.Identity.PhysicalName, Direction: query.SortAscending})
+	}
+	f := cursorHTTPFixture{mux: cursorProductHTTPMux(t, pb, port)}
+	w := cursorHTTPWindow(t, f.request(t, ctx, "query.cursorOpen", map[string]any{"tableId": id, "query": q}))
+	if !w.HasMore || len(w.Snapshot.NormalizedQuery.Sorts) != 3 {
+		t.Fatal("expected multiple windows with all three sorts")
+	}
+	snapshot := w.Snapshot.SnapshotID
+	lastID := ""
+	for {
+		if w.Snapshot.SnapshotID != snapshot || w.FilteredRows != 48 || len(w.Rows) == 0 || w.HasMore != (w.NextCursor != nil) {
+			t.Fatal("missing rows or incorrect window metadata")
+		}
+		t.Logf("sorted rows=%d, more=%v", len(w.Rows), w.HasMore)
+		for _, row := range w.Rows {
+			code := row[fields[0].Identity.PhysicalName].(string)
+			rowID := row["id"].(string)
+			if !remaining[code] || rowID <= lastID {
+				t.Fatalf("duplicate, unexpected or out-of-order row %q", code)
+			}
+			delete(remaining, code)
+			lastID = rowID
+		}
+		if !w.HasMore {
+			break
+		}
+		w = cursorHTTPWindow(t, f.request(t, ctx, "query.cursorFetch", map[string]any{"cursor": *w.NextCursor}))
+	}
+	if len(remaining) != 0 {
+		t.Fatalf("missing %d rows", len(remaining))
+	}
+
+	// An OR filter must still apply when reconstructing the last row.
+	// Put the visible code last in the sort to verify descending order.
+	codeField := fields[0].Identity.PhysicalName
+	q.Sorts = append(q.Sorts, query.SortCondition{Field: codeField, Direction: query.SortDescending})
+	q.Limit = 4
+	q.Filters = []query.FilterExpression{
+		{Field: codeField, Operator: query.OperatorStartsWith, Value: "04"},
+		{Field: codeField, Operator: query.OperatorEqual, Value: "031", Logic: query.LogicOr},
+	}
+	checkFiltered := func(q query.TableQuery) string {
+		t.Helper()
+		selection, err := port.OpenSelectionProjection(ctx, id, q)
+		if err != nil {
+			t.Fatal(err)
+		}
+		w := selection.CursorWindow
+		if w.NextCursor == nil {
+			t.Fatal("missing filtered continuation")
+		}
+		first := *w.NextCursor
+		want := []string{"048", "047", "046", "045", "044", "043", "042", "041", "040", "031"}
+		for {
+			if w.FilteredRows != 10 || w.TotalRows != 48 || len(w.Rows) != min(q.Limit, len(want)) {
+				t.Fatal("incorrect filtered window")
+			}
+			for _, row := range w.Rows {
+				if row[codeField] != want[0] {
+					t.Fatalf("got %v, want %s", row[codeField], want[0])
+				}
+				want = want[1:]
+			}
+			if w.HasMore != (len(want) > 0) || w.HasMore != (w.NextCursor != nil) {
+				t.Fatal("incorrect filtered continuation")
+			}
+			if len(want) == 0 {
+				break
+			}
+			w = cursorHTTPWindow(t, f.request(t, ctx, "query.cursorFetch", map[string]any{"cursor": *w.NextCursor}))
+		}
+		return first
+	}
+	first := checkFiltered(q)
+	q.Sorts = q.Sorts[3:]
+	checkFiltered(q)
+
+	createSchemaProductField(t, pb, id, v2.LogicalText, "状态", "sheet-stale")
+	stale := f.request(t, ctx, "query.cursorFetch", map[string]any{"cursor": first})
+	if stale.Error == nil || stale.Error.Data["code"] != "query.cursor_stale" || len(stale.Result) != 0 {
+		t.Fatal("continued a sorted selection across a schema change")
+	}
+}
+
+// The worker sends arrays, while the desktop query returns the physical
+// field name on every cell. A valid sheet can exceed one Product RPC frame.
+func TestLocalSheetOpensAndContinuesAcrossProductFrames(t *testing.T) {
+	ctx := t.Context()
+	table := sourceimport.Table{ID: "sheet", Name: "登记", Version: "v1", PrimaryFieldID: "f001"}
+	value := strings.Repeat("A", 400)
+	for n := 1; n <= 20; n++ {
+		table.Fields = append(table.Fields, sourceimport.Field{
+			ID: fmt.Sprintf("f%03d", n), Name: fmt.Sprintf("c%02d", n), Kind: "text", ValueKind: v2.LogicalText,
+		})
+	}
+	for n := 1; n <= 500; n++ {
+		row := sourceimport.Record{ID: fmt.Sprintf("r%04d", n), Values: map[string]any{}}
+		for _, field := range table.Fields {
+			row.Values[field.ID] = value
+		}
+		table.Records = append(table.Records, row)
+	}
+	id, pb, port := importLocalSheetForCursor(t, table)
 	mux := selectionProductHTTPMux(t, pb, port)
 	response := schemaProductRequestForMethod(t, mux, ctx, "query.selectionOpen",
 		`{"tableId":"`+id+`","query":{"limit":500}}`, schemaListWire)
 	if response.Error != nil {
-		t.Fatalf("after importing %d records, opening table: %+v", result.Created, response.Error)
+		t.Fatalf("after importing %d records, opening table: %+v", len(table.Records), response.Error)
 	}
 	var opened struct {
 		Window query.CursorWindow `json:"cursorWindow"`

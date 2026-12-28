@@ -2,7 +2,6 @@ package query
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"math"
 	"regexp"
@@ -43,6 +42,16 @@ type resolvedField struct {
 }
 
 func Compile(descriptor TableDescriptor, input TableQuery) (CompiledQuery, error) {
+	return compileTableQuery(descriptor, input, nil)
+}
+
+type cursorPage struct {
+	limit    int
+	after    []any
+	anchorID string
+}
+
+func compileTableQuery(descriptor TableDescriptor, input TableQuery, page *cursorPage) (CompiledQuery, error) {
 	normalized, err := Normalize(input)
 	if err != nil {
 		return CompiledQuery{}, err
@@ -116,22 +125,40 @@ func Compile(descriptor TableDescriptor, input TableQuery) (CompiledQuery, error
 		selects = append(selects, fmt.Sprintf(
 			`%s AS %s`, quote(presence), quote(presenceAlias(name))))
 	}
-	whereSQL := ""
-	if where != "" {
-		whereSQL = " WHERE " + where
+	// Counts describe the entire filtered result. Only the row SELECT is
+	// restricted to a particular anchor or its successors. Group the entire
+	// filter before adding AND so an OR cannot bypass the page boundary.
+	whereSQL := optionalWhere(where)
+	pageWhere := whereSQL
+	paging := " LIMIT {:limit} OFFSET {:offset}"
+	if page == nil {
+		c.params["offset"] = normalized.Offset
+		c.params["limit"] = normalized.Limit
+	} else {
+		predicate, err := c.cursorPredicate(normalized.Sorts, *page)
+		if err != nil {
+			return CompiledQuery{}, err
+		}
+		if predicate != "" {
+			if where != "" {
+				predicate = "(" + where + ") AND " + predicate
+			}
+			pageWhere = optionalWhere(predicate)
+		}
+		c.params["limit"] = page.limit
+		paging = " LIMIT {:limit}"
 	}
 	orderBy, err := c.compileSorts(normalized.Sorts)
 	if err != nil {
 		return CompiledQuery{}, err
 	}
-	c.params["offset"] = normalized.Offset
-	c.params["limit"] = normalized.Limit
 	sql := fmt.Sprintf(
-		"SELECT %s FROM %s%s ORDER BY %s LIMIT {:limit} OFFSET {:offset}",
+		"SELECT %s FROM %s%s ORDER BY %s%s",
 		strings.Join(selects, ", "),
 		quote(descriptor.PhysicalName),
-		whereSQL,
+		pageWhere,
 		orderBy,
+		paging,
 	)
 	// Filtering a stale computed value may produce zero rows. Report pending
 	// independently of the filter so export cannot mistake that for a complete
@@ -180,68 +207,44 @@ func CompileKeyset(
 			"query.cursor.invalid", "limit", "cursor window limit is invalid", nil,
 		)
 	}
-	normalized, err := Normalize(input)
-	if err != nil {
-		return CompiledQuery{}, err
+	return compileTableQuery(descriptor, input, &cursorPage{limit: limit, after: after})
+}
+
+func (c *compiler) cursorPredicate(sorts []SortCondition, page cursorPage) (string, error) {
+	if page.anchorID != "" {
+		primary := c.descriptor.Fields[c.descriptor.PrimaryKey]
+		return quote(primary.PhysicalName) + " = " + c.bind(page.anchorID), nil
 	}
-	input = normalized
-	input.Offset = 0
-	c := &compiler{descriptor: descriptor, params: map[string]any{}, nextParam: 1000}
-	terms, err := c.keysetTerms(input.Sorts)
-	if err != nil {
-		return CompiledQuery{}, err
+	terms, err := c.keysetTerms(sorts)
+	if err != nil || page.after == nil {
+		return "", err
 	}
-	plan, err := Compile(descriptor, input)
-	if err != nil {
-		return CompiledQuery{}, err
-	}
-	c.params = plan.Params
-	if after != nil && len(after) != len(terms) {
-		return CompiledQuery{}, productError(
+	after := page.after
+	if len(after) != len(terms) {
+		return "", productError(
 			"query.cursor.invalid", "cursor", "cursor key count does not match query sort", nil,
 		)
 	}
-	orderAt := strings.LastIndex(plan.SQL, " ORDER BY ")
-	if orderAt < 0 {
-		return CompiledQuery{}, errors.New("compiled query omitted ordering")
-	}
-	prefix := plan.SQL[:orderAt]
-	orderAndPage := plan.SQL[orderAt:]
-	if pageAt := strings.LastIndex(orderAndPage, " LIMIT "); pageAt >= 0 {
-		orderAndPage = orderAndPage[:pageAt]
-	}
-	if after != nil {
-		parts := make([]string, 0, len(terms))
-		for index, term := range terms {
-			equalities := make([]string, 0, index)
-			for previous := 0; previous < index; previous++ {
-				equalities = append(
-					equalities,
-					terms[previous].sql+" IS "+c.bind(after[previous]),
-				)
-			}
-			operator := ">"
-			if term.direction == SortDescending {
-				operator = "<"
-			}
-			comparison := term.sql + " " + operator + " " + c.bind(after[index])
-			if len(equalities) != 0 {
-				comparison = "(" + strings.Join(equalities, " AND ") + " AND " + comparison + ")"
-			}
-			parts = append(parts, comparison)
+	parts := make([]string, 0, len(terms))
+	for index, term := range terms {
+		equalities := make([]string, 0, index)
+		for previous := 0; previous < index; previous++ {
+			equalities = append(
+				equalities,
+				terms[previous].sql+" IS "+c.bind(after[previous]),
+			)
 		}
-		predicate := "(" + strings.Join(parts, " OR ") + ")"
-		if strings.Contains(prefix, " WHERE ") {
-			prefix += " AND " + predicate
-		} else {
-			prefix += " WHERE " + predicate
+		operator := ">"
+		if term.direction == SortDescending {
+			operator = "<"
 		}
+		comparison := term.sql + " " + operator + " " + c.bind(after[index])
+		if len(equalities) != 0 {
+			comparison = "(" + strings.Join(equalities, " AND ") + " AND " + comparison + ")"
+		}
+		parts = append(parts, comparison)
 	}
-	delete(c.params, "offset")
-	c.params["limit"] = limit
-	plan.SQL = prefix + orderAndPage + " LIMIT {:limit}"
-	plan.Params = c.params
-	return plan, nil
+	return "(" + strings.Join(parts, " OR ") + ")", nil
 }
 
 func KeysetValues(

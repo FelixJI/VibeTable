@@ -74,11 +74,13 @@ type cursorEnvelope struct {
 	Version  int           `json:"version"`
 	Snapshot QuerySnapshot `json:"snapshot"`
 	After    []any         `json:"after"`
+	AnchorID string        `json:"anchorId,omitempty"`
 	PageSize int           `json:"pageSize"`
 	Digest   string        `json:"digest"`
 }
 
 const (
+	maxCursorBytes       = 64 << 10
 	defaultViewGroupRows = 100
 	maxViewGroupRows     = 5000
 )
@@ -106,7 +108,7 @@ func (port *Port) OpenCursor(
 	if err != nil {
 		return CursorWindow{}, err
 	}
-	return port.cursorWindow(ctx, tableID, normalized, nil, nil)
+	return port.cursorWindow(ctx, tableID, normalized, nil)
 }
 
 // OpenSelectionProjection returns the complete table-selection projection
@@ -150,7 +152,7 @@ func (port *Port) OpenSelectionProjection(
 			)
 		}
 		window, windowErr := port.cursorWindowInTransaction(
-			ctx, txApp, descriptor, normalized, nil, nil, &schema,
+			ctx, txApp, descriptor, normalized, nil, &schema,
 		)
 		if windowErr != nil {
 			return windowErr
@@ -176,8 +178,7 @@ func (port *Port) FetchCursor(ctx context.Context, cursor string) (CursorWindow,
 		ctx,
 		envelope.Snapshot.Table,
 		envelope.Snapshot.NormalizedQuery,
-		envelope.After,
-		&envelope.Snapshot,
+		&envelope,
 	)
 }
 
@@ -185,8 +186,7 @@ func (port *Port) cursorWindow(
 	ctx context.Context,
 	tableID string,
 	normalized TableQuery,
-	after []any,
-	expected *QuerySnapshot,
+	prior *cursorEnvelope,
 ) (CursorWindow, error) {
 	if err := port.validateConfigured(); err != nil {
 		return CursorWindow{}, err
@@ -201,7 +201,7 @@ func (port *Port) cursorWindow(
 			return err
 		}
 		result, err = port.cursorWindowInTransaction(
-			ctx, txApp, descriptor, normalized, after, expected, nil,
+			ctx, txApp, descriptor, normalized, prior, nil,
 		)
 		return err
 	})
@@ -248,11 +248,12 @@ func (port *Port) cursorWindowInTransaction(
 	app core.App,
 	descriptor TableDescriptor,
 	normalized TableQuery,
-	after []any,
-	expected *QuerySnapshot,
+	prior *cursorEnvelope,
 	schema *v2.SchemaSnapshot,
 ) (CursorWindow, error) {
-	if expected != nil {
+	var after []any
+	if prior != nil {
+		expected := prior.Snapshot
 		if descriptor.DatabaseID != expected.DatabaseID ||
 			descriptor.SchemaRevision != expected.SchemaRevision ||
 			descriptor.DataRevision != expected.DataRevision ||
@@ -261,6 +262,25 @@ func (port *Port) cursorWindowInTransaction(
 				"query.cursor_stale", "cursor",
 				"cursor revisions no longer match the authoritative table", nil,
 			)
+		}
+		after = prior.After
+		if prior.AnchorID != "" {
+			// The revision check and the anchor read must share this transaction.
+			anchor, err := compileTableQuery(descriptor, normalized, &cursorPage{limit: 1, anchorID: prior.AnchorID})
+			if err != nil {
+				return CursorWindow{}, err
+			}
+			rows, err := port.queryRows(ctx, app, anchor.SQL, anchor.Params, descriptor)
+			if err != nil {
+				return CursorWindow{}, operationError(err)
+			}
+			if len(rows) != 1 {
+				return CursorWindow{}, productError("query.cursor_stale", "cursor", "cursor row is no longer available", nil)
+			}
+			after, err = KeysetValues(descriptor, normalized, rows[0])
+			if err != nil {
+				return CursorWindow{}, err
+			}
 		}
 	}
 	plan, err := CompileKeyset(descriptor, normalized, after, normalized.Limit+1)
@@ -284,23 +304,25 @@ func (port *Port) cursorWindowInTransaction(
 		return CursorWindow{}, operationError(err)
 	}
 	snapshot := QuerySnapshot{}
-	if expected == nil {
+	if prior == nil {
 		snapshot, err = port.buildSnapshot(descriptor, normalized)
 		if err != nil {
 			return CursorWindow{}, err
 		}
 	} else {
-		snapshot = *expected
+		snapshot = prior.Snapshot
 	}
 	var next *string
 	if hasMore && len(rows) != 0 {
-		keys, keyErr := KeysetValues(descriptor, normalized, rows[len(rows)-1])
+		last := rows[len(rows)-1]
+		keys, keyErr := KeysetValues(descriptor, normalized, last)
 		if keyErr != nil {
 			return CursorWindow{}, keyErr
 		}
+		anchorID, _ := last[descriptor.PrimaryKey].(string)
 		encoded, encodeErr := encodeCursor(cursorEnvelope{
 			Version: 1, Snapshot: snapshot, After: keys, PageSize: normalized.Limit,
-		})
+		}, anchorID)
 		if encodeErr != nil {
 			return CursorWindow{}, encodeErr
 		}
@@ -312,11 +334,20 @@ func (port *Port) cursorWindowInTransaction(
 	}, nil
 }
 
-func encodeCursor(envelope cursorEnvelope) (string, error) {
+func encodeCursor(envelope cursorEnvelope, anchorID string) (string, error) {
 	envelope.Digest = ""
 	raw, err := json.Marshal(envelope)
 	if err != nil {
 		return "", productError("query.cursor.invalid", "cursor", "cursor could not be encoded", nil)
+	}
+	// Escaped sort values can exceed the wire limit even for valid cells.
+	// Keep ordinary cursors self-contained. Only omit keys when necessary.
+	if len(raw)+hex.EncodedLen(sha256.Size) > maxCursorBytes {
+		if anchorID == "" {
+			return "", productError("query.cursor.invalid", "cursor", "query exceeds the cursor size limit", nil)
+		}
+		envelope.After, envelope.AnchorID = nil, anchorID
+		return encodeCursor(envelope, "")
 	}
 	sum := sha256.Sum256(raw)
 	envelope.Digest = hex.EncodeToString(sum[:])
@@ -329,7 +360,7 @@ func encodeCursor(envelope cursorEnvelope) (string, error) {
 
 func decodeCursor(value string) (cursorEnvelope, error) {
 	raw, err := base64.RawURLEncoding.DecodeString(value)
-	if err != nil || len(raw) > 64*1024 {
+	if err != nil || len(raw) > maxCursorBytes {
 		return cursorEnvelope{}, productError("query.cursor.invalid", "cursor", "cursor is invalid", nil)
 	}
 	var envelope cursorEnvelope
@@ -337,7 +368,8 @@ func decodeCursor(value string) (cursorEnvelope, error) {
 	decoder.DisallowUnknownFields()
 	decoder.UseNumber()
 	if err := decoder.Decode(&envelope); err != nil || envelope.Version != 1 ||
-		envelope.PageSize < 1 || envelope.PageSize > 500 {
+		envelope.PageSize < 1 || envelope.PageSize > 500 ||
+		(envelope.AnchorID == "") == (len(envelope.After) == 0) {
 		return cursorEnvelope{}, productError("query.cursor.invalid", "cursor", "cursor is invalid", nil)
 	}
 	provided := envelope.Digest
