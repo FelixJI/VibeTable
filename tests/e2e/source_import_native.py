@@ -147,12 +147,21 @@ def _select_control(observation: dict[str, Any], control_id: str, host_pid: int)
     return matches[0]
 
 
+def _remaining(deadline: float) -> float:
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise TimeoutError("source import action deadline expired")
+    return remaining
+
+
 def _observe(
     native: Any,
     observer: Path,
     hwnd: int,
     host_pid: int,
     screenshot: Path | None,
+    *,
+    deadline: float,
 ) -> dict[str, Any]:
     command = [str(observer), "--source-import", str(hwnd)]
     if screenshot is not None:
@@ -162,7 +171,7 @@ def _observe(
         capture_output=True,
         text=True,
         encoding="utf-8",
-        timeout=5,
+        timeout=_remaining(deadline),
         check=True,
         creationflags=subprocess.CREATE_NO_WINDOW,
     )
@@ -191,14 +200,22 @@ def _wizard_window(native: Any, host_pid: int) -> dict[str, Any] | None:
 
 
 def handle_source_import_request(
-    request: dict[str, Any], *, host_scope: _HostScope, evidence: Path
+    request: dict[str, Any],
+    *,
+    host_scope: _HostScope,
+    evidence: Path,
+    deadline: float | None = None,
 ) -> dict[str, Any]:
     from tests.e2e import product_e2e_runner as runner
 
     native = None
+    sent = 0
     try:
         _require_controlled_runner()
         validate_request(request)
+        if deadline is None:
+            deadline = time.monotonic() + POLL_DEADLINE_SECONDS
+        _remaining(deadline)
         pid = host_scope.root.pid
 
         def job_owned() -> None:
@@ -209,7 +226,7 @@ def handle_source_import_request(
         job_owned()
         runner._prepare_native_uia_observer()
         native = runner._DocumentNativeWindows()
-        deadline = time.monotonic() + POLL_DEADLINE_SECONDS
+        _remaining(deadline)
         # Only actions that must interact wait for the owned wizard to appear;
         # observe and gone treat a missing window as an immediate, completed
         # observable fact (a closed wizard is exactly what gone asks for).
@@ -243,16 +260,21 @@ def handle_source_import_request(
             raise ValueError("owned source import window did not appear")
         hwnd = finding["hwnd"]
 
-        def observe(screenshot: Path | None = None) -> dict[str, Any]:
+        def observe(screenshot: Path | None = None, *, until: float = deadline) -> dict[str, Any]:
             job_owned()
-            value = _observe(native, runner.NATIVE_UIA_OBSERVER_EXE, hwnd, pid, screenshot)
+            value = _observe(
+                native, runner.NATIVE_UIA_OBSERVER_EXE, hwnd, pid, screenshot, deadline=until
+            )
             job_owned()
+            _remaining(until)
             (evidence / "source-import-window-observation.json").write_text(
                 json.dumps(value), encoding="utf-8"
             )
+            _remaining(until)
             return value
 
-        native.foreground(hwnd, pid)
+        _remaining(deadline)
+        native.foreground(hwnd, pid, settle_deadline=deadline)
 
         def input_owned() -> None:
             if (
@@ -267,6 +289,7 @@ def handle_source_import_request(
             ):
                 raise ValueError("source import input identity/foreground changed")
             job_owned()
+            _remaining(deadline)
 
         def clip(observation: dict[str, Any], box: dict[str, Any]) -> dict[str, Any]:
             if box["id"] in FOOTER_TARGETS:
@@ -283,16 +306,19 @@ def handle_source_import_request(
             )
 
         def click_box(observation: dict[str, Any], box: dict[str, Any]) -> None:
+            nonlocal sent
             x, y = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
             if not onscreen(observation, box) or native._root_at(x, y) != hwnd:
                 raise ValueError("source import wizard control is clipped or obscured")
             input_owned()
-            _send_input(native, x=x, y=y)
+            _send_input(native, x=x, y=y, deadline=deadline)
+            sent += 1
 
         def click(observation: dict[str, Any], control_id: str) -> None:
             click_box(observation, _select_control(observation, control_id, pid))
 
         def scroll_until_visible(control_id: str) -> dict[str, Any]:
+            nonlocal sent
             while True:
                 observation = observe()
                 box = _select_control(observation, control_id, pid)
@@ -308,7 +334,8 @@ def handle_source_import_request(
                     raise ValueError("source import scroll viewport is obscured")
                 wheel = WHEEL_NOTCH if box["y"] < viewport["y"] else -WHEEL_NOTCH
                 input_owned()
-                _send_input(native, x=x, y=y, wheel=wheel)
+                _send_input(native, x=x, y=y, wheel=wheel, deadline=deadline)
+                sent += 1
                 time.sleep(0.05)
 
         if request["action"] == "expand":
@@ -422,10 +449,11 @@ def handle_source_import_request(
         click_box(observation, box)
         keys = [KEY_DOWN] * request["index"] + [KEY_RETURN]
         input_owned()
-        _send_input(native, vkeys=keys)
-        select_deadline = time.monotonic() + SELECT_DEADLINE_SECONDS
+        _send_input(native, vkeys=keys, deadline=deadline)
+        sent += 1
+        select_deadline = min(deadline, time.monotonic() + SELECT_DEADLINE_SECONDS)
         while time.monotonic() < select_deadline:
-            observation = observe()
+            observation = observe(until=select_deadline)
             box = _select_control(observation, request["target"], pid)
             if box.get("value") == POLICY_LABELS[request["index"]]:
                 return {
@@ -443,6 +471,7 @@ def handle_source_import_request(
             "requestId": request.get("requestId"),
             "status": "failed",
             "error": str(error),
+            "completedInputs": sent,
             "action": request.get("action"),
         }
     finally:

@@ -8505,9 +8505,9 @@ def test_guarded_runner_budgets_the_combined_file_import_journey(
             self.killed = True
 
     node = Node()
-    times = iter([0, elapsed])
     monkeypatch.setattr(runner.subprocess, "Popen", lambda *args, **kwargs: node)
-    monkeypatch.setattr(runner.time, "monotonic", lambda: next(times))
+    # Time advances at the first process poll, independent of how often it is read.
+    monkeypatch.setattr(runner.time, "monotonic", lambda: elapsed if node.polls else 0)
     monkeypatch.setattr(runner.time, "sleep", lambda seconds: None)
     command = ["node", "--scenario", scenario]
     if phase:
