@@ -266,20 +266,20 @@ func (port *Port) cursorWindowInTransaction(
 		after = prior.After
 		if prior.AnchorID != "" {
 			// The revision check and the anchor read must share this transaction.
-			anchor, err := compileTableQuery(descriptor, normalized, &cursorPage{limit: 1, anchorID: prior.AnchorID})
+			anchor, err := compileTableQuery(descriptor, normalized, &cursorPage{anchorID: prior.AnchorID})
 			if err != nil {
 				return CursorWindow{}, err
 			}
-			rows, err := port.queryRows(ctx, app, anchor.SQL, anchor.Params, descriptor)
+			rows, err := queryDynamicRows(app.DB().NewQuery(anchor.SQL).WithContext(ctx).Bind(dbx.Params(anchor.Params)))
 			if err != nil {
 				return CursorWindow{}, operationError(err)
 			}
 			if len(rows) != 1 {
 				return CursorWindow{}, productError("query.cursor_stale", "cursor", "cursor row is no longer available", nil)
 			}
-			after, err = KeysetValues(descriptor, normalized, rows[0])
-			if err != nil {
-				return CursorWindow{}, err
+			after = make([]any, len(anchor.Fields))
+			for i, field := range anchor.Fields {
+				after[i] = rows[0][field]
 			}
 		}
 	}
@@ -314,15 +314,19 @@ func (port *Port) cursorWindowInTransaction(
 	}
 	var next *string
 	if hasMore && len(rows) != 0 {
-		last := rows[len(rows)-1]
-		keys, keyErr := KeysetValues(descriptor, normalized, last)
-		if keyErr != nil {
-			return CursorWindow{}, keyErr
+		lastID, ok := rows[len(rows)-1][descriptor.PrimaryKey].(string)
+		if !ok || lastID == "" {
+			return CursorWindow{}, productError("query.cursor.invalid", "rows", "cursor row has no primary key", nil)
 		}
-		anchorID, _ := last[descriptor.PrimaryKey].(string)
-		encoded, encodeErr := encodeCursor(cursorEnvelope{
-			Version: 1, Snapshot: snapshot, After: keys, PageSize: normalized.Limit,
-		}, anchorID)
+		envelope := cursorEnvelope{Version: 1, Snapshot: snapshot, PageSize: normalized.Limit}
+		if len(normalized.Sorts) == 0 {
+			envelope.After = []any{lastID}
+		} else {
+			// Bind only the last delivered row. Even short sort values can
+			// differ from the cell projection, and long ones can exceed 64 KiB.
+			envelope.AnchorID = lastID
+		}
+		encoded, encodeErr := encodeCursor(envelope)
 		if encodeErr != nil {
 			return CursorWindow{}, encodeErr
 		}
@@ -334,20 +338,14 @@ func (port *Port) cursorWindowInTransaction(
 	}, nil
 }
 
-func encodeCursor(envelope cursorEnvelope, anchorID string) (string, error) {
+func encodeCursor(envelope cursorEnvelope) (string, error) {
 	envelope.Digest = ""
 	raw, err := json.Marshal(envelope)
 	if err != nil {
 		return "", productError("query.cursor.invalid", "cursor", "cursor could not be encoded", nil)
 	}
-	// Escaped sort values can exceed the wire limit even for valid cells.
-	// Keep ordinary cursors self-contained. Only omit keys when necessary.
 	if len(raw)+hex.EncodedLen(sha256.Size) > maxCursorBytes {
-		if anchorID == "" {
-			return "", productError("query.cursor.invalid", "cursor", "query exceeds the cursor size limit", nil)
-		}
-		envelope.After, envelope.AnchorID = nil, anchorID
-		return encodeCursor(envelope, "")
+		return "", productError("query.cursor.invalid", "cursor", "query exceeds the cursor size limit", nil)
 	}
 	sum := sha256.Sum256(raw)
 	envelope.Digest = hex.EncodeToString(sum[:])

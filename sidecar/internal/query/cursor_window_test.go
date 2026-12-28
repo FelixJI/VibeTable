@@ -47,7 +47,7 @@ func TestCursorNeverIssuesAnUnreadableContinuation(t *testing.T) {
 			{Field: "code", Operator: OperatorNotEqual, Value: strings.Repeat("&", 12000)},
 		}}},
 	}
-	if token, err := encodeCursor(envelope, "last"); err == nil || token != "" {
+	if token, err := encodeCursor(envelope); err == nil || token != "" {
 		t.Fatal("issued a cursor with an oversized query snapshot")
 	}
 }
