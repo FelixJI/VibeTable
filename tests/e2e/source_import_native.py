@@ -43,7 +43,8 @@ if TYPE_CHECKING:
 
 
 # Closed window identity: the wizard's fixed WPF title and root automation id.
-SOURCE_IMPORT_WINDOW_TITLES = frozenset({"从飞书 .base 文件导入", "从文件新建数据表"})
+SHEET_WINDOW_TITLE = "从文件新建数据表"
+SOURCE_IMPORT_WINDOW_TITLES = frozenset({"从飞书 .base 文件导入", SHEET_WINDOW_TITLE})
 SOURCE_IMPORT_WINDOW_ID = "source-import-window"
 # Closed click surface: fixed wizard buttons plus the per-table selection
 # checkboxes (prefix-scoped to the observed fixture tables).
@@ -357,16 +358,22 @@ def handle_source_import_request(
         if request["action"] == "await":
             while time.monotonic() < deadline:
                 observation = observe()
-                text = next(
-                    (
-                        item["value"]
-                        for item in observation["controls"]
-                        if item["id"]
-                        == ("status-text" if request["textKind"] == "status" else "report-text")
-                    ),
-                    "",
-                )
-                if isinstance(text, str) and request["contains"] in text:
+                controls = {item["id"]: item for item in observation["controls"]}
+                key = "status-text" if request["textKind"] == "status" else "report-text"
+                text = controls.get(key, {}).get("value")
+                if observation["title"] == SHEET_WINDOW_TITLE:
+                    # The UIA walker can visit the footer and empty tables before
+                    # the dispatcher loads the sheet, then read the new status.
+                    # Require a single actionable observation. The journey still
+                    # checks every value and the confirm button independently.
+                    ready = (
+                        controls.get("preview-button", {}).get("enabled") is True
+                        and {"table-target-sheet", "sheet-cell-0-1", "sheet-rules"}
+                        <= controls.keys()
+                    )
+                else:
+                    ready = True
+                if ready and isinstance(text, str) and request["contains"] in text:
                     return {
                         "requestId": request["requestId"],
                         "status": "completed",
@@ -375,7 +382,7 @@ def handle_source_import_request(
                     }
                 time.sleep(0.1)
             raise ValueError(
-                f"source import {request['textKind']} never contained the expected text"
+                f"source import {request['textKind']} did not reach the expected ready state"
             )
 
         if request["action"] == "click":

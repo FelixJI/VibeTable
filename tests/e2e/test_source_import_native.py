@@ -441,6 +441,35 @@ def test_wizard_await_matches_the_expected_status_text(monkeypatch, tmp_path):
     assert result["status"] == "completed"
 
 
+def test_wizard_waits_for_the_sheet_sample_in_the_same_observation(monkeypatch, tmp_path):
+    # UIA walks the tree in reverse order. Status may already describe the
+    # file even if this pass enumerated the tables before the read completed.
+    title = "从文件新建数据表"
+    status = control("status-text", kind="Text", value="交接清单.csv · UTF-8 CSV · 4 列 · 2 条记录")
+    preview = control("preview-button")
+    sample = [
+        control("table-target-sheet", kind="Edit", value="交接清单"),
+        control("sheet-rules", kind="Text", value="所有列都按文本导入"),
+        control("sheet-cell-0-1", kind="Text", value="编号"),
+    ]
+    ready = observation([preview, status, *sample], title=title)
+    wizard = patch_environment(
+        monkeypatch,
+        make_native(title=title),
+        [
+            observation([preview, status], title=title),
+            observation([preview | {"enabled": False}, status, *sample], title=title),
+            ready,
+        ],
+    )
+    result = wizard.handle_source_import_request(
+        base_request(action="await", textKind="status", contains="2 条记录"),
+        host_scope=make_scope(),
+        evidence=tmp_path,
+    )
+    assert result["observation"] == ready
+
+
 def test_wizard_gone_succeeds_immediately_when_the_window_already_closed(monkeypatch, tmp_path):
     # Regression: gone used to wait for the wizard to reappear and time out;
     # an absent window is the requested outcome and must complete at once.
