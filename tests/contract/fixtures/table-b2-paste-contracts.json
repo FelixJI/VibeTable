@@ -55,7 +55,8 @@
       ],
       "diagnostics": [],
       "token": {"token": "fixture-opaque-token.abc123", "expiresAt": 1753000000.0, "consumed": false},
-      "overflow": false
+      "overflow": false,
+      "canUndo": true
     }
   },
   "validationErrors": {
@@ -85,7 +86,9 @@
       "updatedRowKeys": ["contract-1", "contract-2"],
       "skippedRowKeys": [],
       "conflicts": [],
-      "requestId": "idem-1"
+      "requestId": "idem-1",
+      "dataRevision": 42,
+      "undo": {"token": "fixture-undo.def456", "schemaRevision": "fixture-capability-hash", "expiresAt": 1753003600.0}
     }
   },
   "applyConflict": {
@@ -98,7 +101,9 @@
       "conflicts": [
         {"rowKey": "contract-1", "currentValue": {"id": "contract-1", "number": "A-9"}, "expectedDateUpdated": "2026-07-14T00:00:00Z"}
       ],
-      "requestId": "idem-2"
+      "requestId": "idem-2",
+      "dataRevision": null,
+      "undo": null
     }
   },
   "applyPending": {
@@ -109,7 +114,9 @@
       "updatedRowKeys": [],
       "skippedRowKeys": [],
       "conflicts": [],
-      "requestId": "idem-3"
+      "requestId": "idem-3",
+      "dataRevision": null,
+      "undo": null
     }
   },
   "tokenExpiry": {

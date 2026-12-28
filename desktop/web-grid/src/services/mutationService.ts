@@ -1,5 +1,7 @@
 import { shallowReactive } from "vue";
 import { BridgeRequestNotSentError } from "@/bridge/hostBridge";
+import { t } from "@/i18n";
+import { commitOrder, confirmedPasteConflict, isPasteReceipt, sameRows } from "./pasteReceipts";
 import { useHostBridge } from "./bridgeContext";
 import { useMutationScope } from "./mutationScope";
 import { isDefiniteMutationRejection, mutationRejectionMessage } from "./notificationPolicy";
@@ -124,13 +126,24 @@ export function useMutationService() {
     });
   }
 
-  async function send<K extends MutationType>(
+  function send<K extends MutationType>(
     type: K,
     payload: WebPayloadMap[K],
     isCurrent: () => boolean,
     normal: boolean,
     onRejected?: (error: MutationErrorPayload, notSent?: boolean) => void,
-  ): Promise<MutationResult> {
+  ): Promise<MutationResult>;
+  function send(
+    type: "table.applyPasteRequested", payload: WebPayloadMap["table.applyPasteRequested"],
+    isCurrent: () => boolean, normal: false,
+  ): Promise<ApplyPasteResult>;
+  async function send<K extends MutationType | "table.applyPasteRequested">(
+    type: K,
+    payload: WebPayloadMap[K],
+    isCurrent: () => boolean,
+    normal: boolean,
+    onRejected?: (error: MutationErrorPayload, notSent?: boolean) => void,
+  ): Promise<MutationResult | ApplyPasteResult> {
     if (!isCurrent()) throw new Error("The mutation context changed before sending.");
     if (history.writeUncertain) throw new Error(UNKNOWN_MESSAGE);
     const requestHistoryIsCurrent = history.captureGeneration();
@@ -183,7 +196,7 @@ export function useMutationService() {
           onRejected?.(rejection, true);
           report(rejection);
         }
-      } else if (rejection.kind === "unknown") {
+      } else if (rejection.kind === "unknown" || (type === "table.applyPasteRequested" && !isDefiniteMutationRejection(rejection))) {
         markUncertain();
         if (contextIsCurrent()) report({ ...rejection, message: UNKNOWN_MESSAGE });
       } else if (isCurrent() && requestHistoryIsCurrent()) {
@@ -195,6 +208,14 @@ export function useMutationService() {
     if (!isCurrent()) {
       settleAction?.(false);
       throw new Error("The mutation context changed after sending.");
+    }
+    if (type === "table.applyPasteRequested") {
+      if (!isPasteReceipt(result)) {
+        markUncertain();
+        report({ kind: "unknown", message: UNKNOWN_MESSAGE });
+        throw new Error(UNKNOWN_MESSAGE);
+      }
+      return result;
     }
     const committed = result as MutationResult;
     if (expectedSession && committed.revision.databaseSessionId !== expectedSession) {
@@ -515,21 +536,76 @@ export function useMutationService() {
     }).catch(() => {});
   }
 
-  function recordPasteResult(r: ApplyPasteResult): void {
-    if (disposed) return;
-    if (r.collection !== ws.currentTable || (r.createdRowKeys.length === 0 && r.updatedRowKeys.length === 0)) return;
+  function recordPasteResult(
+    r: ApplyPasteResult, revision: MutationRevision | null = table.revision,
+  ): boolean {
+    if (disposed || r.outcome !== "committed" || r.collection !== ws.currentTable) return false;
+    if (r.createdRowKeys.length === 0 && r.updatedRowKeys.length === 0) return false;
     const isCurrent = scope.capture();
-    const revision = table.revision;
+    const dataRevision = commitOrder(r);
+    const entry = {
+      id: crypto.randomUUID(), kind: "applyPaste" as const, label: t("paste.history"), timestamp: Date.now(), dataRevision,
+    };
+    if (r.updatedRowKeys.length === 0) {
+      history.push({
+        ...entry,
+        undo: async () => {
+          if (!revision) throw new Error("The table revision was unavailable when the paste completed.");
+          await replay("table.deleteRowsRequested", {
+            table: r.collection, rows: guardedRows(r.createdRowKeys),
+          }, revision, isCurrent);
+        },
+      }, true);
+      return true;
+    }
+    const ticket = r.undo;
+    if (!revision?.databaseSessionId || !dataRevision || r.createdRowKeys.length || !ticket
+      || typeof ticket.token !== "string" || !ticket.token.trim() || !Number.isFinite(ticket.expiresAt)
+      || !ticket.schemaRevision || ticket.schemaRevision !== revision.schemaRevision) {
+      // A committed update with no trustworthy inverse is a history boundary.
+      // Never make Ctrl+Z delete a subset or silently undo an older action.
+      history.clear();
+      history.lastError = t("paste.undo.unavailable");
+      return false;
+    }
+    const idempotencyKey = crypto.randomUUID();
+    const updated = [...r.updatedRowKeys];
+    // A rejected version cannot become current again. Keep the boundary in
+    // history but don't offer to replay the same refused plan.
+    let blocked = false;
+    const stop = (message: string): never => {
+      blocked = true;
+      throw new Error(message);
+    };
     history.push({
-      id: crypto.randomUUID(), kind: "applyPaste", label: "粘贴", timestamp: Date.now(),
+      ...entry,
+      canReplay: () => !blocked,
       undo: async () => {
-        if (r.createdRowKeys.length === 0) return;
-        if (!revision) throw new Error("The table revision was unavailable when the paste completed.");
-        await replay("table.deleteRowsRequested", {
-          table: r.collection, rows: guardedRows(r.createdRowKeys),
-        }, revision, isCurrent);
+        const generation = history.captureGeneration();
+        const active = () => isCurrent() && generation();
+        if (table.revision?.schemaRevision && table.revision.schemaRevision !== ticket.schemaRevision) {
+          stop(t("paste.undo.changed"));
+        }
+        await readyRevision(active, revision);
+        if (ticket.expiresAt * 1000 <= Date.now()) stop(t("paste.undo.expired"));
+        const uncertain = history.captureWriteUncertainty();
+        const result = await send("table.applyPasteRequested", {
+          collection: r.collection, token: ticket.token, idempotencyKey,
+        }, active, false);
+        const matched = result.collection === r.collection && result.requestId === idempotencyKey;
+        if (matched && !result.skippedRowKeys.length && confirmedPasteConflict(result, idempotencyKey)) {
+          stop(t("paste.undo.changed"));
+        }
+        if (!matched || result.outcome !== "committed" || result.createdRowKeys.length || result.conflicts.length
+          || result.skippedRowKeys.length || result.undo || !sameRows(updated, result.updatedRowKeys)
+          || (commitOrder(result) ?? 0) <= dataRevision) {
+          uncertain();
+          if (isCurrent()) report({ kind: "unknown", message: UNKNOWN_MESSAGE });
+          throw new Error(UNKNOWN_MESSAGE);
+        }
       },
     }, true);
+    return true;
   }
 
   return {

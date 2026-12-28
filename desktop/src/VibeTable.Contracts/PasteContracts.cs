@@ -99,7 +99,8 @@ public sealed record PastePlan(
     IReadOnlyList<PastePlanRow> Rows,
     IReadOnlyList<PasteCellDiagnostic> Diagnostics,
     PasteToken Token,
-    bool Overflow);
+    bool Overflow,
+    bool CanUndo = false);
 
 /// <summary>
 /// Parameters for <c>table.applyPaste</c>. <c>IdempotencyKey</c> is reused on a
@@ -134,6 +135,11 @@ public sealed record ApplyPasteConflict(
     string? ExpectedDateUpdated);
 
 /// <summary>
+/// Single-use handle for the original values and committed guards held by the workspace.
+/// </summary>
+public sealed record PasteUndoTicket(string Token, string SchemaRevision, double ExpiresAt);
+
+/// <summary>
 /// Result of <c>table.applyPaste</c>. <c>committed</c> counts are
 /// server-confirmed (never client-optimistic). Mirrors
 /// <c>backend.contracts.paste.ApplyPasteResult</c>.
@@ -145,4 +151,6 @@ public sealed record ApplyPasteResult(
     IReadOnlyList<object> UpdatedRowKeys,
     IReadOnlyList<object> SkippedRowKeys,
     IReadOnlyList<ApplyPasteConflict> Conflicts,
-    string RequestId);
+    string RequestId,
+    long? DataRevision = null,
+    PasteUndoTicket? Undo = null);

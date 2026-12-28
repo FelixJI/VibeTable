@@ -27,8 +27,9 @@ Wire conventions
 
 Design notes
 ------------
-* The token is **opaque** to the host (a signed, server-bound handle). It never
-  carries enough material to replay the write without the server's secret.
+* Each opaque token references a single workspace plan. The host cannot reconstruct
+  the payload from the handle. A committed update can issue a second handle for
+  undo, bound to the original values and committed row guards on the server.
 * ``PastePlan`` classifies every target row as ``update`` / ``insert`` /
   ``skip`` and attaches per-cell errors/warnings so the UI can show precise,
   locatable feedback before the user confirms.
@@ -206,6 +207,7 @@ class PastePlan(CamelModel):
     diagnostics: list[PasteCellDiagnostic] = Field(default_factory=list)
     token: PasteToken
     overflow: bool = False
+    can_undo: bool = False
 
 
 class ApplyPasteParams(CamelModel):
@@ -241,6 +243,14 @@ class ApplyPasteConflict(CamelModel):
     expected_date_updated: str | None = None
 
 
+class PasteUndoTicket(CamelModel):
+    """A separate, single-use plan for reversing one committed update batch."""
+
+    token: str = Field(min_length=1, max_length=2048)
+    schema_revision: str = Field(min_length=1)
+    expires_at: float
+
+
 class ApplyPasteResult(CamelModel):
     """Result of ``table.applyPaste``.
 
@@ -257,6 +267,8 @@ class ApplyPasteResult(CamelModel):
     skipped_row_keys: list[str | int] = Field(default_factory=list)
     conflicts: list[ApplyPasteConflict] = Field(default_factory=list)
     request_id: str = Field(default="", max_length=128)
+    data_revision: int | None = Field(default=None, ge=1)
+    undo: PasteUndoTicket | None = None
 
 
 # Resolve the forward reference for PreviewPasteParams.start_cell.

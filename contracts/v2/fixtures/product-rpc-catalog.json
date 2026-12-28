@@ -28054,6 +28054,29 @@
               "currentValue"
             ],
             "type": "object"
+          },
+          "PasteUndoTicket": {
+            "additionalProperties": false,
+            "properties": {
+              "token": {
+                "maxLength": 2048,
+                "minLength": 1,
+                "type": "string"
+              },
+              "schemaRevision": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "expiresAt": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "token",
+              "schemaRevision",
+              "expiresAt"
+            ],
+            "type": "object"
           }
         },
         "additionalProperties": false,
@@ -28120,6 +28143,29 @@
             "default": "",
             "maxLength": 128,
             "type": "string"
+          },
+          "dataRevision": {
+            "anyOf": [
+              {
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "undo": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/PasteUndoTicket"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
           }
         },
         "required": [
@@ -28148,7 +28194,9 @@
           "updatedRowKeys": [],
           "skippedRowKeys": [],
           "conflicts": [],
-          "requestId": ""
+          "requestId": "",
+          "dataRevision": null,
+          "undo": null
         }
       },
       "error": {
@@ -28358,6 +28406,10 @@
           "overflow": {
             "default": false,
             "type": "boolean"
+          },
+          "canUndo": {
+            "default": false,
+            "type": "boolean"
           }
         },
         "required": [
@@ -28424,7 +28476,8 @@
             "expiresAt": 1.0,
             "consumed": false
           },
-          "overflow": false
+          "overflow": false,
+          "canUndo": false
         }
       },
       "error": {
