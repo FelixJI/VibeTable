@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { nextTick, onBeforeUnmount, onMounted, ref, shallowRef } from "vue";
-import { NButton, NModal } from "naive-ui";
+import { NAlert, NButton, NModal } from "naive-ui";
+import { documentGrantExpired, useFileExportStore, type ExportOutcome } from "@/composables/useFileTransfers";
 import type { DocumentEntry } from "@/contracts/documentListPage";
 import type { RecordDocumentSummary, RecordPin, RecordPinPage } from "@/contracts";
 import { useContentModelService } from "@/content/contentModelService";
@@ -26,6 +27,8 @@ const body = ref<HTMLElement | null>(null);
 const busy = ref(false);
 const problem = ref<"pinChanged" | "pinReadError" | "pinGrantExpired" | null>(null);
 const openFailed = ref(false);
+const exporting = ref(false);
+const delivery = shallowRef<(ExportOutcome & { linkId: string }) | null>(null);
 let replacedGrants = false;
 let closed = false;
 
@@ -34,7 +37,7 @@ function current(): boolean {
 }
 
 function close(refresh = false): void {
-  if (closed) return;
+  if (closed || exporting.value) return;
   closed = true;
   emit("close", refresh || replacedGrants);
 }
@@ -65,6 +68,7 @@ async function read(offset: number): Promise<void> {
   if (!current() || busy.value) return;
   busy.value = true;
   openFailed.value = false;
+  delivery.value = null;
   try {
     const result = await query(offset, limit);
     if (result && current()) page.value = result;
@@ -73,17 +77,27 @@ async function read(offset: number): Promise<void> {
   }
 }
 
-async function open(pin: RecordPin, index: number): Promise<void> {
+function actionLabel(label: string, pin: RecordPin): string {
+  return [label, pin.title || pin.recordId, t(`recordLinks.role.${pin.role}`), pin.versions.relativePath].join(" · ");
+}
+
+function grantExpired(): void {
+  replacedGrants = true;
+  problem.value = "pinGrantExpired";
+}
+
+async function usePin(pin: RecordPin, index: number, action: "open" | "export"): Promise<void> {
   if (!current() || busy.value || !pin.versions.pinned || !page.value) return;
   const offset = page.value.offset + index;
   busy.value = true;
   openFailed.value = false;
+  delivery.value = null;
   // An off-page grant replaces the visible list's handles. Ignore those
   // until the modal closes and the parent refreshes the original query.
   const visible = replacedGrants ? undefined : props.entries.find(entry => entry.documentId === pin.documentId);
   if (!visible) replacedGrants = true;
   try {
-    await service.openRecordPin(pin, visible, current, async entry => {
+    const grant = await service.prepareRecordPin(pin, visible, current, async entry => {
       const result = await query(offset, 1);
       if (!result || !current()) return false;
       if (!sameRecordPin(pin, result.items[0]) || entry.effectiveRevisionId !== pin.versions.effective?.revisionId
@@ -93,16 +107,27 @@ async function open(pin: RecordPin, index: number): Promise<void> {
       }
       return true;
     });
+    if (!grant || !current()) return;
+    if (action === "open") {
+      await grant.open();
+      return;
+    }
+    exporting.value = true;
+    const result = await useFileExportStore().submitRevision(grant.entryHandle, pin.documentId, pin.revisionId);
+    if (!current() || !result) return;
+    if (result.grantExpired) grantExpired();
+    else delivery.value = { ...result, linkId: pin.linkId };
   } catch (error) {
     if (!current()) return;
-    if (error instanceof Error && "code" in error
-      && (error.code === "DOCUMENT_HANDLE_EXPIRED" || error.code === "DOCUMENT_HANDLE_INVALID")) {
-      replacedGrants = true;
-      problem.value = "pinGrantExpired";
-    } else {
-      openFailed.value = true;
-    }
+    if (documentGrantExpired(error)) grantExpired();
+    else if (action === "export") {
+      delivery.value = {
+        linkId: pin.linkId, type: "error",
+        message: exporting.value ? t("files.transfer.exportUnknown") : t("recordLinks.exportUnavailable"),
+      };
+    } else openFailed.value = true;
   } finally {
+    exporting.value = false;
     busy.value = false;
   }
 }
@@ -110,6 +135,7 @@ async function open(pin: RecordPin, index: number): Promise<void> {
 
 <template>
   <NModal :show="true" :auto-focus="false" preset="card" :title="t('files.results.pins')" style="width: min(720px, 94vw)"
+    :closable="!exporting" :close-on-esc="!exporting" :mask-closable="!exporting"
     @update:show="value => { if (!value) close(); }">
     <div ref="body" class="pin-review" data-testid="record-pins" tabindex="-1"
       role="group" :aria-label="t('files.results.pins')" :aria-busy="busy">
@@ -137,10 +163,17 @@ async function open(pin: RecordPin, index: number): Promise<void> {
               <strong v-else>{{ t(pin.versions.effective ? "files.results.pinMissing" : "files.results.originalMissing") }}</strong>
               <span v-if="pin.versions.effective">{{ t("files.results.currentLabel", { version: revisionLabel(pin.versions.effective) }) }}</span>
             </div>
-            <NButton v-if="pin.versions.pinned" size="small" data-testid="record-pin-open" :disabled="busy"
-              :aria-label="[t('recordLinks.openPin'), pin.title || pin.recordId, t(`recordLinks.role.${pin.role}`), pin.versions.relativePath].join(' · ')"
-              @click="open(pin, index)">{{ t("recordLinks.openPin") }}</NButton>
+            <div v-if="pin.versions.pinned" class="actions">
+              <NButton size="small" data-testid="record-pin-open" :disabled="busy"
+                :aria-label="actionLabel(t('recordLinks.openPin'), pin)"
+                @click="usePin(pin, index, 'open')">{{ t("recordLinks.openPin") }}</NButton>
+              <NButton size="small" data-testid="record-pin-export" :disabled="busy"
+                :aria-label="actionLabel(t('recordLinks.exportFixed'), pin)"
+                @click="usePin(pin, index, 'export')">{{ t("recordLinks.exportFixed") }}</NButton>
+            </div>
             <small v-else class="missing">{{ pin.revisionId }}</small>
+            <NAlert v-if="delivery?.linkId === pin.linkId" class="delivery" :type="delivery.type"
+              data-testid="record-pin-outcome" role="status">{{ delivery.message }}</NAlert>
           </div>
         </div>
         <div v-if="openFailed" role="alert">{{ t("recordLinks.openPinnedFailed") }}</div>
@@ -167,6 +200,8 @@ async function open(pin: RecordPin, index: number): Promise<void> {
 .rows { width: 100%; max-height: min(50vh, 460px); overflow: auto; }
 .pin { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 16px; align-items: center;
   padding: 12px 0; border-bottom: 1px solid var(--vt-border); }
+.delivery { grid-column: 1 / -1; min-width: 0; overflow-wrap: anywhere; }
+.actions { display: grid; gap: 6px; }
 .details, .versions { display: grid; gap: 4px; min-width: 0; }
 .record, .file, .footer { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 8px; }
 .file { white-space: pre-wrap; }

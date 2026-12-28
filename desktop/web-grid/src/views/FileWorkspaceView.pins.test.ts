@@ -35,6 +35,7 @@ const page: RecordPinPage = {
 const body = () => new DOMWrapper(document.body);
 const row = '[data-testid="record-pin"]';
 const open = '[data-testid="record-pin-open"]';
+const deliver = '[data-testid="record-pin-export"]';
 let wrapper: VueWrapper;
 
 async function review(first: unknown, entries: DocumentEntry[] = [visible]) {
@@ -83,6 +84,55 @@ describe("fixed versions across matching records", () => {
     expect(wrapper.emitted("intent")).toHaveLength(1);
   });
 
+  it("exports only the rechecked pin via a fresh off-page grant and waits for the delivery receipt", async () => {
+    const { request } = await review(page, []);
+    let finish!: (receipt: unknown) => void;
+    request.mockResolvedValueOnce({ nextCursor: null, entries: [{ ...visible, entryHandle: "fresh" }] })
+      .mockResolvedValueOnce(page)
+      .mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    await body().get(deliver).trigger("click");
+    await flushPromises();
+    expect(request).toHaveBeenNthCalledWith(3, "document.recordPinsRequested",
+      expect.objectContaining({ offset: 0, limit: 1, recordScope: recordSource.scope }));
+    expect(request).toHaveBeenNthCalledWith(4, "document.transferRequested", {
+      action: "exportRevision", entryHandle: "fresh", documentId, revisionId,
+    });
+    expect(body().get(open).attributes("disabled")).toBeDefined();
+    expect(body().get(deliver).attributes("disabled")).toBeDefined();
+    expect(body().find('[data-testid="record-pin-outcome"]').exists()).toBe(false);
+    finish({ action: "exportRevision", entryHandle: "fresh", revisionId, count: 1, fileName: "金额 (V1).json" });
+    await flushPromises();
+    expect(body().get(row).get('[data-testid="record-pin-outcome"]').text()).toContain("金额 (V1).json");
+    expect(request).toHaveBeenCalledTimes(4);
+  });
+
+  it("refuses export after a change to the fixed revision, even if the original still exists", async () => {
+    const { request } = await review(page);
+    const revisionId = "44444444-4444-4444-8444-444444444444";
+    request.mockResolvedValueOnce({
+      ...page, items: [{ ...pin, revisionId, versions: {
+        ...pin.versions, pinned: { ...pin.versions.pinned!, revisionId },
+      } }],
+    });
+    await body().get(deliver).trigger("click");
+    await flushPromises();
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(body().find(deliver).exists()).toBe(false);
+    expect(body().get('[role="alert"]').text()).toContain("刷新");
+  });
+
+  it("retires the export action and reloads the same table query on an expired handle", async () => {
+    const { request } = await review(page);
+    request.mockResolvedValueOnce(page)
+      .mockRejectedValueOnce(Object.assign(Error("expired"), { code: "DOCUMENT_HANDLE_EXPIRED" }));
+    await body().get(deliver).trigger("click");
+    await flushPromises();
+    expect(body().get('[role="alert"]').text()).toContain("授权已失效");
+    expect(body().find(deliver).exists()).toBe(false);
+    await body().get('[data-testid="record-pins-refresh"]').trigger("click");
+    expect(wrapper.emitted("intent")?.at(-1)?.[0]).toMatchObject({ query: { recordScope: recordSource.scope, cursor: null } });
+  });
+
   it.each(["DOCUMENT_HANDLE_EXPIRED", "DOCUMENT_HANDLE_INVALID"])(
     "offers a scoped refresh instead of reusing a stale file grant (%s)", async code => {
       const { request, store } = await review(page);
@@ -129,6 +179,7 @@ describe("fixed versions across matching records", () => {
     const rows = body().findAll(row);
     expect(rows[0]!.text()).toContain("固定版不可用");
     expect(rows[1]!.text()).toContain("原件不可用");
+    expect(body().find(deliver).exists()).toBe(false);
     expect(body().find(open).exists()).toBe(false);
   });
 

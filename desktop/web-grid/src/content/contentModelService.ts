@@ -235,25 +235,28 @@ export function useContentModelService() {
       onRecheck(page);
       await openVersion(entryHandle, documentId, revisionId, link.revisionId == null);
     },
-    async openRecordPin(
+    async prepareRecordPin(
       pin: RecordPin, visible: DocumentEntry | undefined, isCurrent: () => boolean,
       recheck: (entry: DocumentEntry | DocumentBridgeEntry) => Promise<boolean>,
-    ): Promise<void> {
+    ) {
       const { documentId, revisionId } = pin;
       if (!workspaceUuid.test(documentId) || !workspaceUuid.test(revisionId) ||
           pin.versions.pinned?.revisionId !== revisionId || !pin.versions.effective) {
         throw new Error(t("recordLinks.revisionUnavailable"));
       }
       const document = visible ?? await authorizeDocument(documentId, isCurrent);
-      if (!document || !isCurrent()) return;
+      if (!document || !isCurrent()) return null;
       if (document.documentId !== documentId || !document.entryHandle?.trim()) {
         throw new Error(t("recordLinks.documentUnavailable"));
       }
       requireReadable(document);
       // Recheck the table position after a possible new grant. A pin must
       // never follow the effective revision, even if the reference changed.
-      if (!await recheck(document) || !isCurrent()) return;
-      await openVersion(document.entryHandle, documentId, revisionId, false);
+      if (!await recheck(document) || !isCurrent()) return null;
+      return {
+        entryHandle: document.entryHandle,
+        open: () => openVersion(document.entryHandle, documentId, revisionId, false),
+      };
     },
     async openLink(link: RecordDocumentLink | MaterialMember, isCurrent: () => boolean): Promise<DocumentBridgeEntry | null> {
       const current = await authorizeLink(link, isCurrent);

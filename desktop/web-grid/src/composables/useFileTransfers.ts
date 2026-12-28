@@ -17,7 +17,14 @@ export type Transfer = Exclude<WebPayloadMap["document.transferRequested"]["acti
 export interface ExportOutcome {
   readonly type: "success" | "info" | "error";
   readonly message: string;
+  readonly grantExpired?: boolean;
 }
+
+export function documentGrantExpired(error: unknown): boolean {
+  return error instanceof Error && "code" in error &&
+    (error.code === "DOCUMENT_HANDLE_EXPIRED" || error.code === "DOCUMENT_HANDLE_INVALID");
+}
+
 type Operation = "transfer" | "export" | "createFolder" | "rename" | "move";
 
 export interface FolderCreation {
@@ -113,7 +120,7 @@ export const useFileExportStore = defineStore("fileExport", () => {
     message.value = "";
     try {
       const outcome = await send().catch((error: unknown): ExportOutcome =>
-        ({ type: "error", message: transferError(error, "export") }));
+        ({ type: "error", message: transferError(error, "export"), grantExpired: documentGrantExpired(error) }));
       if (request !== generation) return null;
       message.value = outcome?.message ?? "";
       return outcome;
