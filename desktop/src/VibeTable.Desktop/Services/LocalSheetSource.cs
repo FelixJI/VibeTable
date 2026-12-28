@@ -75,6 +75,23 @@ internal static class LocalSheetSource
             () => { }, Sample: new(sheet.GetString(), records.Length, sample.ToArray()));
     }
 
+    internal static string DiagnosticLocation(NativeSourceConnection connection, JsonElement item)
+    {
+        if (connection.Sample is not { } sample || connection.Tables is not [var table]) return "";
+        var parts = new List<string>();
+        // IDs refer to logical records. A quoted CSV value may span physical lines.
+        if (item.TryGetProperty("recordId", out var record) && record.GetString() is { } id
+            && id.StartsWith('r') && int.TryParse(id.AsSpan(1), out int row) && row > 0 && row <= sample.Total)
+            parts.Add(sample.Sheet is null ? $"第 {row} 条数据" : $"工作表第 {row + 1} 行");
+        if (item.TryGetProperty("fieldId", out var field))
+        {
+            string? fieldId = field.GetString();
+            int column = Array.FindIndex(table.Fields, value => value.Id == fieldId);
+            if (column >= 0) parts.Add($"第 {column + 1} 列「{table.Fields[column].Name}」");
+        }
+        return string.Join("，", parts);
+    }
+
     internal static string DescribeError(Exception error)
     {
         if (error is HostPathGrantException or IOException or UnauthorizedAccessException)

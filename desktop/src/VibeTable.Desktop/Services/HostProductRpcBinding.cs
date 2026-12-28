@@ -83,7 +83,7 @@ internal sealed class HostProductRpcBinding(
                 System.Text.Json.JsonSerializer.SerializeToElement(new
                 { providerSessionId = preview.ProviderSessionId, token = preview.Token, confirmed = true }))
                 .GetProperty("taskId").GetString()!),
-            id => taskOwner.DiscardSourceImportProvider(_snapshot, id), ensureCurrent);
+            id => taskOwner.DiscardSourceImportProviderAsync(_snapshot, id), ensureCurrent);
     }
     internal Task<JsonRpcClient> EnsurePythonClientAsync(
         IWorkspaceHostEpochLeaseSource leases, CancellationToken token)

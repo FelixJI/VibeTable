@@ -28,6 +28,43 @@ public sealed class SourceImportWindowTests
     private static string DescribeSafe(Exception error) => "SAFE-" + error.GetType().Name;
 
     [TestMethod]
+    [DataRow("csv", "第 6 条数据")]
+    [DataRow("xlsx", "工作表第 7 行")]
+    public async Task SheetPreflightPointsToAnOversizedCellOutsideTheSample(string format, string position)
+    {
+        var log = new EventLog();
+        var session = new FakeWizardSession(log);
+        var opener = new FakeLocalFileOpener(log);
+        using var fixture = new NativeWizardStaFixture(opener.Invoke, session, sheet: true);
+        await fixture.ShowAsync();
+        var file = JsonSerializer.SerializeToElement(new
+        {
+            sheet = format == "xlsx" ? "合同" : null,
+            headers = new[] { "编号", "备注" },
+            rows = Enumerable.Range(1, 6).Select(i => new[] { $"{i:D3}", i == 6 ? new string('甲', 1667) : "第一行\n第二行" }),
+        });
+        opener.CompleteWith(LocalSheetSource.Parse(format, $"签收.{format}", file, default));
+        await fixture.SettleAsync();
+        await ClickAsync(fixture, "preview-button");
+        session.CompletePending(JsonSerializer.SerializeToElement(new
+        {
+            canApply = false, tables = new[] { new { name = "签收", recordCount = 6 } },
+            diagnostics = new[] { new
+            {
+                blocking = true, tableId = "sheet", recordId = "r0006", fieldId = "f002",
+                code = "source_import.value_invalid", message = "文本为 5001 字节，超过 5000 字节上限（UTF-8）。请缩短或拆分此单元格。",
+            } },
+        }));
+        await fixture.SettleAsync();
+        string report = await fixture.ReadAsync(w => Require<TextBlock>(w, "report-text").Text);
+        StringAssert.Contains(report, position);
+        StringAssert.Contains(report, "第 2 列「备注」");
+        StringAssert.Contains(report, "5000 字节");
+        Assert.IsFalse(report.Contains("修改表名", StringComparison.Ordinal));
+        Assert.IsFalse(await fixture.ReadAsync(w => Require<Button>(w, "start-button").IsEnabled));
+    }
+
+    [TestMethod]
     public async Task WorksheetShowsAnUnsubmittedSampleAndRequiresFreshPreflightAfterRename()
     {
         var log = new EventLog();
@@ -1260,11 +1297,11 @@ public sealed class SourceImportWindowTests
             }
         }
 
-        internal HostSourceImportPreview CompletePending()
+        internal HostSourceImportPreview CompletePending(JsonElement? plan = null)
         {
             HostSourceImportPreview preview = new(
                 $"provider-session-{_sequence}", $"plan-token-{_sequence}",
-                DateTimeOffset.UtcNow.AddMinutes(5), BuildPlan(CanApply));
+                DateTimeOffset.UtcNow.AddMinutes(5), plan ?? BuildPlan(CanApply));
             Pending!.TrySetResult(preview);
             return preview;
         }

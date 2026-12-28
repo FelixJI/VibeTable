@@ -13,9 +13,10 @@ internal sealed class HostSourceImportWizardSession(
     Func<IHostSourceImportProvider, string> register,
     Func<string, HostSourceImportOptions, CancellationToken, Task<HostSourceImportPreview>> prepare,
     Func<HostSourceImportPreview, string> start,
-    Action<string> discard,
+    Func<string, Task> discard,
     Action ensureCurrent) : IHostSourceImportWizardSession
 {
+    private Task _release = Task.CompletedTask;
     private string? _sessionId;
     private bool _disposed;
     private bool _preparing;
@@ -39,6 +40,11 @@ internal sealed class HostSourceImportWizardSession(
             ensureCurrent();
             token.ThrowIfCancellationRequested();
             DiscardPending();
+            // Wait for Go to release the previous slot before requesting another.
+            await _release.WaitAsync(token);
+            ensureCurrent();
+            token.ThrowIfCancellationRequested();
+            ObjectDisposedException.ThrowIf(_disposed, this);
             pending = register(provider);
             handedOff = true;
             _sessionId = pending;
@@ -77,7 +83,7 @@ internal sealed class HostSourceImportWizardSession(
         string? previous = _sessionId;
         _sessionId = null;
         _preview = null;
-        if (previous is not null) discard(previous);
+        if (previous is not null) _release = discard(previous);
     }
 
     public void DiscardPreview()

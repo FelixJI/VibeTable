@@ -389,28 +389,7 @@ internal sealed partial class HostDataIoTaskRegistry
                     System.Diagnostics.Trace.TraceWarning(
                         $"Source import preparation finish was not acknowledged: {error.GetType().Name}");
                 }
-                try
-                {
-                    // Cancellation of this task must not cancel its cleanup.
-                    // The original epoch still fences the request. Go atomically
-                    // rejects claimed tokens, including an ambiguous execute
-                    // whose ACK and result read were both lost.
-                    using var cleanup = CancellationTokenSource.CreateLinkedTokenSource(session.Lease.CancellationToken);
-                    cleanup.CancelAfter(TimeSpan.FromSeconds(5));
-                    await StartSourceCurrent(session, async () =>
-                    {
-                        await session.Gateway.DiscardSourceImportAsync(unused.Token,
-                            session.Snapshot.Identity.SessionEpoch, cleanup.Token).ConfigureAwait(false);
-                        return true;
-                    }).ConfigureAwait(false);
-                }
-                catch (Exception error)
-                {
-                    // Keep the original business outcome. A claimed token or
-                    // retired/unreachable Go must not lead to another execute.
-                    System.Diagnostics.Trace.TraceWarning(
-                        $"Source import staging discard was not acknowledged: {error.GetType().Name}");
-                }
+                await DiscardUnusedPlanAsync(session, unused).ConfigureAwait(false);
             }
             if (!receiptConfirmed)
                 UpdateSourceTask(task, TaskStates.Aborted,
@@ -503,19 +482,63 @@ internal sealed partial class HostDataIoTaskRegistry
         return true;
     }
 
-    internal void DiscardSourceImportProvider(ProductSidecarGenerationSnapshot snapshot, string id)
+    private static async Task DiscardUnusedPlanAsync(SourceSession session, HostSourceImportPreview unused)
     {
-        SourceSession? session;
-        lock (_gate) session = _sourceSessions.GetValueOrDefault(id);
-        if (session is not null && session.Snapshot.Matches(snapshot))
-            RetireSourceSession(session, unconsumedOnly: true);
+        try
+        {
+            // Cancellation of this task must not cancel its cleanup.
+            // The original epoch still fences the request. Go atomically
+            // rejects claimed tokens, including an ambiguous execute
+            // whose ACK and result read were both lost.
+            using var cleanup = CancellationTokenSource.CreateLinkedTokenSource(session.Lease.CancellationToken);
+            cleanup.CancelAfter(TimeSpan.FromSeconds(5));
+            await StartSourceCurrent(session, async () =>
+            {
+                await session.Gateway.DiscardSourceImportAsync(unused.Token,
+                    session.Snapshot.Identity.SessionEpoch, cleanup.Token).ConfigureAwait(false);
+                return true;
+            }).ConfigureAwait(false);
+        }
+        catch (Exception error)
+        {
+            // Keep the original business outcome. A claimed token or
+            // retired/unreachable Go must not lead to another execute.
+            System.Diagnostics.Trace.TraceWarning(
+                $"Source import staging discard was not acknowledged: {error.GetType().Name}");
+        }
     }
-    private void RetireSourceSession(SourceSession session, bool unconsumedOnly = false)
+
+    internal async Task DiscardSourceImportProviderAsync(ProductSidecarGenerationSnapshot snapshot, string id)
+    {
+        SourceSession session;
+        bool preparing;
+        lock (_gate)
+        {
+            if (!_sourceSessions.TryGetValue(id, out var current) || !current.Snapshot.Matches(snapshot)
+                || current.Retired || current.Consumed) return;
+            // Claim just this unconfirmed provider before any competing Start.
+            session = current;
+            session.Retired = true;
+            _sourceSessions.Remove(id);
+            preparing = session.Preparing;
+        }
+        session.Cancel();
+        // The in-flight preparation owns disposal in its finally.
+        if (preparing) return;
+        try
+        {
+            if (session.Preview is { } unused)
+                await DiscardUnusedPlanAsync(session, unused).ConfigureAwait(false);
+        }
+        finally { session.Dispose(); }
+    }
+
+    private void RetireSourceSession(SourceSession session)
     {
         SourceTask? task;
         lock (_gate)
         {
-            if (session.Retired || (unconsumedOnly && session.Consumed)) return;
+            if (session.Retired) return;
             session.Retired = true;
             task = _sourceTasks.Values.FirstOrDefault(t => ReferenceEquals(t.Session, session));
             foreach (string id in _sourceSessions.Where(p => ReferenceEquals(p.Value, session)).Select(p => p.Key).ToArray())

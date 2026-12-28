@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/vibetable/vibetable/sidecar/internal/query"
@@ -10,6 +11,40 @@ import (
 	"github.com/vibetable/vibetable/sidecar/internal/schemaexecution"
 	"github.com/vibetable/vibetable/sidecar/internal/sourceimport"
 )
+
+func TestLocalSheetIdentifiesOversizedTextOutsideTheSample(t *testing.T) {
+	source := sourceExecutionSnapshot()
+	source.Provider, source.DisplayName = "csv", "交接.csv"
+	source.Tables = []sourceimport.Table{{
+		ID: "sheet", Name: "交接", Version: "v1", PrimaryFieldID: "f001",
+		Fields: []sourceimport.Field{
+			{ID: "f001", Name: "编号", Kind: "text", ValueKind: v2.LogicalText},
+			{ID: "f002", Name: "备注", Kind: "text", ValueKind: v2.LogicalText},
+		},
+	}}
+	for i, id := range []string{"r0001", "r0002", "r0003", "r0004", "r0005", "r0006"} {
+		text := "正常"
+		if i == 4 {
+			text = strings.Repeat("甲", 1666) + "AB" // 5000 UTF-8 bytes
+		}
+		if i == 5 {
+			text = strings.Repeat("甲", 1667)
+		}
+		source.Tables[0].Records = append(source.Tables[0].Records, sourceimport.Record{
+			ID: id, Values: map[string]any{"f001": id, "f002": text},
+		})
+	}
+	plan, err := sourceimport.Preview(context.Background(), source, sourceimport.Options{SelectedTableIDs: []string{"sheet"}}, nil)
+	if err != nil || plan.CanApply || len(plan.Diagnostics) != 1 {
+		t.Fatalf("expected only the sixth record to be blocked: %v, %+v", err, plan.Diagnostics)
+	}
+	d := plan.Diagnostics[0]
+	if !d.Blocking || d.FieldID != "f002" || d.RecordID != "r0006" || !strings.Contains(d.Message, "5001") ||
+		!strings.Contains(d.Message, "5000") || !strings.Contains(d.Message, "UTF-8") || !strings.Contains(d.Message, "拆分") ||
+		strings.Contains(d.Message, "甲") {
+		t.Fatalf("missing size and corrective guidance or leaked cell value: %+v", d)
+	}
+}
 
 // A worksheet has no required key. An empty primary cell is different from
 // losing a row, and a header-only file must still yield an editable table.

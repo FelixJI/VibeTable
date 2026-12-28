@@ -82,7 +82,13 @@ func validatePlanValues(ctx context.Context, plan *Plan, rows map[Key]bool, add 
 					_, normalizeErr = kernel.NormalizeWrite(ctx, definition, fieldvalue.Insert, fieldvalue.Input{Supplied: supplied, Value: canonical})
 				}
 				if normalizeErr != nil {
-					add("source_import.value_invalid", table.SourceID, field.Source.ID, row.ID, normalizeErr.Error(), true)
+					message := normalizeErr.Error()
+					if text, ok := canonical.(string); ok && definition.LogicalType == v2.LogicalText {
+						if limit := definition.Storage.Options.MaxSize; limit > 0 && len(text) > limit {
+							message = fmt.Sprintf("文本为 %d 字节，超过 %d 字节上限（UTF-8）。请缩短或拆分此单元格。", len(text), limit)
+						}
+					}
+					add("source_import.value_invalid", table.SourceID, field.Source.ID, row.ID, message, true)
 				} else if supplied {
 					ordinaryValues[row.ID][definition.Identity.FieldID] = canonical
 				}
