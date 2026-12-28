@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from "vue";
+import { computed, nextTick, ref, watch } from "vue";
 import { NButton, NModal } from "naive-ui";
 import { transformText, type TextChange, type TextSelection } from "@/grid/textTransform";
 import { t } from "@/i18n";
@@ -15,6 +15,7 @@ const expression = computed(() => mode.value === "custom" ? custom.value : scrip
 const preview = computed(() => transformText(props.selection, expression.value));
 const changes = computed(() => preview.value.ok ? preview.value.changes : []);
 const page = ref(0);
+const comparison = ref<HTMLElement | null>(null);
 const perPage = 20;
 const pages = computed(() => Math.ceil(changes.value.length / perPage));
 const visible = computed(() => changes.value.slice(page.value * perPage, (page.value + 1) * perPage));
@@ -22,6 +23,12 @@ watch([mode, custom], () => {
   page.value = 0;
   emit("edit");
 }, { flush: "sync" });
+
+async function turnPage(delta: -1 | 1): Promise<void> {
+  page.value += delta;
+  await nextTick();
+  comparison.value?.focus();
+}
 
 function confirm(): void {
   if (!props.checking && changes.value.length) emit("confirm", changes.value);
@@ -67,7 +74,7 @@ function confirm(): void {
           <p role="status" class="counts" data-testid="transform-counts">
             {{ t("transform.changes", { count: changes.length, same: selection.cells.length - changes.length }) }}
           </p>
-          <div class="grid" :key="page" tabindex="0" role="region" :aria-label="t('transform.comparison')">
+          <div ref="comparison" class="grid" :key="page" tabindex="0" role="region" :aria-label="t('transform.comparison')">
             <table data-testid="transform-changes">
               <thead><tr>
                 <th scope="col">{{ t("transform.position") }}</th>
@@ -84,9 +91,9 @@ function confirm(): void {
             </table>
           </div>
           <div v-if="pages > 1" class="pages">
-            <NButton size="small" :disabled="!page" @click="page--">{{ t("transform.previous") }}</NButton>
-            <span>{{ page + 1 }} / {{ pages }}</span>
-            <NButton size="small" :disabled="page + 1 >= pages" @click="page++">{{ t("transform.next") }}</NButton>
+            <NButton size="small" :disabled="!page" @click="turnPage(-1)">{{ t("transform.previous") }}</NButton>
+            <span aria-live="polite">{{ page + 1 }} / {{ pages }}</span>
+            <NButton size="small" :disabled="page + 1 >= pages" @click="turnPage(1)">{{ t("transform.next") }}</NButton>
           </div>
         </template>
       </div>
