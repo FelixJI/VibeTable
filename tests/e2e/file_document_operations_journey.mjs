@@ -320,6 +320,44 @@ async function renameInPlace(page, recorder, helpers, fixture, left, right) {
   await bytes(recorder, fixture, current.relativePath, "S41 right independently owned content\n");
 }
 
+async function batchRename(page, recorder, helpers, fixture, sources) {
+  const search = page.getByTestId("file-workspace").getByRole("textbox").first();
+  await search.fill("page-01");
+  const row = name => page.locator(`.document-row[data-path="${name}"]`);
+  const before = [];
+  for (const source of sources) {
+    await row(source.relativePath).waitFor({ state: "visible" });
+    before.push(await tree(page, helpers, source.documentId));
+  }
+  await row(sources[0].relativePath).click();
+  await row(sources[1].relativePath).click({ modifiers: ["Control"] });
+  const open = page.getByTestId("file-batch-rename");
+  await open.click();
+  await page.getByTestId("batch-number").click();
+  await page.getByTestId("file-move-cancel").click();
+  const dialog = page.getByTestId("file-move-dialog");
+  await dialog.waitFor({ state: "detached" });
+  const unchanged = (await query(page, helpers)).documents;
+  recorder.check("canceling a batch draft leaves both originals in place", sources.every(source =>
+    unchanged.some(item => item.documentId === source.documentId && item.relativePath === source.relativePath)));
+  await open.click();
+  await page.getByTestId("batch-script").click();
+  await dialog.locator("textarea").fill('stem.replaceAll("page", "归档")');
+  await page.getByTestId("batch-fill").click();
+  await page.getByTestId("file-move-submit").click();
+  await dialog.waitFor({ state: "detached" });
+  const after = (await query(page, helpers)).documents;
+  for (const [index, source] of sources.entries()) {
+    const current = after.find(item => item.documentId === source.documentId);
+    const expected = `归档-01${index}.txt`;
+    recorder.check(`batch rename preserves the original revision tree for ${source.relativePath}`,
+      current?.relativePath === expected && current.effectiveRevisionId === source.effectiveRevisionId
+        && isDeepStrictEqual(await tree(page, helpers, source.documentId), before[index]));
+    await assert.rejects(fs.stat(path.join(fixture.files, source.relativePath)), { code: "ENOENT" });
+    await bytes(recorder, fixture, expected, `S41 distinct content ${10 + index}\n`);
+  }
+}
+
 export async function runFileDocumentOperationsJourney(page, recorder, runtime, helpers) {
   const fixture = await workspace(page, recorder, runtime, helpers);
   const imported = await importFile(page, recorder, runtime, helpers, "identity-source.txt", "S41 original identity\n");
@@ -470,6 +508,7 @@ export async function runFileDocumentOperationsJourney(page, recorder, runtime, 
       && await fs.readFile(missingMaterializedSource, "utf8") === fixtures[3].text);
   await page.screenshot({ path: path.join(runtime.evidenceDir, "41-file-identity-confirmations.png") });
   await renameInPlace(page, recorder, helpers, fixture, left, right);
+  await batchRename(page, recorder, helpers, fixture, [at("page-010.txt"), at("page-011.txt")]);
   const final = await query(page, helpers);
   recorder.check("all confirmed operations preserve the expected document set", final.documents.length === 102);
   return { workspaceId: fixture.workspaceId, documents: final.documents.length };

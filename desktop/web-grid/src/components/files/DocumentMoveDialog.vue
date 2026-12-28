@@ -5,7 +5,8 @@ import { ArrowRight, Folder, TriangleAlert } from "@lucide/vue";
 import { isMoveSourceInvalid, type MovePlan } from "@/composables/useFileTransfers";
 import { t } from "@/i18n";
 import { requestWorkspaceV2UiAction } from "@/services/workspaceV2UiPort";
-import { basenameOf, renameIssue, suffixOf, targetPath } from "./fileNames";
+import { basenameOf, parentFolderOf, renameIssue, suffixOf, targetPath } from "./fileNames";
+import BatchNameRules from "./BatchNameRules.vue";
 
 const props = defineProps<{
   plan: MovePlan;
@@ -21,15 +22,35 @@ const emit = defineEmits<{
   confirm: [plan: MovePlan, names: readonly string[]];
 }>();
 
-// The component is mounted for one cut and one destination only. Keep drafts
+// The component is mounted for one batch and one destination only. Keep drafts
 // independent of list pagination, sorting and expiring entry handles.
 const plan = props.plan;
 const sources = plan.entries.map(entry => {
   const name = basenameOf(entry.expectedPath);
   const suffix = suffixOf(name);
-  return { entry, name, suffix };
+  return {
+    entry, name, suffix, stem: name.slice(0, name.length - suffix.length),
+    folder: basenameOf(parentFolderOf(entry.expectedPath)),
+  };
 });
-const drafts = ref(sources.map(({ name, suffix }) => name.slice(0, name.length - suffix.length)));
+const inPlace = plan.kind === "rename";
+const drafts = ref(sources.map(source => source.stem));
+const previousDrafts = shallowRef<string[] | null>(null);
+const editingRule = ref(false);
+
+function fill(names: string[]): void {
+  if (props.busy || names.every((name, i) => name === drafts.value[i])) return;
+  previousDrafts.value = drafts.value;
+  // Replace the whole list at once. Each change invalidates the last preview.
+  drafts.value = names;
+}
+
+function undoFill(): void {
+  if (props.busy || !previousDrafts.value) return;
+  drafts.value = previousDrafts.value;
+  previousDrafts.value = null;
+}
+
 const folder = plan.folder;
 const rows = computed(() => sources.map(({ entry, name, suffix }, index) => {
   const stem = drafts.value[index]!;
@@ -49,7 +70,7 @@ const loading = computed(() => !failure.value && !conflicts.value && !rows.value
 const problemCount = computed(() => rows.value.filter(({ entry, invalid }) =>
   invalid || conflicts.value?.has(entry.documentId)).length);
 const moveCount = computed(() => rows.value.filter(row => !row.stays).length);
-const canConfirm = computed(() => !props.busy && !props.blocked && !!conflicts.value
+const canConfirm = computed(() => !props.busy && !props.blocked && !editingRule.value && !!conflicts.value
   && !problemCount.value && moveCount.value > 0);
 
 watch([rows, refresh], () => emit("edit"));
@@ -110,6 +131,10 @@ watch([fields, () => props.busy], ([root, busy]) => {
   input.select();
 }, { flush: "post" });
 
+watch(editingRule, editing => {
+  if (!editing) fields.value?.querySelector("input")?.focus();
+}, { flush: "post" });
+
 function focusProblem(): void {
   const input = fields.value?.querySelector<HTMLInputElement>('input[aria-invalid="true"]');
   input?.focus();
@@ -123,7 +148,7 @@ function confirm(): void {
 
 <template>
   <NModal :show="true" :auto-focus="false" preset="card" style="width: min(760px, calc(100vw - 32px))"
-    :title="t('files.move.title', { count: rows.length })" :closable="!busy"
+    :title="t(inPlace ? 'files.batch.title' : 'files.move.title', { count: rows.length })" :closable="!busy"
     :mask-closable="false" :close-on-esc="!busy" @update:show="value => { if (!value && !busy) emit('cancel'); }">
     <div class="move-review" data-testid="file-move-dialog">
       <div class="move-destination">
@@ -131,16 +156,20 @@ function confirm(): void {
         <span>{{ t("files.folder.destination") }}</span>
         <strong>{{ folder || t("files.folder.root") }}</strong>
       </div>
+      <BatchNameRules v-if="rows.length > 1" :sources="sources" :busy="busy" :editing="editingRule"
+        :can-undo="!!previousDrafts" @edit="editingRule = $event" @fill="fill" @undo="undoFill" />
       <div class="move-summary" aria-live="polite">
-        <span v-if="failure" class="issue" role="alert">{{ failure }}</span>
+        <span v-if="editingRule">{{ t("files.batch.pending") }}</span>
+        <span v-else-if="failure" class="issue" role="alert">{{ failure }}</span>
         <span v-else-if="loading">{{ t("files.move.checking") }}</span>
         <template v-else-if="problemCount">
           <TriangleAlert :size="15" class="issue" aria-hidden="true" />
           <strong class="issue">{{ t("files.move.problems", { count: problemCount }) }}</strong>
           <NButton text size="tiny" type="primary" @click="focusProblem">{{ t("files.move.find") }}</NButton>
         </template>
-        <span v-else>{{ t("files.move.ready", { count: moveCount }) }}</span>
-        <NButton text size="small" class="move-refresh" :disabled="busy || loading || rows.some(row => row.invalid)"
+        <span v-else-if="inPlace && !moveCount">{{ t("files.batch.empty") }}</span>
+        <span v-else>{{ t(inPlace ? "files.batch.ready" : "files.move.ready", { count: moveCount }) }}</span>
+        <NButton v-if="!editingRule" text size="small" class="move-refresh" :disabled="busy || loading || rows.some(row => row.invalid)"
           @click="refresh++">{{ t("files.move.refresh") }}</NButton>
       </div>
       <div ref="fields" class="move-rows">
@@ -154,7 +183,8 @@ function confirm(): void {
           <ArrowRight :size="14" aria-hidden="true" />
           <div class="move-editor">
             <label class="move-input">
-              <input v-model="drafts[index]" :disabled="busy" :aria-label="t('files.move.input', { path: row.entry.expectedPath })"
+              <input v-model="drafts[index]" :disabled="busy" :readonly="editingRule" @input="previousDrafts = null"
+                :aria-label="t('files.move.input', { path: row.entry.expectedPath })"
                 :aria-invalid="!!(row.invalid || conflicts?.has(row.entry.documentId))"
                 :aria-describedby="'move-note-' + index" spellcheck="false" autocomplete="off" />
               <span v-if="row.suffix" class="move-suffix">{{ row.suffix }}</span>
@@ -173,21 +203,22 @@ function confirm(): void {
         <span>{{ t("files.move.hint") }}</span>
         <NButton data-testid="file-move-cancel" :disabled="busy" @click="emit('cancel')">{{ t("common.cancel") }}</NButton>
         <NButton type="primary" data-testid="file-move-submit" :disabled="!canConfirm" :loading="busy"
-          @click="confirm">{{ t("files.move.confirm", { count: moveCount }) }}</NButton>
+          @click="confirm">{{ t(inPlace ? "files.batch.confirm" : "files.move.confirm", { count: moveCount }) }}</NButton>
       </div>
     </template>
   </NModal>
 </template>
 
 <style scoped>
-.move-review { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; }
+.move-review { display: flex; flex-direction: column; gap: 10px; max-height: calc(100dvh - 176px); overflow-y: auto; }
+.move-review > :not(.move-rows) { flex: none; }
 .move-destination, .move-summary, .move-actions { display: flex; align-items: center; gap: 8px; }
 .move-destination { padding: 10px 12px; background: var(--vt-bg-subtle); border-radius: var(--vt-radius-md); }
 .move-destination > :not(strong), .move-refresh { flex: none; }
 .move-destination strong { max-height: 12vh; overflow: auto; }
 .move-summary { min-height: 24px; flex-wrap: wrap; }
 .move-refresh { margin-left: auto; }
-.move-rows { max-height: min(420px, 45vh); overflow: auto; border: 1px solid var(--vt-border); border-radius: var(--vt-radius-md); }
+.move-rows { min-height: 110px; max-height: min(420px, 42vh); overflow: auto; border: 1px solid var(--vt-border); border-radius: var(--vt-radius-md); }
 .move-row { display: grid; grid-template-columns: minmax(0, 1fr) 16px minmax(0, 1fr); align-items: center; gap: 12px; padding: 10px 12px; }
 .move-row + .move-row { border-top: 1px solid var(--vt-border); }
 .move-heading { position: sticky; top: 0; background: var(--vt-bg-subtle); z-index: 1; }
