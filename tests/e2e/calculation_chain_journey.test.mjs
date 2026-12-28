@@ -3,8 +3,9 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   calculationChainDisplayText, calculationChainUiFixture, calculationChainUiOracle,
-  drainCorrelatedQueryReloads, waitForApplyBackfillFreshness,
+  waitForApplyBackfillFreshness,
 } from "./calculation_chain_journey.mjs";
+import { drainCorrelatedQueryReloads } from "./table_query_readiness.mjs";
 
 test("S38 independent display oracle pins the default grouped DOM number text", () => {
   assert.equal(calculationChainDisplayText(1982), "1,982");

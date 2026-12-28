@@ -123,6 +123,7 @@ export function installBridgeDiagnosticsInPage() {
     "DOCUMENT_LIST_FAILED",
     "DOCUMENT_LIST_INVALID",
     "PRODUCT_DATA_FAILED",
+    "QUERY_CANCELLED",
     "PLUGIN_REQUEST_CANCELLED",
     "realtime.stopped",
     "SCHEMA_LIFECYCLE_CANCELLED",

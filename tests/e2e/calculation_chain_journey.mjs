@@ -3,6 +3,7 @@ import path from "node:path";
 import { execFile } from "node:child_process";
 import { promisify, isDeepStrictEqual } from "node:util";
 import { fileURLToPath } from "node:url";
+import { drainCorrelatedQueryReloads } from "./table_query_readiness.mjs";
 
 const executeFile = promisify(execFile);
 const workbookHelper = fileURLToPath(new URL("./data_io_workbook.py", import.meta.url));
@@ -48,19 +49,6 @@ export function waitForApplyBackfillFreshness(page, waitForQueryPage, tableId, q
       && payload.rows?.length === 3
       && new Set(payload.rows.map(row => row.id)).size === 3
       && payload.rows.every(row => typeof row[field] === "number" && Number.isFinite(row[field])));
-}
-
-// Drain correlated query reloads first: a later table switch would supersede-cancel one.
-export function drainCorrelatedQueryReloads(page) {
-  return page.waitForFunction(
-    () => {
-      const pending = window.__vibetableE2EBridgeDiagnostics?.pending;
-      if (!pending) throw new Error("bridge query-reload drain requires the diagnostics pending ledger");
-      return Object.values(pending).every(request => request.requestType !== "table.queryRequested");
-    },
-    undefined,
-    { timeout: 60_000 },
-  );
 }
 
 // S38 / #396: UI qualification is deliberately separate from 10k/50k timing.
