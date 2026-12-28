@@ -1,0 +1,182 @@
+<script setup lang="ts">
+import { nextTick, onBeforeUnmount, onMounted, ref, shallowRef } from "vue";
+import { NButton, NModal } from "naive-ui";
+import type { DocumentEntry } from "@/contracts/documentListPage";
+import type { RecordDocumentSummary, RecordPin, RecordPinPage } from "@/contracts";
+import { useContentModelService } from "@/content/contentModelService";
+import type { RecordFileSource } from "@/content/recordFileSource";
+import { sameRecordPin, validPinPage } from "@/content/recordPins";
+import { t } from "@/i18n";
+import { revisionLabel } from "@/i18n/formatRevision";
+import { useHostBridge } from "@/services/bridgeContext";
+
+const props = defineProps<{
+  source: RecordFileSource;
+  summary: RecordDocumentSummary | null;
+  topologyRevision: number | null;
+  entries: readonly DocumentEntry[];
+}>();
+const emit = defineEmits<{ close: [refresh: boolean] }>();
+const bridge = useHostBridge();
+const service = useContentModelService();
+const limit = 50;
+const labelFields = props.source.labelFields ?? [];
+const page = shallowRef<RecordPinPage | null>(null);
+const body = ref<HTMLElement | null>(null);
+const busy = ref(false);
+const problem = ref<"pinChanged" | "pinReadError" | "pinGrantExpired" | null>(null);
+const openFailed = ref(false);
+let replacedGrants = false;
+let closed = false;
+
+function current(): boolean {
+  return !closed && !!props.summary && props.topologyRevision !== null && !problem.value;
+}
+
+function close(refresh = false): void {
+  if (closed) return;
+  closed = true;
+  emit("close", refresh || replacedGrants);
+}
+
+onBeforeUnmount(() => { closed = true; });
+onMounted(async () => {
+  void read(0);
+  await nextTick();
+  if (!closed) body.value?.focus({ preventScroll: true });
+});
+
+async function query(offset: number, size: number): Promise<RecordPinPage | null> {
+  const request = { recordScope: props.source.scope, labelFields, offset, limit: size };
+  try {
+    const data = await bridge.request("document.recordPinsRequested", request);
+    if (!current()) return null;
+    if (!validPinPage(data, request)) problem.value = "pinReadError";
+    else if (data.version !== props.summary?.version || data.topologyRevision !== props.topologyRevision
+      || (page.value && data.total !== page.value.total)) problem.value = "pinChanged";
+    else return data;
+  } catch {
+    if (current()) problem.value = "pinReadError";
+  }
+  return null;
+}
+
+async function read(offset: number): Promise<void> {
+  if (!current() || busy.value) return;
+  busy.value = true;
+  openFailed.value = false;
+  try {
+    const result = await query(offset, limit);
+    if (result && current()) page.value = result;
+  } finally {
+    busy.value = false;
+  }
+}
+
+async function open(pin: RecordPin, index: number): Promise<void> {
+  if (!current() || busy.value || !pin.versions.pinned || !page.value) return;
+  const offset = page.value.offset + index;
+  busy.value = true;
+  openFailed.value = false;
+  // An off-page grant replaces the visible list's handles. Ignore those
+  // until the modal closes and the parent refreshes the original query.
+  const visible = replacedGrants ? undefined : props.entries.find(entry => entry.documentId === pin.documentId);
+  if (!visible) replacedGrants = true;
+  try {
+    await service.openRecordPin(pin, visible, current, async entry => {
+      const result = await query(offset, 1);
+      if (!result || !current()) return false;
+      if (!sameRecordPin(pin, result.items[0]) || entry.effectiveRevisionId !== pin.versions.effective?.revisionId
+        || entry.relativePath !== pin.versions.relativePath) {
+        problem.value = "pinChanged";
+        return false;
+      }
+      return true;
+    });
+  } catch (error) {
+    if (!current()) return;
+    if (error instanceof Error && "code" in error
+      && (error.code === "DOCUMENT_HANDLE_EXPIRED" || error.code === "DOCUMENT_HANDLE_INVALID")) {
+      replacedGrants = true;
+      problem.value = "pinGrantExpired";
+    } else {
+      openFailed.value = true;
+    }
+  } finally {
+    busy.value = false;
+  }
+}
+</script>
+
+<template>
+  <NModal :show="true" :auto-focus="false" preset="card" :title="t('files.results.pins')" style="width: min(720px, 94vw)"
+    @update:show="value => { if (!value) close(); }">
+    <div ref="body" class="pin-review" data-testid="record-pins" tabindex="-1"
+      role="group" :aria-label="t('files.results.pins')" :aria-busy="busy">
+      <div class="hint">{{ t("files.results.pinHint", { table: source.title }) }}</div>
+      <template v-if="!summary || topologyRevision === null || problem">
+        <div role="alert">{{ t(`files.results.${problem ?? "pinChanged"}`) }}</div>
+        <NButton size="small" data-testid="record-pins-refresh" @click="close(true)">{{ t("files.results.refresh") }}</NButton>
+      </template>
+      <template v-else-if="page && page.total">
+        <div :key="page.offset" class="rows">
+          <div v-for="(pin, index) in page.items" :key="pin.linkId" class="pin" data-testid="record-pin">
+            <div class="details">
+              <div class="record">
+                <strong>{{ pin.title || pin.summary || t("files.results.noText") }}</strong>
+                <span v-if="pin.title && pin.summary">{{ pin.summary }}</span>
+                <small>{{ pin.recordId }}</small>
+              </div>
+              <div class="file">
+                <span class="role">{{ t(`recordLinks.role.${pin.role}`) }}</span>
+                <span>{{ pin.versions.relativePath || pin.documentId }}</span>
+              </div>
+            </div>
+            <div class="versions">
+              <strong v-if="pin.versions.pinned">{{ t("files.results.pinLabel", { version: revisionLabel(pin.versions.pinned) }) }}</strong>
+              <strong v-else>{{ t(pin.versions.effective ? "files.results.pinMissing" : "files.results.originalMissing") }}</strong>
+              <span v-if="pin.versions.effective">{{ t("files.results.currentLabel", { version: revisionLabel(pin.versions.effective) }) }}</span>
+            </div>
+            <NButton v-if="pin.versions.pinned" size="small" data-testid="record-pin-open" :disabled="busy"
+              :aria-label="[t('recordLinks.openPin'), pin.title || pin.recordId, t(`recordLinks.role.${pin.role}`), pin.versions.relativePath].join(' · ')"
+              @click="open(pin, index)">{{ t("recordLinks.openPin") }}</NButton>
+            <small v-else class="missing">{{ pin.revisionId }}</small>
+          </div>
+        </div>
+        <div v-if="openFailed" role="alert">{{ t("recordLinks.openPinnedFailed") }}</div>
+        <div class="footer">
+          <span role="status">{{ busy ? t("files.results.checking") : t("files.results.pinRange", {
+            start: page.offset + 1, end: page.offset + page.items.length, total: page.total,
+          }) }}</span>
+          <template v-if="page.total > limit">
+            <NButton size="small" data-testid="record-pins-previous" :disabled="busy || !page.offset"
+              @click="read(page.offset - limit)">{{ t("files.results.previous") }}</NButton>
+            <NButton size="small" data-testid="record-pins-next" :disabled="busy || page.offset + limit >= page.total"
+              @click="read(page.offset + limit)">{{ t("files.results.next") }}</NButton>
+          </template>
+        </div>
+      </template>
+      <span v-else role="status">{{ t(page ? "files.results.noPins" : "files.results.checking") }}</span>
+    </div>
+  </NModal>
+</template>
+
+<style scoped>
+.pin-review { display: flex; flex-direction: column; align-items: flex-start; gap: 12px; overflow-wrap: anywhere; }
+.hint, small, .versions span { color: var(--vt-fg-muted); }
+.rows { width: 100%; max-height: min(50vh, 460px); overflow: auto; }
+.pin { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 16px; align-items: center;
+  padding: 12px 0; border-bottom: 1px solid var(--vt-border); }
+.details, .versions { display: grid; gap: 4px; min-width: 0; }
+.record, .file, .footer { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 8px; }
+.file { white-space: pre-wrap; }
+.role { color: var(--vt-fg-accent); }
+.missing { width: 12ch; }
+.footer { width: 100%; align-items: center; }
+.footer > span { margin-right: auto; }
+@media (max-width: 600px) {
+  .pin { grid-template-columns: minmax(0, 1fr) auto; gap: 8px; }
+  .details { grid-column: 1 / -1; }
+  .missing { width: 20ch; }
+}
+</style>

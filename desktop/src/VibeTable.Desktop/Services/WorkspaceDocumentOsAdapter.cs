@@ -11,7 +11,7 @@ namespace VibeTable.Desktop.Services;
 /// Sidecar. It keeps no document topology: every UUID/path pair is obtained
 /// from a Sidecar document query and wrapped in an expiring session handle.
 /// </summary>
-public sealed class WorkspaceDocumentOsAdapter : IWorkspaceDocumentCommands, IDisposable
+public sealed partial class WorkspaceDocumentOsAdapter : IWorkspaceDocumentCommands, IDisposable
 {
     public const string QueryDocumentsMethod = "fileHistory.queryDocuments";
     public const string QueryRecordDocumentsMethod = "fileHistory.queryRecordDocuments";
@@ -968,44 +968,6 @@ public sealed class WorkspaceDocumentOsAdapter : IWorkspaceDocumentCommands, IDi
         return result;
     }
 
-    internal async Task<JsonElement> ReadUnlinkedRecordsAsync(
-        UnlinkedRecordQuery query,
-        WorkspaceWireScope? scope,
-        CancellationToken cancellationToken)
-    {
-        JsonElement result = await ReadDocumentPageAsync(RequireRecordBinding(scope),
-            "fileHistory.queryUnlinkedRecords", query, cancellationToken).ConfigureAwait(false);
-        RequireExactProperties(result, "tableId", "offset", "matchedRecords", "linkedRecords", "version", "items");
-        long Count(string name)
-        {
-            JsonElement value = result.GetProperty(name);
-            return value.ValueKind == JsonValueKind.Number && value.TryGetInt64(out long count)
-                && count is >= 0 and <= 9_007_199_254_740_991 ? count : throw InvalidList();
-        }
-        static bool ValidLabel(JsonElement value, bool requested)
-            => value.ValueKind == JsonValueKind.Null || (requested && value.ValueKind == JsonValueKind.String);
-
-        long matched = Count("matchedRecords");
-        long linked = Count("linkedRecords");
-        JsonElement rows = result.GetProperty("items");
-        if (ReadListKey(result.GetProperty("tableId")) != query.RecordScope.TableId ||
-            Count("offset") != query.Offset || linked > matched ||
-            rows.ValueKind != JsonValueKind.Array ||
-            rows.GetArrayLength() != Math.Clamp(matched - linked - query.Offset, 0, query.Limit))
-            throw InvalidList();
-        _ = ReadListKey(result.GetProperty("version"));
-        var ids = new HashSet<string>(StringComparer.Ordinal);
-        foreach (JsonElement row in rows.EnumerateArray())
-        {
-            RequireExactProperties(row, "recordId", "title", "summary");
-            if (!ids.Add(ReadListKey(row.GetProperty("recordId"))) ||
-                !ValidLabel(row.GetProperty("title"), query.LabelFields.Count > 0) ||
-                !ValidLabel(row.GetProperty("summary"), query.LabelFields.Count > 1))
-                throw InvalidList();
-        }
-        return result;
-    }
-
     private async Task<DocumentQueryPage> ReadDocumentsAsync(
         WorkspaceDocumentBinding binding,
         DocumentQueryInput query,
@@ -1608,7 +1570,7 @@ public sealed record DocumentRecordScopeInput
 }
 
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
-internal sealed record UnlinkedRecordQuery
+internal sealed record RecordPageQuery
 {
     [JsonPropertyName("recordScope")]
     public required DocumentRecordScopeInput RecordScope { get; init; }

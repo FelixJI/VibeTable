@@ -38,6 +38,7 @@ public sealed class DocumentBrowseRequestController
         => requestType is
             "document.listRequested" or
             "document.unlinkedRecordsRequested" or
+            "document.recordPinsRequested" or
             "document.recordSelectionVersionRequested" or
             "document.transferRequested" or
             "document.openRequested" or
@@ -81,9 +82,12 @@ public sealed class DocumentBrowseRequestController
         => request.Type switch
         {
             "document.listRequested" => ListAsync(request),
-            "document.unlinkedRecordsRequested" => ReadRecordSelectionAsync<UnlinkedRecordQuery>(
+            "document.unlinkedRecordsRequested" => ReadRecordSelectionAsync<RecordPageQuery>(
                 request, "document.unlinkedRecordsLoaded", static query => query.IsValid(),
                 static (documents, query, scope) => documents.ReadUnlinkedRecordsAsync(query, scope, CancellationToken.None)),
+            "document.recordPinsRequested" => ReadRecordSelectionAsync<RecordPageQuery>(
+                request, "document.recordPinsLoaded", static query => query.IsValid(),
+                static (documents, query, scope) => documents.ReadRecordPinsAsync(query, scope, CancellationToken.None)),
             "document.recordSelectionVersionRequested" => ReadRecordSelectionAsync<DocumentRecordScopeInput>(
                 request, "document.recordSelectionVersionLoaded", static query => query.IsValid(),
                 static (documents, query, scope) => documents.ReadRecordSelectionVersionAsync(query, scope, CancellationToken.None)),

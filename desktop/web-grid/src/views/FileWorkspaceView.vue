@@ -6,6 +6,7 @@ import RecordFilterLabel from "@/components/files/RecordFilterLabel.vue";
 import type { FileListSettings, FileReferenceOrigin, RecordResultsOrigin, ReferencePageAnchor } from "@/content/documentReferenceNavigation";
 import { NAlert, NButton, NIcon, NInput, NModal, NSelect } from "naive-ui";
 import { FileQuestion, FilePlus2, Files, History, ListFilter, Pin, RefreshCw, Search } from "@lucide/vue";
+import RecordPinsDialog from "@/components/files/RecordPinsDialog.vue";
 import UnlinkedRecordDialog from "@/components/files/UnlinkedRecordDialog.vue";
 import DocumentList from "@/components/files/DocumentList.vue";
 import InlineDocumentPreview from "@/components/files/InlineDocumentPreview.vue";
@@ -347,6 +348,7 @@ function currentQuery(cursor: string | null = null): DocumentListQuery {
 function requestList(reason?: "retry"): void {
   if (locatingMaterial.value) return;
   gaps.value = null;
+  pins.value = null;
   retireReturn();
   if (props.locatingFile) return exitLocation();
   loadBrowserPage(reason === "retry");
@@ -481,14 +483,22 @@ const canChooseRecord = computed(() => store.singleSelectedEntry === locatedEntr
   && !store.renewingGrants && locatedEntry.value?.status === "active");
 
 const gaps = ref<"open" | "changed" | null>(null);
+const pins = ref<"open" | "changed" | null>(null);
 watch([
   activeSource, () => recordSource.value?.labelFields?.[0], () => recordSource.value?.labelFields?.[1],
-  () => store.recordSummary, () => store.listPhase, () => store.renewingGrants,
+  () => store.recordSummary, () => store.listPhase, () => store.renewingGrants, () => store.topologyRevision,
+  () => session.sessionEpoch, () => session.activeWorkspaceId, () => session.isTransitioning,
 ], () => {
   // Retire the old rows immediately, but keep an explanation and a way
   // back when the file list or the record labels change during a click.
   if (gaps.value) gaps.value = activeSource.value ? "changed" : null;
+  if (pins.value) pins.value = activeSource.value ? "changed" : null;
 }, { flush: "sync" });
+
+function closePins(refresh: boolean): void {
+  pins.value = null;
+  if (refresh && !store.listPending && !session.isTransitioning) requestList();
+}
 
 function refreshGaps(): void {
   gaps.value = null;
@@ -812,6 +822,12 @@ watch(
         <div v-if="returnError" role="alert">{{ t("files.results.unsavedView", { error: returnError }) }}</div>
       </div>
       <div class="record-source-actions">
+        <NButton v-if="recordTotals && store.recordSummary?.linkedRecords"
+          size="small" data-testid="file-record-pins" :disabled="queryTimer !== null || session.isTransitioning" @click="pins = 'open'">
+          {{ t("files.results.showPins") }}
+        </NButton>
+        <RecordPinsDialog v-if="pins && recordSource" :source="recordSource" :summary="pins === 'open' ? store.recordSummary : null"
+          :topology-revision="store.topologyRevision" :entries="store.entries" @close="closePins" />
         <NButton v-if="recordTotals && store.recordSummary && store.recordSummary.matchedRecords > store.recordSummary.linkedRecords"
           size="small" data-testid="file-record-gaps" :disabled="queryTimer !== null" @click="gaps = 'open'">
           {{ t("files.results.showUnlinked") }}

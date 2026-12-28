@@ -15,7 +15,7 @@ import type {
   RecordDocumentLinkRepairRequest,
   RecordDocumentLinkSnapshot,
 } from "@/contracts/generated/workbench";
-import type { DocumentBridgeEntry, DocumentListLoadedPayload, FileRevisionV2, MutationReceipt } from "@/contracts";
+import type { DocumentBridgeEntry, DocumentListLoadedPayload, FileRevisionV2, MutationReceipt, RecordPin } from "@/contracts";
 import type { DocumentEntry } from "@/contracts/documentListPage";
 import type { FileDocumentQuery } from "@/contracts/workspaceV2Bridge";
 import { requestWorkspaceV2UiAction } from "@/services/workspaceV2UiPort";
@@ -51,6 +51,27 @@ export function useContentModelService() {
 
   function listLinksByDocument(request: RecordDocumentLinkByDocumentRequest): Promise<RecordDocumentLinkByDocumentResult> {
     return checked(bridge.request("recordDocumentLink.listByDocument", request));
+  }
+
+  async function authorizeDocument(documentId: string, isCurrent: () => boolean): Promise<DocumentBridgeEntry | null> {
+    // A new global query revokes earlier handles, including those in other batches.
+    const page = await listDocuments({
+      logic: "and", filters: [{ field: "documentId", operator: "eq", value: documentId }],
+      sort: [{ field: "documentId", direction: "asc" }], limit: 1, cursor: null,
+    });
+    if (!isCurrent()) return null;
+    const document = page?.entries?.[0];
+    if (!document || !Array.isArray(page.entries) || page.entries.length !== 1 || page.nextCursor !== null ||
+        document.documentId !== documentId || typeof document.entryHandle !== "string" || !document.entryHandle.trim() ||
+        document.status !== "active") {
+      throw new Error(t("recordLinks.documentUnavailable"));
+    }
+    return document;
+  }
+
+  function requireReadable(document: DocumentEntry | DocumentBridgeEntry): void {
+    if (!hasRevisionGrant(document)) throw new Error(t("recordLinks.noRevisionGrant"));
+    if (!supportsLinkContent(document)) throw new Error(t("recordLinks.unsupported"));
   }
 
   async function openVersion(entryHandle: string, documentId: string, revisionId: string, follow: boolean): Promise<void> {
@@ -199,26 +220,34 @@ export function useContentModelService() {
       onRecheck(page);
       await openVersion(entryHandle, documentId, revisionId, link.revisionId == null);
     },
+    async openRecordPin(
+      pin: RecordPin, visible: DocumentEntry | undefined, isCurrent: () => boolean,
+      recheck: (entry: DocumentEntry | DocumentBridgeEntry) => Promise<boolean>,
+    ): Promise<void> {
+      const { documentId, revisionId } = pin;
+      if (!workspaceUuid.test(documentId) || !workspaceUuid.test(revisionId) ||
+          pin.versions.pinned?.revisionId !== revisionId || !pin.versions.effective) {
+        throw new Error(t("recordLinks.revisionUnavailable"));
+      }
+      const document = visible ?? await authorizeDocument(documentId, isCurrent);
+      if (!document || !isCurrent()) return;
+      if (document.documentId !== documentId || !document.entryHandle?.trim()) {
+        throw new Error(t("recordLinks.documentUnavailable"));
+      }
+      requireReadable(document);
+      // Recheck the table position after a possible new grant. A pin must
+      // never follow the effective revision, even if the reference changed.
+      if (!await recheck(document) || !isCurrent()) return;
+      await openVersion(document.entryHandle, documentId, revisionId, false);
+    },
     async openLink(link: RecordDocumentLink | MaterialMember, isCurrent: () => boolean): Promise<DocumentBridgeEntry | null> {
       const { documentId } = link;
       if (!workspaceUuid.test(documentId)) throw new Error(t("recordLinks.documentUnavailable"));
       // Material pins never use the record link's optional follow-current mode.
       if ("purpose" in link && !workspaceUuid.test(link.revisionId)) throw new Error(t("recordLinks.revisionUnavailable"));
-      // A new global query revokes earlier handles, including those in other batches.
-      // Reauthorize just this UUID and dispatch synchronously after the scope check.
-      const page = await listDocuments({
-        logic: "and", filters: [{ field: "documentId", operator: "eq", value: documentId }],
-        sort: [{ field: "documentId", direction: "asc" }], limit: 1, cursor: null,
-      });
-      if (!isCurrent()) return null;
-      const document = page?.entries?.[0];
-      if (!document || !Array.isArray(page.entries) || page.entries.length !== 1 || page.nextCursor !== null ||
-          document.documentId !== documentId || typeof document.entryHandle !== "string" || !document.entryHandle.trim() ||
-          document.status !== "active") {
-        throw new Error(t("recordLinks.documentUnavailable"));
-      }
-      if (!hasRevisionGrant(document)) throw new Error(t("recordLinks.noRevisionGrant"));
-      if (!supportsLinkContent(document)) throw new Error(t("recordLinks.unsupported"));
+      const document = await authorizeDocument(documentId, isCurrent);
+      if (!document || !isCurrent()) return null;
+      requireReadable(document);
       const revisionId = link.revisionId ?? document.effectiveRevisionId;
       if (typeof revisionId !== "string" || !workspaceUuid.test(revisionId)) throw new Error(t("recordLinks.revisionUnavailable"));
       if (hasFollowMimeMismatch(document, link.revisionId)) throw new FollowMimeMismatchError(document);

@@ -402,6 +402,12 @@
       "scope": "workspace",
       "capabilityId": "file-history",
       "audience": "hostOnly"
+    },
+    {
+      "method": "fileHistory.queryRecordPins",
+      "scope": "workspace",
+      "capabilityId": "file-history",
+      "audience": "hostOnly"
     }
   ]
 }

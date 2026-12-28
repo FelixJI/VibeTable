@@ -521,6 +521,27 @@
       ]
     },
     {
+      "name": "document.recordPinsLoaded",
+      "family": "core",
+      "status": "active",
+      "routerWeb": false,
+      "routerHost": true,
+      "bridgeWeb": false,
+      "bridgeHost": true
+    },
+    {
+      "name": "document.recordPinsRequested",
+      "family": "core",
+      "status": "active",
+      "routerWeb": true,
+      "routerHost": false,
+      "bridgeWeb": true,
+      "bridgeHost": false,
+      "responses": [
+        "document.recordPinsLoaded"
+      ]
+    },
+    {
       "name": "document.recordSelectionVersionLoaded",
       "family": "core",
       "status": "active",

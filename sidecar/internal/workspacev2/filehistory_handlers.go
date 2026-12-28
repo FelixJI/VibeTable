@@ -40,6 +40,7 @@ func (runtime *Runtime) registerFileHistoryHandlers() {
 		runtime.queryRecordDocuments,
 	)
 	runtime.dispatcher.Register("fileHistory.queryUnlinkedRecords", protocolv2.WorkspaceScope, runtime.queryUnlinkedRecords)
+	runtime.dispatcher.Register("fileHistory.queryRecordPins", protocolv2.WorkspaceScope, runtime.queryRecordPins)
 	runtime.dispatcher.Register("fileHistory.readRecordSelectionVersion", protocolv2.WorkspaceScope, runtime.readRecordSelectionVersion)
 	runtime.dispatcher.Register(
 		"fileHistory.listPendingChanges",
@@ -442,6 +443,14 @@ func (runtime *Runtime) queryRecordDocuments(
 }
 
 func (runtime *Runtime) queryUnlinkedRecords(ctx context.Context, _ json.RawMessage, raw json.RawMessage) (any, error) {
+	return runtime.queryRecordWindow(ctx, raw, false)
+}
+
+func (runtime *Runtime) queryRecordPins(ctx context.Context, _ json.RawMessage, raw json.RawMessage) (any, error) {
+	return runtime.queryRecordWindow(ctx, raw, true)
+}
+
+func (runtime *Runtime) queryRecordWindow(ctx context.Context, raw json.RawMessage, pins bool) (any, error) {
 	var req struct {
 		Scope       json.RawMessage `json:"recordScope"`
 		Offset      *int            `json:"offset"`
@@ -452,7 +461,7 @@ func (runtime *Runtime) queryUnlinkedRecords(ctx context.Context, _ json.RawMess
 		return nil, filehistory.ErrDocumentQueryInvalid
 	}
 	scope, err := decodeRecordScope(req.Scope)
-	page := metadata.UnlinkedRecordWindow{Offset: *req.Offset, Limit: *req.Limit, LabelFields: *req.LabelFields}
+	page := metadata.RecordWindow{Offset: *req.Offset, Limit: *req.Limit, LabelFields: *req.LabelFields}
 	if err != nil || !page.Valid() {
 		return nil, filehistory.ErrDocumentQueryInvalid
 	}
@@ -461,9 +470,13 @@ func (runtime *Runtime) queryUnlinkedRecords(ctx context.Context, _ json.RawMess
 		return nil, referenceQueryError(ctx)
 	}
 	service := metadata.NewContentService(runtime.app, source, runtime.ValidateDocumentLink)
-	records, err := service.ReadUnlinkedRecords(ctx, scope.TableID, query.TableQuery{
-		Keyword: *scope.Keyword, Filters: *scope.Filters,
-	}, page)
+	input := query.TableQuery{Keyword: *scope.Keyword, Filters: *scope.Filters}
+	var records any
+	if pins {
+		records, err = service.ReadRecordPins(ctx, scope.TableID, input, page, runtime.history)
+	} else {
+		records, err = service.ReadUnlinkedRecords(ctx, scope.TableID, input, page)
+	}
 	if err != nil {
 		return nil, referenceQueryError(ctx)
 	}

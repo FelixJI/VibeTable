@@ -48,7 +48,7 @@ def test_policy_builds_exact_workspace_rpc_capability_manifest() -> None:
     manifest = generator.build_manifest(POLICY)
 
     assert manifest["contractVersion"] == "2.0"
-    assert len(manifest["methods"]) == 67
+    assert len(manifest["methods"]) == 68
     assert set(manifest) == {"contractVersion", "methods"}
     assert all(
         set(entry) == {"method", "scope", "capabilityId", "audience"}
@@ -71,6 +71,7 @@ def test_policy_builds_exact_workspace_rpc_capability_manifest() -> None:
     }
     assert by_method["fileHistory.assertEffectiveRevision"]["audience"] == "hostOnly"
     assert by_method["fileHistory.queryRecordDocuments"]["audience"] == "hostOnly"
+    assert by_method["fileHistory.queryRecordPins"]["audience"] == "hostOnly"
     assert by_method["fileHistory.queryUnlinkedRecords"]["audience"] == "hostOnly"
     assert by_method["fileHistory.readRecordSelectionVersion"]["audience"] == "hostOnly"
     assert sum(entry["audience"] == "rendererPublic" for entry in manifest["methods"]) == 60

@@ -93,7 +93,7 @@ func (source *Source) DescribeRowLabels(ctx context.Context, app core.App, table
 		switch field.LogicalType {
 		case v2.LogicalText, v2.LogicalEmail, v2.LogicalURL, v2.LogicalSelect:
 		case v2.LogicalEditor:
-			if primary {
+			if primary || fields.ExcludeEditors {
 				return v2.FieldDefinition{}
 			}
 		case v2.LogicalAutoNumber, v2.LogicalNumber, v2.LogicalDate, v2.LogicalDateTime, v2.LogicalTime, v2.LogicalBool:

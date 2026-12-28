@@ -150,6 +150,7 @@ export interface ColumnSchema {
 }
 
 export * from "./relationsLookup";
+import type { FileRevisionV2 } from "./workspaceV2";
 export * from "./workspaceV2";
 
 export type TableMode = "remote";
@@ -1609,6 +1610,7 @@ export type WebMessageType =
   // Web-first document workspace requests. Every local action uses an opaque handle.
   | "document.listRequested"
   | "document.unlinkedRecordsRequested"
+  | "document.recordPinsRequested"
   | "document.recordSelectionVersionRequested"
   | "document.importRequested"
   | "document.externalDropRequested"
@@ -1760,6 +1762,7 @@ export type HostMessageType =
   // Web-first document workspace outcomes.
   | "document.listLoaded"
   | "document.unlinkedRecordsLoaded"
+  | "document.recordPinsLoaded"
   | "document.recordSelectionVersionLoaded"
   | "document.actionCompleted"
   | "document.diffCompleted"
@@ -2100,6 +2103,7 @@ export interface HostPayloadMap {
   "history.restoreApplied": RestoreResult;
   "document.listLoaded": DocumentListLoadedPayload;
   "document.unlinkedRecordsLoaded": UnlinkedRecordPage;
+  "document.recordPinsLoaded": RecordPinPage;
   "document.recordSelectionVersionLoaded": Pick<UnlinkedRecordPage, "tableId" | "version">;
   "document.actionCompleted": DocumentActionCompletedPayload;
   "document.diffCompleted": DocumentDiffCompletedPayload;
@@ -2323,7 +2327,8 @@ export interface WebPayloadMap {
   "history.previewRestoreRequested": HistoryPreviewRestorePayload;
   "history.applyRestoreRequested": HistoryApplyRestorePayload;
   "document.listRequested": DocumentListRequestedPayload;
-  "document.unlinkedRecordsRequested": UnlinkedRecordQuery;
+  "document.unlinkedRecordsRequested": RecordPageQuery;
+  "document.recordPinsRequested": RecordPageQuery;
   "document.recordSelectionVersionRequested": RecordDocumentScope;
   "document.importRequested": DocumentImportRequestedPayload;
   "document.externalDropRequested": DocumentImportRequestedPayload;
@@ -2670,7 +2675,7 @@ export interface RecordDocumentScope {
   readonly filters: readonly FilterExpression[];
 }
 
-export interface UnlinkedRecordQuery {
+export interface RecordPageQuery {
   readonly recordScope: RecordDocumentScope;
   readonly labelFields: readonly string[];
   readonly offset: number;
@@ -2690,6 +2695,32 @@ export interface UnlinkedRecordPage {
   readonly offset: number;
   readonly version: string;
   readonly items: readonly UnlinkedRecord[];
+}
+
+export type PinVersion = Pick<FileRevisionV2, "revisionId" | "kind" | "revisionOrdinal" | "localSequence" | "formalVersion">;
+
+export interface RecordPin {
+  readonly linkId: string;
+  readonly recordId: string;
+  readonly title: string | null;
+  readonly summary: string | null;
+  readonly role: RecordDocumentLinkSnapshot["link"]["role"];
+  readonly documentId: string;
+  readonly revisionId: string;
+  readonly versions: {
+    readonly relativePath: string | null;
+    readonly pinned: PinVersion | null;
+    readonly effective: PinVersion | null;
+  };
+}
+
+export interface RecordPinPage {
+  readonly tableId: string;
+  readonly offset: number;
+  readonly total: number;
+  readonly version: string;
+  readonly topologyRevision: number;
+  readonly items: readonly RecordPin[];
 }
 
 export interface RecordDocumentSummary {

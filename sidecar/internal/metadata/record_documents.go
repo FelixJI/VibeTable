@@ -10,20 +10,24 @@ import (
 	"github.com/vibetable/vibetable/sidecar/internal/query"
 )
 
-// Both projections must agree on the entire predicate, archive policy,
-// link validation and distinct records, regardless of the displayed page.
-const recordScopeSQL = `), links AS (
-	` + linkKeysSQL + `, ` + linkDocumentSQL + ` AS doc
+// All projections use the same matching keys, archive policy and validity
+// checks. Validate before applying any per-page or revision filters.
+const recordLinksSQL = `), links AS (
+	` + linkKeysSQL + `, ` + linkDocumentSQL + ` AS doc, logical_id AS link_id
 	FROM vibetable_record_document_links
 	WHERE json_extract(payload_json, '$.tableId') = {:table}
 	   OR json_extract(payload_json, '$.table_id') = {:table}
-), used AS (
+)`
+
+const invalidRecordLinksSQL = `EXISTS(SELECT 1 FROM links WHERE invalid_keys OR r = '' OR doc IS NULL
+		OR doc NOT GLOB {:uuid} OR (pin IS NOT NULL AND pin NOT GLOB {:uuid}))`
+
+const recordScopeSQL = recordLinksSQL + `, used AS (
 	SELECT r, doc FROM links WHERE r IN (SELECT record_id FROM matched)
 )
 SELECT 1 AS totals, (SELECT COUNT(*) FROM matched) AS records,
 	(SELECT COUNT(DISTINCT r) FROM used) AS linked,
-	EXISTS(SELECT 1 FROM links WHERE invalid_keys OR r = '' OR doc IS NULL
-		OR doc NOT GLOB {:uuid} OR (pin IS NOT NULL AND pin NOT GLOB {:uuid})) AS invalid,
+	` + invalidRecordLinksSQL + ` AS invalid,
 	'' AS item_id`
 
 const unlinkedSQL = ` UNION ALL
@@ -128,7 +132,7 @@ func (service *ContentService) ReadRecordSelectionVersion(ctx context.Context, t
 // A nil page requests distinct documents. Otherwise only the requested
 // slice of record keys without a direct use crosses the SQLite driver.
 func (service *ContentService) selectRecords(
-	ctx context.Context, tx core.App, table string, input query.TableQuery, page *UnlinkedRecordWindow,
+	ctx context.Context, tx core.App, table string, input query.TableQuery, page *RecordWindow,
 ) (recordSelection, error) {
 	plan, err := service.planRecordSelection(ctx, tx, table, input)
 	if err != nil {
@@ -205,12 +209,12 @@ func (service *ContentService) ReadRecordDocuments(
 	return result, nil
 }
 
-type UnlinkedRecordWindow struct {
+type RecordWindow struct {
 	Offset, Limit int
 	LabelFields   []string
 }
 
-func (w UnlinkedRecordWindow) Valid() bool {
+func (w RecordWindow) Valid() bool {
 	if w.Offset < 0 || w.Offset > 1<<31-1 || w.Limit < 1 || w.Limit > 100 || len(w.LabelFields) > 2 {
 		return false
 	}
@@ -220,6 +224,19 @@ func (w UnlinkedRecordWindow) Valid() bool {
 		}
 	}
 	return true
+}
+
+// An empty field selection requests keys alone. Do not implicitly read a
+// hidden title or summary field.
+func (w RecordWindow) labels() *query.RowLabelFields {
+	if len(w.LabelFields) == 0 {
+		return nil
+	}
+	fields := &query.RowLabelFields{TitleID: w.LabelFields[0], ExcludeEditors: true}
+	if len(w.LabelFields) == 2 {
+		fields.SummaryID = w.LabelFields[1]
+	}
+	return fields
 }
 
 type UnlinkedRecord struct {
@@ -238,7 +255,7 @@ type UnlinkedRecords struct {
 }
 
 func (service *ContentService) ReadUnlinkedRecords(
-	ctx context.Context, table string, input query.TableQuery, page UnlinkedRecordWindow,
+	ctx context.Context, table string, input query.TableQuery, page RecordWindow,
 ) (UnlinkedRecords, error) {
 	if err := ctx.Err(); err != nil {
 		return UnlinkedRecords{}, err
@@ -256,16 +273,7 @@ func (service *ContentService) ReadUnlinkedRecords(
 		if int64(len(set.ids)) != min(int64(page.Limit), max(0, outstanding)) {
 			return linkReadError(ctx)
 		}
-		// Only the caller's visible label fields may contribute. An empty
-		// set requests keys alone, not an implicit (possibly hidden) title.
-		var fields *query.RowLabelFields
-		if len(page.LabelFields) > 0 {
-			fields = &query.RowLabelFields{TitleID: page.LabelFields[0]}
-			if len(page.LabelFields) == 2 {
-				fields.SummaryID = page.LabelFields[1]
-			}
-		}
-		labels, err := query.NewPort(tx, service.source).ReadRowLabels(ctx, table, set.ids, fields)
+		labels, err := query.NewPort(tx, service.source).ReadRowLabels(ctx, table, set.ids, page.labels())
 		if err != nil {
 			return err
 		}
