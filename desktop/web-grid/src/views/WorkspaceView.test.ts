@@ -10376,6 +10376,60 @@ describe("WorkspaceView", () => {
       expect(edit).toHaveBeenCalledTimes(1);
     });
 
+    async function openStatusFilter(wrapper: ReturnType<typeof mountView>): Promise<void> {
+      mockTabulatorRef.current.getRows = () => [];
+      wrapper.get(".grid-wrapper").element.dispatchEvent(new CustomEvent("vt-header-menu", {
+        bubbles: true, detail: { field: "status" },
+      }));
+      await flushPromises();
+      expect(wrapper.get('[data-testid="vt-header-menu"]').attributes("aria-label")).toContain("Status");
+    }
+
+    it("blocks underlying grid commands while a header filter is open", async () => {
+      const { bridge, posted } = makeRecordingBridge();
+      setHostBridgeForTesting(bridge);
+      const wrapper = await openTableView();
+      const edit = vi.fn();
+      const row = { rowKey: 1, title: "合同", __vibetableDigest: `sha256:${"a".repeat(64)}` };
+      mockTabulatorRef.current.getRanges = () => [{
+        getRows: () => [{ getData: () => row }],
+        getColumns: () => [{ getField: () => "title" }],
+        getCells: () => [[{ getElement: () => document.createElement("div"), edit }]],
+      }];
+      startCellSelection();
+      await openStatusFilter(wrapper);
+      fireKey("Delete");
+      fireKey("F2");
+      fireKey("c", { ctrlKey: true });
+      fireKey("v", { ctrlKey: true });
+      await flushPromises();
+      expect.soft(edit).not.toHaveBeenCalled();
+      expect.soft(posted.map(item => item.type).filter(type =>
+        type === "table.deleteRowsRequested" || type.startsWith("clipboard."))).toEqual([]);
+      for (const action of ["copy", "paste"]) {
+        expect.soft(wrapper.get(`[data-testid="grid-menu-${action}"]`).attributes("disabled")).toBeDefined();
+      }
+      await wrapper.get('[data-testid="vt-header-menu-backdrop"]').trigger("click");
+      fireKey("F2");
+      expect(edit).toHaveBeenCalledTimes(1);
+    });
+
+    it("retires a pending paste even if the header filter closes before the reply", async () => {
+      const { bridge, posted, emit } = makeRecordingBridge();
+      setHostBridgeForTesting(bridge);
+      const wrapper = await openTableView();
+      seedTableRange([{ rowKey: 1, title: "合同", status: "草稿" }], ["title"]);
+      fireKey("v", { ctrlKey: true });
+      await flushPromises();
+      const read = posted.find(item => item.type === "clipboard.readText")!;
+      expect(read).toBeDefined();
+      await openStatusFilter(wrapper);
+      await wrapper.get('[data-testid="vt-header-menu-backdrop"]').trigger("click");
+      emit({ type: "clipboard.readText", requestId: read.requestId, payload: { text: "旧内容" } });
+      await flushPromises();
+      expect(posted.some(item => item.type === "table.previewPasteRequested")).toBe(false);
+    });
+
     it.each(["move", "return"])("retires a pending paste on a new cell choice (%s)", async path => {
       const { bridge, posted, emit } = makeRecordingBridge();
       setHostBridgeForTesting(bridge);

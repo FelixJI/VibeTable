@@ -663,6 +663,7 @@ const isForegroundOverlayOpen = (): boolean =>
   || revisionHistory.panelOpen
   || fieldSettingsState.open
   || columnContextMenu.value.show
+  || gridHost.value?.headerMenuOpen
   || pluginContextMenu.value.show
   || importPreviewSession.value !== null
   || exportLookupPanel.value !== null
@@ -681,6 +682,7 @@ const canExecuteGridCommand = (command: "refresh" | "grid" = "grid"): boolean =>
   && !isForegroundOverlayOpen();
 
 const hasUserCellRange = computed(() => !!gridHost.value?.userCellRangeToken());
+const canUseGridClipboard = computed(() => hasUserCellRange.value && canExecuteGridCommand());
 
 const captureClipboardScope = (): ClipboardCommandScope => ({
   workspaceId: workspaceSession.activeWorkspaceId,
@@ -2417,7 +2419,7 @@ watch([() => ui.activeView, platformViewsHidden], ([view, hidden], [previous]) =
             size="tiny"
             secondary
             data-testid="grid-menu-copy"
-            :disabled="gridRowsSuspended || !hasUserCellRange"
+            :disabled="!canUseGridClipboard"
             :title="t('workspace.clipboard.menu.copy')"
             @pointerdown="guardClipboardPointer"
             @click="dispatchMenuClipboard('menu.copy')"
@@ -2426,7 +2428,7 @@ watch([() => ui.activeView, platformViewsHidden], ([view, hidden], [previous]) =
             size="tiny"
             secondary
             data-testid="grid-menu-paste"
-            :disabled="gridRowsSuspended || !hasUserCellRange"
+            :disabled="!canUseGridClipboard"
             :title="t('workspace.clipboard.menu.paste')"
             @pointerdown="guardClipboardPointer"
             @click="dispatchMenuClipboard('menu.paste')"

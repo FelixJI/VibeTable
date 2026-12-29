@@ -13,7 +13,7 @@
  * range for the copy/paste/delete keyboard shortcuts (Task M5) without lifting
  * the entire useTabulator call out of GridHost.
  */
-import { inject, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, inject, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import type { Ref } from "vue";
 import { NButton, NIcon } from "naive-ui";
 import { Plus } from "@lucide/vue";
@@ -135,6 +135,7 @@ interface HeaderMenuState {
   readonly y: number;
 }
 const headerMenu = ref<HeaderMenuState | null>(null);
+const headerMenuOpen = computed(() => headerMenu.value !== null);
 const textFilter = ref("");
 function applyTextFilter(): void {
   if (!headerMenu.value) return;
@@ -407,7 +408,7 @@ function clearCellSelection(): void {
 
 defineExpose({
   renderedGrid, markLocatedRow, clearLocatedRow, clearCellSelection, preserveSelection, onSelectAll,
-  userCellRangeToken: currentRangeToken,
+  userCellRangeToken: currentRangeToken, headerMenuOpen,
 });
 
 interface LocatedCell {
@@ -703,7 +704,11 @@ function onGridKeyDown(event: KeyboardEvent): void {
     @keydown.capture="onGridKeyDown"
   >
     <LookupGroupPanel />
-    <div class="grid-host" :class="{ 'grid-host--unselected': !currentRangeToken() }">
+    <div
+      class="grid-host"
+      :class="{ 'grid-host--unselected': !currentRangeToken() }"
+      :inert="headerMenuOpen || undefined"
+    >
       <div ref="gridEl" class="tabulator-mount"></div>
       <button v-if="store.datasetReady" class="grid-add-field" title="新增字段" aria-label="新增字段" data-testid="grid-add-field" @click="emit('createField')">
         <Plus :size="16" />
