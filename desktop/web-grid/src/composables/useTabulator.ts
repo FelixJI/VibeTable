@@ -248,6 +248,16 @@ export function useTabulator(
     cells?: CellRangeSelection;
   } | null>(null);
 
+  function onColumnMoved(): void {
+    // A programmatic move (e.g. inserting a new field on the left) keeps
+    // Tabulator's range at the old column index without firing rangeRemoved.
+    if (userRange.value) {
+      clearUserRange();
+      currentOnRangeSelectionChanged?.({ rowKeys: [], fields: [] });
+    }
+    presentationChangedHandler?.();
+  }
+
   function retireRemovedRange(source: unknown): void {
     // Moving a header destroys the chosen range and installs a navigation
     // anchor at the first row. Never give it the previous command target.
@@ -412,20 +422,16 @@ export function useTabulator(
         getHeaderFilters?: () => Array<{ field: string; value: unknown }>;
       };
       rangeChangedHandler = (rawRange: unknown) => {
-        // Tabulator schedules range initialization; a retired range can still
-        // emit after a rebuild. Only the currently installed ranges own UI state.
-        const ranges = (tabulator.value as unknown as RangeRuntime | null)?.getRanges?.() ?? [];
-        if (!userRange.value || !ranges.includes(rawRange as (typeof ranges)[number])) return;
+        // Tabulator defers range initialization. Both retired ranges and
+        // earlier Ctrl selections can report after the active (last) range.
+        const active = (tabulator.value as unknown as RangeRuntime | null)?.getRanges?.().at(-1);
+        if (!userRange.value || !active || active !== rawRange) return;
         awaitingKeyMove = false;
-        const range = rawRange as {
-          getRows?: () => Array<{ getData: () => Record<string, unknown> }>;
-          getColumns?: () => Array<{ getField: () => string }>;
-        };
-        const rowKeys = (range.getRows?.() ?? []).flatMap((row) => {
+        const rowKeys = (active.getRows?.() ?? []).flatMap((row) => {
           const key = row.getData().rowKey;
           return typeof key === "string" || typeof key === "number" ? [key] : [];
         });
-        const fields = (range.getColumns?.() ?? []).map((column) => column.getField());
+        const fields = (active.getColumns?.() ?? []).map((column) => column.getField());
         // A drag can change bounds without a second press. Conversely Tabulator
         // may announce the same bounds again when deferred setup completes.
         const { token, source, cells } = userRange.value;
@@ -439,6 +445,7 @@ export function useTabulator(
       };
       eventGrid.on?.("rangeChanged", rangeChangedHandler);
       eventGrid.on?.("rangeRemoved", retireRemovedRange);
+      eventGrid.on?.("columnMoved", onColumnMoved);
       // A remote header sort/filter clears the rows before the store query runs.
       // Capture keys while the old range still exists, and retire its actions now.
       dataLoadingHandler = (data) => {
@@ -484,7 +491,7 @@ export function useTabulator(
       presentationChangedHandler = () => {
         if (gridReady && !restoringPresentation && !applyingColumns) options?.onPresentationChanged?.();
       };
-      for (const event of ["columnMoved", "columnResized", "columnVisibilityChanged"]) {
+      for (const event of ["columnResized", "columnVisibilityChanged"]) {
         eventGrid.on?.(event, presentationChangedHandler);
       }
       scrollVerticalHandler = () => {
@@ -611,6 +618,7 @@ export function useTabulator(
       off?: (event: string, handler: (...args: unknown[]) => void) => void;
     } | null;
     eventGrid?.off?.("rangeRemoved", retireRemovedRange);
+    eventGrid?.off?.("columnMoved", onColumnMoved);
     if (dataLoadingHandler) eventGrid?.off?.("dataLoading", dataLoadingHandler);
     if (tableBuiltHandler) eventGrid?.off?.("tableBuilt", tableBuiltHandler);
     if (viewQueryHandler) {
@@ -619,7 +627,7 @@ export function useTabulator(
     }
     if (groupChangedHandler) eventGrid?.off?.("dataGrouped", groupChangedHandler);
     if (presentationChangedHandler) {
-      for (const event of ["columnMoved", "columnResized", "columnVisibilityChanged"]) {
+      for (const event of ["columnResized", "columnVisibilityChanged"]) {
         eventGrid?.off?.(event, presentationChangedHandler);
       }
     }

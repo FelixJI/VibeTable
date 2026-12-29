@@ -253,7 +253,8 @@ function installRangeRuntime(mock: MockTabulator, host: HTMLElement) {
     fields = columns.map(item => item.field);
     reset();
   });
-  return { select, addSelection, emitRetiredRange: () => emit("rangeChanged", retiredRange), selection: () => current.map(item => ({
+  return { select, addSelection, emitFirstRange: () => emit("rangeChanged", current[0]),
+    emitRetiredRange: () => emit("rangeChanged", retiredRange), selection: () => current.map(item => ({
     rowKeys: item.getRows().map(item => item.getData().rowKey),
     fields: item.getColumns().map(item => item.getField()),
   })) };
@@ -430,6 +431,22 @@ describe("useTabulator", () => {
     expect(onRangeSelectionChanged).toHaveBeenCalledTimes(selectionEvents);
     expect(runtime.selection()).toEqual([{ rowKeys: ["a", "b"], fields: ["payload"] }]);
     expect(onRangeSelectionChanged).toHaveBeenLastCalledWith({ rowKeys: ["a", "b"], fields: ["payload"] });
+    wrapper.unmount();
+  });
+
+  it("keeps the last Ctrl range active when the first range finishes initializing late", async () => {
+    const table = useTableStore();
+    useWorkspaceStore().selectTable("users");
+    const gridEl = ref<HTMLElement | null>(document.createElement("div"));
+    table.appendPage(makePage([{ rowKey: "a" }, { rowKey: "b" }], ["id", "payload", "status"].map(makeColumn)));
+    const onRangeSelectionChanged = vi.fn();
+    const wrapper = mountHost(gridEl, { onRangeSelectionChanged });
+    await flushPromises();
+    const runtime = installRangeRuntime(lastMock!, gridEl.value!);
+    runtime.select("payload");
+    runtime.addSelection("b", "status");
+    runtime.emitFirstRange();
+    expect(onRangeSelectionChanged).toHaveBeenLastCalledWith({ rowKeys: ["b"], fields: ["status"] });
     wrapper.unmount();
   });
 

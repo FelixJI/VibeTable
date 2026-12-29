@@ -7,7 +7,7 @@ import { useTableStore } from "@/stores/tableStore";
 import { useWorkspaceStore } from "@/stores/workspaceStore";
 import { useTabulator } from "./useTabulator";
 
-import { applyDataSourceView, createTabulatorDataSourceViewAdapter } from "@/grid/dataSourceViewState";
+import { applyDataSourceView, createTabulatorDataSourceViewAdapter, placeCreatedColumn } from "@/grid/dataSourceViewState";
 import { createTabulatorInteractionAdapter } from "@/workspace/workspaceTableInteractionController";
 
 const entry = { rowKey: "lease-b", title: "铺位 B" };
@@ -103,6 +103,21 @@ it.each(["plain", "context", "extend"])("does not transfer a %s choice to the de
   expect(change).not.toHaveBeenCalledWith(expect.objectContaining({ rowKeys: ["lease-a"] }));
   await chooseB();
   expect(token()).not.toBeNull();
+});
+
+it("retires a choice when placing a new column to the left of its field", async () => {
+  const { change, chooseB, grid, selection, token } = await mountLeases(leases);
+  await chooseB();
+  expect(token()).not.toBeNull();
+  expect(selection.readActiveRange()?.fields).toEqual(["title"]);
+
+  expect(placeCreatedColumn(grid.value!, "notes", "title", "left")).toBe(true);
+  await flushPromises();
+  expect(token()).toBeNull();
+  expect(change).toHaveBeenLastCalledWith({ rowKeys: [], fields: [] });
+  await chooseB();
+  expect(token()).not.toBeNull();
+  expect(selection.readActiveRange()?.fields).toEqual(["title"]);
 });
 
 it("does not grant a command target for an aborted pointer gesture", async () => {
