@@ -133,6 +133,25 @@ describe("RevisionHistoryDrawer", () => {
     expect(meta.text()).toContain("2 条记录");
   });
 
+  it("keeps keyboard focus in the masked history drawer until Escape requests close", async () => {
+    const store = useRevisionHistoryStore();
+    store.open({ scope: "table" });
+    store.receivePage(page);
+    const wrapper = mount(RevisionHistoryDrawer, {
+      props: { fieldOptions: [] },
+      attachTo: document.body,
+      global: { stubs: { transition: false, teleport: true } },
+    });
+    mounted.push(wrapper);
+    await flushPromises();
+    expect(wrapper.get(".revision-history-drawer").element.contains(document.activeElement)).toBe(true);
+    document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", {
+      key: "Escape", code: "Escape", bubbles: true, cancelable: true,
+    }));
+    await flushPromises();
+    expect(wrapper.emitted("close")).toHaveLength(1);
+  });
+
   it("closes when the user clicks outside the table audit drawer", async () => {
     const store = useRevisionHistoryStore();
     store.open({ scope: "table" });

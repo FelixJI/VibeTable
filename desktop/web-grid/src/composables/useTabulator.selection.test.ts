@@ -690,6 +690,33 @@ it("does not adopt a default cell after keyboard input on the header and a layou
   expect(change).not.toHaveBeenCalled();
 });
 
+it("continues from the selected row after a same-table edit reloads the grid", async () => {
+  const { host, chooseB, update, token, change } = await mountLeases(leases);
+  // Tabulator refreshes a mounted row's cell objects on setColumns only
+  // when it has a layout parent. jsdom doesn't compute one.
+  vi.spyOn(HTMLElement.prototype, "offsetParent", "get").mockImplementation(function (this: HTMLElement) {
+    return this.isConnected ? this.parentElement : null;
+  });
+  await chooseB();
+  const holder = host.querySelector<HTMLElement>(".tabulator-tableholder")!;
+  holder.focus();
+  const previous = token();
+  expect(previous).not.toBeNull();
+
+  useTableStore().beginLoad();
+  await flushPromises();
+  update(leases.map(row => row === entry ? { ...row, title: "铺位 B2" } : row));
+  await vi.waitFor(() => expect(token()).not.toBeNull());
+  expect(token()).not.toBe(previous);
+  expect(document.activeElement).toBe(holder);
+  for (const type of ["keydown", "keyup"]) {
+    document.activeElement!.dispatchEvent(new KeyboardEvent(type, {
+      key: "ArrowDown", keyCode: 40, bubbles: true, cancelable: true,
+    }));
+  }
+  await vi.waitFor(() => expect(change).toHaveBeenLastCalledWith({ rowKeys: ["lease-c"], fields: ["title"] }));
+});
+
 it("keeps a located record selected during a background column restore", async () => {
   const { change, grid, view, restore } = await mountLeases([entry], () => true);
   restore.mockClear();

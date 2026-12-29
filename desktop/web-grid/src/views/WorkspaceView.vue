@@ -618,6 +618,7 @@ function openDatabase(): void {
 const relationLookup = useRelationLookupStore();
 const tabulator = ref<TabulatorFull | null>(null);
 const gridHost = ref<InstanceType<typeof GridHost> | null>(null);
+const historyDrawer = ref<InstanceType<typeof RevisionHistoryDrawer> | null>(null);
 provide(TABULATOR_INJECTION_KEY, tabulator);
 const structuredDialogFocus = createStructuredDialogFocus({
   getGrid: () => tabulator.value as unknown as StructuredGridLike | null,
@@ -644,7 +645,7 @@ const structuredDialogFocus = createStructuredDialogFocus({
 let clipboardGeneration = 0;
 let clipboardCommandsAlive = true;
 
-const isForegroundOverlayOpen = (): boolean =>
+const isWorkspaceOverlayOpen = (): boolean =>
   showWorkspaceCenter.value
   || ui.createModalOpen
   || ui.deleteModalOpen
@@ -660,10 +661,9 @@ const isForegroundOverlayOpen = (): boolean =>
   || lookupSources.show
   || attachmentPanel.show
   || jsonEditor.show
-  || revisionHistory.panelOpen
+  || revisionHistory.panelOpen || historyDrawer.value?.contentMounted
   || fieldSettingsState.open
   || columnContextMenu.value.show
-  || gridHost.value?.headerMenuOpen
   || pluginContextMenu.value.show
   || importPreviewSession.value !== null
   || exportLookupPanel.value !== null
@@ -671,6 +671,9 @@ const isForegroundOverlayOpen = (): boolean =>
   // exists; gate grid commands through that phase too.
   || importPreviewing.value
   || plugins.actionOpen;
+
+const isForegroundOverlayOpen = (): boolean =>
+  isWorkspaceOverlayOpen() || !!gridHost.value?.headerMenuOpen;
 
 const canExecuteGridCommand = (command: "refresh" | "grid" = "grid"): boolean =>
   ui.activeView === "tables" && activeViewKind.value === "table" && !ui.activePluginApp
@@ -2659,6 +2662,7 @@ watch([() => ui.activeView, platformViewsHidden], ([view, hidden], [previous]) =
                 v-show="activeViewKind === 'table' && !fieldManagementOpen && !gridRowsSuspended"
                 :inert="gridRowsSuspended || undefined"
                 :suspend-rows="gridRowsSuspended"
+                :overlay-open="isWorkspaceOverlayOpen()"
                 :on-cell-edited="onCellEdited"
                 :insert-row-disabled="insertRowDisabled"
                 @selection-change="onGridSelection"
@@ -3140,6 +3144,7 @@ watch([() => ui.activeView, platformViewsHidden], ([view, hidden], [previous]) =
     />
     <ShortcutsView :locating-record="referenceGridTable !== null" />
     <RevisionHistoryDrawer
+      ref="historyDrawer"
       :field-options="historyFieldOptions"
       :named-revisions="namedRevisions.state"
       @named-action="namedRevisions.dispatch"

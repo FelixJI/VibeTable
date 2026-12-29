@@ -192,6 +192,23 @@ describe("GridHost history selection", () => {
     }
   });
 
+  it("keeps the explicitly chosen checkbox as the command target after F2", async () => {
+    const { wrapper, edited, press, boxes, grid } = await selectFirstOrder();
+    press(boxes()[1]!.parentElement!);
+    const adapter = createTabulatorInteractionAdapter(grid);
+    const chosen = wrapper.vm.userCellRangeToken();
+    expect(chosen).not.toBeNull();
+    adapter.editActiveCell();
+    await flushPromises();
+    expect(edited.mock.calls[0]?.slice(0, 4)).toEqual(["last", "paid", false, true]);
+    expect(wrapper.vm.userCellRangeToken()).toBe(chosen);
+    expect(adapter.readActiveRange()?.rows.map(row => row.rowKey)).toEqual(["last"]);
+    expect(adapter.readActiveRange()?.fields).toEqual(["paid"]);
+    expect(boxes()[1]!.closest(".tabulator-cell")?.getAttribute("aria-selected")).toBe("true");
+    adapter.editActiveCell();
+    expect(edited.mock.calls[1]?.slice(0, 4)).toEqual(["last", "paid", true, false]);
+  });
+
   it("keeps commands on the focused order when opening its keyboard context menu", async () => {
     const { wrapper, previous, titles, grid } = await selectFirstOrder();
     const target = titles[1]!;
@@ -207,6 +224,18 @@ describe("GridHost history selection", () => {
     expect(active?.fields).toEqual(["code"]);
     expect(wrapper.vm.userCellRangeToken()).not.toBeNull();
     expect(wrapper.vm.userCellRangeToken()).not.toBe(previous);
+
+    await wrapper.setProps({ overlayOpen: true });
+    expect(wrapper.get(".grid-host").attributes("inert")).toBeDefined();
+    expect(document.activeElement).toBe(wrapper.element);
+    document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", {
+      key: "ArrowUp", keyCode: 38, bubbles: true, cancelable: true,
+    }));
+    await wrapper.setProps({ overlayOpen: false });
+    await flushPromises();
+    expect(wrapper.get(".grid-host").attributes("inert")).toBeUndefined();
+    expect(document.activeElement).toBe(target);
+    expect(createTabulatorInteractionAdapter(grid).readActiveRange()?.rows.map(row => row.rowKey)).toEqual(["last"]);
   });
 
   it("mounts Tabulator below the themed grid host instead of on the host itself", () => {

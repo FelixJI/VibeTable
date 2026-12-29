@@ -13,7 +13,7 @@
  * range for the copy/paste/delete keyboard shortcuts (Task M5) without lifting
  * the entire useTabulator call out of GridHost.
  */
-import { computed, inject, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import type { Ref } from "vue";
 import { NButton, NIcon } from "naive-ui";
 import { Plus } from "@lucide/vue";
@@ -54,6 +54,7 @@ const props = defineProps<{
   onValidationError?: CellValidationErrorHandler;
   insertRowDisabled?: boolean;
   suspendRows?: boolean;
+  overlayOpen?: boolean;
 }>();
 const emit = defineEmits<{
   selectionChange: [payload:
@@ -136,6 +137,22 @@ interface HeaderMenuState {
 }
 const headerMenu = ref<HeaderMenuState | null>(null);
 const headerMenuOpen = computed(() => headerMenu.value !== null);
+
+const gridInputBlocked = computed(() => props.overlayOpen || headerMenuOpen.value);
+
+// Tabulator receives keys before document shortcuts. Park focus outside the
+// table until the last overlay closes, including a menu leading to history.
+watch(() => props.overlayOpen, (open, _, onCleanup) => {
+  const trigger = document.activeElement;
+  if (!open || !(trigger instanceof HTMLElement) || !gridEl.value?.contains(trigger)) return;
+  wrapperEl.value?.focus({ preventScroll: true });
+  onCleanup(() => {
+    void nextTick(() => {
+      if (!props.overlayOpen && document.activeElement === wrapperEl.value
+        && gridEl.value?.contains(trigger)) trigger.focus({ preventScroll: true });
+    });
+  });
+});
 const textFilter = ref("");
 function applyTextFilter(): void {
   if (!headerMenu.value) return;
@@ -508,15 +525,16 @@ function clearSelectionIndicators(): void {
 function onGridClick(event: MouseEvent): void {
   const target = event.target;
   if (!(target instanceof Node)) return;
-  // Space and assistive activation toggle a checkbox without the mousedown
-  // that moves Tabulator's range. Retire the old target before change fires.
+  const located = locateCell(target);
+  // Space and assistive activation can bypass Tabulator's mousedown. F2 also
+  // clicks the checkbox, but acts on the range the user already chose.
   if (event.detail === 0 && target instanceof HTMLInputElement && target.matches(".vt-cell-checkbox")) {
+    if (located && currentRangeToken(located)) return;
     clearLocatedRow();
     clearCellSelection();
     emit("selectionChange", { scope: "table" });
     return;
   }
-  const located = locateCell(target);
   if (located) markSelection(located);
 }
 
@@ -626,6 +644,7 @@ function onGridPointerDown(event: PointerEvent): void {
 }
 
 function onGridKeyDown(event: KeyboardEvent): void {
+  if (gridInputBlocked.value) return;
   if (event.isComposing || event.defaultPrevented || (event.target instanceof Element
     && event.target.closest(".tabulator-header, input, textarea, select, button, a[href], [contenteditable]"))) return;
   // Tabbing through the surrounding region does not change the located record.
@@ -719,7 +738,7 @@ function onGridKeyDown(event: KeyboardEvent): void {
     <div
       class="grid-host"
       :class="{ 'grid-host--unselected': !currentRangeToken() }"
-      :inert="headerMenuOpen || undefined"
+      :inert="gridInputBlocked || undefined"
     >
       <div ref="gridEl" class="tabulator-mount"></div>
       <button v-if="store.datasetReady" class="grid-add-field" title="新增字段" aria-label="新增字段" data-testid="grid-add-field" @click="emit('createField')">

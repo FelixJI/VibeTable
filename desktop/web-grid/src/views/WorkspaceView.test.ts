@@ -3637,7 +3637,7 @@ describe("WorkspaceView", () => {
     const workspace = useWorkspaceStore();
     workspace.setOpened([{ collection: "orders" }], { orders: "Orders" });
     workspace.selectTable("orders");
-    const wrapper = mountView();
+    const wrapper = mountView({ realTransitions: true });
     await flushPromises();
     useTableStore().setDatasetReady({
       table: "orders",
@@ -3651,9 +3651,13 @@ describe("WorkspaceView", () => {
         item => item.props("trigger") === "manual" && item.props("show"),
       )!;
       expect(menu.props("options")).toContainEqual(expect.objectContaining({ key }));
+      expect(grid.get(".grid-host").attributes("inert")).toBeDefined();
       menu.vm.$emit("select", key);
       await flushPromises();
       expect(menu.props("show")).toBe(false);
+      if (key.startsWith("history:")) {
+        expect(grid.get(".grid-host").attributes("inert")).toBeDefined();
+      }
     };
     for (const scope of ["cell", "row"] as const) {
       grid.vm.$emit("rowContext", { rowKey: "row-7", field: "status", x: 24, y: 32 });
@@ -3662,6 +3666,11 @@ describe("WorkspaceView", () => {
         .toMatchObject({ collection: "orders", scope, itemId: "row-7" });
       if (scope === "cell") expect(useRevisionHistoryStore().field).toBe("status");
       useRevisionHistoryStore().close();
+      await flushPromises();
+      expect(document.querySelector(".revision-history-drawer")).not.toBeNull();
+      expect(grid.get(".grid-host").attributes("inert")).toBeDefined();
+      await vi.waitFor(() => expect(document.querySelector(".revision-history-drawer")).toBeNull());
+      expect(grid.get(".grid-host").attributes("inert")).toBeUndefined();
     }
     grid.vm.$emit("columnContext", { field: "status", x: 24, y: 0 });
     await selectMenu("settings");

@@ -288,9 +288,12 @@ export function useTabulator(
 
   let awaitingKeyMove = false;
 
-  function currentRangeToken(): symbol | null {
-    const token = userRange.value?.token;
-    return token && renderedGrid.value && !awaitingKeyMove && !options?.hasLocatedRow?.() ? token : null;
+  function currentRangeToken(target?: { rowKey: string | number; field: string | null }): symbol | null {
+    const selected = userRange.value;
+    if (!selected || !renderedGrid.value || awaitingKeyMove || options?.hasLocatedRow?.()) return null;
+    if (target && (!target.field || !selected.cells?.rowKeys.includes(target.rowKey)
+      || !selected.cells.fields.includes(target.field))) return null;
+    return selected.token;
   }
 
   function prepareKeyboardRange(): boolean {
@@ -329,9 +332,9 @@ export function useTabulator(
     if (!row || !field || options?.hasLocatedRow?.()) return false;
     if (!arrow && !edit) {
       // Passing through a different cell never authorizes a delete or paste.
-      const selected = userRange.value?.cells;
-      const key = row.getData().rowKey;
-      return !!selected?.rowKeys.some(id => id === key) && selected.fields.includes(field);
+      const rowKey = row.getData().rowKey;
+      return (typeof rowKey === "string" || typeof rowKey === "number")
+        && currentRangeToken({ rowKey, field }) !== null;
     }
     if (!setSingleCell(row.getCell?.(field))) return false;
     syncUserRange();
@@ -954,7 +957,10 @@ export function useTabulator(
     const host = gridEl.value;
     if (!host) return;
     const active = document.activeElement;
-    if (active instanceof HTMLElement && host.contains(active)) active.blur();
+    // Columns replace headers and cells, but the table holder survives.
+    // Keep keyboard navigation there while restoring an explicit range.
+    if (active instanceof HTMLElement && host.contains(active)
+      && !(pendingCellRanges && active.classList.contains("tabulator-tableholder"))) active.blur();
     const selection = window.getSelection();
     if (selection?.rangeCount) selection.removeAllRanges();
   }
