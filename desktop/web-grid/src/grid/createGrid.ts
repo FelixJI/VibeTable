@@ -218,6 +218,7 @@ export function headerMenuTitleFormatter(
   const text = document.createElement("span");
   text.className = "vt-header-title__text";
   text.textContent = title;
+  text.title = title;
   const trigger = document.createElement("button");
   trigger.type = "button";
   trigger.className = "vt-header-menu-trigger";
@@ -415,14 +416,17 @@ function toColumnDef(
   // backend already sets editable:false, but we defend in depth: a future
   // "editable" column from a misconfigured backend must not become editable
   // in Phase A.
+  const minWidth = columnMinWidth(col);
   const def: GridColumnDefinition = {
     field: col.name,
     title: col.title,
     editable: false,
     dataType: col.dataType,
-    width: columnMinWidth(col),
+    // Leave room for short status labels beside the filter and sort controls.
+    // Saved widths still use the existing minimum, including narrow checkboxes.
+    width: col.dataType === "boolean" ? Math.max(minWidth, 120) : minWidth,
     widthGrow: 0,
-    minWidth: columnMinWidth(col),
+    minWidth,
     headerSortTristate: true,
     headerFilter: "input",
     headerFilterPlaceholder: t("grid.filter.placeholder"),
