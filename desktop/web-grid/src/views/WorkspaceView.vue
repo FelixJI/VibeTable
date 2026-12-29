@@ -2348,6 +2348,7 @@ function dispatchMenuClipboard(intent: "menu.copy" | "menu.paste"): void {
 
 useKeyboard({
   isTableContext: canExecuteGridCommand,
+  isGridKeyTarget: target => gridHost.value?.isGridKeyTarget(target) ?? false,
   onCopy: () => void tableInteractions.dispatch({ type: "keyboard.copy" }),
   onPaste: () => void tableInteractions.dispatch({ type: "keyboard.paste" }),
   onDelete: () => void tableInteractions.dispatch({ type: "keyboard.delete" }),

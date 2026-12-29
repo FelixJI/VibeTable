@@ -427,7 +427,17 @@ function clearCellSelection(): void {
   clearSelectionIndicators();
 }
 
+function isGridKeyTarget(target: EventTarget | null): boolean {
+  const grid = gridEl.value;
+  if (!grid || !(target instanceof HTMLElement) || target !== document.activeElement) return false;
+  // Tabulator focuses its holder for ranges and the cell for keyboard navigation.
+  // The header, menu and other controls in this same component own their keys.
+  return target === grid || (grid.contains(target)
+    && target.matches(".tabulator-tableholder, .tabulator-tableholder .tabulator-cell:not(.tabulator-editing)"));
+}
+
 defineExpose({
+  isGridKeyTarget,
   renderedGrid, markLocatedRow, clearLocatedRow, clearCellSelection, preserveSelection, onSelectAll,
   userCellRangeToken: currentRangeToken, headerMenuOpen,
 });

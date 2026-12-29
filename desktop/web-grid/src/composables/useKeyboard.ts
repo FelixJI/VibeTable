@@ -7,6 +7,8 @@ export interface UseKeyboardOptions {
   isTableContext?: (command: "refresh" | "grid") => boolean;
   /** Foreground modal/drawer; when true table-scoped commands are suppressed. */
   isForegroundOverlay?: () => boolean;
+  /** Kept ranges do not give the grid control over keys pressed in other controls. */
+  isGridKeyTarget?: (target: EventTarget | null) => boolean;
   /** Selector of the grid root so grid-internal DOM selections stay usable. */
   gridRootSelector?: string;
   /**
@@ -173,6 +175,7 @@ export function useKeyboard(opts: UseKeyboardOptions): void {
 
     // --- Grid scope (suppressed in form fields/text selections) -----------
     if (inInput || inTextSelection || !tableContext) return;
+    if (opts.isGridKeyTarget && !opts.isGridKeyTarget(e.target)) return;
 
     if (matchesShortcut(e, "Ctrl+C")) {
       e.preventDefault();
