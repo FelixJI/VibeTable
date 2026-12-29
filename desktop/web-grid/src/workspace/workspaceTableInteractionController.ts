@@ -8,6 +8,7 @@ import type {
   PreviewPasteRequestedPayload,
   QuerySnapshot,
 } from "@/contracts";
+import { jsonCellFields } from "@/contracts/gridStateJson";
 import type { ClipboardFailureReason } from "@/contracts/clipboardContracts";
 import { ROW_NUMBER_FIELD } from "@/grid/createGrid";
 import { classifyClipboard, encodeClipboardTsv, mapCellsToColumns, parseClipboard, PASTE_CELL_LIMIT } from "@/grid/clipboardParser";
@@ -238,13 +239,20 @@ export function createWorkspaceTableInteractionController(
       dependencies.reportClipboardFailure("tooLarge", "copy");
       return;
     }
-    // Raw-value rules are unchanged (String(value ?? "")); the TSV encoder
-    // only quotes cells whose quotes/tabs/newlines would break the rectangle.
-    const tsv = encodeClipboardTsv(
-      range.rows.map(row => range.fields.map(field => String(row[field] ?? ""))),
-    );
+    const jsonFields = jsonCellFields(dependencies.table.schema ?? []);
     try {
-      await dependencies.writeClipboard(tsv);
+      // A missing cell and top-level JSON null share one empty value on the wire.
+      const cells = range.rows.map(row => range.fields.map(field => {
+        const value = row[field];
+        if (value == null) return "";
+        return jsonFields.has(field) ? JSON.stringify(value) : String(value);
+      }));
+      // Compact objects and arrays already parse as one unquoted TSV cell.
+      // Keep them directly usable as JSON. Strings still need TSV quoting.
+      const single = cells.length === 1 && range.fields.length === 1 && jsonFields.has(range.fields[0]!)
+        ? cells[0]![0] : undefined;
+      const text = single?.startsWith("{") || single?.startsWith("[") ? single : encodeClipboardTsv(cells);
+      await dependencies.writeClipboard(text);
     } catch (error) {
       reportClipboardFailure(error, "copy", scope);
     }

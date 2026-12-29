@@ -5,7 +5,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { PastePlan } from "@/contracts";
 import type { PasteContext } from "@/grid/pasteContext";
-import { PASTE_CELL_LIMIT } from "@/grid/clipboardParser";
+import { parseGridStateJson, unavailableJsonCell } from "@/contracts/gridStateJson";
+import { parseClipboard, PASTE_CELL_LIMIT } from "@/grid/clipboardParser";
 import { usePasteStore } from "@/stores/pasteStore";
 import { useTableAdminStore } from "@/stores/tableAdminStore";
 import { useTableStore } from "@/stores/tableStore";
@@ -123,6 +124,67 @@ describe("workspaceTableInteractionController", () => {
     expect(dependencies.writeClipboard).toHaveBeenCalledWith(
       '"含""引号"""\t"制表\t内嵌"\t"多\n行\r\n值"\t0\tfalse\t007\t',
     );
+  });
+
+  function copyJsonSelection(rows: Record<string, unknown>[], fields = ["doc"]) {
+    useTableStore().setDatasetReady({
+      table: "orders", rows: [], offset: 0, totalRows: 0, limit: 50, mode: "remote",
+      columns: [
+        { name: "doc", title: "资料", kind: "scalar", dataType: "json", editable: true, nullable: true },
+        { name: "code", title: "编号", dataType: "text", editable: true, nullable: true },
+        { name: "files", title: "原件", kind: "attachment", dataType: "json", editable: false, nullable: true },
+      ],
+    });
+    return setup({ rows, fields });
+  }
+
+  it.each([
+    '{"code":"HT-0002","qty":3}',
+    '[9007199254740993,{"ratio":1.0000000000000001,"id":"0012"},false,null]',
+    "9007199254740993",
+  ])("单格 JSON 可直接交给本地工具并由现有粘贴解析器读回 %s", async source => {
+    const { controller, dependencies } = copyJsonSelection([{ doc: parseGridStateJson(source) }]);
+    await controller.dispatch({ type: "menu.copy" });
+    expect(dependencies.writeClipboard).toHaveBeenCalledWith(source);
+    expect(parseClipboard(source).cells[0]?.[0]?.rawValue).toBe(source);
+  });
+
+  it("混选 JSON 按 TSV 还原每个值和相邻文本，空值区别于空字符串", async () => {
+    const docs = [
+      { name: '初稿"\t\n', tags: ["已核对", false, null] }, [], {}, false, 0,
+      "null", "", "9007199254740993", '一页\n二页\t"合同"', null,
+    ];
+    const rows = docs.map((doc, i) => ({
+      doc, code: i ? "  0007  " : '{"ordinary":true}', rowKey: "internal", files: [{ handle: "private" }],
+    }));
+    const { controller, dependencies } = copyJsonSelection(rows, ["code", "doc"]);
+    await controller.dispatch({ type: "keyboard.copy" });
+    const text = vi.mocked(dependencies.writeClipboard).mock.calls[0]![0];
+    expect(parseClipboard(text).cells.map(row => row.map(cell => cell.rawValue))).toEqual(
+      rows.map(row => [row.code, row.doc === null ? "" : JSON.stringify(row.doc)]),
+    );
+    expect(text).not.toContain("private");
+    expect(text).not.toContain("internal");
+  });
+
+  it("复制 JSON 不序列化附件描述，也不将缺失值伪装成 JSON 字符串", async () => {
+    const { controller, dependencies } = copyJsonSelection([
+      { files: [{ handle: "private" }], doc: undefined },
+      { files: [], doc: "null" },
+    ], ["files", "doc"]);
+    await controller.dispatch({ type: "menu.copy" });
+    const text = vi.mocked(dependencies.writeClipboard).mock.calls[0]![0];
+    expect(text).not.toContain("private");
+    expect(parseClipboard(text).cells.map(row => row[1]?.rawValue)).toEqual(["", '"null"']);
+  });
+
+  it("任一 JSON 单元格无法保证精度时，整个复制失败并保留原剪贴板", async () => {
+    const { controller, dependencies, reportClipboardFailure } = copyJsonSelection([
+      { doc: { ok: true } }, { doc: unavailableJsonCell },
+    ]);
+    await controller.dispatch({ type: "keyboard.copy" });
+    expect(dependencies.writeClipboard).not.toHaveBeenCalled();
+    expect(reportClipboardFailure).toHaveBeenCalledWith("failed", "copy");
   });
 
   it("复制超出单元格上限时整体失败并指向文件导出", async () => {

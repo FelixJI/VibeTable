@@ -19,6 +19,21 @@ function normalizedDecimal(source: string): string {
   return `${parts[1]}${coefficient}e${exponent}`;
 }
 
+/** Only ordinary document columns carry user JSON, never attachment or computed metadata. */
+export function jsonCellFields(columns: readonly unknown[]): Set<string> {
+  const names = new Set<string>();
+  for (const column of columns) {
+    if (!column || typeof column !== "object" || !("name" in column) || typeof column.name !== "string"
+      || !("dataType" in column) || column.dataType !== "json") continue;
+    if ("kind" in column && column.kind != null && column.kind !== "scalar") continue;
+    if ("attachmentPolicy" in column && column.attachmentPolicy != null) continue;
+    const display = "display" in column && column.display;
+    if (display && typeof display === "object" && "kind" in display && display.kind === "geoPoint") continue;
+    names.add(column.name);
+  }
+  return names;
+}
+
 // Only the affected cell becomes unavailable on older runtimes. A rounded
 // value must never become a draft, a write guard, or an undo payload.
 export const unavailableJsonCell = Object.freeze({

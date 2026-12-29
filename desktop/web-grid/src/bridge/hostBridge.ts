@@ -34,7 +34,10 @@ import { getActivePinia } from "pinia";
  * (no args) binds to `window.chrome.webview` if present.
  */
 
-import { GridStateNumberError, parseGridStateJson, parseTableFrameJson, unavailableJsonCell, unverifiedFilterNumbers } from "@/contracts/gridStateJson";
+import {
+  GridStateNumberError, jsonCellFields, parseGridStateJson, parseTableFrameJson,
+  unavailableJsonCell, unverifiedFilterNumbers,
+} from "@/contracts/gridStateJson";
 import type {
   BridgeMessage,
   HostMessageType as SharedHostMessageType,
@@ -1138,12 +1141,6 @@ function defaultGenerateRequestId(): string {
 }
 let defaultCounter = 0;
 
-function jsonColumns(columns: readonly unknown[]): string[] {
-  return columns.flatMap(column =>
-    isPlainObject(column) && column.dataType === "json" && (column.kind == null || column.kind === "scalar")
-      && typeof column.name === "string" ? [column.name] : []);
-}
-
 function containsJsonNumber(value: unknown): boolean {
   if (typeof value === "number") return true;
   if (Array.isArray(value)) return value.some(containsJsonNumber);
@@ -1169,7 +1166,7 @@ function preserveTableJsonCells(frame: unknown, data: string): void {
   function source(): Record<string, unknown> {
     return exact ??= (parseTableFrameJson(data) as { payload: Record<string, unknown> }).payload;
   }
-  function restore(row: unknown, names: string[], read: () => unknown): void {
+  function restore(row: unknown, names: Iterable<string>, read: () => unknown): void {
     if (!isPlainObject(row)) return;
     for (const name of names) {
       if (!Object.hasOwn(row, name) || !containsJsonNumber(row[name])) continue;
@@ -1179,18 +1176,18 @@ function preserveTableJsonCells(frame: unknown, data: string): void {
   }
   if (frame.type === "table.datasetReady" || frame.type === "table.pageLoaded" || frame.type === "table.windowLoaded") {
     if (!Array.isArray(payload.columns) || !Array.isArray(payload.rows)) return;
-    const names = jsonColumns(payload.columns);
-    if (!names.length) return;
+    const names = jsonCellFields(payload.columns);
+    if (!names.size) return;
     payload.rows.forEach((row: unknown, i: number) =>
       restore(row, names, () => (source().rows as unknown[])[i]));
   } else if (frame.type === "table.editCommitted" || frame.type === "table.rowsInserted" || frame.type === "table.editRejected") {
     const schema = getActivePinia() ? useTableStore().schema : null;
     if (!schema) return;
-    const names = jsonColumns(schema);
+    const names = jsonCellFields(schema);
     const key = frame.type === "table.rowsInserted" ? "row" : "currentRow";
     const row = payload[key];
     if (isPlainObject(row)) restore(row, names, () => source()[key]);
-    if (typeof payload.column === "string" && names.includes(payload.column)) {
+    if (typeof payload.column === "string" && names.has(payload.column)) {
       restore(payload, ["storedValue"], source);
     }
   }
