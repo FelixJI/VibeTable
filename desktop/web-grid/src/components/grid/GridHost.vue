@@ -615,7 +615,7 @@ function onGridPointerDown(event: PointerEvent): void {
 
 function onGridKeyDown(event: KeyboardEvent): void {
   if (event.isComposing || event.defaultPrevented || (event.target instanceof Element
-    && event.target.closest(".tabulator-header, input, textarea, select, button, [contenteditable]"))) return;
+    && event.target.closest(".tabulator-header, input, textarea, select, button, a[href], [contenteditable]"))) return;
   // Tabbing through the surrounding region does not change the located record.
   if ((event.key.startsWith("Arrow") || event.key === "Tab") && event.target instanceof Element
     && (event.target === gridEl.value || event.target.closest(".tabulator-tableholder"))) clearLocatedRow();
@@ -1026,10 +1026,10 @@ function onGridKeyDown(event: KeyboardEvent): void {
   background: color-mix(in srgb, var(--vt-color-primary-500) 5%, var(--vt-bg));
   box-shadow: inset 0 0 0 1px var(--vt-color-primary-600);
 }
-.grid-host :deep(.tabulator-cell.vt-structured-cell:focus-visible) {
+.grid-host :deep(.tabulator-cell[tabindex]:focus-visible:not(.tabulator-editing)) {
   position: relative;
   z-index: 1;
-  outline: 2px solid var(--vt-color-primary-500);
+  outline: 2px solid var(--vt-focus-ring);
   outline-offset: -2px;
   box-shadow: inset 0 0 0 1px var(--vt-bg);
 }

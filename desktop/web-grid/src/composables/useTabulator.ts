@@ -4,7 +4,7 @@ import type { TabulatorFull } from "tabulator-tables";
 import { useTableStore } from "@/stores/tableStore";
 import { useWorkspaceStore } from "@/stores/workspaceStore";
 import { useWorkspaceSessionStore } from "@/stores/workspaceSessionStore";
-import { buildTabulatorColumns, createGrid, ROW_NUMBER_FIELD } from "@/grid/createGrid";
+import { buildTabulatorColumns, createGrid, ROW_NUMBER_FIELD, shouldStartCellEditOnKey } from "@/grid/createGrid";
 import type { CellEditedHandler, CellValidationErrorHandler, RelationLookupGridContext } from "@/grid/createGrid";
 import type { ColumnEditSchema, ColumnSchema, LookupValueProvenance, NormalizedRelationDescriptor, TablePage } from "@/contracts";
 import type { FilterExpression, GroupCondition, SortCondition } from "@/contracts";
@@ -82,6 +82,7 @@ interface RangeRuntime {
   getRows?: (range?: string) => Array<{
     getData: () => Record<string, unknown>;
     getCell?: (field: string) => unknown;
+    getElement?: () => HTMLElement;
   }>;
   getColumns?: () => Array<{ getField: () => string; isVisible?: () => boolean }>;
   addRange?: () => unknown;
@@ -313,11 +314,52 @@ export function useTabulator(
     return true;
   }
 
+  // Native Tab can reach a cell from a checkbox without moving Tabulator's
+  // range. An edit or arrow key begins there. Tab itself stays native.
+  function allowFocusedCellKey(event: KeyboardEvent, target: Element): boolean {
+    if (event.key === "Tab" || event.defaultPrevented || event.isComposing) return false;
+    const arrow = event.key.startsWith("Arrow");
+    const edit = event.key === "Enter" || event.key === "F2" || shouldStartCellEditOnKey(event);
+    const clipboard = (event.ctrlKey || event.metaKey) && ["c", "v"].includes(event.key.toLowerCase());
+    if (!arrow && !edit && !clipboard && event.key !== "Delete" && event.key !== "Backspace") return true;
+
+    const grid = renderedGrid.value as unknown as RangeRuntime | null;
+    const field = target.getAttribute("tabulator-field");
+    const row = grid?.getRows?.("active").find(item => item.getElement?.() === target.parentElement);
+    if (!row || !field || options?.hasLocatedRow?.()) return false;
+    if (!arrow && !edit) {
+      // Passing through a different cell never authorizes a delete or paste.
+      const selected = userRange.value?.cells;
+      const key = row.getData().rowKey;
+      return !!selected?.rowKeys.some(id => id === key) && selected.fields.includes(field);
+    }
+    const cell = row.getCell?.(field);
+    if (!cell) return false;
+    clearUserRange();
+    const range = grid?.getRanges?.().at(-1);
+    if (!range?.setBounds) return false;
+    range.setBounds(cell, cell);
+    syncUserRange();
+    if (arrow) target.closest<HTMLElement>(".tabulator-tableholder")?.focus({ preventScroll: true });
+    return true;
+  }
+
   const onRangeKeyDown = (event: KeyboardEvent) => {
     const target = event.target;
     if (!(target instanceof Element)
-      || (target !== gridEl.value && !target.closest(".tabulator-tableholder"))
-      || target.closest("input, textarea, select, button, [contenteditable]")) return;
+      || (target !== gridEl.value && !target.closest(".tabulator-tableholder"))) return;
+    if (target.closest("input, textarea, select, button, a[href], [contenteditable]")) {
+      // Keep native focus traversal and activation out of the holder's range
+      // shortcuts. Editors still need their own key handlers.
+      if (event.key !== "Escape" && target.closest(".tabulator-cell:not(.tabulator-editing)")) {
+        event.stopPropagation();
+      }
+      return;
+    }
+    if (target === document.activeElement && target.matches(".tabulator-cell:not(.tabulator-editing)")) {
+      if (!allowFocusedCellKey(event, target)) event.stopPropagation();
+      return;
+    }
     // Tabulator starts editing on the table holder before document shortcuts run.
     if (event.key === "Enter" && !currentRangeToken()) {
       event.stopPropagation();
@@ -333,6 +375,22 @@ export function useTabulator(
     if (!userRange.value) userRange.value = { token: Symbol() };
   };
 
+  function onCellFocusOut(event: FocusEvent): void {
+    if (event.relatedTarget || !(event.target instanceof Element)
+      || !event.target.closest(".tabulator-cell:not(.tabulator-editing)")) return;
+    // Redrawing virtual rows can detach a focused tab stop. Once focus falls
+    // back to the document, Delete would otherwise act on a different row.
+    const selected = userRange.value;
+    const pending = pendingCellRanges;
+    if (!selected && !pending) return;
+    queueMicrotask(() => {
+      if (!tabulator.value || document.activeElement !== document.body
+        || userRange.value !== selected || pendingCellRanges !== pending) return;
+      clearUserRange();
+      currentOnRangeSelectionChanged?.({ rowKeys: [], fields: [] });
+    });
+  }
+
   function beforeCellMouseDown(event: MouseEvent): void {
     // A first context or modified click has no user range to keep or extend.
     if (!userRange.value && (event.button === 2 || event.ctrlKey || event.shiftKey)
@@ -347,10 +405,12 @@ export function useTabulator(
 
   watch(gridEl, (host, previous) => {
     previous?.removeEventListener("keydown", onRangeKeyDown, true);
+    previous?.removeEventListener("focusout", onCellFocusOut, true);
     previous?.removeEventListener("mousedown", beforeCellMouseDown, true);
     previous?.removeEventListener("mousedown", onCellMouseDown);
     host?.addEventListener("mousedown", beforeCellMouseDown, true);
     host?.addEventListener("keydown", onRangeKeyDown, true);
+    host?.addEventListener("focusout", onCellFocusOut, true);
   }, { immediate: true, flush: "sync" });
 
   /**
@@ -601,6 +661,7 @@ export function useTabulator(
     gridEl.value?.querySelector<HTMLElement>(".tabulator-header")?.removeEventListener("keydown", keepHeaderNavigation);
     pendingCellRanges = null;
     gridEl.value?.removeEventListener("keydown", onRangeKeyDown, true);
+    gridEl.value?.removeEventListener("focusout", onCellFocusOut, true);
     gridEl.value?.removeEventListener("mousedown", beforeCellMouseDown, true);
     gridEl.value?.removeEventListener("mousedown", onCellMouseDown);
     gridReady = false;

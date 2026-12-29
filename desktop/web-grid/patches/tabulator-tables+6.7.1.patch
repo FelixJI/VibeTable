@@ -1,5 +1,5 @@
 diff --git a/node_modules/tabulator-tables/dist/js/tabulator.js b/node_modules/tabulator-tables/dist/js/tabulator.js
-index 304ee44..a5cbef3 100644
+index 304ee44..997f22b 100644
 --- a/node_modules/tabulator-tables/dist/js/tabulator.js
 +++ b/node_modules/tabulator-tables/dist/js/tabulator.js
 @@ -14860,6 +14860,7 @@
@@ -92,7 +92,15 @@ index 304ee44..a5cbef3 100644
  			}
  			return true;
  		}
-@@ -28282,9 +28299,9 @@
+@@ -28137,6 +28154,7 @@
+ 				if(this.ranges.length){
+ 					this.setActiveRange(this.ranges[this.ranges.length - 1]);
+ 				}else {
++					this.selecting = "cell";
+ 					this.addRange();
+ 				}
+ 			}
+@@ -28282,9 +28300,9 @@
  				this.selecting = "cell";
  			}
  			
@@ -104,7 +112,7 @@ index 304ee44..a5cbef3 100644
  				this.addRange().setBounds(element, undefined, true);
  			} else {
  				this.resetRanges().setBounds(element, undefined, true);
-@@ -28293,7 +28310,9 @@
+@@ -28293,7 +28311,9 @@
  		
  		autoScroll(range, row, column) {
  			var tableHolder = this.table.rowManager.element,
@@ -115,7 +123,7 @@ index 304ee44..a5cbef3 100644
  			
  			if (typeof row === 'undefined') {
  				row = this.getRowByRangePos(range.end.row).getElement();
-@@ -28311,21 +28330,21 @@
+@@ -28311,21 +28331,21 @@
  			};
  			
  			view = {
@@ -143,7 +151,15 @@ index 304ee44..a5cbef3 100644
  				}
  			}
  			
-@@ -28559,6 +28578,18 @@
+@@ -28534,6 +28554,7 @@
+ 		}
+ 
+ 		setDefaultRange() {
++			this.selecting = "cell";
+ 			this.clearRanges();
+ 			if(this.options("selectableRangeInitializeDefault")) {
+ 				this.createDefaultRange();
+@@ -28559,6 +28580,18 @@
  			return component ? this.activeRange.getColumns().map((col) => col.getComponent()) : this.activeRange.getColumns();
  		}
  
@@ -163,7 +179,7 @@ index 304ee44..a5cbef3 100644
  			if(!this.rowHeader){
  				return 0;
 diff --git a/node_modules/tabulator-tables/dist/js/tabulator_esm.mjs b/node_modules/tabulator-tables/dist/js/tabulator_esm.mjs
-index 714a4f4..3e625a0 100644
+index 714a4f4..a1cf802 100644
 --- a/node_modules/tabulator-tables/dist/js/tabulator_esm.mjs
 +++ b/node_modules/tabulator-tables/dist/js/tabulator_esm.mjs
 @@ -8514,6 +8514,7 @@ class Edit extends Module{
@@ -256,7 +272,15 @@ index 714a4f4..3e625a0 100644
  		}
  		return true;
  	}
-@@ -21936,9 +21953,9 @@ class SelectRange extends Module {
+@@ -21791,6 +21808,7 @@ class SelectRange extends Module {
+ 			if(this.ranges.length){
+ 				this.setActiveRange(this.ranges[this.ranges.length - 1]);
+ 			}else {
++				this.selecting = "cell";
+ 				this.addRange();
+ 			}
+ 		}
+@@ -21936,9 +21954,9 @@ class SelectRange extends Module {
  			this.selecting = "cell";
  		}
  		
@@ -268,7 +292,7 @@ index 714a4f4..3e625a0 100644
  			this.addRange().setBounds(element, undefined, true);
  		} else {
  			this.resetRanges().setBounds(element, undefined, true);
-@@ -21947,7 +21964,9 @@ class SelectRange extends Module {
+@@ -21947,7 +21965,9 @@ class SelectRange extends Module {
  	
  	autoScroll(range, row, column) {
  		var tableHolder = this.table.rowManager.element,
@@ -279,7 +303,7 @@ index 714a4f4..3e625a0 100644
  		
  		if (typeof row === 'undefined') {
  			row = this.getRowByRangePos(range.end.row).getElement();
-@@ -21965,21 +21984,21 @@ class SelectRange extends Module {
+@@ -21965,21 +21985,21 @@ class SelectRange extends Module {
  		};
  		
  		view = {
@@ -307,7 +331,15 @@ index 714a4f4..3e625a0 100644
  			}
  		}
  		
-@@ -22213,6 +22232,18 @@ class SelectRange extends Module {
+@@ -22188,6 +22208,7 @@ class SelectRange extends Module {
+ 	}
+ 
+ 	setDefaultRange() {
++		this.selecting = "cell";
+ 		this.clearRanges();
+ 		if(this.options("selectableRangeInitializeDefault")) {
+ 			this.createDefaultRange();
+@@ -22213,6 +22234,18 @@ class SelectRange extends Module {
  		return component ? this.activeRange.getColumns().map((col) => col.getComponent()) : this.activeRange.getColumns();
  	}
  
@@ -358,7 +390,7 @@ index d07576b..681b73a 100644
  		filterElement, editor, editorElement, cellWrapper, typingTimer, searchTrigger, params, onRenderedCallback;
  
 diff --git a/node_modules/tabulator-tables/src/js/modules/SelectRange/SelectRange.js b/node_modules/tabulator-tables/src/js/modules/SelectRange/SelectRange.js
-index 34184b2..4c002e0 100644
+index 34184b2..753001f 100644
 --- a/node_modules/tabulator-tables/src/js/modules/SelectRange/SelectRange.js
 +++ b/node_modules/tabulator-tables/src/js/modules/SelectRange/SelectRange.js
 @@ -189,7 +189,7 @@ export default class SelectRange extends Module {
@@ -428,7 +460,15 @@ index 34184b2..4c002e0 100644
  		}
  		return true;
  	}
-@@ -777,9 +787,9 @@ export default class SelectRange extends Module {
+@@ -632,6 +642,7 @@ export default class SelectRange extends Module {
+ 			if(this.ranges.length){
+ 				this.setActiveRange(this.ranges[this.ranges.length - 1]);
+ 			}else{
++				this.selecting = "cell";
+ 				this.addRange();
+ 			}
+ 		}
+@@ -777,9 +788,9 @@ export default class SelectRange extends Module {
  			this.selecting = "cell";
  		}
  		
@@ -440,7 +480,7 @@ index 34184b2..4c002e0 100644
  			this.addRange().setBounds(element, undefined, true);
  		} else {
  			this.resetRanges().setBounds(element, undefined, true);
-@@ -788,7 +798,9 @@ export default class SelectRange extends Module {
+@@ -788,7 +799,9 @@ export default class SelectRange extends Module {
  	
  	autoScroll(range, row, column) {
  		var tableHolder = this.table.rowManager.element,
@@ -451,7 +491,7 @@ index 34184b2..4c002e0 100644
  		
  		if (typeof row === 'undefined') {
  			row = this.getRowByRangePos(range.end.row).getElement();
-@@ -806,21 +818,21 @@ export default class SelectRange extends Module {
+@@ -806,21 +819,21 @@ export default class SelectRange extends Module {
  		};
  		
  		view = {
@@ -479,7 +519,15 @@ index 34184b2..4c002e0 100644
  			}
  		}
  		
-@@ -1054,6 +1066,18 @@ export default class SelectRange extends Module {
+@@ -1029,6 +1042,7 @@ export default class SelectRange extends Module {
+ 	}
+ 
+ 	setDefaultRange() {
++		this.selecting = "cell";
+ 		this.clearRanges();
+ 		if(this.options("selectableRangeInitializeDefault")) {
+ 			this.createDefaultRange();
+@@ -1054,6 +1068,18 @@ export default class SelectRange extends Module {
  		return component ? this.activeRange.getColumns().map((col) => col.getComponent()) : this.activeRange.getColumns();
  	}
  

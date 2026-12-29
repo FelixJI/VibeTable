@@ -87,9 +87,9 @@ async function dragHeader(host: HTMLElement, duringDrag: () => void) {
   expect(host.querySelector(".tabulator-col.tabulator-moving")).toBeNull();
 }
 
-function pressCell(cell: HTMLElement, button = 0): void {
+function pressCell(cell: HTMLElement, button = 0, ctrlKey = false): void {
   for (const type of ["pointerdown", "mousedown", "mouseup"]) {
-    cell.dispatchEvent(new MouseEvent(type, { bubbles: true, button }));
+    cell.dispatchEvent(new MouseEvent(type, { bubbles: true, button, ctrlKey }));
   }
 }
 
@@ -144,6 +144,176 @@ it.each(["plain", "context", "extend"])("does not transfer a %s choice to the de
   expect(change).not.toHaveBeenCalledWith(expect.objectContaining({ rowKeys: ["lease-a"] }));
   await chooseB();
   expect(token()).not.toBeNull();
+});
+
+it.each(["input", "button", "a"] as const)("leaves keys with a focused %s in a cell", async tag => {
+  const { host, chooseB, token } = await mountLeases(leases, undefined, true);
+  const notes = host.querySelectorAll(".tabulator-cell[tabulator-field=notes]")[2]!;
+  const control = document.createElement(tag);
+  if (control instanceof HTMLInputElement) control.type = "checkbox";
+  if (control instanceof HTMLAnchorElement) control.href = "#source";
+  notes.append(control);
+  const press = (key: string, keyCode: number) => {
+    const event = new KeyboardEvent("keydown", { key, keyCode, bubbles: true, cancelable: true });
+    control.dispatchEvent(event);
+    control.dispatchEvent(new KeyboardEvent("keyup", { key, keyCode, bubbles: true }));
+    return !event.defaultPrevented;
+  };
+
+  control.focus();
+  expect(press("Enter", 13)).toBe(true);
+  expect(host.querySelector(".tabulator-editing")).toBeNull();
+  expect(document.activeElement).toBe(control);
+  expect(token()).toBeNull();
+
+  await chooseB();
+  control.focus();
+  const previous = token();
+  expect(press("Tab", 9)).toBe(true);
+  expect(press("Enter", 13)).toBe(true);
+  expect(press("a", 65)).toBe(true);
+  expect(press("Delete", 46)).toBe(true);
+  expect(host.querySelector(".tabulator-editing")).toBeNull();
+  expect(token()).toBe(previous);
+});
+
+it.each(["Enter", "F2", "k"])("edits the title reached from a native tab stop with %s", async key => {
+  const { host, chooseB, token, selection } = await mountLeases(leases, undefined, true);
+  await chooseB();
+  const previous = token();
+  const title = host.querySelectorAll<HTMLElement>(".tabulator-cell[tabulator-field=title]")[2]!;
+  title.focus();
+  expect(document.activeElement).toBe(title);
+  expect(token()).toBe(previous);
+  const shortcut = () => selection.editActiveCell();
+  if (key === "F2") document.addEventListener("keydown", shortcut, { once: true });
+  try {
+    title.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+    await flushPromises();
+    expect(host.querySelector(".tabulator-cell.tabulator-editing")).toBe(title);
+    expect(title.querySelector<HTMLInputElement>("input")?.value).toBe(leases[2]!.title);
+    expect(token()).not.toBe(previous);
+  } finally {
+    document.removeEventListener("keydown", shortcut);
+  }
+});
+
+it("keeps native Tab and rejects commands for a different row when tabbing through titles", async () => {
+  const { host, chooseB, token } = await mountLeases(leases, undefined, true);
+  await chooseB();
+  const previous = token();
+  const title = host.querySelectorAll<HTMLElement>(".tabulator-cell[tabulator-field=title]")[2]!;
+  title.focus();
+  const received = vi.fn();
+  document.addEventListener("keydown", received);
+  try {
+    for (const key of ["Tab", "Delete", "Backspace", "v", "c"]) {
+      const event = new KeyboardEvent("keydown", {
+        key, keyCode: key === "Tab" ? 9 : 0, ctrlKey: key === "v" || key === "c", bubbles: true, cancelable: true,
+      });
+      title.dispatchEvent(event);
+      if (key === "Tab") expect(event.defaultPrevented).toBe(false);
+    }
+    expect(received).not.toHaveBeenCalled();
+    expect(token()).toBe(previous);
+    expect(document.activeElement).toBe(title);
+  } finally {
+    document.removeEventListener("keydown", received);
+  }
+});
+
+it("retires commands if a redraw drops a tab stop to the document", async () => {
+  const { host, chooseB, change, token } = await mountLeases(leases, undefined, true);
+  await chooseB();
+  const title = host.querySelectorAll<HTMLElement>(".tabulator-cell[tabulator-field=title]")[2]!;
+  const previous = token();
+  const control = document.createElement("button");
+  title.append(control);
+  control.focus();
+  title.focus();
+  await flushPromises();
+  expect(token()).toBe(previous);
+
+  // Chromium sends focusout with no new target when virtual rows detach.
+  title.blur();
+  await flushPromises();
+  expect(document.activeElement).toBe(document.body);
+  expect(token()).toBeNull();
+  expect(change).toHaveBeenLastCalledWith({ rowKeys: [], fields: [] });
+  await chooseB();
+  control.focus();
+  control.blur();
+  await flushPromises();
+  expect(token()).toBeNull();
+});
+
+it("restores a single cell and a whole row independently after reordering", async () => {
+  const { grid, host, update, selection } = await mountLeases(leases);
+  pressCell(host.querySelector<HTMLElement>(".tabulator-cell[tabulator-field=title]")!);
+  const header = host.querySelectorAll<HTMLElement>(".tabulator-cell.tabulator-range-row-header")[1]!;
+  pressCell(header, 0, true);
+  const areas = () => grid.value!.getRanges().map(range => ({
+    rows: range.getRows().map(row => row.getData().rowKey),
+    fields: range.getColumns().map(column => column.getField()),
+  }));
+  const expected = [
+    { rows: ["lease-a"], fields: ["title"] },
+    { rows: ["lease-b"], fields: ["title", "notes"] },
+  ];
+  expect(areas()).toEqual(expected);
+  update([...leases].reverse());
+  await vi.waitFor(() => expect(grid.value!.getRows("active")[0]!.getData().rowKey).toBe("lease-c"));
+  await flushPromises();
+  expect(areas()).toEqual(expected);
+  expect(host.querySelectorAll(".tabulator-cell.tabulator-range-selected")).toHaveLength(3);
+  expect(selection.readActiveRange()?.rows.map(row => row.rowKey)).toEqual(["lease-b"]);
+});
+
+it("retires whole row mode when the selected record leaves the page", async () => {
+  const { grid, host, update, token } = await mountLeases(leases);
+  pressCell(host.querySelectorAll<HTMLElement>(".tabulator-cell.tabulator-range-row-header")[1]!);
+  expect(token()).not.toBeNull();
+  update(leases.filter(item => item !== entry));
+  await vi.waitFor(() => expect(grid.value!.getRows("active")).toHaveLength(2));
+  await flushPromises();
+  expect(token()).toBeNull();
+  expect(host.querySelectorAll(".tabulator-row.tabulator-range-selected")).toHaveLength(0);
+  const filled = ".tabulator-cell.tabulator-range-selected:not(.tabulator-range-only-cell-selected)";
+  expect(host.querySelectorAll(filled)).toHaveLength(0);
+});
+
+it("keeps the surviving Ctrl selection exact and retires the previous command token", async () => {
+  const { grid, host, update, token, change, selection } = await mountLeases(leases);
+  pressCell(host.querySelectorAll<HTMLElement>(".tabulator-cell[tabulator-field=title]")[2]!);
+  const header = host.querySelectorAll<HTMLElement>(".tabulator-cell.tabulator-range-row-header")[1]!;
+  pressCell(header, 0, true);
+  expect(grid.value!.getRanges()).toHaveLength(2);
+  const previous = token();
+  expect(previous).not.toBeNull();
+  update(leases.filter(item => item !== entry));
+  await vi.waitFor(() => expect(grid.value!.getRows("active")).toHaveLength(2));
+  await flushPromises();
+  expect(token()).not.toBeNull();
+  expect(token()).not.toBe(previous);
+  expect(selection.readActiveRange()?.rows.map(row => row.rowKey)).toEqual(["lease-c"]);
+  expect(selection.readActiveRange()?.fields).toEqual(["title"]);
+  expect(change).toHaveBeenLastCalledWith({ rowKeys: ["lease-c"], fields: ["title"] });
+});
+
+it("starts a one-column keyboard extension after explicitly retiring a whole row", async () => {
+  const { host, clearUserRange, selection } = await mountLeases(leases);
+  pressCell(host.querySelectorAll<HTMLElement>(".tabulator-cell.tabulator-range-row-header")[1]!);
+  expect(selection.readActiveRange()?.fields).toEqual(["title", "notes"]);
+  clearUserRange();
+  const holder = host.querySelector<HTMLElement>(".tabulator-tableholder")!;
+  for (const type of ["keydown", "keyup"]) {
+    holder.dispatchEvent(new KeyboardEvent(type, {
+      key: "ArrowDown", keyCode: 40, shiftKey: true, bubbles: true, cancelable: true,
+    }));
+  }
+  await flushPromises();
+  expect(selection.readActiveRange()?.rows.map(row => row.rowKey)).toEqual(["lease-a", "lease-b"]);
+  expect(selection.readActiveRange()?.fields).toEqual(["title"]);
 });
 
 it("retires a choice when placing a new column to the left of its field", async () => {
