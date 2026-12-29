@@ -1,5 +1,6 @@
 import { defineStore } from "pinia";
-import { computed, ref } from "vue";
+import { computed, ref, shallowRef } from "vue";
+import { jsonCellFields } from "@/contracts/gridStateJson";
 import type {
   ColumnEditSchema,
   ColumnSchema,
@@ -37,6 +38,13 @@ export const useTableStore = defineStore("table", () => {
   const pages = ref<TablePage[]>([]);
   /** Schema columns learned from the host; null before the first page. */
   const schema = ref<readonly ColumnSchema[] | null>(null);
+  // Queued mutations may resume during a same-schema refresh, before the
+  // replacement page arrives. Never mutate a set captured by a pending edit.
+  const mutationJsonFields = shallowRef<ReadonlySet<string>>(new Set());
+  function setColumns(columns: readonly ColumnSchema[]): void {
+    mutationJsonFields.value = jsonCellFields(columns);
+    schema.value = columns;
+  }
   /** Total rows in the table (from `TablePage.totalRows`). */
   const rowCount = ref(0);
   // A replacement page resolves a query failure, but cannot acknowledge an
@@ -118,7 +126,7 @@ export const useTableStore = defineStore("table", () => {
     replaceWindows(page);
     pageGeneration.value += 1;
     if (page.columns.length > 0) {
-      schema.value = page.columns;
+      setColumns(page.columns);
     }
     rowCount.value = page.totalRows;
     if (page.revision) {
@@ -170,7 +178,7 @@ export const useTableStore = defineStore("table", () => {
       ? [...viewGroups.value, ...groups]
       : [...(groups ?? [])];
     hasMoreViewGroups.value = payload.hasMoreGroups ?? false;
-    schema.value = payload.columns;
+    setColumns(payload.columns);
     rowCount.value = payload.totalRows;
     datasetReady.value = true;
     loading.value = false;
@@ -245,6 +253,7 @@ export const useTableStore = defineStore("table", () => {
     if (!options.preserveEditSchema) {
       editSchema.value = null;
       editSchemaRevision.value = null;
+      mutationJsonFields.value = new Set();
     }
     revision.value = null;
     if (!options.preserveEditSchema) {
@@ -270,6 +279,9 @@ export const useTableStore = defineStore("table", () => {
       && revisionFloor.value.schemaRevision !== rev.schemaRevision
     ) {
       revisionFloor.value = null;
+    }
+    if (!schema.value && editSchemaRevision.value && editSchemaRevision.value !== rev.schemaRevision) {
+      mutationJsonFields.value = new Set();
     }
     editSchema.value = cols;
     editSchemaRevision.value = rev.schemaRevision;
@@ -316,6 +328,7 @@ export const useTableStore = defineStore("table", () => {
     ) {
       editSchema.value = null;
       editSchemaRevision.value = null;
+      mutationJsonFields.value = new Set();
     }
   }
 
@@ -573,6 +586,7 @@ export const useTableStore = defineStore("table", () => {
     datasetReady,
     pages,
     schema,
+    mutationJsonFields,
     rowCount,
     error: computed(() => error.value ?? queryError.value),
     editSchema,

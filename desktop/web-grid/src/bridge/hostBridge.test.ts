@@ -3,6 +3,7 @@ import { createPinia, setActivePinia } from "pinia";
 
 import { BridgeOperationError, BridgeRequestNotSentError, createHostBridge } from "./hostBridge";
 import { AppSettingsProtocolError } from "@/contracts/appPreferencesContracts";
+import { parseGridStateJson } from "@/contracts/gridStateJson";
 import { useWorkspaceSessionStore } from "@/stores/workspaceSessionStore";
 import { useTableStore } from "@/stores/tableStore";
 import { recordFileSource } from "@/content/recordFileSource";
@@ -11,10 +12,12 @@ import { useHeaderFilterValuesService } from "@/services/headerFilterValues";
 import type {
   BridgeMessage,
   DatabaseOpenedPayload,
+  InsertRowResult,
   LookupQueryParams,
   LookupValuePageParams,
   RealtimeRecoverySnapshot,
   TablePage,
+  UpdateCellResult,
 } from "@/contracts";
 import type { WorkspaceV2RequestPayload } from "@/contracts/workspaceV2Bridge";
 
@@ -1882,6 +1885,60 @@ describe("HostBridge", () => {
       bridge.stop();
     },
   );
+
+  it("keeps the exact undo baseline when a data refresh overtakes the edit receipt", async () => {
+    const bridge = createHostBridge({ webview });
+    bridge.start();
+    const table = useTableStore();
+    table.setDatasetReady({
+      table: "orders", rows: [], columns: [
+        { name: "doc", title: "Doc", dataType: "json", editable: true, nullable: true },
+        { name: "cost", title: "Cost", dataType: "decimal", editable: true, nullable: true },
+      ], totalRows: 0, offset: 0, limit: 10, mode: "remote",
+    });
+    const doc = '{"id":9007199254740993,"items":[1.0000000000000001]}';
+    const edit = bridge.requestWithHandle("table.updateCellRequested", {
+      table: "orders", rowKey: 1, column: "doc", oldValue: null,
+      newValue: parseGridStateJson(doc), expectedDigest: null, schemaRevision: "s1",
+    });
+    table.reset({ preserveEditSchema: true });
+    table.beginLoad();
+    webview.emit('{"type":"table.editCommitted","requestId":"' + edit.requestId
+      + '","payload":{"column":"doc","storedValue":' + doc
+      + ',"currentRow":{"doc":' + doc + ',"cost":1.0000000000000001}}}');
+    const receipt = await edit.promise as UpdateCellResult;
+    expect(JSON.stringify(receipt.storedValue)).toBe(doc);
+    expect(JSON.stringify(receipt.currentRow.doc)).toBe(doc);
+    expect(receipt.currentRow.cost).toBe(1);
+    bridge.stop();
+  });
+
+  it("decodes a queued insert using the original JSON columns even after a schema change", async () => {
+    const bridge = createHostBridge({ webview });
+    bridge.start();
+    const table = useTableStore();
+    const page = {
+      table: "orders", rows: [], columns: [
+        { name: "doc", title: "Doc", dataType: "json", editable: true, nullable: true },
+      ], totalRows: 0, offset: 0, limit: 10, mode: "remote",
+    } as const;
+    table.setDatasetReady(page);
+    table.reset({ preserveEditSchema: true });
+    table.beginLoad();
+    const insert = (schemaRevision: string) => bridge.requestWithHandle("table.insertRowRequested", {
+      table: "orders", values: {}, schemaRevision,
+    });
+    const queued = insert("s1");
+    table.setDatasetReady({ ...page, columns: [{ ...page.columns[0], dataType: "decimal" }] });
+    const next = insert("s2");
+    for (const request of [next, queued]) {
+      webview.emit('{"type":"table.rowsInserted","requestId":"' + request.requestId
+        + '","payload":{"row":{"doc":9007199254740993}}}');
+    }
+    expect((await next.promise as InsertRowResult).row.doc).toBe(9007199254740992);
+    expect(JSON.stringify((await queued.promise as InsertRowResult).row.doc)).toBe("9007199254740993");
+    bridge.stop();
+  });
 
   it("preserves JSON on whole-row replies after editing a cell or inserting a row", () => {
     const bridge = createHostBridge({ webview });
