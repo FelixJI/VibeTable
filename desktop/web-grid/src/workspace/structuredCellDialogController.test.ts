@@ -715,7 +715,17 @@ describe("structured cell dialog controller", () => {
       const selection = createTabulatorInteractionAdapter(shallowRef(grid));
       selection.selectAll();
       expect(selection.readActiveRange()).toMatchObject({ fields: ["name"], rows: [{ rowKey: "row-1" }] });
-      fixture.host.dispatchEvent(new KeyboardEvent("keydown", { key: "x", bubbles: true }));
+      const filter = fixture.host.querySelector<HTMLButtonElement>(".vt-header-menu-trigger")!;
+      filter.focus();
+      expect(document.activeElement).toBe(filter);
+      filter.dispatchEvent(new KeyboardEvent("keydown", { key: "j", bubbles: true }));
+      expect(document.activeElement).toBe(filter);
+      expect(fixture.host.querySelector(".tabulator-cell input")).toBeNull();
+
+      const holder = fixture.host.querySelector<HTMLElement>(".tabulator-tableholder")!;
+      holder.focus();
+      expect(document.activeElement).toBe(holder);
+      holder.dispatchEvent(new KeyboardEvent("keydown", { key: "x", bubbles: true }));
       await vi.waitFor(() => {
         const editor = fixture.host.querySelector<HTMLInputElement>(".tabulator-cell input");
         expect(editor).not.toBeNull();
