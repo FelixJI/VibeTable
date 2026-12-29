@@ -2959,8 +2959,9 @@ describe("WorkspaceView", () => {
     emit(terminal);
     await flushPromises();
     const notifications = Array.from(document.querySelectorAll(".n-message__content"))
-      .filter(item => item.textContent.includes(message));
-    expect(notifications).toHaveLength(1);
+      .map(item => item.textContent.trim())
+      .filter(text => text.includes(message));
+    expect(notifications).toEqual([message]);
   });
 
   it("shows authoritative formula backfill progress from task.changed", async () => {

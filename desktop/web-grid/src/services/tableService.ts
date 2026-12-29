@@ -29,6 +29,12 @@ import {
   RealtimeTaskTracker,
 } from "./realtimeReconciler";
 
+interface PendingReload {
+  readonly generation: number;
+  readonly settlesQuery: boolean;
+  readonly ordinaryView: boolean;
+}
+
 interface TableQueryOverride {
   readonly query: TableQuery;
   readonly isCurrent: () => boolean;
@@ -74,7 +80,7 @@ export function useTableService(refreshProjection?: (reason: ProjectionRefresh) 
   let initialized = false;
   let disposed = false;
   let queryReloadGeneration = 0;
-  const pendingReload = shallowRef<{ generation: number; settlesQuery: boolean } | null>(null);
+  const pendingReload = shallowRef<PendingReload | null>(null);
   // The first page from this selection or one of its watchdog retries wins.
   // Keep the ID after that page for the separately delivered edit schema.
   let selectionRequestId: string | undefined;
@@ -127,6 +133,7 @@ export function useTableService(refreshProjection?: (reason: ProjectionRefresh) 
     queryReloadGeneration += 1;
     pendingWindow.value = null;
     pendingReload.value = null;
+    refreshAfterLoad = null;
     selectionPhase = "idle";
     selectionRequestId = undefined;
   }
@@ -191,15 +198,27 @@ export function useTableService(refreshProjection?: (reason: ProjectionRefresh) 
     }, loadWatchdogTimeoutMs);
   }
 
-  function completeLoad(): void {
+  function pendingViewRead(): PendingReload | null {
+    const read = pendingReload.value;
+    return read?.generation === queryReloadGeneration && read.ordinaryView ? read : null;
+  }
+
+  function runDeferredRefresh(): boolean {
+    if (!refreshAfterLoad) return false;
+    const options = refreshAfterLoad;
+    refreshAfterLoad = null;
+    refresh(options);
+    return true;
+  }
+
+  function completeLoad(completed?: PendingReload): void {
     selectionPhase = "closed";
     disarmLoadWatchdog();
-    if (refreshAfterLoad) {
-      const options = refreshAfterLoad;
-      refreshAfterLoad = null;
-      refresh(options);
-      return;
-    }
+    // An initial selection can arrive after reconnect started its own read.
+    // Only the newer read can release a queued refresh without cancelling it.
+    const current = pendingViewRead();
+    if (current && current !== completed && refreshAfterLoad) return;
+    if (runDeferredRefresh()) return;
     const pending = pendingDataChange;
     pendingDataChange = null;
     if (pending) reconcileDataChange(pending);
@@ -380,7 +399,6 @@ export function useTableService(refreshProjection?: (reason: ProjectionRefresh) 
     realtime.reset();
     taskTracker.reset();
     pendingDataChange = null;
-    refreshAfterLoad = null;
     staleSnapshotRetries = 0;
     disarmLoadWatchdog();
   }
@@ -412,7 +430,6 @@ export function useTableService(refreshProjection?: (reason: ProjectionRefresh) 
     }
     retireQueryReloads();
     pendingDataChange = null;
-    refreshAfterLoad = null;
     staleSnapshotRetries = 0;
     workspaceStore.selectTable(name);
     tableStore.reset();
@@ -427,6 +444,7 @@ export function useTableService(refreshProjection?: (reason: ProjectionRefresh) 
   }
 
   function refresh(options: TableRefreshOptions = {}): void {
+    if (refreshAfterLoad) options = mergeDeferredRefreshOptions(refreshAfterLoad, options);
     if (refreshProjection?.(options.preserveHistory === true ? "refresh-data" : "reload-schema")) return;
     retireQueryReloads();
     const current = workspaceStore.currentTable;
@@ -518,14 +536,15 @@ export function useTableService(refreshProjection?: (reason: ProjectionRefresh) 
     // while its old rows are still present. Its terminal reply must settle
     // that read, even if another recovery takes over before it replies.
     const settlesQuery = !override && (pendingWindow.value?.operation === "query"
-      || (pendingReload.value?.generation === queryReloadGeneration && pendingReload.value.settlesQuery));
+      || pendingViewRead()?.settlesQuery === true);
     const queryKey = queryFingerprint(viewQuery);
     const requestGeneration = ++queryReloadGeneration;
     // Scheduling a replacement cancels any prior cursor without a reply.
     // Keep the old page scrollable again if the replacement is rejected.
     tableStore.cancelNextWindow();
     pendingWindow.value = null;
-    pendingReload.value = { generation: requestGeneration, settlesQuery };
+    const read = { generation: requestGeneration, settlesQuery, ordinaryView: !override };
+    pendingReload.value = read;
     if (refreshView) {
       // A correlated read has its own timeout and confirms pending writes.
       disarmLoadWatchdog();
@@ -534,10 +553,6 @@ export function useTableService(refreshProjection?: (reason: ProjectionRefresh) 
       // Later keyword changes reuse the confirmed page until their own reply.
       if (!tableStore.loading && (!tableStore.datasetReady || tableStore.error)) tableStore.beginLoad();
     }
-    const failRead = () => {
-      if (refreshView || settlesQuery) tableStore.setError(t("status.viewRefreshFailed"), "query");
-      return "failed" as const;
-    };
     const loadGeneration = tableStore.loadGeneration;
     const confirmWriteRefresh = history.captureWriteRefresh();
     const writeHistoryIsCurrent = history.captureGeneration();
@@ -551,6 +566,11 @@ export function useTableService(refreshProjection?: (reason: ProjectionRefresh) 
       && table === workspaceStore.currentTable
       && queryKey === queryFingerprint(viewQueryStore.toQuery())
       && (override?.isCurrent() ?? true);
+    const failRead = () => {
+      if (refreshView || settlesQuery) tableStore.setError(t("status.viewRefreshFailed"), "query");
+      if (!override && stillCurrent()) runDeferredRefresh();
+      return "failed" as const;
+    };
 
     try {
       const page = (await bridge.request(
@@ -576,7 +596,7 @@ export function useTableService(refreshProjection?: (reason: ProjectionRefresh) 
       // Preserve its queued data reconciliation/deferred refresh semantics;
       // the latter can synchronously retire this acknowledgement by starting
       // a newer load, so only report applied after revalidating the store.
-      completeLoad();
+      completeLoad(read);
       if (!stillCurrent() || !tableStore.datasetReady) return "retired";
       // A failed or superseded recovery leaves the located page visible and export guarded.
       if (!override) refreshProjection?.("page-applied");
@@ -612,13 +632,16 @@ export function useTableService(refreshProjection?: (reason: ProjectionRefresh) 
 
   function invalidateAndRefresh(action: "refresh-data" | "reload-schema"): void {
     realtimeStore.markInvalidated(action);
-    if (tableStore.loading) {
-      refreshAfterLoad = mergeDeferredRefreshOptions(refreshAfterLoad, {
-        preserveHistory: action === "refresh-data",
-      });
-      return;
+    requestBackgroundRefresh({ preserveHistory: action === "refresh-data" });
+  }
+
+  function requestBackgroundRefresh(options: TableRefreshOptions): void {
+    // Recovery keeps the previous page visible while waiting for its reply.
+    if (tableStore.loading || pendingViewRead()) {
+      refreshAfterLoad = mergeDeferredRefreshOptions(refreshAfterLoad, options);
+    } else {
+      refresh(options);
     }
-    refresh({ preserveHistory: action === "refresh-data" });
   }
 
   function applyTaskChange(event: TaskChangedEvent): void {
@@ -630,13 +653,7 @@ export function useTableService(refreshProjection?: (reason: ProjectionRefresh) 
         && event.state !== "failed"
         && event.state !== "cancelled")
     ) return;
-    if (tableStore.loading) {
-      refreshAfterLoad = mergeDeferredRefreshOptions(refreshAfterLoad, {
-        preserveHistory: true,
-      });
-    } else {
-      refresh({ preserveHistory: true });
-    }
+    requestBackgroundRefresh({ preserveHistory: true });
   }
 
   return { init, dispose, selectTable, refresh, requestViewQuery, isQueryPending, loadNextWindow, reloadCurrentQuery };
