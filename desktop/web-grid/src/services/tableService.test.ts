@@ -347,7 +347,116 @@ describe("tableService realtime product wiring", () => {
     }
   });
 
-  it("does not report applied when completing the correlated load starts a deferred refresh", async () => {
+  it("finishes the reopened query before refreshing for completed formula backfills", async () => {
+    const harness = correlatedBridgeHarness();
+    setHostBridgeForTesting(harness.bridge);
+    openWorkspaceEpoch(2);
+    const table = useTableStore();
+    const service = useTableService();
+    service.init();
+    try {
+      service.selectTable("orders");
+      harness.emit("task.changed", taskEvent(11, "succeeded", 1));
+      harness.emit("table.datasetReady", dataset(11));
+      harness.emit("table.datasetReady", { ...dataset(11), rows: [{ rowKey: "visible" }] });
+      const selections = () => harness.notifications("table.selected");
+      expect(selections()).toHaveLength(2);
+      expect(table.loading).toBe(false);
+
+      service.requestViewQuery("orders", useViewQueryStore().toQuery());
+      const reloaded = service.reloadCurrentQuery();
+      const request = harness.lastRequest();
+      for (const id of [12, 13]) {
+        harness.emit("task.changed", { ...taskEvent(id, "succeeded", 1), taskId: "backfill-" + id });
+      }
+      expect(selections()).toHaveLength(2);
+      expect(table.allRows).toEqual([{ rowKey: "visible" }]);
+      expect(service.isQueryPending()).toBe(true);
+
+      harness.reply(request, dataset(11));
+      await expect(reloaded).resolves.toBe("retired");
+      expect(selections()).toHaveLength(3);
+      harness.emit("table.datasetReady", { ...dataset(13), rows: [{ rowKey: "latest", total: 45 }] });
+      expect(table.allRows).toEqual([{ rowKey: "latest", total: 45 }]);
+      expect(table.revision?.dataRevision).toBe(13);
+      expect(table.loading).toBe(false);
+      expect(selections()).toHaveLength(3);
+    } finally {
+      service.dispose();
+      harness.stop();
+    }
+  });
+
+  it("keeps a schema refresh across overlapping recoveries and a failed read", async () => {
+    const harness = correlatedBridgeHarness();
+    setHostBridgeForTesting(harness.bridge);
+    openWorkspaceEpoch(2);
+    useWorkspaceStore().selectTable("orders");
+    const table = useTableStore();
+    const page = editableWindow(11);
+    table.setDatasetReady(page);
+    table.setEditSchema(page.editSchema.columns, page.revision!);
+    const service = useTableService();
+    service.init();
+    try {
+      const first = service.reloadCurrentQuery();
+      const request = harness.lastRequest();
+      harness.emit("data.changed", dataEvent(12));
+      harness.replyAs(harness.lastRequest(), "events.reconcile", { action: "reload-schema" });
+      await flushPromises();
+      harness.emit("task.changed", taskEvent(13, "succeeded", 1));
+      const latest = service.reloadCurrentQuery();
+      const current = harness.lastRequest();
+
+      harness.fail(request, "superseded");
+      await expect(first).resolves.toBe("retired");
+      expect(table.editSchema).toEqual(page.editSchema.columns);
+      expect(harness.notifications("table.selected")).toHaveLength(0);
+
+      harness.fail(current, "transport failed");
+      await expect(latest).resolves.toBe("failed");
+      expect(harness.notifications("table.selected")).toHaveLength(1);
+      expect(table.editSchema).toBeNull();
+      harness.emit("table.datasetReady", dataset(13));
+      expect(table.revision?.dataRevision).toBe(13);
+      expect(table.loading).toBe(false);
+      expect(harness.notifications("table.selected")).toHaveLength(1);
+    } finally {
+      service.dispose();
+      harness.stop();
+    }
+  });
+
+  it.each(["refresh", "switch"])("lets a manual %s replace the queued backfill refresh", async action => {
+    const harness = correlatedBridgeHarness();
+    setHostBridgeForTesting(harness.bridge);
+    openWorkspaceEpoch(2);
+    useWorkspaceStore().selectTable("orders");
+    const table = useTableStore();
+    table.setDatasetReady(dataset(11));
+    const service = useTableService();
+    service.init();
+    try {
+      const read = service.reloadCurrentQuery();
+      const request = harness.lastRequest();
+      harness.emit("task.changed", taskEvent(12, "succeeded", 1));
+      const target = action === "switch" ? "customers" : "orders";
+      if (action === "switch") service.selectTable(target);
+      else service.refresh();
+      expect(harness.notifications("table.selected")).toMatchObject([{ payload: { table: target } }]);
+      harness.emit("table.datasetReady", dataset(14, target));
+      harness.fail(request, "old query");
+      await expect(read).resolves.toBe("retired");
+      expect(table.pages[0]?.table).toBe(target);
+      expect(table.error).toBeNull();
+      expect(harness.notifications("table.selected")).toHaveLength(1);
+    } finally {
+      service.dispose();
+      harness.stop();
+    }
+  });
+
+  it.each([false, true])("defers refresh until the recovery settles (selection arrives first=%s)", async selected => {
     const harness = correlatedBridgeHarness();
     setHostBridgeForTesting(harness.bridge);
     openWorkspaceEpoch(1);
@@ -357,6 +466,11 @@ describe("tableService realtime product wiring", () => {
       service.selectTable("orders");
       harness.emit("task.changed", taskEvent(13, "succeeded", 1));
       const reloaded = service.reloadCurrentQuery();
+      if (selected) {
+        harness.emit("table.datasetReady", dataset(11));
+        expect(harness.notifications("table.selected")).toHaveLength(1);
+        expect(service.isQueryPending()).toBe(true);
+      }
       harness.reply(harness.lastRequest(), dataset(12));
 
       await expect(reloaded).resolves.toBe("retired");
