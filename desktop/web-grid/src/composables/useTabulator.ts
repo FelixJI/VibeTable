@@ -334,8 +334,8 @@ export function useTabulator(
   };
 
   function beforeCellMouseDown(event: MouseEvent): void {
-    // The first modified click has no user anchor to extend or keep.
-    if (!userRange.value && (event.ctrlKey || event.shiftKey)
+    // A first context or modified click has no user range to keep or extend.
+    if (!userRange.value && (event.button === 2 || event.ctrlKey || event.shiftKey)
       && event.target instanceof Element && event.target.closest(".tabulator-cell")) removeGridRanges();
   }
 

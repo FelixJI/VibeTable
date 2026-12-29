@@ -70,6 +70,57 @@ async function mountLeases(rows: typeof leases, hasLocatedRow = () => false, edi
   };
 }
 
+async function dragHeader(host: HTMLElement, duringDrag: () => void) {
+  const title = host.querySelector<HTMLElement>(".tabulator-col[tabulator-field=title]")!;
+  const down = new MouseEvent("mousedown", { button: 0, buttons: 1, bubbles: true });
+  Object.defineProperty(down, "which", { value: 1 });
+  title.dispatchEvent(down);
+  try {
+    await vi.waitFor(() => expect(host.querySelector(".tabulator-col.tabulator-moving")).toBeTruthy());
+    duringDrag();
+  } finally {
+    const up = new MouseEvent("mouseup", { bubbles: true, button: 0 });
+    Object.defineProperty(up, "which", { value: 1 });
+    document.body.dispatchEvent(up);
+  }
+  await flushPromises();
+  expect(host.querySelector(".tabulator-col.tabulator-moving")).toBeNull();
+}
+
+function pressCell(cell: HTMLElement, button = 0): void {
+  for (const type of ["pointerdown", "mousedown", "mouseup"]) {
+    cell.dispatchEvent(new MouseEvent(type, { bubbles: true, button }));
+  }
+}
+
+it.each(["row", "body"])("keeps header drags out of the first right-click after a %s gesture", async gesture => {
+  const { host, selection, token } = await mountLeases(leases);
+  const notes = host.querySelectorAll<HTMLElement>(".tabulator-cell[tabulator-field=notes]");
+  if (gesture === "row") {
+    pressCell(host.querySelectorAll<HTMLElement>(".tabulator-cell.tabulator-range-row-header")[1]!);
+    // A real selection keeps its full extent on a context click inside it.
+    pressCell(notes[1]!, 2);
+    expect(selection.readActiveRange()?.fields).toEqual(["title", "notes"]);
+    expect(selection.readActiveRange()?.rows.map(row => row.rowKey)).toEqual(["lease-b"]);
+  }
+
+  await dragHeader(host, () => {
+    if (gesture === "body") {
+      notes[2]!.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, buttons: 1 }));
+    }
+  });
+  expect(token()).toBeNull();
+  const filled = ".tabulator-cell.tabulator-range-selected:not(.tabulator-range-only-cell-selected)";
+  expect.soft(host.querySelectorAll(filled)).toHaveLength(0);
+  expect.soft(host.querySelectorAll(".tabulator-row.tabulator-range-selected")).toHaveLength(0);
+  const target = gesture === "row" ? 0 : 2;
+  pressCell(notes[target]!, 2);
+  await flushPromises();
+  expect(token()).not.toBeNull();
+  expect.soft(selection.readActiveRange()?.rows.map(row => row.rowKey)).toEqual([leases[target]!.rowKey]);
+  expect(selection.readActiveRange()?.fields).toEqual(["notes"]);
+});
+
 it.each(["plain", "context", "extend"])("does not transfer a %s choice to the default row when dragging a column", async action => {
   const { host, chooseB, change, token } = await mountLeases(leases);
   await chooseB();
@@ -87,17 +138,7 @@ it.each(["plain", "context", "extend"])("does not transfer a %s choice to the de
   }
   change.mockClear();
 
-  const title = host.querySelector<HTMLElement>(".tabulator-col[tabulator-field=title]")!;
-  const down = new MouseEvent("mousedown", { button: 0, buttons: 1, bubbles: true });
-  Object.defineProperty(down, "which", { value: 1 });
-  title.dispatchEvent(down);
-  try {
-    await vi.waitFor(() => expect(host.querySelector(".tabulator-col.tabulator-moving")).toBeTruthy());
-    expect.soft(token()).toBeNull();
-  } finally {
-    document.body.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
-  }
-  await flushPromises();
+  await dragHeader(host, () => expect.soft(token()).toBeNull());
   expect(token()).toBeNull();
   expect(change).toHaveBeenLastCalledWith({ rowKeys: [], fields: [] });
   expect(change).not.toHaveBeenCalledWith(expect.objectContaining({ rowKeys: ["lease-a"] }));

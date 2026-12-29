@@ -1,5 +1,5 @@
 diff --git a/node_modules/tabulator-tables/dist/js/tabulator.js b/node_modules/tabulator-tables/dist/js/tabulator.js
-index 304ee44..73ba84c 100644
+index 304ee44..a5cbef3 100644
 --- a/node_modules/tabulator-tables/dist/js/tabulator.js
 +++ b/node_modules/tabulator-tables/dist/js/tabulator.js
 @@ -14860,6 +14860,7 @@
@@ -34,7 +34,23 @@ index 304ee44..73ba84c 100644
  					console.warn("Using frozen columns that are not the range header in combination with the selectRange option may result in unpredictable behavior");
  				}
  			}
-@@ -27909,7 +27916,7 @@
+@@ -27859,6 +27866,7 @@
+ 		}
+ 		
+ 		handleColumnMoving(_event, column) {
++			if(!this.columnSelection) this.selecting = "cell";
+ 			this.resetRanges().setBounds(column);
+ 			this.overlay.style.visibility = "hidden";
+ 		}
+@@ -27869,6 +27877,7 @@
+ 		}
+ 
+ 		handleColumnMouseDown(event, column) {
++			if(!this.columnSelection) return;
+ 			if (event.button === 2 && (this.selecting === "column" || this.selecting === "all") && this.activeRange.occupiesColumn(column)) {
+ 				return;
+ 			}
+@@ -27909,7 +27918,7 @@
  		}
  		
  		handleCellMouseDown(event, cell) {
@@ -43,7 +59,7 @@ index 304ee44..73ba84c 100644
  				return;
  			}
  			
-@@ -28027,7 +28034,8 @@
+@@ -28027,7 +28036,8 @@
  			}
  			
  			// If there are more than 1 range, use the active range and destroy the others
@@ -53,7 +69,7 @@ index 304ee44..73ba84c 100644
  				this.ranges = this.ranges.filter((range) => {
  					if (range === this.activeRange) {
  						range.setEnd(range.start.row, range.start.col);
-@@ -28116,7 +28124,8 @@
+@@ -28116,7 +28126,8 @@
  					}
  				}
  
@@ -63,7 +79,7 @@ index 304ee44..73ba84c 100644
  					if(row.getElement().parentNode && column.getElement().parentNode){
  						// Use faster autoScroll when the elements are on the DOM
  						this.autoScroll(range, row.getElement(), column.getElement());
-@@ -28126,6 +28135,12 @@
+@@ -28126,6 +28137,12 @@
  				}
  
  				this.layoutElement();
@@ -76,7 +92,7 @@ index 304ee44..73ba84c 100644
  			}
  			return true;
  		}
-@@ -28282,9 +28297,9 @@
+@@ -28282,9 +28299,9 @@
  				this.selecting = "cell";
  			}
  			
@@ -88,7 +104,7 @@ index 304ee44..73ba84c 100644
  				this.addRange().setBounds(element, undefined, true);
  			} else {
  				this.resetRanges().setBounds(element, undefined, true);
-@@ -28293,7 +28308,9 @@
+@@ -28293,7 +28310,9 @@
  		
  		autoScroll(range, row, column) {
  			var tableHolder = this.table.rowManager.element,
@@ -99,7 +115,7 @@ index 304ee44..73ba84c 100644
  			
  			if (typeof row === 'undefined') {
  				row = this.getRowByRangePos(range.end.row).getElement();
-@@ -28311,21 +28328,21 @@
+@@ -28311,21 +28330,21 @@
  			};
  			
  			view = {
@@ -127,7 +143,7 @@ index 304ee44..73ba84c 100644
  				}
  			}
  			
-@@ -28559,6 +28576,18 @@
+@@ -28559,6 +28578,18 @@
  			return component ? this.activeRange.getColumns().map((col) => col.getComponent()) : this.activeRange.getColumns();
  		}
  
@@ -147,7 +163,7 @@ index 304ee44..73ba84c 100644
  			if(!this.rowHeader){
  				return 0;
 diff --git a/node_modules/tabulator-tables/dist/js/tabulator_esm.mjs b/node_modules/tabulator-tables/dist/js/tabulator_esm.mjs
-index 714a4f4..3f83927 100644
+index 714a4f4..3e625a0 100644
 --- a/node_modules/tabulator-tables/dist/js/tabulator_esm.mjs
 +++ b/node_modules/tabulator-tables/dist/js/tabulator_esm.mjs
 @@ -8514,6 +8514,7 @@ class Edit extends Module{
@@ -182,7 +198,23 @@ index 714a4f4..3f83927 100644
  				console.warn("Using frozen columns that are not the range header in combination with the selectRange option may result in unpredictable behavior");
  			}
  		}
-@@ -21563,7 +21570,7 @@ class SelectRange extends Module {
+@@ -21513,6 +21520,7 @@ class SelectRange extends Module {
+ 	}
+ 	
+ 	handleColumnMoving(_event, column) {
++		if(!this.columnSelection) this.selecting = "cell";
+ 		this.resetRanges().setBounds(column);
+ 		this.overlay.style.visibility = "hidden";
+ 	}
+@@ -21523,6 +21531,7 @@ class SelectRange extends Module {
+ 	}
+ 
+ 	handleColumnMouseDown(event, column) {
++		if(!this.columnSelection) return;
+ 		if (event.button === 2 && (this.selecting === "column" || this.selecting === "all") && this.activeRange.occupiesColumn(column)) {
+ 			return;
+ 		}
+@@ -21563,7 +21572,7 @@ class SelectRange extends Module {
  	}
  	
  	handleCellMouseDown(event, cell) {
@@ -191,7 +223,7 @@ index 714a4f4..3f83927 100644
  			return;
  		}
  		
-@@ -21681,7 +21688,8 @@ class SelectRange extends Module {
+@@ -21681,7 +21690,8 @@ class SelectRange extends Module {
  		}
  		
  		// If there are more than 1 range, use the active range and destroy the others
@@ -201,7 +233,7 @@ index 714a4f4..3f83927 100644
  			this.ranges = this.ranges.filter((range) => {
  				if (range === this.activeRange) {
  					range.setEnd(range.start.row, range.start.col);
-@@ -21770,7 +21778,8 @@ class SelectRange extends Module {
+@@ -21770,7 +21780,8 @@ class SelectRange extends Module {
  				}
  			}
  
@@ -211,7 +243,7 @@ index 714a4f4..3f83927 100644
  				if(row.getElement().parentNode && column.getElement().parentNode){
  					// Use faster autoScroll when the elements are on the DOM
  					this.autoScroll(range, row.getElement(), column.getElement());
-@@ -21780,6 +21789,12 @@ class SelectRange extends Module {
+@@ -21780,6 +21791,12 @@ class SelectRange extends Module {
  			}
  
  			this.layoutElement();
@@ -224,7 +256,7 @@ index 714a4f4..3f83927 100644
  		}
  		return true;
  	}
-@@ -21936,9 +21951,9 @@ class SelectRange extends Module {
+@@ -21936,9 +21953,9 @@ class SelectRange extends Module {
  			this.selecting = "cell";
  		}
  		
@@ -236,7 +268,7 @@ index 714a4f4..3f83927 100644
  			this.addRange().setBounds(element, undefined, true);
  		} else {
  			this.resetRanges().setBounds(element, undefined, true);
-@@ -21947,7 +21962,9 @@ class SelectRange extends Module {
+@@ -21947,7 +21964,9 @@ class SelectRange extends Module {
  	
  	autoScroll(range, row, column) {
  		var tableHolder = this.table.rowManager.element,
@@ -247,7 +279,7 @@ index 714a4f4..3f83927 100644
  		
  		if (typeof row === 'undefined') {
  			row = this.getRowByRangePos(range.end.row).getElement();
-@@ -21965,21 +21982,21 @@ class SelectRange extends Module {
+@@ -21965,21 +21984,21 @@ class SelectRange extends Module {
  		};
  		
  		view = {
@@ -275,7 +307,7 @@ index 714a4f4..3f83927 100644
  			}
  		}
  		
-@@ -22213,6 +22230,18 @@ class SelectRange extends Module {
+@@ -22213,6 +22232,18 @@ class SelectRange extends Module {
  		return component ? this.activeRange.getColumns().map((col) => col.getComponent()) : this.activeRange.getColumns();
  	}
  
@@ -326,7 +358,7 @@ index d07576b..681b73a 100644
  		filterElement, editor, editorElement, cellWrapper, typingTimer, searchTrigger, params, onRenderedCallback;
  
 diff --git a/node_modules/tabulator-tables/src/js/modules/SelectRange/SelectRange.js b/node_modules/tabulator-tables/src/js/modules/SelectRange/SelectRange.js
-index 34184b2..8203fe5 100644
+index 34184b2..4c002e0 100644
 --- a/node_modules/tabulator-tables/src/js/modules/SelectRange/SelectRange.js
 +++ b/node_modules/tabulator-tables/src/js/modules/SelectRange/SelectRange.js
 @@ -189,7 +189,7 @@ export default class SelectRange extends Module {
@@ -338,7 +370,23 @@ index 34184b2..8203fe5 100644
  				console.warn("Using frozen columns that are not the range header in combination with the selectRange option may result in unpredictable behavior");
  			}
  		}
-@@ -404,7 +404,7 @@ export default class SelectRange extends Module {
+@@ -354,6 +354,7 @@ export default class SelectRange extends Module {
+ 	}
+ 	
+ 	handleColumnMoving(_event, column) {
++		if(!this.columnSelection) this.selecting = "cell";
+ 		this.resetRanges().setBounds(column);
+ 		this.overlay.style.visibility = "hidden";
+ 	}
+@@ -364,6 +365,7 @@ export default class SelectRange extends Module {
+ 	}
+ 
+ 	handleColumnMouseDown(event, column) {
++		if(!this.columnSelection) return;
+ 		if (event.button === 2 && (this.selecting === "column" || this.selecting === "all") && this.activeRange.occupiesColumn(column)) {
+ 			return;
+ 		}
+@@ -404,7 +406,7 @@ export default class SelectRange extends Module {
  	}
  	
  	handleCellMouseDown(event, cell) {
@@ -347,7 +395,7 @@ index 34184b2..8203fe5 100644
  			return;
  		}
  		
-@@ -522,7 +522,8 @@ export default class SelectRange extends Module {
+@@ -522,7 +524,8 @@ export default class SelectRange extends Module {
  		}
  		
  		// If there are more than 1 range, use the active range and destroy the others
@@ -357,7 +405,7 @@ index 34184b2..8203fe5 100644
  			this.ranges = this.ranges.filter((range) => {
  				if (range === this.activeRange) {
  					range.setEnd(range.start.row, range.start.col);
-@@ -611,7 +612,8 @@ export default class SelectRange extends Module {
+@@ -611,7 +614,8 @@ export default class SelectRange extends Module {
  				}
  			}
  
@@ -367,7 +415,7 @@ index 34184b2..8203fe5 100644
  				if(row.getElement().parentNode && column.getElement().parentNode){
  					// Use faster autoScroll when the elements are on the DOM
  					this.autoScroll(range, row.getElement(), column.getElement());
-@@ -621,6 +623,12 @@ export default class SelectRange extends Module {
+@@ -621,6 +625,12 @@ export default class SelectRange extends Module {
  			}
  
  			this.layoutElement();
@@ -380,7 +428,7 @@ index 34184b2..8203fe5 100644
  		}
  		return true;
  	}
-@@ -777,9 +785,9 @@ export default class SelectRange extends Module {
+@@ -777,9 +787,9 @@ export default class SelectRange extends Module {
  			this.selecting = "cell";
  		}
  		
@@ -392,7 +440,7 @@ index 34184b2..8203fe5 100644
  			this.addRange().setBounds(element, undefined, true);
  		} else {
  			this.resetRanges().setBounds(element, undefined, true);
-@@ -788,7 +796,9 @@ export default class SelectRange extends Module {
+@@ -788,7 +798,9 @@ export default class SelectRange extends Module {
  	
  	autoScroll(range, row, column) {
  		var tableHolder = this.table.rowManager.element,
@@ -403,7 +451,7 @@ index 34184b2..8203fe5 100644
  		
  		if (typeof row === 'undefined') {
  			row = this.getRowByRangePos(range.end.row).getElement();
-@@ -806,21 +816,21 @@ export default class SelectRange extends Module {
+@@ -806,21 +818,21 @@ export default class SelectRange extends Module {
  		};
  		
  		view = {
@@ -431,7 +479,7 @@ index 34184b2..8203fe5 100644
  			}
  		}
  		
-@@ -1054,6 +1064,18 @@ export default class SelectRange extends Module {
+@@ -1054,6 +1066,18 @@ export default class SelectRange extends Module {
  		return component ? this.activeRange.getColumns().map((col) => col.getComponent()) : this.activeRange.getColumns();
  	}
  
