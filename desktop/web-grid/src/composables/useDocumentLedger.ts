@@ -4,6 +4,7 @@ import type { DocumentTablePayload } from "@/contracts";
 import { getLocale, t } from "@/i18n";
 import { useDocumentWorkspaceStore, type DocumentEntry } from "@/stores/documentWorkspaceStore";
 import { useWorkspaceSessionStore } from "@/stores/workspaceSessionStore";
+import { useTableAdminStore } from "@/stores/tableAdminStore";
 import { useWorkspaceStore } from "@/stores/workspaceStore";
 
 export type CreateFromDocuments = (payload: DocumentTablePayload) => Promise<string | null>;
@@ -28,14 +29,25 @@ export function useDocumentLedger(
   const files = useDocumentWorkspaceStore();
   const session = useWorkspaceSessionStore();
   const workspace = useWorkspaceStore();
+  const admin = useTableAdminStore();
   const preview = shallowRef<Preview | null>(null);
-  const feedback = ref("");
+  const notice = ref("");
+  const feedback = computed(() => {
+    const last = admin.ledgerSubmission;
+    if (preview.value || !last) return notice.value;
+    if (last.state === "pending") return t("documentLedger.waiting", { name: last.name });
+    if (last.state !== "created") return t("documentLedger.unknown", { name: last.name });
+    const name = workspace.displayNames[last.tableId];
+    return name ? t("documentLedger.created", { name }) : notice.value;
+  });
   const busy = ref(false);
   const failure = ref("");
   const duplicate = ref("");
   const names = computed(() => [...Object.values(workspace.displayNames), duplicate.value].filter(Boolean));
   const ready = computed(() => !!create() && session.writable && !!session.activeWorkspaceId
     && session.fileHistoryEnabled && !session.isTransitioning && files.phase === "ready"
+    && admin.phase !== "deleting" && admin.phase !== "submitting"
+    && (!admin.ledgerSubmission || admin.ledgerSubmission.state === "created")
     && !files.renewingGrants && !files.listPending && !blocked());
   const selected = computed(() => {
     const handles = new Set(files.selectedHandles);
@@ -59,20 +71,21 @@ export function useDocumentLedger(
 
   function open(): void {
     if (!ready.value || preview.value || !files.selectedHandles.length) return;
-    feedback.value = "";
+    admin.ledgerSubmission = null;
+    notice.value = "";
     if (files.selectedHandles.length > limit) {
-      feedback.value = t("documentLedger.limit", { limit, count: files.selectedHandles.length });
+      notice.value = t("documentLedger.limit", { limit, count: files.selectedHandles.length });
       return;
     }
     const entries = selected.value;
     if (entries.length !== files.selectedHandles.length) {
-      feedback.value = t("documentLedger.changed");
+      notice.value = t("documentLedger.changed");
       return;
     }
     const snapshot: PinnedEntry[] = [];
     for (const entry of entries) {
       if (!canRecord(entry)) {
-        feedback.value = t("documentLedger.unsupported", { path: entry.relativePath });
+        notice.value = t("documentLedger.unsupported", { path: entry.relativePath });
         return;
       }
       snapshot.push({ ...entry });
@@ -88,7 +101,7 @@ export function useDocumentLedger(
     preview.value = null;
     failure.value = "";
     duplicate.value = "";
-    feedback.value = "";
+    notice.value = "";
     busy.value = false;
   }
 
@@ -97,6 +110,12 @@ export function useDocumentLedger(
     const request = create();
     if (!draft || busy.value || error.value || !request || names.value.includes(name)) return;
     busy.value = true;
+    const submission = { state: "pending", name } as const;
+    admin.ledgerSubmission = submission;
+    function unconfirmed(): void {
+      admin.ledgerSubmission = { state: "unknown", name };
+      if (draft === preview.value) failure.value = t("documentLedger.unknown", { name });
+    }
     try {
       const id = await request({
         displayName: name,
@@ -108,26 +127,32 @@ export function useDocumentLedger(
           })),
         },
       });
-      if (draft !== preview.value) return;
-      if (!id) {
-        failure.value = t("documentLedger.unknown", { name });
+      if (admin.ledgerSubmission !== submission) return;
+      if (!id) return unconfirmed();
+      // A late confirmation can inform the remounted file view. Never take
+      // over the user's navigation when the original preview has closed.
+      if (draft !== preview.value) {
+        admin.ledgerSubmission = { state: "created", name, tableId: id };
         return;
       }
+      admin.ledgerSubmission = null;
       retire();
       openTable(id);
     } catch (reason) {
-      if (draft !== preview.value) return;
+      if (admin.ledgerSubmission !== submission) return;
       const code = reason instanceof Error && "code" in reason ? reason.code : "";
+      if (code !== "TABLE_NAME_DUPLICATE" && code !== "TABLE_DOCUMENT_SOURCE_CHANGED"
+        && code !== "TABLE_DOCUMENT_PIN_UNAVAILABLE") return unconfirmed();
+      admin.ledgerSubmission = null;
+      if (draft !== preview.value) return;
       if (code === "TABLE_NAME_DUPLICATE") duplicate.value = name;
-      else if (code === "TABLE_DOCUMENT_SOURCE_CHANGED") failure.value = t("documentLedger.changed");
-      else if (code === "TABLE_DOCUMENT_PIN_UNAVAILABLE") failure.value = t("documentLedger.pinFailed");
-      else failure.value = t("documentLedger.unknown", { name });
+      else failure.value = t(code === "TABLE_DOCUMENT_SOURCE_CHANGED" ? "documentLedger.changed" : "documentLedger.pinFailed");
     } finally {
       if (draft === preview.value) busy.value = false;
     }
   }
 
-  watch([() => files.selectedHandles, () => files.entries], () => { feedback.value = ""; });
+  watch([() => files.selectedHandles, () => files.entries], () => { notice.value = ""; });
   watch([() => session.activeWorkspaceId, () => session.sessionEpoch, () => session.isTransitioning], retire, { flush: "sync" });
   onBeforeUnmount(retire);
   return { preview, names, ready, feedback, error, busy, open, confirm, close: () => { if (!busy.value) retire(); } };

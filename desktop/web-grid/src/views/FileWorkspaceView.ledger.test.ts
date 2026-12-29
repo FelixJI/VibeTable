@@ -154,6 +154,74 @@ describe("creating a ledger from selected documents", () => {
     } finally { wrapper.unmount(); }
   });
 
+  it("keeps an unconfirmed ledger visible across preview dismissal and file view remount", async () => {
+    const { wrapper, request, session, open, workspace, store } = await setup();
+    try {
+      request.mockRejectedValueOnce(Object.assign(new Error(), { code: "SCHEMA_LIFECYCLE_TIMEOUT" }));
+      await open();
+      await element("name").get("input").setValue("合同台账");
+      submit().click();
+      await flushPromises();
+      await element("cancel").trigger("click");
+      await flushPromises();
+      expect(wrapper.text()).toContain("合同台账");
+      expect(wrapper.text()).toContain("重新打开工作区");
+      expect(workspace.collections).toEqual([]);
+      await open();
+      expect(document.querySelector('[data-testid="document-ledger-dialog"]')).toBeNull();
+    } finally { wrapper.unmount(); }
+    const next = mount(FileWorkspaceView, {
+      attachTo: document.body, global: { stubs: { transition: false } },
+      props: { workspaceScope: "work:7", createFromDocuments: useTableAdminService().createFromDocuments },
+    });
+    try {
+      store.setEntries([source("华东/001.txt", 0)]);
+      store.selectAt(0);
+      await flushPromises();
+      const create = () => next.get<HTMLButtonElement>('[data-testid="file-create-ledger"]');
+      expect(next.text()).toContain("合同台账");
+      expect(create().element.disabled).toBe(true);
+      expect(request).toHaveBeenCalledTimes(1);
+
+      session.sessionEpoch++;
+      workspace.setCollections([{ collection: "tbl_new" }], catalog.displayNames);
+      await flushPromises();
+      expect(create().element.disabled).toBe(false);
+      await create().trigger("click");
+      await flushPromises();
+      await element("name").get("input").setValue("合同台账");
+      expect(element("dialog").text()).toContain("同名");
+      expect(submit().disabled).toBe(true);
+      expect(request).toHaveBeenCalledTimes(1);
+    } finally { next.unmount(); }
+  });
+
+  it("guards a failed switch until the pending ledger is confirmed in the original session", async () => {
+    const { wrapper, session, request, open, workspace } = await setup();
+    try {
+      let resolve!: (value: typeof catalog) => void;
+      request.mockReturnValueOnce(new Promise<typeof catalog>(done => { resolve = done; }));
+      await open();
+      await element("name").get("input").setValue("合同台账");
+      submit().click();
+      expect(session.beginSwitch("22222222-2222-4222-8222-222222222222")).toBe(true);
+      session.failSwitch("PROTECTION_FAILED");
+      await flushPromises();
+      const create = () => wrapper.get<HTMLButtonElement>('[data-testid="file-create-ledger"]');
+      expect(create().element.disabled).toBe(true);
+      expect(wrapper.text()).toContain("正在等待「合同台账」");
+      expect(wrapper.text()).not.toContain("重新打开工作区");
+      expect(request).toHaveBeenCalledTimes(1);
+      resolve(catalog);
+      await flushPromises();
+      expect(workspace.displayNames).toEqual(catalog.displayNames);
+      expect(wrapper.emitted("openLedger")).toBeUndefined();
+      expect(wrapper.text()).toContain("已创建");
+      expect(wrapper.text()).toContain("合同台账");
+      expect(create().element.disabled).toBe(false);
+    } finally { wrapper.unmount(); }
+  });
+
   it("retires an outstanding confirmation when the workspace is reopened", async () => {
     const { wrapper, session, request, open, workspace } = await setup();
     try {

@@ -1,5 +1,6 @@
-import { computed, reactive, ref } from "vue";
+import { computed, reactive, ref, shallowRef, watch } from "vue";
 import { defineStore } from "pinia";
+import { useWorkspaceSessionStore } from "./workspaceSessionStore";
 import { validateTableName } from "@/services/tableAdminValidation";
 
 export type TableAdminPhase =
@@ -19,6 +20,18 @@ export const useTableAdminStore = defineStore("tableAdmin", () => {
   const pendingDelete = ref<string | null>(null);
   const error = ref<string | null>(null);
   const form = reactive({ name: "" });
+
+  // A document table can commit before the catalog reply reaches Files.
+  // Dismissing the preview or aborting a switch does not retire that request.
+  const session = useWorkspaceSessionStore();
+  const ledgerSubmission = shallowRef<
+    | { state: "pending" | "unknown"; name: string }
+    | { state: "created"; name: string; tableId: string }
+    | null
+  >(null);
+  watch([() => session.activeWorkspaceId, () => session.sessionEpoch], () => {
+    ledgerSubmission.value = null;
+  }, { flush: "sync" });
 
   const canSubmit = computed(() =>
     (phase.value === "creating" || phase.value === "failed")
@@ -62,6 +75,7 @@ export const useTableAdminStore = defineStore("tableAdmin", () => {
   return {
     phase,
     pendingDelete,
+    ledgerSubmission,
     error,
     form,
     canSubmit,
