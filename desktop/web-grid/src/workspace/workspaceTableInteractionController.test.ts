@@ -454,13 +454,21 @@ it("F2 toggles the active checkbox and keeps the regular editor for other cells"
   checkbox.type = "checkbox";
   checkbox.className = "vt-cell-checkbox";
   element.append(checkbox);
-  const cell = { getElement: () => element, edit: vi.fn() };
+  const definition = { editor: false };
+  const cell = {
+    getElement: () => element,
+    getColumn: () => ({ getDefinition: () => definition }),
+    edit: vi.fn(),
+  };
   const grid = { getRanges: () => [{ getCells: () => [[cell]] }] };
   const adapter = createTabulatorInteractionAdapter(shallowRef(grid as unknown as TabulatorFull));
   adapter.editActiveCell();
   expect(checkbox.checked).toBe(true);
   expect(cell.edit).not.toHaveBeenCalled();
   checkbox.remove();
+  adapter.editActiveCell();
+  expect(cell.edit).not.toHaveBeenCalled();
+  definition.editor = true;
   adapter.editActiveCell();
   expect(cell.edit).toHaveBeenCalledOnce();
 });

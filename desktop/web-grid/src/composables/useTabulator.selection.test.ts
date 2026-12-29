@@ -143,6 +143,23 @@ it("F2 opens the editor for the chosen text cell in the shared grid", async () =
   expect(selected.querySelector<HTMLInputElement>("input")?.value).toBe(entry.title);
 });
 
+it("keeps a selected read-only cell out of keyboard editing", async () => {
+  const { host, change, selection } = await mountLeases(leases, undefined, true);
+  const cell = host.querySelectorAll<HTMLElement>(".tabulator-cell[tabulator-field=notes]")[1]!;
+  for (const type of ["pointerdown", "mousedown", "mouseup"]) {
+    cell.dispatchEvent(new MouseEvent(type, { bubbles: true }));
+  }
+  await vi.waitFor(() => expect(change).toHaveBeenLastCalledWith({ rowKeys: ["lease-b"], fields: ["notes"] }));
+  expect(() => selection.editActiveCell()).not.toThrow();
+  const holder = host.querySelector<HTMLElement>(".tabulator-tableholder")!;
+  for (const key of ["a", "Process"]) {
+    holder.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+  }
+  await flushPromises();
+  expect(host.querySelector(".tabulator-editing")).toBeNull();
+  expect(selection.readActiveRange()?.fields).toEqual(["notes"]);
+});
+
 it.each(["Enter", "a", "Process"])("starts editing with %s only after choosing a cell", async key => {
   const { host, chooseB } = await mountLeases(leases, undefined, true);
   const holder = host.querySelector<HTMLElement>(".tabulator-tableholder")!;

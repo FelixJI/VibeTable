@@ -985,13 +985,20 @@ export function activateEditorForKeyStroke(
   }
 }
 
-interface EditableCellComponent {
+export interface GridEditCell {
+  getColumn(): { getDefinition(): { editor?: unknown } };
   edit(force?: boolean): boolean | void;
-  getElement?(): HTMLElement;
+  getElement(): HTMLElement;
 }
 
-/** 取当前活动选区左上角可编辑单元格；无选区或不可编辑时返回 null。 */
-function activeEditableCell(grid: TabulatorFull): EditableCellComponent | null {
+export function startCellEdit(cell: GridEditCell): boolean {
+  // Tabulator exposes edit() even on columns without an editor, where it throws.
+  // Keep the dynamic editable check by never forcing an edit.
+  return !!cell.getColumn().getDefinition().editor && cell.edit() !== false;
+}
+
+/** 取当前活动选区左上角单元格。 */
+function activeRangeCell(grid: TabulatorFull): GridEditCell | null {
   const runtime = grid as unknown as {
     getRanges?: () => Array<{
       getRows?: () => Array<{ getCell?: (field: string) => unknown }>;
@@ -1002,7 +1009,7 @@ function activeEditableCell(grid: TabulatorFull): EditableCellComponent | null {
   const rows = range?.getRows?.() ?? [];
   const columns = range?.getColumns?.() ?? [];
   if (rows.length === 0 || columns.length === 0) return null;
-  const cell = rows[0]!.getCell?.(columns[0]!.getField()) as EditableCellComponent | undefined;
+  const cell = rows[0]!.getCell?.(columns[0]!.getField()) as GridEditCell | undefined;
   return cell && typeof cell.edit === "function" ? cell : null;
 }
 
@@ -1014,14 +1021,11 @@ function bindTypeToStartEdit(grid: TabulatorFull, element: HTMLElement, canTypeT
       && (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName))) {
       return;
     }
-    const cell = activeEditableCell(grid);
-    if (!cell) return;
-    // 不传 force：Tabulator 的 edit(force) 会绕过 editable 回调
-    // （busy/只读列的动态禁用），无 force 时只读单元格返回 false，不进入编辑。
-    if (cell.edit() === false) return;
+    const cell = activeRangeCell(grid);
+    if (!cell || !startCellEdit(cell)) return;
     // 不 preventDefault、不注入字符：聚焦编辑器后，原始 keydown 的默认
     // 动作（原生插入/IME 组合）落到编辑器里，负号与小数开头由浏览器处理。
-    const editor = cell.getElement?.().querySelector<HTMLInputElement | HTMLTextAreaElement>(
+    const editor = cell.getElement().querySelector<HTMLInputElement | HTMLTextAreaElement>(
       "input, textarea",
     );
     if (editor && !editor.readOnly && !editor.disabled) {
