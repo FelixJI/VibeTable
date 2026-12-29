@@ -145,6 +145,7 @@ internal static class Program
             {
                 if (!BitBlt(destination, 0, 0, width, height, source, (int)bounds.X, (int)bounds.Y, 0x00CC0020))
                     return Reject("UIA_CAPTURE_FAILED");
+                Stage("plugin-pixels end");
                 var image = Imaging.CreateBitmapSourceFromHBitmap(bitmap, IntPtr.Zero,
                     System.Windows.Int32Rect.Empty, BitmapSizeOptions.FromEmptyOptions());
                 var encoder = new PngBitmapEncoder();
@@ -160,12 +161,16 @@ internal static class Program
             Stage("plugin-capture end");
         }
         Stage("plugin-serialize begin");
-        Console.Out.Write(JsonSerializer.Serialize(new { hwnd = value, pid = root.Current.ProcessId,
+        var projection = new { hwnd = value, pid = root.Current.ProcessId,
             title = root.Current.Name, x = bounds.IsEmpty ? 0 : bounds.X, y = bounds.IsEmpty ? 0 : bounds.Y,
             width = bounds.IsEmpty ? 0 : bounds.Width, height = bounds.IsEmpty ? 0 : bounds.Height,
             automationId = root.Current.AutomationId,
             dpi = GetDpiForWindow(hwnd), systemHighContrast = System.Windows.SystemParameters.HighContrast, buttons, combos,
-            texts, textOverflow }));
+            texts, textOverflow };
+        Stage("plugin-properties end");
+        string json = JsonSerializer.Serialize(projection);
+        Stage("plugin-json end");
+        Console.Out.Write(json);
         Stage("plugin-serialize end");
         return 0;
     }

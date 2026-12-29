@@ -4245,6 +4245,8 @@ def test_s11_only_allows_native_rejection_in_controlled_ci(monkeypatch: pytest.M
         ("unlink", "pickup-expired"),
         ("foreground", "foreground-expired"),
         ("uia", "uia-timeout"),
+        ("uia-before-capture", "uia-timeout"),
+        ("uia-during-capture", "uia-timeout"),
         ("late", "observation-expired"),
         ("rollback", "observation-expired"),
         ("idle", None),
@@ -4336,12 +4338,23 @@ def test_s11_rejection_uses_one_publication_deadline(
     def observe(command, *, timeout, **kwargs):
         nonlocal elapsed
         timeouts.append(timeout)
-        if case == "uia":
+        if case.startswith("uia"):
+            trace = "UIA_STAGE plugin-tree begin elapsedMs=10\r\n"
+            if case != "uia":
+                start = 14_000 if case == "uia-before-capture" else 100
+                trace += (
+                    f"UIA_STAGE plugin-tree end elapsedMs={start} count=2\r\n"
+                    f"UIA_STAGE plugin-capture begin elapsedMs={start}\r\n"
+                    "UIA_STAGE plugin-PRIVATE end elapsedMs=14200\r\n"
+                    "UIA_STAGE plugin-capture end elapsedMs=PRIVATE\r\n"
+                )
             raise subprocess.TimeoutExpired(
                 command,
                 timeout,
                 output=b"PRIVATE_STDOUT",
-                stderr=b"UIA_STAGE plugin-tree begin elapsedMs=10\nPRIVATE_STDERR",
+                stderr=(
+                    trace + "PRIVATE_STDERR\nUIA_STAGE plugin-capture end elapsedMs=149"
+                ).encode(),
             )
         # A fresh 15 s at pickup would still allow a click at 15,020 ms.
         elapsed = 15.02 if case in {"late", "rollback"} else 14.99
@@ -4402,6 +4415,15 @@ def test_s11_rejection_uses_one_publication_deadline(
         assert timeouts == ([] if case == "foreground" else [pytest.approx(14.96)])
     if case == "uia":
         assert result["uiaStage"] == "plugin-tree begin"
+    if case in {"uia-before-capture", "uia-during-capture"}:
+        assert result["uiaStage"] == "plugin-capture begin"
+        assert result["uiaBudgetMs"] == 14_960
+        start = 14_000 if case == "uia-before-capture" else 100
+        assert result["uiaTimelineMs"] == {
+            "plugin-tree begin": 10,
+            "plugin-tree end": start,
+            "plugin-capture begin": start,
+        }
 
 
 def test_plugin_invalid_upgrade_is_recorded_as_an_expected_bridge_failure() -> None:
@@ -7358,8 +7380,11 @@ def test_native_document_observer_rejects_over_limit_value_pattern(
         assert names == [
             *_PLUGIN_CHROME_ENTRY_STAGES,
             "plugin-capture begin",
+            "plugin-pixels end",
             "plugin-capture end",
             "plugin-serialize begin",
+            "plugin-properties end",
+            "plugin-json end",
             "plugin-serialize end",
         ]
         assert len(elapsed) == len(names) - 1
@@ -7575,6 +7600,8 @@ def test_native_plugin_chrome_observer_projects_empty_button_bounds(
         assert names == [
             *_PLUGIN_CHROME_ENTRY_STAGES,
             "plugin-serialize begin",
+            "plugin-properties end",
+            "plugin-json end",
             "plugin-serialize end",
         ]
         assert len(elapsed) == len(names) - 1

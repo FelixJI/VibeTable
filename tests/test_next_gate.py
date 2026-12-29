@@ -1937,9 +1937,19 @@ def test_failed_s11_archives_only_bounded_seed_rejection(
     }
     (run / "product-e2e-report.json").write_text(json.dumps(report), encoding="utf-8")
     expected = {"requestId": "native-plugin-1234567890123-abc", "status": "failed", "error": error}
+    timing = {
+        "uiaBudgetMs": 12_001,
+        "uiaTimelineMs": {"plugin-root end": 10, "plugin-tree begin": 11},
+    }
     if stage:
-        expected["uiaStage"] = stage
-    source = {**expected, "stderr": "PRIVATE", "stdout": "PRIVATE", "screenshot": "PRIVATE"}
+        expected.update(uiaStage=stage, **timing)
+    source = {
+        **expected,
+        **timing,
+        "stderr": "PRIVATE",
+        "stdout": "PRIVATE",
+        "screenshot": "PRIVATE",
+    }
     for name, phase in ((scenario, "seed"), (scenario, "resume"), (other, "seed")):
         folder = run / name / phase / "20261226T010101Z"
         folder.mkdir(parents=True)
@@ -1954,6 +1964,35 @@ def test_failed_s11_archives_only_bounded_seed_rejection(
         destination / "product-e2e-report.json",
         retained,
     }
+
+
+@pytest.mark.parametrize(
+    "timeline",
+    [
+        {"plugin-PRIVATE end": 90},
+        {"plugin-properties end": True},
+        {"plugin-properties end": "PRIVATE"},
+        {"plugin-properties end": 15_001},
+        {"plugin-properties end": -1},
+        {"plugin-tree end": 200, "plugin-properties end": 10},
+    ],
+)
+def test_s11_invalid_timings_do_not_hide_failures(
+    tmp_path: Path, timeline: dict[str, object]
+) -> None:
+    source = tmp_path / "receipt.json"
+    saved = tmp_path / "archived" / "plugin-native-result.json"
+    failure = {
+        "requestId": "native-plugin-1234567890123-abc",
+        "status": "failed",
+        "error": "uia-timeout",
+        "uiaStage": "plugin-properties end",
+    }
+    source.write_text(
+        json.dumps({**failure, "uiaBudgetMs": True, "uiaTimelineMs": timeline}), encoding="utf-8"
+    )
+    next_gate._persist_s11_rejection(source, saved, tmp_path)
+    assert json.loads(saved.read_text(encoding="utf-8")) == failure
 
 
 @pytest.mark.parametrize(
