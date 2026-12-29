@@ -77,8 +77,16 @@ async function read(offset: number): Promise<void> {
   }
 }
 
+function pinLabel(pin: RecordPin): string {
+  const { pinned, effective } = pin.versions;
+  if (!pinned) return t(effective ? "files.results.pinMissing" : "files.results.originalMissing");
+  return t("files.results.pinLabel", { version: revisionLabel(pinned) });
+}
+
 function actionLabel(label: string, pin: RecordPin): string {
-  return [label, pin.title || pin.recordId, t(`recordLinks.role.${pin.role}`), pin.versions.relativePath].join(" · ");
+  return [
+    label, pinLabel(pin), pin.title || pin.recordId, t(`recordLinks.role.${pin.role}`), pin.versions.relativePath,
+  ].join(" · ");
 }
 
 function grantExpired(): void {
@@ -159,8 +167,7 @@ async function usePin(pin: RecordPin, index: number, action: "open" | "export"):
               </div>
             </div>
             <div class="versions">
-              <strong v-if="pin.versions.pinned">{{ t("files.results.pinLabel", { version: revisionLabel(pin.versions.pinned) }) }}</strong>
-              <strong v-else>{{ t(pin.versions.effective ? "files.results.pinMissing" : "files.results.originalMissing") }}</strong>
+              <strong>{{ pinLabel(pin) }}</strong>
               <span v-if="pin.versions.effective">{{ t("files.results.currentLabel", { version: revisionLabel(pin.versions.effective) }) }}</span>
             </div>
             <div v-if="pin.versions.pinned" class="actions">

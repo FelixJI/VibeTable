@@ -84,6 +84,32 @@ describe("fixed versions across matching records", () => {
     expect(wrapper.emitted("intent")).toHaveLength(1);
   });
 
+  it("names the fixed version on both actions for identical record titles and paths", async () => {
+    const draftId = "44444444-4444-4444-8444-444444444444";
+    const effective = { ...pin.versions.effective!, revisionOrdinal: 3 };
+    const draft: RecordPin = {
+      ...pin, linkId: "link-2", recordId: "rec-2", revisionId: draftId,
+      versions: {
+        ...pin.versions, effective,
+        pinned: { revisionId: draftId, kind: "autosave", formalVersion: null, revisionOrdinal: 2, localSequence: null },
+      },
+    };
+    await review({ ...page, total: 2, items: [
+      { ...pin, versions: { ...pin.versions, effective } }, draft,
+    ] });
+    const rows = body().findAll(row);
+    for (const action of [open, deliver]) {
+      const labels = rows.map(item => item.get(action).attributes("aria-label"));
+      expect(labels[0]).toContain("固定 V1");
+      expect(labels[1]).toContain("固定 r2");
+      for (const label of labels) {
+        expect(label).toContain("A-101");
+        expect(label).toContain(visible.relativePath);
+        expect(label).not.toContain("V2");
+      }
+    }
+  });
+
   it("exports only the rechecked pin via a fresh off-page grant and waits for the delivery receipt", async () => {
     const { request } = await review(page, []);
     let finish!: (receipt: unknown) => void;
