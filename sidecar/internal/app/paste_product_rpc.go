@@ -127,7 +127,8 @@ type pasteStoredPlan struct {
 	mutationRequestID string
 	// Forward plans hold the candidate inverse until the commit supplies row guards.
 	inverse []mutation.Operation
-	isUndo  bool
+	// Present only on an issued undo ticket, in inverse operation order.
+	undoOrigins []pasteUndoOrigin
 }
 
 type pasteSchemaPort func(context.Context, string) (schemaexecution.Table, error)

@@ -384,7 +384,7 @@ func (owner *pasteOwner) apply(ctx context.Context, p pasteApplyParams) (pasteAp
 		}
 	}
 	operations := stored.inverse
-	if stored.isUndo {
+	if stored.undoOrigins != nil {
 		for _, op := range operations {
 			for name := range op.Values {
 				if !allowed[name] {
@@ -472,7 +472,7 @@ func (owner *pasteOwner) apply(ctx context.Context, p pasteApplyParams) (pasteAp
 	result.Outcome = "committed"
 	result.DataRevision = pasteDataRevision(receipt)
 	if result.DataRevision != nil {
-		result.Undo = owner.issueUndo(stored, receipt)
+		result.Undo = owner.finishPasteHistory(stored, receipt)
 	}
 	stored.consume()
 	return result, nil

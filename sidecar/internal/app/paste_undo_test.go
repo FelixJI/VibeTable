@@ -146,6 +146,102 @@ func TestPasteUndoRestoresOnlyChangedRowsInOneCommit(t *testing.T) {
 	}
 }
 
+func TestPasteUndoReplayedCommitNeverIssuesASecondUndo(t *testing.T) {
+	fixture, _, dispatcher := newPasteTestRuntime(t)
+	seed := fixture.request
+	if _, err := fixture.authority.kernel.Apply(t.Context(), seed); err != nil {
+		t.Fatal(err)
+	}
+	preview := func() pastePlan {
+		return pasteSelectionForUndo(t, dispatcher, seed, fixture.field, []map[string]string{{fixture.field: "changed"}})
+	}
+	first, second := preview(), preview()
+	applied := applyPasteForUndo(t, dispatcher, seed.TableID, first.Token.Token, "same-update")
+	replayed := applyPasteForUndo(t, dispatcher, seed.TableID, second.Token.Token, "same-update")
+	if applied.Undo == nil || applied.DataRevision == nil || replayed.Outcome != "committed" ||
+		replayed.DataRevision == nil || *replayed.DataRevision != *applied.DataRevision || replayed.Undo != nil {
+		t.Fatalf("one commit must have one undo: %+v, replay %+v", applied, replayed)
+	}
+	restored := applyPasteForUndo(t, dispatcher, seed.TableID, applied.Undo.Token, "undo-original")
+	if restored.Outcome != "committed" || restored.Undo != nil {
+		t.Fatalf("original ticket: %+v", restored)
+	}
+}
+
+func TestPasteUndoOverlappingBatches(t *testing.T) {
+	for _, scenario := range []string{"consecutive", "external edit restored", "earlier undo already refused"} {
+		t.Run(scenario, func(t *testing.T) {
+			fixture, owner, dispatcher := newPasteTestRuntime(t)
+			ctx, seed, field := t.Context(), fixture.request, fixture.field
+			second := "mutprod00000002"
+			seed.Operations[0].Values[field] = "  ht-001  "
+			seed.Operations = append(seed.Operations, mutation.Operation{
+				Kind: mutation.OperationInsert, RecordID: &second, Values: map[string]any{field: nil},
+			})
+			if _, err := fixture.authority.kernel.Apply(ctx, seed); err != nil {
+				t.Fatal(err)
+			}
+			keys := []string{*seed.Operations[0].RecordID, second}
+			check := func(one, two any) {
+				t.Helper()
+				rows, err := owner.rows.ReadRows(ctx, seed.TableID, keys)
+				if err != nil || len(rows) != 2 || rows[0][field] != one || rows[1][field] != two {
+					t.Fatalf("expected %q and %v, got %v (%v)", one, two, rows, err)
+				}
+			}
+			paste := func(key, one, two string, count int) string {
+				t.Helper()
+				p := pasteSelectionForUndo(t, dispatcher, seed, field, []map[string]string{{field: one}, {field: two}})
+				result := applyPasteForUndo(t, dispatcher, seed.TableID, p.Token.Token, key)
+				if result.Outcome != "committed" || result.Undo == nil || len(result.UpdatedRowKeys) != count {
+					t.Fatalf("paste %s: %+v", key, result)
+				}
+				return result.Undo.Token
+			}
+			undo := func(key, token string, count int) {
+				t.Helper()
+				result := applyPasteForUndo(t, dispatcher, seed.TableID, token, key)
+				if result.Undo != nil || len(result.UpdatedRowKeys) != count ||
+					(count == 0 && (result.Outcome != "conflict" || result.DataRevision != nil)) ||
+					(count > 0 && (result.Outcome != "committed" || result.DataRevision == nil)) {
+					t.Fatalf("undo %s: %+v", key, result)
+				}
+			}
+
+			first := paste("clean", "HT-001", "HT-002", 2)
+			if scenario == "external edit restored" {
+				for i, text := range []string{"outside", "HT-001"} {
+					edit := seed
+					edit.RequestID = fmt.Sprintf("external-%d", i)
+					edit.IdempotencyKey = edit.RequestID
+					edit.Operations = []mutation.Operation{{Kind: mutation.OperationUpdate, RecordID: &keys[0], Values: map[string]any{field: text}}}
+					if _, err := fixture.authority.kernel.Apply(ctx, edit); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			// Each row has a different predecessor when the third batch is undone.
+			middle := paste("prefix", "archive-HT-001", "HT-002", 1)
+			if scenario == "earlier undo already refused" {
+				undo("undo-clean", first, 0)
+				check("archive-HT-001", "HT-002")
+			}
+			last := paste("route", "east-001", "south-002", 2)
+			undo("undo-route", last, 2)
+			check("archive-HT-001", "HT-002")
+			undo("undo-prefix", middle, 1)
+			check("HT-001", "HT-002")
+			if scenario == "consecutive" {
+				undo("undo-clean", first, 2)
+				check("  ht-001  ", nil)
+			} else {
+				undo("undo-clean", first, 0)
+				check("HT-001", "HT-002")
+			}
+		})
+	}
+}
+
 func TestPasteUndoLaterEditRollsBackEntireBatchEvenIfValueChangedBack(t *testing.T) {
 	fixture, owner, dispatcher := newPasteTestRuntime(t)
 	ctx := context.Background()

@@ -87,14 +87,14 @@ func (owner *pasteOwner) storePlan(token string, plan *pasteStoredPlan) {
 			delete(owner.plans, key)
 			continue
 		}
-		if current.isUndo && !current.consumed {
+		if current.undoOrigins != nil {
 			count++
 			if oldest == "" || current.expiresAt.Before(owner.plans[oldest].expiresAt) {
 				oldest = key
 			}
 		}
 	}
-	if plan.isUndo && count >= maxPasteUndos {
+	if plan.undoOrigins != nil && count >= maxPasteUndos {
 		delete(owner.plans, oldest)
 	}
 	owner.plans[token] = plan
@@ -105,27 +105,51 @@ func (stored *pasteStoredPlan) consume() {
 	*stored = pasteStoredPlan{consumed: true, expiresAt: stored.expiresAt}
 }
 
+func pasteRevision(value, prefix string) int64 {
+	number, ok := strings.CutPrefix(value, prefix)
+	revision, err := strconv.ParseInt(number, 10, 64)
+	if !ok || err != nil || revision <= 0 {
+		return 0
+	}
+	return revision
+}
+
 func pasteDataRevision(receipt mutation.Receipt) *int64 {
 	if receipt.NewRevision == nil {
 		return nil
 	}
-	number, ok := strings.CutPrefix(*receipt.NewRevision, "data_")
-	revision, err := strconv.ParseInt(number, 10, 64)
-	if !ok || err != nil || revision <= 0 {
+	revision := pasteRevision(*receipt.NewRevision, "data_")
+	if revision == 0 {
 		return nil
 	}
 	return &revision
 }
 
-func (owner *pasteOwner) issueUndo(stored *pasteStoredPlan, receipt mutation.Receipt) *pasteUndoTicket {
-	if stored.isUndo || len(stored.inverse) == 0 || len(stored.inverse) != len(receipt.AffectedRows) {
+// A later undo may advance the expected revision, but cannot change the
+// original write's place in the history of this row or its preimage.
+type pasteUndoOrigin struct {
+	written      int64
+	beforeDigest string
+}
+
+func (owner *pasteOwner) finishPasteHistory(stored *pasteStoredPlan, receipt mutation.Receipt) *pasteUndoTicket {
+	// Replaying an existing receipt confirms its result, not a new write.
+	if receipt.Status != mutation.StatusApplied || receipt.ChangeSetID == nil || *receipt.ChangeSetID == "" ||
+		len(stored.inverse) == 0 || len(stored.inverse) != len(receipt.AffectedRows) {
 		return nil
 	}
-	for index, row := range receipt.AffectedRows {
-		op := &stored.inverse[index]
-		if row.Operation != mutation.OperationUpdate || row.RecordID != *op.RecordID || row.Revision == "" || row.Digest == "" {
+	if stored.undoOrigins != nil {
+		owner.advancePasteHistory(stored, receipt.AffectedRows)
+		return nil
+	}
+	origins := make([]pasteUndoOrigin, len(stored.inverse))
+	for i, row := range receipt.AffectedRows {
+		op := &stored.inverse[i]
+		written := pasteRevision(row.Revision, "row_")
+		if row.Operation != mutation.OperationUpdate || row.RecordID != *op.RecordID || written == 0 || row.Digest == "" {
 			return nil
 		}
+		origins[i] = pasteUndoOrigin{written: written, beforeDigest: *op.ExpectedDigest}
 		op.ExpectedRevision, op.ExpectedDigest = &row.Revision, &row.Digest
 	}
 	token, err := pasteToken()
@@ -136,7 +160,40 @@ func (owner *pasteOwner) issueUndo(stored *pasteStoredPlan, receipt mutation.Rec
 	expires := owner.now().Add(pasteUndoTTL)
 	owner.storePlan(token, &pasteStoredPlan{
 		collection: stored.collection, schemaRevision: stored.schemaRevision, expiresAt: expires,
-		workspaceID: stored.workspaceID, userID: stored.userID, isUndo: true, inverse: stored.inverse,
+		workspaceID: stored.workspaceID, userID: stored.userID, undoOrigins: origins, inverse: stored.inverse,
 	})
 	return &pasteUndoTicket{Token: token, SchemaRevision: stored.schemaRevision, ExpiresAt: float64(expires.UnixNano()) / 1e9}
+}
+
+// Called under owner.mu. Verify the entire restoration before advancing any
+// earlier ticket. The kernel increments each affected row once per change set.
+func (owner *pasteOwner) advancePasteHistory(stored *pasteStoredPlan, rows []mutation.AffectedRow) {
+	restored := make(map[string]int, len(rows))
+	for i, row := range rows {
+		op := stored.inverse[i]
+		if row.Operation != mutation.OperationUpdate || row.RecordID != *op.RecordID ||
+			row.Digest != stored.undoOrigins[i].beforeDigest ||
+			pasteRevision(row.Revision, "row_")-1 != pasteRevision(*op.ExpectedRevision, "row_") {
+			return
+		}
+		restored[row.RecordID] = i
+	}
+	now := owner.now()
+	for _, earlier := range owner.plans {
+		if earlier.undoOrigins == nil || earlier.idempotencyKey != "" || !now.Before(earlier.expiresAt) ||
+			earlier.collection != stored.collection || earlier.schemaRevision != stored.schemaRevision ||
+			earlier.workspaceID != stored.workspaceID || earlier.userID != stored.userID {
+			continue
+		}
+		for j := range earlier.inverse {
+			op := &earlier.inverse[j]
+			// Never bridge an intervening edit, even one that restored the same
+			// text. Keep the earlier digest and every other write guard intact.
+			if i, ok := restored[*op.RecordID]; ok && *op.ExpectedDigest == rows[i].Digest &&
+				pasteRevision(*op.ExpectedRevision, "row_") == stored.undoOrigins[i].written-1 {
+				revision := rows[i].Revision
+				op.ExpectedRevision = &revision
+			}
+		}
+	}
 }
