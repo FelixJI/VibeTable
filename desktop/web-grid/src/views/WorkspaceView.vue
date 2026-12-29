@@ -618,6 +618,7 @@ function openDatabase(): void {
 const relationLookup = useRelationLookupStore();
 const tabulator = ref<TabulatorFull | null>(null);
 const gridHost = ref<InstanceType<typeof GridHost> | null>(null);
+const historyDrawer = ref<InstanceType<typeof RevisionHistoryDrawer> | null>(null);
 provide(TABULATOR_INJECTION_KEY, tabulator);
 const structuredDialogFocus = createStructuredDialogFocus({
   getGrid: () => tabulator.value as unknown as StructuredGridLike | null,
@@ -644,7 +645,7 @@ const structuredDialogFocus = createStructuredDialogFocus({
 let clipboardGeneration = 0;
 let clipboardCommandsAlive = true;
 
-const isForegroundOverlayOpen = (): boolean =>
+const isWorkspaceOverlayOpen = (): boolean =>
   showWorkspaceCenter.value
   || ui.createModalOpen
   || ui.deleteModalOpen
@@ -660,7 +661,7 @@ const isForegroundOverlayOpen = (): boolean =>
   || lookupSources.show
   || attachmentPanel.show
   || jsonEditor.show
-  || revisionHistory.panelOpen
+  || revisionHistory.panelOpen || historyDrawer.value?.contentMounted
   || fieldSettingsState.open
   || columnContextMenu.value.show
   || pluginContextMenu.value.show
@@ -671,6 +672,9 @@ const isForegroundOverlayOpen = (): boolean =>
   || importPreviewing.value
   || plugins.actionOpen;
 
+const isForegroundOverlayOpen = (): boolean =>
+  isWorkspaceOverlayOpen() || !!gridHost.value?.headerMenuOpen;
+
 const canExecuteGridCommand = (command: "refresh" | "grid" = "grid"): boolean =>
   ui.activeView === "tables" && activeViewKind.value === "table" && !ui.activePluginApp
   && (!gridRowsSuspended.value || (command === "refresh" && awaitingInitialFilter.value && !referenceGridTable.value))
@@ -680,16 +684,21 @@ const canExecuteGridCommand = (command: "refresh" | "grid" = "grid"): boolean =>
     || (workspaceSession.hasOpenWorkspace && !workspaceSession.isTransitioning))
   && !isForegroundOverlayOpen();
 
+const hasUserCellRange = computed(() => !!gridHost.value?.userCellRangeToken());
+const canUseGridClipboard = computed(() => hasUserCellRange.value && canExecuteGridCommand());
+
 const captureClipboardScope = (): ClipboardCommandScope => ({
   workspaceId: workspaceSession.activeWorkspaceId,
   sessionEpoch: workspaceSession.sessionEpoch,
   tableId: workspace.currentTable,
   generation: clipboardGeneration,
+  rangeToken: gridHost.value?.userCellRangeToken() ?? null,
 });
 
 const isClipboardScopeCurrent = (scope: ClipboardCommandScope): boolean =>
   clipboardCommandsAlive
   && clipboardGeneration === scope.generation
+  && scope.rangeToken !== null && scope.rangeToken === gridHost.value?.userCellRangeToken()
   && workspaceSession.activeWorkspaceId === scope.workspaceId
   && workspaceSession.sessionEpoch === scope.sessionEpoch
   && workspace.currentTable === scope.tableId
@@ -716,7 +725,9 @@ const tableInteractions = createWorkspaceTableInteractionController({
   },
   reportClipboardFailure: (reason, action) =>
     message.error(t(`workspace.clipboard.${action}.${reason}`)),
-  canExecuteGridCommand,
+  // Select All establishes a range. Other grid commands consume one.
+  canExecuteGridCommand: intent => canExecuteGridCommand()
+    && (intent === "keyboard.selectAll" || hasUserCellRange.value),
 });
 const structuredCellDialogs = createStructuredCellDialogController({
   bridge: hostBridge,
@@ -2313,6 +2324,9 @@ const unregisterWorkspaceEpochReset = registerWorkspaceEpochReset(
 watch(
   () => [
     canExecuteGridCommand(),
+    tableStore.loadGeneration,
+    tableStore.pageGeneration,
+    tableStore.revision,
     workspaceSession.activeWorkspaceId,
     workspaceSession.sessionEpoch,
     workspace.currentTable,
@@ -2408,7 +2422,7 @@ watch([() => ui.activeView, platformViewsHidden], ([view, hidden], [previous]) =
             size="tiny"
             secondary
             data-testid="grid-menu-copy"
-            :disabled="gridRowsSuspended"
+            :disabled="!canUseGridClipboard"
             :title="t('workspace.clipboard.menu.copy')"
             @pointerdown="guardClipboardPointer"
             @click="dispatchMenuClipboard('menu.copy')"
@@ -2417,7 +2431,7 @@ watch([() => ui.activeView, platformViewsHidden], ([view, hidden], [previous]) =
             size="tiny"
             secondary
             data-testid="grid-menu-paste"
-            :disabled="gridRowsSuspended"
+            :disabled="!canUseGridClipboard"
             :title="t('workspace.clipboard.menu.paste')"
             @pointerdown="guardClipboardPointer"
             @click="dispatchMenuClipboard('menu.paste')"
@@ -2648,6 +2662,7 @@ watch([() => ui.activeView, platformViewsHidden], ([view, hidden], [previous]) =
                 v-show="activeViewKind === 'table' && !fieldManagementOpen && !gridRowsSuspended"
                 :inert="gridRowsSuspended || undefined"
                 :suspend-rows="gridRowsSuspended"
+                :overlay-open="isWorkspaceOverlayOpen()"
                 :on-cell-edited="onCellEdited"
                 :insert-row-disabled="insertRowDisabled"
                 @selection-change="onGridSelection"
@@ -3129,6 +3144,7 @@ watch([() => ui.activeView, platformViewsHidden], ([view, hidden], [previous]) =
     />
     <ShortcutsView :locating-record="referenceGridTable !== null" />
     <RevisionHistoryDrawer
+      ref="historyDrawer"
       :field-options="historyFieldOptions"
       :named-revisions="namedRevisions.state"
       @named-action="namedRevisions.dispatch"

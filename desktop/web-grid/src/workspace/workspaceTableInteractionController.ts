@@ -153,6 +153,8 @@ export interface ClipboardCommandScope {
   readonly tableId: string | null;
   /** Monotonic bump on every scope change (sync watch), so A→B→A is stale. */
   readonly generation: number;
+  /** The grid must still own the user's original selection when the read completes. */
+  readonly rangeToken: symbol | null;
 }
 
 /** Binds async clipboard results to the still-live command context (#465). */
@@ -204,7 +206,7 @@ export interface WorkspaceTableInteractionDependencies {
     action: "copy" | "paste",
   ) => void;
   /** Shared command context (view/overlay validity) for every grid intent. */
-  readonly canExecuteGridCommand: () => boolean;
+  readonly canExecuteGridCommand: (intent: WorkspaceTableIntent["type"]) => boolean;
 }
 
 export function createWorkspaceTableInteractionController(
@@ -325,7 +327,7 @@ export function createWorkspaceTableInteractionController(
 
   async function dispatch(intent: WorkspaceTableIntent): Promise<void> {
     if (GRID_COMMAND_INTENTS.has(intent.type)
-      && (!dependencies.canExecuteGridCommand()
+      && (!dependencies.canExecuteGridCommand(intent.type)
         || (MENU_COMMAND_INTENTS.has(intent.type) && isGridTextInteractionActive()))) return;
     switch (intent.type) {
       case "table.requestDelete": dependencies.ui.openDelete(intent.table); return;

@@ -221,9 +221,9 @@ function installRangeRuntime(mock: MockTabulator, host: HTMLElement) {
     const cell = document.createElement("div");
     cell.className = "tabulator-cell";
     host.append(cell);
-    cell.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true }));
-    cell.remove();
     current = [range({ rowKey: "a", field }, { rowKey: lastRow, field })];
+    cell.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+    cell.remove();
     emit("rangeChanged", current[0]);
   };
   const addSelection = (rowKey: string, field: string) => {
@@ -253,7 +253,8 @@ function installRangeRuntime(mock: MockTabulator, host: HTMLElement) {
     fields = columns.map(item => item.field);
     reset();
   });
-  return { select, addSelection, emitRetiredRange: () => emit("rangeChanged", retiredRange), selection: () => current.map(item => ({
+  return { select, addSelection, emitFirstRange: () => emit("rangeChanged", current[0]),
+    emitRetiredRange: () => emit("rangeChanged", retiredRange), selection: () => current.map(item => ({
     rowKeys: item.getRows().map(item => item.getData().rowKey),
     fields: item.getColumns().map(item => item.getField()),
   })) };
@@ -433,6 +434,22 @@ describe("useTabulator", () => {
     wrapper.unmount();
   });
 
+  it("keeps the last Ctrl range active when the first range finishes initializing late", async () => {
+    const table = useTableStore();
+    useWorkspaceStore().selectTable("users");
+    const gridEl = ref<HTMLElement | null>(document.createElement("div"));
+    table.appendPage(makePage([{ rowKey: "a" }, { rowKey: "b" }], ["id", "payload", "status"].map(makeColumn)));
+    const onRangeSelectionChanged = vi.fn();
+    const wrapper = mountHost(gridEl, { onRangeSelectionChanged });
+    await flushPromises();
+    const runtime = installRangeRuntime(lastMock!, gridEl.value!);
+    runtime.select("payload");
+    runtime.addSelection("b", "status");
+    runtime.emitFirstRange();
+    expect(onRangeSelectionChanged).toHaveBeenLastCalledWith({ rowKeys: ["b"], fields: ["status"] });
+    wrapper.unmount();
+  });
+
   it.each(["row", "column", "table", "workspace"])("does not resurrect a range after its %s disappears", async (boundary) => {
     const table = useTableStore();
     const workspace = useWorkspaceStore();
@@ -580,6 +597,7 @@ describe("useTabulator", () => {
     // and the callbacks are forwarding wrappers (useTabulator wraps them to
     // avoid stale capture).
     expect(createGrid).toHaveBeenCalledWith(gridEl.value, page1, {
+      canTypeToEdit: expect.any(Function),
       editSchema: null,
       onCellEdited: expect.any(Function),
       onValidationError: expect.any(Function),

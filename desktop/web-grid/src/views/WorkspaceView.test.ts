@@ -3637,7 +3637,7 @@ describe("WorkspaceView", () => {
     const workspace = useWorkspaceStore();
     workspace.setOpened([{ collection: "orders" }], { orders: "Orders" });
     workspace.selectTable("orders");
-    const wrapper = mountView();
+    const wrapper = mountView({ realTransitions: true });
     await flushPromises();
     useTableStore().setDatasetReady({
       table: "orders",
@@ -3651,9 +3651,13 @@ describe("WorkspaceView", () => {
         item => item.props("trigger") === "manual" && item.props("show"),
       )!;
       expect(menu.props("options")).toContainEqual(expect.objectContaining({ key }));
+      expect(grid.get(".grid-host").attributes("inert")).toBeDefined();
       menu.vm.$emit("select", key);
       await flushPromises();
       expect(menu.props("show")).toBe(false);
+      if (key.startsWith("history:")) {
+        expect(grid.get(".grid-host").attributes("inert")).toBeDefined();
+      }
     };
     for (const scope of ["cell", "row"] as const) {
       grid.vm.$emit("rowContext", { rowKey: "row-7", field: "status", x: 24, y: 32 });
@@ -3662,6 +3666,11 @@ describe("WorkspaceView", () => {
         .toMatchObject({ collection: "orders", scope, itemId: "row-7" });
       if (scope === "cell") expect(useRevisionHistoryStore().field).toBe("status");
       useRevisionHistoryStore().close();
+      await flushPromises();
+      expect(document.querySelector(".revision-history-drawer")).not.toBeNull();
+      expect(grid.get(".grid-host").attributes("inert")).toBeDefined();
+      await vi.waitFor(() => expect(document.querySelector(".revision-history-drawer")).toBeNull());
+      expect(grid.get(".grid-host").attributes("inert")).toBeUndefined();
     }
     grid.vm.$emit("columnContext", { field: "status", x: 24, y: 0 });
     await selectMenu("settings");
@@ -5073,6 +5082,16 @@ describe("WorkspaceView", () => {
     );
   }
 
+  function startCellSelection(): void {
+    const cell = document.createElement("div");
+    cell.className = "tabulator-cell";
+    document.querySelector(".tabulator-mount")!.append(cell);
+    for (const event of ["pointerdown", "mousedown", "mouseup"]) {
+      cell.dispatchEvent(new MouseEvent(event, { bubbles: true }));
+    }
+    cell.remove();
+  }
+
   it("Delete shortcut with an active range posts table.deleteRowsRequested (no confirm dialog)", async () => {
     const digestA = `sha256:${"a".repeat(64)}`;
     const digestB = `sha256:${"b".repeat(64)}`;
@@ -5121,6 +5140,7 @@ describe("WorkspaceView", () => {
     mountView();
     await flushPromises();
 
+    startCellSelection();
     fireKey("Delete");
     await flushPromises();
 
@@ -6357,7 +6377,7 @@ describe("WorkspaceView", () => {
     workspace.setOpened([{ collection: "customers" }, { collection: "orders" }], { customers: "客户", orders: "订单" });
     workspace.selectTable(initialTable);
     useUiStore().navigate(initialTable === "customers" ? "tables" : "files");
-    const wrapper = mountView();
+    const wrapper = mountView({ realTransitions: true });
     await flushPromises();
     const schema = (collection: string) => ({ collection, primaryKey: "public_id", columns: [], normalizedRelations: [],
       schemaRevision: "s", permissionRevision: "p", capabilityHash: "c", lookupRevision: "l" });
@@ -8335,7 +8355,9 @@ describe("WorkspaceView", () => {
     expect(posted.filter(item => item.type === "history.queryRequested").at(-1)?.payload)
       .toMatchObject({ collection: "customers", scope: "row", itemId: "target-row" });
     expect(posted.filter(item => item.type === "history.queryRequested").at(-1)?.payload).not.toHaveProperty("recordId", "ordinary-row");
+    expect(document.querySelector(".revision-history-drawer")).not.toBeNull();
     useRevisionHistoryStore().close();
+    await vi.waitFor(() => expect(document.querySelector(".revision-history-drawer")).toBeNull());
     if (initialTable === "orders") {
       const files = useDocumentWorkspaceStore();
       const previous = files.primaryEntry!;
@@ -8416,6 +8438,7 @@ describe("WorkspaceView", () => {
       await flushPromises();
       const restore = posted.filter(message => message.type === "table.queryRequested" && message.requestId).at(-1)!;
       expect(restore.requestId).not.toBe(request.requestId);
+      expect(restore.requestId).not.toBe(failed.requestId);
       expect(restore.payload).toMatchObject({ table: "customers", query: { filters, sorts } });
       mockTabulatorRef.current.getRows = () => [];
       emit({ type: "table.pageLoaded", requestId: restore.requestId, payload: { table: "customers", columns, revision,
@@ -9943,10 +9966,17 @@ describe("WorkspaceView", () => {
     await flushPromises();
     expect(grid.attributes("inert")).toBeUndefined();
     expect(wrapper.get('[data-testid="table-summary"]').text()).toContain("1");
+    expect(copy.attributes("disabled")).toBeDefined();
+    expect(paste.attributes("disabled")).toBeDefined();
+    const restoredRange = {
+      getRows: () => [{ getData: () => page.rows[0]! }],
+      getColumns: () => [{ getField: () => "name" }],
+    };
+    mockTabulatorRef.current.getRanges = () => [restoredRange];
+    startCellSelection();
+    await flushPromises();
     expect(copy.attributes("disabled")).toBeUndefined();
     expect(paste.attributes("disabled")).toBeUndefined();
-    grid.vm.$emit("selectionChange", { ...previous, rowKey: "C" });
-    await flushPromises();
     expect(panel.props("row")).toMatchObject({ rowKey: "C" });
     expect(toolbar.props("recordDocumentsEnabled")).toBe(true);
     expect(useRevisionHistoryStore().selection).toMatchObject({ scope: "cell", itemId: "C", field: "name" });
@@ -10252,10 +10282,12 @@ describe("WorkspaceView", () => {
 
   describe("native clipboard bridge", () => {
     function seedTableRange(rows: Array<Record<string, unknown>>, fields: string[]): void {
-      mockTabulatorRef.current.getRanges = () => [{
+      const range = {
         getRows: () => rows.map(data => ({ getData: () => data })),
         getColumns: () => fields.map(field => ({ getField: () => field })),
-      }];
+      };
+      mockTabulatorRef.current.getRanges = () => [range];
+      startCellSelection();
     }
 
     async function openTableView(): Promise<ReturnType<typeof mountView>> {
@@ -10316,6 +10348,116 @@ describe("WorkspaceView", () => {
       };
       usePluginStore().beginAction(description, context);
     }
+
+    it("ignores Tabulator's initial cell until a user actually selects it", async () => {
+      const { bridge, posted } = makeRecordingBridge();
+      setHostBridgeForTesting(bridge);
+      await openTableView();
+      const element = document.createElement("div");
+      const checkbox = document.createElement("input");
+      checkbox.type = "checkbox";
+      checkbox.className = "vt-cell-checkbox";
+      element.append(checkbox);
+      const edit = vi.fn();
+      const data = { rowKey: 1, title: "首份合同", __vibetableDigest: `sha256:${"a".repeat(64)}` };
+      mockTabulatorRef.current.getRanges = () => [{
+        getRows: () => [{ getData: () => data }],
+        getColumns: () => [{ getField: () => "title" }],
+        getCells: () => [[{ getElement: () => element, edit }]],
+      }];
+
+      fireKey("Delete");
+      fireKey("Backspace");
+      fireKey("F2");
+      expect.soft(checkbox.checked).toBe(false);
+      checkbox.remove();
+      fireKey("F2");
+      expect.soft(edit).not.toHaveBeenCalled();
+      for (const key of ["c", "v"]) fireKey(key, { ctrlKey: true });
+      for (const action of ["copy", "paste"]) {
+        const button = document.querySelector<HTMLButtonElement>(`[data-testid="grid-menu-${action}"]`)!;
+        expect(button.disabled).toBe(true);
+        button.click();
+      }
+      await flushPromises();
+      expect(posted.map(item => item.type).filter(type =>
+        type === "table.deleteRowsRequested" || type.startsWith("clipboard."))).toEqual([]);
+
+      startCellSelection();
+      fireKey("F2");
+      expect(edit).toHaveBeenCalledTimes(1);
+    });
+
+    async function openStatusFilter(wrapper: ReturnType<typeof mountView>): Promise<void> {
+      mockTabulatorRef.current.getRows = () => [];
+      wrapper.get(".grid-wrapper").element.dispatchEvent(new CustomEvent("vt-header-menu", {
+        bubbles: true, detail: { field: "status" },
+      }));
+      await flushPromises();
+      expect(wrapper.get('[data-testid="vt-header-menu"]').attributes("aria-label")).toContain("Status");
+    }
+
+    it("blocks underlying grid commands while a header filter is open", async () => {
+      const { bridge, posted } = makeRecordingBridge();
+      setHostBridgeForTesting(bridge);
+      const wrapper = await openTableView();
+      const edit = vi.fn();
+      const row = { rowKey: 1, title: "合同", __vibetableDigest: `sha256:${"a".repeat(64)}` };
+      mockTabulatorRef.current.getRanges = () => [{
+        getRows: () => [{ getData: () => row }],
+        getColumns: () => [{ getField: () => "title" }],
+        getCells: () => [[{ getElement: () => document.createElement("div"), edit }]],
+      }];
+      startCellSelection();
+      await openStatusFilter(wrapper);
+      fireKey("Delete");
+      fireKey("F2");
+      fireKey("c", { ctrlKey: true });
+      fireKey("v", { ctrlKey: true });
+      await flushPromises();
+      expect.soft(edit).not.toHaveBeenCalled();
+      expect.soft(posted.map(item => item.type).filter(type =>
+        type === "table.deleteRowsRequested" || type.startsWith("clipboard."))).toEqual([]);
+      for (const action of ["copy", "paste"]) {
+        expect.soft(wrapper.get(`[data-testid="grid-menu-${action}"]`).attributes("disabled")).toBeDefined();
+      }
+      await wrapper.get('[data-testid="vt-header-menu-backdrop"]').trigger("click");
+      fireKey("F2");
+      expect(edit).toHaveBeenCalledTimes(1);
+    });
+
+    it("retires a pending paste even if the header filter closes before the reply", async () => {
+      const { bridge, posted, emit } = makeRecordingBridge();
+      setHostBridgeForTesting(bridge);
+      const wrapper = await openTableView();
+      seedTableRange([{ rowKey: 1, title: "合同", status: "草稿" }], ["title"]);
+      fireKey("v", { ctrlKey: true });
+      await flushPromises();
+      const read = posted.find(item => item.type === "clipboard.readText")!;
+      expect(read).toBeDefined();
+      await openStatusFilter(wrapper);
+      await wrapper.get('[data-testid="vt-header-menu-backdrop"]').trigger("click");
+      emit({ type: "clipboard.readText", requestId: read.requestId, payload: { text: "旧内容" } });
+      await flushPromises();
+      expect(posted.some(item => item.type === "table.previewPasteRequested")).toBe(false);
+    });
+
+    it.each(["move", "return"])("retires a pending paste on a new cell choice (%s)", async path => {
+      const { bridge, posted, emit } = makeRecordingBridge();
+      setHostBridgeForTesting(bridge);
+      await openTableView();
+      const row = { rowKey: 1, title: "原合同", status: "草稿" };
+      seedTableRange([row], ["title"]);
+      fireKey("v", { ctrlKey: true });
+      await flushPromises();
+      const read = posted.find(item => item.type === "clipboard.readText")!;
+      expect(read).toBeDefined();
+      seedTableRange([row], ["status"]);
+      if (path === "return") seedTableRange([row], ["title"]);
+      emit({ type: "clipboard.readText", requestId: read.requestId, payload: { text: "新合同" } });
+      await flushPromises();
+      expect(posted.some(item => item.type === "table.previewPasteRequested")).toBe(false);
+    });
 
     it("Ctrl+C posts clipboard.writeText with TSV-quoted multi-line/quoted cells", async () => {
       const { bridge, posted, emit } = makeRecordingBridge();
@@ -10720,7 +10862,9 @@ describe("WorkspaceView", () => {
         ["title", "status"],
       );
 
+      await flushPromises();
       const button = document.body.querySelector<HTMLButtonElement>('[data-testid="grid-menu-copy"]')!;
+      expect(button.disabled).toBe(false);
       expect(button).not.toBeNull();
       button.focus();
       button.click();
@@ -10742,7 +10886,9 @@ describe("WorkspaceView", () => {
       const input = document.createElement("input");
       document.body.appendChild(input);
       input.focus();
+      await flushPromises();
       const button = document.body.querySelector<HTMLButtonElement>('[data-testid="grid-menu-copy"]')!;
+      expect(button.disabled).toBe(false);
       const down = new Event("pointerdown", { bubbles: true, cancelable: true });
       button.dispatchEvent(down);
       expect(down.defaultPrevented).toBe(true);

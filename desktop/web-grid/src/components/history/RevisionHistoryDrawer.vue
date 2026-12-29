@@ -55,6 +55,11 @@ const emit = defineEmits<{
   apply: [];
 }>();
 
+// Closing the drawer returns focus again when its exit transition unmounts
+// the content. Keep grid commands suspended through that final handoff.
+const drawerBody = ref<InstanceType<typeof NDrawerContent> | null>(null);
+defineExpose({ contentMounted: computed(() => drawerBody.value !== null) });
+
 const store = useRevisionHistoryStore();
 const ui = useUiStore();
 const systemTimeZone = useSystemTimeZone();
@@ -290,11 +295,10 @@ function closeDrawer(): void {
     placement="right"
     :show-mask="true"
     :mask-closable="true"
-    :trap-focus="false"
     :class="['revision-history-drawer', `density-${ui.density}`]"
     @update:show="(show) => { if (!show) closeDrawer(); }"
   >
-    <NDrawerContent closable :native-scrollbar="false" @close="closeDrawer">
+    <NDrawerContent ref="drawerBody" closable :native-scrollbar="false" @close="closeDrawer">
       <template #header>
         <div class="drawer-heading">
           <span class="drawer-heading-icon"><NIcon :size="17"><HistoryIcon /></NIcon></span>

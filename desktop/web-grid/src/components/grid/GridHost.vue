@@ -13,7 +13,7 @@
  * range for the copy/paste/delete keyboard shortcuts (Task M5) without lifting
  * the entire useTabulator call out of GridHost.
  */
-import { inject, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import type { Ref } from "vue";
 import { NButton, NIcon } from "naive-ui";
 import { Plus } from "@lucide/vue";
@@ -54,6 +54,7 @@ const props = defineProps<{
   onValidationError?: CellValidationErrorHandler;
   insertRowDisabled?: boolean;
   suspendRows?: boolean;
+  overlayOpen?: boolean;
 }>();
 const emit = defineEmits<{
   selectionChange: [payload:
@@ -135,6 +136,28 @@ interface HeaderMenuState {
   readonly y: number;
 }
 const headerMenu = ref<HeaderMenuState | null>(null);
+const headerMenuOpen = computed(() => headerMenu.value !== null);
+
+const gridInputBlocked = computed(() => props.overlayOpen || headerMenuOpen.value);
+
+// Tabulator receives keys before document shortcuts. Park focus outside the
+// table until the last overlay closes, including a menu leading to history.
+watch(() => props.overlayOpen, (open, _, onCleanup) => {
+  const trigger = document.activeElement;
+  if (!open || !(trigger instanceof HTMLElement) || !gridEl.value?.contains(trigger)) return;
+  const token = currentRangeToken();
+  wrapperEl.value?.focus({ preventScroll: true });
+  onCleanup(() => {
+    void nextTick(() => {
+      // A pointer click on a menu item can leave focus on the document
+      // when the drawer unmounts. Never override a new control or selection.
+      const active = document.activeElement;
+      const unclaimed = active === document.body && token && token === currentRangeToken();
+      if (!props.overlayOpen && (active === wrapperEl.value || unclaimed)
+        && gridEl.value?.contains(trigger)) trigger.focus({ preventScroll: true });
+    });
+  });
+});
 const textFilter = ref("");
 function applyTextFilter(): void {
   if (!headerMenu.value) return;
@@ -311,6 +334,7 @@ onBeforeUnmount(() => {
 let locatedRowKey: string | number | null = null;
 const {
   tabulator: activeGrid, dataApplying, renderedGrid, clearHeaderFilterForMenu, preserveSelection, syncUserRange, clearUserRange,
+  currentRangeToken,
 } = useTabulator(gridEl, {
   suspendRows: () => !!props.suspendRows,
   onRowsRendered: grid => {
@@ -356,8 +380,7 @@ const {
   },
   onLookupSourceRequested: (source) => emit("lookupSource", source),
 	onLookupSourcePageRequested: (intent) => emit("lookupSourcePage", intent),
-  onAttachmentOpenRequested: (rowKey, column, trigger) =>
-    emit("attachmentOpen", { rowKey, column, trigger }),
+  onAttachmentOpenRequested: openAttachment,
   onViewQueryChanged: (query) => emit("viewQueryChange", query),
   onWindowBoundary: () => emit("windowBoundary"),
   tabulator: tabulator ?? undefined,
@@ -404,7 +427,10 @@ function clearCellSelection(): void {
   clearSelectionIndicators();
 }
 
-defineExpose({ renderedGrid, markLocatedRow, clearLocatedRow, clearCellSelection, preserveSelection, onSelectAll });
+defineExpose({
+  renderedGrid, markLocatedRow, clearLocatedRow, clearCellSelection, preserveSelection, onSelectAll,
+  userCellRangeToken: currentRangeToken, headerMenuOpen,
+});
 
 interface LocatedCell {
   rowKey: string | number;
@@ -412,6 +438,7 @@ interface LocatedCell {
   rowData: Record<string, unknown>;
   rowElement: HTMLElement | null;
   cellElement: HTMLElement | null;
+  cell: unknown;
 }
 
 function validDigest(value: unknown): string | null {
@@ -437,6 +464,7 @@ function locateCell(target: Node): LocatedCell | null {
     rowData: row.getData(),
     rowElement: row.getElement?.() ?? null,
     cellElement: cell?.getElement?.() ?? null,
+    cell,
   };
 }
 
@@ -449,11 +477,23 @@ function onGridDoubleClick(event: MouseEvent): void {
   const edit = store.editSchema?.find((item) => item.name === located.field);
   if (!column || column.dataType !== "json" || !edit?.editable) return;
   event.preventDefault();
-  located.cellElement?.focus({ preventScroll: true });
+  openJsonEditor(located, column);
+}
+
+// The dialog controller captures the original trigger and releases focus
+// synchronously. Leave the cell for the wrapper first so this deliberate
+// transfer cannot look like a virtual row disappearing during a redraw.
+function openAttachment(rowKey: string | number, column: ColumnSchema, trigger: HTMLElement | null): void {
+  wrapperEl.value?.focus({ preventScroll: true });
+  emit("attachmentOpen", { rowKey, column, trigger });
+}
+
+function openJsonEditor(located: LocatedCell, column: ColumnSchema): void {
+  wrapperEl.value?.focus({ preventScroll: true });
   emit("jsonEdit", {
     rowKey: located.rowKey,
     column,
-    value: located.rowData[located.field],
+    value: located.rowData[column.name],
     expectedDigest: validDigest(located.rowData.__vibetableDigest),
     trigger: located.cellElement,
   });
@@ -464,10 +504,18 @@ function resolveKeyboardCell(target: EventTarget | null): LocatedCell | null {
     const direct = locateCell(target);
     if (direct) return direct;
   }
-  const active = gridEl.value?.querySelector(
-    ".tabulator-range-cell-active, .vt-cell-selected, .tabulator-cell:focus",
-  );
-  return active ? locateCell(active) : null;
+  if (!currentRangeToken()) return null;
+  // Tabulator's active range outline is a separate overlay, not a cell.
+  // After arrow navigation the holder owns focus. Only one explicit cell
+  // can supply a dialog or keyboard context menu target in that case.
+  const ranges = selectionRanges();
+  if (ranges.length !== 1) return null;
+  const rows = ranges[0]?.getRows?.();
+  const columns = ranges[0]?.getColumns?.();
+  if (rows?.length !== 1 || columns?.length !== 1) return null;
+  const field = columns[0]?.getField?.();
+  const cell = rows[0]?.getCells?.().find(candidate => candidate.getField?.() === field)?.getElement?.();
+  return cell && gridEl.value?.contains(cell) ? locateCell(cell) : null;
 }
 
 function markSelection(located: LocatedCell): void {
@@ -481,6 +529,7 @@ function markSelection(located: LocatedCell): void {
     return;
   }
   if (located.field) {
+    syncUserRange({ rowKey: located.rowKey, field: located.field, cell: located.cell });
     located.cellElement?.classList.add("vt-cell-selected");
     located.cellElement?.setAttribute("aria-selected", "true");
     emit("selectionChange", { scope: "cell", rowKey: located.rowKey, field: located.field });
@@ -500,6 +549,15 @@ function onGridClick(event: MouseEvent): void {
   const target = event.target;
   if (!(target instanceof Node)) return;
   const located = locateCell(target);
+  // Space and assistive activation can bypass Tabulator's mousedown. F2 also
+  // clicks the checkbox, but acts on the range the user already chose.
+  if (event.detail === 0 && target instanceof HTMLInputElement && target.matches(".vt-cell-checkbox")) {
+    if (located && currentRangeToken(located)) return;
+    clearLocatedRow();
+    clearCellSelection();
+    emit("selectionChange", { scope: "table" });
+    return;
+  }
   if (located) markSelection(located);
 }
 
@@ -609,15 +667,18 @@ function onGridPointerDown(event: PointerEvent): void {
 }
 
 function onGridKeyDown(event: KeyboardEvent): void {
+  if (gridInputBlocked.value) return;
   if (event.isComposing || event.defaultPrevented || (event.target instanceof Element
-    && event.target.closest(".tabulator-header, input, textarea, select, button, [contenteditable]"))) return;
+    && event.target.closest(".tabulator-header, input, textarea, select, button, a[href], [contenteditable]"))) return;
   // Tabbing through the surrounding region does not change the located record.
   if ((event.key.startsWith("Arrow") || event.key === "Tab") && event.target instanceof Element
     && (event.target === gridEl.value || event.target.closest(".tabulator-tableholder"))) clearLocatedRow();
+  const contextMenu = event.shiftKey && event.key === "F10";
+  if (!contextMenu && event.key !== "Enter" && event.key !== " ") return;
   const located = resolveKeyboardCell(event.target);
   if (!located) return;
 
-  if (event.shiftKey && event.key === "F10") {
+  if (contextMenu) {
     event.preventDefault();
     event.stopPropagation();
     markSelection(located);
@@ -634,7 +695,6 @@ function onGridKeyDown(event: KeyboardEvent): void {
     return;
   }
 
-  if (event.key !== "Enter" && event.key !== " ") return;
   if (!located.field || located.field === ROW_NUMBER_FIELD) return;
   const column = store.schema?.find((item) => item.name === located.field);
   if (!column) return;
@@ -643,9 +703,7 @@ function onGridKeyDown(event: KeyboardEvent): void {
     event.preventDefault();
     event.stopPropagation();
     markSelection(located);
-    const trigger = located.cellElement;
-    trigger?.blur();
-    emit("attachmentOpen", { rowKey: located.rowKey, column, trigger });
+    openAttachment(located.rowKey, column, located.cellElement);
     return;
   }
   if (column.dataType === "json") {
@@ -654,14 +712,7 @@ function onGridKeyDown(event: KeyboardEvent): void {
     event.preventDefault();
     event.stopPropagation();
     markSelection(located);
-    located.cellElement?.focus({ preventScroll: true });
-    emit("jsonEdit", {
-      rowKey: located.rowKey,
-      column,
-      value: located.rowData[located.field],
-      expectedDigest: validDigest(located.rowData.__vibetableDigest),
-      trigger: located.cellElement,
-    });
+    openJsonEditor(located, column);
     return;
   }
   if (column.kind === "relation" && column.relationId) {
@@ -699,7 +750,11 @@ function onGridKeyDown(event: KeyboardEvent): void {
     @keydown.capture="onGridKeyDown"
   >
     <LookupGroupPanel />
-    <div class="grid-host">
+    <div
+      class="grid-host"
+      :class="{ 'grid-host--unselected': !currentRangeToken() }"
+      :inert="gridInputBlocked || undefined"
+    >
       <div ref="gridEl" class="tabulator-mount"></div>
       <button v-if="store.datasetReady" class="grid-add-field" title="新增字段" aria-label="新增字段" data-testid="grid-add-field" @click="emit('createField')">
         <Plus :size="16" />
@@ -976,6 +1031,10 @@ function onGridKeyDown(event: KeyboardEvent): void {
   font-size: var(--vt-font-body);
   font-weight: 500;
 }
+.grid-host--unselected :deep(.tabulator-range-overlay) {
+  /* Keep the keyboard anchor in place without painting it as a selection. */
+  opacity: 0;
+}
 .grid-host :deep(.tabulator-range-overlay),
 .grid-host :deep(.tabulator-range) {
   border-color: var(--vt-color-primary-500);
@@ -1013,10 +1072,10 @@ function onGridKeyDown(event: KeyboardEvent): void {
   background: color-mix(in srgb, var(--vt-color-primary-500) 5%, var(--vt-bg));
   box-shadow: inset 0 0 0 1px var(--vt-color-primary-600);
 }
-.grid-host :deep(.tabulator-cell.vt-structured-cell:focus-visible) {
+.grid-host :deep(.tabulator-cell[tabindex]:focus-visible:not(.tabulator-editing)) {
   position: relative;
   z-index: 1;
-  outline: 2px solid var(--vt-color-primary-500);
+  outline: 2px solid var(--vt-focus-ring);
   outline-offset: -2px;
   box-shadow: inset 0 0 0 1px var(--vt-bg);
 }

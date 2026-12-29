@@ -49,6 +49,7 @@ function setup(
         sessionEpoch: 1,
         tableId: "orders",
         generation: 1,
+        rangeToken: Symbol(),
       };
       captured.push(scope);
       return scope;

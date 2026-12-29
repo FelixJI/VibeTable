@@ -439,7 +439,6 @@ function toColumnDef(
               const rowKey = cell.getRow().getData()[ROW_KEY_FIELD] as string | number;
               event.preventDefault();
               const trigger = cell.getElement?.() ?? null;
-              trigger?.blur();
               relationLookup.onAttachmentOpenRequested?.(rowKey, col, trigger);
             },
           }
@@ -1006,9 +1005,9 @@ function activeEditableCell(grid: TabulatorFull): EditableCellComponent | null {
   return cell && typeof cell.edit === "function" ? cell : null;
 }
 
-function bindTypeToStartEdit(grid: TabulatorFull, element: HTMLElement): void {
+function bindTypeToStartEdit(grid: TabulatorFull, element: HTMLElement, canTypeToEdit?: () => boolean): void {
   const onKeyDown = (event: KeyboardEvent): void => {
-    if (!shouldStartCellEditOnKey(event)) return;
+    if (!shouldStartCellEditOnKey(event) || (canTypeToEdit && !canTypeToEdit())) return;
     const target = event.target;
     if (target instanceof HTMLElement
       && (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName))) {
@@ -1049,6 +1048,7 @@ export function createGrid(
     onCellEdited?: CellEditedHandler;
     onValidationError?: CellValidationErrorHandler;
     relationLookup?: RelationLookupGridContext | null;
+    canTypeToEdit?: () => boolean;
   },
 ): TabulatorFull {
   const options = buildOptions(page, opts);
@@ -1058,7 +1058,7 @@ export function createGrid(
   const host = typeof element === "string"
     ? (grid as unknown as { element?: HTMLElement }).element
     : element;
-  if (host) bindTypeToStartEdit(grid, host);
+  if (host) bindTypeToStartEdit(grid, host, opts?.canTypeToEdit);
   const editHandlers = buildEditEventHandlers(
     opts?.editSchema,
     opts?.onCellEdited,

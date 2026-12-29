@@ -1,10 +1,10 @@
-import { computed, onBeforeUnmount, ref, shallowRef, watch, type Ref } from "vue";
+import { computed, markRaw, onBeforeUnmount, ref, shallowRef, watch, type Ref } from "vue";
 import type { TabulatorFull } from "tabulator-tables";
 
 import { useTableStore } from "@/stores/tableStore";
 import { useWorkspaceStore } from "@/stores/workspaceStore";
 import { useWorkspaceSessionStore } from "@/stores/workspaceSessionStore";
-import { buildTabulatorColumns, createGrid, ROW_NUMBER_FIELD } from "@/grid/createGrid";
+import { buildTabulatorColumns, createGrid, ROW_NUMBER_FIELD, shouldStartCellEditOnKey } from "@/grid/createGrid";
 import type { CellEditedHandler, CellValidationErrorHandler, RelationLookupGridContext } from "@/grid/createGrid";
 import type { ColumnEditSchema, ColumnSchema, LookupValueProvenance, NormalizedRelationDescriptor, TablePage } from "@/contracts";
 import type { FilterExpression, GroupCondition, SortCondition } from "@/contracts";
@@ -82,6 +82,7 @@ interface RangeRuntime {
   getRows?: (range?: string) => Array<{
     getData: () => Record<string, unknown>;
     getCell?: (field: string) => unknown;
+    getElement?: () => HTMLElement;
   }>;
   getColumns?: () => Array<{ getField: () => string; isVisible?: () => boolean }>;
   addRange?: () => unknown;
@@ -241,7 +242,30 @@ export function useTabulator(
   let pendingCellRanges: readonly CellRangeSelection[] | null = null;
   // Tabulator installs a first cell for keyboard navigation. Its deferred rangeChanged
   // must not select a business record, or be restored as a user's range on refresh.
-  let hasUserRange = false;
+  // A new choice (even A → B → A) also retires clipboard reads from the old one.
+  const userRange = shallowRef<{
+    token: symbol;
+    source?: unknown;
+    cells?: CellRangeSelection;
+  } | null>(null);
+
+  function onColumnMoved(): void {
+    // A programmatic move (e.g. inserting a new field on the left) keeps
+    // Tabulator's range at the old column index without firing rangeRemoved.
+    if (userRange.value) {
+      clearUserRange();
+      currentOnRangeSelectionChanged?.({ rowKeys: [], fields: [] });
+    }
+    presentationChangedHandler?.();
+  }
+
+  function retireRemovedRange(source: unknown): void {
+    // Moving a header destroys the chosen range and installs a navigation
+    // anchor at the first row. Never give it the previous command target.
+    if (!userRange.value || source !== userRange.value.source) return;
+    userRange.value = null;
+    currentOnRangeSelectionChanged?.({ rowKeys: [], fields: [] });
+  }
 
   // A load generation changes during same-table refreshes; the workspace/table
   // context is the boundary that must never inherit the old cells.
@@ -250,7 +274,7 @@ export function useTabulator(
       () => workspaceSession.sessionEpoch],
     () => {
       selectionContext += 1;
-      hasUserRange = false;
+      userRange.value = null;
       appliedRows.value = null;
       pendingCellRanges = null;
     },
@@ -263,6 +287,15 @@ export function useTabulator(
   };
 
   let awaitingKeyMove = false;
+
+  function currentRangeToken(target?: { rowKey: string | number; field: string | null }): symbol | null {
+    const selected = userRange.value;
+    if (!selected || !renderedGrid.value || awaitingKeyMove || options?.hasLocatedRow?.()) return null;
+    if (target && (!target.field || !selected.cells?.rowKeys.includes(target.rowKey)
+      || !selected.cells.fields.includes(target.field))) return null;
+    return selected.token;
+  }
+
   function prepareKeyboardRange(): boolean {
     const grid = tabulator.value as unknown as RangeRuntime | null;
     const range = grid?.getRanges?.().at(-1);
@@ -284,28 +317,98 @@ export function useTabulator(
     return true;
   }
 
-  const invalidatePendingCellRanges = (event: Event) => {
-    const target = event.target;
-    if (!(target instanceof Element)) return;
-    if (event instanceof KeyboardEvent) {
-      if (event.isComposing || event.defaultPrevented
-        || (target !== gridEl.value && !target.closest(".tabulator-tableholder"))
-        || target.closest("input, textarea, select, button, [contenteditable]")
-        || !(event.key.startsWith("Arrow") || event.key === "Tab")) return;
-      if (!hasUserRange && !prepareKeyboardRange()) {
-        // No navigable cell. Leave the browser's default Tab behaviour intact.
-        event.stopPropagation();
-        return;
-      }
-    } else if (!target.closest(".tabulator-cell")) return;
-    pendingCellRanges = null;
-    hasUserRange = true;
-  };
-  watch(gridEl, (host, previous) => {
-    for (const event of ["pointerdown", "keydown"]) {
-      previous?.removeEventListener(event, invalidatePendingCellRanges, true);
-      host?.addEventListener(event, invalidatePendingCellRanges, true);
+  // Native Tab can reach a cell from a checkbox without moving Tabulator's
+  // range. An edit or arrow key begins there. Tab itself stays native.
+  function allowFocusedCellKey(event: KeyboardEvent, target: Element): boolean {
+    if (event.key === "Tab" || event.defaultPrevented || event.isComposing) return false;
+    const arrow = event.key.startsWith("Arrow");
+    const edit = event.key === "Enter" || event.key === "F2" || shouldStartCellEditOnKey(event);
+    const clipboard = (event.ctrlKey || event.metaKey) && ["c", "v"].includes(event.key.toLowerCase());
+    if (!arrow && !edit && !clipboard && event.key !== "Delete" && event.key !== "Backspace") return true;
+
+    const grid = renderedGrid.value as unknown as RangeRuntime | null;
+    const field = target.getAttribute("tabulator-field");
+    const row = grid?.getRows?.("active").find(item => item.getElement?.() === target.parentElement);
+    if (!row || !field || options?.hasLocatedRow?.()) return false;
+    if (!arrow && !edit) {
+      // Passing through a different cell never authorizes a delete or paste.
+      const rowKey = row.getData().rowKey;
+      return (typeof rowKey === "string" || typeof rowKey === "number")
+        && currentRangeToken({ rowKey, field }) !== null;
     }
+    if (!setSingleCell(row.getCell?.(field))) return false;
+    syncUserRange();
+    if (arrow) target.closest<HTMLElement>(".tabulator-tableholder")?.focus({ preventScroll: true });
+    return true;
+  }
+
+  const onRangeKeyDown = (event: KeyboardEvent) => {
+    const target = event.target;
+    if (!(target instanceof Element)
+      || (target !== gridEl.value && !target.closest(".tabulator-tableholder"))) return;
+    if (target.closest("input, textarea, select, button, a[href], [contenteditable]")) {
+      // Keep native focus traversal and activation out of the holder's range
+      // shortcuts. Editors still need their own key handlers.
+      if (event.key !== "Escape" && target.closest(".tabulator-cell:not(.tabulator-editing)")) {
+        event.stopPropagation();
+      }
+      return;
+    }
+    if (target === document.activeElement && target.matches(".tabulator-cell:not(.tabulator-editing)")) {
+      if (!allowFocusedCellKey(event, target)) event.stopPropagation();
+      return;
+    }
+    // Tabulator starts editing on the table holder before document shortcuts run.
+    if (event.key === "Enter" && !currentRangeToken()) {
+      event.stopPropagation();
+      return;
+    }
+    if (event.isComposing || event.defaultPrevented || !(event.key.startsWith("Arrow") || event.key === "Tab")) return;
+    if (!userRange.value && !prepareKeyboardRange()) {
+      // No navigable cell. Leave the browser's default Tab behaviour intact.
+      event.stopPropagation();
+      return;
+    }
+    pendingCellRanges = null;
+    if (!userRange.value) userRange.value = { token: Symbol() };
+  };
+
+  function onCellFocusOut(event: FocusEvent): void {
+    if (event.relatedTarget || !(event.target instanceof Element)
+      || !event.target.closest(".tabulator-cell:not(.tabulator-editing)")) return;
+    // Redrawing virtual rows can detach a focused tab stop. Once focus falls
+    // back to the document, Delete would otherwise act on a different row.
+    const selected = userRange.value;
+    const pending = pendingCellRanges;
+    if (!selected && !pending) return;
+    queueMicrotask(() => {
+      if (!tabulator.value || document.activeElement !== document.body
+        || userRange.value !== selected || pendingCellRanges !== pending) return;
+      clearUserRange();
+      currentOnRangeSelectionChanged?.({ rowKeys: [], fields: [] });
+    });
+  }
+
+  function beforeCellMouseDown(event: MouseEvent): void {
+    // A first context or modified click has no user range to keep or extend.
+    if (!userRange.value && (event.button === 2 || event.ctrlKey || event.shiftKey)
+      && event.target instanceof Element && event.target.closest(".tabulator-cell")) removeGridRanges();
+  }
+
+  function onCellMouseDown(event: MouseEvent): void {
+    // Run after Tabulator. A right-click inside the current range or a Shift
+    // click on the same endpoint keeps it without emitting rangeChanged.
+    if (event.target instanceof Element && event.target.closest(".tabulator-cell")) syncUserRange();
+  }
+
+  watch(gridEl, (host, previous) => {
+    previous?.removeEventListener("keydown", onRangeKeyDown, true);
+    previous?.removeEventListener("focusout", onCellFocusOut, true);
+    previous?.removeEventListener("mousedown", beforeCellMouseDown, true);
+    previous?.removeEventListener("mousedown", onCellMouseDown);
+    host?.addEventListener("mousedown", beforeCellMouseDown, true);
+    host?.addEventListener("keydown", onRangeKeyDown, true);
+    host?.addEventListener("focusout", onCellFocusOut, true);
   }, { immediate: true, flush: "sync" });
 
   /**
@@ -358,13 +461,16 @@ export function useTabulator(
       const page = store.pages[0];
       if (!page) return;
       const firstPage = options?.suspendRows?.() ? { ...page, rows: [] } : page;
-      tabulator.value = createGrid(el, firstPage, {
+      // Tabulator matches range columns to cells by object reference. Vue proxies
+      // can break that match after setColumns restores a saved layout.
+      tabulator.value = markRaw(createGrid(el, firstPage, {
+        canTypeToEdit: () => currentRangeToken() !== null,
         editSchema: store.editSchema,
         onCellEdited: (rk, col, old, nw, digest) =>
           currentOnCellEdited?.(rk, col, old, nw, digest),
         onValidationError: (rk, col, err) => currentOnValidationError?.(rk, col, err),
         relationLookup: relationContext(),
-      });
+      }));
       renderedSelectionContext = selectionContext;
       gridOperationsReady =
         (tabulator.value as unknown as { initialized?: boolean }).initialized !== false;
@@ -374,23 +480,39 @@ export function useTabulator(
         getHeaderFilters?: () => Array<{ field: string; value: unknown }>;
       };
       rangeChangedHandler = (rawRange: unknown) => {
-        // Tabulator schedules range initialization; a retired range can still
-        // emit after a rebuild. Only the currently installed ranges own UI state.
-        const ranges = (tabulator.value as unknown as RangeRuntime | null)?.getRanges?.() ?? [];
-        if (!hasUserRange || !ranges.includes(rawRange as (typeof ranges)[number])) return;
+        // Tabulator defers range initialization. Both retired ranges and
+        // earlier Ctrl selections can report after the active (last) range.
+        const active = (tabulator.value as unknown as RangeRuntime | null)?.getRanges?.().at(-1);
+        if (!userRange.value || !active || active !== rawRange) return;
         awaitingKeyMove = false;
-        const range = rawRange as {
-          getRows?: () => Array<{ getData: () => Record<string, unknown> }>;
-          getColumns?: () => Array<{ getField: () => string }>;
-        };
-        const rowKeys = (range.getRows?.() ?? []).flatMap((row) => {
+        const rowKeys = (active.getRows?.() ?? []).flatMap((row) => {
           const key = row.getData().rowKey;
           return typeof key === "string" || typeof key === "number" ? [key] : [];
         });
-        const fields = (range.getColumns?.() ?? []).map((column) => column.getField());
-        currentOnRangeSelectionChanged?.({ rowKeys, fields });
+        const fields = (active.getColumns?.() ?? []).map((column) => column.getField());
+        // A drag can change bounds without a second press. Conversely Tabulator
+        // may announce the same bounds again when deferred setup completes.
+        const { token, source, cells } = userRange.value;
+        const moved = cells && (source !== rawRange
+          || cells.rowKeys.length !== rowKeys.length || cells.fields.length !== fields.length
+          || cells.rowKeys.some((key, i) => key !== rowKeys[i])
+          || cells.fields.some((field, i) => field !== fields[i]));
+        const selection = { rowKeys, fields };
+        userRange.value = { token: moved ? Symbol() : token, source: rawRange, cells: selection };
+        // A cross-cell drag has no cell click to restore holder focus. Select
+        // All can also leave a native tab stop inside the new rectangle.
+        // Return navigation to the range only when its bounds actually change.
+        if ((!cells || moved) && (rowKeys.length > 1 || fields.length > 1)) {
+          const focused = document.activeElement;
+          if (focused?.matches(".tabulator-cell:not(.tabulator-editing)") && el.contains(focused)) {
+            focused.closest<HTMLElement>(".tabulator-tableholder")?.focus({ preventScroll: true });
+          }
+        }
+        currentOnRangeSelectionChanged?.(selection);
       };
       eventGrid.on?.("rangeChanged", rangeChangedHandler);
+      eventGrid.on?.("rangeRemoved", retireRemovedRange);
+      eventGrid.on?.("columnMoved", onColumnMoved);
       // A remote header sort/filter clears the rows before the store query runs.
       // Capture keys while the old range still exists, and retire its actions now.
       dataLoadingHandler = (data) => {
@@ -398,8 +520,8 @@ export function useTabulator(
         // restores the very same rows. No user query has taken ownership.
         if (restoringPresentation) return;
         const grid = tabulator.value;
-        if (data !== null || !grid || (!hasUserRange && !options?.hasLocatedRow?.())) return;
-        if (hasUserRange) {
+        if (data !== null || !grid || (!userRange.value && !options?.hasLocatedRow?.())) return;
+        if (userRange.value) {
           captureCellRanges(grid);
           appliedRows.value = null;
         }
@@ -407,6 +529,7 @@ export function useTabulator(
       };
       eventGrid.on?.("dataLoading", dataLoadingHandler);
       tableBuiltHandler = () => {
+        el.addEventListener("mousedown", onCellMouseDown);
         gridEl.value?.querySelector<HTMLElement>(".tabulator-header")?.addEventListener("keydown", keepHeaderNavigation);
         gridReady = true;
         gridOperationsReady = true;
@@ -423,6 +546,7 @@ export function useTabulator(
         })();
       };
       eventGrid.on?.("tableBuilt", tableBuiltHandler);
+      if (gridOperationsReady) el.addEventListener("mousedown", onCellMouseDown);
       viewQueryHandler = () => emitViewQuery(eventGrid);
       groupChangedHandler = (rawGroups: unknown) => {
         activeGroups = collectGroupFields(rawGroups);
@@ -434,7 +558,7 @@ export function useTabulator(
       presentationChangedHandler = () => {
         if (gridReady && !restoringPresentation && !applyingColumns) options?.onPresentationChanged?.();
       };
-      for (const event of ["columnMoved", "columnResized", "columnVisibilityChanged"]) {
+      for (const event of ["columnResized", "columnVisibilityChanged"]) {
         eventGrid.on?.(event, presentationChangedHandler);
       }
       scrollVerticalHandler = () => {
@@ -543,9 +667,10 @@ export function useTabulator(
   onBeforeUnmount(() => {
     gridEl.value?.querySelector<HTMLElement>(".tabulator-header")?.removeEventListener("keydown", keepHeaderNavigation);
     pendingCellRanges = null;
-    for (const event of ["pointerdown", "keydown"]) {
-      gridEl.value?.removeEventListener(event, invalidatePendingCellRanges, true);
-    }
+    gridEl.value?.removeEventListener("keydown", onRangeKeyDown, true);
+    gridEl.value?.removeEventListener("focusout", onCellFocusOut, true);
+    gridEl.value?.removeEventListener("mousedown", beforeCellMouseDown, true);
+    gridEl.value?.removeEventListener("mousedown", onCellMouseDown);
     gridReady = false;
     gridOperationsReady = false;
     appliedRows.value = null;
@@ -560,6 +685,8 @@ export function useTabulator(
     const eventGrid = retiringGrid as unknown as {
       off?: (event: string, handler: (...args: unknown[]) => void) => void;
     } | null;
+    eventGrid?.off?.("rangeRemoved", retireRemovedRange);
+    eventGrid?.off?.("columnMoved", onColumnMoved);
     if (dataLoadingHandler) eventGrid?.off?.("dataLoading", dataLoadingHandler);
     if (tableBuiltHandler) eventGrid?.off?.("tableBuilt", tableBuiltHandler);
     if (viewQueryHandler) {
@@ -568,7 +695,7 @@ export function useTabulator(
     }
     if (groupChangedHandler) eventGrid?.off?.("dataGrouped", groupChangedHandler);
     if (presentationChangedHandler) {
-      for (const event of ["columnMoved", "columnResized", "columnVisibilityChanged"]) {
+      for (const event of ["columnResized", "columnVisibilityChanged"]) {
         eventGrid?.off?.(event, presentationChangedHandler);
       }
     }
@@ -607,6 +734,7 @@ export function useTabulator(
 
   return {
     tabulator, dataApplying, renderedGrid, clearHeaderFilterForMenu, preserveSelection, syncUserRange, clearUserRange,
+    currentRangeToken,
   };
 
   // View changes also rebuild columns and data outside the schema/row queues.
@@ -618,11 +746,28 @@ export function useTabulator(
     restoreCellRanges(grid, selection);
   }
 
-  function syncUserRange(): void {
+  function setSingleCell(cell: unknown): boolean {
+    clearUserRange();
+    const grid = renderedGrid.value as unknown as RangeRuntime | null;
+    const range = grid?.getRanges?.().at(-1);
+    if (!cell || !range?.setBounds) return false;
+    range.setBounds(cell, cell);
+    return true;
+  }
+
+  function syncUserRange(target?: { rowKey: string | number; field: string; cell: unknown }): void {
+    if (target) {
+      // A menu or structured editor can be invoked on a native tab stop
+      // without a mousedown. Keep an already matching single selection intact.
+      const selected = userRange.value?.cells;
+      if (selected?.rowKeys.length === 1 && selected.rowKeys[0] === target.rowKey
+        && selected.fields.length === 1 && selected.fields[0] === target.field) return;
+      if (!setSingleCell(target.cell)) return;
+    }
     const range = tabulator.value?.getRanges().at(-1);
     if (!range) return;
     pendingCellRanges = null;
-    hasUserRange = true;
+    userRange.value = { token: Symbol(), source: range };
     rangeChangedHandler?.(range);
   }
 
@@ -795,7 +940,7 @@ export function useTabulator(
   function clearUserRange(): void {
     // Retire both the visible range and any snapshot waiting for the next
     // rows or layout. Neither belongs to the incoming view.
-    hasUserRange = false;
+    userRange.value = null;
     pendingCellRanges = null;
     removeGridRanges();
   }
@@ -812,14 +957,17 @@ export function useTabulator(
     const host = gridEl.value;
     if (!host) return;
     const active = document.activeElement;
-    if (active instanceof HTMLElement && host.contains(active)) active.blur();
+    // Columns replace headers and cells, but the table holder survives.
+    // Keep keyboard navigation there while restoring an explicit range.
+    if (active instanceof HTMLElement && host.contains(active)
+      && !(pendingCellRanges && active.classList.contains("tabulator-tableholder"))) active.blur();
     const selection = window.getSelection();
     if (selection?.rangeCount) selection.removeAllRanges();
   }
 
   function captureCellRanges(grid: TabulatorFull): readonly CellRangeSelection[] | null {
-    const selected = hasUserRange;
-    hasUserRange = false;
+    const selected = userRange.value;
+    userRange.value = null;
     if (renderedSelectionContext !== selectionContext) return null;
     if (pendingCellRanges) return pendingCellRanges;
     if (!selected) return null;
@@ -876,8 +1024,9 @@ export function useTabulator(
       range?.setBounds?.(bound.start, bound.end);
     });
     // setBounds can emit intermediate ranges while the grid is being restored.
-    hasUserRange = true;
-    currentOnRangeSelectionChanged?.(bounds.at(-1)!.selection);
+    const cells = bounds.at(-1)!.selection;
+    userRange.value = { token: Symbol(), source: runtime.getRanges?.().at(-1), cells };
+    currentOnRangeSelectionChanged?.(cells);
   }
 
   function relationSignature(): string {
