@@ -2,7 +2,7 @@
 import { computed, nextTick, ref, watch } from "vue";
 import { NButton, NModal } from "naive-ui";
 import { transformText, type TextChange, type TextSelection } from "@/grid/textTransform";
-import { t } from "@/i18n";
+import { getLocale, t } from "@/i18n";
 
 const props = defineProps<{ selection: TextSelection; checking: boolean; error: string }>();
 const emit = defineEmits<{ confirm: [changes: readonly TextChange[]]; cancel: []; edit: [] }>();
@@ -14,6 +14,11 @@ const sample = 'value.padStart(5, "0")';
 const expression = computed(() => mode.value === "custom" ? custom.value : scripts[mode.value]);
 const preview = computed(() => transformText(props.selection, expression.value));
 const changes = computed(() => preview.value.ok ? preview.value.changes : []);
+// Each changed row consumes one operation in the mutation kernel. Blanks
+// and unchanged cells remain visible in the counts but never consume one.
+const maxChanges = 1_000;
+const tooMany = computed(() => changes.value.length > maxChanges);
+const canConfirm = computed(() => !props.checking && !tooMany.value && changes.value.length > 0);
 const page = ref(0);
 const comparison = ref<HTMLElement | null>(null);
 const perPage = 20;
@@ -31,7 +36,7 @@ async function turnPage(delta: -1 | 1): Promise<void> {
 }
 
 function confirm(): void {
-  if (!props.checking && changes.value.length) emit("confirm", changes.value);
+  if (canConfirm.value) emit("confirm", changes.value);
 }
 </script>
 
@@ -98,10 +103,13 @@ function confirm(): void {
         </template>
       </div>
       <footer>
-        <p v-if="error" class="error" role="alert">{{ error }}</p>
+        <p v-if="tooMany" class="error" role="alert">
+          {{ t("transform.batchLimit", { limit: maxChanges.toLocaleString(getLocale()) }) }}
+        </p>
+        <p v-else-if="error" class="error" role="alert">{{ error }}</p>
         <div class="actions">
           <NButton data-testid="transform-cancel" @click="emit('cancel')">{{ t("common.cancel") }}</NButton>
-          <NButton type="primary" :disabled="!changes.length || checking" :loading="checking"
+          <NButton type="primary" :disabled="!canConfirm" :loading="checking"
             data-testid="transform-confirm" @click="confirm">
             {{ checking ? t("transform.verifying") : t("transform.apply", { count: changes.length }) }}
           </NButton>

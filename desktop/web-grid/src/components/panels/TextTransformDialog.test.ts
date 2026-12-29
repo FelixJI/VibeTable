@@ -24,6 +24,32 @@ const open = () => mount(TextTransformDialog, {
 let wrapper: ReturnType<typeof open>;
 afterEach(() => wrapper.unmount());
 
+it("counts only changed cells against the single-write limit and keeps the preview available", async () => {
+  const cells = Array.from({ length: 1001 }, (_, i) => ({
+    rowKey: `r${i}`, before: i === 1000 ? " KEEP " : ` ht-${i} `, position: i + 1, guard: `g${i}`,
+  }));
+  wrapper = open();
+  await wrapper.setProps({ selection: { ...selection, cells, total: cells.length + 1 } });
+  await flushPromises();
+  const submit = document.querySelector<HTMLButtonElement>('[data-testid="transform-confirm"]')!;
+  expect(document.querySelector('[data-testid="transform-counts"]')?.textContent).toContain("更改 1001 格");
+  expect(document.querySelectorAll('[data-testid="transform-changes"] tbody tr')).toHaveLength(20);
+  expect(submit.disabled).toBe(true);
+  expect(document.querySelector('[role="alert"]')?.textContent).toContain("1,000");
+  submit.click();
+  expect(wrapper.emitted("confirm")).toBeUndefined();
+
+  // Switching modes now leaves the last nonblank value unchanged.
+  document.querySelector<HTMLButtonElement>('[data-testid="transform-upper"]')!.click();
+  await flushPromises();
+  expect(document.querySelector('[role="alert"]')).toBeNull();
+  expect(submit.disabled).toBe(false);
+  submit.click();
+  const confirmed = wrapper.emitted<[Array<{ rowKey: string }>]>("confirm");
+  expect(confirmed).toHaveLength(1);
+  expect(confirmed?.[0][0].map(cell => cell.rowKey)).toEqual(cells.slice(0, 1000).map(cell => cell.rowKey));
+});
+
 it("returns focus to each comparison page without stealing it from the script editor", async () => {
   const cells = Array.from({ length: 27 }, (_, i) => ({
     rowKey: `r${i}`, before: `  ht-${i + 1}  `, position: i + 1, guard: `g${i}`,

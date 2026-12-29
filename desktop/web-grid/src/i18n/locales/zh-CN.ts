@@ -1511,6 +1511,7 @@ export const messages: Record<string, string> = {
   "transform.empty": "选区第 {position} 格会被清空。请调整表达式或选区。",
   "transform.count": "选中 {total} 格 · 跳过空值 {blank} 格",
   "transform.changes": "更改 {count} 格 · 保持原样 {same} 格",
+  "transform.batchLimit": "一次最多更改 {limit} 格。请缩小选区或调整脚本，空值和未变化的格子不计入上限。",
   "transform.none": "没有需要更改的文本。",
   "transform.position": "序号",
   "transform.comparison": "原文和整理结果对照",

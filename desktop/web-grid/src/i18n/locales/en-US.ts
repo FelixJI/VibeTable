@@ -1511,6 +1511,7 @@ export const messages: Record<string, string> = {
   "transform.empty": "Cell {position} would be cleared. Adjust the expression or selection.",
   "transform.count": "Selected {total} · Blank values skipped {blank}",
   "transform.changes": "Changed {count} · Unchanged {same}",
+  "transform.batchLimit": "Change up to {limit} cells at a time. Select fewer rows or adjust the script. Blank and unchanged cells don’t count toward the limit.",
   "transform.none": "No text would change.",
   "transform.position": "No.",
   "transform.comparison": "Original and transformed values",
