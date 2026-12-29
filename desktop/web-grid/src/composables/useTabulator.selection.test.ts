@@ -582,6 +582,35 @@ it("does not treat an uninitialized range as a right-click selection on the firs
   expect(grid.value!.getRanges()[0]!.getColumns().map(col => col.getField())).toEqual(["title"]);
 });
 
+it("keeps header punctuation from changing the range used by the next copy", async () => {
+  const { host, chooseB, selection, token } = await mountLeases(leases);
+  await chooseB();
+  await flushPromises();
+  const filter = host.querySelector<HTMLButtonElement>(".vt-header-menu-trigger")!;
+  const press = (key: string, modifiers: KeyboardEventInit = {}) => {
+    for (const type of ["keydown", "keyup"]) {
+      filter.dispatchEvent(new KeyboardEvent(type, { key, bubbles: true, cancelable: true, ...modifiers }));
+    }
+  };
+  filter.focus();
+  const original = token();
+  expect(original).not.toBeNull();
+  for (const key of ["(", "'"]) {
+    press(key, { shiftKey: key === "(" });
+    await flushPromises();
+    expect(document.activeElement).toBe(filter);
+    expect(selection.readActiveRange()).toMatchObject({ rows: [{ rowKey: "lease-b" }], fields: ["title"] });
+    expect(token()).toBe(original);
+  }
+
+  const global = vi.fn();
+  host.addEventListener("keydown", global);
+  press("?", { shiftKey: true });
+  press("z", { ctrlKey: true });
+  press("Escape");
+  expect(global.mock.calls.map(([event]) => event.key)).toEqual(["?", "z", "Escape"]);
+});
+
 it("lets Tab leave the header without moving the cell range or converting it to a record", async () => {
   const { change, host, clearUserRange } = await mountLeases(leases);
   const header = host.querySelector<HTMLElement>(".tabulator-header")!;

@@ -280,10 +280,17 @@ export function useTabulator(
     },
     { flush: "sync" },
   );
-  // Tabulator's cell navigation is bound to the whole table. Let header controls
-  // handle their own keys and let Tab continue through them to the grid body.
+  // Tabulator handles navigation on the grid root. Its legacy key mapping
+  // also treats punctuation with character codes 33–40 as PageUp through
+  // ArrowDown. Keep these events on the header without cancelling native
+  // button activation, focus traversal, or workspace shortcuts.
   const keepHeaderNavigation = (event: KeyboardEvent) => {
-    if (event.key.startsWith("Arrow") || ["Home", "End", "Tab"].includes(event.key)) event.stopPropagation();
+    const key = event.key;
+    const code = key.length === 1 ? key.charCodeAt(0) : 0;
+    if ((code >= 33 && code <= 40) || key.startsWith("Arrow")
+      || ["PageUp", "PageDown", "Home", "End", "Tab"].includes(key)) {
+      event.stopPropagation();
+    }
   };
 
   let awaitingKeyMove = false;
