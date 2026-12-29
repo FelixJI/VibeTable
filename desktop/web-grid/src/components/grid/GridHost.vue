@@ -22,7 +22,7 @@ import { useTabulator } from "@/composables/useTabulator";
 import type { CellEditedHandler, CellValidationErrorHandler } from "@/grid/createGrid";
 import type { ColumnSchema, LookupSourcePageIntent, LookupValueProvenance, NormalizedRelationDescriptor } from "@/contracts";
 import type { FilterExpression, GroupCondition, SortCondition } from "@/contracts";
-import { HEADER_MENU_EVENT, ROW_NUMBER_FIELD } from "@/grid/createGrid";
+import { HEADER_MENU_EVENT, ROW_NUMBER_FIELD, isGridKeyTarget } from "@/grid/createGrid";
 import {
   canEditHeaderValueFilter,
   headerMenuOptionsFromPage,
@@ -427,17 +427,8 @@ function clearCellSelection(): void {
   clearSelectionIndicators();
 }
 
-function isGridKeyTarget(target: EventTarget | null): boolean {
-  const grid = gridEl.value;
-  if (!grid || !(target instanceof HTMLElement) || target !== document.activeElement) return false;
-  // Tabulator focuses its holder for ranges and the cell for keyboard navigation.
-  // The header, menu and other controls in this same component own their keys.
-  return target === grid || (grid.contains(target)
-    && target.matches(".tabulator-tableholder, .tabulator-tableholder .tabulator-cell:not(.tabulator-editing)"));
-}
-
 defineExpose({
-  isGridKeyTarget,
+  isGridKeyTarget: (target: EventTarget | null) => isGridKeyTarget(gridEl.value, target),
   renderedGrid, markLocatedRow, clearLocatedRow, clearCellSelection, preserveSelection, onSelectAll,
   userCellRangeToken: currentRangeToken, headerMenuOpen,
 });

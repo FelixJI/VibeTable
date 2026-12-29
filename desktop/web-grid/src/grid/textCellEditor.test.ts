@@ -6,6 +6,7 @@ describe("editing imported text in the real grid", () => {
     edit: () => HTMLInputElement | HTMLTextAreaElement,
     read: () => unknown,
     commits: unknown[][],
+    grid: { host: HTMLElement; table: ReturnType<typeof createGrid> },
   ) => void) {
     const host = document.createElement("div");
     document.body.append(host);
@@ -33,7 +34,7 @@ describe("editing imported text in the real grid", () => {
         const input = el.querySelector<HTMLInputElement | HTMLTextAreaElement>("input,textarea")!;
         expect(document.activeElement).toBe(input);
         return input;
-      }, () => cell.getValue(), onCellEdited.mock.calls);
+      }, () => cell.getValue(), onCellEdited.mock.calls, { host, table });
     } finally {
       table.destroy?.();
       host.remove();
@@ -49,6 +50,29 @@ describe("editing imported text in the real grid", () => {
       input.blur();
       expect(commits).toEqual([]);
       expect(read()).toBe(note);
+    }));
+
+  it("leaves the focused filter button in charge of typing after a text cell was selected", () =>
+    withNote("HT-0001", false, (_, read, commits, { host, table }) => {
+      const row = table.getRows()[0]!;
+      const column = table.getColumn("note");
+      if (!column) throw new Error("Missing note column");
+      vi.spyOn(table, "getRanges").mockReturnValue([
+        { getRows: () => [row], getColumns: () => [column] },
+      ]);
+      const filter = host.querySelector<HTMLButtonElement>(".vt-header-menu-trigger")!;
+      filter.focus();
+      expect(document.activeElement).toBe(filter);
+      filter.dispatchEvent(new KeyboardEvent("keydown", { key: "j", bubbles: true }));
+      expect(document.activeElement).toBe(filter);
+      expect(host.querySelector(".tabulator-editing")).toBeNull();
+      expect(commits).toEqual([]);
+      expect(read()).toBe("HT-0001");
+
+      const holder = host.querySelector<HTMLElement>(".tabulator-tableholder")!;
+      holder.focus();
+      holder.dispatchEvent(new KeyboardEvent("keydown", { key: "j", bubbles: true }));
+      expect(document.activeElement?.matches('.tabulator-cell[tabulator-field="note"] input')).toBe(true);
     }));
 
   it("edits the full contents, keeps the original CRLF convention and supports Escape", () =>
