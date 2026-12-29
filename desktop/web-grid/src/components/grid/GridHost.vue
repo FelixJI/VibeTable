@@ -145,10 +145,15 @@ const gridInputBlocked = computed(() => props.overlayOpen || headerMenuOpen.valu
 watch(() => props.overlayOpen, (open, _, onCleanup) => {
   const trigger = document.activeElement;
   if (!open || !(trigger instanceof HTMLElement) || !gridEl.value?.contains(trigger)) return;
+  const token = currentRangeToken();
   wrapperEl.value?.focus({ preventScroll: true });
   onCleanup(() => {
     void nextTick(() => {
-      if (!props.overlayOpen && document.activeElement === wrapperEl.value
+      // A pointer click on a menu item can leave focus on the document
+      // when the drawer unmounts. Never override a new control or selection.
+      const active = document.activeElement;
+      const unclaimed = active === document.body && token && token === currentRangeToken();
+      if (!props.overlayOpen && (active === wrapperEl.value || unclaimed)
         && gridEl.value?.contains(trigger)) trigger.focus({ preventScroll: true });
     });
   });
@@ -375,8 +380,7 @@ const {
   },
   onLookupSourceRequested: (source) => emit("lookupSource", source),
 	onLookupSourcePageRequested: (intent) => emit("lookupSourcePage", intent),
-  onAttachmentOpenRequested: (rowKey, column, trigger) =>
-    emit("attachmentOpen", { rowKey, column, trigger }),
+  onAttachmentOpenRequested: openAttachment,
   onViewQueryChanged: (query) => emit("viewQueryChange", query),
   onWindowBoundary: () => emit("windowBoundary"),
   tabulator: tabulator ?? undefined,
@@ -473,11 +477,23 @@ function onGridDoubleClick(event: MouseEvent): void {
   const edit = store.editSchema?.find((item) => item.name === located.field);
   if (!column || column.dataType !== "json" || !edit?.editable) return;
   event.preventDefault();
-  located.cellElement?.focus({ preventScroll: true });
+  openJsonEditor(located, column);
+}
+
+// The dialog controller captures the original trigger and releases focus
+// synchronously. Leave the cell for the wrapper first so this deliberate
+// transfer cannot look like a virtual row disappearing during a redraw.
+function openAttachment(rowKey: string | number, column: ColumnSchema, trigger: HTMLElement | null): void {
+  wrapperEl.value?.focus({ preventScroll: true });
+  emit("attachmentOpen", { rowKey, column, trigger });
+}
+
+function openJsonEditor(located: LocatedCell, column: ColumnSchema): void {
+  wrapperEl.value?.focus({ preventScroll: true });
   emit("jsonEdit", {
     rowKey: located.rowKey,
     column,
-    value: located.rowData[located.field],
+    value: located.rowData[column.name],
     expectedDigest: validDigest(located.rowData.__vibetableDigest),
     trigger: located.cellElement,
   });
@@ -489,10 +505,17 @@ function resolveKeyboardCell(target: EventTarget | null): LocatedCell | null {
     if (direct) return direct;
   }
   if (!currentRangeToken()) return null;
-  const active = gridEl.value?.querySelector(
-    ".tabulator-range-cell-active, .vt-cell-selected, .tabulator-cell:focus",
-  );
-  return active ? locateCell(active) : null;
+  // Tabulator's active range outline is a separate overlay, not a cell.
+  // After arrow navigation the holder owns focus. Only one explicit cell
+  // can supply a dialog or keyboard context menu target in that case.
+  const ranges = selectionRanges();
+  if (ranges.length !== 1) return null;
+  const rows = ranges[0]?.getRows?.();
+  const columns = ranges[0]?.getColumns?.();
+  if (rows?.length !== 1 || columns?.length !== 1) return null;
+  const field = columns[0]?.getField?.();
+  const cell = rows[0]?.getCells?.().find(candidate => candidate.getField?.() === field)?.getElement?.();
+  return cell && gridEl.value?.contains(cell) ? locateCell(cell) : null;
 }
 
 function markSelection(located: LocatedCell): void {
@@ -650,10 +673,12 @@ function onGridKeyDown(event: KeyboardEvent): void {
   // Tabbing through the surrounding region does not change the located record.
   if ((event.key.startsWith("Arrow") || event.key === "Tab") && event.target instanceof Element
     && (event.target === gridEl.value || event.target.closest(".tabulator-tableholder"))) clearLocatedRow();
+  const contextMenu = event.shiftKey && event.key === "F10";
+  if (!contextMenu && event.key !== "Enter" && event.key !== " ") return;
   const located = resolveKeyboardCell(event.target);
   if (!located) return;
 
-  if (event.shiftKey && event.key === "F10") {
+  if (contextMenu) {
     event.preventDefault();
     event.stopPropagation();
     markSelection(located);
@@ -670,7 +695,6 @@ function onGridKeyDown(event: KeyboardEvent): void {
     return;
   }
 
-  if (event.key !== "Enter" && event.key !== " ") return;
   if (!located.field || located.field === ROW_NUMBER_FIELD) return;
   const column = store.schema?.find((item) => item.name === located.field);
   if (!column) return;
@@ -679,9 +703,7 @@ function onGridKeyDown(event: KeyboardEvent): void {
     event.preventDefault();
     event.stopPropagation();
     markSelection(located);
-    const trigger = located.cellElement;
-    trigger?.blur();
-    emit("attachmentOpen", { rowKey: located.rowKey, column, trigger });
+    openAttachment(located.rowKey, column, located.cellElement);
     return;
   }
   if (column.dataType === "json") {
@@ -690,14 +712,7 @@ function onGridKeyDown(event: KeyboardEvent): void {
     event.preventDefault();
     event.stopPropagation();
     markSelection(located);
-    located.cellElement?.focus({ preventScroll: true });
-    emit("jsonEdit", {
-      rowKey: located.rowKey,
-      column,
-      value: located.rowData[located.field],
-      expectedDigest: validDigest(located.rowData.__vibetableDigest),
-      trigger: located.cellElement,
-    });
+    openJsonEditor(located, column);
     return;
   }
   if (column.kind === "relation" && column.relationId) {

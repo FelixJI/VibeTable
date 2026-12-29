@@ -439,7 +439,6 @@ function toColumnDef(
               const rowKey = cell.getRow().getData()[ROW_KEY_FIELD] as string | number;
               event.preventDefault();
               const trigger = cell.getElement?.() ?? null;
-              trigger?.blur();
               relationLookup.onAttachmentOpenRequested?.(rowKey, col, trigger);
             },
           }
