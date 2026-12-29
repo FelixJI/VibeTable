@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"reflect"
 	"testing"
 	"time"
@@ -42,6 +43,69 @@ func applyPasteForUndo(t *testing.T, d *productrpc.Dispatcher, table, token, key
 		t.Fatalf("apply %s: %+v %s", key, response.Error, response.Result)
 	}
 	return applied
+}
+
+type pasteReadLog struct {
+	pasteRowsPort
+	calls int
+	ids   []string
+}
+
+func (p *pasteReadLog) ReadRows(ctx context.Context, table string, ids []string) ([]map[string]any, error) {
+	p.calls++
+	p.ids = append(p.ids, ids...)
+	return p.pasteRowsPort.ReadRows(ctx, table, ids)
+}
+
+func TestPasteUndoBatchesOnlyTheOverwrittenRowsInSelectionOrder(t *testing.T) {
+	fixture, owner, dispatcher := newPasteTestRuntime(t)
+	seed := fixture.request
+	seed.Operations = nil
+	// Cross the 200-ID query limit, starting and ending inside a reversed selection.
+	const count = 201
+	keys := make([]string, count+2)
+	keys[0], keys[count+1] = "outside00000001", "outside00000002"
+	cells := make([][]pasteCell, count)
+	for i := range count {
+		key := fmt.Sprintf("order%010d", i)
+		seed.Operations = append(seed.Operations, mutation.Operation{
+			Kind: mutation.OperationInsert, RecordID: &key, Values: map[string]any{fixture.field: "old-" + key},
+		})
+		keys[count-i] = key
+		cells[i] = []pasteCell{{RowIndex: i, RawValue: fmt.Sprintf("new-%d", i)}}
+	}
+	if _, err := fixture.authority.kernel.Apply(context.Background(), seed); err != nil {
+		t.Fatal(err)
+	}
+	reads := &pasteReadLog{pasteRowsPort: owner.rows}
+	owner.rows = reads
+	preview := func() productrpc.ResponseEnvelope {
+		return pasteTestCall(t, dispatcher, "table.previewPaste", map[string]any{
+			"collection": seed.TableID, "schemaRevision": seed.SchemaRevision,
+			"selection": map[string]any{"rowKeys": keys}, "startCell": map[string]any{"rowKey": keys[1], "column": fixture.field},
+			"cells": cells,
+		})
+	}
+	response := preview()
+	var plan pastePlan
+	if response.Error != nil || json.Unmarshal(response.Result, &plan) != nil || len(plan.Rows) != count || !plan.CanUndo {
+		t.Fatalf("unexpected preview: %+v, rows=%d, undo=%v", response.Error, len(plan.Rows), plan.CanUndo)
+	}
+	for i, row := range plan.Rows {
+		key := keys[i+1]
+		change := row.Changes[fixture.field]
+		if row.TargetRowKey != key || change["before"] != "old-"+key || change["after"] != fmt.Sprintf("new-%d", i) {
+			t.Fatalf("incorrect original or target at %d: %+v", i, row)
+		}
+	}
+	if reads.calls > 2 || !reflect.DeepEqual(reads.ids, keys[1:count+1]) {
+		t.Fatalf("read %d IDs in %d calls for %d targets", len(reads.ids), reads.calls, count)
+	}
+	keys[count] = "missing00000001"
+	pasteAssertCode(t, preview(), "paste_row_not_found")
+	if len(owner.plans) != 1 {
+		t.Fatal("a missing row in the last batch must not create a partial plan")
+	}
 }
 
 func TestPasteUndoRestoresOnlyChangedRowsInOneCommit(t *testing.T) {

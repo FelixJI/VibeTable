@@ -14,6 +14,7 @@ import (
 	"github.com/vibetable/vibetable/sidecar/internal/importvalue"
 	"github.com/vibetable/vibetable/sidecar/internal/mutation"
 	"github.com/vibetable/vibetable/sidecar/internal/productrpc"
+	"github.com/vibetable/vibetable/sidecar/internal/query"
 	v2 "github.com/vibetable/vibetable/sidecar/internal/schema/v2"
 )
 
@@ -75,6 +76,7 @@ func (owner *pasteOwner) preview(ctx context.Context, p pastePreviewParams) (pas
 		fields[field.Identity.PhysicalName] = field
 	}
 	haveOriginals := true
+	var originals []map[string]any
 	for offset, cells := range p.Cells {
 		index := start + offset
 		row := pasteRow{Kind: "skip", Changes: map[string]map[string]any{}, Diagnostics: []pasteDiagnostic{}}
@@ -82,14 +84,16 @@ func (owner *pasteOwner) preview(ctx context.Context, p pastePreviewParams) (pas
 		if index < len(keys) {
 			row.Kind = "update"
 			row.TargetRowKey = keys[index]
-			records, readErr := owner.rows.ReadRows(ctx, p.Collection, []string{pasteKey(row.TargetRowKey)})
-			if readErr != nil {
-				return result, publicMutationProductError(readErr)
+			// Read just the pasted span, in selection order. Keep at most one
+			// batch of full records alive while accumulating the cell preview.
+			if len(originals) == 0 {
+				end := min(len(keys), start+len(p.Cells), index+query.MaxRowsPerRead)
+				originals, err = owner.pasteOriginals(ctx, p.Collection, keys[index:end])
+				if err != nil {
+					return result, err
+				}
 			}
-			if len(records) != 1 || pasteKey(records[0]["id"]) != pasteKey(row.TargetRowKey) {
-				return result, pasteError("paste_row_not_found", "selected paste row no longer exists", nil)
-			}
-			current = records[0]
+			current, originals = originals[0], originals[1:]
 			if guard, valid := current["__vibetableDigest"].(string); valid && guard != "" {
 				row.ExpectedDateUpdated = &guard
 				guards[pasteKey(row.TargetRowKey)] = guard
@@ -259,6 +263,25 @@ func (owner *pasteOwner) preview(ctx context.Context, p pastePreviewParams) (pas
 	result.Token.Token = token
 	result.Token.ExpiresAt = float64(expires.UnixNano()) / 1e9
 	return result, nil
+}
+
+func (owner *pasteOwner) pasteOriginals(ctx context.Context, table string, keys []any) ([]map[string]any, error) {
+	ids := make([]string, len(keys))
+	for i, key := range keys {
+		ids[i] = pasteKey(key)
+	}
+	rows, err := owner.rows.ReadRows(ctx, table, ids)
+	if err != nil {
+		return nil, publicMutationProductError(err)
+	}
+	// Missing rows are omitted by the query port. Never shift the remaining
+	// originals or their write guards onto different records.
+	for i, id := range ids {
+		if len(rows) != len(ids) || pasteKey(rows[i]["id"]) != id {
+			return nil, pasteError("paste_row_not_found", "selected paste row no longer exists", nil)
+		}
+	}
+	return rows, nil
 }
 
 func pasteHasErrors(rows []pasteRow) bool {
