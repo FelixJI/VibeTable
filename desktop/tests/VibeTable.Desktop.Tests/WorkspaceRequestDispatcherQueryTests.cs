@@ -1270,8 +1270,18 @@ public sealed class WorkspaceRequestDispatcherQueryTests
         await Task.Delay(GridStateCoordinator.QueryDebounceMs + 150);
 
         Assert.AreEqual(2, gateway.RawViewQueries.Count,
-            "grouped queries use the same opaque AST for cursor rows and aggregates");
+            "grouped queries need a cursor and a separate group summary");
         JsonElement query = gateway.RawViewQueries[0];
+        Assert.IsTrue(JsonElement.DeepEquals(document.RootElement.GetProperty("query"), query));
+        JsonElement summary = gateway.RawViewQueries[1];
+        Assert.AreEqual(1, summary.GetProperty("limit").GetInt32());
+        foreach (JsonProperty property in query.EnumerateObject())
+        {
+            if (property.Name != "limit")
+            {
+                Assert.IsTrue(JsonElement.DeepEquals(property.Value, summary.GetProperty(property.Name)), property.Name);
+            }
+        }
         Assert.AreEqual("needle", query.GetProperty("keyword").GetString());
         Assert.AreEqual("not-forwarded", query.GetProperty("ignored").GetString());
         Assert.AreEqual(
