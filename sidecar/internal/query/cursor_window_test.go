@@ -38,6 +38,36 @@ func TestCursorWindowReservesSchemaOnlyOnOpenAndCountsEscapedValues(t *testing.T
 	}
 }
 
+func TestCompleteWindowCountsEscapedRowsSnapshotAndOpeningSchema(t *testing.T) {
+	window := CursorWindow{
+		Rows: []map[string]any{{"code": strings.Repeat("&", 12000)}, {"code": ""}},
+		Snapshot: QuerySnapshot{NormalizedQuery: TableQuery{Limit: 500, Filters: []FilterExpression{
+			{Field: "code", Operator: OperatorEqual, Value: strings.Repeat("&", 12000)},
+		}}},
+	}
+	// Fill the result exactly, using the real JSON encoding as the oracle.
+	raw, err := json.Marshal(window)
+	if err != nil {
+		t.Fatal(err)
+	}
+	filler := strings.Repeat("a", (4<<20)-len(raw))
+	window.Rows[1]["code"] = filler
+	if ok, err := completeWindowFits(window, nil); err != nil || !ok {
+		t.Fatalf("complete window rejected: %v", err)
+	}
+	if ok, err := completeWindowFits(window, &v2.SchemaSnapshot{}); err != nil || ok {
+		t.Fatalf("opening schema was not counted: %v", err)
+	}
+	window.Rows[1]["code"] = filler + "a"
+	if ok, err := completeWindowFits(window, nil); err != nil || ok {
+		t.Fatalf("oversized result accepted: %v", err)
+	}
+	window.Rows[1]["code"] = json.RawMessage("{")
+	if _, err := completeWindowFits(window, nil); err == nil {
+		t.Fatal("the withheld row must be encodable before returning a complete page")
+	}
+}
+
 func TestCursorNeverIssuesAnUnreadableContinuation(t *testing.T) {
 	// A long filter is part of the snapshot and cannot be reconstructed
 	// from the last row. Reject it before advertising a next page.

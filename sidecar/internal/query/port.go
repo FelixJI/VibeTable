@@ -211,7 +211,7 @@ func (port *Port) cursorWindow(
 	return result, nil
 }
 
-// Keep schema and projected rows within 3 MiB of the 4 MiB Product
+// Aim for 3 MiB of schema and projected rows in the 4 MiB Product
 // response. The rest covers schema defaults, snapshot, cursor and envelope.
 // Count escaped JSON after label and row-guard projection. A single row
 // cannot be split: always make progress and let the transport enforce its
@@ -221,14 +221,21 @@ func cursorRowCount(rows []map[string]any, schema *v2.SchemaSnapshot) (int, erro
 		return len(rows), nil
 	}
 	remaining := 3 << 20
-	var buffer bytes.Buffer
-	encoder := json.NewEncoder(&buffer)
 	if schema != nil {
-		if err := encoder.Encode(schema); err != nil {
+		raw, err := json.Marshal(schema)
+		if err != nil {
 			return 0, err
 		}
-		remaining -= buffer.Len()
+		remaining -= len(raw) + 1
 	}
+	n, err := rowsWithinBytes(rows, remaining)
+	return max(n, 1), err
+}
+
+// Stop counting as soon as the budget is exhausted, even for a very large table.
+func rowsWithinBytes(rows []map[string]any, remaining int) (int, error) {
+	var buffer bytes.Buffer
+	encoder := json.NewEncoder(&buffer)
 	for i, row := range rows {
 		buffer.Reset()
 		if err := encoder.Encode(row); err != nil {
@@ -237,10 +244,29 @@ func cursorRowCount(rows []map[string]any, schema *v2.SchemaSnapshot) (int, erro
 		// The encoder's newline accounts for the separator between rows.
 		remaining -= buffer.Len()
 		if remaining < 0 {
-			return max(i, 1), nil
+			return i, nil
 		}
 	}
 	return len(rows), nil
+}
+
+// A complete page may fit without a cursor, even though its filter snapshot
+// cannot travel in one. Measure the result with its metadata before using
+// the reserved space. Product RPC still checks the final envelope.
+func completeWindowFits(window CursorWindow, schema *v2.SchemaSnapshot) (bool, error) {
+	rows := window.Rows
+	window.Rows = []map[string]any{}
+	var metadata any = window
+	if schema != nil {
+		metadata = SelectionProjection{SchemaSnapshot: *schema, CursorWindow: window}
+	}
+	raw, err := json.Marshal(metadata)
+	if err != nil {
+		return false, err
+	}
+	// The last row has no comma. The empty array already includes both brackets.
+	n, err := rowsWithinBytes(rows, (4<<20)-len(raw)+1)
+	return n == len(rows), err
 }
 
 func (port *Port) cursorWindowInTransaction(
@@ -297,8 +323,6 @@ func (port *Port) cursorWindowInTransaction(
 	if err != nil {
 		return CursorWindow{}, operationError(err)
 	}
-	hasMore := len(rows) > count
-	rows = rows[:count]
 	filteredRows, totalRows, err := pageCounts(ctx, app, plan)
 	if err != nil {
 		return CursorWindow{}, operationError(err)
@@ -312,31 +336,45 @@ func (port *Port) cursorWindowInTransaction(
 	} else {
 		snapshot = prior.Snapshot
 	}
-	var next *string
-	if hasMore && len(rows) != 0 {
-		lastID, ok := rows[len(rows)-1][descriptor.PrimaryKey].(string)
-		if !ok || lastID == "" {
-			return CursorWindow{}, productError("query.cursor.invalid", "rows", "cursor row has no primary key", nil)
-		}
-		envelope := cursorEnvelope{Version: 1, Snapshot: snapshot, PageSize: normalized.Limit}
-		if len(normalized.Sorts) == 0 {
-			envelope.After = []any{lastID}
-		} else {
-			// Bind only the last delivered row. Even short sort values can
-			// differ from the cell projection, and long ones can exceed 64 KiB.
-			envelope.AnchorID = lastID
-		}
-		encoded, encodeErr := encodeCursor(envelope)
-		if encodeErr != nil {
-			return CursorWindow{}, encodeErr
-		}
-		next = &encoded
+	window := CursorWindow{
+		Rows: rows, FilteredRows: filteredRows, TotalRows: totalRows, Snapshot: snapshot,
 	}
-	return CursorWindow{
-		Rows: rows, NextCursor: next, HasMore: hasMore,
-		FilteredRows: filteredRows, TotalRows: totalRows, Snapshot: snapshot,
-	}, nil
+	if count == len(rows) {
+		return window, nil
+	}
+	lastID, ok := rows[count-1][descriptor.PrimaryKey].(string)
+	if !ok || lastID == "" {
+		return CursorWindow{}, productError("query.cursor.invalid", "rows", "cursor row has no primary key", nil)
+	}
+	envelope := cursorEnvelope{Version: 1, Snapshot: snapshot, PageSize: normalized.Limit}
+	if len(normalized.Sorts) == 0 {
+		envelope.After = []any{lastID}
+	} else {
+		// Bind only the last delivered row. Even short sort values can
+		// differ from the cell projection, and long ones can exceed 64 KiB.
+		envelope.AnchorID = lastID
+	}
+	encoded, err := encodeCursor(envelope)
+	if errors.Is(err, errCursorTooLarge) && len(rows) <= normalized.Limit {
+		// The limit+1 probe proved there is no subsequent page.
+		fits, sizeErr := completeWindowFits(window, schema)
+		if sizeErr != nil {
+			return CursorWindow{}, operationError(sizeErr)
+		}
+		if fits {
+			return window, nil
+		}
+	}
+	if err != nil {
+		return CursorWindow{}, err
+	}
+	window.Rows = rows[:count]
+	window.NextCursor = &encoded
+	window.HasMore = true
+	return window, nil
 }
+
+var errCursorTooLarge = productError("query.cursor.invalid", "cursor", "query exceeds the cursor size limit", nil)
 
 func encodeCursor(envelope cursorEnvelope) (string, error) {
 	envelope.Digest = ""
@@ -345,7 +383,7 @@ func encodeCursor(envelope cursorEnvelope) (string, error) {
 		return "", productError("query.cursor.invalid", "cursor", "cursor could not be encoded", nil)
 	}
 	if len(raw)+hex.EncodedLen(sha256.Size) > maxCursorBytes {
-		return "", productError("query.cursor.invalid", "cursor", "query exceeds the cursor size limit", nil)
+		return "", errCursorTooLarge
 	}
 	sum := sha256.Sum256(raw)
 	envelope.Digest = hex.EncodeToString(sum[:])

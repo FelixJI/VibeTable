@@ -200,6 +200,51 @@ func TestLocalSheetContinuesPastTiedLongSortKeys(t *testing.T) {
 	q.Sorts = q.Sorts[3:]
 	checkFiltered(q)
 
+	// This result fits one Product response, but the escaped filter values
+	// alone exceed the cursor limit. The row budget must not force a cursor.
+	t.Run("complete page with long filters", func(t *testing.T) {
+		filtered := query.TableQuery{Limit: 500}
+		for _, field := range fields[1:] {
+			filtered.Filters = append(filtered.Filters, query.FilterExpression{
+				Field: field.Identity.PhysicalName, Operator: query.OperatorEqual, Value: value,
+			})
+		}
+		params := map[string]any{"tableId": id, "query": filtered}
+		for _, method := range []string{"query.cursorOpen", "query.selectionOpen"} {
+			t.Run(method, func(t *testing.T) {
+				client := f
+				if method == "query.selectionOpen" {
+					client.mux = selectionProductHTTPMux(t, pb, port)
+				}
+				response := client.request(t, ctx, method, params)
+				if response.Error != nil {
+					t.Fatalf("open with three long filters: %+v", response.Error)
+				}
+				t.Logf("complete result: %d bytes", len(response.Result))
+				if method == "query.selectionOpen" {
+					var opened struct {
+						Window json.RawMessage `json:"cursorWindow"`
+					}
+					if err := json.Unmarshal(response.Result, &opened); err != nil {
+						t.Fatal(err)
+					}
+					response.Result = opened.Window
+				}
+				window := cursorHTTPWindow(t, response)
+				if window.HasMore || window.NextCursor != nil || len(window.Rows) != 48 ||
+					window.FilteredRows != 48 || len(window.Snapshot.NormalizedQuery.Filters) != 3 {
+					t.Fatalf("expected all 48 matching rows, got %d", len(window.Rows))
+				}
+			})
+		}
+
+		filtered.Limit = 47
+		response := f.request(t, ctx, "query.cursorOpen", map[string]any{"tableId": id, "query": filtered})
+		if response.Error == nil || response.Error.Data["code"] != "query.cursor.invalid" || len(response.Result) != 0 {
+			t.Fatal("returned an incomplete or oversized page when continuation was required")
+		}
+	})
+
 	createSchemaProductField(t, pb, id, v2.LogicalText, "状态", "sheet-stale")
 	stale := f.request(t, ctx, "query.cursorFetch", map[string]any{"cursor": first})
 	if stale.Error == nil || stale.Error.Data["code"] != "query.cursor_stale" || len(stale.Result) != 0 {
