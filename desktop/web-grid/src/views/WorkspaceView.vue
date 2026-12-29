@@ -692,7 +692,8 @@ const gridAvailable = (command: "refresh" | "grid" = "grid"): boolean =>
 const canExecuteGridCommand = (command: "refresh" | "grid" = "grid"): boolean =>
   !transformOpening.value && !textSelection.value && gridAvailable(command);
 
-const hasUserCellRange = computed(() => !!gridHost.value?.userCellRangeToken());
+const userCellRangeToken = () => gridHost.value?.userCellRangeToken() ?? null;
+const hasUserCellRange = computed(() => !!userCellRangeToken());
 const canUseGridClipboard = computed(() => hasUserCellRange.value && canExecuteGridCommand());
 
 const captureClipboardScope = (): ClipboardCommandScope => ({
@@ -700,13 +701,13 @@ const captureClipboardScope = (): ClipboardCommandScope => ({
   sessionEpoch: workspaceSession.sessionEpoch,
   tableId: workspace.currentTable,
   generation: clipboardGeneration,
-  rangeToken: gridHost.value?.userCellRangeToken() ?? null,
+  rangeToken: userCellRangeToken(),
 });
 
 const isClipboardScopeCurrent = (scope: ClipboardCommandScope): boolean =>
   clipboardCommandsAlive
   && clipboardGeneration === scope.generation
-  && scope.rangeToken !== null && scope.rangeToken === gridHost.value?.userCellRangeToken()
+  && scope.rangeToken !== null && scope.rangeToken === userCellRangeToken()
   && workspaceSession.activeWorkspaceId === scope.workspaceId
   && workspaceSession.sessionEpoch === scope.sessionEpoch
   && workspace.currentTable === scope.tableId
@@ -2361,7 +2362,8 @@ const {
   selection: textSelection, opening: transformOpening, checking: transformChecking,
   error: transformError, open: openTransform, cancel: cancelTransform, confirm: confirmTransform,
 } = useTextTransform({
-  readRange: () => hasUserCellRange.value && tabulator.value?.getRanges().length === 1
+  rangeToken: userCellRangeToken,
+  readRange: () => tabulator.value?.getRanges().length === 1
     ? gridInteractions.readActiveRange()
     : null,
   available: () => gridAvailable() && paste.phase === "idle",

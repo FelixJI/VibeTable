@@ -10594,6 +10594,21 @@ describe("WorkspaceView", () => {
       expect(comparison).not.toContain("ht-002");
     });
 
+    it("text transform drops the old command after moving away and back while the field is loading", async () => {
+      const s = await openTextSelection();
+      await s.button.trigger("click");
+      seedTableRange([s.rows[0]!], ["title"]);
+      seedTableRange([s.rows[4]!, s.rows[3]!, s.rows[1]!, s.rows[2]!], ["title"]);
+      await s.replySchema();
+      expect(document.querySelector('[data-testid="text-transform-dialog"]')).toBeNull();
+      expect(s.previews()).toHaveLength(0);
+      expect(s.applies()).toHaveLength(0);
+
+      await s.open();
+      expect(document.querySelector('[data-testid="transform-counts"]')?.textContent).toContain("更改 2 格");
+    });
+
+
     it("text transform reviews only changed cells in display order and applies the verified plan once", async () => {
       const s = await openTextSelection();
       await s.open();

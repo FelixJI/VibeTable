@@ -11,6 +11,7 @@ import { useWorkspaceSessionStore } from "@/stores/workspaceSessionStore";
 import type { TableInteractionGridPort } from "./workspaceTableInteractionController";
 
 interface Options {
+  rangeToken: () => symbol | null;
   readRange: TableInteractionGridPort["readActiveRange"];
   available: () => boolean;
   report: (text: string) => void;
@@ -55,7 +56,8 @@ export function useTextTransform(options: Options) {
     const collection = workspace.currentTable;
     if (!options.available() || opening.value || selection.value || !collection) return;
     if (history.writeUncertain) return options.report(t("transform.uncertain"));
-    const range = options.readRange();
+    const token = options.rangeToken();
+    const range = token && options.readRange();
     if (!range) return options.report(t("transform.choose"));
     const target = selectText({
       collection, label: workspace.displayNames[collection] || null, range,
@@ -64,7 +66,8 @@ export function useTextTransform(options: Options) {
     });
     if (typeof target === "string") return options.report(t(`transform.${target}`));
     // The grid is still interactive while the field definition is loading.
-    // Keep the entire range in display order, including skipped blanks.
+    // A new selection can revisit the original cells. A retained selection
+    // can also receive new values, including previously skipped blanks.
     const rows = range.rows.map(row => ({
       key: row.rowKey, guard: row.__vibetableDigest, value: row[target.field],
     }));
@@ -74,7 +77,7 @@ export function useTextTransform(options: Options) {
       // Editor and email fields can use the same grid editor as plain text.
       const definition = await bridge.request("schema.getTable", { tableId: collection });
       if (owner !== generation) return;
-      const current = options.readRange();
+      const current = token === options.rangeToken() ? options.readRange() : null;
       if (!current || current.fields.length !== 1 || current.fields[0] !== target.field
         || current.rows.length !== rows.length || current.rows.some((row, i) =>
           row.rowKey !== rows[i].key || row.__vibetableDigest !== rows[i].guard || row[target.field] !== rows[i].value)) {
