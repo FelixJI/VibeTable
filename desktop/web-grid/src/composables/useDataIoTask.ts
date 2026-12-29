@@ -1,4 +1,5 @@
 import { computed, readonly, ref, watch, type Ref } from "vue";
+import { cloneGridQuery } from "@/contracts/gridStateJson";
 import type { ApplyImportResult, ExportFormat, ExportResult, ImportPlan, SessionPathGrant, TableQuery } from "@/contracts";
 import type {
   DataTaskSessionState,
@@ -413,8 +414,8 @@ export function useDataIoTask(options: DataIoTaskOptions) {
     const scope = captureScope(collection);
     const { keyword, filters, sorts } = options.resolveExportQuery();
     // Export every matching record, independent of viewport/group pagination.
-    // Clone the JSON wire values now, before awaiting the catalog or confirmation.
-    const query = JSON.parse(JSON.stringify({ keyword, filters, sorts })) as Record<string, unknown>;
+    // Freeze exact filter bounds before the catalog request or user confirmation.
+    const query = cloneGridQuery({ keyword, filters, sorts });
     exportLookupIds.value = [];
     exportPanel.value = {
       format,

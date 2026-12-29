@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { ref } from "vue";
+import { parseGridStateJson } from "@/contracts/gridStateJson";
 import type { ApplyImportResult, ExportResult, ImportPlan, SessionPathGrant, TableQuery } from "@/contracts";
 import type {
   ExportLookupContext,
@@ -586,6 +587,24 @@ describe("useDataIoTask", () => {
       filters: [{ filters: [{ field: "total", operator: "in", value: [1, 2] }] }],
       sorts: [{ field: "total", direction: "desc" }],
     }, "xlsx", undefined, expect.any(Function), expect.any(Function));
+  });
+
+  it("keeps exact numeric bounds and quoted identifiers in the confirmed export", async () => {
+    const query = ref({
+      filters: [{ filters: [
+        { field: "payload.item", operator: "lt" as const, value: parseGridStateJson("9007199254740993") },
+        { field: "ratio", operator: "between" as const, value: parseGridStateJson("[1.0000000000000001,475]") },
+        { field: "code", operator: "eq" as const, value: "9007199254740993" },
+      ] }],
+    });
+    const openingFilters = JSON.stringify(query.value.filters);
+    const { task, service } = setup({}, undefined, () => query.value);
+    await task.exportData("csv");
+    query.value.filters[0].filters.length = 0;
+    await task.confirmExportData();
+
+    const submitted = vi.mocked(service.exportData).mock.calls[0][1];
+    expect(JSON.stringify(submitted.filters)).toBe(openingFilters);
   });
 
   it("runs the confirmed export with the selected Lookup ids and describe revision", async () => {
