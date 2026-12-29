@@ -4,15 +4,22 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"github.com/vibetable/vibetable/sidecar/internal/contracts/productcapabilities"
 	"github.com/vibetable/vibetable/sidecar/internal/formula"
+	"github.com/vibetable/vibetable/sidecar/internal/metadata"
 	"github.com/vibetable/vibetable/sidecar/internal/productrpc"
 	v2 "github.com/vibetable/vibetable/sidecar/internal/schema/v2"
 	"github.com/vibetable/vibetable/sidecar/internal/schemaapi"
 	"github.com/vibetable/vibetable/sidecar/internal/schemaerror"
 	"strings"
 )
+
+type documentTableRequest struct {
+	v2.TableCreateIntent
+	DocumentSource metadata.DocumentTableSource `json:"documentSource"`
+}
 
 var schemaFieldChangeMethods = []string{"schema.table.create", "schema.delete", "field.change.plan", "field.change.apply", "field.change.status", "field.change.cancel", "field.recycleBin.list"}
 
@@ -32,6 +39,16 @@ func schemaFieldChangeRegistrations(domain schemaFieldChangeDomain, catalog sche
 				var result any
 				switch method {
 				case "schema.table.create":
+					if _, selected := object["documentSource"]; selected {
+						if domain.createDocumentTable == nil {
+							return nil, errors.New("document table service unavailable")
+						}
+						var request documentTableRequest
+						if err = decodeFieldRequest(bytes.NewReader(body), &request); err == nil {
+							result, err = domain.createDocumentTable(ctx, request.TableCreateIntent, request.DocumentSource)
+						}
+						break
+					}
 					var intent v2.TableCreateIntent
 					if err = decodeFieldRequest(bytes.NewReader(body), &intent); err == nil {
 						result, err = domain.CreateTable(ctx, intent)
@@ -145,7 +162,7 @@ func decodeSchemaFieldChangeParams(method string, raw json.RawMessage) ([]byte, 
 	switch method {
 	case "schema.table.create":
 		required = []string{"displayName", "operationId", "actor"}
-		optional = []string{"sourceTableId", "copyRecords", "copyViews"}
+		optional = []string{"sourceTableId", "copyRecords", "copyViews", "documentSource"}
 	case "schema.delete":
 		required = []string{"tableId", "expectedRevision"}
 	case "field.change.plan":
@@ -229,6 +246,13 @@ func decodeSchemaFieldChangeParams(method string, raw json.RawMessage) ([]byte, 
 						return nil, nil, invalid
 					}
 				}
+			}
+		} else if key == "documentSource" {
+			// A confirmed selection is a closed, distinct create shape. Reject
+			// mixed create modes, duplicate keys and unknown nested properties.
+			var request documentTableRequest
+			if len(object) != 4 || jsonv2.Unmarshal(raw, &request, jsonv2.RejectUnknownMembers(true)) != nil || !request.DocumentSource.Valid() {
+				return nil, nil, invalid
 			}
 		} else if key == "copyRecords" || key == "copyViews" {
 			if _, ok := item.(bool); !ok {

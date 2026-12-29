@@ -51,6 +51,15 @@ func (lifecycle *TableLifecycle) CreateWithCommit(
 	intent v2.TableCreateIntent,
 	commit func(core.App, v2.TableCreateReceipt) error,
 ) (v2.TableCreateReceipt, error) {
+	return lifecycle.createWithPlan(ctx, intent, tableCreatePlanID(intent), commit)
+}
+
+func (lifecycle *TableLifecycle) createWithPlan(
+	ctx context.Context,
+	intent v2.TableCreateIntent,
+	planID string,
+	commit func(core.App, v2.TableCreateReceipt) error,
+) (v2.TableCreateReceipt, error) {
 	displayName, err := validateTableCreateIntent(intent)
 	if err != nil {
 		return v2.TableCreateReceipt{}, err
@@ -85,7 +94,7 @@ func (lifecycle *TableLifecycle) CreateWithCommit(
 					message: "operationId was already used for another table",
 				}
 			}
-			if err := lifecycle.validateCreateReplay(txApp, intent); err != nil {
+			if err := lifecycle.validateCreateReplay(txApp, intent, planID); err != nil {
 				return err
 			}
 			return nil
@@ -145,7 +154,7 @@ func (lifecycle *TableLifecycle) CreateWithCommit(
 		}
 		afterHash := tableReceiptHash(receipt)
 		if err := saveTableCreateAudit(
-			ctx, txApp, intent, receipt, afterHash, lifecycle.clock().UTC(),
+			ctx, txApp, intent, receipt, planID, afterHash, lifecycle.clock().UTC(),
 		); err != nil {
 			return err
 		}
@@ -323,7 +332,7 @@ func (lifecycle *TableLifecycle) FindReplay(
 		return v2.TableCreateReceipt{}, false,
 			errors.New("schema.table.operation_conflict")
 	}
-	if err := lifecycle.validateCreateReplay(lifecycle.app, intent); err != nil {
+	if err := lifecycle.validateCreateReplay(lifecycle.app, intent, tableCreatePlanID(intent)); err != nil {
 		return v2.TableCreateReceipt{}, false, err
 	}
 	return receipt, true, nil
@@ -496,7 +505,7 @@ func saveTableCreateAudit(
 	app core.App,
 	intent v2.TableCreateIntent,
 	receipt v2.TableCreateReceipt,
-	afterHash string,
+	planID, afterHash string,
 	now time.Time,
 ) error {
 	collection, err := app.FindCollectionByNameOrId("vibetable_schema_audit")
@@ -506,7 +515,7 @@ func saveTableCreateAudit(
 	actorRaw, _ := json.Marshal(intent.Actor)
 	record := core.NewRecord(collection)
 	record.Set("operation_id", intent.OperationID)
-	record.Set("plan_id", tableCreatePlanID(intent))
+	record.Set("plan_id", planID)
 	record.Set("action", "table.create")
 	record.Set("table_id", receipt.TableID)
 	record.Set("field_id", "")
@@ -520,7 +529,7 @@ func saveTableCreateAudit(
 	}
 	return schemaaudit.SaveOutbox(ctx, app, schemaaudit.Event{
 		OperationID:    intent.OperationID,
-		PlanID:         tableCreatePlanID(intent),
+		PlanID:         planID,
 		Action:         "table.create",
 		TableID:        receipt.TableID,
 		SchemaRevision: receipt.SchemaRevision,

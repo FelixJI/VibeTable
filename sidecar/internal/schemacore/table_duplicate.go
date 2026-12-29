@@ -38,12 +38,12 @@ func tableCreatePlanID(intent v2.TableCreateIntent) string {
 
 func copyScopeEnabled(value *bool) bool { return value == nil || *value }
 
-func (lifecycle *TableLifecycle) validateCreateReplay(app core.App, intent v2.TableCreateIntent) error {
+func (lifecycle *TableLifecycle) validateCreateReplay(app core.App, intent v2.TableCreateIntent, expectedPlanID string) error {
 	audit, err := app.FindFirstRecordByFilter("vibetable_schema_audit", "operation_id={:operation}", dbx.Params{"operation": intent.OperationID})
 	if err != nil {
 		return fmt.Errorf("find table create replay binding: %w", err)
 	}
-	if audit.GetString("action") != "table.create" || audit.GetString("plan_id") != tableCreatePlanID(intent) {
+	if audit.GetString("action") != "table.create" || audit.GetString("plan_id") != expectedPlanID {
 		return &schemaerror.ProductError{Code: "schema.table.operation_conflict", Path: "operationId", Message: "operationId was already used for another table intent"}
 	}
 	return nil
@@ -207,7 +207,7 @@ func duplicateTableContents(ctx context.Context, app core.App, intent v2.TableCr
 	if err := materializeCopiedFormulas(ctx, app, targetID, collection); err != nil {
 		return err
 	}
-	if err := mutation.AuditCopiedRows(ctx, app, targetID, intent.OperationID, intent.Actor, now); err != nil {
+	if err := mutation.AuditInitialRows(ctx, app, targetID, "table-copy:"+intent.OperationID, intent.OperationID, intent.Actor, now); err != nil {
 		return err
 	}
 	return duplicateViews(ctx, app, sourceID, targetID, fieldIDs, selfRelations, rowIDs, copyRecords, copyViews)

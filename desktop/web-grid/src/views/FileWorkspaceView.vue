@@ -17,6 +17,8 @@ import PendingFileChangeCard from "@/components/files/PendingFileChangeCard.vue"
 import FilePathHistoryDialog from "@/components/files/FilePathHistoryDialog.vue";
 import DocumentRenameDialog from "@/components/files/DocumentRenameDialog.vue";
 import CreateFoldersDialog from "@/components/files/CreateFoldersDialog.vue";
+import DocumentLedgerDialog from "@/components/files/DocumentLedgerDialog.vue";
+import { useDocumentLedger, type CreateFromDocuments } from "@/composables/useDocumentLedger";
 import DocumentMoveDialog from "@/components/files/DocumentMoveDialog.vue";
 import DocumentContextMenu, { type DocumentMenuAction } from "@/components/files/DocumentContextMenu.vue";
 import DocumentInspector from "@/components/files/DocumentInspector.vue";
@@ -58,6 +60,7 @@ const props = withDefaults(defineProps<{
   sourceRevisionId?: string | null;
   requestedRevisionId?: string | null;
   workspaceScope?: string | null;
+  createFromDocuments?: CreateFromDocuments;
 }>(), {
   scope: () => ({ kind: "global" as const }),
   requestedRevisionId: null,
@@ -73,6 +76,7 @@ type WorkspaceFileHistoryAction = WorkspaceV2UiAction<
 >;
 const emit = defineEmits<{
   intent: [intent: DocumentWorkspaceIntent];
+  openLedger: [tableId: string];
   locateRecord: [tableId: string, recordId: string, origin?: FileReferenceOrigin];
   chooseRecord: [origin: FileReferenceOrigin];
   resumeConsumed: [];
@@ -477,6 +481,15 @@ function enterFolder(path: string | null): void {
   browsingFolder.value = path;
 }
 
+const {
+  preview: ledgerPreview, names: ledgerNames, ready: ledgerReady, feedback: ledgerFeedback,
+  busy: ledgerBusy, error: ledgerError, open: openLedgerPreview, confirm: confirmLedger, close: closeLedger,
+} = useDocumentLedger(
+  () => props.createFromDocuments,
+  () => !!props.locatingFile || locatingMaterial.value || !!queryTimer.value || transferBusy.value,
+  id => emit("openLedger", id),
+);
+
 // Busy disables the toolbar's buttons and removes the folder picker's
 // tabindex. Keep focus inside the file view before WebView2 blurs either.
 watch(transferBusy, busy => {
@@ -620,7 +633,7 @@ watch([() => session.activeWorkspaceId, () => session.sessionEpoch], () => {
 }, { flush: "sync" });
 
 function fileShortcut(event: KeyboardEvent): void {
-  if (locatingMaterial.value || store.renewingGrants || (!event.ctrlKey && !event.metaKey) || event.altKey || event.shiftKey ||
+  if (ledgerPreview.value || locatingMaterial.value || store.renewingGrants || (!event.ctrlKey && !event.metaKey) || event.altKey || event.shiftKey ||
     (event.target instanceof Element && event.target.closest("input, textarea, [contenteditable=true], [role=textbox]"))) return;
   const actions: Readonly<Record<string, Transfer>> = { c: "copy", x: "cut", v: "paste" };
   const action = actions[event.key.toLowerCase()];
@@ -979,6 +992,10 @@ watch(
         </span>
         <span v-if="selectedCount" class="selection-count">{{ t("files.selected", { count: selectedCount }) }}</span>
       </div>
+      <NButton v-if="createFromDocuments && !locatingFile && session.fileHistoryEnabled && selectedCount"
+        size="tiny" secondary type="primary" data-testid="file-create-ledger" :disabled="!ledgerReady"
+        @click="openLedgerPreview">{{ t("documentLedger.open") }}</NButton>
+      <span v-if="ledgerFeedback" class="ledger-feedback" role="alert">{{ ledgerFeedback }}</span>
       <NButton v-if="!locatingFile && batchSelection" size="tiny" data-testid="file-batch-rename"
         :disabled="transferBusy || !!queryTimer || typeof batchSelection === 'string'" @click="startBatchRename">
         {{ t("files.batch.action") }}
@@ -1166,6 +1183,9 @@ watch(
       :blocked="store.renewingGrants || (movePlan.kind === 'rename' && (!!queryTimer || !!locatingFile || store.listPending))"
       :error="moveError" :recheck="recheck" @edit="moveError = ''" @cancel="movePlan = null"
       @source-changed="invalidateMove" @confirm="confirmMove" />
+    <DocumentLedgerDialog v-if="ledgerPreview" :initial-name="ledgerPreview.name"
+      :entries="ledgerPreview.entries" :existing-names="ledgerNames" :busy="ledgerBusy"
+      :error="ledgerError" :blocked="!!ledgerError" @close="closeLedger" @confirm="confirmLedger" />
     <DocumentRenameDialog v-if="renameTarget" :relative-path="renameTarget.expectedPath"
       :busy="transferBusy" :error="renameError" @cancel="renameTarget = null" @rename="renameFile" />
     <CreateFoldersDialog v-if="folderParent !== null" :parent="folderParent" :busy="transferBusy"
@@ -1271,6 +1291,7 @@ watch(
 .file-counts:focus-visible { outline: 2px solid var(--vt-focus-ring); outline-offset: 2px; }
 .file-counts { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-left: auto; font-size: var(--vt-font-caption); font-variant-numeric: tabular-nums; }
 .destination-folder { max-width: min(240px, 100%); }
+.ledger-feedback { overflow-wrap: anywhere; }
 .file-selection-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 7px 16px; background: var(--vt-bg-subtle); border-bottom: 1px solid var(--vt-border); }
 .file-selection-actions span { color: var(--vt-fg-secondary); }
 .transfer-limit { display: flex; flex: 1 0 100%; align-items: center; flex-wrap: wrap; gap: 6px 12px; font-size: var(--vt-font-caption); }

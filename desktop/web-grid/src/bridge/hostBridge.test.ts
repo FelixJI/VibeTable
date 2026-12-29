@@ -487,6 +487,9 @@ describe("HostBridge", () => {
 
   it.each([
     ["tableAdmin.createRequested", { displayName: "Orders" }],
+    ["tableAdmin.createFromDocumentsRequested", { displayName: "Orders", documentSource: {
+      language: "en-US", items: [{ documentId: "document", expectedRevisionId: "revision", expectedPath: "001.txt", versionLabel: "V1" }],
+    } }],
     ["tableAdmin.duplicateRequested", { collection: "tbl_source", displayName: "Orders copy" }],
     ["tableAdmin.deleteRequested", { collection: "tbl_orders" }],
   ] as const)(
@@ -1350,6 +1353,9 @@ describe("HostBridge", () => {
 
   it.each([
     ["tableAdmin.createRequested", { displayName: "Orders" }],
+    ["tableAdmin.createFromDocumentsRequested", { displayName: "Orders", documentSource: {
+      language: "en-US", items: [{ documentId: "document", expectedRevisionId: "revision", expectedPath: "001.txt", versionLabel: "V1" }],
+    } }],
     ["tableAdmin.duplicateRequested", { collection: "tbl_source", displayName: "Orders copy" }],
     ["tableAdmin.deleteRequested", { collection: "tbl_orders" }],
   ] as const)(

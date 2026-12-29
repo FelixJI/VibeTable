@@ -466,6 +466,7 @@ func New(options Options) (*pocketbase.PocketBase, error) {
 			registerPluginWorkerRetiredRoutes(event.Router)
 			schemaCatalog := schemaapi.New(pb)
 			contentMetadata := metadata.NewContentService(pb, querySource, workspaceRuntime.ValidateDocumentLink).WithDocumentMatches(workspaceRuntime)
+			fieldSettings.bindDocumentTables(contentMetadata, workspaceRuntime.InspectLedgerDocument, realtimeHub.PublishPending)
 			presets := metadata.NewPreset(pb)
 			legacyPreservation := metadata.NewLegacyPreservation(pb)
 			paste := newPasteOwner(schemaCatalog.Describe, queryPort, importvalue.New(fieldchange.NewCatalog(pb)), mutationKernel, businessGate, capabilities.WorkspaceID)

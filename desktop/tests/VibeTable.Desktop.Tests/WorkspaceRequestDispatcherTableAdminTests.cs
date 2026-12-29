@@ -9,6 +9,143 @@ namespace VibeTable.Desktop.Tests;
 [TestClass]
 public sealed class WorkspaceTableRequestControllerTests
 {
+    private const string DocumentLedgerRequest = "tableAdmin.createFromDocumentsRequested";
+    private const string DocumentLedgerItem = """
+        {"documentId":"a98b4e29-d29b-4d22-8795-a59a22f482a1","expectedRevisionId":"e7542bc1-af28-4330-8787-128c04b73f43","expectedPath":"资料/原件.pdf","versionLabel":"r2"}
+        """;
+    private const string DocumentLedgerFields = """
+        "displayName":"原件台账","documentSource":{"language":"zh-CN","items":[
+        """ + DocumentLedgerItem + "]}";
+    private const string DocumentLedgerPayload = "{" + DocumentLedgerFields + "}";
+
+    [TestMethod]
+    public async Task CreateFromDocuments_ForwardsTheSelectionAndPublishesVerifiedTable()
+    {
+        var transport = new SchemaCaptureTransport();
+        await using var client = new JsonRpcClient(transport);
+        using var gateway = new JsonRpcProductDataGateway(client);
+        var sink = new FakeWebReplySink();
+        var tables = new FakeTableRpcGateway
+        {
+            ListTablesResult = new TableSummary(
+                ["tbl_created"], [], new Dictionary<string, string> { ["tbl_created"] = "原件台账" }),
+        };
+        var controller = new WorkspaceTableRequestController(new TableWorkspaceService(tables),
+            new FakeDatabasePicker("db"), sink, () => gateway, NoDatabaseOpenRoute.Instance);
+        JsonElement payload = JsonElement.Parse(DocumentLedgerPayload);
+
+        await controller.DispatchAsync(new RoutedWebRequest(DocumentLedgerRequest, "create-ledger", payload, ""));
+
+        var call = transport.Calls.Single();
+        Assert.AreEqual("schema.table.create", call.Method);
+        JsonElement intent = call.Parameters;
+        CollectionAssert.AreEquivalent(new[] { "displayName", "operationId", "actor", "documentSource" },
+            intent.EnumerateObject().Select(property => property.Name).ToArray());
+        Assert.AreEqual("原件台账", intent.GetProperty("displayName").GetString());
+        StringAssert.StartsWith(intent.GetProperty("operationId").GetString(), "table-create-");
+        Assert.AreEqual("desktop-host", intent.GetProperty("actor").GetProperty("id").GetString());
+        Assert.AreEqual("host", intent.GetProperty("actor").GetProperty("kind").GetString());
+        Assert.IsTrue(JsonElement.DeepEquals(
+            payload.GetProperty("documentSource"), intent.GetProperty("documentSource")));
+
+        Assert.HasCount(2, sink.Replies);
+        var response = sink.Replies[0];
+        var broadcast = sink.Replies[1];
+        Assert.AreEqual("database.collectionsChanged", response.Type);
+        Assert.AreEqual("create-ledger", response.RequestId);
+        Assert.AreEqual("tbl_created",
+            JsonSerializer.SerializeToElement(response.Payload).GetProperty("createdTableId").GetString());
+        Assert.AreEqual("database.collectionsChanged", broadcast.Type);
+        Assert.IsNull(broadcast.RequestId);
+        Assert.IsFalse(JsonSerializer.SerializeToElement(broadcast.Payload).TryGetProperty("createdTableId", out _));
+    }
+
+    [TestMethod]
+    [DataRow(DocumentLedgerRequest, """{"displayName":"Ledger"}""")]
+    [DataRow(DocumentLedgerRequest, """{"displayName":"Ledger","documentSource":null}""")]
+    [DataRow(DocumentLedgerRequest, """{"displayName":"Ledger","documentSource":{"language":"en-US","items":[]}}""")]
+    [DataRow(DocumentLedgerRequest, """{"displayName":"Ledger","documentSource":{"language":"en-US","items":[""" + DocumentLedgerItem + "," + DocumentLedgerItem + "]}}")]
+    [DataRow(DocumentLedgerRequest, "{" + DocumentLedgerFields + ""","copyRecords":false}""")]
+    [DataRow(DocumentLedgerRequest, "{" + DocumentLedgerFields + ""","operationId":"renderer"}""")]
+    [DataRow("tableAdmin.createRequested", DocumentLedgerPayload)]
+    [DataRow("tableAdmin.duplicateRequested", "{" + DocumentLedgerFields + ""","collection":"original"}""")]
+    public async Task CreateFromDocuments_RejectsInvalidOrMixedModesBeforeGatewayLookup(string type, string payload)
+    {
+        int lookups = 0;
+        var sink = new FakeWebReplySink();
+        var controller = new WorkspaceTableRequestController(
+            new TableWorkspaceService(new FakeTableRpcGateway()),
+            new FakeDatabasePicker("db"), sink, () => { lookups++; return null; },
+            NoDatabaseOpenRoute.Instance);
+
+        await controller.DispatchAsync(new RoutedWebRequest(type, "invalid-ledger", JsonElement.Parse(payload), ""));
+
+        Assert.AreEqual(0, lookups);
+        var failure = sink.Replies.Single();
+        Assert.AreEqual("operation.failed", failure.Type);
+        Assert.AreEqual("invalid-ledger", failure.RequestId);
+        Assert.AreEqual("BAD_PAYLOAD", JsonSerializer.SerializeToElement(failure.Payload).GetProperty("code").GetString());
+    }
+
+    [TestMethod]
+    [DataRow("schema.table.document_source_changed", "TABLE_DOCUMENT_SOURCE_CHANGED")]
+    [DataRow("schema.table.document_pin_unavailable", "TABLE_DOCUMENT_PIN_UNAVAILABLE")]
+    [DataRow("schema.table.display_name_duplicate", "TABLE_NAME_DUPLICATE")]
+    public async Task CreateFromDocuments_MapsAuthorityFailures(string authorityCode, string webCode)
+    {
+        var transport = new SchemaCaptureTransport { CreateTableProductError = authorityCode };
+        await using var client = new JsonRpcClient(transport);
+        using var gateway = new JsonRpcProductDataGateway(client);
+        var sink = new FakeWebReplySink();
+        var controller = new WorkspaceTableRequestController(
+            new TableWorkspaceService(new FakeTableRpcGateway()),
+            new FakeDatabasePicker("db"), sink, () => gateway, NoDatabaseOpenRoute.Instance);
+
+        await controller.DispatchAsync(new RoutedWebRequest(
+            DocumentLedgerRequest, "rejected-ledger", JsonElement.Parse(DocumentLedgerPayload), ""));
+
+        var failure = sink.Replies.Single();
+        Assert.AreEqual("operation.failed", failure.Type);
+        Assert.AreEqual("rejected-ledger", failure.RequestId);
+        Assert.AreEqual(webCode, JsonSerializer.SerializeToElement(failure.Payload).GetProperty("code").GetString());
+    }
+
+    [TestMethod]
+    [DataRow("displayName")]
+    [DataRow("operationId")]
+    [DataRow("catalog")]
+    [DataRow("catalogName")]
+    public async Task CreateFromDocuments_RejectsUnconfirmedReceipts(string mismatch)
+    {
+        var transport = new SchemaCaptureTransport
+        {
+            CreateTableReceiptDisplayName = mismatch == "displayName" ? "Wrong name" : null,
+            CreateTableReceiptOperationId = mismatch == "operationId" ? "Wrong operation" : null,
+        };
+        await using var client = new JsonRpcClient(transport);
+        using var gateway = new JsonRpcProductDataGateway(client);
+        var sink = new FakeWebReplySink();
+        var tables = new FakeTableRpcGateway
+        {
+            ListTablesResult = mismatch == "catalog"
+                ? new TableSummary([], [], TestDisplayNames.For())
+                : new TableSummary(["tbl_created"], [], new Dictionary<string, string>
+                {
+                    ["tbl_created"] = mismatch == "catalogName" ? "Wrong name" : "原件台账",
+                }),
+        };
+        var controller = new WorkspaceTableRequestController(new TableWorkspaceService(tables),
+            new FakeDatabasePicker("db"), sink, () => gateway, NoDatabaseOpenRoute.Instance);
+
+        await controller.DispatchAsync(new RoutedWebRequest(
+            DocumentLedgerRequest, "unconfirmed-ledger", JsonElement.Parse(DocumentLedgerPayload), ""));
+
+        var failure = sink.Replies.Single();
+        Assert.AreEqual("operation.failed", failure.Type);
+        Assert.AreEqual("unconfirmed-ledger", failure.RequestId);
+        Assert.AreEqual("SCHEMA_APPLY_FAILED", JsonSerializer.SerializeToElement(failure.Payload).GetProperty("code").GetString());
+    }
+
     [TestMethod]
     public async Task DeleteTableUsesAuthorityRevisionBeforePublishingTheNewCatalog()
     {
@@ -269,6 +406,7 @@ public sealed class WorkspaceTableRequestControllerTests
 
     [TestMethod]
     [DataRow("tableAdmin.createRequested")]
+    [DataRow(DocumentLedgerRequest)]
     [DataRow("tableAdmin.deleteRequested")]
     public async Task TableAdminRejectsAStaleEpochBeforeLookingUpTheGateway(string type)
     {
@@ -280,9 +418,13 @@ public sealed class WorkspaceTableRequestControllerTests
             var controller = new WorkspaceTableRequestController(new TableWorkspaceService(new FakeTableRpcGateway()),
                 new FakeDatabasePicker("db"), sink, () => { lookups++; return null; },
                 NoDatabaseOpenRoute.Instance, sessionEnvelopeFilter: filter);
-            await controller.DispatchAsync(new RoutedWebRequest(type, "stale-catalog",
-                JsonSerializer.SerializeToElement(type == "tableAdmin.createRequested"
-                    ? (object)new { displayName = "Orders" } : new { collection = "tbl_orders" }), "",
+            JsonElement payload = type switch
+            {
+                DocumentLedgerRequest => JsonElement.Parse(DocumentLedgerPayload),
+                "tableAdmin.createRequested" => JsonSerializer.SerializeToElement(new { displayName = "Orders" }),
+                _ => JsonSerializer.SerializeToElement(new { collection = "tbl_orders" }),
+            };
+            await controller.DispatchAsync(new RoutedWebRequest(type, "stale-catalog", payload, "",
                 new WorkspaceWireScope
                 {
                     Scope = "workspace", WorkspaceId = manager.Current.WorkspaceId!.Value,
@@ -603,6 +745,8 @@ public sealed class WorkspaceTableRequestControllerTests
             "history.previewRestoreRequested",
             "history.applyRestoreRequested",
             "tableAdmin.createRequested",
+            DocumentLedgerRequest,
+            "tableAdmin.duplicateRequested",
             "tableAdmin.deleteRequested",
         })
         {
@@ -635,6 +779,8 @@ public sealed class WorkspaceTableRequestControllerTests
 
         /// <summary>When set, schema.table.create answers with this product error code.</summary>
         internal string? CreateTableProductError { get; set; }
+        internal string? CreateTableReceiptDisplayName { get; set; }
+        internal string? CreateTableReceiptOperationId { get; set; }
         internal (string Method, int Code)? Failure { get; set; }
 
         public Task<JsonElement?> ReadAsync(CancellationToken cancellationToken)
@@ -656,9 +802,9 @@ public sealed class WorkspaceTableRequestControllerTests
                 "schema.table.create" => JsonSerializer.SerializeToElement(new
                 {
                     contract = "vibetable.schema.v2",
-                    operationId = parameters.GetProperty("operationId").GetString(),
+                    operationId = CreateTableReceiptOperationId ?? parameters.GetProperty("operationId").GetString(),
                     tableId = "tbl_created",
-                    displayName = parameters.GetProperty("displayName").GetString(),
+                    displayName = CreateTableReceiptDisplayName ?? parameters.GetProperty("displayName").GetString(),
                     schemaRevision = "schema_0001",
                 }),
                 "schema.getTable" => JsonSerializer.SerializeToElement(new

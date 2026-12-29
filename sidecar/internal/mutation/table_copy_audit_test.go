@@ -97,7 +97,7 @@ func TestCopiedRowAuditNormalizesHostAndRejectsUnavailableBindings(t *testing.T)
 				before[name] = count
 			}
 			err = app.RunInTransaction(func(tx core.App) error {
-				return mutation.AuditCopiedRows(ctx, tx, tableID, "unavailable-copy", actor, time.Now())
+				return mutation.AuditInitialRows(ctx, tx, tableID, "table-copy:unavailable-copy", "unavailable-copy", actor, time.Now())
 			})
 			if err == nil || (scenario == "missing-table" && !errors.Is(err, schemaexecution.ErrTableNotFound)) {
 				t.Fatalf("unavailable binding error=%v", err)

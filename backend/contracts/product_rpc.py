@@ -229,6 +229,7 @@ PRODUCT_RPC_REGISTRY: dict[str, type[ProductParams]] = {
             "sourceTableId",
             "copyRecords",
             "copyViews",
+            "documentSource",
         ),
         required=("displayName", "operationId", "actor"),
         field_types={
@@ -238,6 +239,7 @@ PRODUCT_RPC_REGISTRY: dict[str, type[ProductParams]] = {
             "sourceTableId": (str,),
             "copyRecords": (bool,),
             "copyViews": (bool,),
+            "documentSource": (dict,),
         },
     ),
     "schema.delete": _closed_params(

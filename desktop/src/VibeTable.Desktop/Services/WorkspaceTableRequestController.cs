@@ -131,6 +131,7 @@ public sealed class WorkspaceTableRequestController
             "history.previewRestoreRequested" or
             "history.applyRestoreRequested" or
             "tableAdmin.createRequested" or
+            "tableAdmin.createFromDocumentsRequested" or
             "tableAdmin.duplicateRequested" or
             "tableAdmin.deleteRequested";
 
@@ -173,8 +174,8 @@ public sealed class WorkspaceTableRequestController
             "history.queryRequested" => QueryHistoryAsync(request),
             "history.previewRestoreRequested" => PreviewRestoreAsync(request),
             "history.applyRestoreRequested" => ApplyRestoreAsync(request),
-            "tableAdmin.createRequested" => CreateTableAsync(request),
-            "tableAdmin.duplicateRequested" => CreateTableAsync(request),
+            "tableAdmin.createRequested" or "tableAdmin.createFromDocumentsRequested"
+                or "tableAdmin.duplicateRequested" => CreateTableAsync(request),
             "tableAdmin.deleteRequested" => DeleteTableAsync(request),
             _ => RejectUnknownAsync(request),
         };
@@ -688,8 +689,17 @@ public sealed class WorkspaceTableRequestController
     private async Task CreateTableAsync(RoutedWebRequest request)
     {
         bool duplicate = request.Type == "tableAdmin.duplicateRequested";
+        bool fromDocuments = request.Type == "tableAdmin.createFromDocumentsRequested";
         if (!RequireTableAdminCorrelation(request, "table.create"))
             return;
+        bool hasDocumentSource = TryGetProperty(request.Payload, "documentSource", out JsonElement documentSource);
+        if (fromDocuments != hasDocumentSource
+            || (fromDocuments && (!HasExactProperties(request.Payload, "displayName", "documentSource")
+                || !IsDocumentTableSource(documentSource))))
+        {
+            Reject(request, "创建原件台账的请求无效。");
+            return;
+        }
         string? displayName = GetString(request.Payload, "displayName")?.Trim();
         string? sourceTableId = duplicate ? GetString(request.Payload, "collection") : null;
         var copyScope = new Dictionary<string, bool> { ["copyRecords"] = true, ["copyViews"] = true };
@@ -737,10 +747,11 @@ public sealed class WorkspaceTableRequestController
                         _schemaLifecycleTimeout,
                         lifecycleToken,
                         _timeProvider);
+                    string operationId = "table-create-" + Guid.NewGuid().ToString("N");
                     var intent = new Dictionary<string, object>
                     {
                         ["displayName"] = displayName,
-                        ["operationId"] = "table-create-" + Guid.NewGuid().ToString("N"),
+                        ["operationId"] = operationId,
                         ["actor"] = new { id = "desktop-host", kind = "host" },
                     };
                     if (duplicate)
@@ -748,18 +759,18 @@ public sealed class WorkspaceTableRequestController
                         intent["sourceTableId"] = sourceTableId!;
                         foreach (var item in copyScope) intent[item.Key] = item.Value;
                     }
+                    if (fromDocuments) intent["documentSource"] = documentSource;
                     JsonElement applied = await budget.RunAsync(
                         SchemaLifecycleStage.Apply,
                         token => gateway.CreateTableAsync(
                             JsonSerializer.SerializeToElement(intent),
                             token)).ConfigureAwait(false);
-                    if (applied.ValueKind != JsonValueKind.Object
-                        || !applied.TryGetProperty("tableId", out JsonElement tableId)
-                        || tableId.ValueKind != JsonValueKind.String
-                        || string.IsNullOrWhiteSpace(tableId.GetString()))
+                    string? tableId = GetString(applied, "tableId");
+                    if (string.IsNullOrWhiteSpace(tableId)
+                        || (fromDocuments && (GetString(applied, "displayName") != displayName
+                            || GetString(applied, "operationId") != operationId)))
                     {
-                        throw new InvalidOperationException(
-                            "SchemaCore create returned no table identity.");
+                        throw new InvalidOperationException("SchemaCore create returned an invalid receipt.");
                     }
                     // #509: the catalog refresh read, the cache commit, and the
                     // response/broadcast enqueue share one exclusive catalog
@@ -772,10 +783,16 @@ public sealed class WorkspaceTableRequestController
                         SchemaLifecycleStage.Refresh,
                         token => LoadCollectionListAsync(token)).ConfigureAwait(false);
                     budget.Complete(SchemaLifecycleStage.Refresh);
+                    if (fromDocuments && (!summary.Tables.Contains(tableId, StringComparer.Ordinal)
+                        || !summary.DisplayNames.TryGetValue(tableId, out string? catalogName)
+                        || catalogName != displayName))
+                    {
+                        throw new InvalidOperationException("The refreshed catalog does not confirm the created document table.");
+                    }
                     PublishCollectionList(
                         request.RequestId,
                         summary,
-                        createdTableId: tableId.GetString(),
+                        createdTableId: tableId,
                         emitGate: emitGate);
                 }
                 catch (RpcRemoteException exception) when (IsProductError(exception, "schema.table.duplicate_unsupported"))
@@ -784,6 +801,22 @@ public sealed class WorkspaceTableRequestController
                         request,
                         "当前复制范围包含暂不支持的内容，未创建副本。含附件或自动编号的表可取消“复制记录”；查找引用、跨表双向关联、集合公式及记录的文件文档关联暂不支持复制。",
                         "TABLE_DUPLICATE_UNSUPPORTED",
+                        emitGate);
+                }
+                catch (RpcRemoteException exception) when (IsProductError(exception, "schema.table.document_source_changed"))
+                {
+                    PostGuardedLifecycleFailure(
+                        request,
+                        "所选原件或版本已变化，请重新确认后再创建台账。",
+                        "TABLE_DOCUMENT_SOURCE_CHANGED",
+                        emitGate);
+                }
+                catch (RpcRemoteException exception) when (IsProductError(exception, "schema.table.document_pin_unavailable"))
+                {
+                    PostGuardedLifecycleFailure(
+                        request,
+                        "所选原件版本当前无法保留，请核对后重试。",
+                        "TABLE_DOCUMENT_PIN_UNAVAILABLE",
                         emitGate);
                 }
                 catch (RpcRemoteException exception) when (IsProductError(exception, "schema.table.display_name_duplicate"))
@@ -825,6 +858,41 @@ public sealed class WorkspaceTableRequestController
             }
         }
     }
+
+    private static bool IsDocumentTableSource(JsonElement source)
+    {
+        if (!HasExactProperties(source, "language", "items")
+            || GetString(source, "language") is not ("zh-CN" or "en-US")
+            || !source.TryGetProperty("items", out JsonElement items)
+            || items.ValueKind != JsonValueKind.Array
+            || items.GetArrayLength() is < 1 or > 100)
+        {
+            return false;
+        }
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (JsonElement item in items.EnumerateArray())
+        {
+            if (!HasExactProperties(item, "documentId", "expectedRevisionId", "expectedPath", "versionLabel")
+                || GetString(item, "documentId") is not { } documentId
+                || !IsCanonicalUuid(documentId)
+                || !seen.Add(documentId)
+                || !IsCanonicalUuid(GetString(item, "expectedRevisionId"))
+                || GetString(item, "expectedPath") is null
+                || GetString(item, "versionLabel") is null)
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static bool HasExactProperties(JsonElement element, params string[] names)
+        => element.ValueKind == JsonValueKind.Object
+            && element.EnumerateObject().Count() == names.Length
+            && names.All(name => element.TryGetProperty(name, out _));
+
+    private static bool IsCanonicalUuid(string? value)
+        => Guid.TryParseExact(value, "D", out Guid id) && value == id.ToString("D");
 
     private async Task DeleteTableAsync(RoutedWebRequest request)
     {

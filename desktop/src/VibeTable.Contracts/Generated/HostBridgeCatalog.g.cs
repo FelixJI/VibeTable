@@ -108,6 +108,7 @@ public static class HostBridgeCatalog
         "table.queryRequested",
         "table.selected",
         "table.updateCellRequested",
+        "tableAdmin.createFromDocumentsRequested",
         "tableAdmin.createRequested",
         "tableAdmin.deleteRequested",
         "tableAdmin.duplicateRequested",
