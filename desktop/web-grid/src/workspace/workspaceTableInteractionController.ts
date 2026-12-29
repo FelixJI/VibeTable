@@ -9,7 +9,7 @@ import type {
   QuerySnapshot,
 } from "@/contracts";
 import type { ClipboardFailureReason } from "@/contracts/clipboardContracts";
-import { type GridEditCell, ROW_NUMBER_FIELD, startCellEdit } from "@/grid/createGrid";
+import { ROW_NUMBER_FIELD } from "@/grid/createGrid";
 import { classifyClipboard, encodeClipboardTsv, mapCellsToColumns, parseClipboard, PASTE_CELL_LIMIT } from "@/grid/clipboardParser";
 import { clipboardFailureReason, isClipboardStaleFailure } from "@/services/clipboardService";
 import { isGridTextInteractionActive } from "@/composables/useKeyboard";
@@ -50,7 +50,7 @@ interface TabulatorRangeLike {
       getCell(field: string): unknown;
     }>;
     getColumns(): Array<{ getField(): string }>;
-    getCells(): GridEditCell[][];
+    getCells(): Array<Array<{ edit(): void; getElement?(): HTMLElement }>>;
     remove(): void;
     setBounds(start: unknown, end: unknown): void;
   }>;
@@ -121,10 +121,9 @@ export function createTabulatorInteractionAdapter(
     },
     editActiveCell() {
       const cell = rangeGrid()?.getRanges().at(-1)?.getCells()[0]?.[0];
-      if (!cell) return;
-      const checkbox = cell.getElement().querySelector<HTMLInputElement>("input.vt-cell-checkbox");
+      const checkbox = cell?.getElement?.().querySelector<HTMLInputElement>("input.vt-cell-checkbox");
       if (checkbox) checkbox.click();
-      else startCellEdit(cell);
+      else cell?.edit();
     },
   };
 }

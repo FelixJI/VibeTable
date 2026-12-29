@@ -152,12 +152,38 @@ it("keeps a selected read-only cell out of keyboard editing", async () => {
   await vi.waitFor(() => expect(change).toHaveBeenLastCalledWith({ rowKeys: ["lease-b"], fields: ["notes"] }));
   expect(() => selection.editActiveCell()).not.toThrow();
   const holder = host.querySelector<HTMLElement>(".tabulator-tableholder")!;
-  for (const key of ["a", "Process"]) {
-    holder.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+  for (const key of ["a", "Process", "Enter"]) {
+    const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true });
+    holder.dispatchEvent(event);
+    if (key === "Enter") expect(event.defaultPrevented).toBe(true);
   }
   await flushPromises();
   expect(host.querySelector(".tabulator-editing")).toBeNull();
   expect(selection.readActiveRange()?.fields).toEqual(["notes"]);
+});
+
+it.each(["title", "notes"])("Enter respects the starting cell of a range extended from %s", async start => {
+  const { host, change } = await mountLeases(leases, undefined, true);
+  const point = (field: string, shiftKey: boolean) => {
+    const cell = host.querySelectorAll<HTMLElement>(`.tabulator-cell[tabulator-field="${field}"]`)[1]!;
+    for (const type of ["pointerdown", "mousedown", "mouseup", "click"]) {
+      cell.dispatchEvent(new MouseEvent(type, { bubbles: true, shiftKey }));
+    }
+  };
+  point(start, false);
+  await vi.waitFor(() => expect(change).toHaveBeenLastCalledWith({ rowKeys: ["lease-b"], fields: [start] }));
+  point(start === "title" ? "notes" : "title", true);
+  await vi.waitFor(() => expect(change).toHaveBeenLastCalledWith({ rowKeys: ["lease-b"], fields: ["title", "notes"] }));
+  const holder = host.querySelector<HTMLElement>(".tabulator-tableholder")!;
+  holder.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+  await flushPromises();
+  const editing = host.querySelector(".tabulator-cell.tabulator-editing");
+  if (start === "title") {
+    expect(editing?.getAttribute("tabulator-field")).toBe("title");
+    expect(editing?.querySelector("input")?.value).toBe(entry.title);
+  } else {
+    expect(editing).toBeNull();
+  }
 });
 
 it.each(["Enter", "a", "Process"])("starts editing with %s only after choosing a cell", async key => {

@@ -295,10 +295,12 @@ async function mountImportsPage(record: {
   return { wrapper, rotate };
 }
 
-vi.mock("@/grid/createGrid", async (importOriginal) => ({
-  ...await importOriginal<typeof import("@/grid/createGrid")>(),
+vi.mock("@/grid/createGrid", () => ({
   createGrid: () => mockTabulatorRef.current,
   buildTabulatorColumns: () => [],
+  ROW_NUMBER_FIELD: "__vt_row_number",
+  // GridHost 挂载时订阅该常量事件（Grid Owner 的表头筛选面板）；仅提供事件名。
+  HEADER_MENU_EVENT: "vt-header-menu",
 }));
 
 let testPinia: Pinia;
@@ -10348,11 +10350,7 @@ describe("WorkspaceView", () => {
       mockTabulatorRef.current.getRanges = () => [{
         getRows: () => [{ getData: () => data }],
         getColumns: () => [{ getField: () => "title" }],
-        getCells: () => [[{
-          getElement: () => element,
-          getColumn: () => ({ getDefinition: () => ({ editor: "input" }) }),
-          edit,
-        }]],
+        getCells: () => [[{ getElement: () => element, edit }]],
       }];
 
       fireKey("Delete");
