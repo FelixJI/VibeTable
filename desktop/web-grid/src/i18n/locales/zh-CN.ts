@@ -1409,6 +1409,7 @@ export const messages: Record<string, string> = {
   "grid.cell.openAttachment": "打开“{column}”附件，按 Enter 或空格键",
   "grid.cell.editJson": "编辑“{column}”结构化值，按 Enter 或空格键",
   "grid.cell.editRelation": "编辑“{column}”关系，按 Enter 或空格键",
+  "grid.cell.whitespace": "{count} 个空白字符",
   "grid.relation.invalid": "关系无效",
   "grid.relation.readOnly": "只读关系",
   "grid.attachment.fallbackName": "附件",

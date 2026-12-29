@@ -1409,6 +1409,7 @@ export const messages: Record<string, string> = {
   "grid.cell.openAttachment": "Open {column} attachments; press Enter or Space",
   "grid.cell.editJson": "Edit the structured value in {column}; press Enter or Space",
   "grid.cell.editRelation": "Edit the {column} relation; press Enter or Space",
+  "grid.cell.whitespace": "Whitespace ({count})",
   "grid.relation.invalid": "Invalid relation",
   "grid.relation.readOnly": "Read-only relation",
   "grid.attachment.fallbackName": "Attachment",

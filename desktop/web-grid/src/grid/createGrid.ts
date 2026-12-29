@@ -39,7 +39,7 @@ import type { CalendarDateEditor } from "./calendarDateEditor";
 import { isRowIdColumn } from "./gridState";
 import { lookupFormatter, relationFormatter } from "./relationLookupRenderer";
 import { formatFormulaDisplayValue, formulaStateLabel } from "./computedValueDisplay";
-import { formatFieldDisplay, enumDisplayParts, progressDisplay } from "./commonFieldDisplay";
+import { boundedText, formatFieldDisplay, enumDisplayParts, progressDisplay } from "./commonFieldDisplay";
 import { getLocale, t } from "@/i18n";
 import { gridStateNumberText, unavailableJsonCell } from "@/contracts/gridStateJson";
 
@@ -558,10 +558,38 @@ function checkboxFormatter(column: ColumnSchema): GridCellFormatter {
   };
 }
 
+/** Keep ordinary identifiers legible without changing the value used for edits or copy. */
+function plainTextCell(raw: string): HTMLElement {
+  const element = document.createElement("span");
+  element.className = "vt-cell-plain";
+  const summary = boundedText(raw);
+  element.title = summary;
+  const text = summary.replace(/\r\n|[\r\n\u2028\u2029]/gu, "↵");
+  let start = 0;
+  for (const gap of text.matchAll(/\s+/gu)) {
+    const end = gap.index + gap[0].length;
+    if (gap[0] === " " && gap.index > 0 && end < text.length) continue;
+    if (gap.index > start) element.append(text.slice(start, gap.index));
+    const mark = document.createElement("span");
+    mark.className = "vt-cell-whitespace";
+    mark.title = t("grid.cell.whitespace", { count: gap[0].length });
+    mark.setAttribute("role", "img");
+    mark.setAttribute("aria-label", mark.title);
+    mark.style.backgroundSize = `calc(100% / ${gap[0].length}) 100%`;
+    mark.textContent = gap[0];
+    element.append(mark);
+    start = end;
+  }
+  if (start < text.length) element.append(text.slice(start));
+  return element;
+}
+
 /** Render the shared display text and safe enum/progress decorations without writing values. */
 function commonFieldFormatter(column: ColumnSchema): GridCellFormatter {
   return (cell) => {
     const raw = cell.getValue();
+    if (column.dataType === "text" && (!column.display || column.display.kind === "text")
+      && typeof raw === "string" && raw !== "") return plainTextCell(raw);
     const element = document.createElement("span");
     element.textContent = formatFieldDisplay(raw, column, getLocale());
     if (column.dataType === "boolean" && column.display?.kind === "bool"

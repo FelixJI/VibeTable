@@ -30,8 +30,13 @@ export function textSummary(value: unknown, rich = false): string {
   if (rich) text = text.replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1\s*>/giu, " ")
     .replace(/<[^>]*>/gu, " ").replace(/&nbsp;/gu, " ").replace(/&lt;/gu, "<")
     .replace(/&gt;/gu, ">").replace(/&amp;/gu, "&");
-  text = text.replace(/\s+/gu, " ").trim();
-  return text.length > 240 ? `${text.slice(0, 239)}…` : text;
+  return boundedText(text.replace(/\s+/gu, " ").trim());
+}
+
+/** Clip only the rendered summary and avoid splitting a UTF-16 surrogate pair. */
+export function boundedText(text: string): string {
+  if (text.length <= 240) return text;
+  return text.slice(0, 239).replace(/[\uD800-\uDBFF]$/u, "") + "…";
 }
 
 const dateTimeFormats = new Map<string, Intl.DateTimeFormat>();

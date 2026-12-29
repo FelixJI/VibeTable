@@ -1174,6 +1174,14 @@ function onGridKeyDown(event: KeyboardEvent): void {
   cursor: pointer;
 }
 
+.grid-host :deep(.vt-cell-plain) {
+  white-space: pre;
+  tab-size: 4;
+}
+.grid-host :deep(.vt-cell-whitespace) {
+  background-color: color-mix(in srgb, var(--vt-color-primary-500) 9%, transparent);
+  background-image: radial-gradient(circle, var(--vt-fg-accent) 0.85px, transparent 1.15px);
+}
 .grid-host :deep(.vt-relation-more),
 .grid-host :deep(.vt-cell-empty),
 .grid-host :deep(.vt-lookup-mark) { color: var(--vt-fg-muted); }
