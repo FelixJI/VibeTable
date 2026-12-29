@@ -38,8 +38,10 @@ function description(): string {
   return element("dialog").textContent ?? "";
 }
 
-function enter(isComposing = false): void {
-  input().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", isComposing, bubbles: true }));
+function enter(options: KeyboardEventInit = {}): KeyboardEvent {
+  const event = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true, ...options });
+  input().dispatchEvent(event);
+  return event;
 }
 
 async function type(value: string): Promise<void> {
@@ -133,9 +135,11 @@ describe("DocumentLedgerDialog", () => {
     await type("表".repeat(126) + "📄");
     expect(disabled("confirm")).toBe(false);
     await type("  contract ledger  ");
-    enter(true);
+    expect(enter({ isComposing: true }).defaultPrevented).toBe(false);
+    expect(enter({ repeat: true }).defaultPrevented).toBe(true);
     expect(wrapper.emitted("confirm")).toBeUndefined();
-    enter();
+    // If focus returns immediately, the same Enter would click the opener.
+    expect(enter().defaultPrevented).toBe(true);
     element("confirm").click();
     expect(wrapper.emitted("confirm")).toEqual([["contract ledger"]]);
   });

@@ -47,7 +47,10 @@ async function confirm(): Promise<void> {
 }
 
 function onEnter(event: KeyboardEvent): void {
-  if (!event.isComposing && event.keyCode !== 229) void confirm();
+  if (event.isComposing || event.keyCode === 229) return;
+  // The opening button may regain focus before Enter's default click.
+  event.preventDefault();
+  if (!event.repeat) void confirm();
 }
 
 function close(): void {
