@@ -1005,14 +1005,18 @@ function activeEditableCell(grid: TabulatorFull): EditableCellComponent | null {
   return cell && typeof cell.edit === "function" ? cell : null;
 }
 
+export function isGridKeyTarget(grid: HTMLElement | null, target: EventTarget | null): boolean {
+  if (!grid || !(target instanceof HTMLElement) || target !== grid.ownerDocument.activeElement) return false;
+  // Tabulator focuses its holder for ranges and the cell for keyboard navigation.
+  // The header, menu and other controls in this same component own their keys.
+  return target === grid || (grid.contains(target)
+    && target.matches(".tabulator-tableholder, .tabulator-tableholder .tabulator-cell:not(.tabulator-editing)"));
+}
+
 function bindTypeToStartEdit(grid: TabulatorFull, element: HTMLElement, canTypeToEdit?: () => boolean): void {
   const onKeyDown = (event: KeyboardEvent): void => {
     if (!shouldStartCellEditOnKey(event) || (canTypeToEdit && !canTypeToEdit())) return;
-    const target = event.target;
-    if (target instanceof HTMLElement
-      && (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName))) {
-      return;
-    }
+    if (!isGridKeyTarget(element, event.target)) return;
     const cell = activeEditableCell(grid);
     if (!cell) return;
     // 不传 force：Tabulator 的 edit(force) 会绕过 editable 回调

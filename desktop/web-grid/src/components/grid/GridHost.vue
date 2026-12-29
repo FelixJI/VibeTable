@@ -22,7 +22,7 @@ import { useTabulator } from "@/composables/useTabulator";
 import type { CellEditedHandler, CellValidationErrorHandler } from "@/grid/createGrid";
 import type { ColumnSchema, LookupSourcePageIntent, LookupValueProvenance, NormalizedRelationDescriptor } from "@/contracts";
 import type { FilterExpression, GroupCondition, SortCondition } from "@/contracts";
-import { HEADER_MENU_EVENT, ROW_NUMBER_FIELD } from "@/grid/createGrid";
+import { HEADER_MENU_EVENT, ROW_NUMBER_FIELD, isGridKeyTarget } from "@/grid/createGrid";
 import {
   canEditHeaderValueFilter,
   headerMenuOptionsFromPage,
@@ -428,6 +428,7 @@ function clearCellSelection(): void {
 }
 
 defineExpose({
+  isGridKeyTarget: (target: EventTarget | null) => isGridKeyTarget(gridEl.value, target),
   renderedGrid, markLocatedRow, clearLocatedRow, clearCellSelection, preserveSelection, onSelectAll,
   userCellRangeToken: currentRangeToken, headerMenuOpen,
 });

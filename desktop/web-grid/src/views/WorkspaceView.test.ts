@@ -27,6 +27,7 @@ import { useWorkspaceStore } from "@/stores/workspaceStore";
 import { useWorkspaceSessionStore } from "@/stores/workspaceSessionStore";
 import { usePasteStore } from "@/stores/pasteStore";
 import { useHistoryStore } from "@/stores/historyStore";
+import { useKeyboardStore } from "@/stores/keyboardStore";
 import { useTableStore } from "@/stores/tableStore";
 import { useRelationLookupStore } from "@/stores/relationLookupStore";
 import { useRevisionHistoryStore } from "@/stores/revisionHistoryStore";
@@ -295,12 +296,10 @@ async function mountImportsPage(record: {
   return { wrapper, rotate };
 }
 
-vi.mock("@/grid/createGrid", () => ({
+vi.mock("@/grid/createGrid", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@/grid/createGrid")>(),
   createGrid: () => mockTabulatorRef.current,
   buildTabulatorColumns: () => [],
-  ROW_NUMBER_FIELD: "__vt_row_number",
-  // GridHost 挂载时订阅该常量事件（Grid Owner 的表头筛选面板）；仅提供事件名。
-  HEADER_MENU_EVENT: "vt-header-menu",
 }));
 
 let testPinia: Pinia;
@@ -5073,16 +5072,28 @@ describe("WorkspaceView", () => {
   // -------------------------------------------------------------------------
 
   /**
-   * Dispatch a keydown for a single key + modifier set on document (the same
-   * surface useKeyboard listens on). Mirrors the helper in useKeyboard.test.ts.
+   * Dispatch from the focused control so the document listener sees the same target as in WebView2.
    */
-  function fireKey(key: string, init: KeyboardEventInit = {}): void {
-    document.dispatchEvent(
-      new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...init }),
-    );
+  function fireKey(key: string, init: KeyboardEventInit = {}): KeyboardEvent {
+    const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...init });
+    (document.activeElement ?? document).dispatchEvent(event);
+    return event;
   }
 
-  function startCellSelection(): void {
+  function focusGridBody(): HTMLElement {
+    const mount = document.querySelector(".tabulator-mount")!;
+    let holder = mount.querySelector<HTMLElement>(".tabulator-tableholder");
+    if (!holder) {
+      holder = document.createElement("div");
+      holder.className = "tabulator-tableholder";
+      holder.tabIndex = 0;
+      mount.append(holder);
+    }
+    holder.focus();
+    return holder;
+  }
+
+  function startCellSelection(): HTMLElement {
     const cell = document.createElement("div");
     cell.className = "tabulator-cell";
     document.querySelector(".tabulator-mount")!.append(cell);
@@ -5090,9 +5101,11 @@ describe("WorkspaceView", () => {
       cell.dispatchEvent(new MouseEvent(event, { bubbles: true }));
     }
     cell.remove();
+    return focusGridBody();
   }
 
-  it("Delete shortcut with an active range posts table.deleteRowsRequested (no confirm dialog)", async () => {
+  async function selectTwoUsers() {
+    const element = document.createElement("div");
     const digestA = `sha256:${"a".repeat(64)}`;
     const digestB = `sha256:${"b".repeat(64)}`;
     const { bridge, posted } = makeRecordingBridge();
@@ -5101,11 +5114,12 @@ describe("WorkspaceView", () => {
     const tableStore = useTableStore();
     const ui = useUiStore();
     ui.navigate("tables");
+    workspace.setOpened([{ collection: "users" }], { users: "Users" });
     workspace.selectTable("users");
     // Seed a page so useTabulator's init watch fires and the mocked Tabulator
     // instance (with our getRanges stub) is instantiated + provided.
     tableStore.beginLoad();
-    tableStore.appendPage({
+    tableStore.setDatasetReady({
       table: "users",
       columns: [{ name: "name", title: "Name", dataType: "text", editable: true, nullable: true }],
       rows: [
@@ -5128,6 +5142,7 @@ describe("WorkspaceView", () => {
       destroy: vi.fn(),
       getRanges: () => [
         {
+          getCells: () => [[{ getElement: () => element }]],
           getRows: () => [
             { getData: () => ({ rowKey: 7, name: "a", __vibetableDigest: digestA }) },
             { getData: () => ({ rowKey: 11, name: "b", __vibetableDigest: digestB }) },
@@ -5140,7 +5155,56 @@ describe("WorkspaceView", () => {
     mountView();
     await flushPromises();
 
-    startCellSelection();
+    const holder = startCellSelection();
+    await flushPromises();
+    return { posted, digestA, digestB, holder, element };
+  }
+
+  it.each(["Delete", "Backspace"])("keeps selected records when %s belongs to navigation or a toolbar", async key => {
+    const { posted, holder } = await selectTwoUsers();
+    const sidebar = document.querySelector('[data-testid="sidebar-table-name"]')!.closest("button")!;
+    const copy = document.querySelector<HTMLButtonElement>('[data-testid="grid-menu-copy"]')!;
+    const addField = document.querySelector<HTMLButtonElement>('[data-testid="grid-add-field"]')!;
+    for (const button of [sidebar, copy, addField]) {
+      button.focus();
+      expect(document.activeElement).toBe(button);
+      const event = fireKey(key);
+      await flushPromises();
+      expect.soft(event.defaultPrevented).toBe(false);
+      expect.soft(posted.some(p => p.type === "table.deleteRowsRequested")).toBe(false);
+    }
+    holder.focus();
+    fireKey(key);
+    await flushPromises();
+    expect(posted.filter(p => p.type === "table.deleteRowsRequested")).toHaveLength(1);
+  });
+
+  it("does not toggle a previous checkbox or redirect range shortcuts from the sidebar", async () => {
+    const { posted, holder, element } = await selectTwoUsers();
+    const checkbox = document.createElement("input");
+    checkbox.type = "checkbox";
+    checkbox.className = "vt-cell-checkbox";
+    element.append(checkbox);
+    const sidebar = document.querySelector('[data-testid="sidebar-table-name"]')!.closest("button")!;
+    sidebar.focus();
+    expect(document.activeElement).toBe(sidebar);
+
+    for (const key of ["F2", "c", "v", "a"]) {
+      const event = fireKey(key, { ctrlKey: key !== "F2" });
+      expect.soft(event.defaultPrevented).toBe(false);
+    }
+    await flushPromises();
+    expect.soft(checkbox.checked).toBe(false);
+    expect.soft(posted.some(p => p.type.startsWith("clipboard."))).toBe(false);
+    expect.soft(useKeyboardStore().lastFired).toBeNull();
+
+    holder.focus();
+    fireKey("F2");
+    expect(checkbox.checked).toBe(true);
+  });
+
+  it("Delete shortcut with an active range posts table.deleteRowsRequested (no confirm dialog)", async () => {
+    const { posted, digestA, digestB } = await selectTwoUsers();
     fireKey("Delete");
     await flushPromises();
 
@@ -5169,7 +5233,7 @@ describe("WorkspaceView", () => {
     // Default mock has getRanges -> []; no range active.
     mountView();
     await flushPromises();
-
+    focusGridBody();
     fireKey("Delete");
     await flushPromises();
 
@@ -10366,6 +10430,7 @@ describe("WorkspaceView", () => {
         getCells: () => [[{ getElement: () => element, edit }]],
       }];
 
+      focusGridBody();
       fireKey("Delete");
       fireKey("Backspace");
       fireKey("F2");
@@ -10422,6 +10487,7 @@ describe("WorkspaceView", () => {
         expect.soft(wrapper.get(`[data-testid="grid-menu-${action}"]`).attributes("disabled")).toBeDefined();
       }
       await wrapper.get('[data-testid="vt-header-menu-backdrop"]').trigger("click");
+      focusGridBody();
       fireKey("F2");
       expect(edit).toHaveBeenCalledTimes(1);
     });
