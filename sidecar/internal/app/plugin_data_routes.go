@@ -1,6 +1,7 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -51,6 +52,17 @@ type pluginQueryRequest struct {
 	Sorts      []query.SortCondition    `json:"sorts,omitempty"`
 	PageSize   *int                     `json:"pageSize,omitempty"`
 }
+
+// A cursor carries the same filters as the original request. Preserve numeric
+// literals, including nested lists, exactly as query.TableQuery decodes them.
+func (r *pluginQueryRequest) UnmarshalJSON(raw []byte) error {
+	type wire pluginQueryRequest
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	decoder.UseNumber()
+	return decoder.Decode((*wire)(r))
+}
+
 type pluginComputedRevision struct {
 	Definition int    `json:"definition"`
 	Watermark  string `json:"watermark"`
@@ -368,19 +380,21 @@ func (s *pluginQuerySource) DescribeSelectionTable(ctx context.Context, app core
 			return d, schema, err
 		}
 	}
-	q := query.TableQuery{Limit: 100, Filters: s.request.Filters, Sorts: append([]query.SortCondition(nil), s.request.Sorts...)}
+	// Each description maps field IDs to physical names in place. Copy the
+	// filter tree without a JSON round trip that changes the value types.
+	q := query.TableQuery{
+		Limit:   100,
+		Filters: append([]query.FilterExpression(nil), s.request.Filters...),
+		Sorts:   append([]query.SortCondition(nil), s.request.Sorts...),
+	}
 	if s.request.PageSize != nil {
 		q.Limit = *s.request.PageSize
-	}
-	raw, _ := json.Marshal(q.Filters)
-	q.Filters = nil
-	if json.Unmarshal(raw, &q.Filters) != nil {
-		return d, schema, pluginDataError("plugin_capability_invalid")
 	}
 	var walk func([]query.FilterExpression) error
 	walk = func(filters []query.FilterExpression) error {
 		for i := range filters {
 			f := &filters[i]
+			f.Filters = append([]query.FilterExpression(nil), f.Filters...)
 			if len(f.Filters) > 0 {
 				if err := walk(f.Filters); err != nil {
 					return err

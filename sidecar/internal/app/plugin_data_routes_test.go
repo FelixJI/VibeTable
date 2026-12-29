@@ -233,6 +233,50 @@ func TestPluginDataOrdinaryReadsPreserveProjectionAndPagination(t *testing.T) {
 		}
 	}
 
+	// Even small exports can need a cursor when the projected rows are wide.
+	// A resumed numeric filter must match its original JSON, including arrays.
+	t.Run("numeric filter continuation", func(t *testing.T) {
+		limit := 2
+		for _, op := range []string{"query", "exportQuery"} {
+			request := pluginQueryRequest{
+				Contract: "vibetable.plugin-query.v2", Collection: table.TableID, Fields: []string{"id"}, PageSize: &limit,
+				Filters: []query.FilterExpression{{
+					Filters: []query.FilterExpression{
+						{Field: number.Identity.FieldID, Operator: query.OperatorGreaterEq, Value: 1},
+						{Field: number.Identity.FieldID, Operator: query.OperatorIn, Value: []any{0, 1, 1.5}},
+					},
+				}},
+			}
+			first, err := call(op, request, "", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cursor := first["nextCursor"].(*string)
+			if cursor == nil || first["filteredRows"] != int64(3) || len(first["items"].([]any)) != limit {
+				t.Fatalf("%s: expected 2 of 3 records, got %#v", op, first)
+			}
+			deps := first["dependencies"].(map[string]pluginComputedRevision)
+			last, err := call(op, request, *cursor, deps)
+			if err != nil {
+				t.Fatalf("%s: same numeric filters rejected on continuation: %v", op, err)
+			}
+			items := append(first["items"].([]any), last["items"].([]any)...)
+			if len(items) != 3 || last["nextCursor"].(*string) != nil {
+				t.Fatalf("%s: unexpected continuation %#v", op, last)
+			}
+			for i, item := range items {
+				if item.(map[string]any)["id"] != fmt.Sprintf("article%08d", i+3) {
+					t.Fatalf("%s: missing or reordered numeric match: %v", op, items)
+				}
+			}
+			// A float64 round trip would silently turn this distinct literal into 1.
+			request.Filters[0].Filters[0].Value = json.Number("1.00000000000000001")
+			if page, err := call(op, request, *cursor, deps); page != nil || surfaceErrorCode(t, err) != "plugin_cursor_invalid" {
+				t.Fatalf("%s: changed filter accepted: %v %v", op, page, err)
+			}
+		}
+	})
+
 	// The narrowed plugin descriptor must strip every relation label source
 	// (raw-ID projection is asserted by the pagination loop above, target
 	// data exclusion by the metadata scan above).
