@@ -53,7 +53,7 @@ describe("GridHost history selection", () => {
       restore=options?.onPresentationRestore;
       return {
         tabulator: ref(null), dataApplying: ref(false), renderedGrid: computed(() => null),
-        clearHeaderFilterForMenu: vi.fn(), preserveSelection: update => update(), syncUserRange: vi.fn(), clearUserRange: vi.fn(),
+        clearHeaderFilterForMenu: vi.fn(), preserveSelection: update => update(), syncUserRange: vi.fn(), clearUserRange: vi.fn(), currentRangeToken: () => null,
       };
     });
     useTableStore().setDatasetReady({table:"empty",columns:[],rows:[],offset:0,limit:100,totalRows:0,mode:"remote"});
@@ -363,7 +363,7 @@ describe("GridHost history selection", () => {
     });
     const runtime = vi.spyOn(tabulatorRuntime, "useTabulator").mockReturnValue({
       tabulator: ref(null), dataApplying: ref(false), renderedGrid: computed(() => null),
-      clearHeaderFilterForMenu: vi.fn(), preserveSelection: update => update(), syncUserRange: vi.fn(), clearUserRange: vi.fn(),
+      clearHeaderFilterForMenu: vi.fn(), preserveSelection: update => update(), syncUserRange: vi.fn(), clearUserRange: vi.fn(), currentRangeToken: () => null,
     });
     const wrapper = mount(GridHost, {
       global: { provide: { [TABULATOR_INJECTION_KEY as symbol]: ref({ getRows: () => rows }) } },

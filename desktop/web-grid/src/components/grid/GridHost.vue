@@ -311,6 +311,7 @@ onBeforeUnmount(() => {
 let locatedRowKey: string | number | null = null;
 const {
   tabulator: activeGrid, dataApplying, renderedGrid, clearHeaderFilterForMenu, preserveSelection, syncUserRange, clearUserRange,
+  currentRangeToken,
 } = useTabulator(gridEl, {
   suspendRows: () => !!props.suspendRows,
   onRowsRendered: grid => {
@@ -404,7 +405,10 @@ function clearCellSelection(): void {
   clearSelectionIndicators();
 }
 
-defineExpose({ renderedGrid, markLocatedRow, clearLocatedRow, clearCellSelection, preserveSelection, onSelectAll });
+defineExpose({
+  renderedGrid, markLocatedRow, clearLocatedRow, clearCellSelection, preserveSelection, onSelectAll,
+  userCellRangeToken: currentRangeToken,
+});
 
 interface LocatedCell {
   rowKey: string | number;
@@ -699,7 +703,7 @@ function onGridKeyDown(event: KeyboardEvent): void {
     @keydown.capture="onGridKeyDown"
   >
     <LookupGroupPanel />
-    <div class="grid-host">
+    <div class="grid-host" :class="{ 'grid-host--unselected': !currentRangeToken() }">
       <div ref="gridEl" class="tabulator-mount"></div>
       <button v-if="store.datasetReady" class="grid-add-field" title="新增字段" aria-label="新增字段" data-testid="grid-add-field" @click="emit('createField')">
         <Plus :size="16" />
@@ -975,6 +979,10 @@ function onGridKeyDown(event: KeyboardEvent): void {
   padding: 40px 24px;
   font-size: var(--vt-font-body);
   font-weight: 500;
+}
+.grid-host--unselected :deep(.tabulator-range-overlay) {
+  /* Keep the keyboard anchor in place without painting it as a selection. */
+  opacity: 0;
 }
 .grid-host :deep(.tabulator-range-overlay),
 .grid-host :deep(.tabulator-range) {

@@ -680,16 +680,20 @@ const canExecuteGridCommand = (command: "refresh" | "grid" = "grid"): boolean =>
     || (workspaceSession.hasOpenWorkspace && !workspaceSession.isTransitioning))
   && !isForegroundOverlayOpen();
 
+const hasUserCellRange = computed(() => !!gridHost.value?.userCellRangeToken());
+
 const captureClipboardScope = (): ClipboardCommandScope => ({
   workspaceId: workspaceSession.activeWorkspaceId,
   sessionEpoch: workspaceSession.sessionEpoch,
   tableId: workspace.currentTable,
   generation: clipboardGeneration,
+  rangeToken: gridHost.value?.userCellRangeToken() ?? null,
 });
 
 const isClipboardScopeCurrent = (scope: ClipboardCommandScope): boolean =>
   clipboardCommandsAlive
   && clipboardGeneration === scope.generation
+  && scope.rangeToken !== null && scope.rangeToken === gridHost.value?.userCellRangeToken()
   && workspaceSession.activeWorkspaceId === scope.workspaceId
   && workspaceSession.sessionEpoch === scope.sessionEpoch
   && workspace.currentTable === scope.tableId
@@ -716,7 +720,9 @@ const tableInteractions = createWorkspaceTableInteractionController({
   },
   reportClipboardFailure: (reason, action) =>
     message.error(t(`workspace.clipboard.${action}.${reason}`)),
-  canExecuteGridCommand,
+  // Select All establishes a range. Other grid commands consume one.
+  canExecuteGridCommand: intent => canExecuteGridCommand()
+    && (intent === "keyboard.selectAll" || hasUserCellRange.value),
 });
 const structuredCellDialogs = createStructuredCellDialogController({
   bridge: hostBridge,
@@ -2313,6 +2319,9 @@ const unregisterWorkspaceEpochReset = registerWorkspaceEpochReset(
 watch(
   () => [
     canExecuteGridCommand(),
+    tableStore.loadGeneration,
+    tableStore.pageGeneration,
+    tableStore.revision,
     workspaceSession.activeWorkspaceId,
     workspaceSession.sessionEpoch,
     workspace.currentTable,
@@ -2408,7 +2417,7 @@ watch([() => ui.activeView, platformViewsHidden], ([view, hidden], [previous]) =
             size="tiny"
             secondary
             data-testid="grid-menu-copy"
-            :disabled="gridRowsSuspended"
+            :disabled="gridRowsSuspended || !hasUserCellRange"
             :title="t('workspace.clipboard.menu.copy')"
             @pointerdown="guardClipboardPointer"
             @click="dispatchMenuClipboard('menu.copy')"
@@ -2417,7 +2426,7 @@ watch([() => ui.activeView, platformViewsHidden], ([view, hidden], [previous]) =
             size="tiny"
             secondary
             data-testid="grid-menu-paste"
-            :disabled="gridRowsSuspended"
+            :disabled="gridRowsSuspended || !hasUserCellRange"
             :title="t('workspace.clipboard.menu.paste')"
             @pointerdown="guardClipboardPointer"
             @click="dispatchMenuClipboard('menu.paste')"

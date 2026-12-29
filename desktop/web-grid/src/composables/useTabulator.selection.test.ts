@@ -1,6 +1,6 @@
 import { createPinia, setActivePinia } from "pinia";
 import { mount, flushPromises } from "@vue/test-utils";
-import { defineComponent, h, ref, shallowRef } from "vue";
+import { defineComponent, h, ref } from "vue";
 import { expect, it, onTestFinished, vi } from "vitest";
 import type { TabulatorFull } from "tabulator-tables";
 import { useTableStore } from "@/stores/tableStore";
@@ -13,17 +13,17 @@ import { createTabulatorInteractionAdapter } from "@/workspace/workspaceTableInt
 const entry = { rowKey: "lease-b", title: "铺位 B" };
 const leases = [{ rowKey: "lease-a", title: "铺位 A" }, entry, { rowKey: "lease-c", title: "铺位 C" }];
 
-async function mountLeases(rows: typeof leases, hasLocatedRow = () => false) {
+async function mountLeases(rows: typeof leases, hasLocatedRow = () => false, editTitle = false) {
   setActivePinia(createPinia());
   useWorkspaceStore().selectTable("leases");
   const table = useTableStore();
   const update = (rows: { rowKey: string; title: string }[]) => table.setDatasetReady({
     table: "leases", columns: ["title", "notes"].map(name => ({
-      name, title: name, dataType: "text", editable: false, nullable: false,
+      name, title: name, dataType: "text", editable: editTitle && name === "title", nullable: false,
     })),
     rows, offset: 0, limit: 10, totalRows: rows.length, mode: "remote",
   });
-  const grid = shallowRef<TabulatorFull | null>(null);
+  const grid = ref<TabulatorFull | null>(null);
   const change = vi.fn();
   const restore = vi.fn<() => Promise<void>>();
   const host = document.createElement("div");
@@ -44,6 +44,12 @@ async function mountLeases(rows: typeof leases, hasLocatedRow = () => false) {
     host.remove();
     vi.restoreAllMocks();
   });
+  if (editTitle) {
+    table.setEditSchema([{
+      name: "title", storageName: "title", dataType: "text", editable: true, nullable: false,
+      primaryKey: false, editor: { kind: "text" }, validation: [],
+    }], { databaseSessionId: "s", schemaRevision: "sr", dataRevision: 1 });
+  }
   update(rows);
   const cells = () => host.querySelectorAll<HTMLElement>(".tabulator-cell[tabulator-field=title]");
   await vi.waitFor(() => expect(cells()).toHaveLength(rows.length));
@@ -58,8 +64,85 @@ async function mountLeases(rows: typeof leases, hasLocatedRow = () => false) {
   };
   const selection = createTabulatorInteractionAdapter(grid, wrapper.vm.syncUserRange);
   const view = createTabulatorDataSourceViewAdapter(grid.value, wrapper.vm.preserveSelection);
-  return { change, chooseB, grid, host, update, selection, view, restore, clearUserRange: wrapper.vm.clearUserRange };
+  return {
+    change, chooseB, grid, host, update, selection, view, restore,
+    clearUserRange: wrapper.vm.clearUserRange, token: wrapper.vm.currentRangeToken,
+  };
 }
+
+it.each(["plain", "context", "extend"])("does not transfer a %s choice to the default row when dragging a column", async action => {
+  const { host, chooseB, change, token } = await mountLeases(leases);
+  await chooseB();
+  expect(token()).not.toBeNull();
+  // Let Tabulator finish its deferred initBounds for the first click.
+  await new Promise(resolve => setTimeout(resolve, 0));
+  if (action !== "plain") {
+    const selected = host.querySelectorAll<HTMLElement>(".tabulator-cell[tabulator-field=title]")[1]!;
+    for (const type of ["pointerdown", "mousedown", "mouseup"]) {
+      selected.dispatchEvent(new MouseEvent(type, {
+        bubbles: true, button: action === "context" ? 2 : 0, shiftKey: action === "extend",
+      }));
+    }
+    expect(token()).not.toBeNull();
+  }
+  change.mockClear();
+
+  const title = host.querySelector<HTMLElement>(".tabulator-col[tabulator-field=title]")!;
+  const down = new MouseEvent("mousedown", { button: 0, buttons: 1, bubbles: true });
+  Object.defineProperty(down, "which", { value: 1 });
+  title.dispatchEvent(down);
+  try {
+    await vi.waitFor(() => expect(host.querySelector(".tabulator-col.tabulator-moving")).toBeTruthy());
+    expect.soft(token()).toBeNull();
+  } finally {
+    document.body.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+  }
+  await flushPromises();
+  expect(token()).toBeNull();
+  expect(change).toHaveBeenLastCalledWith({ rowKeys: [], fields: [] });
+  expect(change).not.toHaveBeenCalledWith(expect.objectContaining({ rowKeys: ["lease-a"] }));
+  await chooseB();
+  expect(token()).not.toBeNull();
+});
+
+it("does not grant a command target for an aborted pointer gesture", async () => {
+  const { host, token } = await mountLeases(leases);
+  const cell = host.querySelectorAll<HTMLElement>(".tabulator-cell[tabulator-field=title]")[1]!;
+  for (const type of ["pointerdown", "pointercancel"]) {
+    cell.dispatchEvent(new MouseEvent(type, { bubbles: true }));
+  }
+  expect(token()).toBeNull();
+});
+
+it("F2 opens the editor for the chosen text cell in the shared grid", async () => {
+  const { host, chooseB, selection, view } = await mountLeases(leases, undefined, true);
+  await applyDataSourceView(view, {
+    columns: [{ name: "notes", visible: false }, { name: "title" }],
+    layout: "table", search: "", sorts: [], filters: [],
+  });
+  await flushPromises();
+  await chooseB();
+  selection.editActiveCell();
+  await flushPromises();
+  const selected = host.querySelectorAll('.tabulator-cell[tabulator-field="title"]')[1]!;
+  expect(selected.querySelector<HTMLInputElement>("input")?.value).toBe(entry.title);
+});
+
+it.each(["Enter", "a", "Process"])("starts editing with %s only after choosing a cell", async key => {
+  const { host, chooseB } = await mountLeases(leases, undefined, true);
+  const holder = host.querySelector<HTMLElement>(".tabulator-tableholder")!;
+  const press = () => holder.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+  holder.focus();
+  press();
+  await flushPromises();
+  expect(host.querySelector(".tabulator-editing")).toBeNull();
+
+  await chooseB();
+  press();
+  await flushPromises();
+  const selected = host.querySelectorAll('.tabulator-cell[tabulator-field="title"]')[1]!;
+  expect(selected.querySelector<HTMLInputElement>("input")?.value).toBe(entry.title);
+});
 
 it.each(["visible", "pending"])("forgets a %s range for a new record choice without disabling the next click", async state => {
   const { change, chooseB, grid, host, update, clearUserRange } = await mountLeases(leases);
@@ -100,12 +183,14 @@ it.each([
 });
 
 it.each([
-  { rows: [entry], modifier: "shiftKey" },
-  { rows: leases, modifier: "shiftKey" },
-  { rows: leases, modifier: "ctrlKey" },
-])("starts a usable range with $modifier after withdrawing one on a $rows.length-row page", async ({ rows, modifier }) => {
+  { rows: [entry], modifier: "shiftKey", initial: false },
+  { rows: leases, modifier: "shiftKey", initial: false },
+  { rows: leases, modifier: "ctrlKey", initial: false },
+  { rows: leases, modifier: "shiftKey", initial: true },
+  { rows: leases, modifier: "ctrlKey", initial: true },
+])("starts a usable range with $modifier on a $rows.length-row page (initial $initial)", async ({ rows, modifier, initial }) => {
   const { change, host, grid, clearUserRange } = await mountLeases(rows);
-  clearUserRange();
+  if (!initial) clearUserRange();
   const point = (index: number, field: string, key: string) => {
     const cell = host.querySelectorAll<HTMLElement>(`.tabulator-cell[tabulator-field="${field}"]`)[index]!;
     for (const type of ["pointerdown", "mousedown", "mouseup", "click"]) {

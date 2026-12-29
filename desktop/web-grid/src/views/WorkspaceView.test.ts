@@ -5072,6 +5072,16 @@ describe("WorkspaceView", () => {
     );
   }
 
+  function startCellSelection(): void {
+    const cell = document.createElement("div");
+    cell.className = "tabulator-cell";
+    document.querySelector(".tabulator-mount")!.append(cell);
+    for (const event of ["pointerdown", "mousedown", "mouseup"]) {
+      cell.dispatchEvent(new MouseEvent(event, { bubbles: true }));
+    }
+    cell.remove();
+  }
+
   it("Delete shortcut with an active range posts table.deleteRowsRequested (no confirm dialog)", async () => {
     const digestA = `sha256:${"a".repeat(64)}`;
     const digestB = `sha256:${"b".repeat(64)}`;
@@ -5120,6 +5130,7 @@ describe("WorkspaceView", () => {
     mountView();
     await flushPromises();
 
+    startCellSelection();
     fireKey("Delete");
     await flushPromises();
 
@@ -9942,10 +9953,17 @@ describe("WorkspaceView", () => {
     await flushPromises();
     expect(grid.attributes("inert")).toBeUndefined();
     expect(wrapper.get('[data-testid="table-summary"]').text()).toContain("1");
+    expect(copy.attributes("disabled")).toBeDefined();
+    expect(paste.attributes("disabled")).toBeDefined();
+    const restoredRange = {
+      getRows: () => [{ getData: () => page.rows[0]! }],
+      getColumns: () => [{ getField: () => "name" }],
+    };
+    mockTabulatorRef.current.getRanges = () => [restoredRange];
+    startCellSelection();
+    await flushPromises();
     expect(copy.attributes("disabled")).toBeUndefined();
     expect(paste.attributes("disabled")).toBeUndefined();
-    grid.vm.$emit("selectionChange", { ...previous, rowKey: "C" });
-    await flushPromises();
     expect(panel.props("row")).toMatchObject({ rowKey: "C" });
     expect(toolbar.props("recordDocumentsEnabled")).toBe(true);
     expect(useRevisionHistoryStore().selection).toMatchObject({ scope: "cell", itemId: "C", field: "name" });
@@ -10251,10 +10269,12 @@ describe("WorkspaceView", () => {
 
   describe("native clipboard bridge", () => {
     function seedTableRange(rows: Array<Record<string, unknown>>, fields: string[]): void {
-      mockTabulatorRef.current.getRanges = () => [{
+      const range = {
         getRows: () => rows.map(data => ({ getData: () => data })),
         getColumns: () => fields.map(field => ({ getField: () => field })),
-      }];
+      };
+      mockTabulatorRef.current.getRanges = () => [range];
+      startCellSelection();
     }
 
     async function openTableView(): Promise<ReturnType<typeof mountView>> {
@@ -10315,6 +10335,62 @@ describe("WorkspaceView", () => {
       };
       usePluginStore().beginAction(description, context);
     }
+
+    it("ignores Tabulator's initial cell until a user actually selects it", async () => {
+      const { bridge, posted } = makeRecordingBridge();
+      setHostBridgeForTesting(bridge);
+      await openTableView();
+      const element = document.createElement("div");
+      const checkbox = document.createElement("input");
+      checkbox.type = "checkbox";
+      checkbox.className = "vt-cell-checkbox";
+      element.append(checkbox);
+      const edit = vi.fn();
+      const data = { rowKey: 1, title: "首份合同", __vibetableDigest: `sha256:${"a".repeat(64)}` };
+      mockTabulatorRef.current.getRanges = () => [{
+        getRows: () => [{ getData: () => data }],
+        getColumns: () => [{ getField: () => "title" }],
+        getCells: () => [[{ getElement: () => element, edit }]],
+      }];
+
+      fireKey("Delete");
+      fireKey("Backspace");
+      fireKey("F2");
+      expect.soft(checkbox.checked).toBe(false);
+      checkbox.remove();
+      fireKey("F2");
+      expect.soft(edit).not.toHaveBeenCalled();
+      for (const key of ["c", "v"]) fireKey(key, { ctrlKey: true });
+      for (const action of ["copy", "paste"]) {
+        const button = document.querySelector<HTMLButtonElement>(`[data-testid="grid-menu-${action}"]`)!;
+        expect(button.disabled).toBe(true);
+        button.click();
+      }
+      await flushPromises();
+      expect(posted.map(item => item.type).filter(type =>
+        type === "table.deleteRowsRequested" || type.startsWith("clipboard."))).toEqual([]);
+
+      startCellSelection();
+      fireKey("F2");
+      expect(edit).toHaveBeenCalledTimes(1);
+    });
+
+    it.each(["move", "return"])("retires a pending paste on a new cell choice (%s)", async path => {
+      const { bridge, posted, emit } = makeRecordingBridge();
+      setHostBridgeForTesting(bridge);
+      await openTableView();
+      const row = { rowKey: 1, title: "原合同", status: "草稿" };
+      seedTableRange([row], ["title"]);
+      fireKey("v", { ctrlKey: true });
+      await flushPromises();
+      const read = posted.find(item => item.type === "clipboard.readText")!;
+      expect(read).toBeDefined();
+      seedTableRange([row], ["status"]);
+      if (path === "return") seedTableRange([row], ["title"]);
+      emit({ type: "clipboard.readText", requestId: read.requestId, payload: { text: "新合同" } });
+      await flushPromises();
+      expect(posted.some(item => item.type === "table.previewPasteRequested")).toBe(false);
+    });
 
     it("Ctrl+C posts clipboard.writeText with TSV-quoted multi-line/quoted cells", async () => {
       const { bridge, posted, emit } = makeRecordingBridge();
@@ -10719,7 +10795,9 @@ describe("WorkspaceView", () => {
         ["title", "status"],
       );
 
+      await flushPromises();
       const button = document.body.querySelector<HTMLButtonElement>('[data-testid="grid-menu-copy"]')!;
+      expect(button.disabled).toBe(false);
       expect(button).not.toBeNull();
       button.focus();
       button.click();
@@ -10741,7 +10819,9 @@ describe("WorkspaceView", () => {
       const input = document.createElement("input");
       document.body.appendChild(input);
       input.focus();
+      await flushPromises();
       const button = document.body.querySelector<HTMLButtonElement>('[data-testid="grid-menu-copy"]')!;
+      expect(button.disabled).toBe(false);
       const down = new Event("pointerdown", { bubbles: true, cancelable: true });
       button.dispatchEvent(down);
       expect(down.defaultPrevented).toBe(true);

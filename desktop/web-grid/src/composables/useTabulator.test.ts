@@ -221,9 +221,9 @@ function installRangeRuntime(mock: MockTabulator, host: HTMLElement) {
     const cell = document.createElement("div");
     cell.className = "tabulator-cell";
     host.append(cell);
-    cell.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true }));
-    cell.remove();
     current = [range({ rowKey: "a", field }, { rowKey: lastRow, field })];
+    cell.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+    cell.remove();
     emit("rangeChanged", current[0]);
   };
   const addSelection = (rowKey: string, field: string) => {
@@ -580,6 +580,7 @@ describe("useTabulator", () => {
     // and the callbacks are forwarding wrappers (useTabulator wraps them to
     // avoid stale capture).
     expect(createGrid).toHaveBeenCalledWith(gridEl.value, page1, {
+      canTypeToEdit: expect.any(Function),
       editSchema: null,
       onCellEdited: expect.any(Function),
       onValidationError: expect.any(Function),
