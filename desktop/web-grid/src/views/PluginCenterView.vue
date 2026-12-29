@@ -19,11 +19,15 @@ import { BridgeRequestRetiredError } from "@/bridge/hostBridge";
 
 const props = withDefaults(defineProps<{
   autoLoad?: boolean;
+  /** Use the workspace's catalog owner so leaving this view cannot retire a sidebar refresh. */
+  listCatalog?: () => Promise<readonly PluginSnapshot[]>;
   /** The workspace's common application-open path. */
   openApplication?: (pluginId: string, actionId: string) => Promise<boolean>;
 }>(), { autoLoad: true });
 const store = usePluginStore();
 const service = usePluginService();
+const listCatalog = props.listCatalog ?? service.list;
+let disposed = false;
 const ui = useUiStore();
 const workspace = useWorkspaceStore();
 const workspaceSession = useWorkspaceSessionStore();
@@ -369,7 +373,8 @@ async function retryCleanup(event: PluginAuditEvent): Promise<void> {
 }
 
 onMounted(() => {
-  service.init();
+  // In the workspace the parent already owns the bridge subscriptions, including recovery.
+  if (!props.listCatalog) service.init();
 
   // A pre-existing selection's first audit page starts immediately and
   // independently: a failed or superseded catalog/cleanup refresh must not
@@ -380,11 +385,17 @@ onMounted(() => {
   if (props.autoLoad && preselected !== null)
     void loadAuditPage(preselected, null);
   if (props.autoLoad) void safely(async () => {
-    await service.list();
+    const generation = store.projectContextGeneration;
+    await listCatalog();
+    if (disposed || generation !== store.projectContextGeneration) return;
     pendingCleanup.value = await service.listPendingCleanup();
   });
 });
-onBeforeUnmount(() => { cancelPluginPreservation(); service.dispose(); });
+onBeforeUnmount(() => {
+  disposed = true;
+  cancelPluginPreservation();
+  service.dispose();
+});
 </script>
 
 <template>
@@ -490,7 +501,7 @@ onBeforeUnmount(() => { cancelPluginPreservation(); service.dispose(); });
     <div class="center-grid">
       <aside class="catalog" aria-label="已安装插件">
         <div class="catalog-caption"><span>{{ t("pluginCenter.catalog.installed") }}</span><b>{{ store.plugins.length }}</b>
-          <button type="button" class="quiet-button" data-testid="plugin-refresh" :disabled="store.busy" @click="safely(() => service.list())">刷新列表</button>
+          <button type="button" class="quiet-button" data-testid="plugin-refresh" :disabled="store.busy" @click="safely(listCatalog)">刷新列表</button>
         </div>
         <button
           v-for="item in store.plugins"
