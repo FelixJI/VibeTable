@@ -186,7 +186,10 @@ interface TabulatorCellLike {
   getField(): string;
   getValue(): unknown;
   setValue(value: unknown): void;
-  getRow(): { getData(): Record<string, unknown> };
+  getRow(): {
+    getData(): Record<string, unknown>;
+    watchPosition?(callback: (position: number) => void): void;
+  };
   getElement?(): HTMLElement;
 }
 
@@ -267,7 +270,7 @@ function interactiveFormatter(
  * `editable:false` stay read-only.
  */
 export function buildColumns(
-  page: TablePage,
+  page: Pick<TablePage, "columns">,
   editSchema?: readonly ColumnEditSchema[] | null,
   relationLookup?: RelationLookupGridContext | null,
 ): GridColumnDefinition[] {
@@ -347,20 +350,39 @@ export function buildColumns(
   return dataColumns;
 }
 
+/** Reserve the full result's digits even when the first cursor window is short. */
+export function rowNumberWidth(totalRows: number): number {
+  return Math.max(42, 16 + 8 * String(totalRows).length);
+}
+
+function cursorRowNumber(earlierRows: () => number): GridCellFormatter {
+  return cell => {
+    const label = document.createElement("span");
+    const row = cell.getRow();
+    if (!row.watchPosition) throw new Error("Row numbers require Tabulator position updates.");
+    row.watchPosition(position => {
+      label.innerText = String(earlierRows() + position);
+    });
+    return label;
+  };
+}
+
 /** Add the synthetic row-number gutter used to select exactly one whole row. */
 export function buildGridColumns(
-  page: TablePage,
+  page: Pick<TablePage, "columns" | "totalRows">,
   editSchema?: readonly ColumnEditSchema[] | null,
   relationLookup?: RelationLookupGridContext | null,
+  earlierRows?: () => number,
 ): GridColumnDefinition[] {
+  const gutterWidth = rowNumberWidth(page.totalRows);
   const rowNumber: GridColumnDefinition = {
     field: ROW_NUMBER_FIELD,
     title: "",
     editable: false,
     dataType: "integer",
-    formatter: "rownum",
-    width: 42,
-    minWidth: 42,
+    formatter: earlierRows ? cursorRowNumber(earlierRows) : "rownum",
+    width: gutterWidth,
+    minWidth: gutterWidth,
     frozen: true,
     headerSort: false,
     resizable: false,
@@ -376,11 +398,12 @@ export function buildGridColumns(
  * warning for every unknown key and obscures real renderer diagnostics.
  */
 export function buildTabulatorColumns(
-  page: TablePage,
+  page: Pick<TablePage, "columns" | "totalRows">,
   editSchema?: readonly ColumnEditSchema[] | null,
   relationLookup?: RelationLookupGridContext | null,
+  earlierRows?: () => number,
 ): Array<Omit<GridColumnDefinition, "dataType" | "nullable">> {
-  return buildGridColumns(page, editSchema, relationLookup)
+  return buildGridColumns(page, editSchema, relationLookup, earlierRows)
     .map(({ dataType: _dataType, nullable: _nullable, ...column }) => column);
 }
 
@@ -913,6 +936,7 @@ export function buildOptions(
     onCellEdited?: CellEditedHandler;
     onValidationError?: CellValidationErrorHandler;
     relationLookup?: RelationLookupGridContext | null;
+    earlierRows?: () => number;
   },
 ): TabulatorOptions {
   // Defensive copy of rows so external mutation cannot leak back into the
@@ -926,6 +950,7 @@ export function buildOptions(
     page,
     opts?.editSchema,
     opts?.relationLookup,
+    opts?.earlierRows,
   );
 
   const options: TabulatorOptions = {
@@ -1091,6 +1116,7 @@ export function createGrid(
     onValidationError?: CellValidationErrorHandler;
     relationLookup?: RelationLookupGridContext | null;
     canTypeToEdit?: () => boolean;
+    earlierRows?: () => number;
   },
 ): TabulatorFull {
   const options = buildOptions(page, opts);

@@ -790,3 +790,44 @@ it("retires the row during a remote header sort and restores its stable key afte
   await vi.waitFor(() => expect(selection.readActiveRange()?.rows.map(row => row.rowKey)).toEqual(["lease-b"]));
   expect(change).toHaveBeenLastCalledWith({ rowKeys: ["lease-b"], fields: ["title"] });
 });
+
+it("gives the row numbers more space when a same-table refresh adds two digits", async () => {
+  const { host, chooseB, selection } = await mountLeases(leases);
+  // jsdom reports every row as hidden. Tabulator only relays column changes
+  // immediately to rows with a layout parent, like the visible rows here.
+  vi.spyOn(HTMLElement.prototype, "offsetParent", "get").mockImplementation(function (this: HTMLElement) {
+    return this.parentElement;
+  });
+  const width = () => parseFloat(host.querySelector<HTMLElement>(".tabulator-cell.vt-row-number")!.style.width);
+  const before = width();
+  await chooseB();
+  const store = useTableStore();
+  store.setDatasetReady({ ...store.pages[0]!, totalRows: 10_000 });
+  await vi.waitFor(() => expect(width()).toBeGreaterThan(before));
+  expect(selection.readActiveRange()?.rows.map(row => row.rowKey)).toEqual(["lease-b"]);
+});
+
+it("numbers the retained cursor rows within the full result and resets on a new query", async () => {
+  const { host, update } = await mountLeases(leases);
+  const store = useTableStore();
+  const result = {
+    ...store.pages[0]!, totalRows: 10_000, nextCursor: "next", hasMore: true,
+    querySnapshot: {
+      table: "leases", databaseId: "db", snapshotId: "q1", digest: "query",
+      schemaRevision: "s1", dataRevision: 1, normalizedQuery: {},
+    },
+  };
+  store.setDatasetReady(result);
+  const numbers = () => Array.from(host.querySelectorAll<HTMLElement>(".tabulator-cell.vt-row-number span"),
+    cell => String(cell.innerText));
+  await vi.waitFor(() => expect(numbers()).toEqual(["1", "2", "3"]));
+  for (let n = 4; n <= 8; n++) {
+    expect(store.appendWindow({
+      ...result, rows: [{ rowKey: "lease-" + n, title: "铺位 " + n }],
+    })).toBe(true);
+  }
+  await vi.waitFor(() => expect(host.textContent).toContain("铺位 8"));
+  expect(numbers()).toEqual(["4", "5", "6", "7", "8"]);
+  update([entry]);
+  await vi.waitFor(() => expect(numbers()).toEqual(["1"]));
+});

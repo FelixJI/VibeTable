@@ -670,6 +670,12 @@ describe("buildOptions (read-only Tabulator options)", () => {
     });
   });
 
+  it("reserves space for the full table's row numbers on a short first page", () => {
+    const first = samplePage();
+    const gutter = (totalRows: number) => buildTabulatorColumns({ ...first, totalRows })[0]!;
+    expect(gutter(10_000).width).toBeGreaterThan(gutter(first.rows.length).width!);
+  });
+
   it("renders a localized empty-table placeholder", () => {
     expect(buildOptions(samplePage()).placeholder)
       .toBe("暂无记录，使用“+”添加第一行");

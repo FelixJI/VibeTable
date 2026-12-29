@@ -1058,7 +1058,8 @@ function onGridKeyDown(event: KeyboardEvent): void {
   background: var(--vt-bg-elevated);
   box-shadow: var(--vt-shadow-2);
 }
-.grid-host :deep(.tabulator-cell.vt-row-number) {
+.grid-wrapper .grid-host :deep(.tabulator-row .tabulator-cell.vt-row-number) {
+  padding-inline: 4px;
   color: var(--vt-fg-muted);
   font-variant-numeric: tabular-nums;
   border-right-color: var(--vt-border);

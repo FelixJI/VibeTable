@@ -56,7 +56,7 @@ let lastMock: MockTabulator | null = null;
 let mockStartsInitialized = true;
 
 vi.mock("@/grid/createGrid", async (importOriginal) => ({
-  ROW_NUMBER_FIELD: (await importOriginal<typeof import("@/grid/createGrid")>()).ROW_NUMBER_FIELD,
+  ...await importOriginal<typeof import("@/grid/createGrid")>(),
   // Return an object that quacks like TabulatorFull for our lifecycle.
   createGrid: vi.fn((_el: HTMLElement, _page: TablePage) => {
     const mock: MockTabulator = {
@@ -599,6 +599,7 @@ describe("useTabulator", () => {
     expect(createGrid).toHaveBeenCalledWith(gridEl.value, page1, {
       canTypeToEdit: expect.any(Function),
       editSchema: null,
+      earlierRows: expect.any(Function),
       onCellEdited: expect.any(Function),
       onValidationError: expect.any(Function),
       relationLookup: {
