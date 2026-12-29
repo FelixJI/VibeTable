@@ -6,6 +6,8 @@ import type {
 } from "@/contracts/generated/workbench";
 import { setLocale, t } from "@/i18n";
 import { setHostBridgeForTesting } from "@/services/bridgeContext";
+import { setWorkspaceV2UiPort, type WorkspaceV2UiPort } from "@/services/workspaceV2UiPort";
+import type { FileRevisionTreeProjection } from "@/contracts/workspaceV2Bridge";
 import type { ReferencePageAnchor } from "@/content/documentReferenceNavigation";
 import type { DocumentEntry } from "@/stores/documentWorkspaceStore";
 import DocumentInspector from "./DocumentInspector.vue";
@@ -76,6 +78,7 @@ const twentyFour = () => Array.from({ length: 24 }, (_, index) => reference(`lin
 describe("DocumentInspector record references", () => {
   afterEach(() => {
     setHostBridgeForTesting(null);
+    setWorkspaceV2UiPort(null);
     setLocale("zh-CN");
     vi.unstubAllGlobals();
     vi.useRealTimers();
@@ -182,6 +185,135 @@ describe("DocumentInspector record references", () => {
     const pin = reference("source", { role: "source", revisionId: older });
     const open = selector("document-reference-open");
     const problem = selector("document-reference-open-error");
+
+    const tree: FileRevisionTreeProjection = {
+      documentId: entry.documentId, effectiveRevisionId: latest,
+      revisions: [older, latest].map((revisionId, i) => ({
+        contractVersion: "2.0", revisionId, documentId: entry.documentId,
+        parentRevisionId: i ? older : null, revisionOrdinal: i + 1, localSequence: null,
+        formalVersion: i ? 3 : null, kind: i ? "formal" : "autosave", objectId: "object",
+        contentHash: "hash", size: 1, mimeType: entry.mimeType, createdAt: entry.effectiveRevisionCreatedAt,
+        createdBy: "local", deviceId: "device", comment: null, restoredFromRevisionId: null,
+      })),
+    };
+    const labels = selector("document-reference-version");
+
+    it("labels old ledger pins with one history read in preview and none for known versions", async () => {
+      const currentPins = [reference("latest", { revisionId: latest }), reference("following")];
+      const request = vi.fn().mockResolvedValueOnce({ items: currentPins, total: 2 })
+        .mockResolvedValue({ items: [pin, reference("signed", { revisionId: older }), ...currentPins], total: 4 });
+      const readTree = vi.fn(async () => tree);
+      setHostBridgeForTesting({ request } as unknown as HostBridge);
+      setWorkspaceV2UiPort({ request: readTree as WorkspaceV2UiPort["request"] });
+      const wrapper = returnInspector(anchorOf("latest"), scope, selected);
+      await flushPromises();
+      expect(readTree).not.toHaveBeenCalled();
+      await wrapper.get(selector("document-references-refresh")).trigger("click");
+      await flushPromises();
+      const old = "固定此修订 · r1 · 自动 · 已有更新 · 当前有效 V3";
+      expect(wrapper.findAll(labels).map(label => label.text())).toEqual([
+        old, old, "固定此修订 · V3 · 当前有效", "跟随当前 · V3",
+      ]);
+      expect(readTree).toHaveBeenCalledWith({ method: "fileHistory.readTree", params: { documentId: entry.documentId } });
+      await wrapper.setProps({ revisionTree: tree });
+      await wrapper.get(selector("document-references-refresh")).trigger("click");
+      await flushPromises();
+      expect(readTree).toHaveBeenCalledOnce();
+      expect(wrapper.findAll(labels)[0]!.attributes("title")).toBe(older);
+      expect(wrapper.emitted("history")).toBeUndefined();
+      wrapper.unmount();
+    });
+
+    it("keeps the pin ID and retries only on request when ledger version labels cannot be verified", async () => {
+      const request = vi.fn().mockResolvedValue({ items: [pin], total: 1 });
+      const readTree = vi.fn().mockResolvedValueOnce({ ...tree, effectiveRevisionId: older }).mockResolvedValue(tree);
+      setHostBridgeForTesting({ request } as unknown as HostBridge);
+      setWorkspaceV2UiPort({ request: readTree });
+      const wrapper = returnInspector(anchorOf("source"), scope, selected);
+      await flushPromises();
+      const alert = selector("document-reference-history-error");
+      expect(wrapper.get(alert).text()).toContain("刷新关联");
+      expect(wrapper.get(labels).text()).toContain(older);
+      expect(wrapper.get(open).attributes("disabled")).toBeUndefined();
+      expect(readTree).toHaveBeenCalledOnce();
+      await wrapper.get(selector("document-references-refresh")).trigger("click");
+      await flushPromises();
+      expect(wrapper.find(alert).exists()).toBe(false);
+      expect(wrapper.get(labels).text()).toContain("r1 · 自动");
+      expect(readTree).toHaveBeenCalledTimes(2);
+      wrapper.unmount();
+    });
+
+    it("distinguishes a missing ledger version from a verified provisional pin and its later admission", async () => {
+      const request = vi.fn().mockResolvedValue({ items: [pin], total: 1 });
+      const provisional = { ...tree.revisions[0]!, revisionOrdinal: 0, localSequence: 7 };
+      const readTree = vi.fn().mockResolvedValueOnce({ ...tree, revisions: tree.revisions.slice(1) })
+        .mockResolvedValueOnce({ ...tree, revisions: [provisional, tree.revisions[1]] }).mockResolvedValue(tree);
+      setHostBridgeForTesting({ request } as unknown as HostBridge);
+      setWorkspaceV2UiPort({ request: readTree });
+      const wrapper = returnInspector(anchorOf("source"), scope, selected);
+      const alert = selector("document-reference-history-error");
+      await flushPromises();
+      expect(wrapper.get(alert).text()).toContain("刷新关联");
+      expect(wrapper.get(labels).text()).toContain(older);
+      for (const expected of ["p7", "r1 · 自动"]) {
+        await wrapper.get(selector("document-references-refresh")).trigger("click");
+        await flushPromises();
+        expect(wrapper.get(labels).text()).toContain(expected);
+        expect(wrapper.find(alert).exists()).toBe(false);
+      }
+      expect(readTree).toHaveBeenCalledTimes(3);
+      wrapper.unmount();
+    });
+
+    it("does not request ledger version labels without history access or duplicate the history tab read", async () => {
+      const request = vi.fn().mockResolvedValue({ items: [pin], total: 1 });
+      const readTree = vi.fn().mockResolvedValue(tree);
+      setHostBridgeForTesting({ request } as unknown as HostBridge);
+      setWorkspaceV2UiPort({ request: readTree });
+      const wrapper = returnInspector(anchorOf("source"), scope, { ...selected, capabilities: ["diff"] });
+      await flushPromises();
+      expect(wrapper.get(labels).text()).toContain(older);
+      await wrapper.setProps({ entry: selected, activeTab: "history", historyLoading: true });
+      await flushPromises();
+      expect(readTree).not.toHaveBeenCalled();
+      await wrapper.setProps({ activeTab: "preview", historyLoading: false });
+      await flushPromises();
+      expect(readTree).toHaveBeenCalledOnce();
+      expect(wrapper.get(labels).text()).toContain("r1 · 自动");
+      wrapper.unmount();
+    });
+
+    it("does not apply a late ledger version label after switching files and returning", async () => {
+      let finish!: (value: FileRevisionTreeProjection) => void;
+      const readTree = vi.fn().mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }))
+        .mockRejectedValue(new Error("history unavailable"));
+      const other = { ...selected, documentId: "22222222-2222-4222-8222-222222222222",
+        entryHandle: "handle-b", effectiveRevisionId: "55555555-5555-4555-8555-555555555555", versionLabel: "V1" };
+      const current = reference("current", { documentId: other.documentId, revisionId: other.effectiveRevisionId });
+      const request = vi.fn(async (_method: string, { documentId }: RecordDocumentLinkByDocumentRequest) => ({
+        items: [documentId === other.documentId ? current : pin], total: 1,
+      }));
+      setHostBridgeForTesting({ request } as unknown as HostBridge);
+      setWorkspaceV2UiPort({ request: readTree });
+      const wrapper = mountInspector();
+      await wrapper.setProps({ entry: selected });
+      await wrapper.get(selector("document-references-toggle")).trigger("click");
+      await flushPromises();
+      expect(readTree).toHaveBeenCalledOnce();
+      await wrapper.setProps({ entry: other });
+      await flushPromises();
+      expect(wrapper.get(labels).text()).toBe("固定此修订 · V1 · 当前有效");
+      expect(readTree).toHaveBeenCalledOnce();
+      await wrapper.setProps({ entry: selected });
+      await flushPromises();
+      finish(tree);
+      await flushPromises();
+      expect(wrapper.get(labels).text()).toContain(older);
+      expect(wrapper.get(selector("document-reference-history-error")).text()).toContain("刷新关联");
+      expect(readTree).toHaveBeenCalledTimes(2);
+      wrapper.unmount();
+    });
 
     it("uses the visible grant and exact pin or effective pointer, keeping the original page and marker", async () => {
       const items = [pin, reference("current-pin", { revisionId: latest }), reference("follow", { revisionId: null })];

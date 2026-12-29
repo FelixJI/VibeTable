@@ -15,6 +15,7 @@ const props = defineProps<{
   documentId: string;
   entry: DocumentEntry | null;
   workspaceScope: string;
+  preview: boolean;
   revisionTree?: FileRevisionTreeProjection | null;
   referencePage?: ReferencePageAnchor | null;
   pending?: boolean;
@@ -53,8 +54,45 @@ function chooseDetail(next?: ReferenceDetail): void {
   detail.value = next;
   void readPage(offset.value);
 }
-const versions = computed(() => linkVersions(items.value, () => props.entry ?? undefined, () => props.revisionTree));
 const loading = ref(false);
+const localTrees = shallowRef<ReadonlyMap<string, FileRevisionTreeProjection>>();
+// During a selection change the old page can outlive its document for one update.
+const versions = computed(() => linkVersions(items.value,
+  id => props.entry?.documentId === id ? props.entry : undefined,
+  () => props.revisionTree, localTrees.value));
+const missingVersions = computed(() => items.value.some(({ link }) => versions.value.get(link.linkId)?.needsHistory));
+const historyUnavailable = ref(false);
+
+// History owns its own read. In preview one tree supplies all older pins on this file.
+watch([() => props.workspaceScope, () => props.documentId, () => props.entry?.effectiveRevisionId],
+  () => { localTrees.value = undefined; }, { flush: "sync" });
+watch(() => {
+  const entry = props.entry;
+  return props.preview && !props.pending && !loading.value && entry?.status === "active"
+    && entry.documentId === props.documentId && entry.capabilities.includes("history") && missingVersions.value
+    ? entry : null;
+}, async (entry, _, onCleanup) => {
+  historyUnavailable.value = false;
+  if (!entry?.effectiveRevisionId) return;
+  let current = true;
+  onCleanup(() => { current = false; });
+  const { documentId, effectiveRevisionId } = entry;
+  try {
+    const revisions = await service.listRevisions(entry);
+    if (!current) return;
+    localTrees.value = new Map([[documentId, { documentId, effectiveRevisionId, revisions }]]);
+    // A provisional pin (pN) can still gain a permanent number on refresh.
+    // Its current label is verified as long as the revision is in this tree.
+    if (missingVersions.value) {
+      const present = new Set(revisions.map(revision => revision.revisionId));
+      historyUnavailable.value = items.value.some(({ link }) => link.revisionId != null
+        && !present.has(link.revisionId) && versions.value.get(link.linkId)?.needsHistory);
+    }
+  } catch {
+    if (current) historyUnavailable.value = true;
+  }
+});
+
 const failure = ref<string | null>(null);
 // A return anchor marks exactly one freshly read row. Any later read clears
 // both, so manual paging never replays the mark or the notice.
@@ -294,6 +332,9 @@ onBeforeUnmount(() => { generation += 1; });
       </p>
       <p v-else-if="detail && !loading && !failure && total && !hasDetailTable" role="status">{{ t("recordLinks.detail.otherPage") }}</p>
       <p v-if="moved" role="status" class="reference-moved" data-testid="document-reference-moved">{{ t("recordLinks.referenceMoved") }}</p>
+      <p v-if="historyUnavailable" role="status" data-testid="document-reference-history-error">
+        {{ t("recordLinks.referenceVersionFailed") }}
+      </p>
       <p v-if="loading" role="status">{{ t("recordLinks.loading") }}</p>
       <p v-else-if="failure" role="alert" data-testid="document-references-error">{{ t("recordLinks.readFailed") }} {{ failure }}</p>
       <div v-else-if="expired" data-testid="document-reference" :data-link-id="expired.linkId">

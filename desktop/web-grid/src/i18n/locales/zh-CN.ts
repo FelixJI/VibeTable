@@ -566,6 +566,7 @@ export const messages: Record<string, string> = {
   "recordLinks.unknownVersion": "版本未知",
   "recordLinks.cachedHistory": "下方是上次读取的历史，可能已过期。",
   "recordLinks.historyFailed": "无法读取修订历史。",
+  "recordLinks.referenceVersionFailed": "部分旧版本号暂时无法核实。已保留修订 ID，可点击“刷新关联”重试。",
   "recordLinks.historyStale": "文件版本已变化或历史不匹配，请刷新关联后重新选择。",
   "recordLinks.historyUnavailable": "该文件没有可用的修订历史。",
   "recordLinks.revisionUnavailable": "所选修订不存在或不可读，请重新选择修订。",
