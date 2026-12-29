@@ -6377,7 +6377,7 @@ describe("WorkspaceView", () => {
     workspace.setOpened([{ collection: "customers" }, { collection: "orders" }], { customers: "客户", orders: "订单" });
     workspace.selectTable(initialTable);
     useUiStore().navigate(initialTable === "customers" ? "tables" : "files");
-    const wrapper = mountView();
+    const wrapper = mountView({ realTransitions: true });
     await flushPromises();
     const schema = (collection: string) => ({ collection, primaryKey: "public_id", columns: [], normalizedRelations: [],
       schemaRevision: "s", permissionRevision: "p", capabilityHash: "c", lookupRevision: "l" });
@@ -8355,7 +8355,9 @@ describe("WorkspaceView", () => {
     expect(posted.filter(item => item.type === "history.queryRequested").at(-1)?.payload)
       .toMatchObject({ collection: "customers", scope: "row", itemId: "target-row" });
     expect(posted.filter(item => item.type === "history.queryRequested").at(-1)?.payload).not.toHaveProperty("recordId", "ordinary-row");
+    expect(document.querySelector(".revision-history-drawer")).not.toBeNull();
     useRevisionHistoryStore().close();
+    await vi.waitFor(() => expect(document.querySelector(".revision-history-drawer")).toBeNull());
     if (initialTable === "orders") {
       const files = useDocumentWorkspaceStore();
       const previous = files.primaryEntry!;
@@ -8436,6 +8438,7 @@ describe("WorkspaceView", () => {
       await flushPromises();
       const restore = posted.filter(message => message.type === "table.queryRequested" && message.requestId).at(-1)!;
       expect(restore.requestId).not.toBe(request.requestId);
+      expect(restore.requestId).not.toBe(failed.requestId);
       expect(restore.payload).toMatchObject({ table: "customers", query: { filters, sorts } });
       mockTabulatorRef.current.getRows = () => [];
       emit({ type: "table.pageLoaded", requestId: restore.requestId, payload: { table: "customers", columns, revision,
