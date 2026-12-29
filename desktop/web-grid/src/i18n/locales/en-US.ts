@@ -1490,6 +1490,7 @@ export const messages: Record<string, string> = {
   "transform.open": "Transform text",
   "transform.choose": "Select one continuous range in a single column.",
   "transform.field": "Select an editable plain text field.",
+  "transform.rangeChanged": "The selection changed. Nothing was written. Check the selected cells and choose Transform text again.",
   "transform.refresh": "The selection or table has changed. Nothing was written. Refresh and select the cells again.",
   "transform.size": "Select at most 10,000 cells at a time.",
   "transform.validation": "Nothing was written. Check the field’s content, length and uniqueness rules.",

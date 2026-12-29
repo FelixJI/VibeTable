@@ -2361,7 +2361,9 @@ const {
   selection: textSelection, opening: transformOpening, checking: transformChecking,
   error: transformError, open: openTransform, cancel: cancelTransform, confirm: confirmTransform,
 } = useTextTransform({
-  readRange: () => tabulator.value?.getRanges().length === 1 ? gridInteractions.readActiveRange() : null,
+  readRange: () => hasUserCellRange.value && tabulator.value?.getRanges().length === 1
+    ? gridInteractions.readActiveRange()
+    : null,
   available: () => gridAvailable() && paste.phase === "idle",
   report: text => message.warning(text),
   apply: () => { void tableInteractions.dispatch({ type: "paste.confirm" }); },

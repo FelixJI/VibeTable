@@ -55,18 +55,31 @@ export function useTextTransform(options: Options) {
     const collection = workspace.currentTable;
     if (!options.available() || opening.value || selection.value || !collection) return;
     if (history.writeUncertain) return options.report(t("transform.uncertain"));
+    const range = options.readRange();
+    if (!range) return options.report(t("transform.choose"));
     const target = selectText({
-      collection, label: workspace.displayNames[collection] || null, range: options.readRange(),
+      collection, label: workspace.displayNames[collection] || null, range,
       columns: table.schema, edits: table.editSchema, loaded: table.allRows,
       revision: table.revision, snapshot: table.pages[0]?.querySnapshot,
     });
     if (typeof target === "string") return options.report(t(`transform.${target}`));
+    // The grid is still interactive while the field definition is loading.
+    // Keep the entire range in display order, including skipped blanks.
+    const rows = range.rows.map(row => ({
+      key: row.rowKey, guard: row.__vibetableDigest, value: row[target.field],
+    }));
     const owner = ++generation;
     opening.value = true;
     try {
       // Editor and email fields can use the same grid editor as plain text.
       const definition = await bridge.request("schema.getTable", { tableId: collection });
       if (owner !== generation) return;
+      const current = options.readRange();
+      if (!current || current.fields.length !== 1 || current.fields[0] !== target.field
+        || current.rows.length !== rows.length || current.rows.some((row, i) =>
+          row.rowKey !== rows[i].key || row.__vibetableDigest !== rows[i].guard || row[target.field] !== rows[i].value)) {
+        return options.report(t("transform.rangeChanged"));
+      }
       if (definition.tableId !== collection || definition.schemaRevision !== target.snapshot.schemaRevision) {
         return options.report(t("transform.refresh"));
       }

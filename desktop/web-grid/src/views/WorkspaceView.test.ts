@@ -10468,13 +10468,13 @@ describe("WorkspaceView", () => {
   // -----------------------------------------------------------------------
 
   describe("native clipboard bridge", () => {
-    function seedTableRange(rows: Array<Record<string, unknown>>, fields: string[]): void {
+    function seedTableRange(rows: Array<Record<string, unknown>>, fields: string[], userSelected = true): void {
       const range = {
         getRows: () => rows.map(data => ({ getData: () => data })),
         getColumns: () => fields.map(field => ({ getField: () => field })),
       };
       mockTabulatorRef.current.getRanges = () => [range];
-      startCellSelection();
+      if (userSelected) startCellSelection();
     }
 
     async function openTableView(): Promise<ReturnType<typeof mountView>> {
@@ -10512,7 +10512,7 @@ describe("WorkspaceView", () => {
       return wrapper;
     }
 
-    async function openTextSelection() {
+    async function openTextSelection(userSelected = true) {
       const io = makeRecordingBridge();
       setHostBridgeForTesting(io.bridge);
       const wrapper = await openTableView();
@@ -10534,11 +10534,12 @@ describe("WorkspaceView", () => {
         name: "title", storageName: "title", dataType: "text", editable: true,
         nullable: true, primaryKey: false, editor: { kind: "text" }, validation: [],
       }], revision);
-      seedTableRange([rows[4]!, rows[3]!, rows[1]!, rows[2]!], ["title"]);
+      mockTabulatorRef.current.getRows = () => rows.map(data => ({ getData: () => data }));
+      await flushPromises();
+      seedTableRange([rows[4]!, rows[3]!, rows[1]!, rows[2]!], ["title"], userSelected);
       await flushPromises();
       const button = wrapper.get('[data-testid="grid-menu-transform"]');
-      const open = async (logicalType = "text") => {
-        await button.trigger("click");
+      const replySchema = async (logicalType = "text") => {
         const read = io.posted.filter(item => item.type === "schema.getTable").at(-1);
         expect(read?.payload).toEqual({ tableId: "users" });
         io.emit({ type: "schema.getTable", requestId: read!.requestId, payload: {
@@ -10562,8 +10563,36 @@ describe("WorkspaceView", () => {
         io.emit({ type: "table.pastePreviewReady", requestId: previews()[0]!.requestId, payload });
         await flushPromises();
       };
-      return { table, button, rows, io, click, open, previews, applies, plan, reply };
+      const open = async (logicalType = "text") => {
+        await button.trigger("click");
+        await replySchema(logicalType);
+      };
+      return { table, button, rows, io, click, open, previews, applies, plan, reply, replySchema };
     }
+
+    it("text transform ignores the implicit first cell before any user range", async () => {
+      const s = await openTextSelection(false);
+      seedTableRange([s.rows[2]!], ["title"], false);
+      const start = s.io.posted.length;
+      await s.button.trigger("click");
+      await flushPromises();
+      expect(s.io.posted.slice(start).some(item => item.type === "schema.getTable")).toBe(false);
+      expect(s.previews()).toHaveLength(0);
+    });
+
+    it("text transform discards a late field check when the user selects a different row", async () => {
+      const s = await openTextSelection();
+      await s.button.trigger("click");
+      seedTableRange([s.rows[0]!, s.rows[3]!, s.rows[1]!, s.rows[2]!], ["title"]);
+      await s.replySchema();
+      expect(document.querySelector('[data-testid="text-transform-dialog"]')).toBeNull();
+      expect(s.previews()).toHaveLength(0);
+      expect(s.applies()).toHaveLength(0);
+      await s.open();
+      const comparison = document.querySelector('[data-testid="transform-changes"]')?.textContent;
+      expect(comparison).toContain("unrelated");
+      expect(comparison).not.toContain("ht-002");
+    });
 
     it("text transform reviews only changed cells in display order and applies the verified plan once", async () => {
       const s = await openTextSelection();

@@ -1490,6 +1490,7 @@ export const messages: Record<string, string> = {
   "transform.open": "整理文本",
   "transform.choose": "请在一列中连续选择要整理的单元格。",
   "transform.field": "只能整理可编辑的纯文本列。请选择文本字段。",
+  "transform.rangeChanged": "选区已变化，未写入。请核对选区后再点「整理文本」。",
   "transform.refresh": "选区或表格已变化，未写入。请刷新后重新选择。",
   "transform.size": "选区超过 10,000 格，请缩小范围。",
   "transform.validation": "更改不符合字段要求，未写入。请检查内容、长度和唯一性。",
