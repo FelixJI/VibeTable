@@ -198,6 +198,61 @@ it.each(["Enter", "F2", "k"])("edits the title reached from a native tab stop wi
   }
 });
 
+function shrinkFromFocus(key: "ArrowUp" | "ArrowDown"): void {
+  for (const type of ["keydown", "keyup"]) {
+    document.activeElement!.dispatchEvent(new KeyboardEvent(type, {
+      key, keyCode: key === "ArrowUp" ? 38 : 40, shiftKey: true, bubbles: true, cancelable: true,
+    }));
+  }
+}
+
+it("shrinks an explicit select-all from its far corner even when a title had focus", async () => {
+  const { host, chooseB, selection, change } = await mountLeases(leases, undefined, true);
+  await chooseB();
+  const last = host.querySelectorAll<HTMLElement>(".tabulator-cell[tabulator-field=title]")[2]!;
+  last.focus();
+  expect(document.activeElement).toBe(last);
+  selection.selectAll();
+  expect(selection.readActiveRange()?.rows).toHaveLength(3);
+  shrinkFromFocus("ArrowUp");
+  await flushPromises();
+  const expected = { rowKeys: ["lease-a", "lease-b"], fields: ["title", "notes"] };
+  expect(selection.readActiveRange()?.rows.map(row => row.rowKey)).toEqual(expected.rowKeys);
+  expect(selection.readActiveRange()?.fields).toEqual(expected.fields);
+  expect(change).toHaveBeenLastCalledWith(expected);
+});
+
+it.each([0, 2])("continues a mouse range after dragging from title %i without a cell click", async start => {
+  const { host, selection } = await mountLeases(leases, undefined, true);
+  const cells = host.querySelectorAll<HTMLElement>(".tabulator-cell[tabulator-field=title]");
+  const anchor = cells[start]!;
+  const end = cells[2 - start]!;
+  for (const type of ["pointerdown", "mousedown"]) {
+    anchor.dispatchEvent(new MouseEvent(type, { bubbles: true, button: 0, buttons: 1 }));
+  }
+  anchor.focus();
+  end.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, buttons: 1 }));
+  end.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, button: 0 }));
+  await flushPromises();
+  expect(selection.readActiveRange()?.rows).toHaveLength(3);
+  shrinkFromFocus(start ? "ArrowDown" : "ArrowUp");
+  await flushPromises();
+  expect(selection.readActiveRange()?.rows.map(row => row.rowKey))
+    .toEqual(start ? ["lease-b", "lease-c"] : ["lease-a", "lease-b"]);
+  expect(selection.readActiveRange()?.fields).toEqual(["title"]);
+});
+
+it("starts keyboard movement from a title reached after an earlier select-all", async () => {
+  const { host, selection } = await mountLeases(leases, undefined, true);
+  selection.selectAll();
+  const last = host.querySelectorAll<HTMLElement>(".tabulator-cell[tabulator-field=title]")[2]!;
+  last.focus();
+  shrinkFromFocus("ArrowUp");
+  await flushPromises();
+  expect(selection.readActiveRange()?.rows.map(row => row.rowKey)).toEqual(["lease-b", "lease-c"]);
+  expect(selection.readActiveRange()?.fields).toEqual(["title"]);
+});
+
 it("keeps native Tab and rejects commands for a different row when tabbing through titles", async () => {
   const { host, chooseB, token } = await mountLeases(leases, undefined, true);
   await chooseB();

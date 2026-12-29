@@ -501,6 +501,15 @@ export function useTabulator(
           || cells.fields.some((field, i) => field !== fields[i]));
         const selection = { rowKeys, fields };
         userRange.value = { token: moved ? Symbol() : token, source: rawRange, cells: selection };
+        // A cross-cell drag has no cell click to restore holder focus. Select
+        // All can also leave a native tab stop inside the new rectangle.
+        // Return navigation to the range only when its bounds actually change.
+        if ((!cells || moved) && (rowKeys.length > 1 || fields.length > 1)) {
+          const focused = document.activeElement;
+          if (focused?.matches(".tabulator-cell:not(.tabulator-editing)") && el.contains(focused)) {
+            focused.closest<HTMLElement>(".tabulator-tableholder")?.focus({ preventScroll: true });
+          }
+        }
         currentOnRangeSelectionChanged?.(selection);
       };
       eventGrid.on?.("rangeChanged", rangeChangedHandler);
