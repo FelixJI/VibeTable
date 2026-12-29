@@ -34,7 +34,7 @@ import { getActivePinia } from "pinia";
  * (no args) binds to `window.chrome.webview` if present.
  */
 
-import { GridStateNumberError, parseGridStateJson, unverifiedFilterNumbers } from "@/contracts/gridStateJson";
+import { GridStateNumberError, parseGridStateJson, parseTableFrameJson, unavailableJsonCell, unverifiedFilterNumbers } from "@/contracts/gridStateJson";
 import type {
   BridgeMessage,
   HostMessageType as SharedHostMessageType,
@@ -78,6 +78,7 @@ import type {
   ReleaseUpdateWebPayloadMap,
 } from "@/contracts/releaseUpdateContracts";
 import { useWorkspaceSessionStore } from "@/stores/workspaceSessionStore";
+import { useTableStore } from "@/stores/tableStore";
 import { mayEndWorkspaceSession } from "@/workspace/workspaceSessionLifecycle";
 import {
   configureWorkspaceWire,
@@ -576,6 +577,7 @@ export function createHostBridge(options: HostBridgeOptions = {}): HostBridge {
         if (isPlainObject(parsed) && (parsed.type === "gridState.get" || parsed.type === "gridState.save")) {
           parsed = parseGridStateJson(data);
         } else {
+          preserveTableJsonCells(parsed, data);
           preserveTableFilterNumbers(parsed, data);
         }
       } catch (error) {
@@ -1136,8 +1138,64 @@ function defaultGenerateRequestId(): string {
 }
 let defaultCounter = 0;
 
-// Only predicates need their original numeric tokens. Other page values
-// (notably rows and revision counters) retain the normal bridge representation.
+function jsonColumns(columns: readonly unknown[]): string[] {
+  return columns.flatMap(column =>
+    isPlainObject(column) && column.dataType === "json" && (column.kind == null || column.kind === "scalar")
+      && typeof column.name === "string" ? [column.name] : []);
+}
+
+function containsJsonNumber(value: unknown): boolean {
+  if (typeof value === "number") return true;
+  if (Array.isArray(value)) return value.some(containsJsonNumber);
+  return isPlainObject(value) && Object.values(value).some(containsJsonNumber);
+}
+
+function availableCell(value: unknown): unknown {
+  if (value === unavailableJsonCell) return value;
+  if (isPlainObject(value) || Array.isArray(value)) {
+    for (const child of Object.values(value)) {
+      if (availableCell(child) === unavailableJsonCell) return unavailableJsonCell;
+    }
+  }
+  return value;
+}
+
+// Revive only user JSON cells, never row keys, revisions or ordinary numeric
+// columns. A mutation receipt can replace an entire row after a text edit.
+function preserveTableJsonCells(frame: unknown, data: string): void {
+  if (!isPlainObject(frame) || !isPlainObject(frame.payload)) return;
+  const payload = frame.payload;
+  let exact: Record<string, unknown> | undefined;
+  function source(): Record<string, unknown> {
+    return exact ??= (parseTableFrameJson(data) as { payload: Record<string, unknown> }).payload;
+  }
+  function restore(row: unknown, names: string[], read: () => unknown): void {
+    if (!isPlainObject(row)) return;
+    for (const name of names) {
+      if (!Object.hasOwn(row, name) || !containsJsonNumber(row[name])) continue;
+      const precise = read();
+      if (isPlainObject(precise)) row[name] = availableCell(precise[name]);
+    }
+  }
+  if (frame.type === "table.datasetReady" || frame.type === "table.pageLoaded" || frame.type === "table.windowLoaded") {
+    if (!Array.isArray(payload.columns) || !Array.isArray(payload.rows)) return;
+    const names = jsonColumns(payload.columns);
+    if (!names.length) return;
+    payload.rows.forEach((row: unknown, i: number) =>
+      restore(row, names, () => (source().rows as unknown[])[i]));
+  } else if (frame.type === "table.editCommitted" || frame.type === "table.rowsInserted" || frame.type === "table.editRejected") {
+    const schema = getActivePinia() ? useTableStore().schema : null;
+    if (!schema) return;
+    const names = jsonColumns(schema);
+    const key = frame.type === "table.rowsInserted" ? "row" : "currentRow";
+    const row = payload[key];
+    if (isPlainObject(row)) restore(row, names, () => source()[key]);
+    if (typeof payload.column === "string" && names.includes(payload.column)) {
+      restore(payload, ["storedValue"], source);
+    }
+  }
+}
+
 function tablePredicate(frame: unknown): Record<string, unknown> | undefined {
   if (!isPlainObject(frame) || (frame.type !== "table.datasetReady" && frame.type !== "table.pageLoaded"
     && frame.type !== "table.windowLoaded")) return;

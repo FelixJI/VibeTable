@@ -1,5 +1,7 @@
 <script setup lang="ts">
-import { ref, watch } from "vue";
+import { ref, toRaw, watch } from "vue";
+import { GridStateNumberError, parseGridStateJson, unavailableJsonCell } from "@/contracts/gridStateJson";
+import { t } from "@/i18n";
 
 const props = withDefaults(defineProps<{
   modelValue: unknown;
@@ -20,31 +22,36 @@ const emit = defineEmits<{
 const text = ref(format(props.modelValue));
 const parseError = ref<string | null>(null);
 
+let lastDraft: unknown;
 watch(() => props.modelValue, (value) => {
-  if (!parseError.value) text.value = format(value);
+  if (!parseError.value && toRaw(value) !== lastDraft) text.value = format(value);
 });
 
 function update(event: Event): void {
   text.value = (event.target as HTMLTextAreaElement).value;
   try {
-    const parsed = JSON.parse(text.value) as unknown;
+    const parsed = parseGridStateJson(text.value);
+    lastDraft = parsed;
     parseError.value = null;
     emit("validityChanged", true);
     emit("update:modelValue", parsed);
-  } catch {
-    parseError.value = "请输入有效的 JSON。";
+  } catch (error) {
+    parseError.value = t(error instanceof GridStateNumberError ? "grid.json.precision" : "grid.json.invalid");
     emit("validityChanged", false);
   }
 }
 
 function format(value: unknown): string {
+  if (value === unavailableJsonCell) return "";
   return JSON.stringify(value, null, 2) ?? "null";
 }
 </script>
 
 <template>
   <div class="json-editor" :class="{ invalid: parseError || serverError }">
+    <p v-if="modelValue === unavailableJsonCell" role="alert">{{ t("grid.json.unavailable") }}</p>
     <textarea
+      v-else
       :value="text"
       :readonly="readonly"
       spellcheck="false"

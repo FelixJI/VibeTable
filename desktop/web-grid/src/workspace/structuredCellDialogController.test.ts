@@ -1,3 +1,4 @@
+import { unavailableJsonCell } from "@/contracts/gridStateJson";
 import { flushPromises } from "@vue/test-utils";
 import { nextTick, shallowRef } from "vue";
 import { createTabulatorInteractionAdapter } from "./workspaceTableInteractionController";
@@ -606,6 +607,20 @@ describe("structured cell dialog controller", () => {
     await Promise.all([second, duplicate]);
     expect(controller.state.attachment.rowKey).toBe("row-2");
     expect(controller.state.attachment.error).toBeNull();
+  });
+
+  it("never offers to save a cell with unavailable numbers, even after a stale validity event", async () => {
+    const { controller, commitJson } = setup(vi.fn() as HostBridge["request"]);
+    await controller.dispatch({
+      type: "json.open", rowKey: "row-1", expectedDigest: "digest-1",
+      column: { name: "doc", title: "Doc", dataType: "json", editable: true, nullable: true },
+      value: unavailableJsonCell,
+    });
+    expect(controller.state.json.valid).toBe(false);
+    await controller.dispatch({ type: "json.validity", valid: true });
+    await controller.dispatch({ type: "json.save" });
+    expect(commitJson).not.toHaveBeenCalled();
+    expect(controller.state.json.show).toBe(true);
   });
 
   it("commits valid JSON through the injected mutation seam and keeps invalid edits open", async () => {

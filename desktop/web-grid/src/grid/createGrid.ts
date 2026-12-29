@@ -41,6 +41,7 @@ import { lookupFormatter, relationFormatter } from "./relationLookupRenderer";
 import { formatFormulaDisplayValue, formulaStateLabel } from "./computedValueDisplay";
 import { formatFieldDisplay, enumDisplayParts, progressDisplay } from "./commonFieldDisplay";
 import { getLocale, t } from "@/i18n";
+import { gridStateNumberText, unavailableJsonCell } from "@/contracts/gridStateJson";
 
 /**
  * The hidden `rowKey` field name in the host/WebView contract.
@@ -668,6 +669,10 @@ export function jsonValueFormatter(cell: { getValue(): unknown }): HTMLElement {
   const value = cell.getValue();
   const element = document.createElement("span");
   element.className = "vt-json-value";
+  if (value === unavailableJsonCell) {
+    element.textContent = element.title = t("grid.json.unavailable");
+    return element;
+  }
 
   if (value == null) {
     element.classList.add("vt-cell-empty");
@@ -676,7 +681,12 @@ export function jsonValueFormatter(cell: { getValue(): unknown }): HTMLElement {
     return element;
   }
 
-  if (Array.isArray(value)) {
+  const exact = gridStateNumberText(value);
+  if (typeof value === "string") {
+    element.textContent = JSON.stringify(value);
+  } else if (exact !== null) {
+    element.textContent = exact;
+  } else if (Array.isArray(value)) {
     element.textContent = `[…] · ${t("grid.json.items", { count: value.length })}`;
   } else if (typeof value === "object") {
     element.textContent = `{…} · ${t("grid.json.keys", { count: Object.keys(value).length })}`;

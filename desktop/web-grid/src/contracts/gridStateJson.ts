@@ -1,7 +1,7 @@
 /** The Host's JSON numeric tokens must survive device-local state round trips. */
 export class GridStateNumberError extends Error {
   constructor() {
-    super("This WebView2 runtime cannot preserve exact grid filter numbers. Update WebView2 and reload the saved layout.");
+    super("This WebView2 runtime cannot preserve exact JSON numbers. Update WebView2 and reload.");
     this.name = "GridStateNumberError";
   }
 }
@@ -19,18 +19,37 @@ function normalizedDecimal(source: string): string {
   return `${parts[1]}${coefficient}e${exponent}`;
 }
 
-/** Used for saved grid state and query predicates that must round-trip without rounding. */
+// Only the affected cell becomes unavailable on older runtimes. A rounded
+// value must never become a draft, a write guard, or an undo payload.
+export const unavailableJsonCell = Object.freeze({
+  toJSON(): never { throw new GridStateNumberError(); },
+});
+
+function exactNumber(value: number, source?: string): unknown {
+  // A rounded Number alone cannot tell us whether even a small integer was exact.
+  if (!source) return unavailableJsonCell;
+  if (Number.isFinite(value)) {
+    const output = JSON.stringify(value);
+    if (source === output || normalizedDecimal(source) === normalizedDecimal(output)) return value;
+  }
+  const rawJSON = (JSON as JSON & { rawJSON?: (source: string) => object }).rawJSON;
+  return rawJSON ? rawJSON(source) : unavailableJsonCell;
+}
+
+/** Drafts, saved grid state and predicates require all numbers to be available. */
 export function parseGridStateJson(text: string): unknown {
   return JSON.parse(text, (_key: string, value: unknown, context?: { source?: string }) => {
     if (typeof value !== "number") return value;
-    // A rounded Number alone cannot tell us whether even a small integer was exact.
-    if (!context?.source) throw new GridStateNumberError();
-    if (Number.isFinite(value)
-      && normalizedDecimal(context.source) === normalizedDecimal(JSON.stringify(value))) return value;
-    const rawJSON = (JSON as JSON & { rawJSON?: (source: string) => object }).rawJSON;
-    if (!rawJSON) throw new GridStateNumberError();
-    return rawJSON(context.source);
+    const exact = exactNumber(value, context?.source);
+    if (exact === unavailableJsonCell) throw new GridStateNumberError();
+    return exact;
   });
+}
+
+/** A single unsupported number in a document must not hide the rest of the page. */
+export function parseTableFrameJson(text: string): unknown {
+  return JSON.parse(text, (_key: string, value: unknown, context?: { source?: string }) =>
+    typeof value === "number" ? exactNumber(value, context?.source) : value);
 }
 
 // Deliberately excluded from JSON. An older renderer may still display the

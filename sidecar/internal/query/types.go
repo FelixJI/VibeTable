@@ -215,6 +215,7 @@ type FieldDescriptor struct {
 	Type                        FieldType           `json:"type"`
 	AutoDate                    bool                `json:"autoDate,omitempty"`
 	Searchable                  bool                `json:"searchable,omitempty"`
+	ExactJSON                   bool                `json:"-"`
 	PreserveComputedEnvelope    bool                `json:"-"`
 	ComputedEnvelope            bool                `json:"computedEnvelope,omitempty"`
 	ComputedReady               bool                `json:"computedReady,omitempty"`

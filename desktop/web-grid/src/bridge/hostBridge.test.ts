@@ -4,6 +4,7 @@ import { createPinia, setActivePinia } from "pinia";
 import { BridgeOperationError, BridgeRequestNotSentError, createHostBridge } from "./hostBridge";
 import { AppSettingsProtocolError } from "@/contracts/appPreferencesContracts";
 import { useWorkspaceSessionStore } from "@/stores/workspaceSessionStore";
+import { useTableStore } from "@/stores/tableStore";
 import { recordFileSource } from "@/content/recordFileSource";
 import { setHostBridgeForTesting } from "@/services/bridgeContext";
 import { useHeaderFilterValuesService } from "@/services/headerFilterValues";
@@ -1861,6 +1862,93 @@ describe("HostBridge", () => {
       bridge.stop();
     },
   );
+
+  it.each(["table.datasetReady", "table.pageLoaded", "table.windowLoaded"] as const)(
+    "retains exact values in the JSON column of %s without changing numeric columns", type => {
+      const bridge = createHostBridge({ webview });
+      const handle = vi.fn();
+      bridge.on(type, handle);
+      bridge.start();
+      const items = '[9007199254740993,{"ratio":1.0000000000000001},false,null,"9007199254740993"]';
+      const frame = '{"type":"' + type + '","payload":{"columns":[{"kind":"scalar","dataType":"json","name":"doc"},'
+        + '{"kind":"scalar","dataType":"decimal","name":"total"}],"rows":[{"doc":' + items
+        + ',"total":1.0000000000000001},{"doc":9007199254740995,"total":42}]}}';
+      webview.emit(frame);
+      expect(handle).toHaveBeenCalledOnce();
+      const page = handle.mock.calls[0]![0];
+      expect(JSON.stringify(page.rows[0].doc)).toBe(items);
+      expect(JSON.stringify(page.rows[1].doc)).toBe("9007199254740995");
+      expect(page.rows[0].total).toBe(1);
+      bridge.stop();
+    },
+  );
+
+  it("preserves JSON on whole-row replies after editing a cell or inserting a row", () => {
+    const bridge = createHostBridge({ webview });
+    const edits = vi.fn(), inserts = vi.fn();
+    bridge.on("table.editCommitted", edits);
+    bridge.on("table.rowsInserted", inserts);
+    bridge.start();
+    useTableStore().setDatasetReady({
+      table: "orders", rows: [], columns: [
+        { name: "doc", title: "Doc", dataType: "json", editable: true, nullable: true },
+        { name: "title", title: "Title", dataType: "text", editable: true, nullable: true },
+      ], totalRows: 0, offset: 0, limit: 10, mode: "remote",
+    });
+    const doc = '{"id":9007199254740993}';
+    const row = '{"doc":' + doc + ',"title":"签收"}';
+    webview.emit('{"type":"table.editCommitted","payload":{"column":"doc","storedValue":' + doc + ',"currentRow":' + row + '}}');
+    webview.emit('{"type":"table.editCommitted","payload":{"column":"title","storedValue":"签收","currentRow":' + row + '}}');
+    webview.emit('{"type":"table.rowsInserted","payload":{"row":' + row + '}}');
+    expect(JSON.stringify(edits.mock.calls[0]![0].storedValue)).toBe(doc);
+    expect(JSON.stringify(edits.mock.calls[1]![0].currentRow)).toBe(row);
+    expect(JSON.stringify(inserts.mock.calls[0]![0].row)).toBe(row);
+    bridge.stop();
+  });
+
+  it("keeps other cells and the page available when only one JSON value needs unavailable precision", () => {
+    const bridge = createHostBridge({ webview });
+    const handle = vi.fn();
+    bridge.on("table.pageLoaded", handle);
+    bridge.start();
+    vi.stubGlobal("JSON", { parse: JSON.parse, stringify: JSON.stringify });
+    try {
+      const frame = '{"type":"table.pageLoaded","payload":{"columns":[{"dataType":"json","name":"doc","kind":"scalar"}],'
+        + '"rows":[{"doc":{"ids":[9007199254740993]},"total":3},{"doc":{"item":7}},{"doc":null}],"totalRows":3}}';
+      webview.emit(frame);
+      expect(handle).toHaveBeenCalledOnce();
+      const page = handle.mock.calls[0]![0];
+      expect(page.totalRows).toBe(3);
+      expect(page.rows[0].total).toBe(3);
+      expect(() => JSON.stringify(page.rows[0].doc)).toThrow(/WebView2/);
+      expect(page.rows[1].doc).toEqual({ item: 7 });
+      expect(page.rows[2].doc).toBeNull();
+    } finally { vi.unstubAllGlobals(); bridge.stop(); }
+  });
+
+  it("preserves JSON on a conflicting or successful receipt without changing unrelated numeric columns", () => {
+    const bridge = createHostBridge({ webview });
+    const results = vi.fn();
+    bridge.on("table.editCommitted", results);
+    bridge.on("table.editRejected", results);
+    bridge.start();
+    useTableStore().setDatasetReady({
+      table: "orders", rows: [], columns: [
+        { name: "doc", title: "Doc", dataType: "json", editable: true, nullable: true },
+        { name: "cost", title: "Cost", dataType: "decimal", editable: true, nullable: true },
+      ], totalRows: 0, offset: 0, limit: 10, mode: "remote",
+    });
+    const row = '{"doc":9007199254740993,"cost":1.0000000000000001}';
+    webview.emit('{"type":"table.editCommitted","payload":{"column":"cost","storedValue":1.0000000000000001,"currentRow":' + row + '}}');
+    webview.emit('{"type":"table.editRejected","payload":{"kind":"edit_conflict","currentRow":' + row + '}}');
+    expect(results).toHaveBeenCalledTimes(2);
+    expect(results.mock.calls[0]![0].storedValue).toBe(1);
+    for (const [result] of results.mock.calls) {
+      expect(result.currentRow.cost).toBe(1);
+      expect(JSON.stringify(result.currentRow.doc)).toBe("9007199254740993");
+    }
+    bridge.stop();
+  });
 
   it("uses the small filter source for exact numbers, skipping numerical row revival", () => {
     const bridge = createHostBridge({ webview });

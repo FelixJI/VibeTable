@@ -1,3 +1,4 @@
+import { unavailableJsonCell } from "@/contracts/gridStateJson";
 import { reactive, readonly } from "vue";
 
 import {
@@ -439,7 +440,7 @@ export function createStructuredCellDialogController(
       originalValue: intent.value,
       expectedDigest: intent.expectedDigest,
       value: intent.value,
-      valid: true,
+      valid: intent.value !== unavailableJsonCell,
     });
   }
 
@@ -492,7 +493,7 @@ export function createStructuredCellDialogController(
         state.json.value = intent.value;
         return;
       case "json.validity":
-        state.json.valid = intent.valid;
+        state.json.valid = intent.valid && state.json.originalValue !== unavailableJsonCell;
         return;
       case "json.save": {
         const json = state.json;

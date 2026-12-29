@@ -584,7 +584,7 @@ public sealed class PocketBaseTableGateway : ITableRpcGateway, IDisposable
             throw new InvalidOperationException("The cursor no longer matches the table schema.");
         }
         IReadOnlyList<Dictionary<string, object?>> rows = ReadRows(
-            RequiredProperty(response, "rows"), FindPrimaryKey(schema));
+            RequiredProperty(response, "rows"), schema);
         string? nextCursor = null;
         JsonElement next = RequiredProperty(response, "nextCursor");
         if (next.ValueKind == JsonValueKind.String)
@@ -629,7 +629,7 @@ public sealed class PocketBaseTableGateway : ITableRpcGateway, IDisposable
         return new TablePage(
             table,
             ReadColumns(schema),
-            ReadRows(page.GetProperty("rows"), FindPrimaryKey(schema)),
+            ReadRows(page.GetProperty("rows"), schema),
             RequiredInt(page, "offset"),
             RequiredInt(page, "limit"),
             total,
@@ -765,7 +765,7 @@ public sealed class PocketBaseTableGateway : ITableRpcGateway, IDisposable
                 },
                 JsonOptions),
             token).ConfigureAwait(false);
-        return ReadRows(response.GetProperty("rows"), FindPrimaryKey(schema))
+        return ReadRows(response.GetProperty("rows"), schema)
             .Cast<IReadOnlyDictionary<string, object?>>()
             .ToArray();
     }
@@ -988,16 +988,27 @@ public sealed class PocketBaseTableGateway : ITableRpcGateway, IDisposable
 
     private static List<Dictionary<string, object?>> ReadRows(
         JsonElement rows,
-        string primaryKey)
+        JsonElement schema)
     {
         if (rows.ValueKind != JsonValueKind.Array)
         {
             throw new InvalidOperationException("PocketBase returned invalid rows.");
         }
+        string primaryKey = FindPrimaryKey(schema);
+        var jsonColumns = RequiredProperty(schema, "fields").EnumerateArray()
+            .Where(field => RequiredString(field, "logicalType") == "json")
+            .Select(field => FieldIdentityString(field, "physicalName"))
+            .ToHashSet(StringComparer.Ordinal);
         var result = new List<Dictionary<string, object?>>();
         foreach (JsonElement row in rows.EnumerateArray())
         {
-            var converted = ToDictionary(row);
+            // Leave JSON documents intact so nested numbers never pass through double.
+            var converted = row.EnumerateObject().ToDictionary(
+                property => property.Name,
+                property => jsonColumns.Contains(property.Name) && property.Value.ValueKind != JsonValueKind.Null
+                    ? property.Value.Clone()
+                    : ToObject(property.Value),
+                StringComparer.Ordinal);
             if (!converted.TryGetValue(primaryKey, out object? rowKey) || rowKey is null)
             {
                 throw new InvalidOperationException("PocketBase row omitted the stable record id.");
@@ -1516,56 +1527,9 @@ public sealed class PocketBaseTableGateway : ITableRpcGateway, IDisposable
     };
 
     private static bool JsonEquivalent(object? left, object? right)
-        => JsonEquivalent(
+        => JsonElement.DeepEquals(
             JsonSerializer.SerializeToElement(left, JsonOptions),
             JsonSerializer.SerializeToElement(right, JsonOptions));
-
-    private static bool JsonEquivalent(JsonElement left, JsonElement right)
-    {
-        if (left.ValueKind != right.ValueKind)
-        {
-            return false;
-        }
-        return left.ValueKind switch
-        {
-            JsonValueKind.Object => JsonObjectsEquivalent(left, right),
-            JsonValueKind.Array => left.GetArrayLength() == right.GetArrayLength()
-                && left.EnumerateArray()
-                    .Zip(right.EnumerateArray(), JsonEquivalent)
-                    .All(equivalent => equivalent),
-            JsonValueKind.String => string.Equals(
-                left.GetString(),
-                right.GetString(),
-                StringComparison.Ordinal),
-            JsonValueKind.Number => JsonNumbersEquivalent(left, right),
-            JsonValueKind.True or JsonValueKind.False => left.GetBoolean() == right.GetBoolean(),
-            JsonValueKind.Null or JsonValueKind.Undefined => true,
-            _ => false,
-        };
-    }
-
-    private static bool JsonObjectsEquivalent(JsonElement left, JsonElement right)
-    {
-        var leftProperties = left.EnumerateObject().ToArray();
-        var rightProperties = right.EnumerateObject().ToArray();
-        if (leftProperties.Length != rightProperties.Length)
-        {
-            return false;
-        }
-        return leftProperties.All(property =>
-            right.TryGetProperty(property.Name, out JsonElement rightValue)
-            && JsonEquivalent(property.Value, rightValue));
-    }
-
-    private static bool JsonNumbersEquivalent(JsonElement left, JsonElement right)
-    {
-        if (left.TryGetDecimal(out decimal leftDecimal)
-            && right.TryGetDecimal(out decimal rightDecimal))
-        {
-            return leftDecimal == rightDecimal;
-        }
-        return left.GetDouble().Equals(right.GetDouble());
-    }
 
     private static bool IsProductDigest(string? value)
         => value is { Length: 71 }

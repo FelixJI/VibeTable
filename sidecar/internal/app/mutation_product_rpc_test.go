@@ -14,6 +14,9 @@ import (
 	"github.com/vibetable/vibetable/sidecar/internal/formula"
 	"github.com/vibetable/vibetable/sidecar/internal/mutation"
 	"github.com/vibetable/vibetable/sidecar/internal/productrpc"
+	"github.com/vibetable/vibetable/sidecar/internal/query"
+	"github.com/vibetable/vibetable/sidecar/internal/queryschema"
+	v2 "github.com/vibetable/vibetable/sidecar/internal/schema/v2"
 )
 
 type mutationProductProbe struct {
@@ -279,6 +282,65 @@ func TestMutationProductErrorMappingAndCancellation(t *testing.T) {
 			t.Fatal("late success survived cancellation")
 		}
 	}
+}
+
+func TestMutationProductRetainsJSONNumbers(t *testing.T) {
+	const doc = `{"ids":[9007199254740993,"9007199254740993"],"ratio":1.0000000000000001}`
+	input := json.RawMessage(strings.Replace(string(mutationProductInput()), `"number":1.25`, `"doc":`+doc, 1))
+	probe := &mutationProductProbe{}
+	for _, reg := range mutationProductRegistrations(probe) {
+		if _, err := reg.Handler(t.Context(), input); err != nil {
+			t.Fatal(err)
+		}
+		value, err := json.Marshal(probe.request.Operations[0].Values["doc"])
+		if err != nil || string(value) != doc {
+			t.Errorf("%s received %s (%v), want %s", reg.Method, value, err, doc)
+		}
+	}
+}
+
+func TestMutationProductJSONReadback(t *testing.T) {
+	fixture := newMutationHTTPFixture(t)
+	seed := fixture.request
+	field := createSchemaProductField(t, fixture.pb, seed.TableID, v2.LogicalJSON, "Original", "exact-json")
+	name := field.Definition.Identity.PhysicalName
+	seed.SchemaRevision = field.SchemaRevision
+	const original = `{"items":[9007199254740993,"9007199254740993",1.0000000000000001]}`
+	seed.Operations[0].Values[name] = map[string]any{
+		"items": []any{json.Number("9007199254740993"), "9007199254740993", json.Number("1.0000000000000001")},
+	}
+	ctx := t.Context()
+	if _, err := fixture.authority.kernel.Apply(ctx, seed); err != nil {
+		t.Fatal(err)
+	}
+	key := *seed.Operations[0].RecordID
+	stored, err := fixture.pb.FindRecordById(fixture.definition.PhysicalName, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if raw, err := json.Marshal(stored.GetRaw(name)); err != nil || string(raw) != original {
+		t.Fatalf("stored document = %s, %v", raw, err)
+	}
+	source, err := queryschema.New(fixture.pb.DataDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := query.NewPort(fixture.pb, source)
+	check := func(path string, rows []map[string]any, err error) {
+		t.Helper()
+		if err != nil || len(rows) != 1 || rows[0]["id"] != key {
+			t.Fatalf("%s returned %v (%v)", path, rows, err)
+		}
+		if raw, err := json.Marshal(rows[0][name]); err != nil || string(raw) != original {
+			t.Errorf("%s returned %s (%v), want %s", path, raw, err, original)
+		}
+	}
+	page, err := port.QueryPage(ctx, seed.TableID, query.TableQuery{Limit: 1})
+	check("page", page.Rows, err)
+	window, err := port.OpenCursor(ctx, seed.TableID, query.TableQuery{Limit: 1})
+	check("cursor", window.Rows, err)
+	rows, err := port.ReadRows(ctx, seed.TableID, []string{key})
+	check("edit readback", rows, err)
 }
 
 func TestMutationProductCompactBudgetAndDepth(t *testing.T) {

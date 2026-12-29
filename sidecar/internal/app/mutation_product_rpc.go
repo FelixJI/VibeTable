@@ -82,7 +82,16 @@ func decodeMutationProductParams(raw json.RawMessage) ([]byte, error) {
 	if compact.Len() > maxMutationRequestBytes {
 		return nil, errors.New("mutation parameters exceed 1 MiB")
 	}
-	return []byte(compact.String()), nil
+	// The historical Python budget formats decimals as floats. Never feed
+	// that rounded representation to a typed JSON write. The domain decoder
+	// still checks the size of the exact request it actually consumes.
+	var body bytes.Buffer
+	encoder := json.NewEncoder(&body)
+	encoder.SetEscapeHTML(false)
+	if err := encoder.Encode(value); err != nil {
+		return nil, err
+	}
+	return bytes.TrimSpace(body.Bytes()), nil
 }
 
 func mutationPreviewRegistration(kernel mutationKernel) productrpc.Registration {
