@@ -417,6 +417,7 @@ interface LocatedCell {
   rowData: Record<string, unknown>;
   rowElement: HTMLElement | null;
   cellElement: HTMLElement | null;
+  cell: unknown;
 }
 
 function validDigest(value: unknown): string | null {
@@ -442,6 +443,7 @@ function locateCell(target: Node): LocatedCell | null {
     rowData: row.getData(),
     rowElement: row.getElement?.() ?? null,
     cellElement: cell?.getElement?.() ?? null,
+    cell,
   };
 }
 
@@ -469,6 +471,7 @@ function resolveKeyboardCell(target: EventTarget | null): LocatedCell | null {
     const direct = locateCell(target);
     if (direct) return direct;
   }
+  if (!currentRangeToken()) return null;
   const active = gridEl.value?.querySelector(
     ".tabulator-range-cell-active, .vt-cell-selected, .tabulator-cell:focus",
   );
@@ -486,6 +489,7 @@ function markSelection(located: LocatedCell): void {
     return;
   }
   if (located.field) {
+    syncUserRange({ rowKey: located.rowKey, field: located.field, cell: located.cell });
     located.cellElement?.classList.add("vt-cell-selected");
     located.cellElement?.setAttribute("aria-selected", "true");
     emit("selectionChange", { scope: "cell", rowKey: located.rowKey, field: located.field });
@@ -504,6 +508,14 @@ function clearSelectionIndicators(): void {
 function onGridClick(event: MouseEvent): void {
   const target = event.target;
   if (!(target instanceof Node)) return;
+  // Space and assistive activation toggle a checkbox without the mousedown
+  // that moves Tabulator's range. Retire the old target before change fires.
+  if (event.detail === 0 && target instanceof HTMLInputElement && target.matches(".vt-cell-checkbox")) {
+    clearLocatedRow();
+    clearCellSelection();
+    emit("selectionChange", { scope: "table" });
+    return;
+  }
   const located = locateCell(target);
   if (located) markSelection(located);
 }

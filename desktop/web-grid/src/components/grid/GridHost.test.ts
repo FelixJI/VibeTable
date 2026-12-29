@@ -1,4 +1,6 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import type { TabulatorFull } from "tabulator-tables";
+import { createTabulatorInteractionAdapter } from "@/workspace/workspaceTableInteractionController";
 import { flushPromises } from "@vue/test-utils";
 import { mount } from "@vue/test-utils";
 import { createPinia, setActivePinia } from "pinia";
@@ -120,6 +122,91 @@ describe("GridHost history selection", () => {
       runtime.mockRestore();
       warnings.mockRestore();
     }
+  });
+
+  async function selectFirstOrder() {
+    useWorkspaceStore().selectTable("orders");
+    const table = useTableStore();
+    const revision = { databaseSessionId: "session-1", schemaRevision: "schema-1", dataRevision: 1 };
+    const paid = { name: "paid", dataType: "boolean" as const, editable: true, nullable: false };
+    table.setDatasetReady({
+      table: "orders", columns: [
+        { name: "code", title: "Contract", dataType: "text", editable: true, nullable: false },
+        { ...paid, title: "Paid" },
+      ], revision,
+      rows: [{ rowKey: "first", code: "HT-1", paid: false }, { rowKey: "last", code: "HT-2", paid: false }],
+      offset: 0, limit: 2, totalRows: 2, mode: "remote",
+    });
+    table.setEditSchema([{
+      ...paid, storageName: "paid", primaryKey: false, editor: { kind: "boolean" }, validation: [],
+    }, {
+      name: "code", storageName: "code", dataType: "text", editable: true, nullable: false,
+      primaryKey: false, editor: { kind: "text" }, validation: [],
+    }], revision);
+    const edited = vi.fn();
+    const width = vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(460);
+    const height = vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(40);
+    const grid = ref<TabulatorFull | null>(null);
+    const wrapper = mount(GridHost, {
+      attachTo: document.body, props: { onCellEdited: edited },
+      global: { provide: { [TABULATOR_INJECTION_KEY as symbol]: grid } },
+    });
+    onTestFinished(() => {
+      wrapper.unmount();
+      width.mockRestore();
+      height.mockRestore();
+    });
+    const host: Element = wrapper.get(".grid-host").element;
+    const boxes = () => host.querySelectorAll<HTMLInputElement>(".vt-cell-checkbox");
+    await vi.waitFor(() => expect(boxes()).toHaveLength(2));
+    const press = (element: Element) => {
+      for (const type of ["pointerdown", "mousedown", "mouseup"]) {
+        element.dispatchEvent(new MouseEvent(type, { bubbles: true }));
+      }
+    };
+    const titles = host.querySelectorAll<HTMLElement>(".tabulator-cell[tabulator-field=code]");
+    press(titles[0]!);
+    const previous = wrapper.vm.userCellRangeToken();
+    expect(previous).not.toBeNull();
+    return { wrapper, edited, press, previous, boxes, titles, grid };
+  }
+
+  it.each(["keyboard", "mouse"])("retires the old command target on %s checkbox activation", async input => {
+    const { wrapper, edited, press, previous, boxes } = await selectFirstOrder();
+    const box = boxes()[1]!;
+    box.focus();
+    if (input === "mouse") press(box);
+    // Space produces a click with no preceding mousedown.
+    box.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: input === "mouse" ? 1 : 0 }));
+    await flushPromises();
+    expect(edited).toHaveBeenCalledTimes(1);
+    expect(edited.mock.calls[0]?.slice(0, 4)).toEqual(["last", "paid", false, true]);
+    expect(wrapper.vm.userCellRangeToken()).not.toBe(previous);
+    if (input === "keyboard") {
+      expect(wrapper.vm.userCellRangeToken()).toBeNull();
+      expect(wrapper.emitted("selectionChange")?.at(-1)).toEqual([{ scope: "table" }]);
+      expect(wrapper.find('[aria-selected="true"]').exists()).toBe(false);
+    } else {
+      expect(wrapper.vm.userCellRangeToken()).not.toBeNull();
+      expect(wrapper.emitted("selectionChange")?.at(-1)).toEqual([{ scope: "cell", rowKey: "last", field: "paid" }]);
+    }
+  });
+
+  it("keeps commands on the focused order when opening its keyboard context menu", async () => {
+    const { wrapper, previous, titles, grid } = await selectFirstOrder();
+    const target = titles[1]!;
+    target.focus();
+    target.dispatchEvent(new KeyboardEvent("keydown", {
+      key: "F10", shiftKey: true, bubbles: true, cancelable: true,
+    }));
+    await flushPromises();
+    expect(wrapper.emitted("rowContext")?.at(-1)?.[0]).toMatchObject({ rowKey: "last", field: "code" });
+    expect(target.getAttribute("aria-selected")).toBe("true");
+    const active = createTabulatorInteractionAdapter(grid).readActiveRange();
+    expect(active?.rows.map(row => row.rowKey)).toEqual(["last"]);
+    expect(active?.fields).toEqual(["code"]);
+    expect(wrapper.vm.userCellRangeToken()).not.toBeNull();
+    expect(wrapper.vm.userCellRangeToken()).not.toBe(previous);
   });
 
   it("mounts Tabulator below the themed grid host instead of on the host itself", () => {

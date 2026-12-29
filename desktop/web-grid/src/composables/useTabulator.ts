@@ -333,12 +333,7 @@ export function useTabulator(
       const key = row.getData().rowKey;
       return !!selected?.rowKeys.some(id => id === key) && selected.fields.includes(field);
     }
-    const cell = row.getCell?.(field);
-    if (!cell) return false;
-    clearUserRange();
-    const range = grid?.getRanges?.().at(-1);
-    if (!range?.setBounds) return false;
-    range.setBounds(cell, cell);
+    if (!setSingleCell(row.getCell?.(field))) return false;
     syncUserRange();
     if (arrow) target.closest<HTMLElement>(".tabulator-tableholder")?.focus({ preventScroll: true });
     return true;
@@ -748,7 +743,24 @@ export function useTabulator(
     restoreCellRanges(grid, selection);
   }
 
-  function syncUserRange(): void {
+  function setSingleCell(cell: unknown): boolean {
+    clearUserRange();
+    const grid = renderedGrid.value as unknown as RangeRuntime | null;
+    const range = grid?.getRanges?.().at(-1);
+    if (!cell || !range?.setBounds) return false;
+    range.setBounds(cell, cell);
+    return true;
+  }
+
+  function syncUserRange(target?: { rowKey: string | number; field: string; cell: unknown }): void {
+    if (target) {
+      // A menu or structured editor can be invoked on a native tab stop
+      // without a mousedown. Keep an already matching single selection intact.
+      const selected = userRange.value?.cells;
+      if (selected?.rowKeys.length === 1 && selected.rowKeys[0] === target.rowKey
+        && selected.fields.length === 1 && selected.fields[0] === target.field) return;
+      if (!setSingleCell(target.cell)) return;
+    }
     const range = tabulator.value?.getRanges().at(-1);
     if (!range) return;
     pendingCellRanges = null;
