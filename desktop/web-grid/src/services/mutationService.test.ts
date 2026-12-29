@@ -1444,6 +1444,54 @@ describe("paste request ownership", () => {
     expect(s.store.result?.undo).toBeNull();
   });
 
+  it.each([
+    ["mutation_validation", "paste_token_unknown", "记录历史"],
+    ["mutation_validation", "paste_token_invalid", "记录历史"],
+    ["mutation_validation", "paste_token_expired", "过期"],
+    ["schema_mismatch", "schema_mismatch", "表结构"],
+  ])("a definitively refused undo (%s/%s) cannot retry or skip the batch", async (kind, code, hint) => {
+    const s = pasteSetup(); await seed(s);
+    s.paste.apply(input);
+    s.reply(s.posted.at(-1)!, "table.pasteApplied", pastedUpdates()); await flush();
+    const undo = s.service.performUndo(); await flush();
+    const inverse = s.posted.at(-1)!;
+    expect(inverse.payload.token).toBe("inverse");
+    s.reply(inverse, "table.editRejected", {
+      kind, code, notSubmitted: true, operation: "applyPaste", message: "refused plan",
+    });
+    await undo;
+    expect(s.history.canUndo).toBe(false);
+    expect(s.history.lastError).toContain(hint);
+    expect(s.rejected).not.toHaveBeenCalled();
+    expect(s.history.writeUncertain).toBe(false);
+    expect(s.history.undoStack.map(entry => entry.kind)).toEqual(["updateCell", "applyPaste"]);
+    await s.service.performUndo();
+    expect(s.posted).toHaveLength(3);
+  });
+
+  it("a temporarily unavailable backend leaves the unsent paste undo retryable", async () => {
+    const s = pasteSetup();
+    s.paste.apply(input);
+    s.reply(s.posted.at(-1)!, "table.pasteApplied", pastedUpdates()); await flush();
+    const undo = s.service.performUndo(); await flush();
+    const inverse = s.posted.at(-1)!;
+    s.reply(inverse, "table.editRejected", {
+      kind: "backend_unavailable", notSubmitted: true, operation: "applyPaste", message: "offline",
+    });
+    await undo;
+    expect(s.history.canUndo).toBe(true);
+    expect(s.history.writeUncertain).toBe(false);
+    const retry = s.service.performUndo(); await flush();
+    expect(s.posted).toHaveLength(3);
+    expect(s.posted.at(-1)!.payload).toEqual(inverse.payload);
+    s.reply(s.posted.at(-1)!, "table.pasteApplied", pasteResult({
+      createdRowKeys: [], updatedRowKeys: [1, 2], dataRevision: 6, requestId: String(inverse.payload.idempotencyKey),
+    }));
+    await retry;
+    expect(s.history.undoStackSize).toBe(0);
+    expect(s.history.lastError).toBeNull();
+  });
+
   it("a conflicting undo keeps the batch ahead of earlier edits and never retries with refreshed guards", async () => {
     const s = pasteSetup(); await seed(s);
     s.paste.apply(input);

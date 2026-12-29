@@ -136,6 +136,7 @@ export function useMutationService() {
   function send(
     type: "table.applyPasteRequested", payload: WebPayloadMap["table.applyPasteRequested"],
     isCurrent: () => boolean, normal: false,
+    onRejected?: (error: MutationErrorPayload) => void,
   ): Promise<ApplyPasteResult>;
   async function send<K extends MutationType | "table.applyPasteRequested">(
     type: K,
@@ -591,7 +592,19 @@ export function useMutationService() {
         const uncertain = history.captureWriteUncertainty();
         const result = await send("table.applyPasteRequested", {
           collection: r.collection, token: ticket.token, idempotencyKey,
-        }, active, false);
+        }, active, false, error => {
+          // A lost or invalid inverse cannot be recovered by retrying. Keep the
+          // batch as a history boundary and surface just the undo-specific error.
+          if (error.notSubmitted !== true) return;
+          if (error.kind === "schema_mismatch" && error.code === "schema_mismatch") {
+            stop(t("paste.undo.changed"));
+          }
+          if (error.kind !== "mutation_validation") return;
+          if (error.code === "paste_token_expired") stop(t("paste.undo.expired"));
+          if (error.code === "paste_token_unknown" || error.code === "paste_token_invalid") {
+            stop(t("paste.undo.unavailable"));
+          }
+        });
         const matched = result.collection === r.collection && result.requestId === idempotencyKey;
         if (matched && !result.skippedRowKeys.length && confirmedPasteConflict(result, idempotencyKey)) {
           stop(t("paste.undo.changed"));
