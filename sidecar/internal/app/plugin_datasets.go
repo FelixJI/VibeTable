@@ -159,12 +159,6 @@ func executePluginDataset(ctx context.Context, tx core.App, source *queryschema.
 			continue
 		}
 		d.DigestFields, d.DigestProjector = nil, nil
-		d.ProjectionFields = []string{"id"}
-		for _, id := range r.Fields {
-			if id != "id" {
-				d.ProjectionFields = append(d.ProjectionFields, scoped.names[id])
-			}
-		}
 		rows, count, total, err := query.ReadBounded(ctx, tx, d, scoped.normalized, remainingRows, &remainingBytes)
 		if err != nil {
 			return nil, err

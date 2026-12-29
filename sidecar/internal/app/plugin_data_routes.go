@@ -4,10 +4,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"encoding/json/jsontext"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"io"
 	"net/http"
 	"reflect"
+	"slices"
 	"strings"
 
 	"github.com/pocketbase/pocketbase/core"
@@ -202,7 +205,9 @@ func executePluginData(ctx context.Context, app core.App, source *queryschema.So
 				return err
 			}
 			q := scoped.normalized
-			port := query.NewPort(tx, scoped)
+			port := query.NewProjectedPort(tx, scoped, func(window query.CursorWindow) (bool, error) {
+				return pluginPageFits(scoped.projectPage(window, input.Operation), pluginPageResponseBytes)
+			})
 			var page query.CursorWindow
 			if input.Cursor == "" {
 				page, err = port.OpenCursor(ctx, request.Collection, q)
@@ -215,41 +220,7 @@ func executePluginData(ctx context.Context, app core.App, source *queryschema.So
 			if input.Cursor != "" && !reflect.DeepEqual(page.Snapshot.NormalizedQuery, q) {
 				return pluginDataError("plugin_cursor_invalid")
 			}
-			items := []any{}
-			guards := map[string]any{}
-			complete := true
-			for _, row := range page.Rows {
-				if id, ok := row["id"].(string); ok && scoped.names["id"] != "" {
-					guards[id] = row[productrow.DigestField]
-				}
-				item := map[string]any{}
-				for _, id := range request.Fields {
-					name := scoped.names[id]
-					value := row[name]
-					field := scoped.computed[name]
-					if field.ComputedEnvelope {
-						state, fresh := "updating", false
-						if envelope, ok := value.(map[string]any); ok {
-							if status, exists := envelope["state"].(string); exists {
-								state, fresh = status, field.ComputedReady && status == "ready"
-								value = envelope["value"]
-							}
-						}
-						if !fresh {
-							value = nil
-							complete = false
-						}
-						value = map[string]any{"state": state, "value": value, "fresh": fresh}
-					}
-					item[id] = value
-				}
-				items = append(items, item)
-			}
-			result = map[string]any{"contract": "vibetable.plugin-query-page.v2", "items": items, "nextCursor": page.NextCursor, "filteredRows": page.FilteredRows, "totalRows": page.TotalRows,
-				"schemaRevision": page.Snapshot.SchemaRevision, "dataRevision": page.Snapshot.DataRevision, "complete": complete, "dependencies": scoped.current, "rowGuards": guards}
-			if input.Operation == "exportQuery" {
-				result["clockPeriod"] = page.Snapshot.ClockPeriod
-			}
+			result = scoped.projectPage(page, input.Operation)
 			return nil
 		default:
 			return pluginDataError("plugin_capability_invalid")
@@ -257,6 +228,71 @@ func executePluginData(ctx context.Context, app core.App, source *queryschema.So
 	})
 	return result, err
 }
+
+// Only the requested fields, public page metadata and row guards cross the
+// plugin boundary. Predicate columns and the query snapshot stay internal.
+func (scoped *pluginQuerySource) projectPage(page query.CursorWindow, operation string) map[string]any {
+	items := []any{}
+	guards := map[string]any{}
+	complete := true
+	for _, row := range page.Rows {
+		if id, ok := row["id"].(string); ok && scoped.names["id"] != "" {
+			guards[id] = row[productrow.DigestField]
+		}
+		item := map[string]any{}
+		for _, id := range scoped.request.Fields {
+			name := scoped.names[id]
+			value := row[name]
+			field := scoped.computed[name]
+			if field.ComputedEnvelope {
+				state, fresh := "updating", false
+				if envelope, ok := value.(map[string]any); ok {
+					if status, exists := envelope["state"].(string); exists {
+						state, fresh = status, field.ComputedReady && status == "ready"
+						value = envelope["value"]
+					}
+				}
+				if !fresh {
+					value = nil
+					complete = false
+				}
+				value = map[string]any{"state": state, "value": value, "fresh": fresh}
+			}
+			item[id] = value
+		}
+		items = append(items, item)
+	}
+	result := map[string]any{"contract": "vibetable.plugin-query-page.v2", "items": items, "nextCursor": page.NextCursor, "filteredRows": page.FilteredRows, "totalRows": page.TotalRows,
+		"schemaRevision": page.Snapshot.SchemaRevision, "dataRevision": page.Snapshot.DataRevision, "complete": complete, "dependencies": scoped.current, "rowGuards": guards}
+	if operation == "exportQuery" {
+		result["clockPeriod"] = page.Snapshot.ClockPeriod
+	}
+	return result
+}
+
+// Match the BFF PocketBase transport's response limit and router.Event.JSON
+// encoding. Stop at the limit without allocating a second copy of a wide page.
+const pluginPageResponseBytes = 16 << 20
+
+type pluginPageBudget int
+
+func (b *pluginPageBudget) Write(p []byte) (int, error) {
+	if len(p) > int(*b) {
+		return 0, io.ErrShortWrite
+	}
+	*b -= pluginPageBudget(len(p))
+	return len(p), nil
+}
+
+func pluginPageFits(page map[string]any, limit int) (bool, error) {
+	remaining := pluginPageBudget(limit)
+	err := jsonv2.MarshalWrite(&remaining, page, jsontext.AllowDuplicateNames(true), jsontext.AllowInvalidUTF8(true))
+	if errors.Is(err, io.ErrShortWrite) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
 func pluginFieldNames(schema v2.SchemaSnapshot) map[string]string {
 	result := map[string]string{"id": "id"}
 	for _, field := range schema.Fields {
@@ -375,9 +411,16 @@ func (s *pluginQuerySource) DescribeSelectionTable(ctx context.Context, app core
 		used[name] = true
 		return name, nil
 	}
+	// Filters and ordering require descriptors, not output columns. The primary
+	// key still travels internally for keyset pagination and row guards.
+	d.ProjectionFields = []string{"id"}
 	for _, id := range s.request.Fields {
-		if _, err := require(id); err != nil {
+		name, err := require(id)
+		if err != nil {
 			return d, schema, err
+		}
+		if !slices.Contains(d.ProjectionFields, name) {
+			d.ProjectionFields = append(d.ProjectionFields, name)
 		}
 	}
 	// Each description maps field IDs to physical names in place. Copy the

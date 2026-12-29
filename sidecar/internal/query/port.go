@@ -86,12 +86,19 @@ const (
 )
 
 type Port struct {
-	app    core.App
-	source Source
+	app            core.App
+	source         Source
+	projectionFits func(CursorWindow) (bool, error)
 }
 
 func NewPort(app core.App, source Source) *Port {
 	return &Port{app: app, source: source}
+}
+
+// NewProjectedPort is for consumers that serialize their own page instead of
+// a Product CursorWindow. Only the complete-page fallback uses their wire size.
+func NewProjectedPort(app core.App, source Source, fits func(CursorWindow) (bool, error)) *Port {
+	return &Port{app: app, source: source, projectionFits: fits}
 }
 
 func (port *Port) OpenCursor(
@@ -357,7 +364,13 @@ func (port *Port) cursorWindowInTransaction(
 	encoded, err := encodeCursor(envelope)
 	if errors.Is(err, errCursorTooLarge) && len(rows) <= normalized.Limit {
 		// The limit+1 probe proved there is no subsequent page.
-		fits, sizeErr := completeWindowFits(window, schema)
+		var fits bool
+		var sizeErr error
+		if schema == nil && port.projectionFits != nil {
+			fits, sizeErr = port.projectionFits(window)
+		} else {
+			fits, sizeErr = completeWindowFits(window, schema)
+		}
 		if sizeErr != nil {
 			return CursorWindow{}, operationError(sizeErr)
 		}

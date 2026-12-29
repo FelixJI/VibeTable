@@ -5,12 +5,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"reflect"
 	"strings"
 	"testing"
 
 	"github.com/pocketbase/pocketbase/core"
+	"github.com/pocketbase/pocketbase/tools/router"
 	"github.com/vibetable/vibetable/sidecar/internal/fieldchange"
 	"github.com/vibetable/vibetable/sidecar/internal/jobs"
 	"github.com/vibetable/vibetable/sidecar/internal/mutation"
@@ -22,6 +25,90 @@ import (
 	"github.com/vibetable/vibetable/sidecar/internal/schemacore"
 	"github.com/vibetable/vibetable/sidecar/internal/schemaexecution"
 )
+
+func TestPluginDataFiltersWideLocalSheet(t *testing.T) {
+	ctx := t.Context()
+	table, value := wideLocalSheet(60)
+	id, pb, _ := importLocalSheetForCursor(t, table)
+	description, err := schemaexecution.Describe(ctx, pb, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	source, err := queryschema.New(pb.DataDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fields []string
+	var filters []query.FilterExpression
+	for i, f := range description.Snapshot.Fields {
+		key := f.Identity.FieldID
+		fields = append(fields, key)
+		if i > 0 {
+			filters = append(filters, query.FilterExpression{Field: key, Operator: query.OperatorEqual, Value: value})
+		}
+	}
+	const workspace = "11111111-1111-4111-8111-111111111111"
+	input, _ := surfaceIOInstallation(t, pb, workspace, id, append([]string{"id"}, fields...), "read", "query")
+	kernel := mutation.New(pb, mutation.MetadataSchemaSource{})
+	for _, tc := range []struct {
+		method string
+		fields []string
+	}{
+		{"data.query", []string{"id"}},
+		{"data.exportQuery", fields},
+	} {
+		t.Run(tc.method, func(t *testing.T) {
+			request := input
+			request.Method = tc.method
+			raw, err := json.Marshal(map[string]any{
+				"contract": "vibetable.plugin-query.v2", "collection": id, "fields": tc.fields,
+				"pageSize": 100, "filters": filters,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			request.Request = raw
+			out, err := executePluginSurfaceAPI(ctx, pb, source, kernel, workspace, request, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			page := out.(map[string]any)
+			rows := page["items"].([]any)
+			if len(rows) != 60 || page["nextCursor"].(*string) != nil || len(page["rowGuards"].(map[string]any)) != 60 {
+				t.Fatalf("incomplete page of %d rows", len(rows))
+			}
+			seen := map[string]bool{}
+			for _, item := range rows {
+				row := item.(map[string]any)
+				key, _ := row[tc.fields[0]].(string)
+				if key == "" || seen[key] || len(row) != len(tc.fields) {
+					t.Fatal("unexpected projection or duplicate record")
+				}
+				seen[key] = true
+				for _, field := range tc.fields[1:] {
+					if row[field] != value {
+						t.Fatal("long text missing from export")
+					}
+				}
+			}
+			// Measure the real PocketBase JSON response, including guards and
+			// computed dependencies. Its escaping differs from Product RPC.
+			wire := httptest.NewRecorder()
+			event := router.Event{Response: wire, Request: httptest.NewRequest(http.MethodPost, pluginSurfaceAPIPath, nil)}
+			if err := event.JSON(http.StatusOK, page); err != nil {
+				t.Fatal(err)
+			}
+			n := wire.Body.Len()
+			t.Logf("plugin response: %d bytes", n)
+			if fits, err := pluginPageFits(page, n); err != nil || !fits {
+				t.Fatalf("valid page rejected: %v", err)
+			}
+			if fits, err := pluginPageFits(page, n-1); err != nil || fits {
+				t.Fatalf("oversized page accepted: %v", err)
+			}
+		})
+	}
+}
 
 func TestPluginDataOrdinaryReadsPreserveProjectionAndPagination(t *testing.T) {
 	pb := schemaProductStore(t)
@@ -240,6 +327,7 @@ func TestPluginDataOrdinaryReadsPreserveProjectionAndPagination(t *testing.T) {
 		for _, op := range []string{"query", "exportQuery"} {
 			request := pluginQueryRequest{
 				Contract: "vibetable.plugin-query.v2", Collection: table.TableID, Fields: []string{"id"}, PageSize: &limit,
+				Sorts: []query.SortCondition{{Field: number.Identity.FieldID, Direction: query.SortAscending}},
 				Filters: []query.FilterExpression{{
 					Filters: []query.FilterExpression{
 						{Field: number.Identity.FieldID, Operator: query.OperatorGreaterEq, Value: 1},

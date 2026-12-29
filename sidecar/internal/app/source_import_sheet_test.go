@@ -96,8 +96,7 @@ func TestLocalSheetContinuesAcrossBlankSortValues(t *testing.T) {
 	}
 }
 
-func TestLocalSheetContinuesPastTiedLongSortKeys(t *testing.T) {
-	ctx := t.Context()
+func wideLocalSheet(count int) (sourceimport.Table, string) {
 	table := sourceimport.Table{ID: "sheet", Name: "登记", Version: "v1", PrimaryFieldID: "f001"}
 	for i, name := range []string{"编号", "甲", "乙", "丙"} {
 		table.Fields = append(table.Fields, sourceimport.Field{
@@ -107,13 +106,21 @@ func TestLocalSheetContinuesPastTiedLongSortKeys(t *testing.T) {
 	// Each field fits comfortably in a text cell. Their combined escaped
 	// JSON exceeds the cursor limit, and all three keys tie across pages.
 	value := strings.Repeat("&", 4000)
-	remaining := map[string]bool{}
-	for i := 1; i <= 48; i++ {
+	for i := 1; i <= count; i++ {
 		code := fmt.Sprintf("%03d", i)
-		remaining[code] = true
 		table.Records = append(table.Records, sourceimport.Record{
 			ID: code, Values: map[string]any{"f001": code, "f002": value, "f003": value, "f004": value},
 		})
+	}
+	return table, value
+}
+
+func TestLocalSheetContinuesPastTiedLongSortKeys(t *testing.T) {
+	ctx := t.Context()
+	table, value := wideLocalSheet(48)
+	remaining := map[string]bool{}
+	for _, record := range table.Records {
+		remaining[record.ID] = true
 	}
 	id, pb, port := importLocalSheetForCursor(t, table)
 	description, err := schemaexecution.Describe(ctx, pb, id)
