@@ -647,6 +647,114 @@ describe("WorkspaceView", () => {
     expect(wrapper.find('[data-testid="import-target"]').exists()).toBe(false);
   });
 
+  it.each(["cancel", "success", "retire"])("previews a file in an empty workspace and handles %s", async (outcome) => {
+    const { bridge, posted, emit } = makeRecordingBridge();
+    setHostBridgeForTesting(bridge);
+    const { wrapper, rotate } = await mountImportsPage({ posted, emit });
+    useWorkspaceStore().setOpened([], {});
+    await flushPromises();
+
+    expect(wrapper.get('[data-testid="import-source-csv"]').attributes("disabled")).toBeUndefined();
+    expect(wrapper.get('[data-testid="import-source-xlsx"]').attributes("disabled")).toBeUndefined();
+    await wrapper.get('[data-testid="import-source-csv"]').trigger("click");
+    await flushPromises();
+    const picker = posted.find((item) => item.type === "data.importSourceRequested")!;
+    emit({
+      type: "data.importSourceRequested", requestId: picker.requestId,
+      payload: {
+        grantId: "grant-sheet", purpose: "import_source", direction: "read",
+        displayName: "交接.csv", sizeBytes: 48, mimeType: null, expiresAt: 1,
+      },
+    });
+    await flushPromises();
+    expect(posted.some((item) => item.type === "sourceImport.open")).toBe(false);
+    const create = wrapper.get('[data-testid="import-target-new"]');
+    await Promise.all([create.trigger("click"), create.trigger("click")]);
+    await flushPromises();
+    const opened = posted.filter((item) => item.type === "sourceImport.open");
+    expect(opened).toHaveLength(1);
+    expect(opened[0]!.payload).toEqual({ provider: "localSheet", grantId: "grant-sheet" });
+    expect(wrapper.get('[data-testid="import-source-csv"]').attributes("disabled")).toBeDefined();
+    expect(posted.some((item) => item.type === "task.create" || item.type === "table.selected")).toBe(false);
+    if (outcome === "retire") {
+      rotate();
+      await flushPromises();
+    }
+    posted.length = 0;
+    emit({
+      type: "sourceImport.open", requestId: opened[0]!.requestId,
+      payload: outcome === "cancel" ? { cancelled: true, taskId: null } : { cancelled: false, taskId: "sheet-1" },
+    });
+    await flushPromises();
+    const history = posted.filter((item) => item.type === "data.importHistory");
+    expect(history).toHaveLength(outcome === "success" ? 1 : 0);
+    if (outcome === "success") {
+      emit({ type: "data.importHistory", requestId: history[0]!.requestId, payload: { items: [] } });
+      await flushPromises();
+    }
+    expect(wrapper.find('[data-testid="import-target"]').exists()).toBe(false);
+    if (outcome === "cancel") {
+      expect(wrapper.get('[data-testid="import-source-csv"]').attributes("disabled")).toBeUndefined();
+    }
+  });
+
+  it.each(["empty", "unavailable", "in-flight", "retired"])(
+    "follows a confirmed source task when its first receipt read is %s", async firstRead => {
+      const { bridge, posted, emit } = makeRecordingBridge();
+      setHostBridgeForTesting(bridge);
+      const { wrapper, rotate } = await mountImportsPage({ posted, emit });
+      await wrapper.get('[data-testid="import-source-feishuBase"]').trigger("click");
+      await flushPromises();
+      const wizard = posted.find(item => item.type === "sourceImport.open")!;
+      const histories = () => posted.filter(item => item.type === "data.importHistory");
+      const opened = makeBaseImportHistoryPayload();
+      const jobId = opened.migrations[0]!.jobId;
+      const finished = (taskId: string) => emit({ type: "task.changed", payload: {
+        contractVersion: "2.0", topic: "task.changed", eventId: "terminal-" + taskId,
+        occurredAt: "2026-10-04T08:00:05Z", sequence: 9, taskType: "import",
+        taskId, state: "succeeded", progress: 1, cursor: null, error: null,
+      } });
+      emit({ type: "sourceImport.open", requestId: wizard.requestId, payload: { cancelled: false, taskId: jobId } });
+      await flushPromises();
+      expect(histories()).toHaveLength(1);
+      const first = histories()[0]!.requestId;
+      const empty = { type: "data.importHistory", requestId: first, payload: { items: [] } };
+      if (firstRead === "unavailable") {
+        emit({ type: "operation.failed", requestId: first, payload: {
+          code: "BACKEND_UNAVAILABLE", message: "receipt unavailable", operation: "data.importHistory",
+        } });
+      } else if (firstRead !== "in-flight") emit(empty);
+      await flushPromises();
+      if (firstRead === "unavailable") {
+        expect(wrapper.get('[data-testid="import-history-error"]').text()).toContain("BACKEND_UNAVAILABLE");
+      }
+      if (firstRead === "retired") {
+        rotate();
+        await flushPromises();
+      }
+      const before = histories().length;
+      finished("unrelated");
+      await flushPromises();
+      expect(histories()).toHaveLength(before);
+      finished(jobId);
+      await flushPromises();
+      if (firstRead === "retired") {
+        expect(histories()).toHaveLength(before);
+        return;
+      }
+      expect(histories()).toHaveLength(before + 1);
+      emit({ type: "data.importHistory", requestId: histories().at(-1)!.requestId, payload: opened });
+      if (firstRead === "in-flight") emit(empty);
+      await flushPromises();
+      expect(wrapper.get('[data-testid="source-import-row"]').attributes("data-state")).toBe("succeeded");
+      expect(wrapper.find('[data-testid="import-history-error"]').exists()).toBe(false);
+      finished(jobId);
+      await flushPromises();
+      expect(histories()).toHaveLength(before + 1);
+      expect(posted.filter(item => item.type === "sourceImport.open")).toHaveLength(1);
+    },
+  );
+
   it("opens the .base wizard exclusively and refreshes the unified history on success", async () => {
     const { bridge, posted, emit } = makeRecordingBridge();
     setHostBridgeForTesting(bridge);
@@ -3314,6 +3422,105 @@ describe("WorkspaceView", () => {
     store.beginLoad();
     await flushPromises();
     expect(wrapper.find('[data-testid="table-summary"]').exists()).toBe(false);
+  });
+
+  it("loads a short cursor window without scrolling and retires the button with the query", async () => {
+    const { wrapper, posted, emit, columns } = await mountOrdersForRefresh(false);
+    const store = useTableStore();
+    const controls = wrapper.getComponent({ name: "ViewQueryControls" });
+    const queries = () => posted.filter(item => item.type === "table.queryRequested");
+    controls.vm.$emit("keywordChange", "合同");
+    await flushPromises();
+    const query = queries().at(-1)!.payload as TableQueryRequestedPayload;
+    const first = {
+      table: "orders", mode: "remote" as const,
+      columns, revision: store.revision!,
+      rows: [{ rowKey: "A", name: "合同甲" }], offset: 0, limit: 500, totalRows: 2, filteredRows: 2,
+      querySnapshot: { snapshotId: "q", digest: "d", table: "orders", databaseId: "pocketbase",
+        schemaRevision: "schema_0001", dataRevision: 11, normalizedQuery: { keyword: "合同" } },
+      nextCursor: "more", hasMore: true,
+    };
+    emit({ type: "table.datasetReady", payload: { ...first, windowRequestId: query.windowRequestId } });
+    await flushPromises();
+    const button = '[data-testid="table-load-more"]';
+    const requests = () => posted.filter(item => item.type === "table.cursorRequested");
+    const grid = wrapper.getComponent(GridHost);
+    expect(wrapper.get(button).text()).toContain("加载更多");
+    await wrapper.get(button).trigger("click");
+    grid.vm.$emit("windowBoundary");
+    await flushPromises();
+    expect(requests().map(item => item.payload)).toEqual([
+      { cursor: "more", windowRequestId: expect.stringMatching(/\S/) },
+    ]);
+    const { windowRequestId } = requests()[0]!.payload as { windowRequestId: string };
+    emit({ type: "table.windowLoaded", payload: {
+      ...first, windowRequestId, rows: [{ rowKey: "B", name: "合同乙" }], nextCursor: null, hasMore: false,
+    } });
+    await flushPromises();
+    expect(store.allRows.map(row => row.rowKey)).toEqual(["A", "B"]);
+    expect(wrapper.find(button).exists()).toBe(false);
+
+    store.setDatasetReady(first);
+    await flushPromises();
+    expect(wrapper.find(button).exists()).toBe(true);
+    controls.vm.$emit("keywordChange", "甲");
+    await flushPromises();
+    expect(queries().at(-1)?.payload).toMatchObject({ query: { keyword: "甲" } });
+    expect(wrapper.find(button).exists()).toBe(false);
+    grid.vm.$emit("windowBoundary");
+    await flushPromises();
+    expect(requests()).toHaveLength(1);
+  });
+
+  it("returns to the start of a filtered result after earlier rows leave the five-window cache", async () => {
+    const { wrapper, posted, emit, columns } = await mountOrdersForRefresh(false);
+    const store = useTableStore();
+    const reads = () => posted.filter(item => item.type === "table.queryRequested");
+    wrapper.getComponent({ name: "ViewQueryControls" }).vm.$emit("keywordChange", "合同");
+    await flushPromises();
+    const request = reads().at(-1)!.payload as TableQueryRequestedPayload;
+    const first = {
+      table: "orders", mode: "remote" as const, columns, revision: store.revision!,
+      rows: [{ rowKey: 1, name: "合同一" }, { rowKey: 2, name: "合同二" }],
+      offset: 0, limit: 500, totalRows: 23, filteredRows: 7,
+      querySnapshot: { snapshotId: "q", digest: "d", table: "orders", databaseId: "pocketbase",
+        schemaRevision: "schema_0001", dataRevision: 11, normalizedQuery: { keyword: "合同" } },
+      nextCursor: "3", hasMore: true,
+    };
+    emit({ type: "table.datasetReady", payload: { ...first, windowRequestId: request.windowRequestId } });
+    await flushPromises();
+    const start = '[data-testid="table-first-window"]';
+    for (let rowKey = 3; rowKey <= 7; rowKey++) {
+      expect(wrapper.find(start).exists()).toBe(false);
+      await wrapper.get('[data-testid="table-load-more"]').trigger("click");
+      const cursor = posted.filter(item => item.type === "table.cursorRequested").at(-1)!;
+      expect(cursor.payload).toMatchObject({ cursor: String(rowKey) });
+      const { windowRequestId } = cursor.payload as { windowRequestId: string };
+      emit({ type: "table.windowLoaded", payload: {
+        ...first, windowRequestId, rows: [{ rowKey, name: "合同" + rowKey }],
+        nextCursor: rowKey < 7 ? String(rowKey + 1) : null, hasMore: rowKey < 7,
+      } });
+      await flushPromises();
+    }
+    expect(store.allRows.map(row => row.rowKey)).toEqual([3, 4, 5, 6, 7]);
+    expect(wrapper.get(start).text()).toContain("前 2 行未显示");
+    expect(wrapper.get('[data-testid="table-summary"]').text()).toBe("命中 7 行 · 全表 23 行");
+    const history = useHistoryStore();
+    history.push({ id: "seed", kind: "updateCell", label: "seed", timestamp: 0,
+      undo: async () => {}, redo: async () => {} });
+    await wrapper.get(start).trigger("click");
+    await flushPromises();
+    const restart = reads().at(-1)!;
+    expect(restart.requestId).toBeTruthy();
+    expect(restart.payload).toMatchObject({ table: "orders", query: { keyword: "合同", offset: 0 } });
+    emit({ type: "table.pageLoaded", requestId: restart.requestId, payload: {
+      ...first, editSchema: { table: "orders", schemaRevision: "schema_0001", columns: [] },
+    } });
+    await flushPromises();
+    expect(store.allRows).toEqual(first.rows);
+    expect(wrapper.find(start).exists()).toBe(false);
+    expect(wrapper.find('[data-testid="table-load-more"]').exists()).toBe(true);
+    expect(history.canUndo).toBe(true);
   });
 
   it("opens the applied table predicate without selecting a row and returns without changing it", async () => {

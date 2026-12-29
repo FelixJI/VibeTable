@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/pocketbase/pocketbase"
 	"github.com/pocketbase/pocketbase/core"
@@ -204,6 +205,115 @@ func cursorHTTPWindow(t *testing.T, response productrpc.ResponseEnvelope) query.
 		t.Fatal("cursor rows must be an array")
 	}
 	return window
+}
+
+// Cursor boundaries follow the database sort expressions even when the
+// returned cells are timestamps or structured JSON rather than stored values.
+func TestQueryCursorProductHTTPResumesProjectedSorts(t *testing.T) {
+	f := newCursorHTTPFixture(t)
+	ctx := t.Context()
+	defaults, err := v2.RecommendedDefaults(v2.LogicalAutoDate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	date := applySchemaProductField(t, f.pb, v2.FieldChangeIntent{
+		Action: v2.ActionCreate, TableID: f.table,
+		Draft: &v2.FieldDraft{
+			DisplayName: "更新时间", LogicalType: v2.LogicalAutoDate,
+			Value: defaults.Value, Constraints: defaults.Constraints,
+			Storage: defaults.Storage, Display: defaults.Display,
+			AutoDate: &v2.AutoDateSpec{Role: "updatedAt"},
+		},
+	}, "cursor-updated")
+	dateField := date.Definition.Identity.PhysicalName
+	description, err := schemaexecution.Describe(ctx, f.pb, f.table)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, id := range f.ids {
+		record, err := f.pb.FindRecordById(description.PhysicalName, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		record.Set(f.jsonField, map[string]any{"region": []string{"南", "北", "南"}[i]})
+		if err := f.pb.Save(record); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct{ name, field string }{{"updatedAt", dateField}, {"json", f.jsonField}} {
+		field := tc.field
+		for _, direction := range []query.SortDirection{query.SortAscending, query.SortDescending} {
+			t.Run(tc.name+"-"+string(direction), func(t *testing.T) {
+				q := query.TableQuery{Limit: len(f.ids), Sorts: []query.SortCondition{{Field: field, Direction: direction}}}
+				all, err := f.port.QueryPage(ctx, f.table, q)
+				if err != nil || len(all.Rows) != len(f.ids) {
+					t.Fatalf("expected %d reference rows, got %d: %v", len(f.ids), len(all.Rows), err)
+				}
+				q.Limit = 1
+				w := cursorHTTPWindow(t, f.request(t, ctx, "query.cursorOpen", map[string]any{"tableId": f.table, "query": q}))
+				for i, expected := range all.Rows {
+					stamp, ok := expected[dateField].(string)
+					if !ok {
+						t.Fatalf("expected timestamp for row %v, got %T", expected["id"], expected[dateField])
+					}
+					if _, err := time.Parse(time.RFC3339Nano, stamp); err != nil {
+						t.Fatal(err)
+					}
+					if len(w.Rows) != 1 {
+						t.Fatalf("page %d: expected one row, got %d", i+1, len(w.Rows))
+					}
+					if w.Rows[0]["id"] != expected["id"] || !reflect.DeepEqual(w.Rows[0][field], expected[field]) {
+						t.Fatalf("page %d: got %v (%v), want %v (%v)", i+1, w.Rows[0]["id"], w.Rows[0][field], expected["id"], expected[field])
+					}
+					if w.HasMore != (i+1 < len(all.Rows)) || w.HasMore != (w.NextCursor != nil) {
+						t.Fatalf("page %d: unexpected continuation", i+1)
+					}
+					if w.HasMore {
+						w = cursorHTTPWindow(t, f.request(t, ctx, "query.cursorFetch", map[string]any{"cursor": *w.NextCursor}))
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestQueryCursorProductHTTPRejectsAnchorOutsideFilter(t *testing.T) {
+	f := newCursorHTTPFixture(t)
+	ctx := t.Context()
+	q := query.TableQuery{
+		Limit: 1,
+		Filters: []query.FilterExpression{
+			{Field: f.textField, Operator: query.OperatorEqual, Value: f.texts[1]},
+			{Field: f.textField, Operator: query.OperatorEqual, Value: f.texts[2], Logic: query.LogicOr},
+		},
+		Sorts: []query.SortCondition{{Field: f.textField, Direction: query.SortAscending}},
+	}
+	w := cursorHTTPWindow(t, f.request(t, ctx, "query.cursorOpen", map[string]any{"tableId": f.table, "query": q}))
+	if len(w.Rows) != 1 || w.Rows[0]["id"] != f.ids[1] || w.NextCursor == nil || w.FilteredRows != 2 {
+		t.Fatal("expected the first match and a continuation")
+	}
+	// Change the fixture without advancing the data revision. The other OR
+	// branch still matches a different row, which cannot stand in for the anchor.
+	description, err := schemaexecution.Describe(ctx, f.pb, f.table)
+	if err != nil {
+		t.Fatal(err)
+	}
+	record, err := f.pb.FindRecordById(description.PhysicalName, f.ids[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	record.Set(f.textField, "removed from selection")
+	if err := f.pb.Save(record); err != nil {
+		t.Fatal(err)
+	}
+	current, err := f.port.QueryPage(ctx, f.table, q)
+	if err != nil || current.Snapshot.DataRevision != w.Snapshot.DataRevision || len(current.Rows) != 1 || current.Rows[0]["id"] != f.ids[2] {
+		t.Fatalf("expected only the second match at the original revision: %v", err)
+	}
+	stale := f.request(t, ctx, "query.cursorFetch", map[string]any{"cursor": *w.NextCursor})
+	if stale.Error == nil || stale.Error.Data["code"] != "query.cursor_stale" || len(stale.Result) != 0 {
+		t.Fatalf("expected stale cursor without a page, got error %v", stale.Error)
+	}
 }
 
 func TestQueryCursorProductHTTPTraversesPersistedPages(t *testing.T) {

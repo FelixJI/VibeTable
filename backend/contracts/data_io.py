@@ -62,6 +62,20 @@ ImportDiagnosticSeverity = Literal["error", "warning"]
 MAX_ATOMIC_IMPORT_ROWS: int = 1_000
 
 
+class ReadSheetParams(CamelModel):
+    """Host-only read of the file granted by the local import picker."""
+
+    grant_id: str = Field(min_length=1, max_length=128)
+
+
+class SheetData(CamelModel):
+    """Values for one native preflight. Never a write plan or renderer result."""
+
+    sheet: str | None
+    headers: list[str]
+    rows: list[list[str | None]]
+
+
 class ImportColumnMapping(CamelModel):
     """An explicit user mapping from a source column to a collection field.
 

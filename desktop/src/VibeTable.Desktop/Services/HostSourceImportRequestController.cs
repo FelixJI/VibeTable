@@ -4,10 +4,12 @@ namespace VibeTable.Desktop.Services;
 
 internal sealed record HostSourceImportOpenResult(bool Cancelled, string? TaskId);
 
+internal sealed record HostSourceImportRequest(string Provider, string? GrantId);
+
 internal interface IHostSourceImportActions
 {
     Task<HostSourceImportOpenResult> OpenAsync(
-        string provider, Action ensureCurrent, CancellationToken token);
+        HostSourceImportRequest source, Action ensureCurrent, CancellationToken token);
 }
 
 /// <summary>
@@ -18,11 +20,10 @@ internal sealed class HostSourceImportRequestController(
     IWebReplySink reply, WorkspaceSessionEnvelopeFilter sessions,
     IHostSourceImportActions actions)
 {
-    /// <summary>Wire identity of the only formal source wizard: the local
-    /// Feishu .base file picker. Deliberately distinct from the retired
-    /// online "feishu"/"wps" providers so a stale renderer's cloud request
-    /// can never be misrouted to a file dialog.</summary>
+    // A local worksheet already has a Host-issued picker grant. The .base
+    // wizard owns its picker and must never accept a grant from the renderer.
     internal const string BaseFileProvider = "feishuBase";
+    internal const string LocalSheetProvider = "localSheet";
 
     private static readonly string[] RetiredCloudProviders = ["feishu", "wps"];
 
@@ -33,7 +34,6 @@ internal sealed class HostSourceImportRequestController(
     internal async Task DispatchAsync(RoutedWebRequest request)
     {
         if (!Handles(request.Type) || request.Payload.ValueKind != JsonValueKind.Object
-            || request.Payload.EnumerateObject().Count() != 1
             || !request.Payload.TryGetProperty("provider", out JsonElement value)
             || value.ValueKind != JsonValueKind.String)
         {
@@ -42,16 +42,23 @@ internal sealed class HostSourceImportRequestController(
             return;
         }
         string provider = value.GetString()!;
-        if (RetiredCloudProviders.Contains(provider))
+        int members = request.Payload.EnumerateObject().Count();
+        if (RetiredCloudProviders.Contains(provider) && members == 1)
         {
-            // Online Feishu/WPS reads are retired; only the local .base file
-            // wizard exists. Reject explicitly instead of routing a cloud
-            // request into a file dialog or vice versa.
             reply.PostOperationFailed(request.RequestId,
                 "云服务来源导入已停用，请改用 .base 本地文件导入。", "SOURCE_IMPORT_PROVIDER_RETIRED");
             return;
         }
-        if (provider != BaseFileProvider)
+        string? grantId = null;
+        if (provider == LocalSheetProvider && members == 2
+            && request.Payload.TryGetProperty("grantId", out JsonElement id)
+            && id.ValueKind == JsonValueKind.String && id.GetString() is { Length: 38 } text
+            && text.StartsWith("grant-", StringComparison.Ordinal)
+            && Guid.TryParseExact(text.AsSpan(6), "N", out _))
+        {
+            grantId = text;
+        }
+        else if (provider != BaseFileProvider || members != 1)
         {
             reply.PostOperationFailed(request.RequestId,
                 "Invalid source import request.", "SOURCE_IMPORT_BAD_PAYLOAD");
@@ -80,7 +87,7 @@ internal sealed class HostSourceImportRequestController(
             {
                 EnsureCurrent();
                 HostSourceImportOpenResult result = await actions.OpenAsync(
-                    provider, EnsureCurrent, lease!.CancellationToken);
+                    new(provider, grantId), EnsureCurrent, lease!.CancellationToken);
                 EnsureCurrent();
                 if (result.Cancelled != (result.TaskId is null)
                     || result.TaskId is { Length: 0 })
@@ -111,10 +118,10 @@ internal sealed class HostSourceImportRequestController(
 }
 
 internal sealed class HostSourceImportActions(
-    Func<string, Action, CancellationToken, Task<HostSourceImportOpenResult>> open)
+    Func<HostSourceImportRequest, Action, CancellationToken, Task<HostSourceImportOpenResult>> open)
     : IHostSourceImportActions
 {
     public Task<HostSourceImportOpenResult> OpenAsync(
-        string provider, Action ensureCurrent, CancellationToken token)
-        => open(provider, ensureCurrent, token);
+        HostSourceImportRequest source, Action ensureCurrent, CancellationToken token)
+        => open(source, ensureCurrent, token);
 }

@@ -5,12 +5,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"reflect"
 	"strings"
 	"testing"
 
 	"github.com/pocketbase/pocketbase/core"
+	"github.com/pocketbase/pocketbase/tools/router"
 	"github.com/vibetable/vibetable/sidecar/internal/fieldchange"
 	"github.com/vibetable/vibetable/sidecar/internal/jobs"
 	"github.com/vibetable/vibetable/sidecar/internal/mutation"
@@ -22,6 +25,90 @@ import (
 	"github.com/vibetable/vibetable/sidecar/internal/schemacore"
 	"github.com/vibetable/vibetable/sidecar/internal/schemaexecution"
 )
+
+func TestPluginDataFiltersWideLocalSheet(t *testing.T) {
+	ctx := t.Context()
+	table, value := wideLocalSheet(60)
+	id, pb, _ := importLocalSheetForCursor(t, table)
+	description, err := schemaexecution.Describe(ctx, pb, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	source, err := queryschema.New(pb.DataDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fields []string
+	var filters []query.FilterExpression
+	for i, f := range description.Snapshot.Fields {
+		key := f.Identity.FieldID
+		fields = append(fields, key)
+		if i > 0 {
+			filters = append(filters, query.FilterExpression{Field: key, Operator: query.OperatorEqual, Value: value})
+		}
+	}
+	const workspace = "11111111-1111-4111-8111-111111111111"
+	input, _ := surfaceIOInstallation(t, pb, workspace, id, append([]string{"id"}, fields...), "read", "query")
+	kernel := mutation.New(pb, mutation.MetadataSchemaSource{})
+	for _, tc := range []struct {
+		method string
+		fields []string
+	}{
+		{"data.query", []string{"id"}},
+		{"data.exportQuery", fields},
+	} {
+		t.Run(tc.method, func(t *testing.T) {
+			request := input
+			request.Method = tc.method
+			raw, err := json.Marshal(map[string]any{
+				"contract": "vibetable.plugin-query.v2", "collection": id, "fields": tc.fields,
+				"pageSize": 100, "filters": filters,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			request.Request = raw
+			out, err := executePluginSurfaceAPI(ctx, pb, source, kernel, workspace, request, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			page := out.(map[string]any)
+			rows := page["items"].([]any)
+			if len(rows) != 60 || page["nextCursor"].(*string) != nil || len(page["rowGuards"].(map[string]any)) != 60 {
+				t.Fatalf("incomplete page of %d rows", len(rows))
+			}
+			seen := map[string]bool{}
+			for _, item := range rows {
+				row := item.(map[string]any)
+				key, _ := row[tc.fields[0]].(string)
+				if key == "" || seen[key] || len(row) != len(tc.fields) {
+					t.Fatal("unexpected projection or duplicate record")
+				}
+				seen[key] = true
+				for _, field := range tc.fields[1:] {
+					if row[field] != value {
+						t.Fatal("long text missing from export")
+					}
+				}
+			}
+			// Measure the real PocketBase JSON response, including guards and
+			// computed dependencies. Its escaping differs from Product RPC.
+			wire := httptest.NewRecorder()
+			event := router.Event{Response: wire, Request: httptest.NewRequest(http.MethodPost, pluginSurfaceAPIPath, nil)}
+			if err := event.JSON(http.StatusOK, page); err != nil {
+				t.Fatal(err)
+			}
+			n := wire.Body.Len()
+			t.Logf("plugin response: %d bytes", n)
+			if fits, err := pluginPageFits(page, n); err != nil || !fits {
+				t.Fatalf("valid page rejected: %v", err)
+			}
+			if fits, err := pluginPageFits(page, n-1); err != nil || fits {
+				t.Fatalf("oversized page accepted: %v", err)
+			}
+		})
+	}
+}
 
 func TestPluginDataOrdinaryReadsPreserveProjectionAndPagination(t *testing.T) {
 	pb := schemaProductStore(t)
@@ -232,6 +319,51 @@ func TestPluginDataOrdinaryReadsPreserveProjectionAndPagination(t *testing.T) {
 			t.Fatalf("rows=%d pages=%v", len(ids), lengths)
 		}
 	}
+
+	// Even small exports can need a cursor when the projected rows are wide.
+	// A resumed numeric filter must match its original JSON, including arrays.
+	t.Run("numeric filter continuation", func(t *testing.T) {
+		limit := 2
+		for _, op := range []string{"query", "exportQuery"} {
+			request := pluginQueryRequest{
+				Contract: "vibetable.plugin-query.v2", Collection: table.TableID, Fields: []string{"id"}, PageSize: &limit,
+				Sorts: []query.SortCondition{{Field: number.Identity.FieldID, Direction: query.SortAscending}},
+				Filters: []query.FilterExpression{{
+					Filters: []query.FilterExpression{
+						{Field: number.Identity.FieldID, Operator: query.OperatorGreaterEq, Value: 1},
+						{Field: number.Identity.FieldID, Operator: query.OperatorIn, Value: []any{0, 1, 1.5}},
+					},
+				}},
+			}
+			first, err := call(op, request, "", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cursor := first["nextCursor"].(*string)
+			if cursor == nil || first["filteredRows"] != int64(3) || len(first["items"].([]any)) != limit {
+				t.Fatalf("%s: expected 2 of 3 records, got %#v", op, first)
+			}
+			deps := first["dependencies"].(map[string]pluginComputedRevision)
+			last, err := call(op, request, *cursor, deps)
+			if err != nil {
+				t.Fatalf("%s: same numeric filters rejected on continuation: %v", op, err)
+			}
+			items := append(first["items"].([]any), last["items"].([]any)...)
+			if len(items) != 3 || last["nextCursor"].(*string) != nil {
+				t.Fatalf("%s: unexpected continuation %#v", op, last)
+			}
+			for i, item := range items {
+				if item.(map[string]any)["id"] != fmt.Sprintf("article%08d", i+3) {
+					t.Fatalf("%s: missing or reordered numeric match: %v", op, items)
+				}
+			}
+			// A float64 round trip would silently turn this distinct literal into 1.
+			request.Filters[0].Filters[0].Value = json.Number("1.00000000000000001")
+			if page, err := call(op, request, *cursor, deps); page != nil || surfaceErrorCode(t, err) != "plugin_cursor_invalid" {
+				t.Fatalf("%s: changed filter accepted: %v %v", op, page, err)
+			}
+		}
+	})
 
 	// The narrowed plugin descriptor must strip every relation label source
 	// (raw-ID projection is asserted by the pagination loop above, target

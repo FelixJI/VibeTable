@@ -14,7 +14,14 @@ import (
 )
 
 const (
-	maxAttachments = 10000
+	// vibetable_fields.display_name is a PocketBase TextField. Enforce the
+	// persisted limit before the first table is committed, even for zero rows.
+	maxFieldNameRunes = 10000
+	// A local sheet opens with its schema and first cursor window. The
+	// definitions cannot be paged. Leave room within the 3 MiB projection
+	// for table metadata, capabilities and at least one 512 KiB insert row.
+	maxSheetFieldBytes = 2 << 20
+	maxAttachments     = 10000
 	// The attachment Manager stages at most 256MiB/1000 files globally. This
 	// migration never promises beyond that capability: selected transfers stay
 	// within half of the global budget, single files within the staged limit,
@@ -30,6 +37,7 @@ type addDiagnostic func(string, string, string, string, string, bool)
 func validatePlanValues(ctx context.Context, plan *Plan, rows map[Key]bool, add addDiagnostic) error {
 	kernel := fieldvalue.New()
 	for _, table := range plan.Tables {
+		fieldBytes := 0
 		ordinaryValues := make(map[string]map[string]any, len(table.Records))
 		for _, row := range table.Records {
 			ordinaryValues[row.ID] = map[string]any{}
@@ -41,6 +49,11 @@ func validatePlanValues(ctx context.Context, plan *Plan, rows map[Key]bool, add 
 			if field.Policy == PolicySkip {
 				continue
 			}
+			if utf8.RuneCountInString(field.Draft.DisplayName) > maxFieldNameRunes {
+				add("source_import.field_invalid", table.SourceID, field.Source.ID, "",
+					fmt.Sprintf("列名最多 %d 个字符，请缩短列名。", maxFieldNameRunes), true)
+				continue
+			}
 			definition, err := previewDefinition(ctx, field)
 			if err != nil {
 				// Cancellation must surface as an error even when it first looks
@@ -50,6 +63,18 @@ func validatePlanValues(ctx context.Context, plan *Plan, rows map[Key]bool, add 
 				}
 				add("source_import.field_invalid", table.SourceID, field.Source.ID, "", err.Error(), true)
 				continue
+			}
+			if plan.Provider == "csv" || plan.Provider == "xlsx" {
+				encoded, err := json.Marshal(definition)
+				if err != nil {
+					return err
+				}
+				fieldBytes += len(encoded) + 1
+				if fieldBytes > maxSheetFieldBytes {
+					add("source_import.field_invalid", table.SourceID, field.Source.ID, "",
+						"列定义合计超过 2 MiB，请缩短列名或将部分列移到另一份文件。", true)
+					break
+				}
 			}
 			for _, row := range table.Records {
 				if err := ctx.Err(); err != nil {
@@ -82,7 +107,13 @@ func validatePlanValues(ctx context.Context, plan *Plan, rows map[Key]bool, add 
 					_, normalizeErr = kernel.NormalizeWrite(ctx, definition, fieldvalue.Insert, fieldvalue.Input{Supplied: supplied, Value: canonical})
 				}
 				if normalizeErr != nil {
-					add("source_import.value_invalid", table.SourceID, field.Source.ID, row.ID, normalizeErr.Error(), true)
+					message := normalizeErr.Error()
+					if text, ok := canonical.(string); ok && definition.LogicalType == v2.LogicalText {
+						if limit := definition.Storage.Options.MaxSize; limit > 0 && len(text) > limit {
+							message = fmt.Sprintf("文本为 %d 字节，超过 %d 字节上限（UTF-8）。请缩短或拆分此单元格。", len(text), limit)
+						}
+					}
+					add("source_import.value_invalid", table.SourceID, field.Source.ID, row.ID, message, true)
 				} else if supplied {
 					ordinaryValues[row.ID][definition.Identity.FieldID] = canonical
 				}

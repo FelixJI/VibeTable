@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 
 import { runSourceImportJourney, withRendererOffline } from "./source_import_journey.mjs";
 import { runFeishuBaseFileJourney } from "./feishu_base_file_journey.mjs";
+import { runLocalSheetJourney } from "./local_sheet_journey.mjs";
 import { picker } from "./plugin_capability_services.mjs";
 
 const executeFile = promisify(execFile);
@@ -187,6 +188,11 @@ export async function runDataIoInteroperability(page, recorder, runtime, helpers
 
   await waitForShell(page, recorder, { requireDatabaseOpened: true });
   await page.getByTestId("nav-tables").click();
+
+  // Start with no table and keep both new receipts throughout the existing import journeys.
+  await runLocalSheetJourney(page, recorder, runtime, {
+    ...helpers, workbook, request, selectImportSource, authority,
+  });
 
   // ---- Table 1: UTF-8 BOM CSV with Unicode and frozen date text ----
   const table = await createSimpleTable(page, "A5 Interop CSV", "Label");

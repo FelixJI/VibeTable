@@ -74,6 +74,17 @@ export const useTableStore = defineStore("table", () => {
   const nextCursor = ref<string | null>(null);
   const hasMoreWindows = ref(false);
   const windowLoading = ref(false);
+  // Cursor pages all use offset zero. Their sizes can also differ, so
+  // count the rows actually retired from this result, not page limits.
+  const earlierRows = ref(0);
+
+  function replaceWindows(page?: TablePage): void {
+    pages.value = page ? [page] : [];
+    earlierRows.value = 0;
+    nextCursor.value = page?.nextCursor ?? null;
+    hasMoreWindows.value = page?.hasMore ?? false;
+    windowLoading.value = false;
+  }
 
   /** All accumulated rows across pages, flattened in order. */
   const allRows = computed<ReadonlyArray<Record<string, unknown>>>(() =>
@@ -85,7 +96,7 @@ export const useTableStore = defineStore("table", () => {
     loadGeneration.value += 1;
     loading.value = true;
     datasetReady.value = false;
-    pages.value = [];
+    replaceWindows();
     schema.value = null;
     rowCount.value = 0;
     error.value = null;
@@ -93,9 +104,6 @@ export const useTableStore = defineStore("table", () => {
     lookupGroups.value = [];
     viewGroups.value = [];
     hasMoreViewGroups.value = false;
-    nextCursor.value = null;
-    hasMoreWindows.value = false;
-    windowLoading.value = false;
   }
 
   /**
@@ -107,7 +115,7 @@ export const useTableStore = defineStore("table", () => {
     const incoming = page.revision;
     if (isBelowRevisionFloor(incoming)) return false;
     queryError.value = null;
-    pages.value = [page];
+    replaceWindows(page);
     pageGeneration.value += 1;
     if (page.columns.length > 0) {
       schema.value = page.columns;
@@ -155,7 +163,7 @@ export const useTableStore = defineStore("table", () => {
       return false;
     }
     queryError.value = null;
-    pages.value = [payload];
+    replaceWindows(payload);
     pageGeneration.value += 1;
     const groups = payload.groupRows;
     viewGroups.value = groups && (payload.groupOffset ?? 0) > 0
@@ -165,9 +173,6 @@ export const useTableStore = defineStore("table", () => {
     schema.value = payload.columns;
     rowCount.value = payload.totalRows;
     datasetReady.value = true;
-    nextCursor.value = payload.nextCursor ?? null;
-    hasMoreWindows.value = payload.hasMore ?? false;
-    windowLoading.value = false;
     loading.value = false;
     // DatasetReadyPayload extends TablePage which carries the authoritative
     // MutationRevision. If the host supplied one, adopt it (overriding the
@@ -201,6 +206,7 @@ export const useTableStore = defineStore("table", () => {
     const known = new Set(pages.value.flatMap(window => window.rows)
       .map(row => String(row.rowKey)));
     const rows = page.rows.filter(row => !known.has(String(row.rowKey)));
+    if (pages.value.length === MAX_CURSOR_WINDOWS) earlierRows.value += pages.value[0]!.rows.length;
     pages.value = [...pages.value, { ...page, rows }].slice(-MAX_CURSOR_WINDOWS);
     nextCursor.value = page.nextCursor ?? null;
     hasMoreWindows.value = page.hasMore ?? false;
@@ -231,7 +237,7 @@ export const useTableStore = defineStore("table", () => {
   function reset(options: { readonly preserveEditSchema?: boolean } = {}): void {
     loading.value = false;
     datasetReady.value = false;
-    pages.value = [];
+    replaceWindows();
     schema.value = null;
     rowCount.value = 0;
     error.value = null;
@@ -247,9 +253,6 @@ export const useTableStore = defineStore("table", () => {
     lookupGroups.value = [];
     viewGroups.value = [];
     hasMoreViewGroups.value = false;
-    nextCursor.value = null;
-    hasMoreWindows.value = false;
-    windowLoading.value = false;
   }
 
   /**
@@ -550,10 +553,7 @@ export const useTableStore = defineStore("table", () => {
     // replace all windows, but a partial projection can only reorder the
     // current window's keys. Even an evicted window can have offset zero.
     if (result.offset === 0 && rows.length === result.filteredRows) {
-      nextCursor.value = null;
-      hasMoreWindows.value = false;
-      windowLoading.value = false;
-      pages.value = [{ ...projected, nextCursor: null, hasMore: false }];
+      replaceWindows({ ...projected, nextCursor: null, hasMore: false });
     } else {
       if (pages.value.length > 1 || hasMoreWindows.value) {
         const keys = new Set(currentPage.rows.map(row => String(row.rowKey)));
@@ -586,6 +586,7 @@ export const useTableStore = defineStore("table", () => {
     nextCursor,
     hasMoreWindows,
     windowLoading,
+    earlierRows,
     allRows,
     beginLoad,
     appendPage,

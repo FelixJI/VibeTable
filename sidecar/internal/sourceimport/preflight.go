@@ -220,8 +220,11 @@ func Preview(ctx context.Context, source Snapshot, options Options, existingName
 		if !explicit {
 			name = strings.TrimSpace(table.Name)
 		}
-		if name == "" || utf8.RuneCountInString(name) > 256 || names[name] {
-			add("source_import.target_name", id, "", "", "目标名称为空或重名，请明确重命名后重新预检", true)
+		if !v2.ValidTableDisplayName(name) {
+			add("source_import.target_name", id, "", "",
+				fmt.Sprintf("目标表名不能为空，最多 %d 个字符，不得包含控制字符。请修改表名后重新预检。", v2.MaxTableDisplayNameRunes), true)
+		} else if names[name] {
+			add("source_import.target_name", id, "", "", "目标表名重名，请修改表名后重新预检。", true)
 		}
 		names[name] = true
 		tp := TablePlan{SourceID: id, Name: name, Version: table.Version, PrimaryFieldID: table.PrimaryFieldID,

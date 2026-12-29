@@ -74,22 +74,31 @@ type cursorEnvelope struct {
 	Version  int           `json:"version"`
 	Snapshot QuerySnapshot `json:"snapshot"`
 	After    []any         `json:"after"`
+	AnchorID string        `json:"anchorId,omitempty"`
 	PageSize int           `json:"pageSize"`
 	Digest   string        `json:"digest"`
 }
 
 const (
+	maxCursorBytes       = 64 << 10
 	defaultViewGroupRows = 100
 	maxViewGroupRows     = 5000
 )
 
 type Port struct {
-	app    core.App
-	source Source
+	app            core.App
+	source         Source
+	projectionFits func(CursorWindow) (bool, error)
 }
 
 func NewPort(app core.App, source Source) *Port {
 	return &Port{app: app, source: source}
+}
+
+// NewProjectedPort is for consumers that serialize their own page instead of
+// a Product CursorWindow. Only the complete-page fallback uses their wire size.
+func NewProjectedPort(app core.App, source Source, fits func(CursorWindow) (bool, error)) *Port {
+	return &Port{app: app, source: source, projectionFits: fits}
 }
 
 func (port *Port) OpenCursor(
@@ -106,7 +115,7 @@ func (port *Port) OpenCursor(
 	if err != nil {
 		return CursorWindow{}, err
 	}
-	return port.cursorWindow(ctx, tableID, normalized, nil, nil)
+	return port.cursorWindow(ctx, tableID, normalized, nil)
 }
 
 // OpenSelectionProjection returns the complete table-selection projection
@@ -150,7 +159,7 @@ func (port *Port) OpenSelectionProjection(
 			)
 		}
 		window, windowErr := port.cursorWindowInTransaction(
-			ctx, txApp, descriptor, normalized, nil, nil,
+			ctx, txApp, descriptor, normalized, nil, &schema,
 		)
 		if windowErr != nil {
 			return windowErr
@@ -176,8 +185,7 @@ func (port *Port) FetchCursor(ctx context.Context, cursor string) (CursorWindow,
 		ctx,
 		envelope.Snapshot.Table,
 		envelope.Snapshot.NormalizedQuery,
-		envelope.After,
-		&envelope.Snapshot,
+		&envelope,
 	)
 }
 
@@ -185,8 +193,7 @@ func (port *Port) cursorWindow(
 	ctx context.Context,
 	tableID string,
 	normalized TableQuery,
-	after []any,
-	expected *QuerySnapshot,
+	prior *cursorEnvelope,
 ) (CursorWindow, error) {
 	if err := port.validateConfigured(); err != nil {
 		return CursorWindow{}, err
@@ -201,7 +208,7 @@ func (port *Port) cursorWindow(
 			return err
 		}
 		result, err = port.cursorWindowInTransaction(
-			ctx, txApp, descriptor, normalized, after, expected,
+			ctx, txApp, descriptor, normalized, prior, nil,
 		)
 		return err
 	})
@@ -211,15 +218,75 @@ func (port *Port) cursorWindow(
 	return result, nil
 }
 
+// Aim for 3 MiB of schema and projected rows in the 4 MiB Product
+// response. The rest covers schema defaults, snapshot, cursor and envelope.
+// Count escaped JSON after label and row-guard projection. A single row
+// cannot be split: always make progress and let the transport enforce its
+// hard limit if that row itself cannot be returned.
+func cursorRowCount(rows []map[string]any, schema *v2.SchemaSnapshot) (int, error) {
+	if len(rows) < 2 {
+		return len(rows), nil
+	}
+	remaining := 3 << 20
+	if schema != nil {
+		raw, err := json.Marshal(schema)
+		if err != nil {
+			return 0, err
+		}
+		remaining -= len(raw) + 1
+	}
+	n, err := rowsWithinBytes(rows, remaining)
+	return max(n, 1), err
+}
+
+// Stop counting as soon as the budget is exhausted, even for a very large table.
+func rowsWithinBytes(rows []map[string]any, remaining int) (int, error) {
+	var buffer bytes.Buffer
+	encoder := json.NewEncoder(&buffer)
+	for i, row := range rows {
+		buffer.Reset()
+		if err := encoder.Encode(row); err != nil {
+			return 0, err
+		}
+		// The encoder's newline accounts for the separator between rows.
+		remaining -= buffer.Len()
+		if remaining < 0 {
+			return i, nil
+		}
+	}
+	return len(rows), nil
+}
+
+// A complete page may fit without a cursor, even though its filter snapshot
+// cannot travel in one. Measure the result with its metadata before using
+// the reserved space. Product RPC still checks the final envelope.
+func completeWindowFits(window CursorWindow, schema *v2.SchemaSnapshot) (bool, error) {
+	rows := window.Rows
+	window.Rows = []map[string]any{}
+	var metadata any = window
+	if schema != nil {
+		metadata = SelectionProjection{SchemaSnapshot: *schema, CursorWindow: window}
+	}
+	raw, err := json.Marshal(metadata)
+	if err != nil {
+		return false, err
+	}
+	// The last row has no comma. The empty array already includes both brackets.
+	n, err := rowsWithinBytes(rows, (4<<20)-len(raw)+1)
+	return n == len(rows), err
+}
+
 func (port *Port) cursorWindowInTransaction(
 	ctx context.Context,
 	app core.App,
 	descriptor TableDescriptor,
 	normalized TableQuery,
-	after []any,
-	expected *QuerySnapshot,
+	prior *cursorEnvelope,
+	schema *v2.SchemaSnapshot,
 ) (CursorWindow, error) {
-	if expected != nil {
+	var after []any
+	if prior != nil {
+		expected := prior.Snapshot
 		if descriptor.DatabaseID != expected.DatabaseID ||
 			descriptor.SchemaRevision != expected.SchemaRevision ||
 			descriptor.DataRevision != expected.DataRevision ||
@@ -228,6 +295,25 @@ func (port *Port) cursorWindowInTransaction(
 				"query.cursor_stale", "cursor",
 				"cursor revisions no longer match the authoritative table", nil,
 			)
+		}
+		after = prior.After
+		if prior.AnchorID != "" {
+			// The revision check and the anchor read must share this transaction.
+			anchor, err := compileTableQuery(descriptor, normalized, &cursorPage{anchorID: prior.AnchorID})
+			if err != nil {
+				return CursorWindow{}, err
+			}
+			rows, err := queryDynamicRows(app.DB().NewQuery(anchor.SQL).WithContext(ctx).Bind(dbx.Params(anchor.Params)))
+			if err != nil {
+				return CursorWindow{}, operationError(err)
+			}
+			if len(rows) != 1 {
+				return CursorWindow{}, productError("query.cursor_stale", "cursor", "cursor row is no longer available", nil)
+			}
+			after = make([]any, len(anchor.Fields))
+			for i, field := range anchor.Fields {
+				after[i] = rows[0][field]
+			}
 		}
 	}
 	plan, err := CompileKeyset(descriptor, normalized, after, normalized.Limit+1)
@@ -238,48 +324,79 @@ func (port *Port) cursorWindowInTransaction(
 	if err != nil {
 		return CursorWindow{}, operationError(err)
 	}
-	hasMore := len(rows) > normalized.Limit
-	if hasMore {
-		rows = rows[:normalized.Limit]
+	// A short page still needs a cursor from its last delivered row, with
+	// the original sort order, requested limit and revision-bound snapshot.
+	count, err := cursorRowCount(rows[:min(len(rows), normalized.Limit)], schema)
+	if err != nil {
+		return CursorWindow{}, operationError(err)
 	}
 	filteredRows, totalRows, err := pageCounts(ctx, app, plan)
 	if err != nil {
 		return CursorWindow{}, operationError(err)
 	}
 	snapshot := QuerySnapshot{}
-	if expected == nil {
+	if prior == nil {
 		snapshot, err = port.buildSnapshot(descriptor, normalized)
 		if err != nil {
 			return CursorWindow{}, err
 		}
 	} else {
-		snapshot = *expected
+		snapshot = prior.Snapshot
 	}
-	var next *string
-	if hasMore && len(rows) != 0 {
-		keys, keyErr := KeysetValues(descriptor, normalized, rows[len(rows)-1])
-		if keyErr != nil {
-			return CursorWindow{}, keyErr
-		}
-		encoded, encodeErr := encodeCursor(cursorEnvelope{
-			Version: 1, Snapshot: snapshot, After: keys, PageSize: normalized.Limit,
-		})
-		if encodeErr != nil {
-			return CursorWindow{}, encodeErr
-		}
-		next = &encoded
+	window := CursorWindow{
+		Rows: rows, FilteredRows: filteredRows, TotalRows: totalRows, Snapshot: snapshot,
 	}
-	return CursorWindow{
-		Rows: rows, NextCursor: next, HasMore: hasMore,
-		FilteredRows: filteredRows, TotalRows: totalRows, Snapshot: snapshot,
-	}, nil
+	if count == len(rows) {
+		return window, nil
+	}
+	lastID, ok := rows[count-1][descriptor.PrimaryKey].(string)
+	if !ok || lastID == "" {
+		return CursorWindow{}, productError("query.cursor.invalid", "rows", "cursor row has no primary key", nil)
+	}
+	envelope := cursorEnvelope{Version: 1, Snapshot: snapshot, PageSize: normalized.Limit}
+	if len(normalized.Sorts) == 0 {
+		envelope.After = []any{lastID}
+	} else {
+		// Bind only the last delivered row. Even short sort values can
+		// differ from the cell projection, and long ones can exceed 64 KiB.
+		envelope.AnchorID = lastID
+	}
+	encoded, err := encodeCursor(envelope)
+	if errors.Is(err, errCursorTooLarge) && len(rows) <= normalized.Limit {
+		// The limit+1 probe proved there is no subsequent page.
+		var fits bool
+		var sizeErr error
+		if schema == nil && port.projectionFits != nil {
+			fits, sizeErr = port.projectionFits(window)
+		} else {
+			fits, sizeErr = completeWindowFits(window, schema)
+		}
+		if sizeErr != nil {
+			return CursorWindow{}, operationError(sizeErr)
+		}
+		if fits {
+			return window, nil
+		}
+	}
+	if err != nil {
+		return CursorWindow{}, err
+	}
+	window.Rows = rows[:count]
+	window.NextCursor = &encoded
+	window.HasMore = true
+	return window, nil
 }
+
+var errCursorTooLarge = productError("query.cursor.invalid", "cursor", "query exceeds the cursor size limit", nil)
 
 func encodeCursor(envelope cursorEnvelope) (string, error) {
 	envelope.Digest = ""
 	raw, err := json.Marshal(envelope)
 	if err != nil {
 		return "", productError("query.cursor.invalid", "cursor", "cursor could not be encoded", nil)
+	}
+	if len(raw)+hex.EncodedLen(sha256.Size) > maxCursorBytes {
+		return "", errCursorTooLarge
 	}
 	sum := sha256.Sum256(raw)
 	envelope.Digest = hex.EncodeToString(sum[:])
@@ -292,7 +409,7 @@ func encodeCursor(envelope cursorEnvelope) (string, error) {
 
 func decodeCursor(value string) (cursorEnvelope, error) {
 	raw, err := base64.RawURLEncoding.DecodeString(value)
-	if err != nil || len(raw) > 64*1024 {
+	if err != nil || len(raw) > maxCursorBytes {
 		return cursorEnvelope{}, productError("query.cursor.invalid", "cursor", "cursor is invalid", nil)
 	}
 	var envelope cursorEnvelope
@@ -300,7 +417,8 @@ func decodeCursor(value string) (cursorEnvelope, error) {
 	decoder.DisallowUnknownFields()
 	decoder.UseNumber()
 	if err := decoder.Decode(&envelope); err != nil || envelope.Version != 1 ||
-		envelope.PageSize < 1 || envelope.PageSize > 500 {
+		envelope.PageSize < 1 || envelope.PageSize > 500 ||
+		(envelope.AnchorID == "") == (len(envelope.After) == 0) {
 		return cursorEnvelope{}, productError("query.cursor.invalid", "cursor", "cursor is invalid", nil)
 	}
 	provided := envelope.Digest

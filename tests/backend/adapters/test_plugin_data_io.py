@@ -75,8 +75,34 @@ def scope():
     }
 
 
+class ShortExportClient(ScopedClient):
+    """The byte budget splits a filtered result below the requested 100 rows."""
+
+    async def plugin_surface(self, principal, method, request, **kwargs):
+        page = await super().plugin_surface(principal, method, request, **kwargs)
+        if method != "data.exportQuery":
+            return page
+        assert request["pageSize"] == 100
+        dependencies = {"title": {"definition": 1, "watermark": "sample"}}
+        if kwargs["cursor"] is None:
+            assert kwargs["dependencies"] is None
+            page["items"] = page["items"][:43]
+            page["nextCursor"] = "tail"
+        else:
+            assert kwargs == {"cursor": "tail", "dependencies": dependencies}
+            page["items"] = page["items"][43:48]
+        page["filteredRows"] = 48
+        page["dependencies"] = dependencies
+        return page
+
+
 @pytest.mark.parametrize("fmt", ["csv", "xlsx"])
-async def test_scoped_export_reuses_real_task_and_formatter_without_hidden_id(tmp_path, fmt):
+@pytest.mark.parametrize(
+    ("client_type", "count", "pages"), [(ScopedClient, 100, 1), (ShortExportClient, 48, 2)]
+)
+async def test_scoped_export_reuses_real_task_and_formatter_without_hidden_id(
+    tmp_path, fmt, client_type, count, pages
+):
     peer = LocalFilePeer()
     path = tmp_path / f"output.{fmt}"
     grant = peer.grants.issue(purpose="export_target", direction="write", path=str(path))
@@ -97,7 +123,7 @@ async def test_scoped_export_reuses_real_task_and_formatter_without_hidden_id(tm
 
     runtime = HostExecutionRuntime(notification_sink=sink)
     tasks = TaskService(runtime, HostFiles(call))
-    client = ScopedClient()
+    client = client_type()
     ProductDataIoRuntime(client=client, task_service=tasks).register_tasks()
     await tasks.start_execution(
         StartTaskExecutionParams(
@@ -118,8 +144,8 @@ async def test_scoped_export_reuses_real_task_and_formatter_without_hidden_id(tm
             break
         await asyncio.sleep(0.01)
     assert reports[-1].state == "succeeded", reports[-1].error
-    assert reports[-1].result.rows_written == 100
-    assert sum(method == "data.exportQuery" for _, method, _, _ in client.calls) == 1
+    assert reports[-1].result.rows_written == count
+    assert sum(method == "data.exportQuery" for _, method, _, _ in client.calls) == pages
     assert next(params for action, params in calls if action == "openWrite")["runId"] == "host-run"
     if fmt == "csv":
         rows = list(csv.reader(io.StringIO(path.read_text(encoding="utf-8-sig"))))
@@ -130,8 +156,55 @@ async def test_scoped_export_reuses_real_task_and_formatter_without_hidden_id(tm
         finally:
             book.close()
     assert rows[0] == ["title"]
-    assert len(rows) == 101
+    assert rows[1:] == [[f"row-{index}"] for index in range(count)]
     assert "must-not-export" not in str(rows)
+
+
+@pytest.mark.parametrize(
+    ("change", "code"),
+    [
+        ({"dataRevision": 5}, "export_snapshot_changed"),
+        ({"items": []}, "export_snapshot_invalid"),
+        ({"nextCursor": "tail"}, "export_snapshot_invalid"),
+    ],
+)
+async def test_scoped_export_rejects_inconsistent_tail_without_replacing_target(
+    tmp_path, change, code
+):
+    from backend.adapters.pocketbase.plugin_data_io import export_plugin_data
+    from backend.application.export_service import ExportError
+
+    class BrokenTail(ShortExportClient):
+        async def plugin_surface(self, principal, method, request, **kwargs):
+            page = await super().plugin_surface(principal, method, request, **kwargs)
+            if kwargs.get("cursor") == "tail":
+                page.update(change)
+            return page
+
+    path = tmp_path / "existing.csv"
+    path.write_bytes(b"previous")
+    peer = LocalFilePeer()
+    grant = peer.grants.issue(purpose="export_target", direction="write", path=str(path))
+    peer.runs[grant.grant_id] = "host-run"
+
+    async def progress(*_args):
+        pass
+
+    with pytest.raises(ExportError) as error:
+        await export_plugin_data(
+            BrokenTail(),
+            peer.files,
+            {
+                "grantId": grant.grant_id,
+                "collection": "orders",
+                "format": "csv",
+                "pluginScope": scope(),
+            },
+            progress,
+            lambda: False,
+        )
+    assert error.value.code == code
+    assert path.read_bytes() == b"previous"
 
 
 async def test_result_shape_drift_aborts_before_commit_and_reports_not_committed(tmp_path):

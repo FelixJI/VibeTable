@@ -2237,7 +2237,9 @@ export interface WebPayloadMap {
     readonly operationId: string;
   };
   "command.list": Record<string, never>;
-  "sourceImport.open": { readonly provider: "feishuBase" };
+  "sourceImport.open":
+    | { readonly provider: "feishuBase" }
+    | { readonly provider: "localSheet"; readonly grantId: string };
   "command.run": { readonly commandId: "export.query"; readonly params: HostExportParameters };
   "shortcut.list": Record<string, never>;
   "shortcut.save": { readonly shortcut: HostShortcut };

@@ -42,7 +42,7 @@ def test_policy_joins_catalog_and_inventory_with_migrated_current_owners() -> No
     manifest = build_manifest()
 
     assert manifest["contractVersion"] == "2.0"
-    assert len(manifest["rpcMethods"]) == 126
+    assert len(manifest["rpcMethods"]) == 127
     assert len(manifest["eventTopics"]) == 6
     preservation = next(
         item for item in manifest["rpcMethods"] if item["method"] == "pluginPreservation.snapshot"
@@ -300,8 +300,10 @@ def test_generated_types_and_current_owner_adapters_are_exact() -> None:
     assert '"schema.getTable"' in public_types
     assert '"plugin.upgrade"' not in public_types
     methods = current_owner_methods("pythonBff")
-    assert len(methods) == 8
+    assert len(methods) == 9
     assert methods[0] == "data.applyImport"
+    assert "data.readSheet" in methods
+    assert '"data.readSheet"' not in public_types
     assert current_owner_methods("pythonWorker") == (
         "plugin.cancelTask",
         "plugin.commitInstall",
@@ -426,7 +428,7 @@ def test_generated_types_and_current_owner_adapters_are_exact() -> None:
         "task.create",
         "task.status",
     )
-    for method in ("task.startExecution", "task.cancelExecution"):
+    for method in ("task.startExecution", "task.cancelExecution", "data.readSheet"):
         entry = next(item for item in build_manifest()["rpcMethods"] if item["method"] == method)
         assert entry["audience"] == "hostOnly"
         assert entry["owner"] == "pythonBff"

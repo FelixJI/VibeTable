@@ -151,6 +151,7 @@ import type {
   MutationErrorPayload,
   SessionPathGrant,
   TableQuery,
+  WebPayloadMap,
 } from "@/contracts";
 import { t } from "@/i18n";
 
@@ -344,9 +345,16 @@ importManagement.bindScope(() => ({
 }));
 const importSourceGrant = ref<SessionPathGrant | null>(null);
 const pickingImportSource = ref(false);
-const openingBaseImport = ref(false);
+const openingSourceImport = ref(false);
 const choosingImportTarget = ref(false);
 const cancellingImportTaskId = ref<string | null>(null);
+const nativeImportAvailable = computed(() => workspaceSession.enabled
+  && workspaceSession.hasOpenWorkspace && !workspaceSession.isTransitioning
+  && (workspaceSession.writable || workspaceSession.provisional));
+const importEntryBusy = computed(() => openingSourceImport.value || pickingImportSource.value
+  || choosingImportTarget.value || dataIoBusy.value);
+const canPickImport = computed(() => !importEntryBusy.value && !importSourceGrant.value
+  && (nativeImportAvailable.value || (!workspaceSession.enabled && workspace.collections.length > 0)));
 const importManagementProps = computed(() => ({
   loading: importManagement.loading.value,
   error: importManagement.error.value,
@@ -357,10 +365,9 @@ const importManagementProps = computed(() => ({
   taskCancellable: dataIoBusy.value,
   cancellingTaskId: cancellingImportTaskId.value,
   pendingSourceName: importSourceGrant.value?.displayName ?? null,
-  canStart: workspace.collections.length > 0 && !dataIoBusy.value && !importSourceGrant.value
-    && !openingBaseImport.value && !pickingImportSource.value,
-  canStartBaseImport: !!workspaceSession.activeWorkspaceId && !dataIoBusy.value && !importSourceGrant.value
-    && !openingBaseImport.value && !pickingImportSource.value,
+  canStart: canPickImport.value,
+  canStartBaseImport: canPickImport.value && nativeImportAvailable.value,
+  canCreateTable: nativeImportAvailable.value && !importEntryBusy.value && !!importSourceGrant.value,
 }));
 
 function importScopeSnapshot() {
@@ -375,31 +382,39 @@ function importScopeRetired(scope: { workspaceId: string | null; sessionEpoch: n
   return current.workspaceId !== scope.workspaceId || current.sessionEpoch !== scope.sessionEpoch;
 }
 
-async function startBaseImport(provider: "feishuBase"): Promise<void> {
-  // Two-direction mutex with the local picker: only one native dialog may be
-  // open at a time, whichever entry was clicked first.
-  if (openingBaseImport.value || pickingImportSource.value
-    || dataIoBusy.value || importSourceGrant.value) return;
+function startBaseImport(provider: "feishuBase"): Promise<void> {
+  return openSourceImport({ provider });
+}
+
+async function startSheetImport(): Promise<void> {
+  const grant = importSourceGrant.value;
+  if (grant) await openSourceImport({ provider: "localSheet", grantId: grant.grantId });
+}
+
+async function openSourceImport(source: WebPayloadMap["sourceImport.open"]): Promise<void> {
+  if (!nativeImportAvailable.value || importEntryBusy.value) return;
+  if (source.provider === "localSheet"
+    ? source.grantId !== importSourceGrant.value?.grantId
+    : !!importSourceGrant.value) return;
   const scope = importScopeSnapshot();
   if (!scope.workspaceId || scope.sessionEpoch === null) return;
-  openingBaseImport.value = true;
+  openingSourceImport.value = true;
+  importSourceGrant.value = null;
   try {
-    const result = await hostBridge.request("sourceImport.open", { provider });
-    if (importScopeRetired(scope)) return;
-    if (!result.cancelled) await importManagement.refresh();
+    const result = await hostBridge.request("sourceImport.open", source);
+    if (!importScopeRetired(scope) && !result.cancelled) {
+      await importManagement.refreshAfterSubmission(result.taskId);
+    }
   } catch {
     if (!importScopeRetired(scope)) message.error(t("importManagement.sourceOpenFailed"));
   } finally {
-    openingBaseImport.value = false;
+    openingSourceImport.value = false;
   }
 }
+
 /** Opens the native source picker for the managed flow (no preview yet). */
 async function startManagedImport(): Promise<void> {
-  if (pickingImportSource.value) return;
-  // The other mutex direction: never open the local picker while the base
-  // file wizard is already up.
-  if (openingBaseImport.value || dataIoBusy.value || importSourceGrant.value
-    || workspace.collections.length === 0) return;
+  if (!canPickImport.value) return;
   // Admission lock across the picker await: rapid clicks must not open a
   // second native picker dialog.
   pickingImportSource.value = true;
@@ -456,7 +471,7 @@ function waitForTableSchema(collection: string): Promise<string | null> {
 /** Chooses the import target: jump via tableService, await schema, then preview. */
 async function chooseImportTarget(collection: string): Promise<void> {
   const grant = importSourceGrant.value;
-  if (!grant || choosingImportTarget.value || pickingImportSource.value) return;
+  if (!grant || importEntryBusy.value) return;
   if (!workspace.collections.some((item) => item.collection === collection)) return;
   choosingImportTarget.value = true;
   importSourceGrant.value = null;
@@ -1118,6 +1133,10 @@ const visibleRecordColumns = computed(() => {
   return tableStore.schema?.filter(column => visible.has(column.name)) ?? [];
 });
 const tableGridVisible = computed(() => tableSurfaceVisible.value && activeViewKind.value === "table");
+// A wide table can outgrow the five-window cache without filling a screen.
+const canBrowseRows = computed(() => tableGridVisible.value && canExecuteGridCommand()
+  && referenceGridTable.value === null && !pendingOrdinaryPage.value && !tableService.isQueryPending()
+  && tableStore.pages[0]?.table === workspace.currentTable);
 const resultFiles = computed(() => {
   const table = workspace.currentTable;
   const scope = recordLinkScope.value;
@@ -1476,6 +1495,7 @@ let recoveryGeneration = 0;
 let recoveryTableLookupDirty = false;
 let stopRecoveryDataInvalidation: (() => void) | null = null;
 let stopTableChanges: (() => void) | null = null;
+let stopImportSubmissions: (() => void) | null = null;
 
 function retireRendererRecovery(): void {
   recoveryGeneration += 1;
@@ -1570,6 +1590,7 @@ function initializeBusinessConsumers(): void {
   // repeated init on the same instance cannot duplicate its handlers.
   workspaceService.init();
   tableService.init(onRealtimeRecovered);
+  stopImportSubmissions = importManagement.observeSubmissions(() => ui.activeView === "imports");
   // This listener retires only a local in-flight recovery receipt. The table
   // service still processes normal data.changed immediately.
   stopRecoveryDataInvalidation = hostBridge.on("data.changed", retireRendererRecovery);
@@ -1679,6 +1700,8 @@ onBeforeUnmount(() => {
   stopRecoveryDataInvalidation = null;
   stopTableChanges?.();
   stopTableChanges = null;
+  stopImportSubmissions?.();
+  stopImportSubmissions = null;
   stopPluginChrome();
   unregisterWorkspaceEpochReset();
   mutationService.dispose();
@@ -2695,6 +2718,15 @@ watch([() => ui.activeView, platformViewsHidden], ([view, hidden], [previous]) =
             <div v-if="workspace.currentTable && tableStore.datasetReady && !fieldManagementOpen && !gridRowsSuspended"
               class="table-summary">
               <span data-testid="table-summary">{{ tableRowSummary }}</span>
+              <NButton v-if="canBrowseRows && tableStore.earlierRows" text type="primary" size="tiny"
+                data-testid="table-first-window" :disabled="tableStore.windowLoading"
+                @click="tableService.refresh({ preserveHistory: true })">
+                {{ t("toolbar.earlierRows", { count: tableStore.earlierRows }) }}
+              </NButton>
+              <NButton v-if="canBrowseRows && tableStore.hasMoreWindows && tableStore.nextCursor" text type="primary" size="tiny"
+                data-testid="table-load-more" :loading="tableStore.windowLoading" @click="tableService.loadNextWindow">
+                {{ t("toolbar.loadMoreRows") }}
+              </NButton>
               <NButton v-if="referenceGridTable === null && !fileLink && (!workspaceSession.enabled || workspaceSession.fileHistoryEnabled)"
                 text type="primary" size="tiny" data-testid="table-result-files" :disabled="!resultFiles"
                 :title="t(resultFiles ? 'files.results.hint' : 'files.results.pending')" @click="openResultFiles">
@@ -2723,6 +2755,7 @@ watch([() => ui.activeView, platformViewsHidden], ([view, hidden], [previous]) =
             v-bind="importManagementProps"
             @new-import="startManagedImport"
             @new-base-import="startBaseImport"
+            @create-table="startSheetImport"
             @cancel-source="cancelManagedImportSource"
             @choose-target="chooseImportTarget"
             @refresh="importManagement.refresh()"
@@ -3482,8 +3515,10 @@ watch([() => ui.activeView, platformViewsHidden], ([view, hidden], [previous]) =
   display: flex;
   align-items: center;
   justify-content: flex-end;
-  gap: 14px;
-  flex: 0 0 26px;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  flex: 0 0 auto;
+  min-height: 26px;
   padding: 4px 12px;
   color: var(--vt-fg-muted);
   font-size: var(--vt-font-caption);

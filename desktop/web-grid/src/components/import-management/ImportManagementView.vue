@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
-import { NAlert, NButton, NEmpty, NIcon, NTag, NTooltip } from "naive-ui";
+import { NAlert, NButton, NIcon, NTag, NTooltip } from "naive-ui";
 import { ArrowDownToLine, ChevronDown, Database, FileSpreadsheet, FileText, RefreshCw, Table2 } from "@lucide/vue";
 import type { ImportHistoryEntry, SourceImportEntry } from "@/contracts/importManagement";
 import { useWorkspaceStore } from "@/stores/workspaceStore";
@@ -27,9 +27,11 @@ const props = withDefaults(defineProps<{
   pendingSourceName: string | null;
   canStart: boolean;
   canStartBaseImport?: boolean;
+  canCreateTable?: boolean;
 }>(), {
   sourceEntries: () => [],
   canStartBaseImport: false,
+  canCreateTable: false,
 });
 
 const emit = defineEmits<{
@@ -37,6 +39,7 @@ const emit = defineEmits<{
   newBaseImport: [provider: "feishuBase"];
   cancelSource: [];
   chooseTarget: [collection: string];
+  createTable: [];
   refresh: [];
   cancelTask: [taskId: string];
   openTarget: [collection: string];
@@ -178,7 +181,7 @@ function toggleExpanded(taskId: string): void {
               <span class="import-source-icon"><NIcon :size="19"><component :is="source.icon" /></NIcon></span>
               <span class="import-source-copy">
                 <strong>{{ source.label }}</strong>
-                <small v-if="!source.accept">{{ t(`importManagement.source.${source.id}Hint`) }}</small>
+                <small>{{ t(`importManagement.source.${source.id}Hint`) }}</small>
               </span>
             </button>
             <NTooltip v-else placement="top" :delay="200">
@@ -211,7 +214,20 @@ function toggleExpanded(taskId: string): void {
               {{ t("importManagement.target.cancel") }}
             </NButton>
           </div>
-          <ul class="import-target-list">
+          <div v-if="props.canCreateTable" class="import-target-create">
+            <NButton
+              type="primary" size="small" data-testid="import-target-new"
+              @click="emit('createTable')"
+            >
+              <template #icon><NIcon :size="15"><Table2 /></NIcon></template>
+              {{ t("importManagement.target.create") }}
+            </NButton>
+            <span>{{ t("importManagement.target.createHint") }}</span>
+          </div>
+          <strong v-if="targetTables.length > 0" class="import-target-existing">
+            {{ t("importManagement.target.existing") }}
+          </strong>
+          <ul v-if="targetTables.length > 0" class="import-target-list">
             <li v-for="table in targetTables" :key="table.collection">
               <button
                 type="button"
@@ -225,16 +241,14 @@ function toggleExpanded(taskId: string): void {
               </button>
             </li>
           </ul>
-          <NEmpty
-            v-if="targetTables.length === 0"
-            size="small"
-            :description="t('importManagement.target.noTables')"
-          />
         </div>
       </template>
     </section>
 
-    <section class="import-history" aria-labelledby="import-history-title">
+    <section
+      v-if="props.error || props.items.length || (!props.sourceEntries.length && !props.pendingSourceName)"
+      class="import-history" aria-labelledby="import-history-title"
+    >
       <h3 id="import-history-title">{{ t("importManagement.history.title") }}</h3>
       <p v-if="props.loading && !props.loaded" role="status" aria-live="polite">
         {{ t("importManagement.history.loading") }}
@@ -432,7 +446,17 @@ button.import-source-card:disabled { opacity: 0.55; cursor: not-allowed; }
   color: var(--vt-fg);
   font-size: var(--vt-font-caption);
 }
-.import-target-file > span { flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.import-target-file > span { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
+.import-target-create {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  color: var(--vt-fg-muted);
+  font-size: var(--vt-font-caption);
+}
+.import-target-create > span { flex: 1 1 220px; }
+.import-target-existing { margin-top: 4px; font-size: var(--vt-font-caption); }
 .import-target-list { display: grid; gap: 6px; max-height: 260px; margin: 0; padding: 0; overflow: auto; list-style: none; }
 .import-target-list button {
   display: flex;

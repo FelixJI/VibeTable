@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"strings"
 	"time"
-	"unicode"
 
 	"github.com/google/uuid"
 	"github.com/pocketbase/dbx"
@@ -454,13 +453,8 @@ func validateTableCreateIntent(intent v2.TableCreateIntent) (string, error) {
 		return "", &schemaerror.ProductError{Code: "schema.table.intent_invalid", Path: "sourceTableId", Message: "copy scope requires a source table"}
 	}
 	name := strings.TrimSpace(intent.DisplayName)
-	if name == "" || len([]rune(name)) > 128 {
+	if !v2.ValidTableDisplayName(name) {
 		return "", errors.New("schema.table.display_name_invalid")
-	}
-	for _, value := range name {
-		if unicode.IsControl(value) {
-			return "", errors.New("schema.table.display_name_invalid")
-		}
 	}
 	if strings.TrimSpace(intent.OperationID) == "" ||
 		strings.TrimSpace(intent.Actor.ID) == "" ||

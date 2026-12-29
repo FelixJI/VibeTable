@@ -842,6 +842,9 @@ async function scenario01(page, recorder, network, runtime) {
   await page.screenshot({ path: path.join(runtime.evidenceDir, "01-empty-workspace-import.png"), fullPage: true });
   await page.getByTestId("table-empty-import").click();
   await page.getByTestId("import-management").waitFor();
+  recorder.check("an empty workspace offers CSV and Excel without creating an unrelated table",
+    await page.getByTestId("import-source-csv").isEnabled()
+      && await page.getByTestId("import-source-xlsx").isEnabled());
   recorder.check("an empty workspace can start a Feishu base import without an unrelated table",
     await page.getByTestId("import-source-feishuBase").isEnabled());
 }
@@ -12691,7 +12694,7 @@ const scenarios = {
   "35-data-io-interoperability": (page, recorder, _network, runtime) => runDataIoInteroperability(
     page, recorder, runtime, {
       waitForShell, createSimpleTable, createV2Field, rawBridgeRequest, selectTable,
-      parseCsv, canonicalJsonText, chooseTableAction,
+      parseCsv, canonicalJsonText, chooseTableAction, beginCellEdit, waitForQueryPage, fillNInput,
       openWorkspaceCenterFromSwitcher, replicaUiMethod,
       beginWritableWorkspaceBootstrapCapture, waitForCapturedBridgeMessage,
     },

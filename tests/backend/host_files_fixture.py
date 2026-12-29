@@ -163,7 +163,9 @@ class FormatFiles(HostFiles):
         self.consumed = consumed
 
     @asynccontextmanager
-    async def read(self, grant_id, *, run_id=None, cancelled=None, progress=None):
+    async def read(self, grant_id, *, run_id=None, cancelled=None, progress=None, check_size=None):
+        if check_size:
+            check_size(self.path.name, self.path.stat().st_size)
         with io.BytesIO(self.path.read_bytes()) as stream:
             yield FileBuffer(stream, self.path.name)
 

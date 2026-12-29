@@ -12,7 +12,12 @@ from backend.adapters.pocketbase.client import PocketBaseClient, QueryPageResult
 from backend.adapters.pocketbase.data_io import PocketBaseLocalAuth
 from backend.adapters.pocketbase.mutation import PocketBaseBulkMutationClient
 from backend.adapters.pocketbase.relation_io import PocketBaseRelationImportProvider
-from backend.application.export_service import ExportError, ExportService, QueryPage
+from backend.application.export_service import (
+    EXPORT_PAGE_SIZE,
+    ExportError,
+    ExportService,
+    QueryPage,
+)
 from backend.application.host_files import HostFiles
 from backend.application.import_service import ImportFlowError, ImportService
 from backend.contracts.data_io import ExportParams, ExportResult, ImportPlan, PreviewImportParams
@@ -121,7 +126,7 @@ class ScopedExportQuery:
             not isinstance(offset, int)
             or isinstance(offset, bool)
             or offset != self._offset
-            or query.get("limit") != 100
+            or query.get("limit") != EXPORT_PAGE_SIZE
         ):
             raise ExportError("export paging identity changed", code="export_snapshot_changed")
         if self._done:
@@ -135,7 +140,7 @@ class ScopedExportQuery:
             return PluginExportPage(
                 rows=[],
                 offset=self._offset,
-                limit=100,
+                limit=EXPORT_PAGE_SIZE,
                 filtered_rows=self._last.filtered_rows,
                 total_rows=self._last.total_rows,
                 snapshot=self._last.snapshot,
@@ -145,7 +150,7 @@ class ScopedExportQuery:
             "contract": "vibetable.plugin-query.v2",
             "collection": table_id,
             "fields": list(self._scope.fields),
-            "pageSize": 100,
+            "pageSize": EXPORT_PAGE_SIZE,
         }
         result = await self._client.plugin_surface(
             self._scope.principal,
@@ -177,19 +182,39 @@ class ScopedExportQuery:
                 row[field] = value
             rows.append(row)
         cursor = result.get("nextCursor")
-        self._cursor = cursor if isinstance(cursor, str) and cursor else None
-        self._done = self._cursor is None
-        self._offset += len(rows)
+        filtered = result.get("filteredRows")
         dependencies = result.get("dependencies")
-        self._dependencies = dependencies if isinstance(dependencies, dict) else None
+        end = offset + len(rows)
+        # The cursor and count must agree before a short page can be committed.
+        if (
+            not isinstance(filtered, int)
+            or isinstance(filtered, bool)
+            or end > filtered
+            or len(rows) > EXPORT_PAGE_SIZE
+            or (cursor is not None) != (end < filtered)
+            or not isinstance(dependencies, dict)
+        ):
+            raise ExportError("invalid scoped export page", code="export_snapshot_invalid")
+        if cursor is not None and (
+            not isinstance(cursor, str) or not cursor or cursor == self._cursor or not rows
+        ):
+            raise ExportError("invalid scoped export cursor", code="export_snapshot_invalid")
+        if self._last and (
+            filtered != self._last.filtered_rows or dependencies != self._dependencies
+        ):
+            raise ExportError("export snapshot changed", code="export_snapshot_changed")
+        self._cursor = cursor
+        self._done = cursor is None
+        self._offset = end
+        self._dependencies = dependencies
         snapshot = {
             key: result.get(key) for key in ("schemaRevision", "dataRevision", "clockPeriod")
         }
         self._last = PluginExportPage(
             rows=rows,
             offset=offset,
-            limit=100,
-            filtered_rows=cast(int, result["filteredRows"]),
+            limit=EXPORT_PAGE_SIZE,
+            filtered_rows=filtered,
             total_rows=cast(int, result["totalRows"]),
             snapshot=snapshot,
             computed_pending=result.get("complete") is not True,

@@ -67,6 +67,24 @@ public sealed class HostSourceImportWizardSessionTests
         Assert.AreEqual(0, owner.Starts);
     }
 
+    [TestMethod]
+    public async Task ReplacementWaitsForPendingDiscardAndRechecksTheWorkspace()
+    {
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var owner = new FakeOwner { Release = gate.Task };
+        using var session = owner.CreateSession();
+        await session.PrepareAsync(new Provider(), Options, default);
+        session.DiscardPreview();
+        var next = new Provider();
+        Task<HostSourceImportPreview> replacement = session.PrepareAsync(next, Options, default);
+        Assert.IsFalse(replacement.IsCompleted);
+        owner.Current = false;
+        gate.SetResult();
+        await Assert.ThrowsExactlyAsync<OperationCanceledException>(() => replacement);
+        Assert.AreEqual(1, next.DisposeCount);
+        Assert.AreEqual(0, owner.Starts);
+    }
+
     private static readonly HostSourceImportOptions Options = new(["table"], [], [], false);
 
     private sealed class FakeOwner
@@ -75,6 +93,7 @@ public sealed class HostSourceImportWizardSessionTests
         internal bool Current { get; set; } = true;
         internal int Starts { get; private set; }
         internal Action? AfterPrepare { get; set; }
+        internal Task Release { get; set; } = Task.CompletedTask;
 
         internal HostSourceImportWizardSession CreateSession() => new(
             provider =>
@@ -90,7 +109,11 @@ public sealed class HostSourceImportWizardSessionTests
                     JsonSerializer.SerializeToElement(new { canApply = true })));
             },
             preview => { _providers.Remove(preview.ProviderSessionId); Starts++; return "task-selected"; },
-            id => { if (_providers.Remove(id, out var provider)) provider.Dispose(); },
+            id =>
+            {
+                if (_providers.Remove(id, out var provider)) provider.Dispose();
+                return Release;
+            },
             () => { if (!Current) throw new OperationCanceledException(); });
     }
 

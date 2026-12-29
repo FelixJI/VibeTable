@@ -12,18 +12,19 @@ internal sealed record NativeSourceField(string Id, string Name, string Kind, st
     bool RequiresReverseName = false);
 internal sealed record NativeSourceTable(string Id, string Name, NativeSourceField[] Fields);
 
+internal sealed record NativeSheetSample(string? Sheet, int Total, string?[][] Rows);
+
 /// <summary>Non-table disclosures of a local .base file; every entry is
 /// shown and requires acknowledgement before preflight, never dropped.</summary>
 internal sealed record NativeSourceConnection(string Name, NativeSourceTable[] Tables,
     Func<string[], IHostSourceImportProvider> CreateProvider, Action Release,
-    string[]? Notices = null) : IDisposable
+    string[]? Notices = null, NativeSheetSample? Sample = null) : IDisposable
 {
     public void Dispose() => Release();
 }
 
-/// <summary>Native local .base file, selection and confirmation boundary.
-/// There is no credential surface and no cloud connect delegate: the only
-/// entry is the Host-injected system file picker.</summary>
+/// <summary>Native preview and confirmation for local files selected
+/// through the Host. Only table names and plan receipts leave the wizard.</summary>
 internal sealed class SourceImportWindow : Window
 {
     private readonly Func<Window, CancellationToken, Task<NativeSourceConnection?>> _openLocalFile;
@@ -56,6 +57,7 @@ internal sealed class SourceImportWindow : Window
     private readonly bool _ownsAppearance;
     private NativeSourceConnection? _connection;
     private HostSourceImportPreview? _preview;
+    private readonly bool _sheet;
     private bool _noticesAcknowledged;
     private bool _busy;
     private bool _closing;
@@ -66,7 +68,7 @@ internal sealed class SourceImportWindow : Window
     internal SourceImportWindow(
         Func<Window, CancellationToken, Task<NativeSourceConnection?>> openLocalFile,
         IHostSourceImportWizardSession session, Func<Exception, string> describeError,
-        CancellationToken cancellation, HostAppearanceService? appearance = null)
+        CancellationToken cancellation, HostAppearanceService? appearance = null, bool sheet = false)
     {
         _openLocalFile = openLocalFile;
         _session = session;
@@ -79,7 +81,8 @@ internal sealed class SourceImportWindow : Window
             new WindowsSystemAppearanceSource(),
             dispatcher: Dispatcher);
         _ownsAppearance = appearance is null;
-        Title = "从飞书 .base 文件导入";
+        _sheet = sheet;
+        Title = sheet ? "从文件新建数据表" : "从飞书 .base 文件导入";
         Width = 840;
         Height = 760;
         MinWidth = 680;
@@ -124,22 +127,35 @@ internal sealed class SourceImportWindow : Window
         Grid.SetRow(footer, 1);
         root.Children.Add(footer);
         content.Children.Add(new TextBlock { Text = Title, FontSize = 24, FontWeight = FontWeights.SemiBold });
-        content.Children.Add(new TextBlock { Text = "在本机选择 .base 导出文件；读取全程离线完成，不访问飞书，也无需任何访问令牌。文件路径与内容不会传给 Web 界面。",
-            TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 8, 0, 16) });
-        _selectFileButton.Content = "选择 .base 文件";
-        _selectFileButton.MinWidth = 160;
-        AutomationProperties.SetAutomationId(_selectFileButton, "source-file-button");
-        ApplyInputTheme(_selectFileButton);
-        _selectFileButton.Click += async (_, _) => await OpenLocalFileAsync();
-        content.Children.Add(_selectFileButton);
-        var selectFileHint = new TextBlock
+        content.Children.Add(new TextBlock
         {
-            Text = "读取成功后可重新选择文件；更换文件会使既有选择与预检失效。",
-            TextWrapping = TextWrapping.Wrap,
-            Margin = new Thickness(0, 6, 0, 12),
-        };
-        selectFileHint.SetResourceReference(ForegroundProperty, HostThemeResources.WindowTextBrushKey);
-        content.Children.Add(selectFileHint);
+            Text = sheet
+                ? "将按本次读取的内容新建一张表。确认前不会写入。文件如有更新，请关闭窗口后重新选择。"
+                : "在本机选择 .base 导出文件；读取全程离线完成，不访问飞书，也无需任何访问令牌。文件路径与内容不会传给 Web 界面。",
+            TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 8, 0, 16),
+        });
+        if (!sheet)
+        {
+            _selectFileButton.Content = "选择 .base 文件";
+            _selectFileButton.MinWidth = 160;
+            AutomationProperties.SetAutomationId(_selectFileButton, "source-file-button");
+            ApplyInputTheme(_selectFileButton);
+            _selectFileButton.Click += async (_, _) => await OpenLocalFileAsync();
+            content.Children.Add(_selectFileButton);
+            var selectFileHint = new TextBlock
+            {
+                Text = "读取成功后可重新选择文件；更换文件会使既有选择与预检失效。",
+                TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(0, 6, 0, 12),
+            };
+            selectFileHint.SetResourceReference(ForegroundProperty, HostThemeResources.WindowTextBrushKey);
+            content.Children.Add(selectFileHint);
+        }
+        else
+        {
+            _startButton.Content = "确认并新建";
+            _status.FontWeight = FontWeights.SemiBold;
+        }
         content.Children.Add(_status);
         content.Children.Add(_notices);
         _noticeAcknowledge.Margin = new Thickness(0, 8, 0, 0);
@@ -172,18 +188,8 @@ internal sealed class SourceImportWindow : Window
 
     private async void OnLoaded(object sender, RoutedEventArgs args)
     {
-        // Windows convention for an owned modal wizard: keyboard focus starts
-        // on the file picker entry, not on the dialog chrome.
-        if (!_closing && !_closed)
-        {
-            _selectFileButton.Focus();
-        }
-        // The web click opens this window for exactly one purpose: choosing
-        // a local .base file. The system picker therefore opens directly on
-        // first load. Dismissing the picker writes nothing and keeps this
-        // window open for another attempt; retiring the window (close, ESC or
-        // workspace retirement) cancels the token, which dismisses the owned
-        // picker and then completes the deferred close.
+        if (!_sheet && !_closing && !_closed) _selectFileButton.Focus();
+        // A sheet already has a grant. Only .base opens a native picker.
         if (!_closing && !_closed && _connection is null)
         {
             args.Handled = true;
@@ -225,14 +231,13 @@ internal sealed class SourceImportWindow : Window
         }
     }
 
-    /// <summary>Loads a local .base file via the injected opener (this
-    /// window is the picker's explicit owner); null is plain user
-    /// cancellation — no error, no write and no precheck.</summary>
+    /// <summary>Load a granted worksheet or open the owned .base picker.
+    /// A cancelled picker creates neither a preflight nor a write.</summary>
     private async Task OpenLocalFileAsync()
     {
         if (_busy || _closing) return;
         SetBusy(true);
-        _status.Text = "正在读取本地 .base 文件…";
+        _status.Text = _sheet ? "正在读取列名和数据…" : "正在读取本地 .base 文件…";
         try
         {
             NativeSourceConnection? connection = await _openLocalFile(this, _lifetime.Token);
@@ -247,7 +252,10 @@ internal sealed class SourceImportWindow : Window
             ResetConnection();
             AdoptConnection(connection);
         }
-        catch (OperationCanceledException) { _status.Text = "读取本地 .base 文件已取消。"; }
+        catch (OperationCanceledException)
+        {
+            _status.Text = _sheet ? "读取本地文件已取消。" : "读取本地 .base 文件已取消。";
+        }
         catch (Exception error)
         {
             _status.Text = SafeError(error);
@@ -261,9 +269,11 @@ internal sealed class SourceImportWindow : Window
         finally
         {
             SetBusy(false);
-            // After a cancelled picker with no catalog the only available
-            // action is picking again; keep keyboard focus on it.
-            if (!_closing && !_closed && _connection is null) _selectFileButton.Focus();
+            if (!_closing && !_closed)
+            {
+                if (_sheet && _choices.Count == 1) _choices[0].Target.Focus();
+                else if (!_sheet && _connection is null) _selectFileButton.Focus();
+            }
         }
     }
 
@@ -293,6 +303,21 @@ internal sealed class SourceImportWindow : Window
     /// lifecycle feeding the shared preflight pipeline.</summary>
     private void AdoptConnection(NativeSourceConnection connection)
     {
+        if (_sheet)
+        {
+            if (connection.Sample is not { } sample || connection.Tables is not [var table])
+                throw new JsonException("Missing sheet sample.");
+            _connection = connection;
+            string source = sample.Sheet is null ? "UTF-8 CSV" : $"工作表「{sample.Sheet}」";
+            _status.Text = $"{connection.Name} · {source} · {table.Fields.Length} 列 · {sample.Total} 条记录";
+            var target = CreateTarget(table);
+            _tables.Children.Add(new TextBlock { Text = "新表名称", Margin = new Thickness(0, 16, 0, 0) });
+            _tables.Children.Add(target);
+            _tables.Children.Add(LocalSheetPreview.Create(table, sample));
+            _choices.Add(new(table, null, target, []));
+            target.TextChanged += (_, _) => InvalidatePreview();
+            return;
+        }
         _connection = connection;
         _selectFileButton.Content = "重新选择 .base 文件";
         bool anyReverseName = false;
@@ -309,13 +334,20 @@ internal sealed class SourceImportWindow : Window
             : $"{connection.Name} · 共 {connection.Tables.Length} 张表。请选择表及必要的关联目标。";
     }
 
+    private static TextBox CreateTarget(NativeSourceTable table)
+    {
+        var target = new TextBox { Text = table.Name, Padding = new Thickness(6), Margin = new Thickness(0, 6, 0, 6) };
+        AutomationProperties.SetAutomationId(target, $"table-target-{table.Id}");
+        ApplyInputTheme(target);
+        AutomationProperties.SetName(target, "新建目标表名称");
+        return target;
+    }
+
     private void AddTable(NativeSourceTable table)
     {
         var selected = new CheckBox { Content = $"{table.Name}（{table.Fields.Length} 个字段）", FontWeight = FontWeights.SemiBold };
         AutomationProperties.SetAutomationId(selected, $"table-select-{table.Id}");
-        var target = new TextBox { Text = table.Name, Padding = new Thickness(6), Margin = new Thickness(0, 6, 0, 6) };
-        AutomationProperties.SetAutomationId(target, $"table-target-{table.Id}");
-        ApplyInputTheme(target);
+        var target = CreateTarget(table);
         var panel = new StackPanel { Margin = new Thickness(0, 14, 0, 0) };
         panel.Children.Add(selected);
         panel.Children.Add(new TextBlock { Text = "新建目标表名称", Margin = new Thickness(0, 6, 0, 0) });
@@ -423,7 +455,7 @@ internal sealed class SourceImportWindow : Window
         if (_busy || _closing || _connection is null) return;
         if (NoticesPending)
         { _report.Text = "请先阅读并勾选确认上方告知，再进行预检。"; return; }
-        TableChoice[] selected = _choices.Where(c => c.Selected.IsChecked == true).ToArray();
+        TableChoice[] selected = _choices.Where(c => c.Selected is null || c.Selected.IsChecked == true).ToArray();
         if (selected.Length == 0) { _report.Text = "请至少选择一张来源表。"; return; }
         SetBusy(true);
         InvalidatePreview();
@@ -454,6 +486,7 @@ internal sealed class SourceImportWindow : Window
             _preview = await _session.PrepareAsync(_connection.CreateProvider(ids), options, _lifetime.Token);
             _lifetime.Token.ThrowIfCancellationRequested();
             _report.Text = DescribePlan(_preview.Plan);
+            if (_sheet) _report.BringIntoView();
         }
         catch (OperationCanceledException) { _report.Text = "预检已取消，未提交导入。"; }
         catch (Exception error) { _report.Text = SafeError(error); }
@@ -472,14 +505,29 @@ internal sealed class SourceImportWindow : Window
         catch (Exception error) { InvalidatePreview(); _report.Text = SafeError(error); }
     }
 
-    private static string DescribePlan(JsonElement plan)
+    private string DescribePlan(JsonElement plan)
     {
         var lines = new List<string>();
         foreach (JsonElement table in plan.GetProperty("tables").EnumerateArray())
             lines.Add($"{table.GetProperty("name").GetString()}：{table.GetProperty("recordCount").GetInt32()} 条记录");
+        bool invalidSource = false;
         foreach (JsonElement item in plan.GetProperty("diagnostics").EnumerateArray())
-            lines.Add($"{(item.GetProperty("blocking").GetBoolean() ? "需处理" : "提示")} · {(item.TryGetProperty("tableId", out var tableId) ? tableId.GetString() : "")} {item.GetProperty("message").GetString()}");
-        lines.Add(plan.GetProperty("canApply").GetBoolean() ? "预检通过。确认后只新建所列目标表；导入进度和结果会显示在导入管理中。" : "预检存在阻断项。请调整所选表、目标名称或字段策略后重新预检。");
+        {
+            bool blocking = item.GetProperty("blocking").GetBoolean();
+            string? location = _sheet && _connection is not null
+                ? LocalSheetSource.DiagnosticLocation(_connection, item)
+                : item.TryGetProperty("tableId", out var tableId) ? tableId.GetString() : null;
+            invalidSource |= blocking && (item.TryGetProperty("recordId", out _) || item.TryGetProperty("fieldId", out _));
+            string detail = string.IsNullOrEmpty(location) ? "" : $"{location} · ";
+            lines.Add($"{(blocking ? "需处理" : "提示")} · {detail}{item.GetProperty("message").GetString()}");
+        }
+        if (plan.GetProperty("canApply").GetBoolean())
+            lines.Add("预检通过。确认后只新建所列目标表；导入进度和结果会显示在导入管理中。");
+        else if (_sheet && invalidSource)
+            lines.Add("未通过预检。请按提示修正原文件，关闭导入窗口再重新选择。");
+        else
+            lines.Add(_sheet ? "未通过预检。请修改表名后重新预检，或修正文件后重新选择。"
+                : "预检存在阻断项。请调整所选表、目标名称或字段策略后重新预检。");
         return string.Join(Environment.NewLine, lines);
     }
 
@@ -555,5 +603,5 @@ internal sealed class SourceImportWindow : Window
 
     private sealed record FieldChoice(NativeSourceField Field, ComboBox Policy, ComboBox SnapshotKind,
         TextBox? ReverseName);
-    private sealed record TableChoice(NativeSourceTable Table, CheckBox Selected, TextBox Target, List<FieldChoice> Fields);
+    private sealed record TableChoice(NativeSourceTable Table, CheckBox? Selected, TextBox Target, List<FieldChoice> Fields);
 }

@@ -2292,6 +2292,7 @@ def _run_node_runner_guarded(
     # Until an empty slot is observed the request could have been published
     # as early as Node startup. Wall-clock corrections must never grant time.
     s11_not_before = time.monotonic() if scenario == "11-plugin-mutation" else 0.0
+    wizard_not_before = time.monotonic() if scenario == "35-data-io-interoperability" else 0.0
     node_process = subprocess.Popen(
         command,
         cwd=ROOT,
@@ -2454,6 +2455,14 @@ def _run_node_runner_guarded(
             _write_json_atomic(scenario_dir / "plugin-file-dialog-result.json", file_result)
         source_import_path = scenario_dir / "source-import-native-request.json"
         source_import_request = _read_json(source_import_path)
+        if scenario == "35-data-io-interoperability" and source_import_request is None:
+            checked_at = time.monotonic()
+            try:
+                source_import_path.stat()
+            except FileNotFoundError:
+                wizard_not_before = checked_at
+            except OSError:
+                pass  # An unreadable slot does not grant a new action budget.
         if source_import_request is not None:
             source_import_id = source_import_request.get("requestId")
             if (
@@ -2462,6 +2471,7 @@ def _run_node_runner_guarded(
             ):
                 # Consume the request slot before handling, exactly like the
                 # picker/document slots: a stale file must never be rehandled.
+                published = source_import_path.stat().st_mtime
                 source_import_path.unlink()
                 handled_source_import_ids.add(source_import_id)
                 if (
@@ -2474,13 +2484,27 @@ def _run_node_runner_guarded(
                         "error": "source import window scenario not authorized",
                     }
                 else:
-                    from tests.e2e.source_import_native import handle_source_import_request
+                    from tests.e2e.source_import_native import (
+                        POLL_DEADLINE_SECONDS,
+                        handle_source_import_request,
+                    )
 
+                    # A single request owns the whole wizard action, including
+                    # queueing and all UIA reads before and after actual input.
+                    now = time.monotonic()
+                    age = time.time() - published
                     source_import_result = handle_source_import_request(
                         source_import_request,
                         host_scope=host_scope,
                         evidence=scenario_dir,
+                        deadline=min(
+                            deadline,
+                            wizard_not_before + POLL_DEADLINE_SECONDS,
+                            now + (POLL_DEADLINE_SECONDS - age if age >= 0 else 0),
+                        ),
                     )
+                    # The next action waits for this result before publishing.
+                    wizard_not_before = time.monotonic()
                 _write_json_atomic(
                     scenario_dir / "source-import-native-result.json", source_import_result
                 )

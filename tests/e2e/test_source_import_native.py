@@ -121,7 +121,7 @@ def make_native(pid=7, title="从飞书 .base 文件导入", visible=True):
         owner=lambda hwnd: state["owner"],
         _root_at=lambda x, y: 10,
         user32=SimpleNamespace(GetForegroundWindow=lambda: state["foreground"]),
-        foreground=lambda *_: None,
+        foreground=lambda *_, settle_deadline=None: None,
         close=lambda: None,
         state=state,
     )
@@ -243,7 +243,9 @@ def test_wizard_stops_input_the_moment_ownership_is_lost(monkeypatch, tmp_path, 
 
     native._root_at = flip_at_hit_test
     wizard = patch_environment(monkeypatch, native, [observation([control("cancel-button")])])
-    monkeypatch.setattr(wizard, "_send_input", lambda native_arg, **kwargs: inputs.append(kwargs))
+    monkeypatch.setattr(
+        wizard, "_send_input", lambda native_arg, *, deadline, **kwargs: inputs.append(kwargs)
+    )
     result = wizard.handle_source_import_request(
         base_request(action="click", target="cancel-button"),
         host_scope=scope,
@@ -253,13 +255,84 @@ def test_wizard_stops_input_the_moment_ownership_is_lost(monkeypatch, tmp_path, 
     assert inputs == [], "no SendInput may follow a lost Job/window/foreground"
 
 
+@pytest.mark.parametrize(
+    ("delays", "status", "clicks"),
+    [([6, 1], "completed", 1), ([28.01], "failed", 0), ([6, 22.01], "failed", 1)],
+)
+def test_wizard_preview_shares_the_published_budget_without_replaying_input(
+    monkeypatch, tmp_path, delays, status, clicks
+):
+    from unittest.mock import Mock
+
+    from tests.e2e import product_e2e_runner as runner
+
+    native = make_native(title="从文件新建数据表")
+    wizard = patch_environment(monkeypatch, native, [])
+    slot = tmp_path / "source-import-native-request.json"
+    request = base_request(action="click", target="preview-button")
+    slot.write_text(json.dumps(request), encoding="utf-8")
+    published = slot.stat().st_mtime
+    elapsed = 0.0
+    clock = SimpleNamespace(
+        monotonic=lambda: elapsed, time=lambda: published + elapsed, sleep=lambda _: None
+    )
+    monkeypatch.setattr(runner, "time", clock)
+    monkeypatch.setattr(wizard, "time", clock)
+    node = Mock(returncode=0)
+    node.communicate.return_value = ("", "")
+
+    def poll():
+        nonlocal elapsed
+        if elapsed:
+            return 0
+        elapsed = 2.0  # Node published the request two seconds before pickup.
+        return None
+
+    node.poll.side_effect = poll
+    monkeypatch.setattr(runner.subprocess, "Popen", lambda *args, **kwargs: node)
+    timeouts = []
+    inputs = []
+
+    def observe(command, *, timeout, **kwargs):
+        nonlocal elapsed
+        cost = delays[len(timeouts)]
+        timeouts.append(timeout)
+        elapsed += cost
+        # The six-second walk respects the subprocess timeout. Other walks
+        # model a process returning a result just after the action expired.
+        if cost == 6 and timeout < cost:
+            raise wizard.subprocess.TimeoutExpired(command, timeout)
+        result = observation([control("preview-button")], title=wizard.SHEET_WINDOW_TITLE)
+        return SimpleNamespace(stdout=json.dumps(result))
+
+    monkeypatch.setattr(wizard.subprocess, "run", observe)
+    monkeypatch.setattr(wizard, "_send_input", lambda native_arg, **kwargs: inputs.append(kwargs))
+    runner._run_node_runner_guarded(
+        ["node", "--scenario", "35-data-io-interoperability"],
+        scenario_dir=tmp_path,
+        local_data=tmp_path,
+        host_scope=make_scope(),
+    )
+    reply = json.loads((tmp_path / "source-import-native-result.json").read_text(encoding="utf-8"))
+    assert reply["requestId"] == request["requestId"]
+    assert reply["status"] == status
+    assert len(inputs) == clicks
+    if status == "failed":
+        assert reply["completedInputs"] == clicks
+    if inputs:
+        assert inputs[0] == {"x": 25, "y": 40, "deadline": 30}
+    assert timeouts == [28, 22][: len(delays)]
+
+
 def test_wizard_click_delivers_real_sendinput_at_the_observed_bounds(monkeypatch, tmp_path):
     native = make_native()
     wizard = patch_environment(
         monkeypatch, native, [observation([control("table-select-tbl", enabled=True)])]
     )
     inputs = []
-    monkeypatch.setattr(wizard, "_send_input", lambda native_arg, **kwargs: inputs.append(kwargs))
+    monkeypatch.setattr(
+        wizard, "_send_input", lambda native_arg, *, deadline, **kwargs: inputs.append(kwargs)
+    )
     result = wizard.handle_source_import_request(
         base_request(action="click", target="table-select-tbl"),
         host_scope=make_scope(),
@@ -284,7 +357,9 @@ def test_wizard_closing_clicks_stop_at_the_pre_click_observation(monkeypatch, tm
 
     monkeypatch.setattr(wizard.subprocess, "run", run)
     inputs = []
-    monkeypatch.setattr(wizard, "_send_input", lambda native_arg, **kwargs: inputs.append(kwargs))
+    monkeypatch.setattr(
+        wizard, "_send_input", lambda native_arg, *, deadline, **kwargs: inputs.append(kwargs)
+    )
     result = wizard.handle_source_import_request(
         base_request(action="click", target=target, shot=True),
         host_scope=make_scope(),
@@ -324,7 +399,9 @@ def test_wizard_expand_clicks_every_collapsed_field_policy_header(monkeypatch, t
         ],
     )
     inputs = []
-    monkeypatch.setattr(wizard, "_send_input", lambda native_arg, **kwargs: inputs.append(kwargs))
+    monkeypatch.setattr(
+        wizard, "_send_input", lambda native_arg, *, deadline, **kwargs: inputs.append(kwargs)
+    )
     result = wizard.handle_source_import_request(
         base_request(action="expand"), host_scope=make_scope(), evidence=tmp_path
     )
@@ -349,7 +426,9 @@ def test_wizard_select_scrolls_offscreen_policy_comboboxes_into_view(monkeypatch
         [observation([offscreen]), observation([onscreen]), observation([committed])],
     )
     inputs = []
-    monkeypatch.setattr(wizard, "_send_input", lambda native_arg, **kwargs: inputs.append(kwargs))
+    monkeypatch.setattr(
+        wizard, "_send_input", lambda native_arg, *, deadline, **kwargs: inputs.append(kwargs)
+    )
     result = wizard.handle_source_import_request(
         base_request(action="select", target="field-policy-tbl-fld", index=1),
         host_scope=make_scope(),
@@ -385,7 +464,9 @@ def test_wizard_select_commits_the_expected_closed_policy_label(monkeypatch, tmp
     ]
     wizard = patch_environment(monkeypatch, native, states)
     inputs = []
-    monkeypatch.setattr(wizard, "_send_input", lambda native_arg, **kwargs: inputs.append(kwargs))
+    monkeypatch.setattr(
+        wizard, "_send_input", lambda native_arg, *, deadline, **kwargs: inputs.append(kwargs)
+    )
     result = wizard.handle_source_import_request(
         base_request(action="select", target="field-policy-tbl-fld", index=2),
         host_scope=make_scope(),
@@ -441,6 +522,35 @@ def test_wizard_await_matches_the_expected_status_text(monkeypatch, tmp_path):
     assert result["status"] == "completed"
 
 
+def test_wizard_waits_for_the_sheet_sample_in_the_same_observation(monkeypatch, tmp_path):
+    # UIA walks the tree in reverse order. Status may already describe the
+    # file even if this pass enumerated the tables before the read completed.
+    title = "从文件新建数据表"
+    status = control("status-text", kind="Text", value="交接清单.csv · UTF-8 CSV · 4 列 · 2 条记录")
+    preview = control("preview-button")
+    sample = [
+        control("table-target-sheet", kind="Edit", value="交接清单"),
+        control("sheet-rules", kind="Text", value="所有列都按文本导入"),
+        control("sheet-cell-0-1", kind="Text", value="编号"),
+    ]
+    ready = observation([preview, status, *sample], title=title)
+    wizard = patch_environment(
+        monkeypatch,
+        make_native(title=title),
+        [
+            observation([preview, status], title=title),
+            observation([preview | {"enabled": False}, status, *sample], title=title),
+            ready,
+        ],
+    )
+    result = wizard.handle_source_import_request(
+        base_request(action="await", textKind="status", contains="2 条记录"),
+        host_scope=make_scope(),
+        evidence=tmp_path,
+    )
+    assert result["observation"] == ready
+
+
 def test_wizard_gone_succeeds_immediately_when_the_window_already_closed(monkeypatch, tmp_path):
     # Regression: gone used to wait for the wizard to reappear and time out;
     # an absent window is the requested outcome and must complete at once.
@@ -479,7 +589,7 @@ def test_wizard_scrolls_to_viewport_in_both_directions(monkeypatch, tmp_path, in
     wizard = patch_environment(monkeypatch, native, [current])
     inputs = []
 
-    def send(native_arg, **kwargs):
+    def send(native_arg, *, deadline, **kwargs):
         inputs.append(kwargs)
         if "wheel" in kwargs:
             assert kwargs["wheel"] == wheel
@@ -517,7 +627,7 @@ def test_wizard_expands_an_offscreen_header_after_scrolling(monkeypatch, tmp_pat
     wizard = patch_environment(monkeypatch, native, [current])
     inputs = []
 
-    def send(native_arg, **kwargs):
+    def send(native_arg, *, deadline, **kwargs):
         inputs.append(kwargs)
         if "wheel" in kwargs:
             state["y"] = 300

@@ -28,6 +28,127 @@ public sealed class SourceImportWindowTests
     private static string DescribeSafe(Exception error) => "SAFE-" + error.GetType().Name;
 
     [TestMethod]
+    [DataRow("csv", "第 6 条数据")]
+    [DataRow("xlsx", "工作表第 7 行")]
+    public async Task SheetPreflightPointsToAnOversizedCellOutsideTheSample(string format, string position)
+    {
+        var log = new EventLog();
+        var session = new FakeWizardSession(log);
+        var opener = new FakeLocalFileOpener(log);
+        using var fixture = new NativeWizardStaFixture(opener.Invoke, session, sheet: true);
+        await fixture.ShowAsync();
+        var file = JsonSerializer.SerializeToElement(new
+        {
+            sheet = format == "xlsx" ? "合同" : null,
+            headers = new[] { "编号", "备注" },
+            rows = Enumerable.Range(1, 6).Select(i => new[] { $"{i:D3}", i == 6 ? new string('甲', 1667) : "第一行\n第二行" }),
+        });
+        opener.CompleteWith(LocalSheetSource.Parse(format, $"签收.{format}", file, default));
+        await fixture.SettleAsync();
+        await ClickAsync(fixture, "preview-button");
+        session.CompletePending(JsonSerializer.SerializeToElement(new
+        {
+            canApply = false, tables = new[] { new { name = "签收", recordCount = 6 } },
+            diagnostics = new[] { new
+            {
+                blocking = true, tableId = "sheet", recordId = "r0006", fieldId = "f002",
+                code = "source_import.value_invalid", message = "文本为 5001 字节，超过 5000 字节上限（UTF-8）。请缩短或拆分此单元格。",
+            } },
+        }));
+        await fixture.SettleAsync();
+        string report = await fixture.ReadAsync(w => Require<TextBlock>(w, "report-text").Text);
+        StringAssert.Contains(report, position);
+        StringAssert.Contains(report, "第 2 列「备注」");
+        StringAssert.Contains(report, "5000 字节");
+        Assert.IsFalse(report.Contains("修改表名", StringComparison.Ordinal));
+        Assert.IsFalse(await fixture.ReadAsync(w => Require<Button>(w, "start-button").IsEnabled));
+    }
+
+    [TestMethod]
+    public async Task SheetPreflightLocatesALongHeaderWithoutRepeatingItOrSuggestingATableRename()
+    {
+        var log = new EventLog();
+        var session = new FakeWizardSession(log);
+        var opener = new FakeLocalFileOpener(log);
+        using var fixture = new NativeWizardStaFixture(opener.Invoke, session, sheet: true);
+        await fixture.ShowAsync();
+        var file = JsonSerializer.SerializeToElement(new
+        {
+            sheet = (string?)null,
+            headers = new[] { new string('A', 10001) },
+            rows = new[] { new[] { "001" } },
+        });
+        opener.CompleteWith(LocalSheetSource.Parse("csv", "短名.csv", file, default));
+        await fixture.SettleAsync();
+        await ClickAsync(fixture, "preview-button");
+        session.CompletePending(JsonSerializer.SerializeToElement(new
+        {
+            canApply = false, tables = new[] { new { name = "短名", recordCount = 1 } },
+            diagnostics = new[] { new
+            {
+                blocking = true, tableId = "sheet", fieldId = "f001",
+                code = "source_import.field_invalid", message = "列名最多 10000 个字符，请缩短列名。",
+            } },
+        }));
+        await fixture.SettleAsync();
+        string report = await fixture.ReadAsync(w => Require<TextBlock>(w, "report-text").Text);
+        StringAssert.Contains(report, "第 1 列");
+        StringAssert.Contains(report, "10000 个字符");
+        StringAssert.Contains(report, "修正原文件");
+        Assert.IsFalse(report.Contains("修改表名", StringComparison.Ordinal));
+        Assert.IsFalse(report.Contains(new string('A', 513), StringComparison.Ordinal));
+        Assert.IsFalse(await fixture.ReadAsync(w => Require<Button>(w, "start-button").IsEnabled));
+    }
+
+    [TestMethod]
+    public async Task WorksheetShowsAnUnsubmittedSampleAndRequiresFreshPreflightAfterRename()
+    {
+        var log = new EventLog();
+        var session = new FakeWizardSession(log);
+        var opener = new FakeLocalFileOpener(log);
+        using var fixture = new NativeWizardStaFixture(opener.Invoke, session, sheet: true);
+        await fixture.ShowAsync();
+        var file = JsonSerializer.SerializeToElement(new
+        {
+            sheet = "签收",
+            headers = new[] { "编号", "说明" },
+            rows = new[] { new string?[] { "0007", "东区\n已收" }, new string?[] { "0011", null } },
+        });
+        opener.CompleteWith(LocalSheetSource.Parse("xlsx", "合同.xlsx", file, default));
+        await fixture.SettleAsync();
+        Assert.IsNull(await fixture.ReadAsync(w => FindByAutomationId<Button>(w, "source-file-button")));
+        Assert.IsNull(await fixture.ReadAsync(w => FindByAutomationId<Expander>(w, "table-policy-sheet")));
+        string status = await fixture.ReadAsync(w => Require<TextBlock>(w, "status-text").Text);
+        StringAssert.Contains(status, "合同.xlsx");
+        StringAssert.Contains(status, "签收");
+        StringAssert.Contains(status, "2 条记录");
+        Assert.AreEqual("编号", await fixture.ReadAsync(w => Require<TextBlock>(w, "sheet-cell-0-1").Text));
+        Assert.AreEqual("0007", await fixture.ReadAsync(w => Require<TextBlock>(w, "sheet-cell-1-1").Text));
+        Assert.AreEqual("合同", await fixture.ReadAsync(w => Require<TextBox>(w, "table-target-sheet").Text));
+        Assert.IsEmpty(session.SnapshotCalls());
+        Assert.IsFalse(await fixture.ReadAsync(w => Require<Button>(w, "start-button").IsEnabled));
+        await ClickAsync(fixture, "preview-button");
+        PrepareCall call = session.SnapshotCalls().Single();
+        CollectionAssert.AreEqual(new[] { "sheet" }, call.Options.SelectedTableIds);
+        Assert.IsEmpty(call.Options.Decisions);
+        session.CompletePending();
+        await fixture.SettleAsync();
+        Assert.IsTrue(await fixture.ReadAsync(w => Require<Button>(w, "start-button").IsEnabled));
+        await fixture.DoAsync(w => Require<TextBox>(w, "table-target-sheet").Text = "合同台账");
+        Assert.IsFalse(await fixture.ReadAsync(w => Require<Button>(w, "start-button").IsEnabled));
+        await ClickAsync(fixture, "start-button");
+        Assert.IsNull(session.StartedPreview);
+        await ClickAsync(fixture, "preview-button");
+        Assert.AreEqual("合同台账", session.SnapshotCalls().Last().Options.TargetNames.Single().Name);
+        var fresh = session.CompletePending();
+        await fixture.SettleAsync();
+        await ClickAsync(fixture, "start-button");
+        await fixture.Closed.Task.WaitAsync(NativeWizardStaFixture.WaitBudget);
+        Assert.AreSame(fresh, session.StartedPreview);
+        Assert.AreEqual(1, opener.Calls);
+    }
+
+    [TestMethod]
     public async Task LoadedOpensPickerDirectlyThenPreviewConfirmReturnsTaskId()
     {
         var log = new EventLog();
@@ -1023,7 +1144,7 @@ public sealed class SourceImportWindowTests
             _dispatcher ?? throw new AssertFailedException("Native wizard dispatcher was not constructed.");
 
         internal NativeWizardStaFixture(Func<Window, CancellationToken, Task<NativeSourceConnection?>> opener,
-            FakeWizardSession session, HostAppearanceService? appearance = null)
+            FakeWizardSession session, HostAppearanceService? appearance = null, bool sheet = false)
         {
             _thread = new Thread(() =>
             {
@@ -1033,7 +1154,7 @@ public sealed class SourceImportWindowTests
                 {
                     _dispatcher = Dispatcher.CurrentDispatcher;
                     window = new SourceImportWindow(opener, session,
-                        DescribeSafe, CancellationToken.None, appearance);
+                        DescribeSafe, CancellationToken.None, appearance, sheet);
                     // Composition-only presentation: no taskbar entry, no
                     // focus stealing and parked far off-screen.
                     window.WindowStartupLocation = WindowStartupLocation.Manual;
@@ -1212,11 +1333,11 @@ public sealed class SourceImportWindowTests
             }
         }
 
-        internal HostSourceImportPreview CompletePending()
+        internal HostSourceImportPreview CompletePending(JsonElement? plan = null)
         {
             HostSourceImportPreview preview = new(
                 $"provider-session-{_sequence}", $"plan-token-{_sequence}",
-                DateTimeOffset.UtcNow.AddMinutes(5), BuildPlan(CanApply));
+                DateTimeOffset.UtcNow.AddMinutes(5), plan ?? BuildPlan(CanApply));
             Pending!.TrySetResult(preview);
             return preview;
         }

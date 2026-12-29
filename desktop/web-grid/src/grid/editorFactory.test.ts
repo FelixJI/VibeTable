@@ -152,14 +152,8 @@ describe("parseValue", () => {
 });
 
 describe("tabulatorEditor", () => {
-  it("returns input for single-line text", () => {
-    expect(tabulatorEditor(textEditor).editor).toBe("input");
-  });
-
-  it("returns textarea for multiline text", () => {
-    expect(tabulatorEditor({ kind: "text", multiline: true }).editor).toBe(
-      "textarea",
-    );
+  it.each([false, true])("defers the text control choice until the cell is read (multiline=%s)", multiline => {
+    expect(tabulatorEditor({ kind: "text", multiline }).editor).toBeTypeOf("function");
   });
 
   it("returns number editor with min/max params", () => {

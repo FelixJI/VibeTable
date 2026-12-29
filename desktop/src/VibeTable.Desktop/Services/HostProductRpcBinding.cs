@@ -1,4 +1,5 @@
 using System.Net.Http;
+using System.Text.Json;
 using VibeTable.Infrastructure.Rpc;
 
 namespace VibeTable.Desktop.Services;
@@ -35,10 +36,34 @@ internal sealed class HostProductRpcBinding(
 
     internal JsonRpcProductDataGateway CreateGateway(
         IWorkspaceHostEpochLeaseSource leases, HttpMessageHandler? handler = null)
-        => new(new HostProductRpcInvoker(Client, _snapshot, leases,
+        => new(CreateInvoker(leases, handler));
+
+    private HostProductRpcInvoker CreateInvoker(
+        IWorkspaceHostEpochLeaseSource leases, HttpMessageHandler? handler = null)
+        => new(Client, _snapshot, leases,
             tryUsePython, routes, handler, tryUseGo ?? tryUsePython, taskOwner,
             ensurePython is null ? null : token => ensurePython(leases, token),
-            tryUseExactPython, hostFiles is null ? null : () => hostFiles(leases)));
+            tryUseExactPython, hostFiles is null ? null : () => hostFiles(leases));
+
+    internal async Task<NativeSourceConnection?> OpenSheetAsync(
+        IWorkspaceHostEpochLeaseSource leases, string grantId, CancellationToken token)
+    {
+        using var invoker = CreateInvoker(leases);
+        var broker = invoker.EnableHostFiles();
+        string readId = await broker.TakeSheetGrantAsync(grantId, token).ConfigureAwait(false);
+        try
+        {
+            var source = await broker.DescribeImportSourceAsync(readId, token).ConfigureAwait(false);
+            JsonElement values = await invoker.InvokeAsync("data.readSheet",
+                JsonSerializer.SerializeToElement(new { grantId = readId }), token).ConfigureAwait(false);
+            return LocalSheetSource.Parse(source.SourceType, source.SourceName, values, token);
+        }
+        finally
+        {
+            // The preview owns only parsed values, even if the worker was cancelled.
+            await broker.RevokeAsync(readId).ConfigureAwait(false);
+        }
+    }
 
     internal IHostSourceImportWizardSession CreateSourceImportWizardSession(
         IWorkspaceHostEpochLeaseSource leases, Action ensureCurrent)
@@ -58,7 +83,7 @@ internal sealed class HostProductRpcBinding(
                 System.Text.Json.JsonSerializer.SerializeToElement(new
                 { providerSessionId = preview.ProviderSessionId, token = preview.Token, confirmed = true }))
                 .GetProperty("taskId").GetString()!),
-            id => taskOwner.DiscardSourceImportProvider(_snapshot, id), ensureCurrent);
+            id => taskOwner.DiscardSourceImportProviderAsync(_snapshot, id), ensureCurrent);
     }
     internal Task<JsonRpcClient> EnsurePythonClientAsync(
         IWorkspaceHostEpochLeaseSource leases, CancellationToken token)

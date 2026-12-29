@@ -110,6 +110,14 @@ class QueryPage(Protocol):
     computed_pending: bool
 
 
+def _more_record_rows(page: QueryPage, written: int) -> bool:
+    # Cursor pages can end early at the byte budget. The count covers the
+    # entire filtered view. Keep the final permission check after a full page.
+    if written > page.filtered_rows or (not page.rows and written < page.filtered_rows):
+        raise ExportError("invalid export page count", code="export_snapshot_invalid")
+    return written < page.filtered_rows or len(page.rows) == EXPORT_PAGE_SIZE
+
+
 class QueryPagePort(Protocol):
     async def query_page(
         self,
@@ -396,9 +404,9 @@ class ExportService:
                 )
                 if progress:
                     await progress(written, total_estimate, f"编码导出数据：{written} 行")
-                if len(page.rows) < EXPORT_PAGE_SIZE:
+                if not _more_record_rows(page, written):
                     break
-                offset += EXPORT_PAGE_SIZE
+                offset = written
         return written
 
     async def _export_xlsx(
@@ -451,9 +459,9 @@ class ExportService:
                 )
                 if progress:
                     await progress(written, total_estimate, f"编码导出数据：{written} 行")
-                if len(page.rows) < EXPORT_PAGE_SIZE:
+                if not _more_record_rows(page, written):
                     break
-                offset += EXPORT_PAGE_SIZE
+                offset = written
             if progress:
                 await progress(written, 0, f"写出 XLSX：{written} 行")
             await run_file_work(

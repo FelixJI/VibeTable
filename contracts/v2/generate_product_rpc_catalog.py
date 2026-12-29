@@ -26,6 +26,7 @@ from backend.contracts.data_io import (
     ApplyImportResult,
     ExportResult,
     ImportPlan,
+    SheetData,
     TemplateResult,
 )
 from backend.contracts.grid_state import (
@@ -733,6 +734,7 @@ def _result_specs(fixtures: Path) -> dict[str, ResultSpec]:
         "data.export": _typed(ExportResult),
         "data.generateTemplate": _typed(TemplateResult),
         "data.previewImport": _typed(ImportPlan),
+        "data.readSheet": _typed(SheetData),
         "events.reconcile": _manual(
             "RealtimeReconcileResult",
             {

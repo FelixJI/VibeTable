@@ -11,14 +11,45 @@ namespace VibeTable.Desktop.Tests;
 public sealed class SourceImportHostTests
 {
     [TestMethod]
+    public async Task RepeatedWizardPreviewsReleaseGoPlansOnReplacementAndClose()
+    {
+        using var fixture = new Fixture();
+        var options = new HostSourceImportOptions(["table-1"], [], [], false);
+        using var wizard = new HostSourceImportWizardSession(
+            fixture.Invoker.RegisterSourceImportProvider, fixture.Invoker.PrepareSourceImportAsync,
+            _ => throw new InvalidOperationException("No confirmation expected."),
+            id => fixture.Registry.DiscardSourceImportProviderAsync(fixture.Snapshot, id), () => { });
+        for (int attempt = 1; attempt <= 10; attempt++)
+        {
+            var provider = new Provider(false);
+            HostSourceImportPreview preview = await wizard.PrepareAsync(provider, options, default);
+            Assert.AreEqual("mip1.synthetic-" + attempt, preview.Token);
+            if (attempt % 2 == 0)
+            {
+                wizard.DiscardPreview();
+                await provider.Disposed.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            }
+        }
+        var last = new Provider(false);
+        HostSourceImportPreview unconfirmed = await wizard.PrepareAsync(last, options, default);
+        wizard.Dispose();
+        await last.Disposed.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.AreEqual(11, fixture.Http.Discards);
+        Assert.AreEqual(unconfirmed.Token, fixture.Http.DiscardMetadata.GetProperty("token").GetString());
+        Assert.AreEqual(7UL, fixture.Http.DiscardMetadata.GetProperty("sessionEpoch").GetUInt64());
+        Assert.AreEqual(0, fixture.Http.Executions);
+    }
+
+    [TestMethod]
     public async Task DiscardOnlyReleasesUnsubmittedProviderInItsOwnWorkspace()
     {
         using var fixture = new Fixture();
         using var foreign = new Fixture();
         HostSourceImportPreview preview = await fixture.Prepare();
-        fixture.Registry.DiscardSourceImportProvider(foreign.Snapshot, preview.ProviderSessionId);
+        await fixture.Registry.DiscardSourceImportProviderAsync(foreign.Snapshot, preview.ProviderSessionId);
         Assert.IsFalse(fixture.Provider.Disposed.Task.IsCompleted);
-        fixture.Registry.DiscardSourceImportProvider(fixture.Snapshot, preview.ProviderSessionId);
+        Assert.AreEqual(0, fixture.Http.Discards);
+        await fixture.Registry.DiscardSourceImportProviderAsync(fixture.Snapshot, preview.ProviderSessionId);
         await fixture.Provider.Disposed.Task.WaitAsync(TimeSpan.FromSeconds(5));
         await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => fixture.Start(preview));
         Assert.AreEqual(0, fixture.Http.Executions);
@@ -32,8 +63,9 @@ public sealed class SourceImportHostTests
         HostSourceImportPreview preview = await fixture.Prepare();
         JsonElement initial = await fixture.Start(preview);
         await fixture.Provider.Observing.Task.WaitAsync(TimeSpan.FromSeconds(5));
-        fixture.Registry.DiscardSourceImportProvider(fixture.Snapshot, preview.ProviderSessionId);
+        await fixture.Registry.DiscardSourceImportProviderAsync(fixture.Snapshot, preview.ProviderSessionId);
         Assert.IsFalse(fixture.Provider.Disposed.Task.IsCompleted);
+        Assert.AreEqual(0, fixture.Http.Discards);
         fixture.Provider.ObserveGate.TrySetResult();
         JsonElement result = await fixture.Terminal(initial);
         Assert.AreEqual("succeeded", result.GetProperty("state").GetString());
@@ -696,6 +728,7 @@ public sealed class SourceImportHostTests
                 return Reply(new { items = Array.Empty<object>() });
             if (path.EndsWith("/preview", StringComparison.Ordinal))
             {
+                if (_plans.Count >= 8) return new(HttpStatusCode.Conflict);
                 string planToken = "mip1.synthetic-" + Interlocked.Increment(ref _previews);
                 _plans[planToken] = RecordCount;
                 return Reply(new
@@ -777,6 +810,7 @@ public sealed class SourceImportHostTests
                 DiscardMetadata = doc.RootElement.Clone();
                 string plan = DiscardMetadata.GetProperty("token").GetString()!;
                 if (_claimed.Contains(plan)) return new(HttpStatusCode.Conflict);
+                _plans.TryRemove(plan, out _);
                 Staged.Remove(plan);
                 return Reply(new { discarded = true });
             }

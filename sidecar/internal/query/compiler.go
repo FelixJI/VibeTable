@@ -2,7 +2,6 @@ package query
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"math"
 	"regexp"
@@ -43,6 +42,16 @@ type resolvedField struct {
 }
 
 func Compile(descriptor TableDescriptor, input TableQuery) (CompiledQuery, error) {
+	return compileTableQuery(descriptor, input, nil)
+}
+
+type cursorPage struct {
+	limit    int
+	after    []any
+	anchorID string
+}
+
+func compileTableQuery(descriptor TableDescriptor, input TableQuery, page *cursorPage) (CompiledQuery, error) {
 	normalized, err := Normalize(input)
 	if err != nil {
 		return CompiledQuery{}, err
@@ -91,6 +100,10 @@ func Compile(descriptor TableDescriptor, input TableQuery) (CompiledQuery, error
 		}
 	}
 
+	if page != nil && page.anchorID != "" {
+		return c.cursorAnchor(normalized.Sorts, where, page.anchorID)
+	}
+
 	fields := sortedFieldNames(descriptor.Fields)
 	if descriptor.ProjectionFields != nil {
 		fields = descriptor.ProjectionFields
@@ -116,22 +129,40 @@ func Compile(descriptor TableDescriptor, input TableQuery) (CompiledQuery, error
 		selects = append(selects, fmt.Sprintf(
 			`%s AS %s`, quote(presence), quote(presenceAlias(name))))
 	}
-	whereSQL := ""
-	if where != "" {
-		whereSQL = " WHERE " + where
+	// Counts describe the entire filtered result. Only the row SELECT is
+	// restricted to a particular anchor or its successors. Group the entire
+	// filter before adding AND so an OR cannot bypass the page boundary.
+	whereSQL := optionalWhere(where)
+	pageWhere := whereSQL
+	paging := " LIMIT {:limit} OFFSET {:offset}"
+	if page == nil {
+		c.params["offset"] = normalized.Offset
+		c.params["limit"] = normalized.Limit
+	} else {
+		predicate, err := c.cursorPredicate(normalized.Sorts, page.after)
+		if err != nil {
+			return CompiledQuery{}, err
+		}
+		if predicate != "" {
+			if where != "" {
+				predicate = "(" + where + ") AND " + predicate
+			}
+			pageWhere = optionalWhere(predicate)
+		}
+		c.params["limit"] = page.limit
+		paging = " LIMIT {:limit}"
 	}
 	orderBy, err := c.compileSorts(normalized.Sorts)
 	if err != nil {
 		return CompiledQuery{}, err
 	}
-	c.params["offset"] = normalized.Offset
-	c.params["limit"] = normalized.Limit
 	sql := fmt.Sprintf(
-		"SELECT %s FROM %s%s ORDER BY %s LIMIT {:limit} OFFSET {:offset}",
+		"SELECT %s FROM %s%s ORDER BY %s%s",
 		strings.Join(selects, ", "),
 		quote(descriptor.PhysicalName),
-		whereSQL,
+		pageWhere,
 		orderBy,
+		paging,
 	)
 	// Filtering a stale computed value may produce zero rows. Report pending
 	// independently of the filter so export cannot mistake that for a complete
@@ -165,8 +196,6 @@ func Compile(descriptor TableDescriptor, input TableQuery) (CompiledQuery, error
 type keysetTerm struct {
 	sql       string
 	direction SortDirection
-	field     string
-	nullRank  bool
 }
 
 func CompileKeyset(
@@ -180,95 +209,64 @@ func CompileKeyset(
 			"query.cursor.invalid", "limit", "cursor window limit is invalid", nil,
 		)
 	}
-	normalized, err := Normalize(input)
-	if err != nil {
-		return CompiledQuery{}, err
+	return compileTableQuery(descriptor, input, &cursorPage{limit: limit, after: after})
+}
+
+func (c *compiler) cursorPredicate(sorts []SortCondition, after []any) (string, error) {
+	terms, err := c.keysetTerms(sorts)
+	if err != nil || after == nil {
+		return "", err
 	}
-	input = normalized
-	input.Offset = 0
-	c := &compiler{descriptor: descriptor, params: map[string]any{}, nextParam: 1000}
-	terms, err := c.keysetTerms(input.Sorts)
-	if err != nil {
-		return CompiledQuery{}, err
-	}
-	plan, err := Compile(descriptor, input)
-	if err != nil {
-		return CompiledQuery{}, err
-	}
-	c.params = plan.Params
-	if after != nil && len(after) != len(terms) {
-		return CompiledQuery{}, productError(
+	if len(after) != len(terms) {
+		return "", productError(
 			"query.cursor.invalid", "cursor", "cursor key count does not match query sort", nil,
 		)
 	}
-	orderAt := strings.LastIndex(plan.SQL, " ORDER BY ")
-	if orderAt < 0 {
-		return CompiledQuery{}, errors.New("compiled query omitted ordering")
-	}
-	prefix := plan.SQL[:orderAt]
-	orderAndPage := plan.SQL[orderAt:]
-	if pageAt := strings.LastIndex(orderAndPage, " LIMIT "); pageAt >= 0 {
-		orderAndPage = orderAndPage[:pageAt]
-	}
-	if after != nil {
-		parts := make([]string, 0, len(terms))
-		for index, term := range terms {
-			equalities := make([]string, 0, index)
-			for previous := 0; previous < index; previous++ {
-				equalities = append(
-					equalities,
-					terms[previous].sql+" IS "+c.bind(after[previous]),
-				)
-			}
-			operator := ">"
-			if term.direction == SortDescending {
-				operator = "<"
-			}
-			comparison := term.sql + " " + operator + " " + c.bind(after[index])
-			if len(equalities) != 0 {
-				comparison = "(" + strings.Join(equalities, " AND ") + " AND " + comparison + ")"
-			}
-			parts = append(parts, comparison)
-		}
-		predicate := "(" + strings.Join(parts, " OR ") + ")"
-		if strings.Contains(prefix, " WHERE ") {
-			prefix += " AND " + predicate
-		} else {
-			prefix += " WHERE " + predicate
-		}
-	}
-	delete(c.params, "offset")
-	c.params["limit"] = limit
-	plan.SQL = prefix + orderAndPage + " LIMIT {:limit}"
-	plan.Params = c.params
-	return plan, nil
-}
-
-func KeysetValues(
-	descriptor TableDescriptor,
-	query TableQuery,
-	row map[string]any,
-) ([]any, error) {
-	c := &compiler{descriptor: descriptor, params: map[string]any{}}
-	terms, err := c.keysetTerms(query.Sorts)
-	if err != nil {
-		return nil, err
-	}
-	values := make([]any, 0, len(terms))
-	for _, term := range terms {
-		value, ok := row[term.field]
-		if !ok {
-			return nil, productError(
-				"query.cursor.invalid", "rows", "cursor sort field is missing from row", nil,
+	parts := make([]string, 0, len(terms))
+	for index, term := range terms {
+		equalities := make([]string, 0, index)
+		for previous := 0; previous < index; previous++ {
+			equalities = append(
+				equalities,
+				terms[previous].sql+" IS "+c.bind(after[previous]),
 			)
 		}
-		if term.nullRank {
-			values = append(values, value == nil)
-		} else {
-			values = append(values, value)
+		operator := ">"
+		if term.direction == SortDescending {
+			operator = "<"
 		}
+		comparison := term.sql + " " + operator + " " + c.bind(after[index])
+		if len(equalities) != 0 {
+			comparison = "(" + strings.Join(equalities, " AND ") + " AND " + comparison + ")"
+		}
+		parts = append(parts, comparison)
 	}
-	return values, nil
+	return "(" + strings.Join(parts, " OR ") + ")", nil
+}
+
+// Read only the expressions that form the SQL boundary. Rendering a date,
+// decoding JSON or projecting a calculated cell changes its representation.
+// These values stay inside the same read transaction as the next page.
+func (c *compiler) cursorAnchor(sorts []SortCondition, where, id string) (CompiledQuery, error) {
+	terms, err := c.keysetTerms(sorts)
+	if err != nil {
+		return CompiledQuery{}, err
+	}
+	fields := make([]string, len(terms))
+	selects := make([]string, len(terms))
+	for i, term := range terms {
+		fields[i] = "k" + strconv.Itoa(i)
+		selects[i] = term.sql + " AS " + quote(fields[i])
+	}
+	primary := c.descriptor.Fields[c.descriptor.PrimaryKey]
+	predicate := quote(primary.PhysicalName) + " = " + c.bind(id)
+	if where != "" {
+		predicate += " AND (" + where + ")"
+	}
+	return CompiledQuery{
+		SQL:    "SELECT " + strings.Join(selects, ", ") + " FROM " + quote(c.descriptor.PhysicalName) + " WHERE " + predicate + " LIMIT 1",
+		Params: c.params, Fields: fields,
+	}, nil
 }
 
 func (c *compiler) keysetTerms(sorts []SortCondition) ([]keysetTerm, error) {
@@ -293,11 +291,11 @@ func (c *compiler) keysetTerms(sorts []SortCondition) ([]keysetTerm, error) {
 			nullDirection = SortDescending
 		}
 		terms = append(terms, keysetTerm{
-			sql: field.sql + " IS NULL", direction: nullDirection,
-			field: sortCondition.Field, nullRank: true,
+			// Compare the whole rank. In SQLite, > and < bind more tightly than IS.
+			sql: "(" + field.sql + " IS NULL)", direction: nullDirection,
 		})
 		terms = append(terms, keysetTerm{
-			sql: field.sql, direction: sortCondition.Direction, field: sortCondition.Field,
+			sql: field.sql, direction: sortCondition.Direction,
 		})
 		seen[sortCondition.Field] = struct{}{}
 	}
@@ -307,7 +305,7 @@ func (c *compiler) keysetTerms(sorts []SortCondition) ([]keysetTerm, error) {
 			return nil, err
 		}
 		terms = append(terms, keysetTerm{
-			sql: primary.sql, direction: SortAscending, field: c.descriptor.PrimaryKey,
+			sql: primary.sql, direction: SortAscending,
 		})
 	}
 	return terms, nil
