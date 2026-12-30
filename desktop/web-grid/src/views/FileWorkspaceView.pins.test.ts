@@ -320,6 +320,38 @@ describe("fixed versions across matching records", () => {
     expect(document.activeElement).toBe(body().findAll(row)[1]!.get(compare).element);
   });
 
+  it("rechecks export after returning from comparison and refuses when only the current revision changed", async () => {
+    const { request } = await review(page);
+    request.mockResolvedValueOnce(page).mockResolvedValueOnce(readyDiff(visible.entryHandle))
+      .mockResolvedValueOnce(emptyDiffPage).mockResolvedValueOnce({});
+    await body().get(compare).trigger("click");
+    await flushPromises();
+    const panel = body().get(comparison);
+    expect(panel.find('[data-testid="diff-details"]').exists()).toBe(true);
+    await panel.get('[data-testid="record-pin-return"]').trigger("click");
+    await flushPromises();
+
+    request.mockClear().mockResolvedValueOnce({
+      ...page,
+      items: [{
+        ...pin,
+        versions: {
+          ...pin.versions,
+          effective: { ...pin.versions.effective!, revisionId: newerRevisionId, formalVersion: 3, revisionOrdinal: 3 },
+        },
+      }],
+    });
+    await body().get(row).get(deliver).trigger("click");
+    await flushPromises();
+
+    expect(request).toHaveBeenCalledWith("document.recordPinsRequested", {
+      recordScope: recordSource.scope, labelFields: recordSource.labelFields, offset: 0, limit: 1,
+    });
+    expect(request).not.toHaveBeenCalledWith("document.transferRequested", expect.anything());
+    expect(body().get('[role="alert"]').text()).toContain("文件版本已变化");
+    expect(body().find(deliver).exists()).toBe(false);
+  });
+
   it("reauthorizes an original hidden by filters before comparing and closes the resulting session", async () => {
     const { request } = await review(page, []);
     const entryHandle = "fresh";
