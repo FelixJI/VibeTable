@@ -1041,6 +1041,70 @@ describe("WorkspaceView", () => {
         compatibility: { pluginApi: "3.x", surfaceLifecycle: "vibetable.plugin-surface-lifecycle.v1" },
         actions: plugin.manifest.actions.map(action => action.actionId === "application" ? { ...action, surfaceToken: token, surfacePhase: phase, surfaceSrc: source } : action) } };
     }
+    it.each(["recovery", "opening", "manual refresh"] as const)(
+      "keeps the returning workspace's application after leaving the plugin center during %s",
+      async source => {
+        const reads: Outbound[] = [];
+        let hold = false;
+        const { wrapper, plugin, plugins, record } = await prepare(false, message => {
+          if (!hold || message.type !== "plugin.catalog.list") return false;
+          reads.push(message);
+          return true;
+        });
+        const nav = '[data-testid="nav-plugin-app-com.acme.native/application"]';
+        const openCenter = async () => {
+          await wrapper.get('[data-testid="nav-plugins"]').trigger("click");
+          await flushPromises();
+          expect(wrapper.find(".plugin-center").exists()).toBe(true);
+        };
+        if (source !== "opening") await openCenter();
+        hold = true;
+        const otherKey = "local:22222222222242228222222222222222";
+        const database = { tables: ["orders"], views: [], displayNames: { orders: "Orders" }, projectRevision: "r2" };
+        record.emit({ type: "database.opened", payload: { ...database, projectKey: otherKey } });
+        await flushPromises();
+        expect(plugins.projectKey).toBe(otherKey);
+        expect(wrapper.find(nav).exists()).toBe(false);
+        const otherReads = reads.splice(0);
+
+        const returned = { ...database, projectKey: plugin.projectKey, projectRevision: "r3" };
+        record.emit({ type: "database.opened", payload: returned });
+        record.emit({ type: "database.collectionsChanged", payload: returned });
+        record.emit({ type: "realtime.recovered", payload: {
+          contractVersion: "2.0", topic: "realtime.recovered", activeFormulaTasks: [], terminalNotifications: [],
+        } });
+        await flushPromises();
+        if (source === "opening") await openCenter();
+        if (source === "manual refresh") await wrapper.get('[data-testid="plugin-refresh"]').trigger("click");
+        expect(plugins.projectKey).toBe(plugin.projectKey);
+        expect(wrapper.find(nav).exists()).toBe(false);
+        await wrapper.get('[data-testid="nav-tables"]').trigger("click");
+        await flushPromises();
+        expect(wrapper.find(".plugin-center").exists()).toBe(false);
+
+        // Only the latest read in the returning workspace may supply the surface.
+        const current = declaredApplication(plugin, "returned-token", 3, null);
+        const afterLeave = record.posted.length;
+        expect(reads.length).toBeGreaterThan(0);
+        record.emit({ ...reads.pop()!, payload: [current] });
+        await flushPromises();
+        expect(wrapper.find(nav).exists()).toBe(true);
+        for (const read of reads.splice(0)) record.emit({ ...read, payload: [] });
+        for (const read of otherReads) record.emit({ ...read, payload: [{ ...plugin, projectKey: otherKey }] });
+        await flushPromises();
+        expect(record.posted.slice(afterLeave).some(message => message.type === "plugin.cleanup.listPending")).toBe(false);
+        expect(plugins.plugins).toEqual([current]);
+
+        // Opening a 3.x application revalidates the catalog before describing it.
+        await wrapper.get(nav).trigger("click");
+        await flushPromises();
+        expect(reads).toHaveLength(1);
+        record.emit({ ...reads[0]!, payload: [current] });
+        await flushPromises();
+        expect(wrapper.get('[data-testid="plugin-app-viewport"] iframe').attributes("name")).toBe("returned-token");
+      },
+    );
+
     const prewarmSlots = (wrapper: ReturnType<typeof mountView>, phase: string) =>
       wrapper.findAll('[data-testid="plugin-app-prewarm-slot"]').filter(slot => slot.attributes("data-phase") === phase);
     const surfaceCloses = (record: ReturnType<typeof makeRecordingBridge>) => record.posted

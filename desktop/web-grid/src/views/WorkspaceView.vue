@@ -2828,7 +2828,11 @@ watch([() => ui.activeView, platformViewsHidden], ([view, hidden], [previous]) =
           v-if="!platformViewsHidden && ui.activeView === 'conflicts' && workspaceSession.conflictEnabled"
           @action="workspaceSessionUi.execute"
         />
-        <PluginCenterView v-if="!platformViewsHidden && ui.activeView === 'plugins'" :open-application="openPluginApplication" />
+        <PluginCenterView
+          v-if="!platformViewsHidden && ui.activeView === 'plugins'"
+          :list-catalog="pluginService.list"
+          :open-application="openPluginApplication"
+        />
         <PluginAppViewport
           v-if="!showWorkspaceCenterScreen && activePluginAppEntry && !activePrewarmSlot"
           :key="activePluginAppEntry.surfaceToken"
