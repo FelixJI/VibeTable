@@ -13,6 +13,7 @@ import InlineDocumentPreview from "@/components/files/InlineDocumentPreview.vue"
 import PendingFileChangeCard from "@/components/files/PendingFileChangeCard.vue";
 import FilePathHistoryDialog from "@/components/files/FilePathHistoryDialog.vue";
 import DocumentRenameDialog from "@/components/files/DocumentRenameDialog.vue";
+import CreateFoldersDialog from "@/components/files/CreateFoldersDialog.vue";
 import DocumentMoveDialog from "@/components/files/DocumentMoveDialog.vue";
 import DocumentContextMenu, { type DocumentMenuAction } from "@/components/files/DocumentContextMenu.vue";
 import DocumentInspector from "@/components/files/DocumentInspector.vue";
@@ -451,8 +452,8 @@ function locatePath(item: FilePathChange): void {
 }
 
 const {
-  browsingFolder, folder, folderReload, folderName, folderFeedback, invalidFolderName,
-  folderOptions, folderLoadFailed, createFolder,
+  browsingFolder, folder, folderReload, folderParent, folderFailure,
+  folderOptions, folderLoadFailed, createFolders,
   renameTarget, renameError, canRename, startRename, renameFile, batchSelection, startBatchRename,
   cutEntries, transferBusy, exportBlocked, transferMessage, transfer, openWith,
   movePlan, moveError, recheck, reviewMove, confirmMove, invalidateMove, clearCut,
@@ -921,7 +922,7 @@ watch(
       <template v-if="session.fileHistoryEnabled">
         <label>{{ t("files.folder.destination") }}</label>
         <NSelect v-model:value="browsingFolder" size="small" class="destination-folder" :disabled="transferBusy" :aria-label="t('files.folder.destination')" :options="folderOptions" />
-        <NButton size="tiny" :disabled="!session.writable || transferBusy" @click="folderName = ''">{{ t("files.folder.create") }}</NButton>
+        <NButton size="tiny" :disabled="!session.writable || transferBusy" data-testid="file-folder-create" @click="folderParent = folder">{{ t("files.folder.create") }}</NButton>
       </template>
       <div ref="selectionStatus" class="file-counts" role="status" tabindex="-1">
         <span v-if="!locatingFile && !queryTimer && store.phase === 'ready' && !store.renewingGrants"
@@ -1111,27 +1112,9 @@ watch(
       @source-changed="invalidateMove" @confirm="confirmMove" />
     <DocumentRenameDialog v-if="renameTarget" :relative-path="renameTarget.expectedPath"
       :busy="transferBusy" :error="renameError" @cancel="renameTarget = null" @rename="renameFile" />
-    <NModal :show="folderName !== null" preset="card" class="unlink-modal" :title="t('files.folder.create')"
-      :closable="!transferBusy" :mask-closable="!transferBusy" :close-on-esc="!transferBusy"
-      @update:show="value => { if (!value) folderName = null; }">
-      <NInput
-        v-model:value="folderName" autofocus :disabled="transferBusy"
-        :placeholder="t('files.folder.name')" :status="folderFeedback ? 'error' : undefined"
-        :input-props="{
-          'aria-label': t('files.folder.name'), 'aria-invalid': !!folderFeedback,
-          'aria-describedby': folderFeedback ? 'folder-feedback' : undefined,
-        }"
-        @keydown.enter="!$event.isComposing && createFolder()"
-      />
-      <p v-if="folderFeedback" id="folder-feedback" class="folder-feedback" role="alert">{{ folderFeedback }}</p>
-      <template #footer>
-        <div class="modal-actions">
-          <NButton :disabled="transferBusy" @click="folderName = null">{{ t("common.cancel") }}</NButton>
-          <NButton type="primary" :disabled="!folderName?.trim() || invalidFolderName || !session.writable"
-            :loading="transferBusy" @click="createFolder">{{ t("files.folder.create") }}</NButton>
-        </div>
-      </template>
-    </NModal>
+    <CreateFoldersDialog v-if="folderParent !== null" :parent="folderParent" :busy="transferBusy"
+      :blocked="!session.writable || !session.activeWorkspaceId || session.isTransitioning || store.renewingGrants"
+      :error="folderFailure" @edit="folderFailure = ''" @cancel="folderParent = null" @confirm="createFolders" />
     <NModal :show="!!detailEntry" preset="card" class="file-detail-modal" :title="detailEntry?.displayName"
       @update:show="value => { if (!value) detailTarget = null; }">
       <template v-if="detailEntry">
@@ -1261,7 +1244,6 @@ watch(
 .file-skeleton { padding: 33px 12px 0; }
 .file-skeleton i { display: block; height: 40px; border-bottom: 1px solid var(--vt-border); background: linear-gradient(90deg, transparent 0%, var(--vt-bg-subtle) 30%, var(--vt-bg-sunken) 50%, var(--vt-bg-subtle) 70%, transparent 100%); background-size: 240% 100%; animation: shimmer 1.4s infinite; }
 .modal-actions { display: flex; justify-content: flex-end; gap: 8px; }
-.folder-feedback { margin: 8px 0 0; color: var(--vt-color-danger-600); font-size: var(--vt-font-caption); }
 :global(.file-detail-modal) { width: min(1120px, 92vw); max-height: 88vh; overflow: auto; }
 .document-properties { display: grid; grid-template-columns: auto 1fr; gap: 8px 12px; }
 .document-properties dd { margin: 0; overflow-wrap: anywhere; }

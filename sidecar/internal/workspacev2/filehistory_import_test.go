@@ -11,6 +11,62 @@ import (
 	"github.com/vibetable/vibetable/sidecar/internal/filehistory"
 )
 
+func TestCreateFoldersUsesTheReviewedNamesAndReplaysOneReceipt(t *testing.T) {
+	runtime, root := newPendingChangeRuntime(t)
+	dispatch := func(seq uint64, method, params string) (string, []byte) {
+		t.Helper()
+		reply := runtime.Dispatcher().DispatchEnvelope(t.Context(), requestJSON(t, seq, 7, method, params))
+		if reply.Error != nil {
+			return reply.Error.Code, nil
+		}
+		data, err := json.Marshal(reply.Result)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return "", data
+	}
+	preview := "fileHistory.previewFolders"
+	create := "fileHistory.createFolders"
+	body := `{"folder":"","names":["001","002","合同"]}`
+	code, raw := dispatch(1, preview, body)
+	var plan filehistory.FolderPreview
+	if code != "" || json.Unmarshal(raw, &plan) != nil || len(plan.Targets) != 3 || plan.PreviewID == "" || plan.MissingParent {
+		t.Fatalf("preview: %s %s", code, raw)
+	}
+	for i, params := range []string{`{"names":["x"]}`, `{"folder":"","Names":["x"]}`, `{"folder":"","names":null}`, `{"folder":"","names":["x"],"names":["y"]}`} {
+		if code, _ := dispatch(uint64(i+2), preview, params); code != "file_history.request_invalid" {
+			t.Errorf("invalid preview %s: %s", params, code)
+		}
+	}
+	if code, _ := dispatch(6, create, body); code != "file_history.request_invalid" {
+		t.Fatalf("unreviewed: %s", code)
+	}
+	if children, err := os.ReadDir(filepath.Join(root, "files")); err != nil || len(children) != 0 {
+		t.Fatalf("preview wrote directories: %v %v", children, err)
+	}
+	before, version := runtime.history.Head()
+	confirmed := body[:len(body)-1] + `,"previewId":"` + plan.PreviewID + `"}`
+	request := requestJSON(t, 7, 7, create, confirmed)
+	for i, wire := range [][]byte{request, bytes.Replace(request, []byte(`"sequence":7`), []byte(`"sequence":8`), 1)} {
+		reply := runtime.Dispatcher().DispatchEnvelope(t.Context(), wire)
+		data, err := json.Marshal(reply.Result)
+		if reply.Error != nil || err != nil || string(data) != `{"count":3}` {
+			t.Fatalf("receipt %d: %+v %s", i, reply.Error, data)
+		}
+	}
+	if after, n := runtime.history.Head(); n != version+1 || before == after {
+		t.Fatal("expected exactly one history entry")
+	}
+	if code, _ := dispatch(9, create, confirmed); code != "filehistory.path_stale" {
+		t.Fatalf("fresh request reused prior approval: %s", code)
+	}
+	for _, name := range []string{"001", "002", "合同"} {
+		if info, err := os.Stat(filepath.Join(root, "files", name)); err != nil || !info.IsDir() {
+			t.Fatalf("missing %s: %v", name, err)
+		}
+	}
+}
+
 func TestExplicitImportRejectsUntrackedTargetAndReplaysReceipt(t *testing.T) {
 	runtime, root := newPendingChangeRuntime(t)
 	source := filepath.Join(t.TempDir(), "note.txt")

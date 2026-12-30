@@ -2,7 +2,7 @@ import { computed, onBeforeUnmount, ref, shallowRef, watch } from "vue";
 import { defineStore } from "pinia";
 import type { WebPayloadMap } from "@/contracts";
 import { parseFileFolders, type FileMoveEntry } from "@/contracts/workspaceV2Bridge";
-import { basenameOf, parentFolderOf, targetPath } from "@/components/files/fileNames";
+import { basenameOf, moveNameKey, parentFolderOf, targetPath } from "@/components/files/fileNames";
 import { t } from "@/i18n";
 import { useHostBridge } from "@/services/bridgeContext";
 import { requestWorkspaceV2UiAction } from "@/services/workspaceV2UiPort";
@@ -15,6 +15,13 @@ import { mayEndWorkspaceSession } from "@/workspace/workspaceSessionLifecycle";
 export const MAX_TRANSFER_FILES = 500;
 export type Transfer = Exclude<WebPayloadMap["document.transferRequested"]["action"], "checkCut">;
 type Operation = "transfer" | "export" | "createFolder" | "rename" | "move";
+
+export interface FolderCreation {
+  folder: string;
+  previewId: string;
+  names: readonly string[];
+  batch: boolean;
+}
 
 export interface MovePlan {
   readonly kind: "cut" | "rename";
@@ -45,6 +52,7 @@ function transferError(error: unknown, context: Operation | "batchRename"): stri
     }
   }
   if (context === "createFolder") {
+    if (code === "filehistory.path_stale") return t("files.folder.changed");
     if (code === "filehistory.path_conflict") return t("files.folder.nameConflict");
     if (code === "filehistory.path_invalid") return t("files.folder.invalidName");
     return t("files.folder.createFailed");
@@ -61,15 +69,6 @@ function transferError(error: unknown, context: Operation | "batchRename"): stri
       if (context === "batchRename") return t("files.batch.unknown");
       return t(context === "rename" ? "files.rename.failed" : "files.transfer.failed");
   }
-}
-
-// Predict simple uppercase collisions without expanding one character into
-// several (e.g. ß into SS). The sidecar still checks every submitted name.
-function moveNameKey(name: string): string {
-  return Array.from(name, character => {
-    const upper = character.toUpperCase();
-    return upper.length === character.length ? upper : character;
-  }).join("");
 }
 
 function transferCount(value: unknown): number {
@@ -127,11 +126,13 @@ export function useFileTransfers(blocked: () => boolean) {
   const folder = computed(() => browsingFolder.value === "/" ? "" : browsingFolder.value);
   const folders = shallowRef<readonly string[]>([]);
   const folderReload = ref(0);
-  const folderName = ref<string | null>(null);
+  const folderParent = ref<string | null>(null);
   const folderFailure = ref("");
-  const invalidFolderName = computed(() => /[<>:"/\\|?*]|\.$/.test(folderName.value?.trim() ?? ""));
-  const folderFeedback = computed(() => invalidFolderName.value ? t("files.folder.invalidName") : folderFailure.value);
-  watch(folderName, () => { folderFailure.value = ""; }, { flush: "sync" });
+  watch(folderParent, () => { folderFailure.value = ""; }, { flush: "sync" });
+  watch([browsingFolder, () => session.fileHistoryEnabled], () => {
+    folderParent.value = null;
+    folderFailure.value = "";
+  }, { flush: "sync" });
   const renameTarget = shallowRef<FileMoveEntry | null>(null);
   const renameError = ref("");
   const cutEntries = shallowRef<readonly FileMoveEntry[]>([]);
@@ -168,7 +169,8 @@ export function useFileTransfers(blocked: () => boolean) {
     localBusy.value = false;
     transferMessage.value = "";
     folderLoadFailed.value = false;
-    folderName.value = null;
+    folderParent.value = null;
+    folderFailure.value = "";
     renameTarget.value = null;
     renameError.value = "";
     clearCut();
@@ -219,18 +221,31 @@ export function useFileTransfers(blocked: () => boolean) {
     }
   }
 
-  function createFolder(): void {
-    const name = folderName.value?.trim();
-    if (!name || invalidFolderName.value || !session.writable) return;
-    const destination = folder.value ? folder.value + "/" + name : name;
+  function createFolders(plan: FolderCreation): void {
+    const { folder: parent, previewId, names, batch } = plan;
+    if (!session.writable || !session.fileHistoryEnabled || !session.activeWorkspaceId ||
+        fileExport.workspaceChanging || parent !== folderParent.value || parent !== folder.value || !names.length) return;
     void run(async current => {
-      await requestWorkspaceV2UiAction({ method: "fileHistory.organize", params: { folder: destination, entries: [] } });
+      try {
+        const result = await requestWorkspaceV2UiAction({
+          method: "fileHistory.createFolders", params: { folder: parent, previewId, names },
+        });
+        if (result.count !== names.length) throw new Error("unexpected folder count");
+      } catch (error) {
+        // A lost reply may still have committed the directory list.
+        if (current()) folderReload.value++;
+        throw error;
+      }
       if (!current()) return;
+      const paths = names.map(name => targetPath(parent, name));
       folderRead++;
-      folders.value = [...new Set([...folders.value, destination])].sort();
-      browsingFolder.value = destination;
-      folderName.value = null;
-      transferMessage.value = t("files.folder.created");
+      folders.value = [...new Set([...folders.value, ...paths])].sort();
+      const stillHere = parent === folderParent.value && parent === folder.value;
+      folderParent.value = null;
+      if (stillHere && !batch) browsingFolder.value = paths[0]!;
+      transferMessage.value = batch
+        ? t("files.folder.createdMany", { count: names.length, folder: parent || t("files.folder.root") })
+        : t("files.folder.created");
     }, "createFolder");
   }
 
@@ -544,8 +559,8 @@ export function useFileTransfers(blocked: () => boolean) {
   }
 
   return {
-    browsingFolder, folder, folderReload, folderName, folderFeedback, invalidFolderName,
-    folderOptions, folderLoadFailed, createFolder,
+    browsingFolder, folder, folderReload, folderParent, folderFailure,
+    folderOptions, folderLoadFailed, createFolders,
     renameTarget, renameError, canRename, startRename, renameFile, batchSelection, startBatchRename,
     cutEntries, transferBusy, exportBlocked, transferMessage, transfer, openWith,
     movePlan, moveError, recheck, reviewMove, confirmMove, invalidateMove, clearCut,

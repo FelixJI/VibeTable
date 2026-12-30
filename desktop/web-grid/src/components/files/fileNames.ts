@@ -3,6 +3,22 @@
 const INVALID_CHARACTERS = /[\u0000-\u001f<>:"|?*]|[/\\]/u;
 const RESERVED_DEVICE = /^(?:CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|COM[1-9¹²³]|LPT[1-9¹²³])$/u;
 
+export function validWindowsName(name: string): boolean {
+  if (!name || /[. ]$/.test(name) || INVALID_CHARACTERS.test(name)) return false;
+  const separator = name.indexOf(".");
+  const device = (separator < 0 ? name : name.slice(0, separator)).replace(/ +$/, "").toUpperCase();
+  return !RESERVED_DEVICE.test(device);
+}
+
+// Predict simple uppercase collisions without expanding one character into
+// several (e.g. ß into SS). The sidecar still checks every submitted name.
+export function moveNameKey(name: string): string {
+  return Array.from(name, character => {
+    const upper = character.toUpperCase();
+    return upper.length === character.length ? upper : character;
+  }).join("");
+}
+
 export function suffixOf(name: string): string {
   // 与文件投影和宿主保持一致，".json" 本身也是后缀。
   const dot = name.lastIndexOf(".");
@@ -16,10 +32,7 @@ export function renameIssue(stem: string, suffix: string, original: string): str
   if (name === original) return "files.rename.unchanged";
   // JS 字符串的 length 按 UTF-16 代码单元计数，包含固定后缀。
   if (name.length > 255) return "files.rename.tooLong";
-  if (/[. ]$/.test(name) || INVALID_CHARACTERS.test(name)) return "files.rename.invalid";
-  const separator = name.indexOf(".");
-  const device = (separator < 0 ? name : name.slice(0, separator)).replace(/ +$/, "").toUpperCase();
-  if (RESERVED_DEVICE.test(device)) return "files.rename.invalid";
+  if (!validWindowsName(name)) return "files.rename.invalid";
   if (suffixOf(name) !== suffix) return "files.rename.noNewExtension";
   // Unicode simple case folding matches the sidecar's EqualFold, including σ and ς.
   const literal = original.replace(/[.*+?$^{}()|[\]\\]/g, "\\$&");

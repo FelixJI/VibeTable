@@ -1991,6 +1991,37 @@ RPC_REGISTRY: tuple[Rpc, ...] = (
             ),
         },
     ),
+    Rpc(
+        "fileHistory.previewFolders",
+        "workspace",
+        "PreviewFoldersParams",
+        "PreviewFoldersResult",
+        {"folder": "文档", "names": typed_array("HT-001")},
+        {
+            "previewId": "22222222-2222-4222-8222-222222222222",
+            "missingParent": False,
+            "targets": typed_array(
+                {
+                    "name": "HT-001",
+                    "state": enum_string(
+                        "available", "available", "ready", "listed", "disk", "occupied"
+                    ),
+                }
+            ),
+        },
+    ),
+    Rpc(
+        "fileHistory.createFolders",
+        "workspace",
+        "CreateFoldersParams",
+        "OrganizeFilesResult",
+        {
+            "folder": "文档",
+            "names": typed_array("HT-001"),
+            "previewId": "22222222-2222-4222-8222-222222222222",
+        },
+        {"count": 1},
+    ),
 )
 
 EVENT_REGISTRY: tuple[tuple[str, str, CatalogObject], ...] = (

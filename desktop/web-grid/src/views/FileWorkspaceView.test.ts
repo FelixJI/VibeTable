@@ -1532,8 +1532,9 @@ describe("FileWorkspaceView", () => {
     session.activeWorkspaceId = "11111111-1111-4111-8111-111111111111";
     session.writable = true;
     const request = vi.fn().mockResolvedValueOnce({ folders: ["资料"] })
-      .mockRejectedValueOnce(Object.assign(Error("private"), { code: "filehistory.path_conflict" }))
-      .mockResolvedValueOnce({ count: 0 });
+      .mockResolvedValueOnce({ previewId: "p1", missingParent: false, targets: [{ name: "报告", state: "occupied" }] })
+      .mockResolvedValueOnce({ previewId: "p2", missingParent: false, targets: [{ name: "报告 2", state: "available" }] })
+      .mockResolvedValueOnce({ count: 1 });
     setWorkspaceV2UiPort({ request });
     const wrapper = mount(FileWorkspaceView);
     try {
@@ -1561,7 +1562,7 @@ describe("FileWorkspaceView", () => {
       await input.trigger("keydown", { key: "Enter" });
       await flushPromises();
       expect(request.mock.calls.at(-1)?.[0]).toEqual({
-        method: "fileHistory.organize", params: { folder: "资料/报告 2", entries: [] },
+        method: "fileHistory.createFolders", params: { folder: "资料", names: ["报告 2"], previewId: "p2" },
       });
       expect(folders.props("value")).toBe("资料/报告 2");
       expect(wrapper.text()).toContain("已创建文件夹");
@@ -1581,6 +1582,7 @@ describe("FileWorkspaceView", () => {
     let finish!: () => void;
     const pending = new Promise<void>(resolve => { finish = resolve; });
     const request = vi.fn().mockResolvedValueOnce({ folders: [] })
+      .mockResolvedValueOnce({ previewId: "old", missingParent: false, targets: [{ name: "prior", state: "available" }] })
       .mockReturnValueOnce(pending).mockResolvedValue({ folders: ["current"] });
     setWorkspaceV2UiPort({ request });
     const wrapper = mount(FileWorkspaceView);
@@ -1591,8 +1593,9 @@ describe("FileWorkspaceView", () => {
       const modal = new DOMWrapper(document.body);
       await modal.get('input[placeholder="文件夹名称"]').setValue("prior");
       await modal.findAll("button").find(button => button.text() === "新建文件夹")!.trigger("click");
+      await flushPromises();
       expect(request.mock.calls.at(-1)?.[0]).toEqual({
-        method: "fileHistory.organize", params: { folder: "prior", entries: [] },
+        method: "fileHistory.createFolders", params: { folder: "", names: ["prior"], previewId: "old" },
       });
       session.activeWorkspaceId = "22222222-2222-4222-8222-222222222222";
       await flushPromises();

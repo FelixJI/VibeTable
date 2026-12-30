@@ -279,6 +279,7 @@ type Service struct {
 	mu                   sync.RWMutex
 	documents            map[string]Document
 	folders              []string
+	folderPreview        *folderBatch
 	root                 objectrepo.ManifestID
 	headRevision         uint64
 	headMutationRevision uint64
@@ -2109,12 +2110,14 @@ const (
 	observeFile
 	confirmMissing
 	confirmObserved
+	createDirectories
 )
 
 type publicationFiles struct {
 	mode        materializationMode
 	observed    *FileObservation
 	missingPath string
+	batch       *folderBatch
 }
 
 func (service *Service) commitTopology(
@@ -2263,6 +2266,8 @@ func (service *Service) commitTopology(
 	}
 	if m := service.materializer; m != nil {
 		switch files.mode {
+		case createDirectories:
+			err = m.checkNoJournal()
 		case moveFiles:
 			err = m.prepareMoves(ctx, intent, service.documents, documents)
 		case importNewFile:
@@ -2315,6 +2320,13 @@ func (service *Service) commitTopology(
 	// already contain objects, but they are unreachable until the head CAS.
 	if files.mode == observeFile {
 		if err := ctx.Err(); err != nil {
+			return CurrentHead{}, err
+		}
+	}
+	// Delay directory creation until validation, durable manifest storage and
+	// receipt construction have succeeded. No file operations are staged.
+	if files.mode == createDirectories {
+		if err := files.batch.materialize(ctx, service.materializer); err != nil {
 			return CurrentHead{}, err
 		}
 	}

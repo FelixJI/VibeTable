@@ -201,6 +201,8 @@ export interface WorkspaceV2RpcParams {
     readonly expectedEffectiveRevisionId: string | null;
   };
   readonly "fileHistory.folders": Readonly<Record<string, never>>;
+  readonly "fileHistory.previewFolders": { readonly folder: string; readonly names: readonly string[] };
+  readonly "fileHistory.createFolders": { readonly previewId: string; readonly folder: string; readonly names: readonly string[] };
   readonly "fileHistory.organize": { readonly folder: string; readonly entries: readonly FileOrganizeEntry[] };
   readonly "fileHistory.previewMoves": { readonly folder: string; readonly entries: readonly FileOrganizeEntry[] };
   readonly "fileHistory.rename": { readonly renameTo: string; readonly entry: FileMoveEntry };
@@ -518,6 +520,15 @@ export interface WorkspaceV2RpcResultMap {
     readonly document: FileDocumentV2 | null;
   };
   readonly "fileHistory.folders": { readonly folders: readonly string[] };
+  readonly "fileHistory.previewFolders": {
+    readonly previewId: string;
+    readonly missingParent: boolean;
+    readonly targets: readonly {
+      readonly name: string;
+      readonly state: "available" | "ready" | "listed" | "disk" | "occupied";
+    }[];
+  };
+  readonly "fileHistory.createFolders": { readonly count: number };
   readonly "fileHistory.organize": { readonly count: number };
   readonly "fileHistory.previewMoves": {
     readonly targets: readonly { readonly documentId: string; readonly duplicate: boolean; readonly occupied: boolean }[];
@@ -1509,6 +1520,23 @@ function parseResult<M extends WorkspaceV2RpcMethod>(
     };
   } else if (method === "fileHistory.folders") {
     parsed = { folders: parseFileFolders(source) };
+  } else if (method === "fileHistory.previewFolders") {
+    exact(source, ["previewId", "missingParent", "targets"], "folder preview");
+    if (!Array.isArray(source.targets) || source.targets.length === 0 || source.targets.length > 500) {
+      throw new Error("expected a non-empty bounded folder list");
+    }
+    parsed = {
+      previewId: text(source.previewId, "previewId"),
+      missingParent: bool(source.missingParent, "missingParent"),
+      targets: source.targets.map(item => {
+        const target = object(item, "folder target");
+        exact(target, ["name", "state"], "folder target");
+        return {
+          name: text(target.name, "name"),
+          state: oneOf(target.state, ["available", "ready", "listed", "disk", "occupied"] as const, "folder status"),
+        };
+      }),
+    };
   } else if (method === "fileHistory.previewMoves") {
     exact(source, ["targets"], "file move preview");
     if (!Array.isArray(source.targets) || source.targets.length === 0 || source.targets.length > 500) {
@@ -1525,7 +1553,7 @@ function parseResult<M extends WorkspaceV2RpcMethod>(
         };
       }),
     };
-  } else if (method === "fileHistory.organize" || method === "fileHistory.rename") {
+  } else if (method === "fileHistory.createFolders" || method === "fileHistory.organize" || method === "fileHistory.rename") {
     exact(source, ["count"], "file organization result");
     parsed = { count: integer(source.count, "count") };
   } else if (method === "fileHistory.listPendingChanges") {

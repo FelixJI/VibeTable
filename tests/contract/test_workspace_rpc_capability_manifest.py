@@ -48,7 +48,7 @@ def test_policy_builds_exact_workspace_rpc_capability_manifest() -> None:
     manifest = generator.build_manifest(POLICY)
 
     assert manifest["contractVersion"] == "2.0"
-    assert len(manifest["methods"]) == 68
+    assert len(manifest["methods"]) == 70
     assert set(manifest) == {"contractVersion", "methods"}
     assert all(
         set(entry) == {"method", "scope", "capabilityId", "audience"}
@@ -74,7 +74,7 @@ def test_policy_builds_exact_workspace_rpc_capability_manifest() -> None:
     assert by_method["fileHistory.queryRecordPins"]["audience"] == "hostOnly"
     assert by_method["fileHistory.queryUnlinkedRecords"]["audience"] == "hostOnly"
     assert by_method["fileHistory.readRecordSelectionVersion"]["audience"] == "hostOnly"
-    assert sum(entry["audience"] == "rendererPublic" for entry in manifest["methods"]) == 60
+    assert sum(entry["audience"] == "rendererPublic" for entry in manifest["methods"]) == 62
     for method, entry in by_method.items():
         prefix = method.split(".", 1)[0]
         expected_capability = {
@@ -244,10 +244,12 @@ def test_generated_web_public_method_scopes_are_current_and_closed() -> None:
 
     public_methods = generator.build_renderer_public_method_scopes(POLICY)
 
-    assert len(public_methods) == 60
+    assert len(public_methods) == 62
     assert public_methods["workspace.list"] == "global"
     assert public_methods["fileHistory.organize"] == "workspace"
     assert public_methods["fileHistory.previewMoves"] == "workspace"
+    assert public_methods["fileHistory.previewFolders"] == "workspace"
+    assert public_methods["fileHistory.createFolders"] == "workspace"
     assert public_methods["fileHistory.rename"] == "workspace"
     assert public_methods["fileHistory.pathChanges"] == "workspace"
     assert public_methods["fileHistory.folders"] == "workspace"
