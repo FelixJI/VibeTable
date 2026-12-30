@@ -12,6 +12,7 @@ from __future__ import annotations
 import math
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from functools import partial
 from typing import Protocol, cast
 
 from backend.adapters.pocketbase.client import PocketBaseClient
@@ -42,6 +43,7 @@ from backend.contracts.data_profile import (
     CollectionProfile,
     collection_profile_from_definition,
 )
+from backend.contracts.export_json import decode_export_page
 from backend.contracts.product_rpc import JsonObject, JsonValue
 
 ProgressCallback = Callable[[int, int, str], Awaitable[None]]
@@ -200,11 +202,17 @@ class ProductDataIoRuntime:
 
     async def _export_service(self, collection: str) -> ExportService:
         profile = await self._profile(collection)
+        columns = frozenset(
+            name for name, field in profile.field_schemas.items() if field.get("dataType") == "json"
+        )
+        reader = self._client
+        if columns:
+            reader = reader.with_page_decoder(partial(decode_export_page, json_columns=columns))
         return ExportService(
-            query_port=cast(QueryPagePort, self._client),
+            query_port=cast(QueryPagePort, reader),
             profiles={collection: profile},
             files=self._task_service.files,
-            lookup_provider=PocketBaseLookupExportProvider(client=self._client),
+            lookup_provider=PocketBaseLookupExportProvider(client=reader),
         )
 
     async def read_sheet(self, params: ReadSheetParams) -> SheetData:

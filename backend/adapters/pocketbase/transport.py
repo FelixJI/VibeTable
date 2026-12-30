@@ -8,7 +8,7 @@ import os
 import re
 import stat
 import tempfile
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from contextlib import ExitStack
 from dataclasses import dataclass
 from pathlib import Path
@@ -16,6 +16,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 import httpx
+from pydantic import JsonValue
 
 from backend.adapters.pocketbase.client import PocketBaseProductError
 
@@ -81,6 +82,7 @@ class StdlibPocketBaseTransport:
         json_body: Any | None = None,
         headers: Mapping[str, str] | None = None,
         expected_status: Sequence[int] = (200,),
+        decode_json: Callable[[bytes], JsonValue] | None = None,
     ) -> Any:
         request_headers = {
             "Accept": "application/json",
@@ -107,7 +109,7 @@ class StdlibPocketBaseTransport:
             raise
         except httpx.TransportError:
             raise PocketBaseTransportError("PocketBase sidecar is unavailable") from None
-        return _decode_response(response.status_code, raw, tuple(expected_status))
+        return _decode_response(response.status_code, raw, tuple(expected_status), decode_json)
 
     async def request_multipart(
         self,
@@ -268,13 +270,18 @@ async def _read_limited(response: httpx.Response, maximum_bytes: int) -> bytes:
     return bytes(body)
 
 
-def _decode_response(status: int, raw: bytes, expected_status: tuple[int, ...]) -> Any:
+def _decode_response(
+    status: int,
+    raw: bytes,
+    expected_status: tuple[int, ...],
+    decode_json: Callable[[bytes], JsonValue] | None = None,
+) -> Any:
     if status not in expected_status:
         raise _status_error(status, raw)
     if not raw:
         return None
     try:
-        return json.loads(raw)
+        return json.loads(raw) if decode_json is None else decode_json(raw)
     except UnicodeDecodeError, json.JSONDecodeError:
         raise PocketBaseTransportError(
             "PocketBase returned invalid JSON",

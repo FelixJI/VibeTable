@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
+from copy import copy
 from dataclasses import dataclass
 from typing import Protocol
 
@@ -51,6 +52,7 @@ class PocketBaseTransport(Protocol):
         json_body: JsonValue = None,
         headers: Mapping[str, str] | None = None,
         expected_status: Sequence[int] = (200,),
+        decode_json: Callable[[bytes], JsonValue] | None = None,
     ) -> JsonValue: ...
 
     async def request_multipart(
@@ -133,6 +135,13 @@ class PocketBaseClient:
             raise ValueError("PocketBase session secret is required")
         self._transport = transport
         self._headers = {SESSION_HEADER: session_secret}
+        self._page_decoder: Callable[[bytes], JsonValue] | None = None
+
+    def with_page_decoder(self, decoder: Callable[[bytes], JsonValue]) -> PocketBaseClient:
+        """Bind only ordinary and Lookup page reads on a private, per-export client."""
+        reader = copy(self)
+        reader._page_decoder = decoder
+        return reader
 
     async def plugin_surface(
         self,
@@ -220,6 +229,7 @@ class PocketBaseClient:
                     "tableId": table_id,
                     "query": query,
                 },
+                decode_json=self._page_decoder,
             ),
             "query page",
         )
@@ -405,6 +415,7 @@ class PocketBaseClient:
                     "schemaRevision": schema_revision,
                     "query": query,
                 },
+                decode_json=self._page_decoder,
             ),
             "lookup query page",
         )
@@ -507,11 +518,17 @@ class PocketBaseClient:
             "history restore result",
         )
 
-    async def _post(self, path: str, body: object) -> JsonValue:
+    async def _post(
+        self, path: str, body: object, *, decode_json: Callable[[bytes], JsonValue] | None = None
+    ) -> JsonValue:
         # Canonical JSON round-trip detaches caller-owned nested containers and
         # rejects non-wire values (NaN, Decimal, arbitrary Python objects)
         # before an HTTP request is attempted.
         frozen = _freeze_json(body)
+        if decode_json is not None:
+            return await self._transport.request(
+                "POST", path, json_body=frozen, headers=dict(self._headers), decode_json=decode_json
+            )
         return await self._transport.request(
             "POST",
             path,
