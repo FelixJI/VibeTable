@@ -251,12 +251,13 @@ const settledPage = shallowRef<ReferencePageAnchor | null>(null);
 watch([settledPage, () => store.renewingGrants], ([page, renewing]) => {
   if (!renewing && page && page === returnPage.value) browserReturn = null;
 }, { flush: "post" });
-function exitLocation(): void {
+type PageRequestReason = "retry" | "folder";
+function exitLocation(reason?: PageRequestReason): void {
   retireReturn();
   emit("exitLocation");
   materialTarget.value = null;
   store.renewingGrants = true;
-  loadBrowserPage();
+  loadBrowserPage(reason);
 }
 function renewGrants(documentId?: string, revisionId?: string): void {
   menu.value = null;
@@ -348,16 +349,16 @@ function currentQuery(cursor: string | null = null): DocumentListQuery {
   });
 }
 
-function requestList(reason?: "retry" | "folder"): void {
+function requestList(reason?: PageRequestReason): void {
   if (locatingMaterial.value) return;
   gaps.value = null;
   pins.value = null;
   retireReturn();
-  if (props.locatingFile) return exitLocation();
+  if (props.locatingFile) return exitLocation(reason);
   loadBrowserPage(reason);
 }
 
-function loadBrowserPage(reason?: "retry" | "folder"): void {
+function loadBrowserPage(reason?: PageRequestReason): void {
   cancelPendingQuery();
   store.clearSelection();
   store.nextCursor = null;
@@ -862,7 +863,7 @@ watch(
     </section>
     <header v-if="locatingMaterial || locatingFile" class="file-toolbar"
       :data-testid="locatingMaterial ? 'material-location' : 'file-location'">
-      <NButton size="small" :data-testid="locatingMaterial ? 'material-return' : 'file-location-return'" @click="exitLocation">
+      <NButton size="small" :data-testid="locatingMaterial ? 'material-return' : 'file-location-return'" @click="exitLocation()">
         {{ t(locatingMaterial ? "materials.return" : "files.location.return") }}
       </NButton>
       <strong>{{ t(locatingMaterial ? "materials.location" : "files.location") }}</strong>

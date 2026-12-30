@@ -68,7 +68,7 @@ describe("browsing folders in the file workspace", () => {
     } finally { view.unmount(); }
   });
 
-  it("drops the old page and selection immediately without losing the name filter", async () => {
+  it.each([false, true])("drops the old page and selection on a folder change (locatingFile=%s)", async locatingFile => {
     const { view, store, choose, last } = await browse(["A", "B"]);
     try {
       store.setQuery("proof");
@@ -79,11 +79,16 @@ describe("browsing folders in the file workspace", () => {
         extension: "txt", mimeType: "text/plain", sizeBytes: 10,
         effectiveRevisionCreatedAt: "2026-08-12T00:00:00Z", formalVersion: 1, status: "active",
       }]);
+      if (locatingFile) await view.setProps({ locatingFile, confirmedDocumentId: "id-a" });
       store.nextCursor = "A-only";
       store.selectAt(0);
       await flushPromises();
       expect(view.text()).toContain("proof.txt");
       await choose("B");
+      if (locatingFile) {
+        expect(view.emitted("exitLocation")).toHaveLength(1);
+        await view.setProps({ locatingFile: false, confirmedDocumentId: null });
+      }
       expect(last()).toMatchObject({ query: { folder: "B", cursor: null, filters: [{ value: "proof" }] } });
       expect(store.selectedHandles).toEqual([]);
       expect(store.nextCursor).toBeNull();
