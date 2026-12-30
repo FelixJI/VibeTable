@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { parseGridStateJson, unavailableJsonCell } from "@/contracts/gridStateJson";
 
 import {
   buildColumns,
@@ -569,6 +570,28 @@ describe("buildColumns (read-only Tabulator column defs)", () => {
       status: "<img src=x onerror=alert(1)>",
       nested: { html: "<script>alert(1)</script>" },
     });
+  });
+
+  it("shows a runtime warning instead of a rounded document summary", () => {
+    const cell = jsonValueFormatter({ getValue: () => unavailableJsonCell });
+    expect(cell.textContent).toContain("WebView2");
+    expect(cell.title).toBe(cell.textContent);
+  });
+
+  it.each(["", "null", "9007199254740993", "false", "初稿\n第 2 页"])(
+    "distinguishes JSON strings from numbers, other literals and missing cells (%j)", value => {
+      const cell = jsonValueFormatter({ getValue: () => value });
+      expect(cell.textContent).toBe(JSON.stringify(value));
+      expect(cell.title).toBe(cell.textContent);
+    },
+  );
+
+  it("shows an exact top-level JSON number as a number", () => {
+    const source = "9007199254740993";
+    const value = parseGridStateJson(source);
+    const cell = jsonValueFormatter({ getValue: () => value });
+    expect(cell.title).toBe(source);
+    expect(cell.textContent).toBe(source);
   });
 
   it("summarizes JSON arrays and renders null as an em dash", () => {

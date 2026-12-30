@@ -1,6 +1,7 @@
 package fieldprojection
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -47,7 +48,7 @@ func (descriptor Descriptor) ProductValue(physical map[string]any) any {
 			return typed.Time().UTC().Format(time.RFC3339Nano)
 		}
 	}
-	return clone(value)
+	return clone(value, definition.LogicalType == v2.LogicalJSON)
 }
 
 // MultiSelectValue also accepts the scalar representation used by PocketBase
@@ -93,13 +94,17 @@ func ProductRow(
 	return result
 }
 
-func clone(value any) any {
+func clone(value any, exactJSON bool) any {
 	raw, err := json.Marshal(value)
 	if err != nil {
 		return nil
 	}
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	if exactJSON {
+		decoder.UseNumber()
+	}
 	var decoded any
-	if err := json.Unmarshal(raw, &decoded); err != nil {
+	if err := decoder.Decode(&decoded); err != nil {
 		return nil
 	}
 	return decoded

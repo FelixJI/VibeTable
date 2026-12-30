@@ -82,7 +82,13 @@ func decodeMutationProductParams(raw json.RawMessage) ([]byte, error) {
 	if compact.Len() > maxMutationRequestBytes {
 		return nil, errors.New("mutation parameters exceed 1 MiB")
 	}
-	return []byte(compact.String()), nil
+	// Keep the compact UTF-8 spelling used for the Python budget above,
+	// but pass the unrounded numbers to the domain size check and decoder.
+	var body strings.Builder
+	if err := appendCompactJSON(&body, value, true); err != nil {
+		return nil, err
+	}
+	return []byte(body.String()), nil
 }
 
 func mutationPreviewRegistration(kernel mutationKernel) productrpc.Registration {

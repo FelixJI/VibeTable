@@ -1368,6 +1368,28 @@ func readQueryRows(ctx context.Context, app core.App, sql string, params map[str
 			if !ok {
 				continue
 			}
+			// Files, selections and computed results also use FieldTypeJSON.
+			// Only a real JSON column contains a user document to round-trip.
+			if field.ExactJSON && value != nil {
+				if _, tracked := descriptor.PresenceFields[name]; tracked && !truthyPresence(row[presenceAlias(name)]) {
+					continue // The presence projection below owns the logical null.
+				}
+				var raw []byte
+				switch stored := value.(type) {
+				case string:
+					raw = []byte(stored)
+				case []byte:
+					raw = stored
+				default:
+					continue // Native scalar returned by the provider.
+				}
+				var document any
+				if !json.Valid(raw) || decodeStrictJSON(raw, &document) != nil {
+					return nil, errors.New("invalid stored JSON document")
+				}
+				row[name] = document
+				continue
+			}
 			row[name] = decodeFieldValue(value, field)
 		}
 		for name := range descriptor.PresenceFields {

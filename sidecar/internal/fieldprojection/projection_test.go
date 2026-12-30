@@ -1,6 +1,7 @@
 package fieldprojection_test
 
 import (
+	"encoding/json"
 	"testing"
 
 	"github.com/vibetable/vibetable/sidecar/internal/fieldprojection"
@@ -30,6 +31,20 @@ func TestProjectionDistinguishesMissingFromEveryExplicitZeroValue(t *testing.T) 
 	}
 	if _, participates, err := descriptor.UniqueKey(explicit); err != nil || !participates {
 		t.Fatalf("explicit unique key = %v, %v", participates, err)
+	}
+}
+
+func TestProductRowKeepsDistinctDocumentIdentifiers(t *testing.T) {
+	field := numberDefinition()
+	field.LogicalType = v2.LogicalJSON
+	for _, doc := range []string{`{"item":9007199254740992}`, `{"item":9007199254740993}`} {
+		row := fieldprojection.ProductRow([]v2.FieldDefinition{field}, map[string]any{
+			field.Identity.PhysicalName:       json.RawMessage(doc),
+			field.Value.Presence.PhysicalName: true,
+		})
+		if value, err := json.Marshal(row[field.Identity.FieldID]); err != nil || string(value) != doc {
+			t.Fatalf("record image = %s (%v), want %s", value, err, doc)
+		}
 	}
 }
 

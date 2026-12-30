@@ -303,6 +303,7 @@ func (source *Source) describeField(
 	result.PhysicalName = field.Identity.PhysicalName
 	result.Type = fieldType
 	result.AutoDate = field.LogicalType == v2.LogicalAutoDate
+	result.ExactJSON = field.LogicalType == v2.LogicalJSON
 	result.Searchable = isSearchable(field)
 	if field.LogicalType == v2.LogicalSelect ||
 		field.LogicalType == v2.LogicalMultiSelect {

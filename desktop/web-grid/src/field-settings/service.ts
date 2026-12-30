@@ -29,6 +29,7 @@ import type { FormulaDraftDiagnostic, FormulaDraftValidateRequest } from "./form
 import { isFormulaAuthorDocument, isFormulaTextRange } from "./formula/tokenDocument";
 import { buildFieldChangeIntent, fieldDisplayNameIssues, findDuplicateDisplayName, relationPairPatchFromDrafts } from "./model";
 import { useWorkspaceStore } from "@/stores/workspaceStore";
+import { useWorkspaceSessionStore } from "@/stores/workspaceSessionStore";
 import { collectionLabel } from "@/components/layout/collectionLabel";
 import { useTableStore } from "@/stores/tableStore";
 import {
@@ -132,6 +133,11 @@ export function useFieldSettingsService(options: FieldSettingsServiceOptions = {
   );
   let pollTimer: ReturnType<typeof setTimeout> | null = null;
   let generation = 0;
+  const session = useWorkspaceSessionStore();
+  let editorWorkspace = session.activeWorkspaceId;
+  let editorEpoch = session.sessionEpoch;
+  let refreshPlanData = false;
+  let planGeneration = 0;
   let frozenOperationId: string | null = null;
   let formulaValidationGeneration = 0;
   let formulaCollectionGeneration = 0;
@@ -300,24 +306,31 @@ export function useFieldSettingsService(options: FieldSettingsServiceOptions = {
     store.invalidateFormulaDraft();
   }
 
+  async function readDescription(tableId: string, fieldId?: string) {
+    return parseFieldSettingsDescribeResultV2(unwrapFieldResult(
+      await bridge.request("field.settings.describe", {
+        tableId,
+        ...(fieldId ? { fieldId } : {}),
+      }),
+    ));
+  }
+
   async function describe(
     tableId: string,
     fieldId?: string,
     preferredType?: LogicalTypeV2,
   ): Promise<void> {
     const current = ++generation;
+    editorWorkspace = session.activeWorkspaceId;
+    editorEpoch = session.sessionEpoch;
+    refreshPlanData = false;
     formulaValidationGeneration += 1;
     formulaValidationAbort?.abort();
     formulaValidationAbort = null;
     formulaPreview.cancel();
     store.beginOpen(fieldId ? { tableId, fieldId } : null);
     try {
-      const result = parseFieldSettingsDescribeResultV2(unwrapFieldResult(
-        await bridge.request("field.settings.describe", {
-          tableId,
-          ...(fieldId ? { fieldId } : {}),
-        }),
-      ));
+      const result = await readDescription(tableId, fieldId);
       if (current === generation) {
         store.load(result, preferredType);
       }
@@ -345,40 +358,69 @@ export function useFieldSettingsService(options: FieldSettingsServiceOptions = {
   }
 
   async function plan(nextAction?: FieldChangeActionV2): Promise<void> {
-    if (!store.result) return;
+    const opened = store.result;
+    if (!opened) return;
     const current = generation;
+    const preview = ++planGeneration;
     const action = nextAction ?? store.action;
+    const { draft, relationPair, conversionRule, confirmation, backupReceipt } = store;
+    const isCurrent = () => current === generation && preview === planGeneration
+      && store.open && store.result === opened;
+    function checkTarget(): void {
+      if (session.activeWorkspaceId !== editorWorkspace || session.sessionEpoch !== editorEpoch
+        || session.isTransitioning) throw new Error("工作区已变化，请重新打开字段设置");
+      if (store.action !== action || store.draft !== draft || store.relationPair !== relationPair
+        || store.conversionRule !== conversionRule || store.confirmation !== confirmation
+        || store.backupReceipt !== backupReceipt) {
+        throw new Error("字段草稿已变化，请重新预览变更");
+      }
+    }
+    if (store.errorCode === "field.change.data_conflict") refreshPlanData = true;
     store.beginPlan(action);
     try {
+      checkTarget();
+      let result = opened;
+      // Only an explicit preview after a conflict may refresh the data revision.
+      // Retain the draft and the original schema guard. Never replay an apply.
+      if (refreshPlanData && (action === "create" || action === "update")) {
+        const latest = await readDescription(opened.tableId, opened.fieldId);
+        if (!isCurrent()) return;
+        checkTarget();
+        if (latest.tableId !== opened.tableId || latest.fieldId !== opened.fieldId
+          || latest.definition?.identity.fieldId !== opened.definition?.identity.fieldId
+          || latest.schemaRevision !== opened.schemaRevision) {
+          throw new Error("字段或表结构已变化，请重新打开字段设置");
+        }
+        result = latest;
+      }
       const relationPairPatch = action === "update" && store.isPairedRelation
-        && store.original && store.draft && store.originalRelationPair && store.relationPair
+        && store.original && draft && store.originalRelationPair && relationPair
         ? relationPairPatchFromDrafts(
-          store.original, store.draft, store.originalRelationPair, store.relationPair,
+          store.original, draft, store.originalRelationPair, relationPair,
         ) : undefined;
       if (action === "update" && store.isPairedRelation
-        && (!store.relationPair || store.relationCatalogLoading || store.relationCatalogError)) {
+        && (!relationPair || store.relationCatalogLoading || store.relationCatalogError)) {
         throw new Error("请先加载完整的双向关联字段设置");
       }
       const intent = buildFieldChangeIntent({
         action,
-        result: store.result,
-        draft: relationPairPatch || ["retire", "restore", "purge"].includes(action) ? null : store.draft,
+        result,
+        draft: relationPairPatch || ["retire", "restore", "purge"].includes(action) ? null : draft,
         relationPairPatch,
-        conversionRule: store.conversionRule,
-        confirmation: store.confirmation,
-        backupReceipt: store.backupReceipt,
-        relationPair: action === "create" && store.draft?.logicalType === "relation"
-          ? store.relationPair
-          : null,
+        conversionRule,
+        confirmation,
+        backupReceipt,
+        relationPair: action === "create" && draft?.logicalType === "relation" ? relationPair : null,
       });
       const planned = parseFieldChangePlanV2(
         unwrapFieldResult(await bridge.request("field.change.plan", intent)),
       );
-      if (current !== generation) return;
+      if (!isCurrent()) return;
+      checkTarget();
       store.setPlan(planned);
       frozenOperationId = null;
     } catch (error) {
-      if (current === generation) store.fail(error);
+      if (isCurrent()) store.fail(error);
     }
   }
 

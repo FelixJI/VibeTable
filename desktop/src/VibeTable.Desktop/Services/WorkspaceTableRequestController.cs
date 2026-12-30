@@ -1246,6 +1246,17 @@ public sealed class WorkspaceTableRequestController
         return false;
     }
 
+    private static object ReadNumber(JsonElement value)
+    {
+        double number = value.GetDouble();
+        if (double.IsFinite(number) && JsonElement.DeepEquals(value, JsonSerializer.SerializeToElement(number)))
+        {
+            return number;
+        }
+        // Keep the token when converting a cell value to double would alter it.
+        return value.Clone();
+    }
+
     private static object? ToObject(JsonElement value)
         => value.ValueKind switch
         {
@@ -1254,7 +1265,7 @@ public sealed class WorkspaceTableRequestController
             JsonValueKind.True => true,
             JsonValueKind.False => false,
             JsonValueKind.Number when value.TryGetInt64(out long integer) => integer,
-            JsonValueKind.Number => value.GetDouble(),
+            JsonValueKind.Number => ReadNumber(value),
             JsonValueKind.Object => value.EnumerateObject().ToDictionary(
                 property => property.Name,
                 property => ToObject(property.Value)),

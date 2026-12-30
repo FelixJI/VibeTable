@@ -1,12 +1,82 @@
 import path from "node:path";
 import { drainCorrelatedQueryReloads } from "./table_query_readiness.mjs";
 
+const lookupAmountValue = 1234.56789;
+
+function requireBridgeSuccess(response, type) {
+  if (response?.type !== type || response.payload?.error) {
+    throw new Error(`common display ${type} failed: ${JSON.stringify(response)}`);
+  }
+  return response;
+}
+
+async function queryCommonDisplay(page, rawBridgeRequest, tableId, timeoutMs) {
+  const response = requireBridgeSuccess(await rawBridgeRequest(page, "query.page", {
+    tableId, query: { filters: [], sorts: [], offset: 0, limit: 100 },
+  }, timeoutMs), "query.page");
+  if (!Array.isArray(response.payload?.rows)) {
+    throw new Error(`common display query.page returned invalid rows: ${JSON.stringify(response)}`);
+  }
+  return response;
+}
+
+async function captureFieldChange(page, deps, type, buttonId) {
+  await deps.beginBridgeMessageCapture(page, [type, "operation.failed"]);
+  await page.getByTestId(buttonId).click();
+  return requireBridgeSuccess(await deps.waitForCapturedBridgeMessage(page, 60_000), type);
+}
+
+function planCommonDisplayChange(page, deps) {
+  return captureFieldChange(page, deps, "field.change.plan", "field-plan-button");
+}
+
+export async function saveCommonDisplayChange(page, deps) {
+  const planned = await planCommonDisplayChange(page, deps);
+  if (planned.payload?.canApply !== true) {
+    throw new Error(`common display field.change.plan blocked apply: ${JSON.stringify(planned)}`);
+  }
+  const card = page.getByTestId("field-change-plan"); await card.waitFor();
+  for (const checkbox of await card.getByRole("checkbox").all()) if (!await checkbox.isChecked()) await checkbox.check();
+  const applied = await captureFieldChange(page, deps, "field.change.apply", "field-apply-button");
+  // 成功回执后按产品契约收尾：create 自动关闭等真实关闭，update 重新
+  // 描述为干净编辑态后由用户手动关闭，不再与自动关闭竞态点击关闭按钮。
+  await deps.settleFieldSettingsAfterApply(page, applied);
+  return applied;
+}
+
+export async function createCommonDisplayLookups(page, { tableId, rawBridgeRequest, createLookupField, statePayload }) {
+  const amountLookup = await createLookupField("合同金额", "金额", "SUM 求和");
+  const deadline = Date.now() + 60_000;
+  const hasAmount = row => row[amountLookup.identity.physicalName] === lookupAmountValue;
+  const waitLookupAuthority = async (label, matches) => {
+    let current = null;
+    while (Date.now() < deadline) {
+      const remainingMs = deadline - Date.now();
+      if (remainingMs <= 0) break;
+      current = await queryCommonDisplay(page, rawBridgeRequest, tableId, Math.min(20_000, remainingMs));
+      const rows = current.payload.rows;
+      if (Date.now() >= deadline) break;
+      if (rows.length === 6 && rows.every(matches)) return rows;
+      await page.waitForTimeout(Math.min(250, Math.max(0, deadline - Date.now())));
+    }
+    throw new Error(`lookup backfill did not settle (${label}): ${JSON.stringify(current)}`);
+  };
+
+  // The apply receipt precedes backfill. Describe the next field only after
+  // the first Lookup's values and data revision are visible through query.page.
+  await waitLookupAuthority("合同金额", hasAmount);
+  const payloadLookup = await createLookupField("状态负载", "负载", "原值");
+  const expectedPayload = JSON.stringify([statePayload]);
+  const lookupRows = await waitLookupAuthority("合同金额、状态负载", row => hasAmount(row)
+    && JSON.stringify(row[payloadLookup.identity.physicalName]) === expectedPayload);
+  return { amountLookup, payloadLookup, lookupRows };
+}
+
 /** Real WPF/WebView2 settings journey for the common field display families (scenario 45). */
 export async function runCommonFieldDisplayJourney(page, recorder, runtime, deps) {
-  const { createEmptyTable, createV2Field, closeFieldSettingsDrawer, settleFieldSettingsAfterApply, selectTable,
-    applyProductMutation, rawBridgeRequest, selectVisibleNOption, beginBridgeMessageCapture,
-    waitForCapturedBridgeMessage, openWorkspaceCenterFromSwitcher, replicaUiMethod,
-    beginWritableWorkspaceBootstrapCapture } = deps;
+  const { createEmptyTable, createV2Field, closeFieldSettingsDrawer, selectTable,
+    applyProductMutation, rawBridgeRequest, selectVisibleNOption, waitForCapturedBridgeMessage,
+    openWorkspaceCenterFromSwitcher, replicaUiMethod, beginWritableWorkspaceBootstrapCapture } = deps;
   const tableName = "E2E Common Field Display";
   const tableId = await createEmptyTable(page, tableName);
   const progress = await createV2Field(page, tableId, "进度", "number");
@@ -39,33 +109,16 @@ export async function runCommonFieldDisplayJourney(page, recorder, runtime, deps
   })), "e2e-common-display-seed");
   if (inserted.payload?.status !== "applied") throw new Error(`common field seed failed: ${JSON.stringify(inserted)}`);
   await selectTable(page, tableName);
-  const query = () => rawBridgeRequest(page, "query.page", { tableId, query: { filters: [], sorts: [], offset: 0, limit: 100 } });
-  const describe = field => rawBridgeRequest(page, "field.settings.describe", { tableId, fieldId: field.fieldId });
+  const query = () => queryCommonDisplay(page, rawBridgeRequest, tableId);
+  const describe = async field => requireBridgeSuccess(await rawBridgeRequest(
+    page, "field.settings.describe", { tableId, fieldId: field.fieldId }), "field.settings.describe");
   const open = async field => {
     const header = page.locator(`.tabulator-col[tabulator-field="${field.physicalName}"]`);
     await header.locator(".tabulator-col-title").click({ button: "right" });
     await page.locator(".n-dropdown-option-body:visible").getByText("字段设置", { exact: true }).click();
     await page.getByTestId("field-display-name").waitFor();
   };
-  const plan = async () => {
-    await beginBridgeMessageCapture(page, ["field.change.plan", "operation.failed"]);
-    await page.getByTestId("field-plan-button").click();
-    return waitForCapturedBridgeMessage(page, 60_000);
-  };
-  const save = async () => {
-    const planned = await plan();
-    if (planned.type !== "field.change.plan") throw new Error(`common display plan failed: ${JSON.stringify(planned)}`);
-    const card = page.getByTestId("field-change-plan"); await card.waitFor();
-    for (const checkbox of await card.getByRole("checkbox").all()) if (!await checkbox.isChecked()) await checkbox.check();
-    await beginBridgeMessageCapture(page, ["field.change.apply", "operation.failed"]);
-    await page.getByTestId("field-apply-button").click();
-    const applied = await waitForCapturedBridgeMessage(page, 60_000);
-    if (applied.type !== "field.change.apply") throw new Error(`common display apply failed: ${JSON.stringify(applied)}`);
-    // 成功回执后按产品契约收尾：create 自动关闭等真实关闭，update 重新
-    // 描述为干净编辑态后由用户手动关闭，不再与自动关闭竞态点击关闭按钮。
-    await settleFieldSettingsAfterApply(page, applied);
-    return applied;
-  };
+  const save = () => saveCommonDisplayChange(page, deps);
   const waitTexts = async (field, expected) => {
     await page.waitForFunction(({ name, wanted }) => {
       const texts = [...document.querySelectorAll(`.tabulator-cell[tabulator-field="${name}"]`)].map(cell => cell.textContent.trim());
@@ -86,7 +139,7 @@ export async function runCommonFieldDisplayJourney(page, recorder, runtime, deps
       && afterProgress.payload.snapshot.dataRevision === before.payload.snapshot.dataRevision,
     { before, afterProgress, display: (await describe(progress)).payload.definition.display });
   await open(progress); await selectVisibleNOption(page, "number-display-preset", "评分");
-  const ratingRejected = await plan();
+  const ratingRejected = await planCommonDisplayChange(page, deps);
   await page.getByTestId("field-change-plan").waitFor();
   const rejectedPlan = ratingRejected.payload ?? {};
   const blockedCard = await page.getByTestId("field-change-plan").textContent();
@@ -214,7 +267,7 @@ export async function runCommonFieldDisplayJourney(page, recorder, runtime, deps
   const sourceSeeded = await applyProductMutation(page, lookupSourceId, [{
     kind: "insert", recordId: null, values: {
       [sourcePhone.physicalName]: "+86 010-0012 ext.03",
-      [sourceAmount.physicalName]: 1234.56789,
+      [sourceAmount.physicalName]: lookupAmountValue,
       [sourcePayload.physicalName]: statePayload,
     },
   }], "e2e-lookup-source-seed");
@@ -242,23 +295,12 @@ export async function runCommonFieldDisplayJourney(page, recorder, runtime, deps
     if (!defined.payload?.definition?.identity?.physicalName) throw new Error(JSON.stringify(defined));
     return defined.payload.definition;
   };
-  const amountLookup = await createLookupField("合同金额", "金额", "SUM 求和");
-  const payloadLookup = await createLookupField("状态负载", "负载", "原值");
-  const waitLookupAuthority = async () => {
-    const deadline = Date.now() + 60_000;
-    for (;;) {
-      const current = await query();
-      const rows = current.payload?.rows ?? [];
-      if (rows.length === 6 && rows.every(row => row[amountLookup.identity.physicalName] === 1234.56789
-        && JSON.stringify(row[payloadLookup.identity.physicalName]) === JSON.stringify([statePayload]))) return rows;
-      if (Date.now() > deadline) throw new Error(`lookup backfill did not settle: ${JSON.stringify(current)}`);
-      await page.waitForTimeout(250);
-    }
-  };
-  const lookupRows = await waitLookupAuthority();
+  const { amountLookup, payloadLookup, lookupRows } = await createCommonDisplayLookups(page, {
+    tableId, rawBridgeRequest, createLookupField, statePayload,
+  });
   recorder.check("query wire keeps the fresh JSON-state Lookup column as bare authoritative data",
     lookupRows.every(row => JSON.stringify(row[payloadLookup.identity.physicalName]) === JSON.stringify([statePayload])
-      && row[amountLookup.identity.physicalName] === 1234.56789), { row: lookupRows[0] });
+      && row[amountLookup.identity.physicalName] === lookupAmountValue), { row: lookupRows[0] });
   await page.waitForFunction(fields => fields.every(field => {
     const cells = [...document.querySelectorAll(`.tabulator-cell[tabulator-field="${field.name}"] .vt-lookup-text`)];
     return cells.length === 6 && cells.every(cell => cell.textContent.trim() === field.text);

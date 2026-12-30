@@ -73,12 +73,29 @@ watch(() => props.activePluginAppKey, (key) => {
 watch(() => [ui.activePluginApp, props.pluginOpenCompletion] as const, () => {
   pendingPluginAppKey.value = null;
 });
+
+// 点击后鼠标可能仍停在入口上。打开应用、移出和移除入口都要结束
+// 本次悬停，避免旧计时器在同标识的应用重新挂载时弹出提示。
+const hoveredAppKey = ref<string | null>(null);
+const pluginHintKey = ref<string | null>(null);
+watch(hoveredAppKey, (key, _, onCleanup) => {
+  pluginHintKey.value = null;
+  if (!key) return;
+  const timer = window.setTimeout(() => { pluginHintKey.value = key; }, 450);
+  onCleanup(() => window.clearTimeout(timer));
+}, { flush: "sync" });
+
 watch(() => props.pluginApps, (apps) => {
   if (pendingPluginAppKey.value && !apps?.some((item) => item.key === pendingPluginAppKey.value)) {
     pendingPluginAppKey.value = null;
   }
+  if (hoveredAppKey.value && !apps?.some((item) => item.key === hoveredAppKey.value)) {
+    hoveredAppKey.value = null;
+  }
 });
+
 function openPluginApp(key: string) {
+  hoveredAppKey.value = null;
   pendingPluginAppKey.value = key;
   emit("openPluginApp", key);
 }
@@ -116,7 +133,13 @@ function openPluginApp(key: string) {
     </div>
 
     <div v-if="pluginApps && pluginApps.length" class="nav-group nav-group--apps">
-      <NTooltip v-for="item in pluginApps" :key="item.key" placement="right" :delay="450">
+      <NTooltip
+        v-for="item in pluginApps"
+        :key="item.key"
+        placement="right"
+        trigger="manual"
+        :show="pluginHintKey === item.key"
+      >
         <template #trigger>
           <NButton
             quaternary
@@ -125,6 +148,8 @@ function openPluginApp(key: string) {
             :aria-label="item.label"
             :aria-current="effectivePluginAppKey === item.key ? 'page' : undefined"
             :data-testid="`nav-plugin-app-${item.key}`"
+            @mouseenter="hoveredAppKey = item.key"
+            @mouseleave="hoveredAppKey = null"
             @click="openPluginApp(item.key)"
           >
             <template #icon><NIcon :size="17"><LayoutTemplate /></NIcon></template>

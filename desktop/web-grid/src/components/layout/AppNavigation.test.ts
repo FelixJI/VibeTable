@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mount } from "@vue/test-utils";
 import { createPinia, setActivePinia } from "pinia";
 import AppNavigation from "./AppNavigation.vue";
@@ -45,6 +45,82 @@ describe("AppNavigation", () => {
     for (const button of wrapper.findAll("button")) {
       expect(button.attributes("aria-label")).toBeTruthy();
     }
+  });
+
+  describe("plugin app tooltips", () => {
+    const erp = { key: "com.example.erp/app", label: "企业资源计划和订单管理应用" };
+    const crm = { key: "com.example.crm/app", label: "客户关系管理应用" };
+    const mountNavigation = () => mount(AppNavigation, {
+      attachTo: document.body,
+      props: { pluginApps: [erp, crm], activePluginAppKey: crm.key, pluginOpenCompletion: 0 },
+    });
+    let wrapper: ReturnType<typeof mountNavigation>;
+    const button = (key: string) => wrapper.get(`[data-testid="nav-plugin-app-${key}"]`);
+    const hasTooltip = (label: string) =>
+      Array.from(document.body.querySelectorAll(".n-tooltip")).some((tooltip) =>
+        tooltip.textContent?.includes(label) && getComputedStyle(tooltip).display !== "none",
+      );
+
+    beforeEach(() => {
+      vi.useFakeTimers();
+      wrapper = mountNavigation();
+    });
+    afterEach(() => {
+      wrapper.unmount();
+      vi.useRealTimers();
+    });
+
+    it.each([
+      { state: "visible", hoverMs: 450, visible: true },
+      { state: "pending", hoverMs: 100, visible: false },
+    ])("dismisses a $state tooltip when the entry opens", async ({ hoverMs, visible }) => {
+      const entry = button(erp.key);
+      await entry.trigger("mouseenter");
+      await vi.advanceTimersByTimeAsync(hoverMs);
+      expect(hasTooltip(erp.label)).toBe(visible);
+
+      await entry.trigger("click");
+      expect(wrapper.emitted("openPluginApp")).toEqual([[erp.key]]);
+      expect(entry.attributes("aria-current")).toBe("page");
+      // The pointer stays over the same entry while the host activates the app.
+      await vi.advanceTimersByTimeAsync(450);
+      expect(hasTooltip(erp.label)).toBe(false);
+      await wrapper.setProps({ activePluginAppKey: erp.key, pluginOpenCompletion: 1 });
+      await vi.advanceTimersByTimeAsync(450);
+      expect(hasTooltip(erp.label)).toBe(false);
+
+      await entry.trigger("mouseleave");
+      await button(crm.key).trigger("mouseenter");
+      await vi.advanceTimersByTimeAsync(450);
+      expect(hasTooltip(crm.label)).toBe(true);
+      await button(crm.key).trigger("mouseleave");
+      await entry.trigger("mouseenter");
+      await vi.advanceTimersByTimeAsync(100);
+      expect(hasTooltip(erp.label)).toBe(false);
+      await vi.advanceTimersByTimeAsync(350);
+      expect(hasTooltip(erp.label)).toBe(true);
+
+      // Switching workspaces can remove a hovered entry without a mouseleave.
+      await wrapper.setProps({ pluginApps: [] });
+      await wrapper.setProps({ pluginApps: [erp] });
+      await vi.advanceTimersByTimeAsync(450);
+      expect(hasTooltip(erp.label)).toBe(false);
+    });
+
+    it("does not replay a retired entry's delay on a new entry with the same key", async () => {
+      await button(erp.key).trigger("mouseenter");
+      await vi.advanceTimersByTimeAsync(120);
+      await button(erp.key).trigger("click");
+      await vi.advanceTimersByTimeAsync(60);
+      await wrapper.setProps({ pluginApps: [] });
+      await vi.advanceTimersByTimeAsync(30);
+      await wrapper.setProps({ pluginApps: [erp] });
+      await button(erp.key).trigger("mouseenter");
+      await vi.advanceTimersByTimeAsync(30);
+      await button(erp.key).trigger("mouseleave");
+      await vi.advanceTimersByTimeAsync(900);
+      expect(hasTooltip(erp.label)).toBe(false);
+    });
   });
 
   it("highlights a clicked plugin app entry immediately and hands over to the live key", async () => {

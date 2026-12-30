@@ -34,7 +34,10 @@ import { getActivePinia } from "pinia";
  * (no args) binds to `window.chrome.webview` if present.
  */
 
-import { GridStateNumberError, parseGridStateJson, unverifiedFilterNumbers } from "@/contracts/gridStateJson";
+import {
+  GridStateNumberError, jsonCellFields, parseGridStateJson, parseTableFrameJson,
+  unavailableJsonCell, unverifiedFilterNumbers,
+} from "@/contracts/gridStateJson";
 import type {
   BridgeMessage,
   HostMessageType as SharedHostMessageType,
@@ -78,6 +81,7 @@ import type {
   ReleaseUpdateWebPayloadMap,
 } from "@/contracts/releaseUpdateContracts";
 import { useWorkspaceSessionStore } from "@/stores/workspaceSessionStore";
+import { useTableStore } from "@/stores/tableStore";
 import { mayEndWorkspaceSession } from "@/workspace/workspaceSessionLifecycle";
 import {
   configureWorkspaceWire,
@@ -290,6 +294,7 @@ interface Pending {
   readonly retirementScope?: { readonly workspaceId: string; readonly sessionEpoch: number };
   readonly messageType: WebMessageType;
   readonly responseTypes: ReadonlySet<HostMessageType>;
+  readonly jsonFields?: ReadonlySet<string>;
   readonly resolve: (value: unknown) => void;
   readonly reject: (error: unknown) => void;
   readonly timer: ReturnType<typeof setTimeout> | null;
@@ -576,6 +581,7 @@ export function createHostBridge(options: HostBridgeOptions = {}): HostBridge {
         if (isPlainObject(parsed) && (parsed.type === "gridState.get" || parsed.type === "gridState.save")) {
           parsed = parseGridStateJson(data);
         } else {
+          preserveTableJsonCells(parsed, data, pending);
           preserveTableFilterNumbers(parsed, data);
         }
       } catch (error) {
@@ -980,13 +986,18 @@ export function createHostBridge(options: HostBridgeOptions = {}): HostBridge {
               reject(new BridgeTimeoutError(type, requestId, requestTimeoutMs));
             }
           }, requestTimeoutMs);
+      const responseTypes = responseTypesFor(type);
       pending.set(requestId, {
         // Workspace controllers suppress stale replies; global/lifecycle requests still settle on Host.
         retirementScope: retiresWithWorkspace && env.scope
           ? { workspaceId: env.scope.workspaceId, sessionEpoch: env.scope.sessionEpoch }
           : undefined,
         messageType: type,
-        responseTypes: responseTypesFor(type),
+        responseTypes,
+        jsonFields: type === "lookup.query" && getActivePinia()
+          ? useTableStore().lookupJsonFields
+          : responseTypes.has("table.editRejected") && getActivePinia()
+            ? useTableStore().mutationJsonFields : undefined,
         resolve,
         reject,
         timer,
@@ -1136,8 +1147,64 @@ function defaultGenerateRequestId(): string {
 }
 let defaultCounter = 0;
 
-// Only predicates need their original numeric tokens. Other page values
-// (notably rows and revision counters) retain the normal bridge representation.
+function containsJsonNumber(value: unknown): boolean {
+  if (typeof value === "number") return true;
+  if (Array.isArray(value)) return value.some(containsJsonNumber);
+  return isPlainObject(value) && Object.values(value).some(containsJsonNumber);
+}
+
+function availableCell(value: unknown): unknown {
+  if (value === unavailableJsonCell) return value;
+  if (isPlainObject(value) || Array.isArray(value)) {
+    for (const child of Object.values(value)) {
+      if (availableCell(child) === unavailableJsonCell) return unavailableJsonCell;
+    }
+  }
+  return value;
+}
+
+// Revive only user JSON cells, never row keys, revisions or ordinary numeric
+// columns. A mutation receipt can replace an entire row after a text edit.
+function preserveTableJsonCells(frame: unknown, data: string, pending: ReadonlyMap<string, Pending>): void {
+  if (!isPlainObject(frame) || !isPlainObject(frame.payload)) return;
+  const payload = frame.payload;
+  let exact: Record<string, unknown> | undefined;
+  function source(): Record<string, unknown> {
+    return exact ??= (parseTableFrameJson(data) as { payload: Record<string, unknown> }).payload;
+  }
+  function restore(row: unknown, names: Iterable<string>, read: () => unknown): void {
+    if (!isPlainObject(row)) return;
+    for (const name of names) {
+      if (!Object.hasOwn(row, name) || !containsJsonNumber(row[name])) continue;
+      const precise = read();
+      if (isPlainObject(precise)) row[name] = availableCell(precise[name]);
+    }
+  }
+  if (frame.type === "table.datasetReady" || frame.type === "table.pageLoaded"
+    || frame.type === "table.windowLoaded" || frame.type === "lookup.query") {
+    if (!Array.isArray(payload.rows)) return;
+    // Lookup columns describe the projections, not the scalar fields in each row.
+    const names = frame.type === "lookup.query"
+      ? typeof frame.requestId === "string" && pending.get(frame.requestId)?.jsonFields
+      : Array.isArray(payload.columns) && jsonCellFields(payload.columns);
+    if (!names || !names.size) return;
+    payload.rows.forEach((row: unknown, i: number) =>
+      restore(row, names, () => (source().rows as unknown[])[i]));
+  } else if (frame.type === "table.editCommitted" || frame.type === "table.rowsInserted" || frame.type === "table.editRejected") {
+    // A refresh can clear or replace the visible schema between send and reply.
+    const names = typeof frame.requestId === "string"
+      ? pending.get(frame.requestId)?.jsonFields
+      : getActivePinia() ? useTableStore().mutationJsonFields : undefined;
+    if (!names?.size) return;
+    const key = frame.type === "table.rowsInserted" ? "row" : "currentRow";
+    const row = payload[key];
+    if (isPlainObject(row)) restore(row, names, () => source()[key]);
+    if (typeof payload.column === "string" && names.has(payload.column)) {
+      restore(payload, ["storedValue"], source);
+    }
+  }
+}
+
 function tablePredicate(frame: unknown): Record<string, unknown> | undefined {
   if (!isPlainObject(frame) || (frame.type !== "table.datasetReady" && frame.type !== "table.pageLoaded"
     && frame.type !== "table.windowLoaded")) return;

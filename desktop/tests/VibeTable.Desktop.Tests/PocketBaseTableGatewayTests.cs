@@ -702,6 +702,69 @@ public sealed class PocketBaseTableGatewayTests
         Assert.IsFalse(transport.Methods.Contains("mutation.apply"));
     }
 
+    private static string JsonMetadataSchema()
+    {
+        JsonObject field = V2Field("metadata", "metadata", "Metadata", "json");
+        field["json"] = new JsonObject { ["rootType"] = "object", ["maxSize"] = 1024,
+            ["schema"] = new JsonObject { ["type"] = "object" } };
+        return SchemaWithFields("orders", field);
+    }
+
+    [TestMethod]
+    public async Task JsonCellCarriesExactNumbersThroughTheRendererRequestAndReadback()
+    {
+        const string numbers = "[9007199254740993,92233720368547758081,1.0000000000000001,1e-400]";
+        const string before = "{\"items\":" + numbers + ",\"memo\":\"original\"}";
+        const string after = "{\"items\":" + numbers + ",\"memo\":\"checked\"}";
+        string digest = "sha256:" + new string('a', 64);
+        string Row(string document) => JsonSerializer.Serialize(new { rows = new[] {
+            new { id = "row-1", f_metadata = JsonElement.Parse(document), __vibetableDigest = digest },
+        } });
+        var transport = new ProductTransport();
+        transport.Respond("schema.getTable", JsonMetadataSchema());
+        transport.Respond("query.readRows", Row(before));
+        transport.Respond("query.readRows", Row(before));
+        transport.Respond("mutation.apply", JsonSerializer.Serialize(new {
+            affectedRows = new[] { new { recordId = "row-1", operation = "update", digest } }, newRevision = "data_0002",
+        }));
+        transport.Respond("query.readRows", Row(after));
+        await using var client = new JsonRpcClient(transport);
+        using var gateway = new PocketBaseTableGateway(new JsonRpcProductDataGateway(client));
+        using var dispatcher = new WorkspaceRequestDispatcher(
+            new TableWorkspaceService(gateway), new FakeDatabasePicker(null), new FakeWebReplySink(),
+            new GridStateCoordinator(new FakeTableRpcGateway(), _ => { }));
+
+        var first = await gateway.ReadRowsAsync("orders", ["row-1"], CancellationToken.None);
+        string read = JsonSerializer.Serialize(first.Rows.Single()["f_metadata"]);
+        await dispatcher.DispatchAsyncForTesting(new RoutedWebRequest("table.updateCellRequested", "edit",
+            JsonSerializer.SerializeToElement(new {
+                table = "orders", rowKey = "row-1", column = "f_metadata", schemaRevision = "schema_0001",
+                oldValue = JsonElement.Parse(before), newValue = JsonElement.Parse(after), expectedDigest = digest,
+            }), ""));
+
+        Assert.AreEqual(before, read);
+        StringAssert.Contains(transport.Serialized, after);
+    }
+
+    [TestMethod]
+    public async Task StaleCheckDistinguishesJsonNumbersBeyondDecimalPrecision()
+    {
+        var transport = new ProductTransport();
+        transport.Respond("schema.getTable", JsonMetadataSchema());
+        transport.Respond("query.readRows", """
+            {"rows":[{"id":"row-1","f_metadata":{"ratio":1.000000000000000000000000000001},
+            "__vibetableDigest":"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}]}
+            """);
+        await using var client = new JsonRpcClient(transport);
+        using var gateway = new PocketBaseTableGateway(new JsonRpcProductDataGateway(client));
+
+        await Assert.ThrowsExactlyAsync<TableEditConflictException>(() =>
+            gateway.UpdateCellAsync(
+                "orders", "row-1", "f_metadata", JsonElement.Parse("""{"ratio":1.000000000000000000000000000002}"""),
+                new { ratio = 2 }, "schema_0001", CancellationToken.None));
+        Assert.IsFalse(transport.Methods.Contains("mutation.apply"));
+    }
+
     [TestMethod]
     public async Task StaleCheckIgnoresJsonObjectPropertyOrder()
     {
