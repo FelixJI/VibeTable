@@ -361,6 +361,47 @@ func TestPasteUndoExpiryDropsOldValuesWithoutAffectingNewerPreview(t *testing.T)
 	}
 }
 
+func TestPasteUndoDateTimePrecision(t *testing.T) {
+	fixture, owner, dispatcher := newPasteTestRuntime(t)
+	seed := fixture.request
+	ctx := t.Context()
+	field := createSchemaProductField(t, fixture.pb, seed.TableID, v2.LogicalDateTime, "Time", "undo-datetime")
+	name := field.Definition.Identity.PhysicalName
+	seed.SchemaRevision = field.SchemaRevision
+	seed.Operations[0].Values[name] = "2026-07-23T07:08:09.123Z"
+	if _, err := fixture.authority.kernel.Apply(ctx, seed); err != nil {
+		t.Fatal(err)
+	}
+	selected := []string{*seed.Operations[0].RecordID}
+	before, err := owner.rows.ReadRows(ctx, seed.TableID, selected)
+	if err != nil || len(before) != 1 || before[0][name] == nil {
+		t.Fatalf("seed value = %v %v", before, err)
+	}
+	plan := pasteSelectionForUndo(t, dispatcher, seed, name, []map[string]string{{name: "2026-07-24T07:08:09.123456789Z"}})
+	got := applyPasteForUndo(t, dispatcher, seed.TableID, plan.Token.Token, "change-datetime")
+	if got.Undo == nil {
+		t.Fatal("committed paste missing undo")
+	}
+	updated, err := owner.rows.ReadRows(ctx, seed.TableID, selected)
+	if err != nil || len(updated) != 1 {
+		t.Fatalf("updated value = %v %v", updated, err)
+	}
+	const expected = "2026-07-24T07:08:09.123Z"
+	saved, err := pasteOriginal(ctx, *field.Definition, updated[0][name])
+	if err != nil || plan.Rows[0].Changes[name]["after"] != expected || saved != expected {
+		t.Fatalf("preview = %v, saved = %v (%v)", plan.Rows[0].Changes[name], saved, err)
+	}
+	repeated := pasteSelectionForUndo(t, dispatcher, seed, name, []map[string]string{{name: "2026-07-24T07:08:09.123999Z"}})
+	if repeated.CanUndo || len(repeated.Rows[0].Changes) != 0 {
+		t.Fatal("a sub-millisecond difference cannot change the stored value")
+	}
+	undo := applyPasteForUndo(t, dispatcher, seed.TableID, got.Undo.Token, "undo-datetime")
+	after, err := owner.rows.ReadRows(ctx, seed.TableID, selected)
+	if err != nil || undo.Outcome != "committed" || len(after) != 1 || after[0][name] != before[0][name] {
+		t.Fatalf("dateTime changed during restore: %v %v %v", after, err, undo)
+	}
+}
+
 func TestPasteUndoUsesTypedValuesForDateAndJSON(t *testing.T) {
 	fixture, owner, dispatcher := newPasteTestRuntime(t)
 	seed := fixture.request

@@ -11,22 +11,25 @@ const pageSize = 20;
 const page = ref(0);
 const viewport = ref<HTMLElement | null>(null);
 const headings = computed(() => {
-  const labels = new Map<string, string>();
-  for (const column of table.schema ?? []) {
-    labels.set(column.name, column.title || column.name);
-    if (column.fieldId) labels.set(column.fieldId, column.title || column.name);
-  }
-  for (const column of table.editSchema ?? []) {
-    const title = labels.get(column.name);
-    if (title) labels.set(column.storageName, title);
-  }
+  const labels = new Map<string, { title: string; order: number }>();
+  table.schema?.forEach((column, order) => {
+    const heading = { title: column.title || column.name, order };
+    labels.set(column.name, heading);
+    if (column.fieldId) labels.set(column.fieldId, heading);
+  });
+  table.editSchema?.forEach((column, order) => {
+    const heading = labels.get(column.name) ?? { title: column.name, order };
+    labels.set(column.storageName, heading);
+  });
   return labels;
 });
 
 const items = computed(() => {
   const list: { index: number; field?: string }[] = [];
+  // The wire object is keyed by physical field name, not by target position.
+  const order = (name: string) => headings.value.get(name)?.order ?? Number.MAX_SAFE_INTEGER;
   props.plan.rows.forEach((row, index) => {
-    const columns = Object.keys(row.changes);
+    const columns = Object.keys(row.changes).sort((a, b) => order(a) - order(b));
     if (!columns.length) list.push({ index });
     else for (const field of columns) list.push({ index, field });
   });
@@ -40,7 +43,7 @@ const visible = computed(() => items.value.slice(start.value, start.value + page
   return {
     number: index + 1,
     id: row.targetRowKey,
-    label: field ? headings.value.get(field) ?? field : "",
+    label: field ? headings.value.get(field)?.title ?? field : "",
     status: invalid ? t("paste.changes.invalid") : row.kind === "insert" ? t("paste.changes.insert")
       : row.kind === "skip" ? t("paste.changes.skipped") : !change ? t("paste.changes.unchanged") : "",
     change,

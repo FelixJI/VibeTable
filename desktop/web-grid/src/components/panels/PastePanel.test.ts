@@ -163,8 +163,8 @@ describe("PastePanel", () => {
       canUndo: true,
       rows: [
         { kind: "update", targetRowKey: "r-1", diagnostics: [], changes: {
-          code: { before: "  ht-001  ", after: "HT-001" },
           meta: { before: { id: 0 }, after: true, beforeText: '{"id":9007199254740993}' },
+          code: { before: "  ht-001  ", after: "HT-001" },
         } },
         { kind: "update", targetRowKey: "r-2", diagnostics: [], changes: { code: { before: null, after: "" } } },
         { kind: "update", targetRowKey: "r-3", diagnostics: [], changes: {} },
@@ -172,7 +172,10 @@ describe("PastePanel", () => {
     }));
     useUiStore().openPastePanel();
     const wrapper = await openPanel();
-    const review = bodyEl("paste-changes").element.textContent;
+    const changes = bodyEl("paste-changes").element;
+    const headings = Array.from(changes.querySelectorAll('th[scope="row"] strong'), item => item.textContent);
+    expect(headings).toEqual(["合同编号", "清单", "合同编号"]);
+    const review = changes.textContent;
     for (const value of ["合同编号", "清单", "r-1", "r-2", "r-3", '"  ht-001  "', '"HT-001"',
       "空值", "空字符串", "未变化", '{"id":9007199254740993}', "true"]) {
       expect(review).toContain(value);
