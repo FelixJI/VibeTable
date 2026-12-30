@@ -22,6 +22,10 @@ Ctrl 多选后按方向键，`SelectRange.navigate` 会移除其他范围。光�
 
 `src/grid/dataSourceViewState.test.ts` 使用真实 Tabulator 输入事件和可控时钟，覆盖恢复空/非空筛选后新记录到达、同列重建表头、旧输入延迟/失焦回调，并验证替换后的输入仍在默认延迟后提交。
 
+`MoveColumns` 在按下列头后等待 250 毫秒，原实现仅在列头接收松开事件。补丁只在等待期间监听窗口的松开、取消、失焦和新按下事件。收到 Esc 或发现鼠标左键已经松开时，也会清除计时器。重建列或销毁表格会取消等待，计时结束时还会检查原列头是否仍在当前表格且可见。取消或开始拖动时统一移除临时监听，已启动的改序沿用原有逻辑。
+
+`src/composables/useTabulator.selection.test.ts` 用真实网格和可控时钟验证在表体或另一列的控件上提前松开后，主动选区和布局仍保留。连续按下时，只有满足完整长按时长的后一列可以移动并通知保存布局。
+
 重生成补丁时使用锁定 Node 26.10.0 随附的 npm 11.19.1：`patch-package@8.0.1` 的生成器从 lock
 导出完整 tarball URL，npm 12 的默认远端来源限制会以 `EALLOWREMOTE` 拒绝此临时安装。
 只有生成器命令临时使用随附 npm；项目 install、postinstall、类型检查、测试和 build 保持固定

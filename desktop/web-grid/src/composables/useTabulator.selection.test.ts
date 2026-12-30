@@ -6,6 +6,7 @@ import type { TabulatorFull } from "tabulator-tables";
 import { useTableStore } from "@/stores/tableStore";
 import { useWorkspaceStore } from "@/stores/workspaceStore";
 import { useTabulator } from "./useTabulator";
+import { ROW_NUMBER_FIELD } from "@/grid/createGrid";
 
 import { applyDataSourceView, createTabulatorDataSourceViewAdapter, placeCreatedColumn } from "@/grid/dataSourceViewState";
 import { createTabulatorInteractionAdapter } from "@/workspace/workspaceTableInteractionController";
@@ -25,6 +26,7 @@ async function mountLeases(rows: typeof leases, hasLocatedRow = () => false, edi
   });
   const grid = ref<TabulatorFull | null>(null);
   const change = vi.fn();
+  const presentationChanged = vi.fn();
   const restore = vi.fn<() => Promise<void>>();
   const host = document.createElement("div");
   // Give the real virtual renderer a measurable viewport in jsdom.
@@ -35,12 +37,15 @@ async function mountLeases(rows: typeof leases, hasLocatedRow = () => false, edi
   document.body.append(host);
   const wrapper = mount(defineComponent({
     setup() {
-      return useTabulator(ref(host), { tabulator: grid, onRangeSelectionChanged: change, hasLocatedRow, onPresentationRestore: restore });
+      return useTabulator(ref(host), {
+        tabulator: grid, onRangeSelectionChanged: change, hasLocatedRow,
+        onPresentationChanged: presentationChanged, onPresentationRestore: restore,
+      });
     },
     render: () => h("div"),
   }));
   onTestFinished(() => {
-    wrapper.unmount();
+    if (wrapper.exists()) wrapper.unmount();
     host.remove();
     vi.restoreAllMocks();
   });
@@ -65,27 +70,102 @@ async function mountLeases(rows: typeof leases, hasLocatedRow = () => false, edi
   const selection = createTabulatorInteractionAdapter(grid, wrapper.vm.syncUserRange);
   const view = createTabulatorDataSourceViewAdapter(grid.value, wrapper.vm.preserveSelection);
   return {
-    change, chooseB, grid, host, update, selection, view, restore,
+    change, chooseB, grid, host, update, selection, view, restore, presentationChanged, unmount: () => wrapper.unmount(),
     clearUserRange: wrapper.vm.clearUserRange, token: wrapper.vm.currentRangeToken,
   };
 }
 
+function leftMouse(target: EventTarget, type: "mousedown" | "mouseup" | "mousemove", buttons: number) {
+  const event = new MouseEvent(type, { button: 0, buttons, bubbles: true });
+  // jsdom does not derive the legacy button code used by Tabulator.
+  Object.defineProperty(event, "which", { value: 1 });
+  target.dispatchEvent(event);
+}
+
 async function dragHeader(host: HTMLElement, duringDrag: () => void) {
   const title = host.querySelector<HTMLElement>(".tabulator-col[tabulator-field=title]")!;
-  const down = new MouseEvent("mousedown", { button: 0, buttons: 1, bubbles: true });
-  Object.defineProperty(down, "which", { value: 1 });
-  title.dispatchEvent(down);
+  leftMouse(title, "mousedown", 1);
   try {
     await vi.waitFor(() => expect(host.querySelector(".tabulator-col.tabulator-moving")).toBeTruthy());
     duringDrag();
   } finally {
-    const up = new MouseEvent("mouseup", { bubbles: true, button: 0 });
-    Object.defineProperty(up, "which", { value: 1 });
-    document.body.dispatchEvent(up);
+    leftMouse(document.body, "mouseup", 0);
   }
   await flushPromises();
   expect(host.querySelector(".tabulator-col.tabulator-moving")).toBeNull();
 }
+
+function startHeaderPress(host: HTMLElement) {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  onTestFinished(() => {
+    leftMouse(document.body, "mouseup", 0);
+    vi.useRealTimers();
+  });
+  leftMouse(host.querySelector(".tabulator-col[tabulator-field=title]")!, "mousedown", 1);
+  vi.advanceTimersByTime(50);
+}
+
+it.each([".tabulator-cell[tabulator-field=notes]", ".tabulator-col[tabulator-field=notes] .vt-header-menu-trigger"])(
+  "keeps the chosen cells and layout after releasing a header early over %s", async selector => {
+    const { host, chooseB, token, presentationChanged, selection } = await mountLeases(leases);
+    await chooseB();
+    const before = token();
+    expect(before).not.toBeNull();
+    presentationChanged.mockClear();
+    startHeaderPress(host);
+    const target = host.querySelector(selector)!;
+    target.addEventListener("mouseup", event => event.stopPropagation(), { once: true });
+    leftMouse(target, "mouseup", 0);
+    vi.advanceTimersByTime(250);
+    leftMouse(host.querySelector(".tabulator-col[tabulator-field=notes]")!, "mousemove", 0);
+    expect(host.querySelector(".tabulator-moving, .tabulator-col-placeholder")).toBeNull();
+    leftMouse(document.body, "mouseup", 0);
+    expect(presentationChanged).not.toHaveBeenCalled();
+    expect(token()).toBe(before);
+    expect(selection.readActiveRange()).toMatchObject({ rows: [{ rowKey: "lease-b" }], fields: ["title"] });
+  },
+);
+
+it.each(["blur", "pointercancel", "Escape", "buttons released"])(
+  "cancels a pending header drag on %s", async reason => {
+    const { host } = await mountLeases(leases);
+    startHeaderPress(host);
+    if (reason === "Escape") host.dispatchEvent(new KeyboardEvent("keydown", { key: reason, bubbles: true }));
+    else if (reason === "buttons released") leftMouse(document.body, "mousemove", 0);
+    else window.dispatchEvent(new Event(reason));
+    vi.advanceTimersByTime(250);
+    expect(host.querySelector(".tabulator-moving")).toBeNull();
+  },
+);
+
+it("waits the full hold time for a second header and saves only its move", async () => {
+  const { host, grid, presentationChanged } = await mountLeases(leases);
+  presentationChanged.mockClear();
+  startHeaderPress(host);
+  leftMouse(host.querySelector(".tabulator-col[tabulator-field=notes]")!, "mousedown", 1);
+  vi.advanceTimersByTime(249);
+  expect(host.querySelector(".tabulator-moving")).toBeNull();
+  vi.advanceTimersByTime(1);
+  expect(host.querySelector(".tabulator-moving")?.getAttribute("tabulator-field")).toBe("notes");
+  leftMouse(host.querySelector(".tabulator-col[tabulator-field=title]")!, "mousemove", 1);
+  leftMouse(document.body, "mouseup", 0);
+  expect(host.querySelector(".tabulator-moving, .tabulator-col-placeholder")).toBeNull();
+  expect(grid.value!.getColumns().map(column => column.getField())).toEqual([ROW_NUMBER_FIELD, "notes", "title"]);
+  expect(presentationChanged).toHaveBeenCalledTimes(1);
+});
+
+it.each(["rebuild", "unmount"])("drops the pending header on %s", async action => {
+  const { host, grid, unmount } = await mountLeases(leases);
+  startHeaderPress(host);
+  if (action === "rebuild") {
+    grid.value!.setColumns(["title", "notes"].map(field => ({ field, headerSort: false })));
+  } else {
+    unmount();
+  }
+  vi.advanceTimersByTime(250);
+  expect(host.classList.contains("tabulator-block-select")).toBe(false);
+  expect(host.querySelector(".tabulator-moving")).toBeNull();
+});
 
 function pressCell(cell: HTMLElement, button = 0, ctrlKey = false): void {
   for (const type of ["pointerdown", "mousedown", "mouseup"]) {
