@@ -12,7 +12,7 @@ import { useWorkspaceSessionStore } from "@/stores/workspaceSessionStore";
 import DocumentDiffPanel from "./DocumentDiffPanel.vue";
 
 const props = defineProps<{ pin: RecordPin; entryHandle: string }>();
-const emit = defineEmits<{ back: [] }>();
+const emit = defineEmits<{ back: []; refresh: [] }>();
 const body = ref<HTMLElement | null>(null);
 const bridge = useHostBridge();
 const workspace = useWorkspaceSessionStore();
@@ -60,7 +60,13 @@ onBeforeUnmount(() => {
       <strong>{{ t("files.results.currentLabel", { version: revisionLabel(pin.versions.effective) }) }}</strong>
     </div>
     <div class="result">
-      <DocumentDiffPanel :diff-phase="state.diffPhase" :diff-result="state.diffResult"
+      <template v-if="state.diffPhase === 'failed' && state.diffError === 'stale'">
+        <p role="alert" data-testid="diff-result">{{ t("files.results.pinChanged") }}</p>
+        <NButton size="small" data-testid="record-pins-refresh" @click="emit('refresh')">
+          {{ t("files.results.refresh") }}
+        </NButton>
+      </template>
+      <DocumentDiffPanel v-else :diff-phase="state.diffPhase" :diff-result="state.diffResult"
         :diff-changes="state.diffChanges" :diff-next-cursor="state.diffNextCursor"
         :diff-page-busy="state.diffPageBusy" :diff-error="state.diffError"
         :diff-export-busy="state.diffExportBusy" :diff-export-outcome="state.diffExportOutcome"
@@ -68,7 +74,6 @@ onBeforeUnmount(() => {
         :copy-text="copyLocation" @cancel-compare="emit('back')" @close-compare="emit('back')"
         @next-page="ready && comparison.readPage(ready.sessionId, state.diffNextCursor, 50)"
         @export-compare="format => ready && comparison.exportDiff(ready.sessionId, format)" />
-      <p v-if="state.diffPhase === 'failed'" role="status">{{ t("files.results.compareUnavailable") }}</p>
     </div>
   </section>
 </template>

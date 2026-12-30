@@ -171,7 +171,7 @@ async function usePin(pin: RecordPin, index: number, action: RecordPinAction, ev
     <div ref="body" class="pin-review" data-testid="record-pins" tabindex="-1"
       role="group" :aria-label="t('files.results.pins')" :aria-busy="busy">
       <RecordPinComparison v-if="comparison && current()" :pin="comparison.pin"
-        :entry-handle="comparison.entryHandle" @back="returnToPins" />
+        :entry-handle="comparison.entryHandle" @back="returnToPins" @refresh="close(true)" />
       <div v-else class="hint">{{ t("files.results.pinHint", { table: source.title }) }}</div>
       <template v-if="!summary || topologyRevision === null || problem">
         <div role="alert">{{ t(`files.results.${problem ?? "pinChanged"}`) }}</div>
@@ -212,6 +212,9 @@ async function usePin(pin: RecordPin, index: number, action: RecordPinAction, ev
           </div>
         </div>
         <div v-if="failed" role="alert">{{ t(failed === "open" ? "recordLinks.openPinnedFailed" : "files.results.compareUnavailable") }}</div>
+        <NButton v-if="failed === 'compare'" size="small" data-testid="record-pins-refresh" @click="close(true)">
+          {{ t("files.results.refresh") }}
+        </NButton>
         <div v-if="!comparison" class="footer">
           <span role="status">{{ busy ? t("files.results.checking") : t("files.results.pinRange", {
             start: page.offset + 1, end: page.offset + page.items.length, total: page.total,

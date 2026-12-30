@@ -395,7 +395,7 @@ export const messages: Record<string, string> = {
   "files.results.pins": "固定版与当前版",
   "files.results.comparePin": "与当前版比较",
   "files.results.backToPins": "返回固定版清单",
-  "files.results.compareUnavailable": "无法核实这两版原件。请返回清单，刷新关联原件并确认仍有比较权限。",
+  "files.results.compareUnavailable": "无法核实这两版原件。请确认比较权限并刷新关联原件。",
   "files.results.pinHint": "按「{table}」的全部命中记录，列出固定在其他版本或暂时无法核实的直接引用。文件筛选不影响结果。",
   "files.results.noPins": "没有版本不同或无法核实的固定引用。",
   "files.results.pinRange": "第 {start}–{end} 条，共 {total} 条引用",

@@ -351,6 +351,10 @@ describe("fixed versions across matching records", () => {
     expect(request).toHaveBeenCalledTimes(1);
     expect(body().get('[role="alert"]').text()).toContain("权限");
     expect(body().find(comparison).exists()).toBe(false);
+    await body().get('[data-testid="record-pins-refresh"]').trigger("click");
+    expect(wrapper.emitted("intent")?.at(-1)?.[0]).toMatchObject({
+      query: { recordScope: recordSource.scope, cursor: null },
+    });
   });
 
   it("does not announce equality before the first page is verified or after it fails", async () => {
@@ -364,9 +368,14 @@ describe("fixed versions across matching records", () => {
     expect(panel.find('[data-testid="diff-details"]').exists()).toBe(false);
     finish({ outcome: "failure", failure: "stale", page: null });
     await flushPromises();
-    expect(panel.get('[data-testid="diff-result"]').text()).toContain("变化");
+    expect(panel.get('[data-testid="diff-result"]').text()).toContain("刷新关联原件");
     expect(panel.find('[data-testid="diff-details"]').exists()).toBe(false);
     expect(request).toHaveBeenLastCalledWith("document.diffCloseRequested", { sessionId });
+    await panel.get('[data-testid="record-pins-refresh"]').trigger("click");
+    expect(wrapper.emitted("intent")?.at(-1)?.[0]).toMatchObject({
+      query: { recordScope: recordSource.scope, cursor: null },
+    });
+    expect(request).toHaveBeenCalledTimes(5);
   });
 
   it("retires a ready session if the workspace changes while loading the first page", async () => {
