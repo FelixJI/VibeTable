@@ -65,6 +65,7 @@ def test_preview_plan_round_trip() -> None:
     assert plan.rows[0].changes["number"]["after"] == "B-1"
     assert isinstance(plan.token, PasteToken)
     assert plan.overflow is False
+    assert plan.can_undo
 
 
 def test_validation_errors_carry_localized_diagnostics() -> None:
@@ -95,6 +96,10 @@ def test_apply_committed_round_trip() -> None:
     result = ApplyPasteResult.model_validate(block["result"])
     assert result.outcome == "committed"
     assert result.updated_row_keys == ["contract-1", "contract-2"]
+    assert result.data_revision == 42
+    assert result.undo is not None
+    assert result.undo.token != params.token
+    assert result.model_dump(mode="json", by_alias=True) == block["result"]
     assert result.conflicts == []
 
 

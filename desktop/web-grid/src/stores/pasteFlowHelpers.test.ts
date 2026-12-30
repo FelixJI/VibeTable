@@ -92,10 +92,10 @@ describe("pasteFlowHelpers i18n", () => {
       );
       expect(
         summaryLine(makePlan({ updateRows: 1, skipRows: 2 })),
-      ).toBe("Will write 1 rows, Skip 2 rows");
+      ).toBe("Will write 1 row, skip 2 rows");
       expect(
         summaryLine(makePlan({ updateRows: 1, warningCount: 7 })),
-      ).toBe("Will write 1 rows, 7 warnings");
+      ).toBe("Will write 1 row, 7 warnings");
     });
   });
 
@@ -118,7 +118,7 @@ describe("pasteFlowHelpers i18n", () => {
       setLocale("en-US");
       expect(
         outcomeLine(makeResult({ created: [10, 11], updated: [20] })),
-      ).toBe("Created 2 rows, Updated 1 rows");
+      ).toBe("Created 2 rows, updated 1 row");
       expect(outcomeLine(makeResult())).toBe("No changes");
     });
   });

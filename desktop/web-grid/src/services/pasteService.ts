@@ -1,16 +1,22 @@
 import { BridgeRequestNotSentError } from "@/bridge/hostBridge";
+import { t } from "@/i18n";
 import { useHostBridge } from "./bridgeContext";
 import { useMutationScope } from "./mutationScope";
 import { isDefiniteMutationRejection, mutationRejectionMessage } from "./notificationPolicy";
+import { commitOrder, isPasteReceipt, matchesPaste } from "./pasteReceipts";
+import { useTableStore } from "@/stores/tableStore";
 import { usePasteStore } from "@/stores/pasteStore";
 import { useHistoryStore } from "@/stores/historyStore";
-import type { ApplyPasteResult, MutationErrorPayload, PastePlan, PreviewPasteRequestedPayload } from "@/contracts";
+import type { ApplyPasteResult, MutationErrorPayload, MutationRevision, PastePlan, PreviewPasteRequestedPayload } from "@/contracts";
+
+type OnApplied = (result: ApplyPasteResult, revision: MutationRevision | null) => boolean | void;
 
 export function usePasteService() {
   const bridge = useHostBridge();
   const store = usePasteStore();
   const history = useHistoryStore();
-  let onApplied: ((result: ApplyPasteResult) => void) | undefined;
+  const table = useTableStore();
+  let onApplied: OnApplied | undefined;
   let previewSequence = 0;
   let applying = false;
   let disposed = false;
@@ -23,7 +29,7 @@ export function usePasteService() {
     store.reset();
   });
 
-  function init(handler?: (result: ApplyPasteResult) => void): void {
+  function init(handler?: OnApplied): void {
     // Dispose is permanent: init can never re-arm a retired owner's callback.
     if (disposed) return;
     onApplied = handler ?? onApplied;
@@ -57,6 +63,15 @@ export function usePasteService() {
     }
     const isCurrent = scope.capture();
     if (!isCurrent()) return;
+    // A same-schema refresh may withhold the live revision between dispatch
+    // and receipt. The scope still retires real database session changes.
+    const revision = table.revision;
+    const plan = store.plan;
+    if (plan && (plan.collection !== payload.collection || !plan.token?.token || plan.token.token !== payload.token ||
+      (plan.canUndo && (!revision?.databaseSessionId || revision.schemaRevision !== plan.schemaRevision)))) {
+      store.setError(t("paste.previewExpired"));
+      return;
+    }
     applying = true;
     previewSequence += 1;
     const historyIsCurrent = history.captureGeneration();
@@ -91,21 +106,21 @@ export function usePasteService() {
         store.setError(zeroWrites ? message : "粘贴结果尚未确认，请刷新并核实权威数据；不要直接重试。");
         return;
       }
-      const applied = result as ApplyPasteResult;
+      const applied = isPasteReceipt(result) && matchesPaste(result, payload, plan) ? result : null;
       // Conflict is an atomic rejection; an empty committed result is the all-skip path.
-      const zeroWrites = applied.outcome === "conflict" || (applied.outcome === "committed"
+      const zeroWrites = applied?.outcome === "conflict" || (applied?.outcome === "committed"
         && applied.createdRowKeys.length === 0 && applied.updatedRowKeys.length === 0);
-      settleAction?.(zeroWrites);
+      settleAction?.(zeroWrites, applied ? commitOrder(applied) : undefined);
       if (!isCurrent()) return;
       applying = false;
       retireApplying = undefined;
-      if (applied.outcome === "pending") {
+      if (!applied || applied.outcome === "pending") {
         markUncertain();
         store.setError("粘贴结果尚未确认，请刷新并核实权威数据；不要直接重试。");
         return;
       }
-      store.setResult(applied);
-      if (applied.outcome === "committed" && historyIsCurrent()) onApplied?.(applied);
+      const recorded = applied.outcome === "committed" && historyIsCurrent() && onApplied?.(applied, revision);
+      if (isCurrent()) store.setResult(applied.undo && !recorded ? { ...applied, undo: null } : applied);
     }, (error: Error) => {
       const notSent = !request.sent || error instanceof BridgeRequestNotSentError;
       settleAction?.(notSent);

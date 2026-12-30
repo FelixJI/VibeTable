@@ -661,6 +661,9 @@ func integerResult(value any) (int64, bool) {
 	}
 }
 
+// MaxRowsPerRead is the maximum number of row IDs accepted by ReadRows.
+const MaxRowsPerRead = maxInValues
+
 func (port *Port) ReadRows(
 	ctx context.Context,
 	tableID string,
@@ -672,7 +675,7 @@ func (port *Port) ReadRows(
 	if len(rowIDs) == 0 {
 		return []map[string]any{}, nil
 	}
-	if len(rowIDs) > maxInValues {
+	if len(rowIDs) > MaxRowsPerRead {
 		return nil, productError("query.rows.limit", "rowIds", "at most 200 row ids are allowed", nil)
 	}
 	descriptor, err := port.describe(ctx, port.app, tableID)

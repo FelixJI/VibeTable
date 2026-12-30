@@ -74,6 +74,9 @@ type Operation struct {
 	UploadHandles       []string
 	RemoveStoredNames   []string
 	RemoveAttachmentIDs []string
+
+	// Set only by BindRestore. Never accepted from or written to the wire.
+	restoreComputed map[string]restoreValue
 }
 
 func (operation Operation) MarshalJSON() ([]byte, error) {
@@ -136,6 +139,7 @@ func (operation *Operation) UnmarshalJSON(raw []byte) error {
 	if err := json.Unmarshal(raw, &header); err != nil {
 		return err
 	}
+	operation.restoreComputed = nil
 	operation.Kind = header.Kind
 	switch header.Kind {
 	case OperationInsert:

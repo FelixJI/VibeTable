@@ -291,7 +291,9 @@ func normalizeDateTime(definition v2.FieldDefinition, value any) (string, error)
 	if err != nil {
 		return "", invalid("value", "dateTime must use RFC3339 with timezone")
 	}
-	normalized := parsed.UTC().Format(time.RFC3339Nano)
+	// PocketBase stores DateField values at millisecond precision. Preview,
+	// validation and the committed row guard must all use that same value.
+	normalized := parsed.UTC().Truncate(time.Millisecond).Format(time.RFC3339Nano)
 	return normalized, validateTemporalConstraint(definition, normalized)
 }
 

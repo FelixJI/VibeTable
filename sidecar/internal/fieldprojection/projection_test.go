@@ -3,10 +3,32 @@ package fieldprojection_test
 import (
 	"encoding/json"
 	"testing"
+	"time"
 
+	pbtypes "github.com/pocketbase/pocketbase/tools/types"
 	"github.com/vibetable/vibetable/sidecar/internal/fieldprojection"
 	v2 "github.com/vibetable/vibetable/sidecar/internal/schema/v2"
 )
+
+func TestAutomaticTimestampProjectsLikeThePersistedRecord(t *testing.T) {
+	var field v2.FieldDefinition
+	field.Identity.PhysicalName = "updated"
+	field.LogicalType = v2.LogicalAutoDate
+	descriptor := fieldprojection.Descriptor{Definition: field}
+	saved, err := pbtypes.ParseDateTime(time.Date(2026, 1, 5, 12, 30, 0, 123987654, time.UTC))
+	if err != nil {
+		t.Fatal(err)
+	}
+	read, err := pbtypes.ParseDateTime(saved.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	afterSave := descriptor.ProductValue(map[string]any{"updated": saved})
+	afterRead := descriptor.ProductValue(map[string]any{"updated": read})
+	if afterSave != afterRead || afterRead != "2026-01-05T12:30:00.123Z" {
+		t.Fatalf("automatic time after save = %v, after read = %v", afterSave, afterRead)
+	}
+}
 
 func TestProjectionDistinguishesMissingFromEveryExplicitZeroValue(t *testing.T) {
 	t.Parallel()

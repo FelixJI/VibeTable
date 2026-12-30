@@ -3544,10 +3544,48 @@ async function scenario04(page, recorder, _network, runtime) {
   const pasteSummary = page.getByTestId("paste-summary").filter({ hasText: /1/ });
   await pasteSummary.waitFor({ timeout: 30_000 });
   const pasteSummaryText = await pasteSummary.innerText();
+  recorder.check("committed overwrite advertises one keyboard undo",
+    /Ctrl\+Z/u.test(await page.getByTestId("paste-undo-hint").innerText()));
   await page.getByTestId("paste-close").click();
   await page.getByTestId("paste-panel").waitFor({ state: "hidden", timeout: 30_000 });
   recorder.check("JSON paste completed through preview and confirmation",
     /1/u.test(pasteSummaryText), { pasteSummaryText });
+
+  // A query alone can pass while the visible grid is stale. Wait for the
+  // committed typed value in both surfaces before the next keyboard action.
+  const jsonCellAt = (value) => page.locator(
+    `.grid-wrapper[aria-busy="false"] .tabulator-cell[tabulator-field="${jsonField}"]`,
+  ).filter({ has: page.locator(`.vt-json-value[title*='"value":${value}']`) });
+  const readJsonValue = async (value) => {
+    const result = await waitForQueryPage(page, {
+      tableId, query: { filters: [], sorts: [], offset: 0, limit: 100 },
+    }, payload => payload?.rows?.[0]?.[jsonField]?.nested?.value === value);
+    await jsonCellAt(value).waitFor({ timeout: 30_000 });
+    return result.payload;
+  };
+  const pasted = await readJsonValue(8);
+  await page.keyboard.press("Control+z");
+  const undone = await readJsonValue(7);
+  recorder.check("one keyboard undo restored the typed pre-paste object in the same record",
+    undone.rows.length === 1 && undone.rows[0].id === pasted.rows[0].id
+      && canonicalJsonText(undone.rows[0][jsonField]) === canonicalJsonText(expectedEditorValue)
+      && undone.snapshot.dataRevision === pasted.snapshot.dataRevision + 1,
+    { restored: undone.rows[0][jsonField], before: pasted.snapshot.dataRevision, after: undone.snapshot.dataRevision });
+
+  // Keep the existing import, filtering and export assertions on their original
+  // data set using a fresh preview from the same isolated native clipboard.
+  await jsonCellAt(7).click();
+  await page.keyboard.press("Control+v");
+  await page.getByTestId("paste-changes").waitFor({ timeout: 30_000 });
+  if (await ack.isVisible()) await ack.click();
+  await page.getByTestId("paste-confirm").click();
+  await page.locator('[data-testid="paste-panel"][data-phase="applied"]').waitFor({ timeout: 30_000 });
+  await page.getByTestId("paste-cancel").click();
+  await page.getByTestId("paste-panel").waitFor({ state: "hidden", timeout: 30_000 });
+  const repasted = await readJsonValue(8);
+  recorder.check("pasting again created one new commit after undo",
+    repasted.snapshot.dataRevision === undone.snapshot.dataRevision + 1
+      && canonicalJsonText(repasted.rows[0][jsonField]) === canonicalJsonText(pasted.rows[0][jsonField]));
 
   const expectedImportedValue = {
     nested: { value: 9, label: "import" },

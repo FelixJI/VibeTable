@@ -14,6 +14,8 @@ import (
 	"github.com/vibetable/vibetable/sidecar/internal/importvalue"
 	"github.com/vibetable/vibetable/sidecar/internal/mutation"
 	"github.com/vibetable/vibetable/sidecar/internal/productrpc"
+	"github.com/vibetable/vibetable/sidecar/internal/query"
+	v2 "github.com/vibetable/vibetable/sidecar/internal/schema/v2"
 )
 
 func (owner *pasteOwner) preview(ctx context.Context, p pastePreviewParams) (pastePlan, error) {
@@ -69,6 +71,12 @@ func (owner *pasteOwner) preview(ctx context.Context, p pastePreviewParams) (pas
 	rawRows := make([]map[string]any, 0, len(p.Cells))
 	coordinates := make([]map[string][2]int, 0, len(p.Cells))
 	guards := map[string]string{}
+	fields := map[string]v2.FieldDefinition{}
+	for _, field := range table.Snapshot.Fields {
+		fields[field.Identity.PhysicalName] = field
+	}
+	haveOriginals := true
+	var originals []map[string]any
 	for offset, cells := range p.Cells {
 		index := start + offset
 		row := pasteRow{Kind: "skip", Changes: map[string]map[string]any{}, Diagnostics: []pasteDiagnostic{}}
@@ -76,14 +84,16 @@ func (owner *pasteOwner) preview(ctx context.Context, p pastePreviewParams) (pas
 		if index < len(keys) {
 			row.Kind = "update"
 			row.TargetRowKey = keys[index]
-			records, readErr := owner.rows.ReadRows(ctx, p.Collection, []string{pasteKey(row.TargetRowKey)})
-			if readErr != nil {
-				return result, publicMutationProductError(readErr)
+			// Read just the pasted span, in selection order. Keep at most one
+			// batch of full records alive while accumulating the cell preview.
+			if len(originals) == 0 {
+				end := min(len(keys), start+len(p.Cells), index+query.MaxRowsPerRead)
+				originals, err = owner.pasteOriginals(ctx, p.Collection, keys[index:end])
+				if err != nil {
+					return result, err
+				}
 			}
-			if len(records) != 1 || pasteKey(records[0]["id"]) != pasteKey(row.TargetRowKey) {
-				return result, pasteError("paste_row_not_found", "selected paste row no longer exists", nil)
-			}
-			current = records[0]
+			current, originals = originals[0], originals[1:]
 			if guard, valid := current["__vibetableDigest"].(string); valid && guard != "" {
 				row.ExpectedDateUpdated = &guard
 				guards[pasteKey(row.TargetRowKey)] = guard
@@ -120,9 +130,20 @@ func (owner *pasteOwner) preview(ctx context.Context, p pastePreviewParams) (pas
 				row.Diagnostics = append(row.Diagnostics, diagnostic)
 				continue
 			}
-			before := current[column]
+			before, exists := current[column]
+			if row.Kind == "update" {
+				if !exists {
+					haveOriginals = false
+				} else if value, originalErr := pasteOriginal(ctx, fields[column], before); originalErr != nil {
+					haveOriginals = false
+				} else {
+					before = value
+				}
+			}
 			after := any(cell.RawValue)
-			if reflect.DeepEqual(before, after) {
+			// The raw text "false" can mean a JSON boolean even when the old
+			// product value is a string. Compare JSON only after parsing it.
+			if fields[column].LogicalType != v2.LogicalJSON && reflect.DeepEqual(before, after) {
 				continue
 			}
 			row.Changes[column] = map[string]any{"before": before, "after": after}
@@ -163,6 +184,9 @@ func (owner *pasteOwner) preview(ctx context.Context, p pastePreviewParams) (pas
 			for field, value := range normalized.Values {
 				if change, has := row.Changes[field]; has {
 					change["after"] = value
+					if fields[field].LogicalType == v2.LogicalJSON {
+						includeExactPasteText(change)
+					}
 					if row.Kind == "update" {
 						same, compareErr := pasteJSONEquivalent(change["before"], value)
 						if compareErr != nil {
@@ -219,18 +243,45 @@ func (owner *pasteOwner) preview(ctx context.Context, p pastePreviewParams) (pas
 			}
 		}
 	}
+	var inverse []mutation.Operation
+	if haveOriginals && !pasteHasErrors(rows) {
+		inverse, err = owner.prepareInverse(ctx, table, rows, guards)
+		if err != nil {
+			return result, publicMutationProductError(err)
+		}
+	}
 	token, err := pasteToken()
 	if err != nil {
 		return result, err
 	}
 	expires := owner.now().Add(pasteTTL)
 	owner.mu.Lock()
-	owner.plans[token] = &pasteStoredPlan{collection: p.Collection, schemaRevision: revision, workspaceID: owner.workspaceID, userID: "local-user", expiresAt: expires, rows: rows, rawRows: rawRows, guards: guards}
+	owner.storePlan(token, &pasteStoredPlan{inverse: inverse, collection: p.Collection, schemaRevision: revision, workspaceID: owner.workspaceID, userID: "local-user", expiresAt: expires, rows: rows, rawRows: rawRows, guards: guards})
 	owner.mu.Unlock()
 	result = pastePlan{Collection: p.Collection, SchemaRevision: revision, CapabilityHash: revision, Summary: pasteSummary(rows), Rows: rows, Diagnostics: []pasteDiagnostic{}, Overflow: false}
+	result.CanUndo = len(inverse) > 0
 	result.Token.Token = token
 	result.Token.ExpiresAt = float64(expires.UnixNano()) / 1e9
 	return result, nil
+}
+
+func (owner *pasteOwner) pasteOriginals(ctx context.Context, table string, keys []any) ([]map[string]any, error) {
+	ids := make([]string, len(keys))
+	for i, key := range keys {
+		ids[i] = pasteKey(key)
+	}
+	rows, err := owner.rows.ReadRows(ctx, table, ids)
+	if err != nil {
+		return nil, publicMutationProductError(err)
+	}
+	// Missing rows are omitted by the query port. Never shift the remaining
+	// originals or their write guards onto different records.
+	for i, id := range ids {
+		if len(rows) != len(ids) || pasteKey(rows[i]["id"]) != id {
+			return nil, pasteError("paste_row_not_found", "selected paste row no longer exists", nil)
+		}
+	}
+	return rows, nil
 }
 
 func pasteHasErrors(rows []pasteRow) bool {
@@ -332,10 +383,21 @@ func (owner *pasteOwner) apply(ctx context.Context, p pasteApplyParams) (pasteAp
 			}
 		}
 	}
-	operations := pasteOperations(stored.rows, stored.rawRows, stored.guards)
+	operations := stored.inverse
+	if stored.undoOrigins != nil {
+		for _, op := range operations {
+			for name := range op.Values {
+				if !allowed[name] {
+					return result, pasteError("schema_mismatch", "field policy changed since the plan was prepared", nil)
+				}
+			}
+		}
+	} else {
+		operations = pasteOperations(stored.rows, stored.rawRows, stored.guards)
+	}
 	if len(operations) == 0 {
 		result.Outcome = "committed"
-		stored.consumed = true
+		stored.consume()
 		return result, nil
 	}
 	var receipt mutation.Receipt
@@ -408,8 +470,31 @@ func (owner *pasteOwner) apply(ctx context.Context, p pasteApplyParams) (pasteAp
 		}
 	}
 	result.Outcome = "committed"
-	stored.consumed = true
+	result.DataRevision = pasteDataRevision(receipt)
+	if result.DataRevision != nil {
+		result.Undo = owner.finishPasteHistory(stored, receipt, table)
+	}
+	stored.consume()
 	return result, nil
+}
+
+// WebView parses JSON numbers as doubles. Supply display text only where a
+// numeric round trip would change the document. The write never reads it.
+func includeExactPasteText(change map[string]any) {
+	for _, side := range []string{"before", "after"} {
+		raw, err := json.Marshal(change[side])
+		if err != nil {
+			continue // The regular plan serializer reports unsupported values.
+		}
+		var displayed any
+		if json.Unmarshal(raw, &displayed) == nil {
+			rounded, err := json.Marshal(displayed)
+			if err == nil && bytes.Equal(raw, rounded) {
+				continue
+			}
+		}
+		change[side+"Text"] = string(raw)
+	}
 }
 
 func pasteJSONEquivalent(left, right any) (bool, error) {

@@ -17,6 +17,7 @@ import (
 
 	"github.com/vibetable/vibetable/sidecar/internal/contracts/productcapabilities"
 	"github.com/vibetable/vibetable/sidecar/internal/importvalue"
+	"github.com/vibetable/vibetable/sidecar/internal/mutation"
 	"github.com/vibetable/vibetable/sidecar/internal/productrpc"
 	v2 "github.com/vibetable/vibetable/sidecar/internal/schema/v2"
 	"github.com/vibetable/vibetable/sidecar/internal/schemaerror"
@@ -85,6 +86,7 @@ type pastePlan struct {
 		Consumed  bool    `json:"consumed"`
 	} `json:"token"`
 	Overflow bool `json:"overflow"`
+	CanUndo  bool `json:"canUndo"`
 }
 
 type pasteConflict struct {
@@ -93,14 +95,22 @@ type pasteConflict struct {
 	ExpectedDateUpdated *string        `json:"expectedDateUpdated"`
 }
 
+type pasteUndoTicket struct {
+	Token          string  `json:"token"`
+	SchemaRevision string  `json:"schemaRevision"`
+	ExpiresAt      float64 `json:"expiresAt"`
+}
+
 type pasteApplyResult struct {
-	Collection     string          `json:"collection"`
-	Outcome        string          `json:"outcome"`
-	CreatedRowKeys []any           `json:"createdRowKeys"`
-	UpdatedRowKeys []any           `json:"updatedRowKeys"`
-	SkippedRowKeys []any           `json:"skippedRowKeys"`
-	Conflicts      []pasteConflict `json:"conflicts"`
-	RequestID      string          `json:"requestId"`
+	Collection     string           `json:"collection"`
+	Outcome        string           `json:"outcome"`
+	CreatedRowKeys []any            `json:"createdRowKeys"`
+	UpdatedRowKeys []any            `json:"updatedRowKeys"`
+	SkippedRowKeys []any            `json:"skippedRowKeys"`
+	Conflicts      []pasteConflict  `json:"conflicts"`
+	RequestID      string           `json:"requestId"`
+	DataRevision   *int64           `json:"dataRevision"`
+	Undo           *pasteUndoTicket `json:"undo"`
 }
 
 type pasteStoredPlan struct {
@@ -115,6 +125,10 @@ type pasteStoredPlan struct {
 	consumed          bool
 	idempotencyKey    string
 	mutationRequestID string
+	// Forward plans hold the candidate inverse until the commit supplies row guards.
+	inverse []mutation.Operation
+	// Present only on an issued undo ticket, in inverse operation order.
+	undoOrigins []pasteUndoOrigin
 }
 
 type pasteSchemaPort func(context.Context, string) (schemaexecution.Table, error)

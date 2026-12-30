@@ -29,6 +29,10 @@ import type {
 } from "@/contracts";
 import { t } from "@/i18n";
 
+function rows(count: number) {
+  return { rows: count, unit: t(count === 1 ? "paste.row.one" : "paste.row.many") };
+}
+
 /**
  * One-line preview summary derived from {@link PasteSummary}, e.g.
  * "将写入 12 行". Uses `updateRows + insertRows` (the rows that will actually
@@ -45,11 +49,11 @@ export function summaryLine(plan: PastePlan | null): string {
   if (!plan) return "";
   const s = plan.summary;
   const written = s.updateRows + s.insertRows;
-  const parts: string[] = [t("paste.summary.will", { rows: written })];
-  if (s.skipRows > 0) parts.push(t("paste.summary.skip", { rows: s.skipRows }));
-  if (s.errorCount > 0) parts.push(t("paste.summary.errors", { count: s.errorCount }));
+  const parts: string[] = [t("paste.summary.will", rows(written))];
+  if (s.skipRows > 0) parts.push(t("paste.summary.skip", rows(s.skipRows)));
+  if (s.errorCount > 0) parts.push(t(s.errorCount === 1 ? "paste.summary.error" : "paste.summary.errors", { count: s.errorCount }));
   else if (s.warningCount > 0)
-    parts.push(t("paste.summary.warnings", { count: s.warningCount }));
+    parts.push(t(s.warningCount === 1 ? "paste.summary.warning" : "paste.summary.warnings", { count: s.warningCount }));
   return parts.join(t("paste.summary.join"));
 }
 
@@ -63,24 +67,26 @@ export function summaryLine(plan: PastePlan | null): string {
  */
 export function outcomeLine(result: ApplyPasteResult | null): string {
   if (!result) return "";
+  if (result.outcome === "conflict") return t("paste.outcome.conflict");
   const parts: string[] = [];
   if (result.createdRowKeys.length) {
     parts.push(
-      t("paste.outcome.created", { rows: result.createdRowKeys.length }),
+      t("paste.outcome.created", rows(result.createdRowKeys.length)),
     );
   }
   if (result.updatedRowKeys.length) {
     parts.push(
-      t("paste.outcome.updated", { rows: result.updatedRowKeys.length }),
+      t("paste.outcome.updated", rows(result.updatedRowKeys.length)),
     );
   }
   if (result.skippedRowKeys.length) {
     parts.push(
-      t("paste.outcome.skipped", { rows: result.skippedRowKeys.length }),
+      t("paste.outcome.skipped", rows(result.skippedRowKeys.length)),
     );
   }
   if (!parts.length) return t("paste.outcome.none");
-  return t("paste.outcome.prefix") + parts.join(t("paste.outcome.join"));
+  const line = t("paste.outcome.prefix") + parts.join(t("paste.outcome.join"));
+  return line[0]!.toUpperCase() + line.slice(1);
 }
 
 /**

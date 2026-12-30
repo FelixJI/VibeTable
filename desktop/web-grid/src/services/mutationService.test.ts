@@ -1253,7 +1253,10 @@ describe("paste request ownership", () => {
     s.reply(s.posted.at(-1)!, "table.pastePreviewReady", { collection: "u", token: { token: input.token, expiresAt: 100, consumed: false }, overflow: false }); await flush();
     s.paste.apply(input); const apply = s.posted.at(-1)!;
     const conflict = async () => {
-      s.reply(apply, "table.pasteApplied", pasteResult({ outcome: "conflict", createdRowKeys: [], updatedRowKeys: [], conflicts: [{ rowKey: 1, currentValue: { name: "old" } }] })); await flush();
+      s.reply(apply, "table.pasteApplied", pasteResult({
+        outcome: "conflict", requestId: input.idempotencyKey, createdRowKeys: [], updatedRowKeys: [],
+        conflicts: [{ rowKey: 1, currentValue: { name: "old" } }],
+      })); await flush();
     };
     const finishUndo = async () => { s.reply(inverse, "table.editCommitted", edit("old", 1, "name", 3)); await undo; };
     if (order === "conflict-first") { await conflict(); await finishUndo(); }
@@ -1292,17 +1295,305 @@ describe("paste request ownership", () => {
     const requests = s.posted.length; await s.service.performRedo(); expect(s.posted).toHaveLength(requests);
   });
 
-  it("review15 committed paste without a revision retires overlapping redo and keeps other undo entries", async () => {
+  function pastedUpdates(updatedRowKeys: number[] = [1, 2]): ApplyPasteResult {
+    return pasteResult({
+      createdRowKeys: [], updatedRowKeys, requestId: input.idempotencyKey, dataRevision: 5,
+      undo: { token: "inverse", schemaRevision: "sr", expiresAt: Date.now() / 1000 + 600 },
+    });
+  }
+
+  function updatePlan(): PastePlan {
+    return {
+      collection: input.collection, schemaRevision: "sr", capabilityHash: "sr", canUndo: true,
+      token: { token: input.token, expiresAt: Date.now() / 1000 + 300, consumed: false },
+      summary: { updateRows: 2, insertRows: 0, skipRows: 0, errorCount: 0, warningCount: 0 },
+      diagnostics: [], overflow: false,
+      rows: [1, 2].map(targetRowKey => ({
+        kind: "update", targetRowKey, changes: { name: { before: "old", after: "new" } }, diagnostics: [],
+      })),
+    };
+  }
+
+  it.each(["refresh", "schema", "token", "table"])(
+    "does not dispatch an undoable paste with an unbound preview (%s)", async reason => {
+      const s = pasteSetup(); await seed(s);
+      if (reason === "refresh") s.table.reset({ preserveEditSchema: true });
+      const plan = updatePlan();
+      s.store.setPlan({
+        ...plan, schemaRevision: reason === "schema" ? "old-schema" : plan.schemaRevision,
+        collection: reason === "table" ? "other" : plan.collection,
+      });
+      const count = s.posted.length;
+      s.paste.apply({ ...input, token: reason === "token" ? "previous" : input.token });
+      expect(s.posted).toHaveLength(count);
+      expect(s.store.error).toContain("重新预览");
+      expect(s.history.writeUncertain).toBe(false);
+      expect(s.history.canUndo).toBe(true);
+    },
+  );
+
+  it.each(["incomplete", "contradictory"])(
+    "requires a coherent authoritative result for a confirmed update (%s)", async reason => {
+      const s = pasteSetup(); await seed(s);
+      s.store.setPlan(updatePlan());
+      s.paste.apply(input);
+      const receipt = reason === "incomplete" ? pastedUpdates([1]) : {
+        ...pastedUpdates(), outcome: "conflict", conflicts: [{ rowKey: 2, currentValue: {} }],
+      };
+      s.reply(s.posted.at(-1)!, "table.pasteApplied", receipt); await flush();
+      expect(s.history.writeUncertain).toBe(true);
+      expect(s.applied).not.toHaveBeenCalled();
+      expect(s.history.canUndo).toBe(false);
+    },
+  );
+
+  it("does not mistake a conflict for another request for a confirmed rejection", async () => {
+    const s = pasteSetup(); await seed(s);
+    s.store.setPlan(updatePlan());
+    s.paste.apply(input);
+    s.reply(s.posted.at(-1)!, "table.pasteApplied", pasteResult({
+      requestId: "different-apply", outcome: "conflict", createdRowKeys: [],
+      conflicts: [{ rowKey: 2, currentValue: {} }],
+    }));
+    await flush();
+    expect(s.history.writeUncertain).toBe(true);
+    expect(s.store.error).toContain("核实");
+  });
+
+  it("does not mark an undo as rejected if its conflict also carries a committed revision", async () => {
+    const s = pasteSetup();
+    s.paste.apply(input);
+    s.reply(s.posted.at(-1)!, "table.pasteApplied", pastedUpdates()); await flush();
+    const undo = s.service.performUndo(); await flush();
+    const inverse = s.posted.at(-1)!;
+    s.reply(inverse, "table.pasteApplied", pasteResult({
+      outcome: "conflict", requestId: String(inverse.payload.idempotencyKey), createdRowKeys: [],
+      conflicts: [{ rowKey: 1, currentValue: {} }], dataRevision: 6,
+    }));
+    await undo;
+    expect(s.history.writeUncertain).toBe(true);
+    expect(s.history.canUndo).toBe(false);
+    expect(s.rejected).toHaveBeenCalledWith(expect.objectContaining({
+      kind: "unknown", message: expect.stringContaining("核实"),
+    }));
+  });
+
+  it("treats a conflict that also reports created rows as uncertain", async () => {
+    const s = pasteSetup(); await seed(s);
+    s.paste.apply(input);
+    s.reply(s.posted.at(-1)!, "table.pasteApplied", pasteResult({ outcome: "conflict", createdRowKeys: [10] }));
+    await flush();
+    expect(s.applied).not.toHaveBeenCalled();
+    expect(s.history.writeUncertain).toBe(true);
+    expect(s.history.canUndo).toBe(false);
+    expect(s.store.error).toContain("核实");
+  });
+
+  it("undo sends a separate guarded plan once for an entire update, then exposes no redo", async () => {
+    const s = pasteSetup();
+    s.store.setPlan(updatePlan());
+    s.paste.apply(input);
+    s.reply(s.posted.at(-1)!, "table.pasteApplied", pastedUpdates()); await flush();
+    expect(s.history.undoStack.map(item => item.dataRevision)).toEqual([5]);
+    const requestCount = s.posted.length;
+    const undo = s.service.performUndo(); await flush();
+    const inverse = s.posted.at(-1)!;
+    expect(inverse.type).toBe("table.applyPasteRequested");
+    expect(inverse.payload).toEqual({ collection: "u", token: "inverse", idempotencyKey: expect.any(String) });
+    expect(inverse.payload.idempotencyKey).not.toBe(input.idempotencyKey);
+    await s.service.performUndo();
+    expect(s.posted).toHaveLength(requestCount + 1);
+    s.reply(inverse, "table.pasteApplied", pasteResult({
+      createdRowKeys: [], updatedRowKeys: [1, 2], dataRevision: 6, requestId: String(inverse.payload.idempotencyKey),
+    }));
+    await undo;
+    expect(s.history.lastError).toBeNull();
+    expect(s.history.canUndo).toBe(false);
+    expect(s.history.canRedo).toBe(false);
+    expect(s.history.writeUncertain).toBe(false);
+    expect(s.applied).toHaveBeenCalledOnce();
+  });
+
+  it("retains the original database session while a data-only refresh withholds the table revision", async () => {
+    const s = pasteSetup();
+    s.paste.apply(input);
+    s.table.reset({ preserveEditSchema: true });
+    s.reply(s.posted.at(-1)!, "table.pasteApplied", pastedUpdates()); await flush();
+    expect(s.history.canUndo).toBe(true);
+    const undo = s.service.performUndo(); await flush();
+    expect(s.posted).toHaveLength(1);
+    s.table.appendPage({ table: "u", columns: [], rows: [], offset: 0, limit: 2, totalRows: 0,
+      mode: "remote", revision: revision(5) });
+    await vi.waitFor(() => expect(s.posted.at(-1)?.payload.token).toBe("inverse"));
+    const inverse = s.posted.at(-1)!;
+    s.reply(inverse, "table.pasteApplied", pasteResult({
+      createdRowKeys: [], updatedRowKeys: [1, 2], dataRevision: 6, requestId: String(inverse.payload.idempotencyKey),
+    }));
+    await undo;
+    expect(s.history.lastError).toBeNull();
+    expect(s.history.canUndo).toBe(false);
+  });
+
+  it("a retired history cannot advertise a late ticket as undoable", async () => {
+    const s = pasteSetup();
+    s.paste.apply(input);
+    s.history.clear();
+    s.reply(s.posted.at(-1)!, "table.pasteApplied", pastedUpdates()); await flush();
+    expect(s.history.canUndo).toBe(false);
+    expect(s.store.result?.updatedRowKeys).toEqual([1, 2]);
+    expect(s.store.result?.undo).toBeNull();
+  });
+
+  it.each([
+    ["mutation_validation", "paste_token_unknown", "记录历史"],
+    ["mutation_validation", "paste_token_invalid", "记录历史"],
+    ["mutation_validation", "paste_token_expired", "过期"],
+    ["schema_mismatch", "schema_mismatch", "表结构"],
+  ])("a definitively refused undo (%s/%s) cannot retry or skip the batch", async (kind, code, hint) => {
+    const s = pasteSetup(); await seed(s);
+    s.paste.apply(input);
+    s.reply(s.posted.at(-1)!, "table.pasteApplied", pastedUpdates()); await flush();
+    const undo = s.service.performUndo(); await flush();
+    const inverse = s.posted.at(-1)!;
+    expect(inverse.payload.token).toBe("inverse");
+    s.reply(inverse, "table.editRejected", {
+      kind, code, notSubmitted: true, operation: "applyPaste", message: "refused plan",
+    });
+    await undo;
+    expect(s.history.canUndo).toBe(false);
+    expect(s.history.lastError).toContain(hint);
+    expect(s.rejected).not.toHaveBeenCalled();
+    expect(s.history.writeUncertain).toBe(false);
+    expect(s.history.undoStack.map(entry => entry.kind)).toEqual(["updateCell", "applyPaste"]);
+    await s.service.performUndo();
+    expect(s.posted).toHaveLength(3);
+  });
+
+  it("a temporarily unavailable backend leaves the unsent paste undo retryable", async () => {
+    const s = pasteSetup();
+    s.paste.apply(input);
+    s.reply(s.posted.at(-1)!, "table.pasteApplied", pastedUpdates()); await flush();
+    const undo = s.service.performUndo(); await flush();
+    const inverse = s.posted.at(-1)!;
+    s.reply(inverse, "table.editRejected", {
+      kind: "backend_unavailable", notSubmitted: true, operation: "applyPaste", message: "offline",
+    });
+    await undo;
+    expect(s.history.canUndo).toBe(true);
+    expect(s.history.writeUncertain).toBe(false);
+    const retry = s.service.performUndo(); await flush();
+    expect(s.posted).toHaveLength(3);
+    expect(s.posted.at(-1)!.payload).toEqual(inverse.payload);
+    s.reply(s.posted.at(-1)!, "table.pasteApplied", pasteResult({
+      createdRowKeys: [], updatedRowKeys: [1, 2], dataRevision: 6, requestId: String(inverse.payload.idempotencyKey),
+    }));
+    await retry;
+    expect(s.history.undoStackSize).toBe(0);
+    expect(s.history.lastError).toBeNull();
+  });
+
+  it("a conflicting undo keeps the batch ahead of earlier edits and never retries with refreshed guards", async () => {
+    const s = pasteSetup(); await seed(s);
+    s.paste.apply(input);
+    s.reply(s.posted.at(-1)!, "table.pasteApplied", pastedUpdates()); await flush();
+    const undo = s.service.performUndo(); await flush();
+    const inverse = s.posted.at(-1)!;
+    expect(inverse.payload.token).toBe("inverse");
+    s.reply(inverse, "table.pasteApplied", pasteResult({
+      outcome: "conflict", createdRowKeys: [], requestId: String(inverse.payload.idempotencyKey),
+      conflicts: [{ rowKey: 2, currentValue: { name: "other" } }],
+    }));
+    await undo;
+    expect(s.history.lastError).toContain("整批");
+    expect(s.history.undoStack.map(entry => entry.kind)).toEqual(["updateCell", "applyPaste"]);
+    expect(s.history.canUndo).toBe(false);
+    await s.service.performUndo();
+    expect(s.history.writeUncertain).toBe(false);
+    expect(s.posted).toHaveLength(3);
+    expect(s.history.canRedo).toBe(false);
+  });
+
+  it.each(["pending", "wrong row", "wrong action", "empty", "stale revision", "transport"])(
+    "an uncertain undo receipt (%s) blocks earlier entries and additional writes until readback", async mode => {
+      const s = pasteSetup(); await seed(s);
+      s.paste.apply(input);
+      s.reply(s.posted.at(-1)!, "table.pasteApplied", pastedUpdates()); await flush();
+      const undo = s.service.performUndo(); await flush();
+      const inverse = s.posted.at(-1)!;
+      expect(inverse.payload.token).toBe("inverse");
+      if (mode === "transport") s.reply(inverse, "operation.failed", { message: "lost receipt" });
+      else s.reply(inverse, "table.pasteApplied", pasteResult({
+        createdRowKeys: [], updatedRowKeys: mode === "wrong row" ? [1, 3] : mode === "empty" ? [] : [1, 2],
+        outcome: mode === "pending" ? "pending" : "committed",
+        requestId: mode === "wrong action" ? input.idempotencyKey : String(inverse.payload.idempotencyKey),
+        dataRevision: mode === "stale revision" ? 5 : 6,
+      }));
+      await undo;
+      expect(s.history.writeUncertain).toBe(true);
+      expect(s.history.canUndo).toBe(false);
+      expect(s.history.canRedo).toBe(false);
+      const before = s.posted.length;
+      await s.service.performUndo(); s.paste.apply(input); await flush();
+      expect(s.posted).toHaveLength(before);
+      expect(s.store.error).toContain("核实");
+    },
+  );
+
+  it.each(["expired", "schema", "missing", "same token", "mixed"])(
+    "an unusable update undo (%s) never partially deletes rows or crosses into earlier history", async mode => {
+      const s = pasteSetup(); await seed(s);
+      s.paste.apply(input);
+      const good = pastedUpdates();
+      s.reply(s.posted.at(-1)!, "table.pasteApplied", {
+        ...good,
+        createdRowKeys: mode === "mixed" ? [3] : [],
+        undo: mode === "missing" ? null : {
+          ...good.undo, expiresAt: mode === "expired" ? 1 : good.undo!.expiresAt,
+          token: mode === "same token" ? input.token : good.undo!.token,
+        },
+      }); await flush();
+      if (mode === "schema") s.table.setEditSchema(s.table.editSchema!, revision(6, "new-schema"));
+      const count = s.posted.length;
+      const attempt = s.service.performUndo(); await flush();
+      expect(s.posted).toHaveLength(count);
+      await attempt;
+      expect(s.history.lastError ?? s.store.error).toBeTruthy();
+      expect(s.history.canRedo).toBe(false);
+    },
+  );
+
+  it("switching tables retires a sent undo against its own authority", async () => {
+    const s = pasteSetup();
+    s.paste.apply(input);
+    s.reply(s.posted.at(-1)!, "table.pasteApplied", pastedUpdates()); await flush();
+    const undo = s.service.performUndo(); await flush();
+    const inverse = s.posted.at(-1)!;
+    expect(inverse.payload.token).toBe("inverse");
+    s.ws.selectTable("other"); await undo;
+    expect(s.history.writeUncertain).toBe(false);
+    s.ws.selectTable("u");
+    expect(s.history.writeUncertain).toBe(true);
+    expect(s.history.undoStackSize).toBe(0);
+  });
+
+  it("review15 paste retires overlapping earlier redo and a real undo keeps older entries accessible", async () => {
     const s = pasteSetup(); await seed(s);
     s.service.updateCell(2, "name", "two", "changed"); s.reply(s.posted.at(-1)!, "table.editCommitted", edit("changed", 2, "name", 3)); await flush();
     s.paste.apply(input); const apply = s.posted.at(-1)!;
     const undo = s.service.performUndo(); await flush(); s.reply(s.posted.at(-1)!, "table.editCommitted", edit("two", 2, "name", 4)); await undo;
     expect(s.history.canRedo).toBe(false);
-    s.reply(apply, "table.pasteApplied", pasteResult({ createdRowKeys: [], updatedRowKeys: [2] })); await flush();
+    s.reply(apply, "table.pasteApplied", pastedUpdates([2])); await flush();
     expect(s.history.redoStack).toHaveLength(0); expect(s.history.undoStackSize).toBe(2); expect(s.history.writeUncertain).toBe(false);
-    await s.service.performUndo(); // Paste only updates existing rows, so its established undo adds no redo.
+    const restore = s.service.performUndo(); await flush();
+    const inverse = s.posted.at(-1)!;
+    expect(inverse.payload.token).toBe("inverse");
+    s.reply(inverse, "table.pasteApplied", pasteResult({
+      createdRowKeys: [], updatedRowKeys: [2], dataRevision: 6, requestId: String(inverse.payload.idempotencyKey),
+    }));
+    await restore;
+    expect(s.history.canRedo).toBe(false);
     const laterUndo = s.service.performUndo(); await flush();
-    s.reply(s.posted.at(-1)!, "table.editCommitted", edit("old", 1, "name", 5)); await laterUndo;
+    s.reply(s.posted.at(-1)!, "table.editCommitted", edit("old", 1, "name", 7)); await laterUndo;
     expect(s.history.canRedo).toBe(true);
   });
   it("review10 notSent paste remains definitely unsent even if history clears synchronously", async () => {
@@ -1418,7 +1709,10 @@ describe("paste request ownership", () => {
 
   it.each(["conflict", "pending"] as const)("does not manufacture committed history for a %s paste", async (outcome) => {
     const s = pasteSetup(); s.paste.apply(input);
-    s.reply(s.posted.at(-1)!, "table.pasteApplied", pasteResult({ outcome })); await flush();
+    s.reply(s.posted.at(-1)!, "table.pasteApplied", pasteResult({
+      outcome, createdRowKeys: [], requestId: input.idempotencyKey,
+      conflicts: outcome === "conflict" ? [{ rowKey: 1, currentValue: {} }] : [],
+    })); await flush();
     expect(s.applied).not.toHaveBeenCalled(); expect(s.history.canUndo).toBe(false);
     if (outcome === "pending") expect(s.store.error).toContain("核实");
     else expect(s.store.result?.outcome).toBe("conflict");

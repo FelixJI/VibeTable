@@ -4,6 +4,7 @@ import { createPinia, setActivePinia } from "pinia";
 
 import PastePanel from "./PastePanel.vue";
 import { usePasteStore } from "@/stores/pasteStore";
+import { useTableStore } from "@/stores/tableStore";
 import { useUiStore } from "@/stores/uiStore";
 import type { PastePlan } from "@/contracts";
 
@@ -148,6 +149,106 @@ describe("PastePanel", () => {
     ui.openPastePanel();
     await openPanel();
     expect(bodyEl("paste-confirm").attributes("disabled")).toBeUndefined();
+  });
+
+  it("shows target headings and exact values without flattening blanks or rounding JSON", async () => {
+    useTableStore().appendPage({
+      table: "u", columns: [
+        { name: "code", title: "合同编号", dataType: "text", editable: true, nullable: true },
+        { name: "meta", title: "清单", dataType: "json", editable: true, nullable: true },
+      ], rows: [], offset: 0, limit: 20, totalRows: 0, mode: "remote",
+    });
+    usePasteStore().setPlan(makePlan({
+      summary: { updateRows: 2, insertRows: 0, skipRows: 1, errorCount: 0, warningCount: 0 },
+      canUndo: true,
+      rows: [
+        { kind: "update", targetRowKey: "r-1", diagnostics: [], changes: {
+          meta: { before: { id: 0 }, after: true, beforeText: '{"id":9007199254740993}' },
+          code: { before: "  ht-001  ", after: "HT-001" },
+        } },
+        { kind: "update", targetRowKey: "r-2", diagnostics: [], changes: { code: { before: null, after: "" } } },
+        { kind: "update", targetRowKey: "r-3", diagnostics: [], changes: {} },
+      ],
+    }));
+    useUiStore().openPastePanel();
+    const wrapper = await openPanel();
+    const changes = bodyEl("paste-changes").element;
+    const headings = Array.from(changes.querySelectorAll('th[scope="row"] strong'), item => item.textContent);
+    expect(headings).toEqual(["合同编号", "清单", "合同编号"]);
+    const review = changes.textContent;
+    for (const value of ["合同编号", "清单", "r-1", "r-2", "r-3", '"  ht-001  "', '"HT-001"',
+      "空值", "空字符串", "未变化", '{"id":9007199254740993}', "true"]) {
+      expect(review).toContain(value);
+    }
+    expect(bodyEl("paste-undo-hint").text()).toContain("整批撤销");
+    await bodyEl("paste-cancel").trigger("click");
+    expect(wrapper.emitted("confirm")).toBeUndefined();
+    wrapper.unmount();
+  });
+
+  it("pages long reviews and resets to the first change for a new plan", async () => {
+    const paste = usePasteStore();
+    const rows: PastePlan["rows"] = Array.from({ length: 26 }, (_, index) => ({
+      kind: "update", targetRowKey: `record-${index}`, diagnostics: [],
+      changes: { code: { before: index, after: index + 1 } },
+    }));
+    paste.setPlan(makePlan({
+      rows, canUndo: false,
+      summary: { updateRows: rows.length, insertRows: 0, skipRows: 0, errorCount: 0, warningCount: 0 },
+    }));
+    useUiStore().openPastePanel();
+    // The transition stub wraps the modal card and breaks Naive UI's focus trap.
+    const wrapper = mount(PastePanel, { attachTo: document.body, global: { stubs: { transition: false } } });
+    await flushPromises();
+    expect(bodyEl("paste-changes").text()).toContain("record-0");
+    expect(bodyEl("paste-changes").text()).not.toContain("record-25");
+    expect(bodyEl("paste-undo-hint").text()).toContain("无法");
+    const viewport = bodyEl("paste-changes").element.closest<HTMLElement>('[role="region"]')!;
+    viewport.scrollTop = 180;
+    const next = bodyEl("paste-next").element as HTMLElement;
+    next.focus();
+    expect(document.activeElement).toBe(next);
+    await bodyEl("paste-next").trigger("click");
+    expect(bodyEl("paste-changes").text()).toContain("record-25");
+    expect(document.activeElement).toBe(viewport);
+    expect(viewport.scrollTop).toBe(0);
+    viewport.scrollTop = 120;
+    (bodyEl("paste-previous").element as HTMLElement).focus();
+    await bodyEl("paste-previous").trigger("click");
+    expect(bodyEl("paste-changes").text()).toContain("record-0");
+    expect(document.activeElement).toBe(viewport);
+    expect(viewport.scrollTop).toBe(0);
+    await bodyEl("paste-next").trigger("click");
+    const cancel = bodyEl("paste-cancel").element as HTMLElement;
+    cancel.focus();
+    paste.setPlan(makePlan({ rows: rows.slice(0, 1) }));
+    await flushPromises();
+    expect(bodyEl("paste-changes").text()).toContain("record-0");
+    expect(bodyFind("paste-next")).toBeNull();
+    expect(document.activeElement).toBe(cancel);
+    wrapper.unmount();
+  });
+
+  it("distinguishes a rejected batch from a successful no-op or a committed batch with undo", async () => {
+    const paste = usePasteStore();
+    useUiStore().openPastePanel();
+    const wrapper = await openPanel();
+    const result = {
+      collection: "u", requestId: "test", createdRowKeys: [], updatedRowKeys: [], skippedRowKeys: [],
+    };
+    paste.setResult({ ...result, outcome: "conflict", conflicts: [{ rowKey: "r", currentValue: {} }] });
+    await flushPromises();
+    expect(bodyEl("paste-summary").text()).toContain("冲突");
+    expect(bodyFind("paste-undo-hint")).toBeNull();
+    paste.setResult({
+      ...result, outcome: "committed", updatedRowKeys: ["r"], conflicts: [], dataRevision: 2,
+      undo: { token: "independent", expiresAt: Date.now() / 1000 + 3600, schemaRevision: "schema" },
+    });
+    await flushPromises();
+    expect(bodyEl("paste-undo-hint").text()).toContain("Ctrl+Z");
+    expect(bodyEl("paste-cancel").text()).toBe("完成");
+    expect(bodyFind("paste-confirm")).toBeNull();
+    wrapper.unmount();
   });
 
   it("requires acknowledgement when the preview contains a warning", async () => {

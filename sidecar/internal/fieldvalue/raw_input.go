@@ -95,6 +95,15 @@ func normalizeRawValue(definition v2.FieldDefinition, raw any) (any, error) {
 			return nil, nil
 		}
 		if text, ok := raw.(string); ok {
+			if definition.LogicalType == v2.LogicalJSON {
+				// Reject trailing input as well as malformed values. The normal
+				// typed JSON write path retains exact numbers via UseNumber.
+				decoded, err := clone(json.RawMessage(text))
+				if err != nil {
+					return nil, fmt.Errorf("invalid JSON value")
+				}
+				return decoded, nil
+			}
 			var decoded any
 			if err := json.Unmarshal([]byte(text), &decoded); err != nil {
 				return nil, fmt.Errorf("invalid JSON value")

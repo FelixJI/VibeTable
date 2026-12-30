@@ -619,7 +619,9 @@ export interface PastePlanRow {
   readonly kind: "update" | "insert" | "skip";
   readonly targetRowKey?: number | string | null;
   readonly expectedDateUpdated?: string | null;
-  readonly changes: Readonly<Record<string, { before: unknown; after: unknown }>>;
+  readonly changes: Readonly<Record<string, {
+    before: unknown; after: unknown; beforeText?: string; afterText?: string;
+  }>>;
   readonly diagnostics: readonly PasteCellDiagnostic[];
 }
 
@@ -658,6 +660,7 @@ export interface PastePlan {
   readonly diagnostics: readonly PasteCellDiagnostic[];
   readonly token: PasteToken;
   readonly overflow: boolean;
+  readonly canUndo?: boolean;
 }
 
 /** One row that blocked an apply. Mirrors `ApplyPasteConflict`. */
@@ -665,6 +668,12 @@ export interface ApplyPasteConflict {
   readonly rowKey: number | string;
   readonly currentValue: Readonly<Record<string, unknown>>;
   readonly expectedDateUpdated?: string | null;
+}
+
+export interface PasteUndoTicket {
+  readonly token: string;
+  readonly schemaRevision: string;
+  readonly expiresAt: number;
 }
 
 /** Result of `table.applyPaste`. Mirrors `ApplyPasteResult`. */
@@ -676,6 +685,8 @@ export interface ApplyPasteResult {
   readonly skippedRowKeys: readonly (number | string)[];
   readonly conflicts: readonly ApplyPasteConflict[];
   readonly requestId: string;
+  readonly dataRevision?: number | null;
+  readonly undo?: PasteUndoTicket | null;
 }
 
 // ---------------------------------------------------------------------------

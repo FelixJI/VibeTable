@@ -212,7 +212,7 @@ func (kernel *Kernel) ApplyWithCommit(ctx context.Context, request Request, comm
 				baseRowRevisions[recordID] = rowRevision
 			}
 			if guardErr := validateOperationGuard(
-				before,
+				request.Operations[index].guardImage(before),
 				baseRowRevisions[recordID],
 				operation,
 				index,
