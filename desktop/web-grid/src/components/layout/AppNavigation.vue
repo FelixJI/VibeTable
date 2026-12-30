@@ -73,12 +73,29 @@ watch(() => props.activePluginAppKey, (key) => {
 watch(() => [ui.activePluginApp, props.pluginOpenCompletion] as const, () => {
   pendingPluginAppKey.value = null;
 });
+
+// 点击后鼠标可能仍停在入口上。关闭这次悬停（包括尚未到期的显示请求），
+// 重新移入后仍能查看完整应用名和标识。
+const pluginHintKey = ref<string | null>(null);
+let hoveredAppKey: string | null = null;
 watch(() => props.pluginApps, (apps) => {
   if (pendingPluginAppKey.value && !apps?.some((item) => item.key === pendingPluginAppKey.value)) {
     pendingPluginAppKey.value = null;
   }
+  if (hoveredAppKey && !apps?.some((item) => item.key === hoveredAppKey)) {
+    hoveredAppKey = null;
+    pluginHintKey.value = null;
+  }
 });
+
+function updatePluginHint(key: string, show: boolean) {
+  if (show && key === hoveredAppKey) pluginHintKey.value = key;
+  if (!show && pluginHintKey.value === key) pluginHintKey.value = null;
+}
+
 function openPluginApp(key: string) {
+  hoveredAppKey = null;
+  pluginHintKey.value = null;
   pendingPluginAppKey.value = key;
   emit("openPluginApp", key);
 }
@@ -116,7 +133,14 @@ function openPluginApp(key: string) {
     </div>
 
     <div v-if="pluginApps && pluginApps.length" class="nav-group nav-group--apps">
-      <NTooltip v-for="item in pluginApps" :key="item.key" placement="right" :delay="450">
+      <NTooltip
+        v-for="item in pluginApps"
+        :key="item.key"
+        placement="right"
+        :delay="450"
+        :show="pluginHintKey === item.key"
+        @update:show="show => updatePluginHint(item.key, show)"
+      >
         <template #trigger>
           <NButton
             quaternary
@@ -125,6 +149,7 @@ function openPluginApp(key: string) {
             :aria-label="item.label"
             :aria-current="effectivePluginAppKey === item.key ? 'page' : undefined"
             :data-testid="`nav-plugin-app-${item.key}`"
+            @mouseenter="hoveredAppKey = item.key"
             @click="openPluginApp(item.key)"
           >
             <template #icon><NIcon :size="17"><LayoutTemplate /></NIcon></template>

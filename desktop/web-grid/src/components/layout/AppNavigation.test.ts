@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { mount } from "@vue/test-utils";
 import { createPinia, setActivePinia } from "pinia";
 import AppNavigation from "./AppNavigation.vue";
@@ -44,6 +44,61 @@ describe("AppNavigation", () => {
     const wrapper = mount(AppNavigation);
     for (const button of wrapper.findAll("button")) {
       expect(button.attributes("aria-label")).toBeTruthy();
+    }
+  });
+
+  it.each([
+    { state: "visible", hoverMs: 450, visible: true },
+    { state: "pending", hoverMs: 100, visible: false },
+  ])("dismisses a $state plugin app tooltip when the entry opens", async ({ hoverMs, visible }) => {
+    vi.useFakeTimers();
+    const erp = { key: "com.example.erp/app", label: "企业资源计划和订单管理应用" };
+    const crm = { key: "com.example.crm/app", label: "客户关系管理应用" };
+    const wrapper = mount(AppNavigation, {
+      attachTo: document.body,
+      props: { pluginApps: [erp, crm], activePluginAppKey: crm.key, pluginOpenCompletion: 0 },
+    });
+    const hasTooltip = (label: string) =>
+      Array.from(document.body.querySelectorAll(".n-tooltip")).some((tooltip) =>
+        tooltip.textContent?.includes(label) && getComputedStyle(tooltip).display !== "none",
+      );
+
+    try {
+      const entry = wrapper.get('[data-testid="nav-plugin-app-com.example.erp/app"]');
+      await entry.trigger("mouseenter");
+      await vi.advanceTimersByTimeAsync(hoverMs);
+      expect(hasTooltip(erp.label)).toBe(visible);
+
+      await entry.trigger("click");
+      expect(wrapper.emitted("openPluginApp")).toEqual([[erp.key]]);
+      expect(entry.attributes("aria-current")).toBe("page");
+
+      // The mouse stays over the same entry while the host opens and activates the app.
+      await vi.advanceTimersByTimeAsync(450);
+      const tooltipWhileOpening = hasTooltip(erp.label);
+      await wrapper.setProps({ activePluginAppKey: erp.key, pluginOpenCompletion: 1 });
+      await vi.advanceTimersByTimeAsync(450);
+      expect(hasTooltip(erp.label)).toBe(false);
+      expect(tooltipWhileOpening).toBe(false);
+
+      await entry.trigger("mouseleave");
+      await wrapper.get('[data-testid="nav-plugin-app-com.example.crm/app"]').trigger("mouseenter");
+      await vi.advanceTimersByTimeAsync(450);
+      expect(hasTooltip(crm.label)).toBe(true);
+
+      await wrapper.get('[data-testid="nav-plugin-app-com.example.crm/app"]').trigger("mouseleave");
+      await entry.trigger("mouseenter");
+      await vi.advanceTimersByTimeAsync(450);
+      expect(hasTooltip(erp.label)).toBe(true);
+
+      // Switching workspaces can remove a hovered entry without a mouseleave.
+      await wrapper.setProps({ pluginApps: [] });
+      await wrapper.setProps({ pluginApps: [erp] });
+      await vi.advanceTimersByTimeAsync(450);
+      expect(hasTooltip(erp.label)).toBe(false);
+    } finally {
+      wrapper.unmount();
+      vi.useRealTimers();
     }
   });
 
