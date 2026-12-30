@@ -38,6 +38,7 @@ from backend.application.file_work import Check, CheckedStream, Report, run_file
 from backend.application.host_files import HostFiles, text_stream
 from backend.contracts.data_io import ExportFormat, ExportParams, ExportResult, TemplateResult
 from backend.contracts.data_profile import CollectionProfile
+from backend.contracts.export_json import render_json_cell
 from backend.contracts.query import TableQuery
 
 #: Page size for the export paging loop.
@@ -582,7 +583,9 @@ def _render_cell(row: dict[str, Any], column: str, *, as_json: bool = False) -> 
         # embedded into ordinary CSV/XLSX exports; a future ZIP exporter can
         # consume the manifest through a separate capability.
         return '{"kind":"binary_omitted"}'
-    if as_json or isinstance(value, (dict, list)):
+    if as_json:
+        return render_json_cell(value)
+    if isinstance(value, (dict, list)):
         return json.dumps(
             value,
             ensure_ascii=False,
