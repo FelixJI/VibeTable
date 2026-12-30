@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from "vue";
+import { computed, onBeforeUpdate, onMounted, onUpdated, ref, watch } from "vue";
 import { NButton, NCheckbox, NInput, NSpin } from "naive-ui";
 import type { HeaderMenuOption } from "@/grid/headerFilterMenu";
 
@@ -22,7 +22,51 @@ const emit = defineEmits<{
   loadMore: [];
 }>();
 
+const dialog = ref<HTMLElement | null>(null);
 const search = ref("");
+
+function focusEntry(): void {
+  const panel = dialog.value;
+  if (!panel) return;
+  const input = panel.querySelector("input");
+  const cancel = panel.querySelector<HTMLElement>('[data-testid="vt-header-menu-cancel"]');
+  (input ?? (props.status === "loading" ? panel : cancel ?? panel)).focus({ preventScroll: true });
+}
+
+onMounted(focusEntry);
+
+let hadPanelFocus = false;
+onBeforeUpdate(() => {
+  hadPanelFocus = dialog.value?.contains(document.activeElement) ?? false;
+});
+onUpdated(() => {
+  const active = document.activeElement;
+  // 就绪时仅从加载占位移到搜索。分页按钮被移除时，收回丢失的焦点。
+  if (hadPanelFocus && (active === document.body
+    || (active === dialog.value && props.status !== "loading"))) focusEntry();
+});
+
+function onKeyDown(event: KeyboardEvent): void {
+  event.stopPropagation();
+  if (event.isComposing || event.defaultPrevented) return;
+  if (event.key === "Escape") {
+    event.preventDefault();
+    emit("close");
+    return;
+  }
+  const panel = dialog.value;
+  if (event.key !== "Tab" || !panel || event.ctrlKey || event.altKey || event.metaKey) return;
+  const stops = Array.from(panel.querySelectorAll<HTMLElement>("input, button, [tabindex]"))
+    .filter(element => element.tabIndex >= 0 && !element.matches(":disabled, [aria-disabled=true]")
+      && !element.closest("[hidden], [inert]"));
+  const active = document.activeElement;
+  const edge = event.shiftKey ? stops[0] : stops.at(-1);
+  if (active === edge || !(active instanceof HTMLElement) || !stops.includes(active)) {
+    event.preventDefault();
+    const next = event.shiftKey ? stops.at(-1) : stops[0];
+    (next ?? panel).focus();
+  }
+}
 /** 草稿是否仍处于初始全选态：用户一旦取消勾选即离开该态。 */
 const pristine = ref(props.selection === null);
 const draft = ref<ReadonlySet<string>>(
@@ -86,12 +130,16 @@ function apply(): void {
 
 <template>
   <div
+    ref="dialog"
     class="vt-header-menu"
     role="dialog"
+    aria-modal="true"
+    tabindex="-1"
     :aria-label="`${fieldTitle} 值筛选`"
     data-testid="vt-header-menu"
     @click.stop
-    @keydown.escape.stop="emit('close')"
+    @keydown="onKeyDown"
+    @keyup.stop
   >
     <header>
       <strong>{{ fieldTitle }}</strong>
@@ -118,7 +166,7 @@ function apply(): void {
         clearable
         placeholder="搜索已加载选项（空格分词）"
         data-testid="vt-header-menu-search"
-        :aria-label="`${fieldTitle} 搜索选项`"
+        :input-props="{ 'aria-label': `${fieldTitle} 搜索选项` }"
       />
       <div class="vt-header-menu__list" role="group" :aria-label="`${fieldTitle} 选项列表`">
         <NCheckbox
@@ -148,7 +196,9 @@ function apply(): void {
       <p v-if="hasMore" class="vt-header-menu__hint">
         选项较多，仅显示已加载部分；搜索也仅覆盖已加载选项
       </p>
-      <footer>
+    </template>
+    <footer>
+      <template v-if="status === 'ready'">
         <NButton size="tiny" quaternary data-testid="vt-header-menu-all" @click="checkVisible(true)">全选</NButton>
         <NButton size="tiny" quaternary data-testid="vt-header-menu-none" @click="checkVisible(false)">全不选</NButton>
         <span class="vt-header-menu__spacer" />
@@ -159,15 +209,19 @@ function apply(): void {
           :disabled="selection === null"
           @click="emit('clear')"
         >清除筛选</NButton>
-        <NButton size="tiny" data-testid="vt-header-menu-cancel" @click="emit('close')">取消</NButton>
-        <NButton
-          size="small"
-          type="primary"
-          :disabled="noneChecked || !!selectionProblem"
-          data-testid="vt-header-menu-apply"
-          @click="apply"
-        >应用</NButton>
-      </footer>
+      </template>
+      <span v-else class="vt-header-menu__spacer" />
+      <NButton size="tiny" data-testid="vt-header-menu-cancel" @click="emit('close')">取消</NButton>
+      <NButton
+        v-if="status === 'ready'"
+        size="small"
+        type="primary"
+        :disabled="noneChecked || !!selectionProblem"
+        data-testid="vt-header-menu-apply"
+        @click="apply"
+      >应用</NButton>
+    </footer>
+    <template v-if="status === 'ready'">
       <p v-if="selectionProblem" role="alert" class="vt-header-menu__hint" data-testid="vt-header-menu-selection-error">{{ selectionProblem }}</p>
       <p v-if="noneChecked" class="vt-header-menu__hint" data-testid="vt-header-menu-empty-hint">
         至少勾选一个值；清除筛选请用“清除筛选”
@@ -190,6 +244,10 @@ function apply(): void {
   border-radius: var(--vt-radius-md);
   background: var(--vt-bg-elevated);
   box-shadow: var(--vt-shadow-2);
+}
+.vt-header-menu:focus-visible {
+  outline: 2px solid var(--vt-focus-ring);
+  outline-offset: 2px;
 }
 .vt-header-menu header {
   display: flex;

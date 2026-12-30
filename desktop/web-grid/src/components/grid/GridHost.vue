@@ -166,6 +166,7 @@ function applyTextFilter(): void {
 }
 /** 菜单会话代：过期响应（换表/重开/关闭）绝不回写面板。 */
 let headerMenuSession = 0;
+let headerMenuTrigger: HTMLButtonElement | null = null;
 
 function menuPosition(target: EventTarget | null): { x: number; y: number } {
   const rect = target instanceof HTMLElement ? target.getBoundingClientRect() : null;
@@ -176,10 +177,15 @@ function menuPosition(target: EventTarget | null): { x: number; y: number } {
 function onHeaderMenuEvent(event: Event): void {
   const detail = (event as CustomEvent<{ readonly field?: unknown }>).detail;
   const field = typeof detail?.field === "string" ? detail.field : "";
-  if (!field || field === ROW_NUMBER_FIELD) return;
+  if (!field || field === ROW_NUMBER_FIELD || props.overlayOpen) return;
+  const tableId = workspaceStore.currentTable;
   const column = store.schema?.find(item => item.name === field);
-  if (!column) return;
+  if (!column || !tableId) return;
   const session = ++headerMenuSession;
+  const target = event.target;
+  headerMenuTrigger = target instanceof HTMLButtonElement && target.dataset.field === field
+    && target.classList.contains("vt-header-menu-trigger") && gridEl.value?.contains(target)
+    ? target : null;
   textFilter.value = String(activeGrid.value?.getHeaderFilterValue?.(field) ?? "");
   const position = menuPosition(event.target);
   const selection = headerMenuSelection(viewQuery.filters, field, column);
@@ -215,8 +221,6 @@ function onHeaderMenuEvent(event: Event): void {
     };
     return;
   }
-  const tableId = workspaceStore.currentTable;
-  if (!tableId) return;
   headerMenu.value = {
     field, title: column.title, status: "loading", options: [], selection,
     hasMore: false, loadingMore: false, limitation: null, sourceComplete: false, ...position,
@@ -248,7 +252,9 @@ async function loadMenuValues(
       loadingMore: false,
     };
   } catch {
-    if (session !== headerMenuSession || headerMenu.value?.field !== field) return;
+    if (session !== headerMenuSession
+      || headerMenu.value?.field !== field
+      || workspaceStore.currentTable !== tableId) return;
     headerMenu.value = { ...headerMenu.value, status: "error", loadingMore: false };
   }
 }
@@ -256,6 +262,23 @@ async function loadMenuValues(
 function closeHeaderMenu(): void {
   headerMenuSession += 1;
   headerMenu.value = null;
+  headerMenuTrigger = null;
+}
+
+function dismissHeaderMenu(): void {
+  const trigger = headerMenuTrigger;
+  const field = headerMenu.value?.field;
+  closeHeaderMenu();
+  if (!trigger || !field) return;
+  const session = headerMenuSession;
+  void nextTick(() => {
+    if (session !== headerMenuSession || props.overlayOpen
+      || document.activeElement !== document.body
+      || !gridEl.value?.contains(trigger) || !trigger.isConnected || trigger.disabled
+      || trigger.dataset.field !== field || trigger.closest("[hidden], [inert]")
+      || !store.schema?.some(column => column.name === field)) return;
+    trigger.focus({ preventScroll: true });
+  });
 }
 
 function loadMoreHeaderMenu(): void {
@@ -321,7 +344,17 @@ function clearHeaderMenu(): void {
   commitHeaderValueFilter(menu.field, null);
 }
 
-watch(() => workspaceStore.currentTable, () => closeHeaderMenu());
+watch(
+  [() => workspaceStore.currentTable, () => workspaceSession.sessionEpoch],
+  closeHeaderMenu,
+  { flush: "sync" },
+);
+watch(() => store.schema, columns => {
+  const field = headerMenu.value?.field;
+  if (field && !columns?.some(column => column.name === field)) {
+    closeHeaderMenu();
+  }
+}, { flush: "sync" });
 
 onMounted(() => {
   wrapperEl.value?.addEventListener(HEADER_MENU_EVENT, onHeaderMenuEvent);
@@ -787,13 +820,14 @@ function onGridKeyDown(event: KeyboardEvent): void {
       <div
         class="vt-header-menu-backdrop"
         data-testid="vt-header-menu-backdrop"
-        @click="closeHeaderMenu"
+        @click="dismissHeaderMenu"
       />
       <div
         class="vt-header-menu-anchor"
         :style="{ left: `${headerMenu.x}px`, top: `${headerMenu.y}px` }"
       >
         <HeaderFilterMenu
+          :key="headerMenuSession"
           :field-title="headerMenu.title"
           :options="headerMenu.options"
           :selection="headerMenu.selection"
@@ -805,7 +839,7 @@ function onGridKeyDown(event: KeyboardEvent): void {
           @apply="applyHeaderMenu"
           @clear="clearHeaderMenu"
           @load-more="loadMoreHeaderMenu"
-          @close="closeHeaderMenu"
+          @close="dismissHeaderMenu"
         >
           <form v-if="store.schema?.find(col => col.name === headerMenu?.field)?.dataType === 'json'"
             class="header-text-filter" @submit.prevent="applyTextFilter">
