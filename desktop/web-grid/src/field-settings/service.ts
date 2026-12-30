@@ -137,6 +137,7 @@ export function useFieldSettingsService(options: FieldSettingsServiceOptions = {
   let editorWorkspace = session.activeWorkspaceId;
   let editorEpoch = session.sessionEpoch;
   let refreshPlanData = false;
+  let planGeneration = 0;
   let frozenOperationId: string | null = null;
   let formulaValidationGeneration = 0;
   let formulaCollectionGeneration = 0;
@@ -360,13 +361,19 @@ export function useFieldSettingsService(options: FieldSettingsServiceOptions = {
     const opened = store.result;
     if (!opened) return;
     const current = generation;
+    const preview = ++planGeneration;
     const action = nextAction ?? store.action;
-    const draft = store.draft;
-    const isCurrent = () => current === generation && store.open && store.result === opened;
+    const { draft, relationPair, conversionRule, confirmation, backupReceipt } = store;
+    const isCurrent = () => current === generation && preview === planGeneration
+      && store.open && store.result === opened;
     function checkTarget(): void {
       if (session.activeWorkspaceId !== editorWorkspace || session.sessionEpoch !== editorEpoch
         || session.isTransitioning) throw new Error("工作区已变化，请重新打开字段设置");
-      if (store.draft !== draft) throw new Error("字段草稿已变化，请重新预览变更");
+      if (store.action !== action || store.draft !== draft || store.relationPair !== relationPair
+        || store.conversionRule !== conversionRule || store.confirmation !== confirmation
+        || store.backupReceipt !== backupReceipt) {
+        throw new Error("字段草稿已变化，请重新预览变更");
+      }
     }
     if (store.errorCode === "field.change.data_conflict") refreshPlanData = true;
     store.beginPlan(action);
@@ -387,25 +394,23 @@ export function useFieldSettingsService(options: FieldSettingsServiceOptions = {
         result = latest;
       }
       const relationPairPatch = action === "update" && store.isPairedRelation
-        && store.original && store.draft && store.originalRelationPair && store.relationPair
+        && store.original && draft && store.originalRelationPair && relationPair
         ? relationPairPatchFromDrafts(
-          store.original, store.draft, store.originalRelationPair, store.relationPair,
+          store.original, draft, store.originalRelationPair, relationPair,
         ) : undefined;
       if (action === "update" && store.isPairedRelation
-        && (!store.relationPair || store.relationCatalogLoading || store.relationCatalogError)) {
+        && (!relationPair || store.relationCatalogLoading || store.relationCatalogError)) {
         throw new Error("请先加载完整的双向关联字段设置");
       }
       const intent = buildFieldChangeIntent({
         action,
         result,
-        draft: relationPairPatch || ["retire", "restore", "purge"].includes(action) ? null : store.draft,
+        draft: relationPairPatch || ["retire", "restore", "purge"].includes(action) ? null : draft,
         relationPairPatch,
-        conversionRule: store.conversionRule,
-        confirmation: store.confirmation,
-        backupReceipt: store.backupReceipt,
-        relationPair: action === "create" && store.draft?.logicalType === "relation"
-          ? store.relationPair
-          : null,
+        conversionRule,
+        confirmation,
+        backupReceipt,
+        relationPair: action === "create" && draft?.logicalType === "relation" ? relationPair : null,
       });
       const planned = parseFieldChangePlanV2(
         unwrapFieldResult(await bridge.request("field.change.plan", intent)),
