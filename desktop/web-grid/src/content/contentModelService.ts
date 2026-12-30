@@ -27,6 +27,8 @@ import { hasFollowMimeMismatch, hasRevisionGrant, supportsLinkContent } from "./
 
 const workspaceUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
+export type RecordPinAction = "open" | "export" | "compare";
+
 export class ContentModelClientError extends Error {
   constructor(readonly code: string, message: string, readonly path?: string) {
     super(message);
@@ -236,12 +238,13 @@ export function useContentModelService() {
       await openVersion(entryHandle, documentId, revisionId, link.revisionId == null);
     },
     async prepareRecordPin(
-      pin: RecordPin, visible: DocumentEntry | undefined, isCurrent: () => boolean,
+      pin: RecordPin, action: RecordPinAction, visible: DocumentEntry | undefined, isCurrent: () => boolean,
       recheck: (entry: DocumentEntry | DocumentBridgeEntry) => Promise<boolean>,
     ) {
       const { documentId, revisionId } = pin;
       if (!workspaceUuid.test(documentId) || !workspaceUuid.test(revisionId) ||
-          pin.versions.pinned?.revisionId !== revisionId || !pin.versions.effective) {
+          pin.versions.pinned?.revisionId !== revisionId || !pin.versions.effective ||
+          !workspaceUuid.test(pin.versions.effective.revisionId) || revisionId === pin.versions.effective.revisionId) {
         throw new Error(t("recordLinks.revisionUnavailable"));
       }
       const document = visible ?? await authorizeDocument(documentId, isCurrent);
@@ -249,7 +252,11 @@ export function useContentModelService() {
       if (document.documentId !== documentId || !document.entryHandle?.trim()) {
         throw new Error(t("recordLinks.documentUnavailable"));
       }
-      requireReadable(document);
+      if (action === "compare") {
+        if (!hasRevisionGrant(document)) throw new Error(t("recordLinks.noRevisionGrant"));
+      } else {
+        requireReadable(document);
+      }
       // Recheck the table position after a possible new grant. A pin must
       // never follow the effective revision, even if the reference changed.
       if (!await recheck(document) || !isCurrent()) return null;
