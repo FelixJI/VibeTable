@@ -364,6 +364,19 @@ func TestMutationProductCompactBudgetAndDepth(t *testing.T) {
 		if _, err := reg.Handler(context.Background(), escaped); err != nil {
 			t.Fatalf("escaped Unicode budget: %v", err)
 		}
+		// The compact UTF-8 boundary also applies to Unicode line and
+		// paragraph separators, even when the caller sent a JSON escape.
+		for _, separator := range []string{"\u2028", "\u2029"} {
+			id := strings.Repeat("a", size-len(separator)) + separator
+			encoded, err := json.Marshal(id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			input := json.RawMessage(strings.Replace(string(base), `"requestId":""`, `"requestId":`+string(encoded), 1))
+			if _, err := reg.Handler(t.Context(), input); err != nil {
+				t.Errorf("%s compact UTF-8 budget with %q: %v", reg.Method, separator, err)
+			}
+		}
 		for _, depth := range []int{30, 33} {
 			nested := strings.Repeat(`{"x":`, depth) + `0` + strings.Repeat(`}`, depth)
 			raw := json.RawMessage(strings.Replace(string(mutationProductInput()), `"displayName":null`, `"displayName":`+nested, 1))

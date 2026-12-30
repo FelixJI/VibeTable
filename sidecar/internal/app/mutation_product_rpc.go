@@ -82,16 +82,13 @@ func decodeMutationProductParams(raw json.RawMessage) ([]byte, error) {
 	if compact.Len() > maxMutationRequestBytes {
 		return nil, errors.New("mutation parameters exceed 1 MiB")
 	}
-	// The historical Python budget formats decimals as floats. Never feed
-	// that rounded representation to a typed JSON write. The domain decoder
-	// still checks the size of the exact request it actually consumes.
-	var body bytes.Buffer
-	encoder := json.NewEncoder(&body)
-	encoder.SetEscapeHTML(false)
-	if err := encoder.Encode(value); err != nil {
+	// Keep the compact UTF-8 spelling used for the Python budget above,
+	// but pass the unrounded numbers to the domain size check and decoder.
+	var body strings.Builder
+	if err := appendCompactJSON(&body, value, true); err != nil {
 		return nil, err
 	}
-	return bytes.TrimSpace(body.Bytes()), nil
+	return []byte(body.String()), nil
 }
 
 func mutationPreviewRegistration(kernel mutationKernel) productrpc.Registration {

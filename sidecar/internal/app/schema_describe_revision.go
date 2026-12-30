@@ -31,6 +31,12 @@ func describeRevision(value any) (string, error) {
 }
 
 func appendDescribeRevision(out *strings.Builder, value any) error {
+	return appendCompactJSON(out, value, false)
+}
+
+// Input has already been decoded with UseNumber. Mutation payloads retain
+// the original numeric tokens; existing wire revisions use Python spelling.
+func appendCompactJSON(out *strings.Builder, value any, keepNumberTokens bool) error {
 	switch value := value.(type) {
 	case map[string]any:
 		keys := make([]string, 0, len(value))
@@ -43,11 +49,11 @@ func appendDescribeRevision(out *strings.Builder, value any) error {
 			if i > 0 {
 				out.WriteByte(',')
 			}
-			if err := appendDescribeRevision(out, key); err != nil {
+			if err := appendCompactJSON(out, key, keepNumberTokens); err != nil {
 				return err
 			}
 			out.WriteByte(':')
-			if err := appendDescribeRevision(out, value[key]); err != nil {
+			if err := appendCompactJSON(out, value[key], keepNumberTokens); err != nil {
 				return err
 			}
 		}
@@ -58,7 +64,7 @@ func appendDescribeRevision(out *strings.Builder, value any) error {
 			if i > 0 {
 				out.WriteByte(',')
 			}
-			if err := appendDescribeRevision(out, item); err != nil {
+			if err := appendCompactJSON(out, item, keepNumberTokens); err != nil {
 				return err
 			}
 		}
@@ -90,6 +96,10 @@ func appendDescribeRevision(out *strings.Builder, value any) error {
 		}
 		out.WriteByte('"')
 	case json.Number:
+		if keepNumberTokens {
+			out.WriteString(string(value))
+			break
+		}
 		text := string(value)
 		if strings.ContainsAny(text, ".eE") {
 			var err error
