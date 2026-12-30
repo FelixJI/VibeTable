@@ -10,6 +10,7 @@ import { setHostBridgeForTesting } from "@/services/bridgeContext";
 import { useFieldSettingsStore } from "./store";
 import { useFieldSettingsService } from "./service";
 import { useWorkspaceStore } from "@/stores/workspaceStore";
+import { useWorkspaceSessionStore } from "@/stores/workspaceSessionStore";
 import { useTableStore } from "@/stores/tableStore";
 
 const fixtures = resolve(import.meta.dirname, "../../../../contracts/schema-v2/fixtures");
@@ -282,6 +283,90 @@ describe("field settings service", () => {
     expect(store.plan).toBeNull();
     expect(store.error).toBeNull();
     expect(store.errorCode).toBeNull();
+  });
+
+  describe("explicit preview after a data revision conflict", () => {
+    const conflict = { error: { code: "field.change.data_conflict", message: "data revision changed" } };
+
+    async function conflictWhileCreating() {
+      const service = useFieldSettingsService();
+      const store = useFieldSettingsStore();
+      request.mockResolvedValueOnce(describeResult(false)).mockResolvedValueOnce(conflict);
+      await service.openCreate("tbl_opaque");
+      store.patchDraft({ displayName: "状态负载" });
+      await service.plan();
+      expect(store.errorCode).toBe("field.change.data_conflict");
+      expect(store.canApply).toBe(false);
+      expect(request).toHaveBeenCalledTimes(2);
+      return { service, store };
+    }
+
+    it("preserves the draft and refreshes only on explicit re-preview, without applying", async () => {
+      const { service, store } = await conflictWhileCreating();
+      const draft = store.draft;
+      request.mockResolvedValueOnce({ ...describeResult(false), dataRevision: 13 })
+        .mockResolvedValueOnce({ ...plan(), expectedDataRevision: 13 });
+      await service.plan();
+
+      expect(request.mock.calls.map(([name]) => name)).toEqual([
+        "field.settings.describe", "field.change.plan", "field.settings.describe", "field.change.plan",
+      ]);
+      expect(request.mock.calls[2]![1]).toEqual({ tableId: "tbl_opaque" });
+      expect(request.mock.calls[3]![1]).toMatchObject({
+        expectedDataRevision: 13, expectedSchemaRevision: "schema_7", draft: { displayName: "状态负载" },
+      });
+      expect(store.draft).toBe(draft);
+      expect(store.plan?.expectedDataRevision).toBe(13);
+      expect(store.error).toBeNull();
+    });
+
+    it("never replans against changed schema, even on another attempt", async () => {
+      const { service, store } = await conflictWhileCreating();
+      request.mockResolvedValue({ ...describeResult(false), schemaRevision: "schema_8", dataRevision: 13 });
+      await service.plan();
+      await service.plan();
+      expect(request.mock.calls.slice(2).map(([name]) => name)).toEqual([
+        "field.settings.describe", "field.settings.describe",
+      ]);
+      expect(store.error).toContain("重新打开");
+      expect(store.draft?.displayName).toBe("状态负载");
+      expect(store.canApply).toBe(false);
+    });
+
+    it.each(["session", "draft"])("rejects a changed %s during the refresh", async (target) => {
+      const { service, store } = await conflictWhileCreating();
+      let finish!: (result: FieldSettingsDescribeResultV2) => void;
+      request.mockReturnValueOnce(new Promise<FieldSettingsDescribeResultV2>(resolve => { finish = resolve; }));
+      const pending = service.plan();
+      if (target === "draft") store.patchDraft({ displayName: "已重新编辑" });
+      else useWorkspaceSessionStore().sessionEpoch += 1;
+      finish({ ...describeResult(false), dataRevision: 13 });
+      await pending;
+      expect(request).toHaveBeenCalledTimes(3);
+      expect(request.mock.calls[2]?.[0]).toBe("field.settings.describe");
+      expect(store.error).toContain(target === "draft" ? "草稿" : "工作区");
+      expect(store.plan).toBeNull();
+      expect(store.canApply).toBe(false);
+    });
+
+    it("ignores a refresh that completes after switching to a different editor", async () => {
+      const { service, store } = await conflictWhileCreating();
+      let finish!: (result: FieldSettingsDescribeResultV2) => void;
+      request.mockReturnValueOnce(new Promise<FieldSettingsDescribeResultV2>(resolve => { finish = resolve; }));
+      const pending = service.plan();
+      service.requestClose();
+      request.mockResolvedValueOnce({ ...describeResult(false), tableId: "tbl_customers" });
+      await service.openCreate("tbl_customers");
+      store.patchDraft({ displayName: "新表字段" });
+      finish({ ...describeResult(false), dataRevision: 13 });
+      await pending;
+      expect(request.mock.calls.slice(2).map(([name]) => name)).toEqual([
+        "field.settings.describe", "field.settings.describe",
+      ]);
+      expect(store.draft?.displayName).toBe("新表字段");
+      expect(store.phase).toBe("editing");
+      expect(store.plan).toBeNull();
+    });
   });
 
   it("accepts a delayed plan while its editor session remains current", async () => {
