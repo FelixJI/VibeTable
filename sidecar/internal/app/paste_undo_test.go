@@ -169,10 +169,26 @@ func TestPasteUndoReplayedCommitNeverIssuesASecondUndo(t *testing.T) {
 }
 
 func TestPasteUndoOverlappingBatches(t *testing.T) {
-	for _, scenario := range []string{"consecutive", "external edit restored", "earlier undo already refused"} {
+	for _, scenario := range []string{"consecutive", "automatic update time", "external edit restored", "external edit with update time", "earlier undo already refused"} {
 		t.Run(scenario, func(t *testing.T) {
 			fixture, owner, dispatcher := newPasteTestRuntime(t)
 			ctx, seed, field := t.Context(), fixture.request, fixture.field
+			if scenario == "automatic update time" || scenario == "external edit with update time" {
+				defaults, err := v2.RecommendedDefaults(v2.LogicalAutoDate)
+				if err != nil {
+					t.Fatal(err)
+				}
+				date := applySchemaProductField(t, fixture.pb, v2.FieldChangeIntent{
+					Action: v2.ActionCreate, TableID: seed.TableID,
+					Draft: &v2.FieldDraft{
+						DisplayName: "更新时间", LogicalType: v2.LogicalAutoDate,
+						Value: defaults.Value, Constraints: defaults.Constraints,
+						Storage: defaults.Storage, Display: defaults.Display,
+						AutoDate: &v2.AutoDateSpec{Role: "updatedAt"},
+					},
+				}, "paste-updated")
+				seed.SchemaRevision = date.SchemaRevision
+			}
 			second := "mutprod00000002"
 			seed.Operations[0].Values[field] = "  ht-001  "
 			seed.Operations = append(seed.Operations, mutation.Operation{
@@ -209,7 +225,7 @@ func TestPasteUndoOverlappingBatches(t *testing.T) {
 			}
 
 			first := paste("clean", "HT-001", "HT-002", 2)
-			if scenario == "external edit restored" {
+			if scenario == "external edit restored" || scenario == "external edit with update time" {
 				for i, text := range []string{"outside", "HT-001"} {
 					edit := seed
 					edit.RequestID = fmt.Sprintf("external-%d", i)
@@ -231,7 +247,7 @@ func TestPasteUndoOverlappingBatches(t *testing.T) {
 			check("archive-HT-001", "HT-002")
 			undo("undo-prefix", middle, 1)
 			check("HT-001", "HT-002")
-			if scenario == "consecutive" {
+			if scenario == "consecutive" || scenario == "automatic update time" {
 				undo("undo-clean", first, 2)
 				check("  ht-001  ", nil)
 			} else {

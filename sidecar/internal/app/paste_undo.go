@@ -132,14 +132,14 @@ type pasteUndoOrigin struct {
 	beforeDigest string
 }
 
-func (owner *pasteOwner) finishPasteHistory(stored *pasteStoredPlan, receipt mutation.Receipt) *pasteUndoTicket {
+func (owner *pasteOwner) finishPasteHistory(stored *pasteStoredPlan, receipt mutation.Receipt, table schemaexecution.Table) *pasteUndoTicket {
 	// Replaying an existing receipt confirms its result, not a new write.
 	if receipt.Status != mutation.StatusApplied || receipt.ChangeSetID == nil || *receipt.ChangeSetID == "" ||
 		len(stored.inverse) == 0 || len(stored.inverse) != len(receipt.AffectedRows) {
 		return nil
 	}
 	if stored.undoOrigins != nil {
-		owner.advancePasteHistory(stored, receipt.AffectedRows)
+		owner.advancePasteHistory(stored, receipt, table)
 		return nil
 	}
 	origins := make([]pasteUndoOrigin, len(stored.inverse))
@@ -167,14 +167,30 @@ func (owner *pasteOwner) finishPasteHistory(stored *pasteStoredPlan, receipt mut
 
 // Called under owner.mu. Verify the entire restoration before advancing any
 // earlier ticket. The kernel increments each affected row once per change set.
-func (owner *pasteOwner) advancePasteHistory(stored *pasteStoredPlan, rows []mutation.AffectedRow) {
+func (owner *pasteOwner) advancePasteHistory(stored *pasteStoredPlan, receipt mutation.Receipt, table schemaexecution.Table) {
+	var updatedAt string
+	for _, field := range table.Snapshot.Fields {
+		if field.LogicalType == v2.LogicalAutoDate && field.AutoDate != nil && field.AutoDate.Role == "updatedAt" {
+			updatedAt = field.Identity.PhysicalName
+			break
+		}
+	}
+	rows := receipt.AffectedRows
 	restored := make(map[string]int, len(rows))
 	for i, row := range rows {
 		op := stored.inverse[i]
 		if row.Operation != mutation.OperationUpdate || row.RecordID != *op.RecordID ||
-			row.Digest != stored.undoOrigins[i].beforeDigest ||
+			row.Digest == "" ||
 			pasteRevision(row.Revision, "row_")-1 != pasteRevision(*op.ExpectedRevision, "row_") {
 			return
+		}
+		// A restore is itself a write. Only a server-generated update time
+		// may cause a different digest for the restored data.
+		if row.Digest != stored.undoOrigins[i].beforeDigest {
+			stamp, _ := receipt.ComputedFields[row.RecordID][updatedAt].(string)
+			if updatedAt == "" || stamp == "" {
+				return
+			}
 		}
 		restored[row.RecordID] = i
 	}
@@ -187,12 +203,11 @@ func (owner *pasteOwner) advancePasteHistory(stored *pasteStoredPlan, rows []mut
 		}
 		for j := range earlier.inverse {
 			op := &earlier.inverse[j]
-			// Never bridge an intervening edit, even one that restored the same
-			// text. Keep the earlier digest and every other write guard intact.
-			if i, ok := restored[*op.RecordID]; ok && *op.ExpectedDigest == rows[i].Digest &&
+			// Match both guards against the exact predecessor of the forward
+			// write. Never bridge an intervening edit that restored the same text.
+			if i, ok := restored[*op.RecordID]; ok && *op.ExpectedDigest == stored.undoOrigins[i].beforeDigest &&
 				pasteRevision(*op.ExpectedRevision, "row_") == stored.undoOrigins[i].written-1 {
-				revision := rows[i].Revision
-				op.ExpectedRevision = &revision
+				op.ExpectedRevision, op.ExpectedDigest = &rows[i].Revision, &rows[i].Digest
 			}
 		}
 	}

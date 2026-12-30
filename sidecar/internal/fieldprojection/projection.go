@@ -43,8 +43,12 @@ func (descriptor Descriptor) ProductValue(physical map[string]any) any {
 		if definition.LogicalType == v2.LogicalDate {
 			return typed.Time().Format("2006-01-02")
 		}
-		if definition.LogicalType == v2.LogicalDateTime ||
-			definition.LogicalType == v2.LogicalAutoDate {
+		if definition.LogicalType == v2.LogicalAutoDate {
+			// PocketBase keeps sub-millisecond precision in the saved record
+			// only until it is reloaded. Both row guards must see the stored value.
+			return typed.Time().UTC().Truncate(time.Millisecond).Format(time.RFC3339Nano)
+		}
+		if definition.LogicalType == v2.LogicalDateTime {
 			return typed.Time().UTC().Format(time.RFC3339Nano)
 		}
 	}

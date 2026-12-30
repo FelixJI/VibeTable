@@ -472,7 +472,7 @@ func (owner *pasteOwner) apply(ctx context.Context, p pasteApplyParams) (pasteAp
 	result.Outcome = "committed"
 	result.DataRevision = pasteDataRevision(receipt)
 	if result.DataRevision != nil {
-		result.Undo = owner.finishPasteHistory(stored, receipt)
+		result.Undo = owner.finishPasteHistory(stored, receipt, table)
 	}
 	stored.consume()
 	return result, nil
