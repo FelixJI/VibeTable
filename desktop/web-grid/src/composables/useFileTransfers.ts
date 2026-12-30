@@ -560,7 +560,7 @@ export function useFileTransfers(blocked: () => boolean) {
 
   return {
     browsingFolder, folder, folderReload, folderParent, folderFailure,
-    folderOptions, folderLoadFailed, createFolders,
+    folders, folderOptions, folderLoadFailed, createFolders,
     renameTarget, renameError, canRename, startRename, renameFile, batchSelection, startBatchRename,
     cutEntries, transferBusy, exportBlocked, transferMessage, transfer, openWith,
     movePlan, moveError, recheck, reviewMove, confirmMove, invalidateMove, clearCut,

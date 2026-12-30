@@ -100,14 +100,15 @@ export const useDocumentWorkspaceStore = defineStore("documentWorkspace", () => 
     }
   }
 
-  function beginLoad(options: { clearPage?: boolean; continueLookup?: boolean } = {}): void {
+  function beginLoad(options: { clearPage?: boolean; continueLookup?: boolean; keepTopology?: boolean } = {}): void {
     resetDiff();
     listPhase.value = "loading";
     if (options.clearPage) {
       clearSelection();
       entries.value = [];
       nextCursor.value = null;
-      topologyRevision.value = null;
+      // Browsing a different folder clears the page, not the workspace directory list.
+      if (!options.keepTopology) topologyRevision.value = null;
       recordSummary.value = null;
     }
     failure.value = null;
