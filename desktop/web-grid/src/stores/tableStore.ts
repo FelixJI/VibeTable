@@ -41,6 +41,19 @@ export const useTableStore = defineStore("table", () => {
   // Queued mutations may resume during a same-schema refresh, before the
   // replacement page arrives. Never mutate a set captured by a pending edit.
   const mutationJsonFields = shallowRef<ReadonlySet<string>>(new Set());
+  // Lookup rows may use field ids or column names. Decode numeric tokens
+  // with the same projection that will later replace the visible values.
+  const lookupFieldNames = computed(() => new Map((schema.value ?? []).flatMap((column) => [
+    [column.fieldId ?? column.name, column.name] as const,
+    [column.name, column.name] as const,
+  ])));
+  const lookupJsonFields = computed<ReadonlySet<string>>(() => {
+    const fields = new Set<string>();
+    for (const [key, name] of lookupFieldNames.value) {
+      if (mutationJsonFields.value.has(name)) fields.add(key);
+    }
+    return fields;
+  });
   function setColumns(columns: readonly ColumnSchema[]): void {
     mutationJsonFields.value = jsonCellFields(columns);
     schema.value = columns;
@@ -509,10 +522,7 @@ export const useTableStore = defineStore("table", () => {
       }));
       return true;
     }
-    const fieldNames = new Map(currentSchema.flatMap((column) => [
-      [column.fieldId ?? column.name, column.name] as const,
-      [column.name, column.name] as const,
-    ]));
+    const fieldNames = lookupFieldNames.value;
     const rows: Record<string, unknown>[] = [];
     for (const wireRow of result.rows) {
       // The sidecar Lookup executor returns PocketBase-native query rows whose
@@ -587,6 +597,7 @@ export const useTableStore = defineStore("table", () => {
     pages,
     schema,
     mutationJsonFields,
+    lookupJsonFields,
     rowCount,
     error: computed(() => error.value ?? queryError.value),
     editSchema,

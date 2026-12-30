@@ -994,8 +994,10 @@ export function createHostBridge(options: HostBridgeOptions = {}): HostBridge {
           : undefined,
         messageType: type,
         responseTypes,
-        jsonFields: responseTypes.has("table.editRejected") && getActivePinia()
-          ? useTableStore().mutationJsonFields : undefined,
+        jsonFields: type === "lookup.query" && getActivePinia()
+          ? useTableStore().lookupJsonFields
+          : responseTypes.has("table.editRejected") && getActivePinia()
+            ? useTableStore().mutationJsonFields : undefined,
         resolve,
         reject,
         timer,
@@ -1178,10 +1180,14 @@ function preserveTableJsonCells(frame: unknown, data: string, pending: ReadonlyM
       if (isPlainObject(precise)) row[name] = availableCell(precise[name]);
     }
   }
-  if (frame.type === "table.datasetReady" || frame.type === "table.pageLoaded" || frame.type === "table.windowLoaded") {
-    if (!Array.isArray(payload.columns) || !Array.isArray(payload.rows)) return;
-    const names = jsonCellFields(payload.columns);
-    if (!names.size) return;
+  if (frame.type === "table.datasetReady" || frame.type === "table.pageLoaded"
+    || frame.type === "table.windowLoaded" || frame.type === "lookup.query") {
+    if (!Array.isArray(payload.rows)) return;
+    // Lookup columns describe the projections, not the scalar fields in each row.
+    const names = frame.type === "lookup.query"
+      ? typeof frame.requestId === "string" && pending.get(frame.requestId)?.jsonFields
+      : Array.isArray(payload.columns) && jsonCellFields(payload.columns);
+    if (!names || !names.size) return;
     payload.rows.forEach((row: unknown, i: number) =>
       restore(row, names, () => (source().rows as unknown[])[i]));
   } else if (frame.type === "table.editCommitted" || frame.type === "table.rowsInserted" || frame.type === "table.editRejected") {

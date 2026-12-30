@@ -14,6 +14,7 @@ import type {
   DatabaseOpenedPayload,
   InsertRowResult,
   LookupQueryParams,
+  LookupQueryResult,
   LookupValuePageParams,
   RealtimeRecoverySnapshot,
   TablePage,
@@ -1882,6 +1883,33 @@ describe("HostBridge", () => {
       expect(JSON.stringify(page.rows[0].doc)).toBe(items);
       expect(JSON.stringify(page.rows[1].doc)).toBe("9007199254740995");
       expect(page.rows[0].total).toBe(1);
+      bridge.stop();
+    },
+  );
+
+  it.each(["doc", "doc_id"])(
+    "keeps authoritative JSON values from lookup.query under the wire key %s", async (key) => {
+      const bridge = createHostBridge({ webview });
+      bridge.start();
+      const table = useTableStore();
+      const page: TablePage = {
+        table: "orders", rows: [{ rowKey: "r1", doc: null }], columns: [
+          { name: "doc", fieldId: "doc_id", title: "Doc", dataType: "json", editable: true, nullable: true },
+          { name: "cost", title: "Cost", dataType: "decimal", editable: true, nullable: true },
+        ], totalRows: 1, offset: 0, limit: 10, mode: "remote",
+      };
+      table.setDatasetReady(page);
+      const request = bridge.requestWithHandle("lookup.query", lookupQueryPayload());
+      table.reset();
+      const doc = '{"id":9007199254740993,"rates":[1.0000000000000001]}';
+      webview.emit('{"type":"lookup.query","requestId":"' + request.requestId
+        + '","payload":{"rows":[{"id":"r1","' + key + '":' + doc + ',"cost":1.0000000000000001}],'
+        + '"columns":[],"offset":0,"limit":10,"filteredRows":1,"totalRows":1,"groups":[]}}');
+      const result = await request.promise as LookupQueryResult;
+      table.setDatasetReady(page);
+      expect(table.applyLookupQueryResult(result)).toBe(true);
+      expect(JSON.stringify(table.allRows[0]?.doc)).toBe(doc);
+      expect(table.allRows[0]?.cost).toBe(1);
       bridge.stop();
     },
   );
