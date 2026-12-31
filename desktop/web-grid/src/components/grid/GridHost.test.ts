@@ -1038,6 +1038,128 @@ describe("GridHost history selection", () => {
     wrapper.unmount();
   });
 
+  function mountHeaderFilterGrid(request = vi.fn()) {
+    const workspace = useWorkspaceStore();
+    workspace.setOpened([{ collection: "orders", metadata: {} }, { collection: "other", metadata: {} }], {});
+    workspace.selectTable("orders");
+    useTableStore().setDatasetReady({
+      table: "orders",
+      columns: [
+        { name: "contract", title: "合同编号", dataType: "text", editable: true, nullable: true,
+          filterInput: "select", filterOptions: [{ value: "HT-0001", label: "HT-0001" }] },
+        { name: "paid", title: "已收款", dataType: "text", editable: true, nullable: true },
+        { name: "metadata", title: "原件登记版本", dataType: "json", editable: true, nullable: true, groupable: false },
+      ],
+      rows: [{ rowKey: "first", contract: "HT-0001", paid: "是", metadata: null }],
+      offset: 0, limit: 100, totalRows: 1, mode: "remote",
+    });
+    setHostBridgeForTesting({ request } as unknown as HostBridge);
+    const { wrapper, host } = mountOrderGrid();
+    const control = (testId: string) => wrapper.get<HTMLElement>(`[data-testid="${testId}"]`).element;
+    const trigger = (field: string) =>
+      host.querySelector<HTMLButtonElement>(`.vt-header-menu-trigger[data-field="${field}"]`);
+    const open = async (field: string) => {
+      await vi.waitFor(() => expect(trigger(field)).not.toBeNull());
+      const button = trigger(field)!;
+      button.focus();
+      button.click();
+      await flushPromises();
+      return button;
+    };
+    const key = (key: string, init?: KeyboardEventInit) => {
+      const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...init });
+      document.activeElement!.dispatchEvent(event);
+      return event;
+    };
+    return { wrapper, workspace, control, open, key };
+  }
+
+  it("从原列表头进入搜索，双向循环 Tab，保留输入法并通过 Esc 放弃草稿", async () => {
+    const { wrapper, control, open, key } = mountHeaderFilterGrid();
+    const button = await open("contract");
+    const search = control("vt-header-menu-search").querySelector("input");
+    expect(document.activeElement).toBe(search);
+
+    expect(key("Tab", { shiftKey: true }).defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(control("vt-header-menu-apply"));
+    expect(key("Tab").defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(search);
+
+    const shortcut = vi.fn();
+    document.addEventListener("keydown", shortcut);
+    onTestFinished(() => document.removeEventListener("keydown", shortcut));
+    for (const name of ["Delete", "F2", "Enter", "a"]) expect(key(name).defaultPrevented).toBe(false);
+    expect(shortcut).not.toHaveBeenCalled();
+    expect(key("Escape", { isComposing: true }).defaultPrevented).toBe(false);
+    expect(wrapper.find('[data-testid="vt-header-menu"]').exists()).toBe(true);
+
+    control("vt-header-menu-none").click();
+    await flushPromises();
+    expect(key("Tab", { shiftKey: true }).defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(control("vt-header-menu-cancel"));
+    expect(key("Escape").defaultPrevented).toBe(true);
+    await flushPromises();
+    expect(wrapper.find('[data-testid="vt-header-menu"]').exists()).toBe(false);
+    expect(document.activeElement).toBe(button);
+    expect(wrapper.emitted("viewQueryChange")).toBeUndefined();
+    await open("contract");
+    expect(control("vt-header-menu-option-s:HT-0001").getAttribute("aria-checked")).toBe("true");
+  });
+
+  it("加载就绪后进入搜索，已移动焦点时保留取消按钮，换列后忽略晚到响应", async () => {
+    const pending: { resolve: (value: unknown) => void; reject: (reason: Error) => void }[] = [];
+    const request = vi.fn(() => new Promise((resolve, reject) => { pending.push({ resolve, reject }); }));
+    const { wrapper, control, open, key } = mountHeaderFilterGrid(request);
+    const page = {
+      page: { rows: [], snapshot: { table: "orders" } },
+      groupRows: [{ key: ["是"], count: 1, summaries: [] }], groupOffset: 0, hasMoreGroups: false,
+    };
+    const paid = await open("paid");
+    expect(control("vt-header-menu").contains(document.activeElement)).toBe(true);
+    pending[0]!.resolve(page);
+    await flushPromises();
+    expect(document.activeElement).toBe(control("vt-header-menu-search").querySelector("input"));
+    key("Escape");
+    await flushPromises();
+
+    await open("paid");
+    expect(key("Tab").defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(control("vt-header-menu-cancel"));
+    pending[1]!.resolve(page);
+    await flushPromises();
+    expect(document.activeElement).toBe(control("vt-header-menu-cancel"));
+    control("vt-header-menu-cancel").click();
+    await flushPromises();
+    expect(document.activeElement).toBe(paid);
+
+    await open("paid");
+    const metadata = await open("metadata");
+    const text = control("json-text-filter");
+    expect(document.activeElement).toBe(text);
+    pending[2]!.resolve(page);
+    await flushPromises();
+    expect(document.activeElement).toBe(text);
+    expect(wrapper.find('[data-testid="vt-header-menu-search"]').exists()).toBe(false);
+    control("vt-header-menu-cancel").click();
+    await flushPromises();
+    expect(document.activeElement).toBe(metadata);
+    expect(wrapper.emitted("viewQueryChange")).toBeUndefined();
+
+    await open("paid");
+    pending[3]!.reject(new Error("查询中断"));
+    await flushPromises();
+    expect(control("vt-header-menu-error").textContent).toContain("加载失败");
+    expect(document.activeElement).toBe(control("vt-header-menu-cancel"));
+    expect(key("Tab", { shiftKey: true }).defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(control("vt-header-menu-cancel"));
+    paid.disabled = true;
+    const restoreFocus = vi.spyOn(paid, "focus");
+    key("Escape");
+    await flushPromises();
+    expect(restoreFocus).not.toHaveBeenCalled();
+    expect(wrapper.find('[data-testid="vt-header-menu"]').exists()).toBe(false);
+  });
+
   it("表头值面板：换表后过期取值响应不回写", async () => {
     const store = useTableStore();
     const workspace = useWorkspaceStore();

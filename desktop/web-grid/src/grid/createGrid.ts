@@ -39,7 +39,7 @@ import type { CalendarDateEditor } from "./calendarDateEditor";
 import { isRowIdColumn } from "./gridState";
 import { lookupFormatter, relationFormatter } from "./relationLookupRenderer";
 import { formatFormulaDisplayValue, formulaStateLabel } from "./computedValueDisplay";
-import { formatFieldDisplay, enumDisplayParts, progressDisplay } from "./commonFieldDisplay";
+import { boundedText, formatFieldDisplay, enumDisplayParts, progressDisplay } from "./commonFieldDisplay";
 import { getLocale, t } from "@/i18n";
 import { gridStateNumberText, unavailableJsonCell } from "@/contracts/gridStateJson";
 
@@ -186,7 +186,10 @@ interface TabulatorCellLike {
   getField(): string;
   getValue(): unknown;
   setValue(value: unknown): void;
-  getRow(): { getData(): Record<string, unknown> };
+  getRow(): {
+    getData(): Record<string, unknown>;
+    watchPosition?(callback: (position: number) => void): void;
+  };
   getElement?(): HTMLElement;
 }
 
@@ -215,6 +218,7 @@ export function headerMenuTitleFormatter(
   const text = document.createElement("span");
   text.className = "vt-header-title__text";
   text.textContent = title;
+  text.title = title;
   const trigger = document.createElement("button");
   trigger.type = "button";
   trigger.className = "vt-header-menu-trigger";
@@ -267,7 +271,7 @@ function interactiveFormatter(
  * `editable:false` stay read-only.
  */
 export function buildColumns(
-  page: TablePage,
+  page: Pick<TablePage, "columns">,
   editSchema?: readonly ColumnEditSchema[] | null,
   relationLookup?: RelationLookupGridContext | null,
 ): GridColumnDefinition[] {
@@ -347,20 +351,39 @@ export function buildColumns(
   return dataColumns;
 }
 
+/** Reserve the full result's digits even when the first cursor window is short. */
+export function rowNumberWidth(totalRows: number): number {
+  return Math.max(42, 16 + 8 * String(totalRows).length);
+}
+
+function cursorRowNumber(earlierRows: () => number): GridCellFormatter {
+  return cell => {
+    const label = document.createElement("span");
+    const row = cell.getRow();
+    if (!row.watchPosition) throw new Error("Row numbers require Tabulator position updates.");
+    row.watchPosition(position => {
+      label.innerText = String(earlierRows() + position);
+    });
+    return label;
+  };
+}
+
 /** Add the synthetic row-number gutter used to select exactly one whole row. */
 export function buildGridColumns(
-  page: TablePage,
+  page: Pick<TablePage, "columns" | "totalRows">,
   editSchema?: readonly ColumnEditSchema[] | null,
   relationLookup?: RelationLookupGridContext | null,
+  earlierRows?: () => number,
 ): GridColumnDefinition[] {
+  const gutterWidth = rowNumberWidth(page.totalRows);
   const rowNumber: GridColumnDefinition = {
     field: ROW_NUMBER_FIELD,
     title: "",
     editable: false,
     dataType: "integer",
-    formatter: "rownum",
-    width: 42,
-    minWidth: 42,
+    formatter: earlierRows ? cursorRowNumber(earlierRows) : "rownum",
+    width: gutterWidth,
+    minWidth: gutterWidth,
     frozen: true,
     headerSort: false,
     resizable: false,
@@ -376,11 +399,12 @@ export function buildGridColumns(
  * warning for every unknown key and obscures real renderer diagnostics.
  */
 export function buildTabulatorColumns(
-  page: TablePage,
+  page: Pick<TablePage, "columns" | "totalRows">,
   editSchema?: readonly ColumnEditSchema[] | null,
   relationLookup?: RelationLookupGridContext | null,
+  earlierRows?: () => number,
 ): Array<Omit<GridColumnDefinition, "dataType" | "nullable">> {
-  return buildGridColumns(page, editSchema, relationLookup)
+  return buildGridColumns(page, editSchema, relationLookup, earlierRows)
     .map(({ dataType: _dataType, nullable: _nullable, ...column }) => column);
 }
 
@@ -392,14 +416,17 @@ function toColumnDef(
   // backend already sets editable:false, but we defend in depth: a future
   // "editable" column from a misconfigured backend must not become editable
   // in Phase A.
+  const minWidth = columnMinWidth(col);
   const def: GridColumnDefinition = {
     field: col.name,
     title: col.title,
     editable: false,
     dataType: col.dataType,
-    width: columnMinWidth(col),
+    // Leave room for short status labels beside the filter and sort controls.
+    // Saved widths still use the existing minimum, including narrow checkboxes.
+    width: col.dataType === "boolean" ? Math.max(minWidth, 120) : minWidth,
     widthGrow: 0,
-    minWidth: columnMinWidth(col),
+    minWidth,
     headerSortTristate: true,
     headerFilter: "input",
     headerFilterPlaceholder: t("grid.filter.placeholder"),
@@ -558,10 +585,38 @@ function checkboxFormatter(column: ColumnSchema): GridCellFormatter {
   };
 }
 
+/** Keep ordinary identifiers legible without changing the value used for edits or copy. */
+function plainTextCell(raw: string): HTMLElement {
+  const element = document.createElement("span");
+  element.className = "vt-cell-plain";
+  const summary = boundedText(raw);
+  element.title = summary;
+  const text = summary.replace(/\r\n|[\r\n\u2028\u2029]/gu, "↵");
+  let start = 0;
+  for (const gap of text.matchAll(/\s+/gu)) {
+    const end = gap.index + gap[0].length;
+    if (gap[0] === " " && gap.index > 0 && end < text.length) continue;
+    if (gap.index > start) element.append(text.slice(start, gap.index));
+    const mark = document.createElement("span");
+    mark.className = "vt-cell-whitespace";
+    mark.title = t("grid.cell.whitespace", { count: gap[0].length });
+    mark.setAttribute("role", "img");
+    mark.setAttribute("aria-label", mark.title);
+    mark.style.backgroundSize = `calc(100% / ${gap[0].length}) 100%`;
+    mark.textContent = gap[0];
+    element.append(mark);
+    start = end;
+  }
+  if (start < text.length) element.append(text.slice(start));
+  return element;
+}
+
 /** Render the shared display text and safe enum/progress decorations without writing values. */
 function commonFieldFormatter(column: ColumnSchema): GridCellFormatter {
   return (cell) => {
     const raw = cell.getValue();
+    if (column.dataType === "text" && (!column.display || column.display.kind === "text")
+      && typeof raw === "string" && raw !== "") return plainTextCell(raw);
     const element = document.createElement("span");
     element.textContent = formatFieldDisplay(raw, column, getLocale());
     if (column.dataType === "boolean" && column.display?.kind === "bool"
@@ -885,6 +940,7 @@ export function buildOptions(
     onCellEdited?: CellEditedHandler;
     onValidationError?: CellValidationErrorHandler;
     relationLookup?: RelationLookupGridContext | null;
+    earlierRows?: () => number;
   },
 ): TabulatorOptions {
   // Defensive copy of rows so external mutation cannot leak back into the
@@ -898,6 +954,7 @@ export function buildOptions(
     page,
     opts?.editSchema,
     opts?.relationLookup,
+    opts?.earlierRows,
   );
 
   const options: TabulatorOptions = {
@@ -1063,6 +1120,7 @@ export function createGrid(
     onValidationError?: CellValidationErrorHandler;
     relationLookup?: RelationLookupGridContext | null;
     canTypeToEdit?: () => boolean;
+    earlierRows?: () => number;
   },
 ): TabulatorFull {
   const options = buildOptions(page, opts);

@@ -86,12 +86,41 @@ describe("common field display stays separate from stored values", () => {
     } finally { table.destroy?.(); host.remove(); }
   });
 
+  const render = (value: unknown, column: ColumnSchema): HTMLElement => {
+    const page: TablePage = { table: "t", columns: [column], rows: [], offset: 0, limit: 1, totalRows: 0, mode: "remote" };
+    const formatter = buildColumns(page)[0].formatter as (cell: { getValue(): unknown }) => HTMLElement;
+    return formatter({ getValue: () => value });
+  };
+
+  it("keeps whitespace in plain grid cells visible without inserting characters into file names", () => {
+    const column: ColumnSchema = { name: "file", title: "文件名", dataType: "text", editable: false, nullable: true };
+    const plain: ColumnSchema = { ...column, display: { ...display, kind: "text", preset: "" } };
+    expect(render("A B.txt", column).textContent).toBe("A B.txt");
+    const repeated = render("A  B.txt", column);
+    expect(repeated.textContent).toBe("A  B.txt");
+    const gap = repeated.querySelector('[role="img"]');
+    expect(gap?.textContent).toBe("  ");
+    expect(gap?.getAttribute("aria-label")).toContain("2");
+    expect(render("A_B.txt", plain).querySelector('[role="img"]')).toBeNull();
+    const marked = render(" <b>001</b>  ", plain);
+    expect(marked.textContent).toBe(" <b>001</b>  ");
+    expect(marked.querySelector("b")).toBeNull();
+    expect([...marked.querySelectorAll(".vt-cell-whitespace")].map(node => node.textContent)).toEqual([" ", "  "]);
+    expect(render("   ", plain).querySelector(".vt-cell-whitespace")?.textContent).toBe("   ");
+    for (const value of [null, ""]) expect(render(value, plain).textContent).toBe("—");
+  });
+
+  it("keeps multi-line previews on one line and avoids clipping a surrogate pair in a long value", () => {
+    const column: ColumnSchema = { name: "note", title: "备注", dataType: "text", editable: true, nullable: true };
+    const lines = render("华东  合同\r\n已验收", column);
+    expect(lines.textContent).toBe("华东  合同↵已验收");
+    expect(lines.title).toBe("华东  合同\r\n已验收");
+    const long = render("x".repeat(238) + "📂尾部", column);
+    expect(long.textContent).toBe("x".repeat(238) + "…");
+    expect(long.title.length).toBeLessThanOrEqual(240);
+  });
+
   it("grid and cards share text, colors and safe values; only http/https become links", () => {
-    const render = (value: unknown, column: ColumnSchema): HTMLElement => {
-      const page: TablePage = { table: "t", columns: [column], rows: [], offset: 0, limit: 1, totalRows: 0, mode: "remote" };
-      const formatter = buildColumns(page)[0].formatter as (cell: { getValue(): unknown }) => HTMLElement;
-      return formatter({ getValue: () => value });
-    };
     const base: ColumnSchema = { name: "value", title: "值", dataType: "decimal", editable: true, nullable: true,
       display: { ...display, preset: "progress" } };
     for (const value of [null, 0, 0.125, 1.5]) expect(render(value, base).textContent).toBe(displayValue(value, base));

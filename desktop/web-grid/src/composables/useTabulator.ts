@@ -4,9 +4,11 @@ import type { TabulatorFull } from "tabulator-tables";
 import { useTableStore } from "@/stores/tableStore";
 import { useWorkspaceStore } from "@/stores/workspaceStore";
 import { useWorkspaceSessionStore } from "@/stores/workspaceSessionStore";
-import { buildTabulatorColumns, createGrid, ROW_NUMBER_FIELD, shouldStartCellEditOnKey } from "@/grid/createGrid";
+import {
+  buildTabulatorColumns, createGrid, ROW_NUMBER_FIELD, rowNumberWidth, shouldStartCellEditOnKey,
+} from "@/grid/createGrid";
 import type { CellEditedHandler, CellValidationErrorHandler, RelationLookupGridContext } from "@/grid/createGrid";
-import type { ColumnEditSchema, ColumnSchema, LookupValueProvenance, NormalizedRelationDescriptor, TablePage } from "@/contracts";
+import type { ColumnEditSchema, ColumnSchema, LookupValueProvenance, NormalizedRelationDescriptor } from "@/contracts";
 import type { FilterExpression, GroupCondition, SortCondition } from "@/contracts";
 import { buildQuery } from "@/grid/queryAdapter";
 import { useRelationLookupStore } from "@/stores/relationLookupStore";
@@ -18,12 +20,11 @@ import { currentLocale, t } from "@/i18n";
 import "tabulator-tables/dist/css/tabulator.min.css";
 
 /**
- * Stable signature for a column set, used to detect *real* schema changes
- * (column added/removed/renamed/reordered) and skip the expensive
- * `setColumns` call when only row data changed.
+ * A data-only refresh can still outgrow the row-number gutter. Rebuild
+ * columns only when the schema or the required width changes.
  */
-function colSignature(columns: readonly ColumnSchema[]): string {
-  return columns.map((c) => `${c.name}:${c.dataType}`).join("|");
+function colSignature(columns: readonly ColumnSchema[], totalRows: number): string {
+  return [rowNumberWidth(totalRows), ...columns.map(c => `${c.name}:${c.dataType}`)].join("|");
 }
 
 /**
@@ -432,6 +433,9 @@ export function useTabulator(
    * to avoid re-pushing the seeded rows on the init flush.
    */
   let lastSeededRows: ReadonlyArray<Record<string, unknown>> = [];
+  // A pending page may arrive while an editor still owns the previous rows.
+  let renderedOffset = 0;
+  const earlierRows = () => renderedOffset;
 
   // Keep currentOnCellEdited fresh if the caller passes a new callback after
   // mount (defensive — typically the same function identity is stable across
@@ -468,10 +472,12 @@ export function useTabulator(
       const page = store.pages[0];
       if (!page) return;
       const firstPage = options?.suspendRows?.() ? { ...page, rows: [] } : page;
+      renderedOffset = store.earlierRows;
       // Tabulator matches range columns to cells by object reference. Vue proxies
       // can break that match after setColumns restores a saved layout.
       tabulator.value = markRaw(createGrid(el, firstPage, {
         canTypeToEdit: () => currentRangeToken() !== null,
+        earlierRows,
         editSchema: store.editSchema,
         onCellEdited: (rk, col, old, nw, digest) =>
           currentOnCellEdited?.(rk, col, old, nw, digest),
@@ -596,7 +602,7 @@ export function useTabulator(
       eventGrid.on?.("cellEditing", cellEditingHandler);
       eventGrid.on?.("cellEdited", cellEditFinishedHandler);
       eventGrid.on?.("cellEditCancelled", cellEditFinishedHandler);
-      lastColSignature = colSignature(firstPage.columns);
+      lastColSignature = colSignature(firstPage.columns, firstPage.totalRows);
       lastEditSignature = editSchemaSignature(store.editSchema);
       lastSchemaGeneration = store.loadGeneration;
       lastRelationSignature = relationSignature();
@@ -633,10 +639,10 @@ export function useTabulator(
   // place. Rare, so a sync setColumns is acceptable; if Tabulator's real
   // runtime rejects it (version quirk), fall back to a data refresh.
   watch(
-    [() => store.schema, () => store.loadGeneration],
+    [() => store.schema, () => store.loadGeneration, () => rowNumberWidth(store.rowCount)],
     ([schema, generation]) => {
       if (!tabulator.value || !schema) return;
-      const sig = colSignature(schema);
+      const sig = colSignature(schema, store.rowCount);
       if (sig === lastColSignature && generation === lastSchemaGeneration) return;
       queueColumnRefresh();
     },
@@ -808,6 +814,7 @@ export function useTabulator(
           const anchorAndSelection = renderedSelectionContext === context ? captureViewportState(grid) : null;
           const cellRanges = captureCellRanges(grid);
           // setData resets scroll before our restoration; same-table edits must render in place.
+          renderedOffset = store.earlierRows;
           await (renderedSelectionContext === context
             ? grid.replaceData([...rows])
             : grid.setData([...rows]));
@@ -905,7 +912,7 @@ export function useTabulator(
           break;
         }
         queuedColumnRefresh = false;
-        const carrier = { columns: schema } as TablePage;
+        const totalRows = store.rowCount;
         const context = selectionContext;
         const cellRanges = captureCellRanges(grid);
         retireDomSelectionBeforeColumnRefresh();
@@ -915,12 +922,13 @@ export function useTabulator(
           // following editSchemaLoaded rebuild and leaving the grid read-only.
           await Promise.resolve(grid.setColumns(
             buildTabulatorColumns(
-              carrier,
+              { columns: schema, totalRows },
               store.editSchema,
               relationContext(),
+              earlierRows,
             ) as unknown[],
           ));
-          lastColSignature = colSignature(schema);
+          lastColSignature = colSignature(schema, totalRows);
           lastSchemaGeneration = store.loadGeneration;
           lastEditSignature = editSchemaSignature(store.editSchema);
           lastRelationSignature = relationSignature();

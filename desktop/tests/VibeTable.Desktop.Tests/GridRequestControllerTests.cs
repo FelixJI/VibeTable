@@ -85,13 +85,16 @@ public sealed class GridRequestControllerTests
         var snapshot = new QuerySnapshot(
             "cursor", "digest", "db", "records", "schema-2", 8, new Dictionary<string, object?>());
         var page = new TablePage(
-            "records", [], [], 0, 100, 50, "remote", 12, snapshot,
+            "records", [], [new() { ["rowKey"] = 1 }, new() { ["rowKey"] = 2 }],
+            0, 100, 50, "remote", 12, snapshot,
             new MutationRevision("pocketbase", "schema-2", 8), NextCursor: "opaque-2", HasMore: true);
         var schema = new EditSchemaResult("records", "schema-2", "pocketbase-record-id", true, true, []);
         gateway.SelectionProjectionResults["records"] = new TableSelectionProjection(page, schema);
         gateway.CursorOpenResults["records"] = page;
         gateway.QueryWindowResults["records"] = page with
         {
+            Rows = [new() { ["rowKey"] = 1 }],
+            Limit = 1,
             GroupRows = [new GroupRow(["open"], 12, [])],
             GroupOffset = 10,
             GroupLimit = 5,
@@ -124,9 +127,12 @@ public sealed class GridRequestControllerTests
         Assert.AreEqual("schema-2", editSchema.GetProperty("schemaRevision").GetString());
         Assert.IsTrue(editSchema.GetProperty("editable").GetBoolean());
         Assert.HasCount(grouped ? 2 : 1, gateway.RawViewQueries);
-        Assert.IsTrue(gateway.RawViewQueries.All(q => JsonElement.DeepEquals(query, q)));
+        Assert.IsTrue(JsonElement.DeepEquals(query, gateway.RawViewQueries[0]));
+        Assert.AreEqual(100, wire.GetProperty("limit").GetInt32());
+        Assert.AreEqual(2, wire.GetProperty("rows")[1].GetProperty("rowKey").GetInt32());
         if (grouped)
         {
+            Assert.AreEqual(1, gateway.RawViewQueries[1].GetProperty("limit").GetInt32());
             Assert.AreEqual(12, wire.GetProperty("groupRows")[0].GetProperty("count").GetInt32());
             Assert.AreEqual(10, wire.GetProperty("groupOffset").GetInt32());
             Assert.AreEqual(5, wire.GetProperty("groupLimit").GetInt32());

@@ -127,7 +127,9 @@ describe("header value menu trigger", () => {
       { getValue: () => "状态" },
       { field: "status" },
     );
-    expect(element.querySelector(".vt-header-title__text")?.textContent).toBe("状态");
+    const heading = element.querySelector<HTMLElement>(".vt-header-title__text");
+    expect(heading?.textContent).toBe("状态");
+    expect(heading?.title).toBe("状态");
     const trigger = element.querySelector<HTMLButtonElement>(".vt-header-menu-trigger");
     expect(trigger).not.toBeNull();
     expect(trigger!.dataset.field).toBe("status");
@@ -346,9 +348,11 @@ describe("buildColumns (read-only Tabulator column defs)", () => {
       rows: [],
     };
     const defs = buildColumns(page);
-    // 默认宽度 = 家族紧凑值，且禁止 fitColumns 拉伸铺满视口；
-    // 用户拖宽后的宽度由视图持久化覆盖，优先于该默认值。
-    expect(defs.map(({ width }) => width)).toEqual([84, 136, 156]);
+    // 筛选和排序占去约 65px。给短状态标题留出空间，同时保留旧视图的窄列。
+    expect(defs[0]?.width).toBeGreaterThanOrEqual(65 + 51);
+    expect(defs[0]?.width).toBeLessThan(136);
+    expect(defs[0]?.minWidth).toBe(84);
+    expect(defs.slice(1).map(({ width }) => width)).toEqual([136, 156]);
     expect(defs.every(({ widthGrow }) => widthGrow === 0)).toBe(true);
     // 行号列保持固定窄列，其余数据列均带默认宽度且不可拉伸。
     const tabulatorColumns = buildTabulatorColumns(page);
@@ -668,6 +672,12 @@ describe("buildOptions (read-only Tabulator options)", () => {
       frozen: true,
       headerSort: false,
     });
+  });
+
+  it("reserves space for the full table's row numbers on a short first page", () => {
+    const first = samplePage();
+    const gutter = (totalRows: number) => buildTabulatorColumns({ ...first, totalRows })[0]!;
+    expect(gutter(10_000).width).toBeGreaterThan(gutter(first.rows.length).width!);
   });
 
   it("renders a localized empty-table placeholder", () => {

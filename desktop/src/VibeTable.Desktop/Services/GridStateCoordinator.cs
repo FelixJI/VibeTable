@@ -395,7 +395,7 @@ public sealed class GridStateCoordinator
         {
             return await windowTask.ConfigureAwait(true);
         }
-        Task<TablePage> groupsTask = _gateway.QueryTableViewRawAsync(table, query, token);
+        Task<TablePage> groupsTask = _gateway.QueryTableViewRawAsync(table, GroupSummaryQuery(query), token);
         await Task.WhenAll(windowTask, groupsTask).ConfigureAwait(true);
         TablePage window = await windowTask.ConfigureAwait(true);
         TablePage groups = await groupsTask.ConfigureAwait(true);
@@ -506,6 +506,19 @@ public sealed class GridStateCoordinator
             });
             return null;
         }
+    }
+
+    private static JsonElement GroupSummaryQuery(JsonElement query)
+    {
+        // The cursor already supplies the detail rows. The view endpoint requires
+        // a positive row limit but aggregates over the entire filtered result.
+        var summary = new Dictionary<string, object?>(StringComparer.Ordinal);
+        foreach (JsonProperty property in query.EnumerateObject())
+        {
+            summary[property.Name] = property.Value;
+        }
+        summary["limit"] = 1;
+        return JsonSerializer.SerializeToElement(summary);
     }
 
     private static bool HasViewAggregates(JsonElement query)
