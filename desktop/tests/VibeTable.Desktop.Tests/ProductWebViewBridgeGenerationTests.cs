@@ -306,7 +306,8 @@ public sealed class ProductWebViewBridgeGenerationTests
         harness.Bridge.EmissionCommitted += _ => order.Enqueue("admin");
         var tables = new FakeTableRpcGateway
         {
-            ListTablesResult = new TableSummary(["tbl_created"], [], TestDisplayNames.For("tbl_created")),
+            ListTablesResult = new TableSummary(["tbl_created"], [],
+                new Dictionary<string, string> { ["tbl_created"] = "Orders" }),
         };
         var workspace = new TableWorkspaceService(tables);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
