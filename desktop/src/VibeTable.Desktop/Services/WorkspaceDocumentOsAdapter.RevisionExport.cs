@@ -25,14 +25,24 @@ public sealed partial class WorkspaceDocumentOsAdapter
 
         public string? FileName { get; private set; }
 
-        public async Task StageAsync(Stream source, string label, string extension, CancellationToken token)
+        public bool Delivered { get; private set; }
+        public bool NeedsVerification { get; private set; }
+
+        public void Plan(string label, string extension)
         {
             string suffix = $" ({label}){extension}";
             int length = Math.Min(_stem.Length, 255 - suffix.Length);
             if (length > 0 && char.IsHighSurrogate(_stem[length - 1])) length--;
             FileName = _stem[..length].TrimEnd() + suffix;
-            string stagingName = $".vibetable-revision-{Guid.NewGuid():N}.tmp";
             CheckDestination(FileName);
+        }
+
+        public void CheckPlannedDestination() => CheckDestination(FileName ?? throw new InvalidOperationException());
+
+        public async Task StageAsync(Stream source, CancellationToken token)
+        {
+            string stagingName = $".vibetable-revision-{Guid.NewGuid():N}.tmp";
+            CheckPlannedDestination();
             string stagingPath = CheckDestination(stagingName);
             try
             {
@@ -69,6 +79,7 @@ public sealed partial class WorkspaceDocumentOsAdapter
                 File.Move(_temporary, path, overwrite: false);
                 _temporary = null;
                 _boundary.CheckCreated(_opened);
+                Delivered = true;
             }
             catch (IOException) when (_temporary is not null && (File.Exists(path) || Directory.Exists(path)))
             {
@@ -76,6 +87,7 @@ public sealed partial class WorkspaceDocumentOsAdapter
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException or DocumentFileOperationException)
             {
+                NeedsVerification = true;
                 throw new DocumentFileOperationException(
                     "导出中断，请先核对目标文件夹。", "DOCUMENT_EXPORT_INTERRUPTED");
             }

@@ -229,8 +229,8 @@ public sealed partial class WorkspaceDocumentOsAdapter : IWorkspaceDocumentComma
             Reauthorize();
         }
         using var target = directory is null ? null : new RevisionExport(binding, directory, descriptor.RelativePath);
-        await _diffCoordinator.UseRevisionAsync(binding, documentId, revisionId, effective, format,
-            Reauthorize, _actions.Open, target).ConfigureAwait(false);
+        await _diffCoordinator.UseRevisionsAsync(binding, [new(documentId, revisionId, effective, format, target)],
+            Reauthorize, _actions.Open).ConfigureAwait(false);
         return target?.FileName;
     }
 

@@ -320,6 +320,69 @@ func TestRecordScopePagesUseWholeQueryAndBindTheRecordSnapshot(t *testing.T) {
 	}
 }
 
+func TestQueryDocumentsInFilterReturnsFiftySelectedOriginalsUnderOneScope(t *testing.T) {
+	service := newHistoryFixture(t).service
+	service.documents = revisionTrees(51, 1)
+	// Every original is authorized, so only the selection excludes the first one.
+	const unselected = "document-00000"
+	linked := make(map[string]bool, 51)
+	for i := range 51 {
+		linked[fmt.Sprintf("document-%05d", i)] = true
+	}
+	want := make([]string, 0, 50)
+	selected := make([]any, 0, 50)
+	for i := 1; i <= 50; i++ {
+		id := fmt.Sprintf("document-%05d", i)
+		want = append(want, id)
+		// JSON decoding delivers the wire array as []any.
+		selected = append(selected, id)
+	}
+	summary := RecordDocumentSummary{LinkedRecords: 51, DocumentCount: 51, Version: "pins-1"}
+	version := RecordQueryVersion{Schema: "s1", Data: 9}
+	snapshot := DocumentReferences{Linked: linked, Revision: 3, RecordVersion: version, Summary: &summary}
+	reads := 0
+	read := func() (DocumentReferences, error) {
+		reads++
+		return snapshot, nil
+	}
+	request := DocumentQueryRequest{
+		RecordScope: []byte(`{"tableId":"orders","keyword":"pins","filters":[]}`),
+		Logic:       "and", Limit: 50,
+		Filters: []DocumentFilter{{Field: "documentId", Operator: "in", Value: selected}},
+		Sort:    []DocumentSort{{Field: "documentId", Direction: "asc"}},
+	}
+	pageIDs := func(page DocumentQueryResult) string {
+		t.Helper()
+		ids := make([]string, 0, len(page.Documents))
+		for _, document := range page.Documents {
+			ids = append(ids, document.DocumentID)
+		}
+		return fmt.Sprint(ids)
+	}
+	all, err := service.QueryDocumentsWithReferences(request, read)
+	if err != nil || reads != 1 || all.NextCursor != nil || pageIDs(all) != fmt.Sprint(want) {
+		t.Fatalf("selected originals = %s, cursor = %v, reads = %d, %v", pageIDs(all), all.NextCursor, reads, err)
+	}
+
+	// A smaller page keeps the selection in one expression: the cursor stays
+	// inside the same scope snapshot and is bound to exactly these IDs.
+	request.Limit = 40
+	first, err := service.QueryDocumentsWithReferences(request, read)
+	if err != nil || reads != 2 || first.NextCursor == nil || pageIDs(first) != fmt.Sprint(want[:40]) {
+		t.Fatalf("first page = %s, reads = %d, %v", pageIDs(first), reads, err)
+	}
+	request.Cursor = first.NextCursor
+	last, err := service.QueryDocumentsWithReferences(request, read)
+	if err != nil || reads != 3 || last.NextCursor != nil || pageIDs(last) != fmt.Sprint(want[40:]) {
+		t.Fatalf("last page = %s, reads = %d, %v", pageIDs(last), reads, err)
+	}
+	changed := request
+	changed.Filters = []DocumentFilter{{Field: "documentId", Operator: "in", Value: append([]any{unselected}, selected[:49]...)}}
+	if _, err := service.QueryDocumentsWithReferences(changed, read); !errors.Is(err, ErrDocumentQueryInvalid) {
+		t.Fatalf("cursor survived a changed selection: %v", err)
+	}
+}
+
 func TestReferenceScopeRejectsHistoryChangedDuringLinkRead(t *testing.T) {
 	fixture := newHistoryFixture(t)
 	request := DocumentQueryRequest{Logic: "and", Limit: 10, ReferenceState: stringRef("unlinked")}

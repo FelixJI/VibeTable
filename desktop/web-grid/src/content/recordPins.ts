@@ -37,11 +37,16 @@ export function validPinPage(value: unknown, query: RecordPageQuery): value is R
     && new Set(data.items.map(row => row.linkId)).size === data.items.length;
 }
 
+function sameVersion(a: PinVersion | null, b: PinVersion | null): boolean {
+  return a?.revisionId === b?.revisionId && a?.kind === b?.kind && a?.revisionOrdinal === b?.revisionOrdinal
+    && a?.formalVersion === b?.formalVersion && a?.localSequence === b?.localSequence;
+}
+
 export function sameRecordPin(expected: RecordPin, fresh: RecordPin | undefined): boolean {
   return !!fresh && expected.linkId === fresh.linkId && expected.recordId === fresh.recordId
     && expected.role === fresh.role && expected.title === fresh.title && expected.summary === fresh.summary
     && expected.documentId === fresh.documentId && expected.revisionId === fresh.revisionId
     && expected.versions.relativePath === fresh.versions.relativePath
-    && expected.versions.pinned?.revisionId === fresh.versions.pinned?.revisionId
-    && expected.versions.effective?.revisionId === fresh.versions.effective?.revisionId;
+    && sameVersion(expected.versions.pinned, fresh.versions.pinned)
+    && sameVersion(expected.versions.effective, fresh.versions.effective);
 }

@@ -939,7 +939,8 @@ export function createHostBridge(options: HostBridgeOptions = {}): HostBridge {
     // Each export mode waits for a native folder picker and file delivery.
     // Its host result can arrive long after the clipboard request timeout.
     const fileExport = type === "document.transferRequested" && isPlainObject(payload)
-      && "action" in payload && (payload.action === "export" || payload.action === "exportFolders" || payload.action === "exportRevision");
+      && "action" in payload && (payload.action === "export" || payload.action === "exportFolders" ||
+        payload.action === "exportRevision" || payload.action === "exportRevisions");
     const retiresWithWorkspace = fileExport
       || type === "document.diffRequested" || type === "document.diffExportRequested"
       || type === "document.unlinkedRecordsRequested"

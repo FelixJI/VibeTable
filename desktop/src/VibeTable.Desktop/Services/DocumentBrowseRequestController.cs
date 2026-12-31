@@ -376,8 +376,51 @@ public sealed class DocumentBrowseRequestController
         }
     }
 
+    private async Task ExportRecordPinsAsync(RoutedWebRequest request)
+    {
+        var workspace = RequireWorkspaceGeneration(request);
+        if (workspace is null) return;
+        var documents = workspace.Documents!;
+        if (request.Scope is null || !documents.MatchesScope(request.Scope))
+        {
+            Reject(request, "工作区会话已切换。", "DOCUMENT_SESSION_STALE");
+            return;
+        }
+        RecordPinExportRequest batch;
+        try
+        {
+            batch = request.Payload.Deserialize<RecordPinExportRequest>(new JsonSerializerOptions
+            {
+                PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+                UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow,
+                AllowDuplicateProperties = false,
+            }) ?? throw new JsonException();
+            if (!batch.IsValid()) throw new JsonException();
+        }
+        catch (JsonException)
+        {
+            Reject(request, "固定版交付清单无效。", "BAD_PAYLOAD");
+            return;
+        }
+        try
+        {
+            var receipt = await documents.ExportRecordPinsAsync(batch, request.Scope,
+                () => CurrentWorkspaceGeneration().Generation == workspace.Generation).ConfigureAwait(false);
+            _reply.PostResponse("document.actionCompleted", request.RequestId, receipt);
+        }
+        catch (Exception error)
+        {
+            PostFailure(request, error, "DOCUMENT_REVISION_EXPORT_FAILED");
+        }
+    }
+
     private async Task TransferAsync(RoutedWebRequest request)
     {
+        if (GetString(request.Payload, "action") == "exportRevisions")
+        {
+            await ExportRecordPinsAsync(request).ConfigureAwait(false);
+            return;
+        }
         var documents = RequireWorkspace(request);
         if (documents is null) return;
         string? action = GetString(request.Payload, "action");
@@ -889,6 +932,10 @@ public sealed class DocumentBrowseRequestController
                 (candidateCode, "差异报告导出失败，请重试。"),
             "DOCUMENT_DIFF_EXPORT_UNAVAILABLE" =>
                 (candidateCode, "当前桌面宿主未提供差异报告导出能力。"),
+            "DOCUMENT_PINS_CHANGED" =>
+                (candidateCode, "记录或固定版已变化，请刷新后再核对。"),
+            "DOCUMENT_EXPORT_DUPLICATE" =>
+                (candidateCode, "所选固定版将产生同名文件，请分开导出。"),
             "DOCUMENT_EXPORT_BUSY" =>
                 (candidateCode, "正在导出固定版，请等待本次操作完成。"),
             "DOCUMENT_EXPORT_OCCUPIED" =>
