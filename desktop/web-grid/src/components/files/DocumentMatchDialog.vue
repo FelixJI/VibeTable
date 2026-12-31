@@ -198,7 +198,7 @@ async function confirm(): Promise<void> {
       preview.value = null;
       selected.value.clear();
       reviewing.value = false;
-      if (applied.value || problem.value === "unknown") emit("settled");
+      if (applied.value || problem.value === "unknown" || problem.value === "previous") emit("settled");
       void focusBody();
     }
   }

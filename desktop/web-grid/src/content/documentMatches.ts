@@ -69,11 +69,25 @@ export function confirmedMatches(receipt: DocumentMatchReceipt, count: number): 
 }
 
 export function matchFailure(error: unknown, applying: boolean) {
-  if (applying && error instanceof BridgeOperationError && error.code === "WORKSPACE_READ_ONLY") return "readOnly";
+  if (applying && error instanceof BridgeOperationError) {
+    // Only explicit rejections can rule out a write. Losing the session or
+    // connection can also happen after dispatch.
+    switch (error.code) {
+      case "WORKSPACE_READ_ONLY": return "readOnly";
+      case "workspace.protection_not_writable":
+      case "workspace.protection_unavailable":
+      case "workspace.protection_identity_mismatch":
+      case "workspace.protection_response_invalid": return "protection";
+      case "BAD_WORKSPACE_SCOPE":
+      case "BAD_PAYLOAD":
+      case "UNKNOWN_TYPE": return "rejected";
+    }
+  }
   if (error instanceof ContentModelClientError) {
     switch (error.code) {
       case "record_document_link.match_limit": return "limit";
       case "record_document_link.match_field": return "noField";
+      case "content_model.idempotency_conflict": return applying ? "previous" : "readError";
       case "content_model.edit_conflict":
       case "record_document_link.match_stale":
       case "record_document_link.edit_conflict":

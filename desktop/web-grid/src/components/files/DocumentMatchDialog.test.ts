@@ -151,6 +151,12 @@ describe("matching originals from filtered records", () => {
 
   it.each([
     ["WORKSPACE_READ_ONLY", "工作区只读", false],
+    ["workspace.protection_response_invalid", "保护快照", false],
+    ["workspace.protection_not_writable", "保护快照", false],
+    ["BAD_WORKSPACE_SCOPE", "本次关联请求已被拒绝", false],
+    ["BAD_PAYLOAD", "本次关联请求已被拒绝", false],
+    ["PRODUCT_DATA_FAILED", "无法确认", true],
+    ["workspace.session_stale", "无法确认", true],
     ["REQUEST_TIMEOUT", "无法确认", true],
   ] as const)("handles a host error %s without resubmission", async (code, message, refresh) => {
     const request = vi.spyOn(useHostBridge(), "request").mockResolvedValueOnce(schema)
@@ -185,6 +191,26 @@ describe("matching originals from filtered records", () => {
     expect(get("match-problem").textContent).toContain(message);
     expect(get("match-confirm")).toBeNull();
     expect(get("match-done")).toBeNull();
+    expect(request).toHaveBeenCalledTimes(3);
+  });
+
+  it("distinguishes a rejected request from an earlier use of the same key", async () => {
+    const request = vi.spyOn(useHostBridge(), "request").mockResolvedValueOnce(schema)
+      .mockResolvedValueOnce(result()).mockResolvedValueOnce({
+        error: { code: "content_model.idempotency_conflict", message: "conflict" },
+      });
+    const modal = render();
+    await flushPromises();
+    await click("match-select");
+    await click("match-review");
+    await click("match-confirm");
+    const problem = get("match-problem").textContent;
+    expect(problem).toContain("本次关联请求已被拒绝");
+    expect(problem).toContain("核对之前的提交");
+    expect(problem).not.toContain("整批未写入");
+    expect(get("match-confirm")).toBeNull();
+    expect(get("match-refresh")).not.toBeNull();
+    expect(modal.emitted("settled")).toHaveLength(1);
     expect(request).toHaveBeenCalledTimes(3);
   });
 
