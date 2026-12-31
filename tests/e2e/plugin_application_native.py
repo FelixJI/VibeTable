@@ -20,6 +20,8 @@ import time
 from pathlib import Path
 from typing import Any
 
+from qa.plugin_rejection_timing import observer_timing
+
 _ALLOWED_BUTTONS = frozenset(
     {
         "plugin-recover",
@@ -905,16 +907,8 @@ def handle_s11_native_rejection(
         result = failed(
             "uia-timeout" if isinstance(error, subprocess.TimeoutExpired) else "uia-failed"
         )
-        stderr = error.stderr or ""
-        if isinstance(stderr, bytes):
-            stderr = stderr.decode("utf-8", errors="replace")
-        stages = re.findall(
-            r"^UIA_STAGE (plugin-(?:root|tree|capture|serialize) (?:begin|end)) elapsedMs=",
-            stderr[:4096],
-            re.MULTILINE,
-        )
-        if stages:
-            result["uiaStage"] = stages[-1]
+        timeout = error.timeout if isinstance(error, subprocess.TimeoutExpired) else None
+        result.update(observer_timing(error.stderr, timeout))
         return result
     except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
         if phase == "input" and not isinstance(error, TimeoutError):

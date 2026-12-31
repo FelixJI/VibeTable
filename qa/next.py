@@ -43,6 +43,7 @@ except ModuleNotFoundError:  # pragma: no cover - direct ``python qa/next.py``
 from qa.go_test_schedule import (
     is_windows_tempdir_cleanup_flake as _is_windows_tempdir_cleanup_flake,
 )
+from qa.plugin_rejection_timing import retained_timing
 from qa.product_scenario_manifest import load_scenarios
 from scripts import automation_project
 from scripts.build_next import resolve_go
@@ -1424,7 +1425,7 @@ def _persist_s11_rejection(source: Path, destination: Path, run_source: Path) ->
             and error.get("requestId") != request_id
         ):
             return
-    result = {"requestId": request_id}
+    result: dict[str, object] = {"requestId": request_id}
     status = receipt.get("status")
     reason = receipt.get("error")
     if status == "completed" and receipt.get("input") == "SendInput":
@@ -1447,13 +1448,8 @@ def _persist_s11_rejection(source: Path, destination: Path, run_source: Path) ->
         }
     ):
         result.update(status="failed", error=reason)
-        stage = receipt.get("uiaStage")
-        if (
-            reason in {"uia-timeout", "uia-failed"}
-            and isinstance(stage, str)
-            and re.fullmatch(r"plugin-(?:root|tree|capture|serialize) (?:begin|end)", stage)
-        ):
-            result["uiaStage"] = stage
+        if reason in {"uia-timeout", "uia-failed"}:
+            result.update(retained_timing(receipt))
     else:
         return
     destination.parent.mkdir(parents=True, exist_ok=True)
