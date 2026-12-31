@@ -400,7 +400,7 @@ export const messages: Record<string, string> = {
   "files.pinExport.scope": "只导出本页勾选的固定版。换页后清空选择。",
   "files.pinExport.preview": "核对导出 · {count} 份",
   "files.pinExport.selected": "已选 {links} 条引用",
-  "files.pinExport.review": "{links} 条引用，导出 {count} 份副本",
+  "files.pinExport.review": "{links} 条引用 · {count} 份固定版",
   "files.pinExport.rule": "同一原件的同一版本只保存一份。选择一个工作区外的文件夹，已有文件不会被覆盖。",
   "files.pinExport.copy": "第 {index} 份",
   "files.pinExport.shared": "{count} 条引用共用",
