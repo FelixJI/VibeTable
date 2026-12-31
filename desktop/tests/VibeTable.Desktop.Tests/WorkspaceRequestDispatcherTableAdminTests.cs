@@ -702,13 +702,17 @@ public sealed class WorkspaceTableRequestControllerTests
     [TestMethod]
     [DataRow("mutation.body.limit", "MESSAGE_TOO_LARGE")]
     [DataRow("mutation.schema_revision_conflict", "PASTE_PREVIEW_FAILED")]
-    public async Task PastePreview_DistinguishesOversizedMutations(string productCode, string expected)
+    public Task PastePreview_DistinguishesOversizedMutations(string productCode, string expected)
+        => AssertPastePreviewFailureAsync(new RpcRemoteException(-32150, "Product data error",
+            JsonSerializer.SerializeToElement(new { kind = "product_data_error", code = productCode })), expected);
+
+    [TestMethod]
+    public Task PastePreview_ReportsOversizedEncodedRequest()
+        => AssertPastePreviewFailureAsync(new ProductRpcRequestTooLargeException(), "MESSAGE_TOO_LARGE");
+
+    private static async Task AssertPastePreviewFailureAsync(Exception error, string expected)
     {
-        var gateway = new FakeTableRpcGateway
-        {
-            NextPreviewPasteException = new RpcRemoteException(-32150, "Product data error",
-                JsonSerializer.SerializeToElement(new { kind = "product_data_error", code = productCode })),
-        };
+        var gateway = new FakeTableRpcGateway { NextPreviewPasteException = error };
         var sink = new FakeWebReplySink();
         var controller = new WorkspaceTableRequestController(
             new TableWorkspaceService(gateway), new FakeDatabasePicker(null), sink,

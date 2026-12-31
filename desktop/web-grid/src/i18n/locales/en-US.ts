@@ -1495,6 +1495,7 @@ export const messages: Record<string, string> = {
   "transform.size": "Select at most 10,000 cells at a time.",
   "transform.validation": "Nothing was written. Check the field’s content, length and uniqueness rules.",
   "transform.noUndo": "Nothing was written. Select fewer cells so the whole change can be undone.",
+  "transform.previewFailed": "Could not verify the data. Nothing was written. For long text, select fewer cells or shorten the result. If the data changed, refresh and select again.",
   "transform.previewTooLarge": "The batch is too large. Nothing was written. Select fewer cells or shorten the resulting text.",
   "transform.verifyError": "Could not verify the data. Nothing was written. Refresh the table and try again.",
   "transform.uncertain": "The previous write is unconfirmed. Refresh and check the data first.",

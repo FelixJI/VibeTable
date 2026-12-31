@@ -10633,7 +10633,10 @@ describe("WorkspaceView", () => {
       expect(usePasteStore().origin).toBe("transform");
     });
 
-    it("text transform explains how to reduce an oversized preview without applying it", async () => {
+    it.each([
+      ["MESSAGE_TOO_LARGE", "整批文本过大"],
+      ["PASTE_PREVIEW_FAILED", "若原文或结果较长"],
+    ])("text transform explains how to reduce a failed preview for %s", async (code, reason) => {
       const s = await openTextSelection();
       await s.open();
       s.click("confirm");
@@ -10641,11 +10644,12 @@ describe("WorkspaceView", () => {
       expect(s.previews()).toHaveLength(1);
       s.io.emit({
         type: "operation.failed", requestId: s.previews()[0]!.requestId,
-        payload: { code: "MESSAGE_TOO_LARGE", message: "Message exceeds the 4 MiB cap." },
+        payload: { code, message: "Preview failed." },
       });
       await flushPromises();
 
       const alert = document.querySelector('[data-testid="text-transform-dialog"] [role="alert"]');
+      expect(alert?.textContent).toContain(reason);
       expect(alert?.textContent).toContain("缩小选区或缩短");
       expect(s.applies()).toHaveLength(0);
       expect(usePasteStore().phase).toBe("idle");

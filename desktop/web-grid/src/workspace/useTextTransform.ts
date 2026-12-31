@@ -119,9 +119,10 @@ export function useTextTransform(options: Options) {
       }
     } catch (cause) {
       if (owner !== generation) return;
-      error.value = cause instanceof BridgeOperationError && cause.code === "MESSAGE_TOO_LARGE"
-        ? t("transform.previewTooLarge")
-        : t("transform.verifyError");
+      const code = cause instanceof BridgeOperationError ? cause.code : undefined;
+      if (code === "MESSAGE_TOO_LARGE") error.value = t("transform.previewTooLarge");
+      else if (code === "PASTE_PREVIEW_FAILED") error.value = t("transform.previewFailed");
+      else error.value = t("transform.verifyError");
       return;
     } finally {
       if (owner === generation) checking.value = false;

@@ -1495,6 +1495,7 @@ export const messages: Record<string, string> = {
   "transform.size": "选区超过 10,000 格，请缩小范围。",
   "transform.validation": "更改不符合字段要求，未写入。请检查内容、长度和唯一性。",
   "transform.noUndo": "无法整批撤销这次更改，未写入。请缩小选区。",
+  "transform.previewFailed": "无法核对数据，未写入。若原文或结果较长，请缩小选区或缩短结果。若数据有变动，请刷新后重新选择。",
   "transform.previewTooLarge": "整批文本过大，未写入。请缩小选区或缩短整理后的文本。",
   "transform.verifyError": "无法核对数据，未写入。请刷新表格后重试。",
   "transform.uncertain": "上次操作的结果尚未确认。请先刷新并核实数据。",
