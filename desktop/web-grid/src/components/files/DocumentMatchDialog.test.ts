@@ -151,6 +151,7 @@ describe("matching originals from filtered records", () => {
 
   it.each([
     ["WORKSPACE_READ_ONLY", "工作区只读", false],
+    ["MATCH_PROTECTION_FAILED", "保护快照", false],
     ["workspace.protection_response_invalid", "保护快照", false],
     ["workspace.protection_not_writable", "保护快照", false],
     ["BAD_WORKSPACE_SCOPE", "本次关联请求已被拒绝", false],

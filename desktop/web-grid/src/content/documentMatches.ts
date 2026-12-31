@@ -74,6 +74,7 @@ export function matchFailure(error: unknown, applying: boolean) {
     // connection can also happen after dispatch.
     switch (error.code) {
       case "WORKSPACE_READ_ONLY": return "readOnly";
+      case "MATCH_PROTECTION_FAILED":
       case "workspace.protection_not_writable":
       case "workspace.protection_unavailable":
       case "workspace.protection_identity_mismatch":

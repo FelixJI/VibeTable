@@ -21,7 +21,8 @@ internal sealed record ProductDataRpcEndpoint(
     Func<JsonElement, bool>? ReadOnlyPayload = null,
     string? ReadOnlyTaskKind = null,
     ProtectionSnapshotPolicy? ProtectionPolicy = null,
-    ProductRpcCapabilityCatalog CapabilityCatalog = ProductRpcCapabilityCatalog.Product)
+    ProductRpcCapabilityCatalog CapabilityCatalog = ProductRpcCapabilityCatalog.Product,
+    string? ProtectionRejectionCode = null)
 {
     /// <summary>
     /// Whether this payload keeps the mutating admission, judging the payload
@@ -117,7 +118,8 @@ internal static class ProductDataRpcRegistry
         new("recordDocumentLink.applyMatches", IsDocumentMatchBatch,
             (g, p, t) => g.ApplyDocumentMatchesAsync(p, t),
             MutatesWorkspace: true,
-            ProtectionPolicy: ProtectionSnapshotPolicy.AlwaysSideEffectOnly),
+            ProtectionPolicy: ProtectionSnapshotPolicy.AlwaysSideEffectOnly,
+            ProtectionRejectionCode: "MATCH_PROTECTION_FAILED"),
         new("recordDocumentLink.commit", p => Safe(p)
             && HasExactProperties(p, "link", "expectedRevision", "idempotencyKey")
             && HasObject(p, "link") && HasNullableString(p, "expectedRevision")

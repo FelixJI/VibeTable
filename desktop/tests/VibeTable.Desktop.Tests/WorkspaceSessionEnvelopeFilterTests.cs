@@ -1090,6 +1090,54 @@ public sealed class WorkspaceSessionEnvelopeFilterTests
     }
 
     [TestMethod]
+    [DataRow("snapshot.file_state_too_large")]
+    [DataRow("workspace.protection_response_invalid")]
+    [DataRow("workspace.protection_not_writable")]
+    [DataRow(null)]
+    public async Task DocumentMatchDistinguishesSnapshotRejectionFromLostDispatchReply(
+        string? protectionError)
+    {
+        await using FieldProtectionHarness fixture =
+            await FieldProtectionHarness.CreateAsync(
+                protectionFailure: protectionError is null ? null
+                    : new WorkspaceRegistryException(protectionError, "Snapshot rejected."));
+        var forwarder = new ControlledProductSidecarForwarder((_, _) =>
+            Task.FromException<ProductSidecarForwardResult>(
+                new TimeoutException("dispatch timed out")));
+        fixture.Controller.SetProductSidecarForwarder(forwarder);
+        JsonElement payload = JsonSerializer.SerializeToElement(new
+        {
+            preview = new
+            {
+                recordScope = new { tableId = "contracts", keyword = "", filters = Array.Empty<object>() },
+                fieldId = "number",
+                recordVersion = "records-1",
+            },
+            fileVersion = "files-1",
+            role = "source",
+            versionMode = "pinned",
+            items = new[] { new { recordId = "row", documentId = "doc", revisionId = "rev" } },
+            idempotencyKey = "matching",
+        });
+
+        await fixture.Controller.DispatchAsync(FieldRequest(
+            "recordDocumentLink.applyMatches",
+            "match-request",
+            payload,
+            ScopeFor(fixture.Opened, 1)));
+
+        Assert.AreEqual(1, fixture.Protection.CallCount);
+        Assert.AreEqual(protectionError is null ? 1 : 0, forwarder.CallCount);
+        Assert.AreEqual(0, fixture.PythonWriteCount);
+        FakeWebReplySink.Reply? failure = await fixture.Sink.WaitForFailedAsync();
+        Assert.IsNotNull(failure);
+        Assert.AreEqual("match-request", failure.RequestId);
+        Assert.AreEqual(
+            protectionError is null ? "PRODUCT_DATA_FAILED" : "MATCH_PROTECTION_FAILED",
+            JsonSerializer.SerializeToElement(failure.Payload).GetProperty("code").GetString());
+    }
+
+    [TestMethod]
     public async Task ProtectionFailureTracesProtectionStageWithoutEnteringGateway()
     {
         var traces = new List<string>();
