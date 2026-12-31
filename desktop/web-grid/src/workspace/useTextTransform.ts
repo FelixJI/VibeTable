@@ -1,4 +1,5 @@
 import { onBeforeUnmount, ref, shallowRef, watch } from "vue";
+import { BridgeOperationError } from "@/bridge/hostBridge";
 import type { PastePlan } from "@/contracts";
 import { checkTextPlan, selectText, textRequest, type TextChange, type TextSelection } from "@/grid/textTransform";
 import { t } from "@/i18n";
@@ -116,8 +117,11 @@ export function useTextTransform(options: Options) {
         error.value = t(`transform.${problem}`);
         return;
       }
-    } catch {
-      if (owner === generation) error.value = t("transform.verifyError");
+    } catch (cause) {
+      if (owner !== generation) return;
+      error.value = cause instanceof BridgeOperationError && cause.code === "MESSAGE_TOO_LARGE"
+        ? t("transform.previewTooLarge")
+        : t("transform.verifyError");
       return;
     } finally {
       if (owner === generation) checking.value = false;

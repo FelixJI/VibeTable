@@ -10633,6 +10633,29 @@ describe("WorkspaceView", () => {
       expect(usePasteStore().origin).toBe("transform");
     });
 
+    it("text transform explains how to reduce an oversized preview without applying it", async () => {
+      const s = await openTextSelection();
+      await s.open();
+      s.click("confirm");
+      await flushPromises();
+      expect(s.previews()).toHaveLength(1);
+      s.io.emit({
+        type: "operation.failed", requestId: s.previews()[0]!.requestId,
+        payload: { code: "MESSAGE_TOO_LARGE", message: "Message exceeds the 4 MiB cap." },
+      });
+      await flushPromises();
+
+      const alert = document.querySelector('[data-testid="text-transform-dialog"] [role="alert"]');
+      expect(alert?.textContent).toContain("缩小选区或缩短");
+      expect(s.applies()).toHaveLength(0);
+      expect(usePasteStore().phase).toBe("idle");
+      s.click("upper");
+      await flushPromises();
+      expect(document.querySelector('[data-testid="text-transform-dialog"] [role="alert"]')).toBeNull();
+      expect(s.previews()).toHaveLength(1);
+      expect(s.applies()).toHaveLength(0);
+    });
+
     it.each(["cancel", "epoch", "table", "refresh"] as const)(
       "text transform discards a late preflight after %s", async reason => {
         const s = await openTextSelection();
