@@ -147,6 +147,73 @@ public sealed class WorkspaceTableRequestControllerTests
     }
 
     [TestMethod]
+    [DataRow("tableAdmin.createRequested", "refresh")]
+    [DataRow("tableAdmin.duplicateRequested", "missing")]
+    [DataRow("tableAdmin.createRequested", "operation")]
+    [DataRow("tableAdmin.duplicateRequested", "name")]
+    [DataRow("tableAdmin.createRequested", "renamed")]
+    public async Task VerifyCreation_OnlyConfirmsTheOriginalReceiptWithoutRepeatingTheWrite(
+        string type, string fault)
+    {
+        int reads = 0;
+        var transport = new SchemaCaptureTransport
+        {
+            CreateTableReceiptOperationId = fault == "operation" ? "another" : null,
+            CreateTableReceiptDisplayName = fault == "name" ? "another" : null,
+        };
+        var tables = new FakeTableRpcGateway
+        {
+            ListTablesOverride = _ =>
+            {
+                reads++;
+                if (reads == 1 && fault == "refresh") throw new InvalidOperationException();
+                if (reads == 1 && fault == "missing")
+                    return Task.FromResult(new TableSummary([], [], TestDisplayNames.For()));
+                return Task.FromResult(new TableSummary(["source", "tbl_created"], [],
+                    new Dictionary<string, string>
+                    {
+                        ["source"] = "Original",
+                        ["tbl_created"] = fault == "renamed" ? "Other" : "Orders",
+                    }));
+            },
+        };
+        await using var client = new JsonRpcClient(transport);
+        using var gateway = new JsonRpcProductDataGateway(client);
+        var sink = new FakeWebReplySink();
+        var controller = new WorkspaceTableRequestController(new TableWorkspaceService(tables),
+            new FakeDatabasePicker("db"), sink, () => gateway, NoDatabaseOpenRoute.Instance);
+
+        await controller.DispatchAsync(new RoutedWebRequest(type, "create-order",
+            JsonSerializer.SerializeToElement(new { displayName = "Orders", collection = "source" }), ""));
+        var failure = sink.Replies.Single();
+        Assert.AreEqual("operation.failed", failure.Type);
+        Assert.AreEqual("TABLE_CREATE_UNCONFIRMED",
+            JsonSerializer.SerializeToElement(failure.Payload).GetProperty("code").GetString());
+
+        async Task<JsonElement> Verify(string requestId, string original)
+        {
+            await controller.DispatchAsync(new RoutedWebRequest("tableAdmin.verifyCreateRequested", requestId,
+                JsonSerializer.SerializeToElement(new { createRequestId = original }), ""));
+            var result = sink.Replies.Single(reply => reply.RequestId == requestId);
+            Assert.AreEqual("database.collectionsChanged", result.Type);
+            JsonElement payload = JsonSerializer.SerializeToElement(result.Payload);
+            Assert.AreEqual(2, payload.GetProperty("tables").GetArrayLength());
+            return payload;
+        }
+
+        var unrelated = await Verify("check-other", "other-create");
+        Assert.IsFalse(unrelated.TryGetProperty("createdTableId", out _));
+        var verified = await Verify("check-original", "create-order");
+        if (fault is "refresh" or "missing")
+            Assert.AreEqual("tbl_created", verified.GetProperty("createdTableId").GetString());
+        else
+            Assert.IsFalse(verified.TryGetProperty("createdTableId", out _));
+        Assert.AreEqual("schema.table.create", transport.Calls.Single().Method);
+        Assert.IsFalse(sink.Replies.Where(reply => reply.RequestId is null).Any(
+            reply => JsonSerializer.SerializeToElement(reply.Payload).TryGetProperty("createdTableId", out _)));
+    }
+
+    [TestMethod]
     public async Task DeleteTableUsesAuthorityRevisionBeforePublishingTheNewCatalog()
     {
         var transport = new SchemaCaptureTransport();
@@ -408,6 +475,7 @@ public sealed class WorkspaceTableRequestControllerTests
     [DataRow("tableAdmin.createRequested")]
     [DataRow(DocumentLedgerRequest)]
     [DataRow("tableAdmin.deleteRequested")]
+    [DataRow("tableAdmin.verifyCreateRequested")]
     public async Task TableAdminRejectsAStaleEpochBeforeLookingUpTheGateway(string type)
     {
         var (manager, filter, root) = await PluginRequestDispatcherTests.OpenRetirementSessionAsync();
@@ -421,6 +489,7 @@ public sealed class WorkspaceTableRequestControllerTests
             JsonElement payload = type switch
             {
                 DocumentLedgerRequest => JsonElement.Parse(DocumentLedgerPayload),
+                "tableAdmin.verifyCreateRequested" => JsonSerializer.SerializeToElement(new { createRequestId = "create" }),
                 "tableAdmin.createRequested" => JsonSerializer.SerializeToElement(new { displayName = "Orders" }),
                 _ => JsonSerializer.SerializeToElement(new { collection = "tbl_orders" }),
             };
@@ -747,6 +816,7 @@ public sealed class WorkspaceTableRequestControllerTests
             "tableAdmin.createRequested",
             DocumentLedgerRequest,
             "tableAdmin.duplicateRequested",
+            "tableAdmin.verifyCreateRequested",
             "tableAdmin.deleteRequested",
         })
         {

@@ -112,6 +112,7 @@ public static class HostBridgeCatalog
         "tableAdmin.createRequested",
         "tableAdmin.deleteRequested",
         "tableAdmin.duplicateRequested",
+        "tableAdmin.verifyCreateRequested",
         "update.check",
         "update.install",
         "workspace.v2.request",

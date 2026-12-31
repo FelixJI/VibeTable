@@ -1656,6 +1656,7 @@ export type WebMessageType =
   | "tableAdmin.createRequested"
   | "tableAdmin.createFromDocumentsRequested"
   | "tableAdmin.duplicateRequested"
+  | "tableAdmin.verifyCreateRequested"
   | "tableAdmin.deleteRequested"
   | "plugin.catalog.list"
   | "plugin.audit.list"
@@ -2394,6 +2395,7 @@ export interface WebPayloadMap {
   "tableAdmin.createRequested": TableAdminCreatePayload;
   "tableAdmin.createFromDocumentsRequested": DocumentTablePayload;
   "tableAdmin.duplicateRequested": TableAdminDuplicatePayload;
+  "tableAdmin.verifyCreateRequested": { readonly createRequestId: string };
   "tableAdmin.deleteRequested": TableAdminDeletePayload;
   "plugin.catalog.list": { readonly projectKey: string };
   "plugin.audit.list": { readonly projectKey: string; readonly pluginId: string };

@@ -2202,6 +2202,10 @@ function refreshTable(): void {
 
 /** Sidebar: open the create-table modal (reset form + flip UI flag). */
 function onNewTable() {
+  if (workspaceSession.enabled && !workspaceSession.hasOpenWorkspace) {
+    message.warning(t("createTable.workspaceRequired"));
+    return;
+  }
   admin.openCreate();
   ui.openCreate();
 }
@@ -2218,11 +2222,25 @@ function onOpenTableFromHome(name: string) {
 /** Sidebar: 复制表 —— 单一闭合意图经权威服务复制，前端不做伪复制。 */
 async function onDuplicateTable(collection: string, displayName: string, scope?: import("@/contracts").TableCopyScope): Promise<void> {
   try {
-    await tableAdminService.duplicateTable(collection, displayName, scope);
-    message.success("已复制数据表。");
+    if (await tableAdminService.duplicateTable(collection, displayName, scope)) {
+      message.success("已复制数据表。");
+    }
   } catch (error) {
-    message.error(error instanceof Error ? error.message : "复制数据表失败。");
+    if (admin.creation?.kind === "duplicate") message.warning(t("createTable.check.copyUnknown"));
+    else message.error(error instanceof Error ? error.message : "复制数据表失败。");
   }
+}
+
+async function onVerifyCreation(): Promise<void> {
+  const name = admin.creation?.name;
+  if (name && await tableAdminService.verifyCreation()) {
+    message.success(t("createTable.check.confirmed", { name }));
+  }
+}
+
+function onAcknowledgeCreation(): void {
+  admin.acknowledgeCreation();
+  if (!admin.creation) ui.closeCreate();
 }
 
 const pageTitle = computed(() => {
@@ -2367,10 +2385,7 @@ useKeyboard({
   onSelectAll: () => void tableInteractions.dispatch({ type: "keyboard.selectAll" }),
   onEditCell: () => void tableInteractions.dispatch({ type: "keyboard.editCell" }),
   onRefresh: refreshTable,
-  onNewTable: () => {
-    admin.openCreate();
-    ui.openCreate();
-  },
+  onNewTable,
   onHelp: () => ui.openShortcuts(),
   // Ctrl+Z / Ctrl+Shift+Z route through mutationService.performUndo /
   // performRedo (NOT history.undo directly): the service sets a suppress
@@ -2472,6 +2487,12 @@ watch([() => ui.activeView, platformViewsHidden], ([view, hidden], [previous]) =
             @duplicate="onDuplicateTable"
           />
           <main class="main">
+            <div v-if="admin.creation" class="table-creation-strip">
+              <span :title="admin.creation.name">{{ admin.creation.name }}</span>
+              <NButton size="small" data-testid="table-verify-narrow" @click="onNewTable">
+                {{ t(`createTable.check.${admin.creation.kind}`) }}
+              </NButton>
+            </div>
             <div v-if="fileLink" class="reference-actions file-link" data-testid="file-record-choice">
               <strong :title="fileLink.label">{{ fileLink.label }}</strong>
               <span>{{ t("recordLinks.chooseRow") }}</span>
@@ -3155,6 +3176,8 @@ watch([() => ui.activeView, platformViewsHidden], ([view, hidden], [previous]) =
       @cancel="cancelExportLookupPanel"
     />
     <CreateTableModal
+      @verify="onVerifyCreation"
+      @acknowledge="onAcknowledgeCreation"
       @submit="tableInteractions.dispatch({ type: 'table.create' })"
       @cancel="tableInteractions.dispatch({ type: 'table.cancelCreate' })"
     />
@@ -3515,7 +3538,7 @@ watch([() => ui.activeView, platformViewsHidden], ([view, hidden], [previous]) =
 .table-view-tools > :deep(.view-controls) { flex: 1 1 auto; min-width: 0; flex-wrap: wrap; }
 .imports-page { display: flex; min-width: 0; flex-direction: column; }
 .imports-page > :deep(.import-management) { flex: 1 1 auto; min-height: 0; }
-.imports-context-strip {
+.imports-context-strip, .table-creation-strip {
   display: flex;
   flex: 0 0 auto;
   align-items: center;
@@ -3528,7 +3551,7 @@ watch([() => ui.activeView, platformViewsHidden], ([view, hidden], [previous]) =
   color: var(--vt-fg);
   font-size: var(--vt-font-caption);
 }
-.imports-context-strip > span {
+.imports-context-strip > span, .table-creation-strip > span {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -3564,7 +3587,9 @@ watch([() => ui.activeView, platformViewsHidden], ([view, hidden], [previous]) =
 }
 .density-compact :deep(.sidebar .table-row) { min-height: 30px; }
 .density-compact :deep(.toolbar) { min-height: 36px; }
+.table-creation-strip { display: none; }
 @media (max-width: 899px) {
   .tables-view :deep(.sidebar) { display: none; }
+  .table-creation-strip { display: flex; }
 }
 </style>

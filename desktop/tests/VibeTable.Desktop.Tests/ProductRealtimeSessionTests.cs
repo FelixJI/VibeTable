@@ -775,7 +775,7 @@ public sealed class ProductRealtimeSessionTests
 
         // The create turn resumes with its older snapshot and publishes first.
         createRead.TrySetResult(new TableSummary(
-            ["tbl_created"], [], TestDisplayNames.For("tbl_created")));
+            ["tbl_created"], [], new Dictionary<string, string> { ["tbl_created"] = "订单" }));
         await create.WaitAsync(TimeSpan.FromSeconds(5));
         Assert.HasCount(2, sink.Replies.Where(reply =>
             reply.Type == "database.collectionsChanged").ToArray());
@@ -898,8 +898,9 @@ public sealed class ProductRealtimeSessionTests
             "the recovered catalog read must wait for the paused create turn");
 
         createRead.TrySetResult(new TableSummary(
-            ["tbl_created"], [], TestDisplayNames.For("tbl_created")));
+            ["tbl_created"], [], new Dictionary<string, string> { ["tbl_created"] = "订单" }));
         await create.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.HasCount(2, sink.Replies.Where(reply => reply.Type == "database.collectionsChanged").ToArray());
 
         Action recoveredPost = await fixture.NextPost();
         recoveredPost();

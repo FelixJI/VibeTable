@@ -26,7 +26,7 @@ function setup(
     "clipboardGuard" | "reportClipboardFailure" | "canExecuteGridCommand">> = {},
 ) {
   const deleteRows = vi.fn();
-  const duplicateTable = vi.fn(async () => {});
+  const duplicateTable = vi.fn(async () => true);
   const reportClipboardFailure = vi.fn();
   const pasteService: WorkspaceTableInteractionDependencies["pasteService"] = {
     preview: vi.fn(),

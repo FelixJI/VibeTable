@@ -36,7 +36,8 @@ export function useTableAdminService(): {
   createTable: () => Promise<void>;
   createFromDocuments: (payload: DocumentTablePayload) => Promise<string | null>;
   deleteTable: (name: string) => Promise<void>;
-  duplicateTable: (collection: string, displayName: string, scope?: TableCopyScope) => Promise<void>;
+  duplicateTable: (collection: string, displayName: string, scope?: TableCopyScope) => Promise<boolean>;
+  verifyCreation: () => Promise<string | null>;
   openAdmin: () => void;
 } {
   const bridge = useHostBridge();
@@ -60,6 +61,9 @@ export function useTableAdminService(): {
   function dispose(): void {
     if (disposed) return;
     disposed = true;
+    if (store.creation) {
+      store.creation = { ...store.creation, state: "unknown", checking: false };
+    }
     // Bumping operationSequence retires continuations already awaiting a
     // host reply, so a late response cannot settle the shared store, close
     // the modal, write the shared catalog, or fire the retired
@@ -99,33 +103,112 @@ export function useTableAdminService(): {
   async function createTable(): Promise<void> {
     if (disposed || !store.canSubmit) return;
     store.beginSubmit();
+    await submitCreation(store.form.name.trim());
+  }
+
+  function closeVisibleReceipt(): void {
+    if (!ui.createModalOpen || store.phase === "deleting") return;
+    store.succeed();
+    ui.closeCreate();
+  }
+
+  async function submitCreation(
+    displayName: string, copy?: { collection: string; scope: TableCopyScope },
+  ): Promise<boolean> {
     const sequence = ++operationSequence;
     const sessionIsCurrent = ownsSession();
-    const displayName = store.form.name.trim();
-    // The single shared catalog is the only readable collection source; the
-    // snapshot is taken synchronously at submit time.
-    const existingIds = new Set(
-      workspace.collections.map((item) => item.collection),
-    );
+    const existingIds = new Set(workspace.collections.map(item => item.collection));
+    const handle = copy
+      ? bridge.requestWithHandle("tableAdmin.duplicateRequested", {
+        collection: copy.collection, displayName,
+        copyRecords: copy.scope.copyRecords, copyViews: copy.scope.copyViews,
+      })
+      : bridge.requestWithHandle("tableAdmin.createRequested", { displayName });
+    store.creation = {
+      kind: copy ? "duplicate" : "create", name: displayName, requestId: handle.requestId,
+      existingIds, state: "pending", checking: false,
+    };
+    const submission = store.creation;
+    const isCurrent = () => !disposed && sessionIsCurrent() && store.creation === submission;
     try {
-      // Table lifecycle is host-owned. The renderer submits one closed intent
-      // and never receives access to the generic schema.validate/apply RPCs.
-      const changed = await bridge.request("tableAdmin.createRequested", {
-        displayName,
-      }) as CollectionsChangedPayload;
-      if (sequence !== operationSequence || store.phase !== "submitting" || !sessionIsCurrent()) return;
-      applyCatalog(changed);
-      const createdTableId = confirmedTableId(changed, existingIds, displayName);
-      if (!createdTableId) {
-        throw new Error("主机未返回新建数据表的权威标识。");
+      const changed = await handle.promise as CollectionsChangedPayload;
+      if (!isCurrent()) return false;
+      const id = confirmedTableId(changed, existingIds, displayName);
+      if (!id) {
+        throw new Error(copy ? "主机未返回复制数据表的权威标识。" : "主机未返回新建数据表的权威标识。");
       }
-      store.succeed();
-      ui.closeCreate();
-      void createdCallback?.(createdTableId);
+      if (sequence !== operationSequence) {
+        submission.state = "unknown";
+        return false;
+      }
+      applyCatalog(changed);
+      store.creation = null;
+      if (!copy && store.phase === "submitting") {
+        store.succeed();
+        ui.closeCreate();
+        void createdCallback?.(id);
+      } else {
+        // Reopening a receipt is a check, not a request to navigate.
+        closeVisibleReceipt();
+      }
+      return true;
     } catch (error) {
-      if (sequence !== operationSequence || store.phase !== "submitting" || !sessionIsCurrent()) return;
-      const mapped = error as Error & { readonly path?: string };
-      store.fail(mapped.message || "创建数据表失败。");
+      if (!isCurrent()) return false;
+      const code = (error as { code?: string } | null)?.code;
+      if (!handle.sent || code === "TABLE_NAME_DUPLICATE" || code === "TABLE_DUPLICATE_UNSUPPORTED"
+        || code === "BAD_WORKSPACE_SCOPE" || code === "BAD_PAYLOAD" || code === "BACKEND_UNAVAILABLE") {
+        store.creation = null;
+      } else {
+        submission.state = "unknown";
+      }
+      if (copy) {
+        // The copy caller reports a definite rejection. Do not turn the
+        // receipt into an unrelated empty create form behind that message.
+        if (!store.creation) closeVisibleReceipt();
+        throw error instanceof Error ? error : new Error("复制数据表失败。");
+      }
+      if (store.phase === "submitting"
+        || (!store.creation && ui.createModalOpen && store.phase === "creating")) {
+        store.form.name = displayName;
+        store.fail(error instanceof Error ? error.message : "创建数据表失败。");
+      }
+      return false;
+    }
+  }
+
+  async function verifyCreation(): Promise<string | null> {
+    const submission = store.creation;
+    if (disposed || !submission || submission.checking || session.isTransitioning) return null;
+    const sessionIsCurrent = ownsSession();
+    const sequence = operationSequence;
+    const isCurrent = () => !disposed && sessionIsCurrent() && store.creation === submission;
+    submission.checking = true;
+    try {
+      const changed = await bridge.request("tableAdmin.verifyCreateRequested", {
+        createRequestId: submission.requestId,
+      }) as CollectionsChangedPayload;
+      if (!isCurrent()) return null;
+      if (sequence !== operationSequence) {
+        submission.state = "unknown";
+        return null;
+      }
+      const id = confirmedTableId(changed, submission.existingIds, submission.name);
+      applyCatalog(changed);
+      if (!id) {
+        submission.state = "unverified";
+        return null;
+      }
+      store.creation = null;
+      closeVisibleReceipt();
+      return id;
+    } catch (error) {
+      if (isCurrent()) {
+        submission.state = (error as { code?: string } | null)?.code === "TABLE_CREATE_PENDING"
+          ? "pending" : "unavailable";
+      }
+      return null;
+    } finally {
+      if (isCurrent()) submission.checking = false;
     }
   }
 
@@ -177,30 +260,11 @@ export function useTableAdminService(): {
     collection: string,
     displayName: string,
     scope: TableCopyScope = { copyRecords: true, copyViews: true },
-  ): Promise<void> {
-    if (disposed || !collection || !displayName.trim()) return;
-    const sequence = ++operationSequence;
-    const sessionIsCurrent = ownsSession();
-    const existingIds = new Set(
-      workspace.collections.map((item) => item.collection),
-    );
-    try {
-      const changed = await bridge.request("tableAdmin.duplicateRequested", {
-        collection,
-        displayName: displayName.trim(),
-        copyRecords: scope.copyRecords,
-        copyViews: scope.copyViews,
-      }) as CollectionsChangedPayload;
-      if (sequence !== operationSequence || !sessionIsCurrent()) return;
-      if (!confirmedTableId(changed, existingIds, displayName.trim())) {
-        throw new Error("主机未返回复制数据表的权威标识。");
-      }
-      applyCatalog(changed);
-    } catch (error) {
-      if (sequence !== operationSequence || !sessionIsCurrent()) return;
-      // 主机可能已提交；不声称回滚，也不自动重试，交由用户重试。
-      throw error instanceof Error ? error : new Error("复制数据表失败。");
+  ): Promise<boolean> {
+    if (disposed || store.creation || session.isTransitioning || !collection || !displayName.trim()) {
+      return false;
     }
+    return submitCreation(displayName.trim(), { collection, scope });
   }
 
   function openAdmin(): void {
@@ -212,5 +276,5 @@ export function useTableAdminService(): {
     });
   }
 
-  return { init, dispose, createTable, createFromDocuments, deleteTable, duplicateTable, openAdmin };
+  return { init, dispose, createTable, createFromDocuments, deleteTable, duplicateTable, verifyCreation, openAdmin };
 }

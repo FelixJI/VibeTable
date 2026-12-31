@@ -138,6 +138,7 @@ export const HOST_BRIDGE_WEB_MESSAGE_TYPES = [
   "tableAdmin.createRequested",
   "tableAdmin.deleteRequested",
   "tableAdmin.duplicateRequested",
+  "tableAdmin.verifyCreateRequested",
   "task.cancel",
   "task.create",
   "task.status",
@@ -343,6 +344,7 @@ export const HOST_BRIDGE_RESPONSE_TYPE_OVERRIDES = {
   "tableAdmin.createRequested": ["database.collectionsChanged"],
   "tableAdmin.deleteRequested": ["database.collectionsChanged"],
   "tableAdmin.duplicateRequested": ["database.collectionsChanged"],
+  "tableAdmin.verifyCreateRequested": ["database.collectionsChanged"],
   "workspace.v2.request": ["workspace.v2.response", "workspace.v2.reply"],
 } as const;
 

@@ -4,6 +4,7 @@ import { NButton, NDropdown, NCheckbox, NIcon, NInput, NModal, NTooltip } from "
 import type { TableCopyScope } from "@/contracts";
 import { ChevronRight, Copy, FolderInput, FolderPlus, Pencil, Plus, Search, Table2, Trash2 } from "@lucide/vue";
 import { useWorkspaceStore } from "@/stores/workspaceStore";
+import { useTableAdminStore } from "@/stores/tableAdminStore";
 import { useUiStore } from "@/stores/uiStore";
 import { collectionLabel } from "./collectionLabel";
 import { localModifiedLabel } from "./tableDescription";
@@ -14,6 +15,7 @@ import { useTableGroups } from "./useTableGroups";
 const { groups, editing, draft, conflict, edit, save, dissolve, toggle, move } = useTableGroups();
 const workspace = useWorkspaceStore();
 const ui = useUiStore();
+const admin = useTableAdminStore();
 const query = ref("");
 
 const emit = defineEmits<{
@@ -50,6 +52,10 @@ const duplicateNameConflict = computed(() => {
 });
 
 function openDuplicate(name: string): void {
+  if (admin.creation) {
+    emit("newTable");
+    return;
+  }
   copyRecords.value = true;
   copyViews.value = true;
   duplicateTarget.value = name;
@@ -64,7 +70,7 @@ function openDuplicate(name: string): void {
 function confirmDuplicate(): void {
   const name = duplicateInput.value.trim();
   const target = duplicateTarget.value;
-  if (!target || !name || duplicateNameConflict.value) return;
+  if (!target || !name || duplicateNameConflict.value || admin.creation) return;
   duplicateDialog.value = false;
   duplicateTarget.value = null;
   emit("duplicate", target, name, {copyRecords: copyRecords.value, copyViews: copyViews.value});
@@ -133,6 +139,11 @@ const sections = computed(() => {
         {{ t("sidebar.newTable") }}（Ctrl+N）
       </NTooltip>
     </div>
+    <button v-if="admin.creation" type="button" class="check-table"
+      data-testid="sidebar-verify-table" :title="admin.creation.name" @click="emit('newTable')">
+      {{ t(`createTable.check.${admin.creation.kind}`) }}
+      <span>{{ admin.creation.name }}</span>
+    </button>
     <div class="sidebar-search">
       <NInput v-model:value="query" size="small" clearable :input-props="{ 'aria-label': t('sidebar.search') }" :placeholder="t('sidebar.search')">
         <template #prefix><NIcon :size="14"><Search /></NIcon></template>
@@ -291,6 +302,18 @@ const sections = computed(() => {
   background: var(--vt-bg-subtle);
   overflow: hidden;
 }
+.check-table {
+  margin: 0 10px 6px;
+  padding: 6px 8px;
+  border: 1px solid var(--vt-border);
+  border-radius: 6px;
+  background: var(--vt-color-primary-50);
+  color: var(--vt-fg);
+  text-align: left;
+  font: inherit;
+  cursor: pointer;
+}
+.check-table span { display: block; font-size: var(--vt-font-caption); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .sidebar-head {
   display: flex;
   align-items: center;
