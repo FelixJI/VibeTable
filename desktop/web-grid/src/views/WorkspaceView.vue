@@ -55,6 +55,8 @@ import { useFieldSettingsService } from "@/field-settings/service";
 import { TABULATOR_INJECTION_KEY, GRID_PRESENTATION_KEY } from "@/components/grid/tabulatorInjection";
 import { useGridPresentationService } from "@/services/gridPresentationService";
 import PastePanel from "@/components/panels/PastePanel.vue";
+import TextTransformDialog from "@/components/panels/TextTransformDialog.vue";
+import { useTextTransform } from "@/workspace/useTextTransform";
 import ImportPreviewPanel from "@/components/panels/ImportPreviewPanel.vue";
 import ImportManagementView from "@/components/import-management/ImportManagementView.vue";
 import ExportLookupPanel from "@/components/panels/ExportLookupPanel.vue";
@@ -645,7 +647,7 @@ const structuredDialogFocus = createStructuredDialogFocus({
 let clipboardGeneration = 0;
 let clipboardCommandsAlive = true;
 
-const isWorkspaceOverlayOpen = (): boolean =>
+const hasOtherOverlay = (): boolean =>
   showWorkspaceCenter.value
   || ui.createModalOpen
   || ui.deleteModalOpen
@@ -672,19 +674,26 @@ const isWorkspaceOverlayOpen = (): boolean =>
   || importPreviewing.value
   || plugins.actionOpen;
 
+const isWorkspaceOverlayOpen = (): boolean =>
+  transformOpening.value || !!textSelection.value || hasOtherOverlay();
+
 const isForegroundOverlayOpen = (): boolean =>
   isWorkspaceOverlayOpen() || !!gridHost.value?.headerMenuOpen;
 
-const canExecuteGridCommand = (command: "refresh" | "grid" = "grid"): boolean =>
+const gridAvailable = (command: "refresh" | "grid" = "grid"): boolean =>
   ui.activeView === "tables" && activeViewKind.value === "table" && !ui.activePluginApp
   && (!gridRowsSuspended.value || (command === "refresh" && awaitingInitialFilter.value && !referenceGridTable.value))
   // Without workspace-session v2 there is no session state to gate on; the
   // view check above is the legacy context.
   && (!workspaceSession.enabled
     || (workspaceSession.hasOpenWorkspace && !workspaceSession.isTransitioning))
-  && !isForegroundOverlayOpen();
+  && !hasOtherOverlay() && !gridHost.value?.headerMenuOpen;
 
-const hasUserCellRange = computed(() => !!gridHost.value?.userCellRangeToken());
+const canExecuteGridCommand = (command: "refresh" | "grid" = "grid"): boolean =>
+  !transformOpening.value && !textSelection.value && gridAvailable(command);
+
+const userCellRangeToken = () => gridHost.value?.userCellRangeToken() ?? null;
+const hasUserCellRange = computed(() => !!userCellRangeToken());
 const canUseGridClipboard = computed(() => hasUserCellRange.value && canExecuteGridCommand());
 
 const captureClipboardScope = (): ClipboardCommandScope => ({
@@ -692,19 +701,20 @@ const captureClipboardScope = (): ClipboardCommandScope => ({
   sessionEpoch: workspaceSession.sessionEpoch,
   tableId: workspace.currentTable,
   generation: clipboardGeneration,
-  rangeToken: gridHost.value?.userCellRangeToken() ?? null,
+  rangeToken: userCellRangeToken(),
 });
 
 const isClipboardScopeCurrent = (scope: ClipboardCommandScope): boolean =>
   clipboardCommandsAlive
   && clipboardGeneration === scope.generation
-  && scope.rangeToken !== null && scope.rangeToken === gridHost.value?.userCellRangeToken()
+  && scope.rangeToken !== null && scope.rangeToken === userCellRangeToken()
   && workspaceSession.activeWorkspaceId === scope.workspaceId
   && workspaceSession.sessionEpoch === scope.sessionEpoch
   && workspace.currentTable === scope.tableId
   && canExecuteGridCommand();
 
 const clipboardService = createClipboardService(hostBridge);
+const gridInteractions = createTabulatorInteractionAdapter(tabulator, () => gridHost.value?.onSelectAll());
 
 const tableInteractions = createWorkspaceTableInteractionController({
   workspace,
@@ -715,7 +725,7 @@ const tableInteractions = createWorkspaceTableInteractionController({
   pasteService,
   mutationService,
   tableAdminService,
-  grid: createTabulatorInteractionAdapter(tabulator, () => gridHost.value?.onSelectAll()),
+  grid: gridInteractions,
   readClipboard: () => clipboardService.readText(),
   writeClipboard: text => clipboardService.writeText(text),
   createId: () => crypto.randomUUID(),
@@ -2348,6 +2358,23 @@ const unregisterWorkspaceEpochReset = registerWorkspaceEpochReset(
 // so they no-op cleanly when there is no selection or no table loaded.
 // ---------------------------------------------------------------------------
 
+const {
+  selection: textSelection, opening: transformOpening, checking: transformChecking,
+  error: transformError, open: openTransform, cancel: cancelTransform, confirm: confirmTransform,
+} = useTextTransform({
+  rangeToken: userCellRangeToken,
+  readRange: () => tabulator.value?.getRanges().length === 1
+    ? gridInteractions.readActiveRange()
+    : null,
+  available: () => gridAvailable() && paste.phase === "idle",
+  report: text => message.warning(text),
+  apply: () => { void tableInteractions.dispatch({ type: "paste.confirm" }); },
+});
+
+function transformSelection(): void {
+  if (canExecuteGridCommand() && !isGridTextInteractionActive()) void openTransform();
+}
+
 // #465: retire in-flight clipboard commands whenever the effective command
 // context changes (view, overlay, workspace session or table), so a late
 // read can never re-enter after a switch-back.
@@ -2464,6 +2491,15 @@ watch([() => ui.activeView, platformViewsHidden], ([view, hidden], [previous]) =
             @pointerdown="guardClipboardPointer"
             @click="dispatchMenuClipboard('menu.paste')"
           >{{ t("workspace.clipboard.menu.paste") }}</NButton>
+          <NButton
+            size="tiny"
+            secondary
+            data-testid="grid-menu-transform"
+            :disabled="gridRowsSuspended || transformOpening"
+            :title="t('transform.choose')"
+            @pointerdown="guardClipboardPointer"
+            @click="transformSelection"
+          >{{ t("transform.open") }}</NButton>
         </div>
         <ConnectionPill v-if="!workspaceSession.enabled" @reconnect="openDatabase" />
       </header>
@@ -3140,6 +3176,15 @@ watch([() => ui.activeView, platformViewsHidden], ([view, hidden], [previous]) =
         </footer>
       </div>
     </NModal>
+    <TextTransformDialog
+      v-if="textSelection"
+      :selection="textSelection"
+      :checking="transformChecking"
+      :error="transformError"
+      @cancel="cancelTransform"
+      @confirm="confirmTransform"
+      @edit="transformError = ''"
+    />
     <PastePanel
       @confirm="tableInteractions.dispatch({ type: 'paste.confirm' })"
       @cancel="tableInteractions.dispatch({ type: 'paste.cancel' })"

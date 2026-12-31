@@ -32,6 +32,7 @@ export type PastePhase =
 
 export const usePasteStore = defineStore("paste", () => {
   const phase = ref<PastePhase>("idle");
+  const origin = ref<"paste" | "transform">("paste");
   const plan = ref<PastePlan | null>(null);
   const result = ref<ApplyPasteResult | null>(null);
   /** User acknowledgement of the preview before applying (e.g. "I reviewed"). */
@@ -63,7 +64,8 @@ export const usePasteStore = defineStore("paste", () => {
    * If `plan.overflow` is true we move to the "overflow" phase instead so the
    * panel can show the redirect UI.
    */
-  function setPlan(p: PastePlan): void {
+  function setPlan(p: PastePlan, source: "paste" | "transform" = "paste"): void {
+    origin.value = source;
     plan.value = p;
     result.value = null;
     acked.value = false;
@@ -73,6 +75,7 @@ export const usePasteStore = defineStore("paste", () => {
 
   /** Surface a clipboard payload that exceeds the interactive paste limit. */
   function setOverflow(): void {
+    origin.value = "paste";
     plan.value = null;
     result.value = null;
     acked.value = false;
@@ -109,6 +112,7 @@ export const usePasteStore = defineStore("paste", () => {
 
   /** Reset the entire flow back to idle. */
   function reset(): void {
+    origin.value = "paste";
     phase.value = "idle";
     plan.value = null;
     result.value = null;
@@ -118,6 +122,7 @@ export const usePasteStore = defineStore("paste", () => {
 
   return {
     phase,
+    origin,
     plan,
     result,
     acked,

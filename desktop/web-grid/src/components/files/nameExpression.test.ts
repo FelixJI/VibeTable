@@ -28,6 +28,14 @@ describe("file name expressions", () => {
     expect(evaluateNames(expression, sources)).toEqual({ ok: false, error: "syntax", position: expect.any(Number) });
   });
 
+  it("uses the file name scope and rejects the text-only variable", () => {
+    expect(evaluateNames("value", sources)).toEqual({ ok: false, error: "syntax", position: 1 });
+    expect(evaluateNames('"value" + folder', sources)).toEqual({
+      ok: true,
+      names: ["value东岸", "value"],
+    });
+  });
+
   it("reports the start of an unsupported method and rejects a split emoji in padding", () => {
     expect(evaluateNames("  stem.nope()", sources)).toEqual({ ok: false, error: "syntax", position: 8 });
     expect(evaluateNames('index.padStart(2, "📜")', sources)).toMatchObject({ ok: false, error: "syntax" });

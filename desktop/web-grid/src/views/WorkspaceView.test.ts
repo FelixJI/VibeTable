@@ -10468,13 +10468,13 @@ describe("WorkspaceView", () => {
   // -----------------------------------------------------------------------
 
   describe("native clipboard bridge", () => {
-    function seedTableRange(rows: Array<Record<string, unknown>>, fields: string[]): void {
+    function seedTableRange(rows: Array<Record<string, unknown>>, fields: string[], userSelected = true): void {
       const range = {
         getRows: () => rows.map(data => ({ getData: () => data })),
         getColumns: () => fields.map(field => ({ getField: () => field })),
       };
       mockTabulatorRef.current.getRanges = () => [range];
-      startCellSelection();
+      if (userSelected) startCellSelection();
     }
 
     async function openTableView(): Promise<ReturnType<typeof mountView>> {
@@ -10511,6 +10511,213 @@ describe("WorkspaceView", () => {
       await flushPromises();
       return wrapper;
     }
+
+    async function openTextSelection(userSelected = true) {
+      const io = makeRecordingBridge();
+      setHostBridgeForTesting(io.bridge);
+      const wrapper = await openTableView();
+      const table = useTableStore();
+      const revision = { schemaRevision: "schema-1", dataRevision: 7, databaseSessionId: "db-1" };
+      const rows = [
+        { rowKey: "unselected", title: "  unrelated  ", __vibetableDigest: "ref-1" },
+        { rowKey: "done", title: "HT-03", __vibetableDigest: "ref-2" },
+        { rowKey: "a", title: " ht-001 ", __vibetableDigest: "ref-3" },
+        { rowKey: "blank", title: null, __vibetableDigest: "ref-4" },
+        { rowKey: "b", title: " ht-002 ", __vibetableDigest: "ref-5" },
+      ];
+      table.setDatasetReady({
+        ...table.pages[0]!, rows, totalRows: rows.length, revision,
+        columns: [{ name: "title", title: "合同编号", fieldId: "f", kind: "scalar",
+          dataType: "text", editable: true, nullable: true }],
+      });
+      table.setEditSchema([{
+        name: "title", storageName: "title", dataType: "text", editable: true,
+        nullable: true, primaryKey: false, editor: { kind: "text" }, validation: [],
+      }], revision);
+      mockTabulatorRef.current.getRows = () => rows.map(data => ({ getData: () => data }));
+      await flushPromises();
+      seedTableRange([rows[4]!, rows[3]!, rows[1]!, rows[2]!], ["title"], userSelected);
+      await flushPromises();
+      const button = wrapper.get('[data-testid="grid-menu-transform"]');
+      const replySchema = async (logicalType = "text") => {
+        const read = io.posted.filter(item => item.type === "schema.getTable").at(-1);
+        expect(read?.payload).toEqual({ tableId: "users" });
+        io.emit({ type: "schema.getTable", requestId: read!.requestId, payload: {
+          tableId: "users", schemaRevision: "schema-1",
+          fields: [{ identity: { fieldId: "f", physicalName: "title" }, lifecycle: { state: "active" }, logicalType }],
+        } });
+        await flushPromises();
+      };
+      const click = (name: string) => document.querySelector<HTMLButtonElement>(`[data-testid="transform-${name}"]`)!.click();
+      const previews = () => io.posted.filter(item => item.type === "table.previewPasteRequested");
+      const applies = () => io.posted.filter(item => item.type === "table.applyPasteRequested");
+      const plan = {
+        ...makePlan(), canUndo: true, token: { token: "confirmed", expiresAt: Date.now() / 1000 + 30, consumed: false },
+        summary: { ...makePlan().summary, updateRows: 2 },
+        rows: [rows[4]!, rows[2]!].map(row => ({
+          kind: "update", targetRowKey: row.rowKey, expectedDateUpdated: row.__vibetableDigest,
+          changes: { title: { before: row.title, after: row.title!.trim() } }, diagnostics: [],
+        })),
+      };
+      const reply = async (payload: unknown) => {
+        io.emit({ type: "table.pastePreviewReady", requestId: previews()[0]!.requestId, payload });
+        await flushPromises();
+      };
+      const open = async (logicalType = "text") => {
+        await button.trigger("click");
+        await replySchema(logicalType);
+      };
+      return { table, button, rows, io, click, open, previews, applies, plan, reply, replySchema };
+    }
+
+    it("text transform ignores the implicit first cell before any user range", async () => {
+      const s = await openTextSelection(false);
+      seedTableRange([s.rows[2]!], ["title"], false);
+      const start = s.io.posted.length;
+      await s.button.trigger("click");
+      await flushPromises();
+      expect(s.io.posted.slice(start).some(item => item.type === "schema.getTable")).toBe(false);
+      expect(s.previews()).toHaveLength(0);
+    });
+
+    it("text transform discards a late field check when the user selects a different row", async () => {
+      const s = await openTextSelection();
+      await s.button.trigger("click");
+      seedTableRange([s.rows[0]!, s.rows[3]!, s.rows[1]!, s.rows[2]!], ["title"]);
+      await s.replySchema();
+      expect(document.querySelector('[data-testid="text-transform-dialog"]')).toBeNull();
+      expect(s.previews()).toHaveLength(0);
+      expect(s.applies()).toHaveLength(0);
+      await s.open();
+      const comparison = document.querySelector('[data-testid="transform-changes"]')?.textContent;
+      expect(comparison).toContain("unrelated");
+      expect(comparison).not.toContain("ht-002");
+    });
+
+    it("text transform drops the old command after moving away and back while the field is loading", async () => {
+      const s = await openTextSelection();
+      await s.button.trigger("click");
+      seedTableRange([s.rows[0]!], ["title"]);
+      seedTableRange([s.rows[4]!, s.rows[3]!, s.rows[1]!, s.rows[2]!], ["title"]);
+      await s.replySchema();
+      expect(document.querySelector('[data-testid="text-transform-dialog"]')).toBeNull();
+      expect(s.previews()).toHaveLength(0);
+      expect(s.applies()).toHaveLength(0);
+
+      await s.open();
+      expect(document.querySelector('[data-testid="transform-counts"]')?.textContent).toContain("更改 2 格");
+    });
+
+
+    it("text transform reviews only changed cells in display order and applies the verified plan once", async () => {
+      const s = await openTextSelection();
+      await s.open();
+      expect(document.querySelector('[data-testid="transform-counts"]')?.textContent).toContain("更改 2 格");
+      expect(s.previews()).toHaveLength(0);
+      expect(s.applies()).toHaveLength(0);
+      fireKey("v", { ctrlKey: true });
+      s.click("confirm");
+      s.click("confirm");
+      await flushPromises();
+      expect(s.io.posted.some(item => item.type === "clipboard.readText")).toBe(false);
+      expect(s.previews()).toHaveLength(1);
+      expect(s.previews()[0]!.payload).toMatchObject({
+        selection: { rowKeys: ["b", "a"], dataRevision: 7 },
+        startCell: { rowKey: "b", column: "title" },
+        cells: [[{ column: "title", rawValue: "ht-002" }], [{ column: "title", rawValue: "ht-001" }]],
+      });
+      expect(s.applies()).toHaveLength(0);
+      await s.reply(s.plan);
+      expect(s.applies()).toHaveLength(1);
+      expect(s.applies()[0]?.payload).toMatchObject({ collection: "users", token: "confirmed" });
+      expect(usePasteStore().origin).toBe("transform");
+    });
+
+    it.each([
+      ["MESSAGE_TOO_LARGE", "整批文本过大"],
+      ["PASTE_PREVIEW_FAILED", "若原文或结果较长"],
+    ])("text transform explains how to reduce a failed preview for %s", async (code, reason) => {
+      const s = await openTextSelection();
+      await s.open();
+      s.click("confirm");
+      await flushPromises();
+      expect(s.previews()).toHaveLength(1);
+      s.io.emit({
+        type: "operation.failed", requestId: s.previews()[0]!.requestId,
+        payload: { code, message: "Preview failed." },
+      });
+      await flushPromises();
+
+      const alert = document.querySelector('[data-testid="text-transform-dialog"] [role="alert"]');
+      expect(alert?.textContent).toContain(reason);
+      expect(alert?.textContent).toContain("缩小选区或缩短");
+      expect(s.applies()).toHaveLength(0);
+      expect(usePasteStore().phase).toBe("idle");
+      s.click("upper");
+      await flushPromises();
+      expect(document.querySelector('[data-testid="text-transform-dialog"] [role="alert"]')).toBeNull();
+      expect(s.previews()).toHaveLength(1);
+      expect(s.applies()).toHaveLength(0);
+    });
+
+    it.each(["cancel", "epoch", "table", "refresh"] as const)(
+      "text transform discards a late preflight after %s", async reason => {
+        const s = await openTextSelection();
+        await s.open();
+        s.click("confirm");
+        if (reason === "cancel") s.click("cancel");
+        if (reason === "epoch") useWorkspaceSessionStore().sessionEpoch++;
+        if (reason === "table") {
+          useWorkspaceStore().selectTable("orders");
+          useWorkspaceStore().selectTable("users");
+        }
+        if (reason === "refresh") s.table.beginLoad();
+        await s.reply(s.plan);
+        expect(s.applies()).toHaveLength(0);
+        expect(document.querySelector('[data-testid="text-transform-dialog"]')).toBeNull();
+        expect(usePasteStore().phase).toBe("idle");
+      },
+    );
+
+    it.each(["conflict", "wrong target", "extra column", "normalization", "expired", "no undo"] as const)(
+      "text transform will not apply a plan that differs from the review (%s)", async reason => {
+        const s = await openTextSelection();
+        await s.open();
+        s.click("confirm");
+        const first = s.plan.rows[0]!;
+        if (reason === "conflict") first.expectedDateUpdated = "changed";
+        if (reason === "wrong target") first.targetRowKey = "unselected";
+        if (reason === "extra column") Object.assign(first.changes, { notes: { before: "a", after: "b" } });
+        if (reason === "normalization") first.changes.title.after = "different";
+        if (reason === "expired") s.plan.token.expiresAt = 1;
+        if (reason === "no undo") s.plan.canUndo = false;
+        await s.reply(s.plan);
+        expect(s.applies()).toHaveLength(0);
+        expect(document.querySelector('[data-testid="text-transform-dialog"] [role="alert"]')?.textContent).toContain("未写入");
+      },
+    );
+
+    it("text transform rejects absent, multiple and protected selections and checks the logical field", async () => {
+      const s = await openTextSelection();
+      const original = mockTabulatorRef.current.getRanges();
+      const start = s.io.posted.length;
+      for (const ranges of [[], [...original, ...original]]) {
+        mockTabulatorRef.current.getRanges = () => ranges;
+        await s.button.trigger("click");
+      }
+      seedTableRange(s.rows, ["title", "other"]);
+      await s.button.trigger("click");
+      seedTableRange(s.rows, ["title"]);
+      const columns = s.table.schema!;
+      s.table.schema = [{ ...columns[0]!, editable: false }];
+      await s.button.trigger("click");
+      expect(s.io.posted.slice(start).some(item => item.type === "schema.getTable")).toBe(false);
+      s.table.schema = columns;
+      await s.open("email");
+      expect(document.querySelector('[data-testid="text-transform-dialog"]')).toBeNull();
+      expect(s.previews()).toHaveLength(0);
+      expect(s.applies()).toHaveLength(0);
+    });
 
     /** Opens the plugin action panel overlay directly through the store. */
     function openPluginActionPanel(): void {

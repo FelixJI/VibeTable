@@ -9,6 +9,9 @@ using VibeTable.Infrastructure.Rpc;
 
 namespace VibeTable.Desktop.Services;
 
+internal sealed class ProductRpcRequestTooLargeException()
+    : InvalidOperationException("The Product Sidecar request is too large.");
+
 public sealed partial class ProductSidecarHttpGateway : IProductSidecarGatewayCandidate
 {
     // Budget the encoded envelope separately from decoded Product parameters.
@@ -157,7 +160,7 @@ public sealed partial class ProductSidecarHttpGateway : IProductSidecarGatewayCa
             @params = parameters,
         });
         if (body.Length > MaxRequestBytes)
-            throw new InvalidOperationException("The Product Sidecar request is too large.");
+            throw new ProductRpcRequestTooLargeException();
         return await RunCallAsync(cancellationToken, async callToken =>
         {
             using HttpRequestMessage request = CreateRequest(

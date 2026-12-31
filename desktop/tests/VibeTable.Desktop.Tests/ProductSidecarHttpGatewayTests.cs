@@ -546,7 +546,7 @@ public sealed partial class ProductSidecarHttpGatewayTests
         using JsonDocument parameters = JsonDocument.Parse(
             JsonSerializer.Serialize(new { value = new string('x', 4 * 1024 * 1024) }));
 
-        await Assert.ThrowsExactlyAsync<InvalidOperationException>(() =>
+        await Assert.ThrowsExactlyAsync<ProductRpcRequestTooLargeException>(() =>
             gateway.ForwardAsync(
                 "request-1", "query.page", empty.RootElement,
                 parameters.RootElement, CancellationToken.None));
