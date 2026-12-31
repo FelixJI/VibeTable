@@ -1,6 +1,7 @@
 import { computed, onBeforeUnmount, ref, shallowRef, watch } from "vue";
 import { defineStore } from "pinia";
-import type { WebPayloadMap } from "@/contracts";
+import type { RecordPinExportReceipt, RecordPinExportRequest, WebPayloadMap } from "@/contracts";
+import { pinCopies, verifiedDelivery } from "@/content/recordPinDelivery";
 import { parseFileFolders, type FileMoveEntry } from "@/contracts/workspaceV2Bridge";
 import { basenameOf, moveNameKey, parentFolderOf, targetPath } from "@/components/files/fileNames";
 import { t } from "@/i18n";
@@ -13,11 +14,14 @@ import { mayEndWorkspaceSession } from "@/workspace/workspaceSessionLifecycle";
 
 // DocumentBrowseRequestController.TransferAsync accepts at most 500 handles per request.
 export const MAX_TRANSFER_FILES = 500;
-export type Transfer = Exclude<WebPayloadMap["document.transferRequested"]["action"], "checkCut" | "exportRevision">;
+export type Transfer = Exclude<WebPayloadMap["document.transferRequested"]["action"], "checkCut" | "exportRevision" | "exportRevisions">;
 export interface ExportOutcome {
   readonly type: "success" | "info" | "error";
   readonly message: string;
   readonly grantExpired?: boolean;
+  readonly pinChanged?: boolean;
+  readonly receipt?: RecordPinExportReceipt;
+  readonly needsCheck?: boolean;
 }
 
 export function documentGrantExpired(error: unknown): boolean {
@@ -164,7 +168,39 @@ export const useFileExportStore = defineStore("fileExport", () => {
     });
   }
 
-  return { pendingCount, workspaceChanging, message, submit, submitRevision };
+  function submitRecordPins(payload: RecordPinExportRequest) {
+    const copies = pinCopies(payload.selections.map(item => item.pin));
+    return runExport(copies.length, async () => {
+      let receipt: unknown;
+      try {
+        receipt = await useHostBridge().request("document.transferRequested", payload);
+      } catch (error) {
+        const code = error instanceof Error && "code" in error ? error.code : "";
+        if (code === "DOCUMENT_PINS_CHANGED") {
+          return { type: "error", message: t("files.results.pinChanged"), pinChanged: true };
+        }
+        if (code === "DOCUMENT_EXPORT_DUPLICATE") {
+          return { type: "error", message: t("files.pinExport.duplicate") };
+        }
+        if (!code) return { type: "error", message: t("files.transfer.exportUnknown"), needsCheck: true };
+        throw error;
+      }
+      if (!verifiedDelivery(receipt, copies)) {
+        return { type: "error", message: t("files.transfer.exportUnknown"), needsCheck: true };
+      }
+      if (receipt.cancelled) return { type: "info", message: t("recordLinks.exportCancelled"), receipt };
+      if (receipt.count === copies.length) {
+        return { type: "success", message: t("files.pinExport.done", { count: receipt.count }), receipt };
+      }
+      const uncertain = receipt.items.filter(item => item.status === "unknown").length;
+      return {
+        type: "error", receipt,
+        message: t("files.pinExport.partial", { count: receipt.count, total: copies.length, uncertain }),
+      };
+    });
+  }
+
+  return { pendingCount, workspaceChanging, message, submit, submitRevision, submitRecordPins };
 });
 
 export function useFileTransfers(blocked: () => boolean) {

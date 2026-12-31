@@ -1188,6 +1188,31 @@ describe("HostBridge", () => {
     },
   );
 
+  it("keeps a pending fixed-copy picker alive until the workspace retires", async () => {
+    vi.useFakeTimers();
+    const session = useWorkspaceSessionStore();
+    openWorkspaceSessionFixture(session);
+    const bridge = createHostBridge({ webview, timeoutMs: 30_000 });
+    bridge.start();
+    try {
+      const pending = bridge.request("document.transferRequested", {
+        action: "exportRevisions", version: "set-a", topologyRevision: 9,
+        query: { recordScope: { tableId: "orders", keyword: "", filters: [] }, labelFields: [], offset: 0, limit: 50 },
+        selections: [{ entryHandle: "a", pin: {
+          linkId: "link", recordId: "row", role: "source", title: null, summary: null, documentId: "doc", revisionId: "one",
+          versions: {
+            relativePath: "a.json",
+            pinned: { revisionId: "one", kind: "formal", formalVersion: 1, revisionOrdinal: 1, localSequence: null },
+            effective: { revisionId: "two", kind: "formal", formalVersion: 2, revisionOrdinal: 2, localSequence: null },
+          },
+        } }],
+      }).catch(error => error);
+      await vi.advanceTimersByTimeAsync(31_000);
+      session.closeSession();
+      expect(await pending).toMatchObject({ name: "AbortError" });
+    } finally { bridge.stop(); }
+  });
+
   it("keeps ordinary clipboard timeouts and settles outstanding exports on stop", async () => {
     vi.useFakeTimers();
     openWorkspaceSessionFixture(useWorkspaceSessionStore());

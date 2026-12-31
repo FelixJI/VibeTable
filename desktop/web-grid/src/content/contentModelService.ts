@@ -76,6 +76,15 @@ export function useContentModelService() {
     return document;
   }
 
+  function requireFixedRevision(pin: RecordPin): void {
+    const { documentId, revisionId } = pin;
+    if (!workspaceUuid.test(documentId) || !workspaceUuid.test(revisionId) ||
+        pin.versions.pinned?.revisionId !== revisionId || !pin.versions.effective ||
+        !workspaceUuid.test(pin.versions.effective.revisionId) || revisionId === pin.versions.effective.revisionId) {
+      throw new Error(t("recordLinks.revisionUnavailable"));
+    }
+  }
+
   function requireReadable(document: DocumentEntry | DocumentBridgeEntry): void {
     if (!hasRevisionGrant(document)) throw new Error(t("recordLinks.noRevisionGrant"));
     if (!supportsLinkContent(document)) throw new Error(t("recordLinks.unsupported"));
@@ -237,16 +246,43 @@ export function useContentModelService() {
       onRecheck(page);
       await openVersion(entryHandle, documentId, revisionId, link.revisionId == null);
     },
+    async prepareRecordPins(
+      pins: readonly RecordPin[], visible: readonly DocumentEntry[] | null, topologyRevision: number,
+      isCurrent: () => boolean, onReplace: () => void,
+    ) {
+      for (const pin of pins) requireFixedRevision(pin);
+      const ids = [...new Set(pins.map(pin => pin.documentId))];
+      let entries: readonly (DocumentEntry | DocumentBridgeEntry)[] = visible ?? [];
+      if (!ids.every(id => entries.some(entry => entry.documentId === id))) {
+        // Every new query revokes the previous handles. Obtain the whole
+        // selection in one request, including documents already in view.
+        onReplace();
+        const page = await listDocuments({
+          logic: "and", filters: [{ field: "documentId", operator: "in", value: ids }],
+          sort: [{ field: "documentId", direction: "asc" }], limit: ids.length, cursor: null,
+        });
+        if (!isCurrent()) return null;
+        if (!Array.isArray(page?.entries) || page.entries.length !== ids.length ||
+            page.nextCursor !== null || page.topologyRevision !== topologyRevision) return null;
+        entries = page.entries;
+      }
+      const byId = new Map(entries.map(entry => [entry.documentId, entry]));
+      return pins.map(pin => {
+        const entry = byId.get(pin.documentId);
+        if (!entry?.entryHandle?.trim() || entry.relativePath !== pin.versions.relativePath ||
+            entry.effectiveRevisionId !== pin.versions.effective?.revisionId) {
+          throw new Error(t("recordLinks.documentUnavailable"));
+        }
+        requireReadable(entry);
+        return { entryHandle: entry.entryHandle, pin };
+      });
+    },
     async prepareRecordPin(
       pin: RecordPin, action: RecordPinAction, visible: DocumentEntry | undefined, isCurrent: () => boolean,
       recheck: (entry: DocumentEntry | DocumentBridgeEntry) => Promise<boolean>,
     ) {
+      requireFixedRevision(pin);
       const { documentId, revisionId } = pin;
-      if (!workspaceUuid.test(documentId) || !workspaceUuid.test(revisionId) ||
-          pin.versions.pinned?.revisionId !== revisionId || !pin.versions.effective ||
-          !workspaceUuid.test(pin.versions.effective.revisionId) || revisionId === pin.versions.effective.revisionId) {
-        throw new Error(t("recordLinks.revisionUnavailable"));
-      }
       const document = visible ?? await authorizeDocument(documentId, isCurrent);
       if (!document || !isCurrent()) return null;
       if (document.documentId !== documentId || !document.entryHandle?.trim()) {

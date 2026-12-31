@@ -7,6 +7,8 @@ import RecordPinsDialog from "@/components/files/RecordPinsDialog.vue";
 import { createHostBridge } from "@/bridge/hostBridge";
 import { setHostBridgeForTesting, useHostBridge } from "@/services/bridgeContext";
 import { useDocumentWorkspaceStore, type DocumentEntry } from "@/stores/documentWorkspaceStore";
+import { useWorkspaceSessionStore } from "@/stores/workspaceSessionStore";
+import { useFileExportStore } from "@/composables/useFileTransfers";
 import FileWorkspaceView from "./FileWorkspaceView.vue";
 
 const recordSource = {
@@ -84,6 +86,192 @@ describe("fixed versions across matching records", () => {
     wrapper.unmount();
     vi.restoreAllMocks();
     document.body.replaceChildren();
+  });
+
+  const select = '[data-testid="record-pin-select"]';
+  const preview = '[data-testid="record-pins-preview"]';
+  const confirm = '[data-testid="record-pins-confirm"]';
+  const back = '[data-testid="record-pins-back"]';
+  const copy = '[data-testid="record-pin-copy"]';
+  const outcome = '[data-testid="record-pins-outcome"]';
+  const selection = {
+    recordScope: recordSource.scope, labelFields: recordSource.labelFields, offset: 0, limit: 50,
+  };
+  const second: RecordPin = {
+    ...pin, recordId: "rec-2", linkId: "link-2", revisionId: newerRevisionId,
+    versions: { ...pin.versions, pinned: {
+      revisionId: newerRevisionId, kind: "autosave", formalVersion: null, revisionOrdinal: 3, localSequence: null,
+    } },
+  };
+  const batch = { ...page, total: 3, items: [pin, second, { ...pin, recordId: "rec-3", linkId: "link-3" }] };
+  const done = { documentId, revisionId, status: "delivered", fileName: "金额 (V1).json" };
+  const receipt = { action: "exportRevisions", count: 1, items: [done], cancelled: false, failure: null };
+
+  async function selectRows(...indexes: number[]) {
+    for (const index of indexes) await body().findAll(select)[index]!.setValue(true);
+    await body().get(preview).trigger("click");
+    await flushPromises();
+  }
+
+  it("groups explicit uses of the same revision, drops unchecked rows and submits only after confirmation", async () => {
+    const { request } = await review(batch);
+    expect(body().get(preview).attributes("disabled")).toBeDefined();
+    const boxes = body().findAll(select);
+    expect(boxes).toHaveLength(3);
+    for (const [index, box] of boxes.entries()) {
+      expect((box.element as HTMLInputElement).checked).toBe(false);
+      for (const part of [batch.items[index]!.recordId, visible.relativePath, index === 1 ? "r3" : "V1"]) {
+        expect(box.attributes("aria-label")).toContain(part);
+      }
+    }
+    await selectRows(0, 1, 2);
+    expect(body().findAll(copy)).toHaveLength(2);
+    expect(body().get(copy).text()).toContain("rec-1");
+    expect(body().get(copy).text()).toContain("rec-3");
+    await body().get(back).trigger("click");
+    await flushPromises();
+    expect(request).toHaveBeenCalledTimes(1);
+    await body().findAll(select)[1]!.setValue(false);
+    expect(body().get(preview).text()).toContain("1 份");
+    await body().get(preview).trigger("click");
+    expect(body().findAll(copy)).toHaveLength(1);
+    expect(body().get(copy).text()).not.toContain("rec-2");
+    expect(request).toHaveBeenCalledTimes(1);
+    request.mockResolvedValueOnce(batch).mockResolvedValueOnce(receipt);
+    await body().get(confirm).trigger("click");
+    await flushPromises();
+    expect(request).toHaveBeenNthCalledWith(2, "document.recordPinsRequested", selection);
+    expect(request).toHaveBeenNthCalledWith(3, "document.transferRequested", {
+      action: "exportRevisions", query: selection, version: "set-a", topologyRevision: 9,
+      selections: [pin, batch.items[2]].map(pin => ({ entryHandle: "visible", pin })),
+    });
+    expect(body().get(outcome).text()).toContain("已导出 1 份");
+    expect(body().get(copy).text()).toContain("金额 (V1).json");
+    expect(body().find(confirm).exists()).toBe(false);
+    await body().get(back).trigger("click");
+    expect(body().get(preview).attributes("disabled")).toBeDefined();
+  });
+
+  it("refreshes all handles together for an off-page original and binds the partial receipt to each copy", async () => {
+    const other = { ...second, documentId: sessionId, versions: { ...second.versions, relativePath: "西区/金额.json" } };
+    const both = { ...page, total: 2, items: [pin, other] };
+    const { request } = await review(both);
+    await selectRows(0, 1);
+    expect(body().findAll(copy).map(c => c.text())).toEqual([
+      expect.stringContaining("东区/金额.json"), expect.stringContaining("西区/金额.json"),
+    ]);
+    let finish!: (reply: unknown) => void;
+    request.mockResolvedValueOnce({ nextCursor: null, topologyRevision: 9, entries: [
+      { ...visible, entryHandle: "west", documentId: sessionId, relativePath: "西区/金额.json" },
+      { ...visible, entryHandle: "east" },
+    ] }).mockResolvedValueOnce(both).mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    await body().get(confirm).trigger("click");
+    await flushPromises();
+    expect(request).toHaveBeenNthCalledWith(2, "document.listRequested", expect.objectContaining({ query: {
+      logic: "and", filters: [{ field: "documentId", operator: "in", value: [documentId, sessionId] }],
+      sort: [{ field: "documentId", direction: "asc" }], limit: 2, cursor: null,
+    } }));
+    expect(request).toHaveBeenNthCalledWith(4, "document.transferRequested", expect.objectContaining({
+      selections: [{ entryHandle: "east", pin }, { entryHandle: "west", pin: other }],
+    }));
+    expect(body().get(confirm).attributes("disabled")).toBeDefined();
+    expect(body().get(back).attributes("disabled")).toBeDefined();
+    finish({ ...receipt, failure: "DOCUMENT_EXPORT_OCCUPIED", items: [done, {
+      documentId: sessionId, revisionId: newerRevisionId, fileName: "金额 (r3).json", status: "notDelivered",
+    }] });
+    await flushPromises();
+    const copies = body().findAll(copy);
+    expect(copies[0]!.text()).toContain("已导出");
+    expect(copies[1]!.text()).toContain("未导出");
+    expect(body().get(outcome).text()).toContain("1 / 2");
+    expect(body().get(outcome).text()).not.toContain("未导出文件");
+    expect(request).toHaveBeenCalledTimes(4);
+  });
+
+  it.each([
+    ["cancel", { ...receipt, cancelled: true, count: 0, items: [{ ...done, status: "notDelivered", fileName: null }] }, "已取消"],
+    ["mismatch", { ...receipt, items: [{ ...done, revisionId: effectiveRevisionId }] }, "无法确认"],
+    ["lost", { ...receipt, items: [] }, "无法确认"],
+    ["uncertain", { ...receipt, failure: "DOCUMENT_EXPORT_INTERRUPTED", count: 0, items: [{ ...done, status: "unknown" }] }, "需核实"],
+  ] as const)("reports %s without claiming full delivery", async (_, reply, message) => {
+    const { request } = await review(page);
+    await selectRows(0);
+    request.mockResolvedValueOnce(page).mockResolvedValueOnce(reply);
+    await body().get(confirm).trigger("click");
+    await flushPromises();
+    expect(body().get(outcome).text()).toContain(message);
+    expect(body().get(outcome).text()).not.toContain("已导出 1 份");
+    expect(request).toHaveBeenCalledTimes(3);
+  });
+
+  it("refuses a changed pin label before a batch could use other bytes", async () => {
+    const { request } = await review(page);
+    await selectRows(0);
+    request.mockResolvedValueOnce({ ...page, items: [{ ...pin, versions: {
+      ...pin.versions, pinned: { ...pin.versions.pinned!, formalVersion: 9 },
+    } }] });
+    await body().get(confirm).trigger("click");
+    await flushPromises();
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(body().find(confirm).exists()).toBe(false);
+    expect(body().get('[role="alert"]').text()).toContain("刷新");
+  });
+
+  it.each(["DOCUMENT_HANDLE_INVALID", "DOCUMENT_PINS_CHANGED"])(
+    "retires a rejected selection and refreshes the table scope (%s)", async code => {
+      const { request } = await review(page);
+      await selectRows(0);
+      request.mockResolvedValueOnce(page).mockRejectedValueOnce(Object.assign(Error("private-path"), { code }));
+      await body().get(confirm).trigger("click");
+      await flushPromises();
+      expect(body().get('[role="alert"]').text()).toContain("刷新");
+      expect(body().text()).not.toContain("private-path");
+      expect(body().find(confirm).exists()).toBe(false);
+      await body().get('[data-testid="record-pins-refresh"]').trigger("click");
+      expect(wrapper.emitted("intent")?.at(-1)?.[0]).toMatchObject({ query: { recordScope: recordSource.scope, cursor: null } });
+      expect(request).toHaveBeenCalledTimes(3);
+    },
+  );
+
+  it("does not carry a delivery receipt into a different workspace session", async () => {
+    const { request } = await review(page);
+    await selectRows(0);
+    let finish!: (reply: unknown) => void;
+    request.mockResolvedValueOnce(page).mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    await body().get(confirm).trigger("click");
+    await flushPromises();
+    expect(useFileExportStore().pendingCount).toBe(1);
+    useWorkspaceSessionStore().activeWorkspaceId = sessionId;
+    await wrapper.setProps({ workspaceScope: "scope:2" });
+    finish(receipt);
+    await flushPromises();
+    expect(body().find(outcome).exists()).toBe(false);
+    expect(useFileExportStore().pendingCount).toBe(0);
+    expect(useFileExportStore().message).toBe("");
+    expect(request).toHaveBeenCalledTimes(3);
+  });
+
+  it("does not send an export if the filtered-out document cannot be granted", async () => {
+    const { request } = await review(page, []);
+    await selectRows(0);
+    request.mockResolvedValueOnce({ nextCursor: null, topologyRevision: 9, entries: [] });
+    await body().get(confirm).trigger("click");
+    await flushPromises();
+    expect(body().get('[role="alert"]').text()).toContain("刷新");
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(body().find(confirm).exists()).toBe(false);
+  });
+
+  it("never carries an earlier page selection into the next page", async () => {
+    const first = Array.from({ length: 50 }, (_, i) => ({ ...pin, linkId: `a-${i}` }));
+    const { request } = await review({ ...page, total: 51, items: first });
+    await body().get(select).setValue(true);
+    request.mockResolvedValueOnce({ ...page, total: 51, offset: 50 });
+    await body().get('[data-testid="record-pins-next"]').trigger("click");
+    await flushPromises();
+    expect(body().get(preview).attributes("disabled")).toBeDefined();
+    expect((body().get(select).element as HTMLInputElement).checked).toBe(false);
+    expect(request).toHaveBeenCalledTimes(2);
   });
 
   it("rechecks the exact use on the second page and opens only its fixed bytes with the existing grant", async () => {
@@ -233,6 +421,7 @@ describe("fixed versions across matching records", () => {
     const rows = body().findAll(row);
     expect(rows[0]!.text()).toContain("固定版不可用");
     expect(rows[1]!.text()).toContain("原件不可用");
+    expect(body().find(select).exists()).toBe(false);
     expect(body().find(deliver).exists()).toBe(false);
     expect(body().find(open).exists()).toBe(false);
     expect(body().find(compare).exists()).toBe(false);

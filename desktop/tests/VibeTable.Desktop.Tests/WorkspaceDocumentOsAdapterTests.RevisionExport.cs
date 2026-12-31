@@ -93,10 +93,16 @@ public sealed partial class WorkspaceDocumentOsAdapterTests
     private sealed class PausedExportPicker : ILocalDocumentFilePicker
     {
         public TaskCompletionSource<string?> Result { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource Opened { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public int Picks { get; private set; }
 
         public Task<string?> PickFileAsync(DocumentFilePickPurpose purpose, string? suggestedFileName,
-            CancellationToken token) => ++Picks == 1 ? Result.Task : Task.FromResult<string?>(null);
+            CancellationToken token)
+        {
+            Picks++;
+            Opened.TrySetResult();
+            return Picks == 1 ? Result.Task : Task.FromResult<string?>(null);
+        }
     }
 
     [TestMethod]

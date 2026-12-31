@@ -2372,7 +2372,8 @@ export interface WebPayloadMap {
   "document.dragOutRequested": DocumentOpaqueHandlePayload;
   "document.transferRequested":
     | { readonly action: "copy" | "export" | "exportFolders" | "paste" | "cut" | "checkCut"; readonly handles: readonly string[]; readonly folder?: string }
-    | { readonly action: "exportRevision"; readonly entryHandle: string; readonly documentId: string; readonly revisionId: string };
+    | { readonly action: "exportRevision"; readonly entryHandle: string; readonly documentId: string; readonly revisionId: string }
+    | RecordPinExportRequest;
   "document.openRequested": DocumentHandlePayload & (
     | { readonly mode?: "chooseApplication"; readonly documentId?: never; readonly revisionId?: never }
     | { readonly mode: "revision" | "effective"; readonly documentId: string; readonly revisionId: string }
@@ -2764,6 +2765,27 @@ export interface RecordPinPage {
   readonly items: readonly RecordPin[];
 }
 
+export interface RecordPinExportRequest {
+  readonly action: "exportRevisions";
+  readonly query: RecordPageQuery;
+  readonly version: string;
+  readonly topologyRevision: number;
+  readonly selections: readonly { readonly entryHandle: string; readonly pin: RecordPin }[];
+}
+
+export interface RecordPinExportReceipt {
+  readonly action: "exportRevisions";
+  readonly count: number;
+  readonly cancelled: boolean;
+  readonly failure: string | null;
+  readonly items: readonly {
+    readonly documentId: string;
+    readonly revisionId: string;
+    readonly status: "delivered" | "notDelivered" | "unknown";
+    readonly fileName: string | null;
+  }[];
+}
+
 export interface RecordDocumentSummary {
   readonly matchedRecords: number;
   readonly linkedRecords: number;
@@ -2850,8 +2872,8 @@ export interface DocumentListLoadedPayload {
   readonly topologyRevision: number;
 }
 
-export type DocumentActionCompletedPayload = {
-  readonly action: Exclude<WebPayloadMap["document.transferRequested"]["action"], "exportRevision">;
+export type DocumentActionCompletedPayload = RecordPinExportReceipt | {
+  readonly action: Exclude<WebPayloadMap["document.transferRequested"]["action"], "exportRevision" | "exportRevisions">;
   readonly count: number;
 } | {
   readonly action: "exportRevision";

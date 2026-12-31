@@ -42,75 +42,112 @@ internal sealed class WorkspaceDocumentDiffCoordinator
         _artifacts.SessionClosed += id => _sessions.TryRemove(id, out _);
     }
 
-    internal async Task UseRevisionAsync(WorkspaceDocumentBinding binding, Guid documentId,
-        Guid historicalId, Guid effectiveId, WorkspaceDocumentOsAdapter.RevisionCopyFormat format,
-        Action reauthorize, Action<string> open, WorkspaceDocumentOsAdapter.RevisionExport? export)
+    internal sealed record RevisionUse(Guid DocumentId, Guid HistoricalId, Guid EffectiveId,
+        WorkspaceDocumentOsAdapter.RevisionCopyFormat Format, WorkspaceDocumentOsAdapter.RevisionExport? Export);
+
+    private sealed record PreparedCopy(Guid SessionId, MaterializedDiffPair Pair,
+        WorkspaceDocumentOsAdapter.RevisionExport? Export);
+
+    private WorkspaceRequestEpochLease CaptureRevisionLease(WorkspaceDocumentBinding binding)
     {
-        Guid operationId = Guid.NewGuid();
-        if (!_epochLeaseSource.TryCaptureHost(binding.WorkspaceId, binding.SessionEpoch, operationId,
+        if (!_epochLeaseSource.TryCaptureHost(binding.WorkspaceId, binding.SessionEpoch, Guid.NewGuid(),
                 out var lease) || lease is null)
             throw new DocumentFileOperationException("工作区会话已切换。", "DOCUMENT_SESSION_STALE");
+        return lease;
+    }
 
-        using (lease)
-        using (var timeout = CancellationTokenSource.CreateLinkedTokenSource(lease.CancellationToken))
+    private async Task<PreparedCopy> PrepareCopyAsync(WorkspaceDocumentBinding binding,
+        RevisionUse item, WorkspaceRequestEpochLease lease, CancellationToken token)
+    {
+        using var artifacts = _artifacts.CreateOperation(lease.Scope.OperationId, binding.WorkspaceId, binding.SessionEpoch);
+        var pair = await MaterializeAsync(binding, item.DocumentId, item.HistoricalId, item.EffectiveId,
+            artifacts.InputDirectory, lease, historicalOnly: true, token).ConfigureAwait(false);
+        string extension = item.Format.ExtensionFor(pair.HistoricalMimeType);
+        item.Export?.Plan(pair.HistoricalLabel, extension);
+
+        // Both fixed and following references open the requested immutable object, never local edits.
+        artifacts.PrepareArtifact(DocumentDiffArtifactKind.RevisionCopy, $"revision.{item.HistoricalId:N}{extension}");
+        await using var inputs = await artifacts.OpenVerifiedInputsAsync(
+            pair.HistoricalContentHash, pair.EffectiveContentHash, token).ConfigureAwait(false);
+        if (await AssertPairAsync(binding, pair, lease, token).ConfigureAwait(false) is not null)
+            throw RevisionUnavailable();
+        inputs.ConfirmSourceStable();
+        Guid sessionId = Guid.NewGuid();
+        artifacts.Complete(sessionId);
+        return new PreparedCopy(sessionId, pair, item.Export);
+    }
+
+    internal async Task UseRevisionsAsync(WorkspaceDocumentBinding binding, IReadOnlyList<RevisionUse> items,
+        Action reauthorize, Action<string> open, Func<CancellationToken, Task>? recheckPins = null)
+    {
+        bool opening = items.Count == 1 && items[0].Export is null;
+        if (items.Count == 0 || (!opening && items.Any(item => item.Export is null)))
+            throw new ArgumentException("Expected one open or a nonempty export.", nameof(items));
+
+        using var lease = CaptureRevisionLease(binding);
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(lease.CancellationToken);
+        timeout.CancelAfter(opening ? TimeSpan.FromSeconds(30) : ExportBudget);
+        var token = timeout.Token;
+        var prepared = new List<PreparedCopy>();
+        bool keepForShell = false;
+        try
         {
-            timeout.CancelAfter(export is null ? TimeSpan.FromSeconds(30) : ExportBudget);
-            CancellationToken token = timeout.Token;
-            try
+            var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var item in items)
             {
-                using var artifacts = _artifacts.CreateOperation(operationId, binding.WorkspaceId, binding.SessionEpoch);
-                MaterializedDiffPair pair = await MaterializeAsync(binding, documentId, historicalId, effectiveId,
-                    artifacts.InputDirectory, lease, historicalOnly: true, token).ConfigureAwait(false);
-                string extension = format.ExtensionFor(pair.HistoricalMimeType);
+                reauthorize();
+                // Each materialization needs an independent gateway operation id and path grant.
+                using var additional = prepared.Count == 0 ? null : CaptureRevisionLease(binding);
+                prepared.Add(await PrepareCopyAsync(binding, item, additional ?? lease, token).ConfigureAwait(false));
+                if (item.Export?.FileName is { } name && !names.Add(name))
+                    throw new DocumentFileOperationException("固定版副本重名。", "DOCUMENT_EXPORT_DUPLICATE");
+            }
 
-                // Both fixed and following references open the requested immutable object, never local edits.
-                artifacts.PrepareArtifact(DocumentDiffArtifactKind.RevisionCopy, $"revision.{historicalId:N}{extension}");
-                await using var inputs = await artifacts.OpenVerifiedInputsAsync(
-                    pair.HistoricalContentHash, pair.EffectiveContentHash, token).ConfigureAwait(false);
-                if (await AssertPairAsync(binding, pair, lease, token).ConfigureAwait(false) is not null)
-                    throw Unavailable();
-                inputs.ConfirmSourceStable();
-                Guid sessionId = Guid.NewGuid();
-                artifacts.Complete(sessionId);
-                bool keepForShell = false;
-                try
-                {
-                    if (export is not null)
+            // Check the entire set before touching the chosen directory. Keep long copies
+            // outside the epoch lock. No final name becomes visible until all copies are staged.
+            foreach (var copy in prepared)
+            {
+                if (copy.Export is not { } export) continue;
+                reauthorize();
+                await using var source = _artifacts.OpenRead(copy.SessionId, binding.WorkspaceId,
+                    binding.SessionEpoch, DocumentDiffArtifactKind.RevisionCopy);
+                await export.StageAsync(source.Stream, token).ConfigureAwait(false);
+            }
+            foreach (var copy in prepared) copy.Export?.CheckPlannedDestination();
+            foreach (var copy in prepared)
+            {
+                if (copy.Export is not null &&
+                    await AssertPairAsync(binding, copy.Pair, lease, token).ConfigureAwait(false) is not null)
+                    throw RevisionUnavailable();
+                // A record can be repinned while an earlier file is handed off,
+                // without changing the current revision of either document.
+                if (recheckPins is not null) await recheckPins(token).ConfigureAwait(false);
+                if (!_epochLeaseSource.TryUseCurrent(lease, () =>
+                    !token.IsCancellationRequested && _artifacts.TryOpenRevision(copy.SessionId, path =>
                     {
                         reauthorize();
-                        await using var source = _artifacts.OpenRead(sessionId, binding.WorkspaceId,
-                            binding.SessionEpoch, DocumentDiffArtifactKind.RevisionCopy);
-                        await export.StageAsync(source.Stream, pair.HistoricalLabel, extension, token).ConfigureAwait(false);
-                        // A long copy must not publish after the workspace or effective revision changed.
-                        if (await AssertPairAsync(binding, pair, lease, token).ConfigureAwait(false) is not null)
-                            throw Unavailable();
-                    }
-                    if (!_epochLeaseSource.TryUseCurrent(lease, () =>
-                        !token.IsCancellationRequested && _artifacts.TryOpenRevision(sessionId, path =>
-                        {
-                            reauthorize();
-                            if (export is null) open(path);
-                            else export.Commit();
-                        })))
-                        throw Unavailable();
-                    keepForShell = export is null;
-                }
-                finally
-                {
-                    if (!keepForShell) _artifacts.CloseSession(sessionId);
-                }
+                        if (copy.Export is null) open(path);
+                        else copy.Export.Commit();
+                    })))
+                    throw RevisionUnavailable();
             }
-            catch (Exception error) when (error is DocumentDiffSidecarException or DocumentDiffArtifactStaleException
-                or DocumentDiffArtifactUnavailableException or IOException or UnauthorizedAccessException or JsonException or OperationCanceledException
-                or TimeoutException or System.Net.Http.HttpRequestException or System.ComponentModel.Win32Exception)
-            {
-                throw Unavailable();
-            }
+            keepForShell = opening;
         }
-
-        static DocumentFileOperationException Unavailable()
-            => new("无法打开引用的文件版本。", "DOCUMENT_REVISION_UNAVAILABLE");
+        catch (Exception error) when (error is DocumentDiffSidecarException or DocumentDiffArtifactStaleException
+            or DocumentDiffArtifactUnavailableException or IOException or UnauthorizedAccessException or JsonException or OperationCanceledException
+            or TimeoutException or System.Net.Http.HttpRequestException or System.ComponentModel.Win32Exception)
+        {
+            throw RevisionUnavailable();
+        }
+        finally
+        {
+            if (!keepForShell)
+                foreach (var copy in prepared) _artifacts.CloseSession(copy.SessionId);
+        }
     }
+
+    private static DocumentFileOperationException RevisionUnavailable()
+        => new("无法打开引用的文件版本。", "DOCUMENT_REVISION_UNAVAILABLE");
 
     public Task<DocumentDiffSessionResult> CompareAsync(
         WorkspaceDocumentBinding binding,

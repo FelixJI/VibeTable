@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { nextTick, onBeforeUnmount, onMounted, ref, shallowRef } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef } from "vue";
 import { NAlert, NButton, NModal } from "naive-ui";
 import { documentGrantExpired, useFileExportStore, type ExportOutcome } from "@/composables/useFileTransfers";
 import type { DocumentEntry } from "@/contracts/documentListPage";
@@ -10,7 +10,9 @@ import { sameRecordPin, validPinPage } from "@/content/recordPins";
 import { t } from "@/i18n";
 import { revisionLabel } from "@/i18n/formatRevision";
 import { useHostBridge } from "@/services/bridgeContext";
+import { pinCopies } from "@/content/recordPinDelivery";
 import RecordPinComparison from "./RecordPinComparison.vue";
+import RecordPinDelivery from "./RecordPinDelivery.vue";
 
 const props = defineProps<{
   source: RecordFileSource;
@@ -31,6 +33,11 @@ const failed = ref<"open" | "compare" | null>(null);
 const comparison = shallowRef<{ pin: RecordPin; entryHandle: string; trigger: HTMLElement } | null>(null);
 const exporting = ref(false);
 const delivery = shallowRef<(ExportOutcome & { linkId: string }) | null>(null);
+const selected = ref<string[]>([]);
+const selectedPins = computed(() => page.value?.items.filter(pin => selected.value.includes(pin.linkId)) ?? []);
+const copies = computed(() => pinCopies(selectedPins.value));
+const reviewing = ref(false);
+const outcome = shallowRef<ExportOutcome | null>(null);
 let replacedGrants = false;
 let closed = false;
 
@@ -73,8 +80,69 @@ async function read(offset: number): Promise<void> {
   delivery.value = null;
   try {
     const result = await query(offset, limit);
-    if (result && current()) page.value = result;
+    if (result && current()) {
+      selected.value = [];
+      page.value = result;
+    }
   } finally {
+    busy.value = false;
+  }
+}
+
+function previewSelection(): void {
+  if (!current() || busy.value || comparison.value || !copies.value.length) return;
+  delivery.value = null;
+  failed.value = null;
+  reviewing.value = true;
+}
+
+async function leaveSelection(): Promise<void> {
+  if (busy.value) return;
+  reviewing.value = false;
+  if (outcome.value) selected.value = [];
+  outcome.value = null;
+  await nextTick();
+  const focus = selected.value.length ? '[data-testid="record-pins-preview"]' : '[data-testid="record-pin-select"]';
+  if (current()) body.value?.querySelector<HTMLElement>(focus)?.focus();
+}
+
+async function exportSelection(): Promise<void> {
+  const reviewed = page.value;
+  const pins = selectedPins.value;
+  if (!current() || busy.value || !reviewing.value || outcome.value || !reviewed || !pins.length) return;
+  busy.value = true;
+  try {
+    const selections = await service.prepareRecordPins(
+      pins, replacedGrants ? null : props.entries, reviewed.topologyRevision, current, () => { replacedGrants = true; },
+    );
+    if (!current()) return;
+    if (!selections) {
+      problem.value = "pinChanged";
+      return;
+    }
+    const fresh = await query(reviewed.offset, limit);
+    if (!current() || !fresh) return;
+    if (pins.some(pin => !sameRecordPin(pin, fresh.items.find(row => row.linkId === pin.linkId)))) {
+      problem.value = "pinChanged";
+      return;
+    }
+    exporting.value = true;
+    const result = await useFileExportStore().submitRecordPins({
+      action: "exportRevisions", version: reviewed.version, topologyRevision: reviewed.topologyRevision,
+      query: { recordScope: props.source.scope, labelFields, offset: reviewed.offset, limit },
+      selections,
+    });
+    if (!current() || !result) return;
+    if (result.grantExpired) grantExpired();
+    else if (result.pinChanged) problem.value = "pinChanged";
+    else outcome.value = result;
+  } catch (error) {
+    if (!current()) return;
+    if (documentGrantExpired(error)) grantExpired();
+    else if (!exporting.value) problem.value = "pinChanged";
+    else outcome.value = { type: "error", message: t("files.transfer.exportUnknown"), needsCheck: true };
+  } finally {
+    exporting.value = false;
     busy.value = false;
   }
 }
@@ -175,16 +243,22 @@ async function usePin(pin: RecordPin, index: number, action: RecordPinAction, ev
       <RecordPinComparison v-if="comparison && current()" :pin="comparison.pin"
         :entry-handle="comparison.entryHandle" @back="returnToPins" @refresh="close(true)"
         @grant-expired="grantExpired" />
+      <RecordPinDelivery v-else-if="reviewing && current()" :table="source.title" :copies="copies"
+        :links="selectedPins.length" :busy="busy" :outcome="outcome" @back="leaveSelection" @confirm="exportSelection" />
       <div v-else class="hint">{{ t("files.results.pinHint", { table: source.title }) }}</div>
       <template v-if="!summary || topologyRevision === null || problem">
         <div role="alert">{{ t(`files.results.${problem ?? "pinChanged"}`) }}</div>
         <NButton size="small" data-testid="record-pins-refresh" @click="close(true)">{{ t("files.results.refresh") }}</NButton>
       </template>
       <template v-else-if="page && page.total">
-        <div v-show="!comparison" :key="page.offset" class="rows">
+        <div v-if="!comparison && !reviewing" class="scope">{{ t("files.pinExport.scope") }}</div>
+        <div v-show="!comparison && !reviewing" :key="`pins-${page.offset}`" class="rows">
           <div v-for="(pin, index) in page.items" :key="pin.linkId" class="pin" data-testid="record-pin">
             <div class="details">
               <div class="record">
+                <input v-if="pin.versions.pinned" v-model="selected" type="checkbox" :value="pin.linkId"
+                  data-testid="record-pin-select" :disabled="busy"
+                  :aria-label="actionLabel(t('files.pinExport.select'), pin)" />
                 <strong>{{ pin.title || pin.summary || t("files.results.noText") }}</strong>
                 <span v-if="pin.title && pin.summary">{{ pin.summary }}</span>
                 <small>{{ pin.recordId }}</small>
@@ -218,7 +292,7 @@ async function usePin(pin: RecordPin, index: number, action: RecordPinAction, ev
         <NButton v-if="failed === 'compare'" size="small" data-testid="record-pins-refresh" @click="close(true)">
           {{ t("files.results.refresh") }}
         </NButton>
-        <div v-if="!comparison" class="footer">
+        <div v-if="!comparison && !reviewing" class="footer">
           <span role="status">{{ busy ? t("files.results.checking") : t("files.results.pinRange", {
             start: page.offset + 1, end: page.offset + page.items.length, total: page.total,
           }) }}</span>
@@ -229,6 +303,13 @@ async function usePin(pin: RecordPin, index: number, action: RecordPinAction, ev
               @click="read(page.offset + limit)">{{ t("files.results.next") }}</NButton>
           </template>
         </div>
+        <div v-if="!comparison && !reviewing" class="footer">
+          <span role="status">{{ t("files.pinExport.selected", { links: selectedPins.length }) }}</span>
+          <NButton size="small" type="primary" data-testid="record-pins-preview"
+            :disabled="busy || !selectedPins.length" @click="previewSelection">
+            {{ t("files.pinExport.preview", { count: copies.length }) }}
+          </NButton>
+        </div>
       </template>
       <span v-else role="status">{{ t(page ? "files.results.noPins" : "files.results.checking") }}</span>
     </div>
@@ -238,7 +319,10 @@ async function usePin(pin: RecordPin, index: number, action: RecordPinAction, ev
 <style scoped>
 .pin-review { display: flex; flex-direction: column; align-items: flex-start; gap: 12px; overflow-wrap: anywhere; }
 .hint, small, .versions span { color: var(--vt-fg-muted); }
-.rows { width: 100%; max-height: min(50vh, 460px); overflow: auto; }
+.scope { font-size: var(--vt-font-caption); }
+.record input { width: 17px; height: 17px; margin: 0; align-self: center; accent-color: var(--vt-fg-accent); }
+.record input:focus-visible { outline: 2px solid var(--vt-fg-accent); outline-offset: 2px; }
+.rows { width: 100%; max-height: min(48vh, 460px); padding-inline: 4px; box-sizing: border-box; overflow: auto; }
 .pin { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 16px; align-items: center;
   padding: 12px 0; border-bottom: 1px solid var(--vt-border); }
 .delivery { grid-column: 1 / -1; min-width: 0; overflow-wrap: anywhere; }
