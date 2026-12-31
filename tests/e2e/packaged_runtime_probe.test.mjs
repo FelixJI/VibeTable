@@ -37,7 +37,8 @@ test("first table setup activates the created table before waiting for its datas
     },
     waitFor: async (options) => {
       assert.deepEqual(options, { state: "hidden", timeout: 30_000 });
-      events.push("create-hidden");
+      // A pending receipt already hides the input while the modal is still present.
+      events.push("name-hidden");
     },
   };
   const row = {
@@ -61,6 +62,14 @@ test("first table setup activates the created table before waiting for its datas
   };
   const page = {
     locator: (selector) => {
+      if (selector === ".create-table-modal") {
+        return {
+          waitFor: async (options) => {
+            assert.deepEqual(options, { state: "hidden", timeout: 30_000 });
+            events.push("create-modal-hidden");
+          },
+        };
+      }
       if (selector === ".table-row") {
         return {
           filter: ({ has }) => {
@@ -119,6 +128,11 @@ test("first table setup activates the created table before waiting for its datas
 
   const activation = events.slice(events.indexOf("drawer-hidden"));
   assert.deepEqual(activation, ["drawer-hidden", "select", "identity", "summary"]);
+
+  const submitted = events.indexOf("create-table-submit");
+  const modalLeft = events.indexOf("create-modal-hidden");
+  assert.ok(submitted >= 0 && submitted < modalLeft, "wait for the modal after submitting");
+  assert.ok(modalLeft < events.indexOf("drawer-visible"), "wait for the modal before the drawer");
 });
 
 

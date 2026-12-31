@@ -123,7 +123,7 @@ export async function createFirstTable(page) {
   const nameInput = page.getByTestId("create-table-name-input");
   await nameInput.locator("input").fill(displayName);
   await page.getByTestId("create-table-submit").click();
-  await nameInput.waitFor({ state: "hidden", timeout: 30_000 });
+  await page.locator(".create-table-modal").waitFor({ state: "hidden", timeout: 30_000 });
   const row = page.locator(".table-row").filter({
     has: page.getByTestId("sidebar-table-name").filter({ hasText: displayName }),
   }).last();

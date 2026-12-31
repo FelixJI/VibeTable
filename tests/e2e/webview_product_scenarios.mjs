@@ -774,7 +774,8 @@ async function waitForCreateTableSubmission(
 ) {
   const nameInput = page.getByTestId("create-table-name-input");
   try {
-    await nameInput.waitFor({ state: "hidden", timeout: timeoutMs });
+    // A pending receipt replaces the name input before the modal has closed.
+    await page.locator(".create-table-modal").waitFor({ state: "hidden", timeout: timeoutMs });
   } catch (error) {
     const evidence = {
       timeoutMs,
@@ -784,7 +785,8 @@ async function waitForCreateTableSubmission(
       errorText: await page.getByTestId("create-table-error")
         .allTextContents(),
       submitVisible: await submit.isVisible().catch(() => false),
-      submitDisabled: await submit.isDisabled().catch(() => null),
+      receipt: await page.getByTestId("table-create-receipt").allTextContents(),
+      submitDisabled: await submit.evaluateAll(buttons => buttons[0]?.matches(":disabled") ?? null),
       submitText: await submit.allTextContents(),
       cause: error instanceof Error ? error.message : String(error),
     };
