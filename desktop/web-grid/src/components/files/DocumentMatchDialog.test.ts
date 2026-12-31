@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { flushPromises, mount, type VueWrapper } from "@vue/test-utils";
 import { createPinia, setActivePinia } from "pinia";
 import { NSelect } from "naive-ui";
+import { BridgeOperationError } from "@/bridge/hostBridge";
 import type { DocumentMatchItem } from "@/contracts/documentMatches";
 import { matchFields } from "@/content/documentMatches";
 import { setHostBridgeForTesting, useHostBridge } from "@/services/bridgeContext";
@@ -52,7 +53,7 @@ let wrapper: VueWrapper;
 
 function render(count = 2, fieldIds = ["number", "body"]) {
   const mounted = mount(DocumentMatchDialog, {
-    attachTo: document.body, props: { source, summary: { ...summary, matchedRecords: count }, fieldIds },
+    attachTo: document.body, props: { source, summary: { ...summary, matchedRecords: count }, fieldIds, readOnly: false },
     global: { stubs: { transition: false } },
   });
   wrapper = mounted;
@@ -120,7 +121,55 @@ describe("matching originals from filtered records", () => {
     expect(modal.emitted("settled")).toHaveLength(1);
   });
 
+  it("keeps the preview readable but blocks writing when access changes before confirmation", async () => {
+    const request = vi.spyOn(useHostBridge(), "request").mockResolvedValueOnce(schema).mockResolvedValueOnce(result());
+    const modal = render();
+    await flushPromises();
+    await click("match-select");
+    await click("match-review");
+    await modal.setProps({ readOnly: true });
+    expect(get("document-match").textContent).toContain("工作区只读");
+    expect(get("match-confirm").hasAttribute("disabled")).toBe(true);
+    await click("match-confirm");
+    await click("match-back");
+    expect(get("match-row").textContent).toContain("签收/HT-1.txt");
+    expect(get("match-select").hasAttribute("disabled")).toBe(true);
+    expect(get("match-select-page").hasAttribute("disabled")).toBe(true);
+    expect(get("match-review").hasAttribute("disabled")).toBe(true);
+    expect(request).toHaveBeenCalledTimes(2);
+  });
+
+  it("distinguishes an unmatched ID with a leading space from an exact match", async () => {
+    const items: DocumentMatchItem[] = [candidate(1), { recordId: "r2", key: " HT-1", state: "missing" }];
+    vi.spyOn(useHostBridge(), "request").mockResolvedValueOnce(schema).mockResolvedValueOnce(result(items));
+    render();
+    await flushPromises();
+    const keys = Array.from(document.querySelectorAll('[data-testid="match-row"] b'), node => node.textContent);
+    expect(keys).toContain('" HT-1"');
+    expect(new Set(keys).size).toBe(2);
+  });
+
   it.each([
+    ["WORKSPACE_READ_ONLY", "工作区只读", false],
+    ["REQUEST_TIMEOUT", "无法确认", true],
+  ] as const)("handles a host error %s without resubmission", async (code, message, refresh) => {
+    const request = vi.spyOn(useHostBridge(), "request").mockResolvedValueOnce(schema)
+      .mockResolvedValueOnce(result()).mockRejectedValueOnce(new BridgeOperationError({ code, message: "host" }));
+    const modal = render();
+    await flushPromises();
+    await click("match-select");
+    await click("match-review");
+    await click("match-confirm");
+    expect(get("match-problem").textContent).toContain(message);
+    expect(get("match-confirm")).toBeNull();
+    expect(Boolean(modal.emitted("settled"))).toBe(refresh);
+    expect(request).toHaveBeenCalledTimes(3);
+  });
+
+  it.each([
+    ["write failed", { error: { code: "content_model.persistence_failed", message: "failed" } }, "整批未写入"],
+    ["lookup failed", { error: { code: "record_document_link.record_lookup_failed", message: "read" } }, "整批未写入"],
+    ["read failed", { error: { code: "record_document_link.read_failed", message: "read" } }, "整批未写入"],
     ["partial", { ...confirmReceipt, applied: 2 }, "无法确认"],
     ["missing", null, "无法确认"],
     ["stale", { error: { code: "record_document_link.match_stale", message: "stale" } }, "可能已变化"],

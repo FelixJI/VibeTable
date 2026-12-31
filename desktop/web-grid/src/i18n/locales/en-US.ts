@@ -443,6 +443,8 @@ export const messages: Record<string, string> = {
   "fileMatch.readError": "Could not read all matches. Refresh and review again.",
   "fileMatch.unreadable": "Could not read a selected revision. No links were added. Check file history.",
   "fileMatch.notSent": "The request was not sent. No links were added. Refresh and review again.",
+  "fileMatch.readOnly": "This workspace is read-only. You can review matches but cannot add links.",
+  "fileMatch.failed": "Could not add links. Nothing was saved. Refresh and review the matches again.",
   "fileMatch.unknown": "The outcome is unconfirmed. Refresh linked originals and check the records before starting another batch.",
   "fileMatch.cannotPin": "Follow only",
   "files.results.unlinked": "Records without direct links",

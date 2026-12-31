@@ -1,4 +1,4 @@
-import { BridgeRequestNotSentError } from "@/bridge/hostBridge";
+import { BridgeOperationError, BridgeRequestNotSentError } from "@/bridge/hostBridge";
 import type { RecordDocumentSummary } from "@/contracts";
 import type {
   DocumentMatchItem, DocumentMatchPreview, DocumentMatchReceipt, DocumentMatchRequest,
@@ -69,16 +69,21 @@ export function confirmedMatches(receipt: DocumentMatchReceipt, count: number): 
 }
 
 export function matchFailure(error: unknown, applying: boolean) {
+  if (applying && error instanceof BridgeOperationError && error.code === "WORKSPACE_READ_ONLY") return "readOnly";
   if (error instanceof ContentModelClientError) {
     switch (error.code) {
       case "record_document_link.match_limit": return "limit";
       case "record_document_link.match_field": return "noField";
+      case "content_model.edit_conflict":
       case "record_document_link.match_stale":
       case "record_document_link.edit_conflict":
       case "record_document_link.duplicate":
       case "record_document_link.record_missing":
       case "record_document_link.document_missing": return "stale";
-      case "record_document_link.document_lookup_failed": return "unreadable";
+      case "record_document_link.document_lookup_failed": return applying ? "unreadable" : "readError";
+      case "record_document_link.read_failed":
+      case "record_document_link.record_lookup_failed":
+      case "content_model.persistence_failed": return applying ? "failed" : "readError";
     }
   }
   if (!applying) return "readError";

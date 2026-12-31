@@ -436,6 +436,7 @@ function history(entry: DocumentEntry): void {
 }
 
 const session = useWorkspaceSessionStore();
+const fileReadOnly = computed(() => session.enabled && (session.isTransitioning || !(session.writable || session.provisional)));
 const pathsEnabled = computed(() => !!props.workspaceScope && session.fileHistoryEnabled
   && session.capabilities.includes("fileHistory.pathChanges.v2"));
 const pathLookup = shallowRef<{ target: DocumentEntry | null; query: string } | null>(null);
@@ -871,7 +872,7 @@ watch(
           {{ t("fileMatch.title") }}
         </NButton>
         <DocumentMatchDialog v-if="matching" :source="visibleRecordSource" :field-ids="matchFieldIds ?? []" :lookup="filterLookup"
-          :summary="recordTotals ? store.recordSummary : null" @close="matching = false"
+          :summary="recordTotals ? store.recordSummary : null" :read-only="fileReadOnly" @close="matching = false"
           @refresh="matching = false; refreshAfterMatch()" @settled="refreshAfterMatch" />
         <UnlinkedRecordDialog v-if="gaps && recordSource" :source="recordSource" :summary="gaps === 'open' ? store.recordSummary : null"
           @close="gaps = null" @refresh="refreshGaps" @locate="openUnlinked" />
@@ -1119,7 +1120,7 @@ watch(
         :reference-page="confirmedReturnPage"
         :reference-pending="!!queryTimer || store.renewingGrants || store.listPhase !== 'ready' || session.isTransitioning"
         :can-choose-record="canChooseRecord"
-        :read-only="session.enabled && (session.isTransitioning || !(session.writable || session.provisional))"
+        :read-only="fileReadOnly"
         :revision-tree="locatedEntry ? currentRevisionTree : null"
         :history-loading="historyTreeLoading"
         :history-read-failed="historyReadFailed"

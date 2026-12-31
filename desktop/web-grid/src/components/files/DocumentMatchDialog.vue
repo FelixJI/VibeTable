@@ -18,6 +18,7 @@ const props = defineProps<{
   source: RecordFileSource;
   summary: RecordDocumentSummary | null;
   fieldIds: readonly string[];
+  readOnly: boolean;
   lookup?: FilterLookup;
 }>();
 const emit = defineEmits<{ close: []; refresh: []; settled: [] }>();
@@ -133,6 +134,10 @@ async function chooseField(id: string): Promise<void> {
   }
 }
 
+function keyLabel(key: string): string {
+  return key.trim() ? JSON.stringify(key) : t("fileMatch.blankKey");
+}
+
 function toggle(item: DocumentMatchItem): void {
   if (item.state !== "ready" || reviewing.value) return;
   if (!selected.value.delete(item.recordId) && selected.value.size < maxMatchBatch) selected.value.add(item.recordId);
@@ -171,7 +176,7 @@ function review(value: boolean): void {
 
 async function confirm(): Promise<void> {
   const batch = preview.value;
-  if (closed || saving.value || !reviewing.value || !batch || !props.summary || problem.value
+  if (closed || props.readOnly || saving.value || !reviewing.value || !batch || !props.summary || problem.value
     || !picks.value.length || unsupported.value || applied.value) return;
   const items = picks.value.map(({ recordId, document }) => ({
     recordId, documentId: document!.documentId, revisionId: document!.revisionId,
@@ -216,7 +221,7 @@ async function confirm(): Promise<void> {
       </div>
       <div v-else-if="problem" role="alert" data-testid="match-problem" class="outcome">
         <strong>{{ t(`fileMatch.${problem}`) }}</strong>
-        <NButton v-if="problem !== 'limit' && problem !== 'noField'" size="small" data-testid="match-refresh"
+        <NButton v-if="problem !== 'limit' && problem !== 'noField' && problem !== 'readOnly'" size="small" data-testid="match-refresh"
           @click="emit('refresh')">{{ t("files.results.refresh") }}</NButton>
       </div>
       <template v-else>
@@ -226,14 +231,15 @@ async function confirm(): Promise<void> {
               :placeholder="t('fileMatch.choose')" :aria-label="t('fileMatch.field')" @update:value="chooseField" />
           </label>
           <label>{{ t("recordLinks.role") }}
-            <NSelect v-model:value="role" data-testid="match-role" :options="roleOptions" :disabled="reviewing"
+            <NSelect v-model:value="role" data-testid="match-role" :options="roleOptions" :disabled="reviewing || readOnly"
               :aria-label="t('recordLinks.role')" />
           </label>
           <label>{{ t("fileMatch.version") }}
-            <NSelect v-model:value="mode" data-testid="match-mode" :options="modeOptions" :disabled="reviewing"
+            <NSelect v-model:value="mode" data-testid="match-mode" :options="modeOptions" :disabled="reviewing || readOnly"
               :aria-label="t('fileMatch.version')" />
           </label>
         </div>
+        <div v-if="readOnly && !saving" role="status">{{ t("fileMatch.readOnly") }}</div>
         <div class="hint">{{ t(reviewing ? "fileMatch.unchanged" : "fileMatch.rule") }}</div>
         <span v-if="loading" role="status">{{ t("fileMatch.checking") }}</span>
         <template v-else-if="preview">
@@ -249,7 +255,7 @@ async function confirm(): Promise<void> {
               {{ t(`fileMatch.${name}`) }} <b>{{ groups[name].length }}</b>
             </button>
             <NButton v-if="available.length" size="small" text type="primary" data-testid="match-select-page"
-              :disabled="!fullPage && !canAddPage" @click="togglePage">
+              :disabled="readOnly || (!fullPage && !canAddPage)" @click="togglePage">
               {{ t(fullPage ? "fileMatch.clearPage" : "fileMatch.selectPage", { count: available.length }) }}
             </NButton>
           </div>
@@ -259,16 +265,16 @@ async function confirm(): Promise<void> {
               :data-state="item.state" :class="{ selected: selected.has(item.recordId) }">
               <label v-if="item.document" class="pair">
                 <input v-if="!reviewing" type="checkbox" :checked="selected.has(item.recordId)"
-                  :disabled="!selected.has(item.recordId) && selected.size >= maxMatchBatch"
+                  :disabled="readOnly || (!selected.has(item.recordId) && selected.size >= maxMatchBatch)"
                   data-testid="match-select" @change="toggle(item)" />
-                <span class="key"><b>{{ item.key }}</b><small>{{ item.recordId }}</small></span>
+                <span class="key"><b>{{ keyLabel(item.key) }}</b><small>{{ item.recordId }}</small></span>
                 <span class="path">{{ item.document.relativePath }}</span>
                 <span class="stamp">{{ revisionNumber(item.document) }}
                   <small v-if="!item.document.pinnable">{{ t("fileMatch.cannotPin") }}</small>
                 </span>
               </label>
               <div v-else class="exception">
-                <span class="key"><b>{{ item.key.trim() || t("fileMatch.blankKey") }}</b><small>{{ item.recordId }}</small></span>
+                <span class="key"><b>{{ keyLabel(item.key) }}</b><small>{{ item.recordId }}</small></span>
                 <span>{{ t(`fileMatch.${item.state}`, { count: item.fileCount ?? 0 }) }}
                   <small v-for="path in item.examplePaths" :key="path">{{ path }}</small>
                 </span>
@@ -291,11 +297,11 @@ async function confirm(): Promise<void> {
           {{ t("fileMatch.change") }}
         </NButton>
         <NButton v-else data-testid="match-close" @click="close">{{ t(applied || problem ? "common.close" : "common.cancel") }}</NButton>
-        <NButton v-if="reviewing" type="primary" :loading="saving" :disabled="saving" data-testid="match-confirm" @click="confirm">
+        <NButton v-if="reviewing" type="primary" :loading="saving" :disabled="saving || readOnly" data-testid="match-confirm" @click="confirm">
           {{ t("fileMatch.confirm", { count: picks.length }) }}
         </NButton>
         <NButton v-else-if="preview" type="primary" data-testid="match-review"
-          :disabled="!picks.length || unsupported" @click="review(true)">{{ t("fileMatch.review") }}</NButton>
+          :disabled="readOnly || !picks.length || unsupported" @click="review(true)">{{ t("fileMatch.review") }}</NButton>
       </div>
     </div>
   </NModal>
@@ -321,8 +327,8 @@ async function confirm(): Promise<void> {
 .pair, .exception { display: grid; align-items: center; gap: 10px; padding: 9px 12px; overflow-wrap: anywhere; }
 .pair { grid-template-columns: 18px minmax(100px, 1fr) minmax(120px, 2fr) auto; }
 .exception { grid-template-columns: minmax(100px, 1fr) minmax(120px, 2fr); padding-left: 40px; }
-.pair:has(input) { cursor: pointer; }
-.pair:has(input):hover, .selected { background: var(--vt-color-primary-50); }
+.pair:has(input:enabled) { cursor: pointer; }
+.pair:has(input:enabled):hover, .selected { background: var(--vt-color-primary-50); }
 .pair:focus-within { outline: 2px solid var(--vt-focus-ring); outline-offset: -2px; }
 .pair input { width: 16px; height: 16px; margin: 0; accent-color: var(--vt-fg-accent); }
 .pair .key { grid-column: 2; }

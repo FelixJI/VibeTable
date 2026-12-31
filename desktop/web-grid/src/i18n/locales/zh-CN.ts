@@ -443,6 +443,8 @@ export const messages: Record<string, string> = {
   "fileMatch.readError": "无法读取完整匹配结果。请刷新后重新核对。",
   "fileMatch.unreadable": "未能读取所选原件的修订，整批未写入。请核对文件历史。",
   "fileMatch.notSent": "请求未发送，未建立引用。请刷新后重新核对。",
+  "fileMatch.readOnly": "工作区只读，可以核对原件，但无法建立引用。",
+  "fileMatch.failed": "建立引用失败，整批未写入。请刷新后重新核对。",
   "fileMatch.unknown": "无法确认本次结果。请刷新关联原件并核对记录，避免重复提交。",
   "fileMatch.cannotPin": "仅可跟随当前",
   "files.results.unlinked": "无直接引用的记录",
