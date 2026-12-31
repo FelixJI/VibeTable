@@ -107,6 +107,8 @@ function actionLabel(label: string, pin: RecordPin, compare = false): string {
 }
 
 function grantExpired(): void {
+  if (!current()) return;
+  comparison.value = null;
   replacedGrants = true;
   problem.value = "pinGrantExpired";
 }
@@ -171,7 +173,8 @@ async function usePin(pin: RecordPin, index: number, action: RecordPinAction, ev
     <div ref="body" class="pin-review" data-testid="record-pins" tabindex="-1"
       role="group" :aria-label="t('files.results.pins')" :aria-busy="busy">
       <RecordPinComparison v-if="comparison && current()" :pin="comparison.pin"
-        :entry-handle="comparison.entryHandle" @back="returnToPins" @refresh="close(true)" />
+        :entry-handle="comparison.entryHandle" @back="returnToPins" @refresh="close(true)"
+        @grant-expired="grantExpired" />
       <div v-else class="hint">{{ t("files.results.pinHint", { table: source.title }) }}</div>
       <template v-if="!summary || topologyRevision === null || problem">
         <div role="alert">{{ t(`files.results.${problem ?? "pinChanged"}`) }}</div>

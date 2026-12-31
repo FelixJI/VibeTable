@@ -376,6 +376,29 @@ describe("fixed versions across matching records", () => {
     expect(document.activeElement).toBe(body().get(compare).element);
   });
 
+  it.each(["DOCUMENT_HANDLE_EXPIRED", "DOCUMENT_HANDLE_INVALID"])(
+    "retires a failed comparison and refreshes the record scope for %s", async code => {
+      const { request, store } = await review(page);
+      request.mockResolvedValueOnce(page).mockRejectedValueOnce(Object.assign(Error("private-path"), { code }));
+      await body().get(compare).trigger("click");
+      await flushPromises();
+      expect(request).toHaveBeenNthCalledWith(3, "document.diffRequested",
+        expect.objectContaining({ entryHandle: visible.entryHandle }));
+      expect(body().text()).toContain("原件授权已失效");
+      expect(body().text()).not.toContain("private-path");
+      expect(body().find(comparison).exists()).toBe(false);
+      expect(body().find(compare).exists()).toBe(false);
+      expect(body().find(deliver).exists()).toBe(false);
+      await body().get('[data-testid="record-pins-refresh"]').trigger("click");
+      await flushPromises();
+      expect(wrapper.emitted("intent")?.at(-1)?.[0]).toMatchObject({
+        query: { recordScope: recordSource.scope, cursor: null },
+      });
+      expect(store.listPhase).toBe("loading");
+      expect(request).toHaveBeenCalledTimes(3);
+    },
+  );
+
   it("blocks a comparison without a grant and does not open either version", async () => {
     const { request } = await review(page, [{ ...visible, capabilities: [] }]);
     await body().get(compare).trigger("click");
@@ -442,6 +465,23 @@ describe("fixed versions across matching records", () => {
     expect(request).toHaveBeenLastCalledWith("document.recordPinsRequested", expect.objectContaining({ offset: 0, limit: 1 }));
     expect(body().find(comparison).exists()).toBe(false);
     expect(body().get('[role="alert"]').text()).toContain("刷新");
+  });
+
+  it("ignores an expired grant reply after leaving its comparison", async () => {
+    const { request } = await review(page);
+    let reject!: (reason: Error) => void;
+    request.mockResolvedValueOnce(page)
+      .mockReturnValueOnce(new Promise((_, fail) => { reject = fail; }))
+      .mockResolvedValueOnce({});
+    await body().get(compare).trigger("click");
+    await flushPromises();
+    await body().get(comparison).get('[data-testid="record-pin-return"]').trigger("click");
+    await flushPromises();
+    reject(Object.assign(Error("expired"), { code: "DOCUMENT_HANDLE_EXPIRED" }));
+    await flushPromises();
+    expect(body().find('[data-testid="record-pins-refresh"]').exists()).toBe(false);
+    expect(document.activeElement).toBe(body().get(compare).element);
+    expect(request).toHaveBeenCalledTimes(4);
   });
 
   it("cancels a pending comparison and releases a late session without paging it", async () => {

@@ -51,7 +51,7 @@ export function createDocumentDiffSession(bridge: HostBridge, store: DiffState, 
 
   async function compare({
     entryHandle, historicalRevisionId, expectedEffectiveRevisionId, operationId,
-  }: DocumentDiffRequestedPayload): Promise<void> {
+  }: DocumentDiffRequestedPayload, onRequestFailure?: (error: unknown) => void): Promise<void> {
     const epoch = epochOf();
     const generation = store.beginDiff(entryHandle, historicalRevisionId, expectedEffectiveRevisionId, operationId);
     ownedDiffGeneration = generation;
@@ -68,7 +68,9 @@ export function createDocumentDiffSession(bridge: HostBridge, store: DiffState, 
         await readPage(result.session.sessionId, null, 50);
       }
     } catch (error) {
-      if (live(epoch)) store.failDiff(generation, error instanceof Error ? error.message : String(error));
+      if (live(epoch) && store.failDiff(generation, error instanceof Error ? error.message : String(error))) {
+        onRequestFailure?.(error);
+      }
     }
   }
 

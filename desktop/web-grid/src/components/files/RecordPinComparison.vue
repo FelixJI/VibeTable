@@ -7,12 +7,13 @@ import { revisionLabel } from "@/i18n/formatRevision";
 import { useHostBridge } from "@/services/bridgeContext";
 import { createClipboardService } from "@/services/clipboardService";
 import { createDocumentDiffSession } from "@/services/documentDiffSession";
+import { documentGrantExpired } from "@/composables/useFileTransfers";
 import { createDocumentDiffState } from "@/stores/documentDiffState";
 import { useWorkspaceSessionStore } from "@/stores/workspaceSessionStore";
 import DocumentDiffPanel from "./DocumentDiffPanel.vue";
 
 const props = defineProps<{ pin: RecordPin; entryHandle: string }>();
-const emit = defineEmits<{ back: []; refresh: [] }>();
+const emit = defineEmits<{ back: []; refresh: []; grantExpired: [] }>();
 const body = ref<HTMLElement | null>(null);
 const bridge = useHostBridge();
 const workspace = useWorkspaceSessionStore();
@@ -28,6 +29,8 @@ onMounted(() => {
   void comparison.compare({
     entryHandle: props.entryHandle, historicalRevisionId: pinned.revisionId,
     expectedEffectiveRevisionId: effective.revisionId, operationId: crypto.randomUUID(),
+  }, error => {
+    if (documentGrantExpired(error)) emit("grantExpired");
   });
 });
 
