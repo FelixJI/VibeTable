@@ -385,10 +385,12 @@ public sealed class ProductDataRequestController
         {
             if (CanCompleteRequest(request, epochLease))
             {
-                _reply.PostOperationFailed(
-                    request.RequestId,
-                    exception.Message,
-                    exception.Code);
+                // A snapshot rejection can carry a sidecar code unrelated to
+                // the product method. Only this stage proves it was not sent.
+                string code = stage == "protection"
+                    ? endpoint.ProtectionRejectionCode ?? exception.Code
+                    : exception.Code;
+                _reply.PostOperationFailed(request.RequestId, exception.Message, code);
             }
         }
         catch (Exception exception)

@@ -89,10 +89,12 @@
     "query.selectionOpen",
     "query.validateSnapshot",
     "query.view",
+    "recordDocumentLink.applyMatches",
     "recordDocumentLink.commit",
     "recordDocumentLink.delete",
     "recordDocumentLink.list",
     "recordDocumentLink.listByDocument",
+    "recordDocumentLink.previewMatches",
     "recordDocumentLink.repair",
     "relation.applyDelta",
     "relation.createTarget",
@@ -22607,6 +22609,97 @@
       }
     },
     {
+      "method": "recordDocumentLink.applyMatches",
+      "paramsModel": "ApplyDocumentMatchesRequest",
+      "resultModel": "DocumentMatchReceipt",
+      "resultSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "status": {
+            "enum": [
+              "applied",
+              "replayed"
+            ],
+            "type": "string"
+          },
+          "changeSetId": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "emittedEvents": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "applied": {
+            "maximum": 100,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "status",
+          "changeSetId",
+          "emittedEvents",
+          "applied"
+        ],
+        "type": "object"
+      },
+      "request": {
+        "jsonrpc": "2.0",
+        "id": "rpc-089",
+        "method": "recordDocumentLink.applyMatches",
+        "params": {
+          "preview": {
+            "recordScope": {
+              "tableId": "00000000-0000-4000-8000-000000000001",
+              "keyword": "",
+              "filters": []
+            },
+            "fieldId": "fld_00000001",
+            "recordVersion": "sample-value"
+          },
+          "fileVersion": "sample-value",
+          "role": "source",
+          "versionMode": "follow",
+          "items": [
+            {
+              "recordId": "00000000-0000-4000-8000-000000000001",
+              "documentId": "00000000-0000-4000-8000-000000000001",
+              "revisionId": "44444444-4444-4444-8444-444444444444"
+            }
+          ],
+          "idempotencyKey": "00000000-0000-4000-8000-000000000001"
+        }
+      },
+      "success": {
+        "jsonrpc": "2.0",
+        "id": "rpc-089",
+        "result": {
+          "status": "applied",
+          "changeSetId": "00000000-0000-4000-8000-000000000001",
+          "emittedEvents": [
+            "sample-value"
+          ],
+          "applied": 1
+        }
+      },
+      "error": {
+        "jsonrpc": "2.0",
+        "id": "rpc-089",
+        "error": {
+          "code": "request.invalid",
+          "message": "recordDocumentLink.applyMatches request validation failed.",
+          "data": {
+            "method": "recordDocumentLink.applyMatches",
+            "path": "params",
+            "retryable": false
+          }
+        }
+      }
+    },
+    {
       "method": "recordDocumentLink.commit",
       "paramsModel": "RecordDocumentLinkCommitRequest",
       "resultModel": "RecordDocumentLinkSnapshot",
@@ -22692,7 +22785,7 @@
       },
       "request": {
         "jsonrpc": "2.0",
-        "id": "rpc-089",
+        "id": "rpc-090",
         "method": "recordDocumentLink.commit",
         "params": {
           "link": {
@@ -22710,7 +22803,7 @@
       },
       "success": {
         "jsonrpc": "2.0",
-        "id": "rpc-089",
+        "id": "rpc-090",
         "result": {
           "link": {
             "contractVersion": "1.0",
@@ -22726,7 +22819,7 @@
       },
       "error": {
         "jsonrpc": "2.0",
-        "id": "rpc-089",
+        "id": "rpc-090",
         "error": {
           "code": "request.invalid",
           "message": "recordDocumentLink.commit request validation failed.",
@@ -22757,7 +22850,7 @@
       },
       "request": {
         "jsonrpc": "2.0",
-        "id": "rpc-090",
+        "id": "rpc-091",
         "method": "recordDocumentLink.delete",
         "params": {
           "linkId": "00000000-0000-4000-8000-000000000001",
@@ -22767,14 +22860,14 @@
       },
       "success": {
         "jsonrpc": "2.0",
-        "id": "rpc-090",
+        "id": "rpc-091",
         "result": {
           "linkId": "00000000-0000-4000-8000-000000000001"
         }
       },
       "error": {
         "jsonrpc": "2.0",
-        "id": "rpc-090",
+        "id": "rpc-091",
         "error": {
           "code": "request.invalid",
           "message": "recordDocumentLink.delete request validation failed.",
@@ -22887,7 +22980,7 @@
       },
       "request": {
         "jsonrpc": "2.0",
-        "id": "rpc-091",
+        "id": "rpc-092",
         "method": "recordDocumentLink.list",
         "params": {
           "tableId": "00000000-0000-4000-8000-000000000001",
@@ -22896,7 +22989,7 @@
       },
       "success": {
         "jsonrpc": "2.0",
-        "id": "rpc-091",
+        "id": "rpc-092",
         "result": {
           "items": [
             {
@@ -22916,7 +23009,7 @@
       },
       "error": {
         "jsonrpc": "2.0",
-        "id": "rpc-091",
+        "id": "rpc-092",
         "error": {
           "code": "request.invalid",
           "message": "recordDocumentLink.list request validation failed.",
@@ -23158,7 +23251,7 @@
       },
       "request": {
         "jsonrpc": "2.0",
-        "id": "rpc-092",
+        "id": "rpc-093",
         "method": "recordDocumentLink.listByDocument",
         "params": {
           "documentId": "00000000-0000-4000-8000-000000000001",
@@ -23168,7 +23261,7 @@
       },
       "success": {
         "jsonrpc": "2.0",
-        "id": "rpc-092",
+        "id": "rpc-093",
         "result": {
           "items": [
             {
@@ -23190,12 +23283,235 @@
       },
       "error": {
         "jsonrpc": "2.0",
-        "id": "rpc-092",
+        "id": "rpc-093",
         "error": {
           "code": "request.invalid",
           "message": "recordDocumentLink.listByDocument request validation failed.",
           "data": {
             "method": "recordDocumentLink.listByDocument",
+            "path": "params",
+            "retryable": false
+          }
+        }
+      }
+    },
+    {
+      "method": "recordDocumentLink.previewMatches",
+      "paramsModel": "DocumentMatchRequest",
+      "resultModel": "DocumentMatchPreview",
+      "resultSchema": {
+        "$defs": {
+          "DocumentMatchFile": {
+            "additionalProperties": false,
+            "properties": {
+              "documentId": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "revisionId": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "relativePath": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "revisionOrdinal": {
+                "minimum": 0,
+                "type": "integer"
+              },
+              "localSequence": {
+                "anyOf": [
+                  {
+                    "minimum": 1,
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "formalVersion": {
+                "anyOf": [
+                  {
+                    "minimum": 1,
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "pinnable": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "documentId",
+              "revisionId",
+              "relativePath",
+              "revisionOrdinal",
+              "pinnable"
+            ],
+            "type": "object"
+          },
+          "DocumentMatchItem": {
+            "additionalProperties": false,
+            "properties": {
+              "recordId": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "key": {
+                "type": "string"
+              },
+              "state": {
+                "enum": [
+                  "ready",
+                  "linked",
+                  "blank",
+                  "duplicateKey",
+                  "missing",
+                  "unavailable",
+                  "multipleFiles"
+                ],
+                "type": "string"
+              },
+              "document": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/DocumentMatchFile"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "fileCount": {
+                "anyOf": [
+                  {
+                    "minimum": 2,
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "examplePaths": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              }
+            },
+            "required": [
+              "recordId",
+              "key",
+              "state"
+            ],
+            "type": "object"
+          }
+        },
+        "additionalProperties": false,
+        "properties": {
+          "tableId": {
+            "type": "string"
+          },
+          "fieldId": {
+            "type": "string"
+          },
+          "recordVersion": {
+            "type": "string"
+          },
+          "fileVersion": {
+            "type": "string"
+          },
+          "activeDocuments": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/$defs/DocumentMatchItem"
+            },
+            "maxItems": 500,
+            "type": "array"
+          }
+        },
+        "required": [
+          "tableId",
+          "fieldId",
+          "recordVersion",
+          "fileVersion",
+          "activeDocuments",
+          "items"
+        ],
+        "type": "object"
+      },
+      "request": {
+        "jsonrpc": "2.0",
+        "id": "rpc-094",
+        "method": "recordDocumentLink.previewMatches",
+        "params": {
+          "recordScope": {
+            "tableId": "00000000-0000-4000-8000-000000000001",
+            "keyword": "",
+            "filters": []
+          },
+          "fieldId": "fld_00000001",
+          "recordVersion": "sample-value"
+        }
+      },
+      "success": {
+        "jsonrpc": "2.0",
+        "id": "rpc-094",
+        "result": {
+          "tableId": "00000000-0000-4000-8000-000000000001",
+          "fieldId": "fld_00000001",
+          "recordVersion": "sample-value",
+          "fileVersion": "sample-value",
+          "activeDocuments": 1,
+          "items": [
+            {
+              "recordId": "00000000-0000-4000-8000-000000000001",
+              "key": "sample-value",
+              "state": "ready",
+              "document": {
+                "documentId": "00000000-0000-4000-8000-000000000001",
+                "revisionId": "44444444-4444-4444-8444-444444444444",
+                "relativePath": "sample-value",
+                "revisionOrdinal": 1,
+                "localSequence": null,
+                "formalVersion": null,
+                "pinnable": false
+              },
+              "fileCount": null,
+              "examplePaths": null
+            }
+          ]
+        }
+      },
+      "error": {
+        "jsonrpc": "2.0",
+        "id": "rpc-094",
+        "error": {
+          "code": "request.invalid",
+          "message": "recordDocumentLink.previewMatches request validation failed.",
+          "data": {
+            "method": "recordDocumentLink.previewMatches",
             "path": "params",
             "retryable": false
           }
@@ -23288,7 +23604,7 @@
       },
       "request": {
         "jsonrpc": "2.0",
-        "id": "rpc-093",
+        "id": "rpc-095",
         "method": "recordDocumentLink.repair",
         "params": {
           "linkId": "00000000-0000-4000-8000-000000000001",
@@ -23299,7 +23615,7 @@
       },
       "success": {
         "jsonrpc": "2.0",
-        "id": "rpc-093",
+        "id": "rpc-095",
         "result": {
           "link": {
             "contractVersion": "1.0",
@@ -23315,7 +23631,7 @@
       },
       "error": {
         "jsonrpc": "2.0",
-        "id": "rpc-093",
+        "id": "rpc-095",
         "error": {
           "code": "request.invalid",
           "message": "recordDocumentLink.repair request validation failed.",
@@ -23437,7 +23753,7 @@
       },
       "request": {
         "jsonrpc": "2.0",
-        "id": "rpc-094",
+        "id": "rpc-096",
         "method": "relation.applyDelta",
         "params": {
           "adds": "sample-value",
@@ -23450,7 +23766,7 @@
       },
       "success": {
         "jsonrpc": "2.0",
-        "id": "rpc-094",
+        "id": "rpc-096",
         "result": {
           "outcome": "committed",
           "current": [
@@ -23469,7 +23785,7 @@
       },
       "error": {
         "jsonrpc": "2.0",
-        "id": "rpc-094",
+        "id": "rpc-096",
         "error": {
           "code": "request.invalid",
           "message": "relation.applyDelta request validation failed.",
@@ -23581,7 +23897,7 @@
       },
       "request": {
         "jsonrpc": "2.0",
-        "id": "rpc-095",
+        "id": "rpc-097",
         "method": "relation.createTarget",
         "params": {
           "idempotencyKey": "00000000-0000-4000-8000-000000000001",
@@ -23590,7 +23906,7 @@
       },
       "success": {
         "jsonrpc": "2.0",
-        "id": "rpc-095",
+        "id": "rpc-097",
         "result": {
           "outcome": "committed",
           "target": {
@@ -23606,7 +23922,7 @@
       },
       "error": {
         "jsonrpc": "2.0",
-        "id": "rpc-095",
+        "id": "rpc-097",
         "error": {
           "code": "request.invalid",
           "message": "relation.createTarget request validation failed.",
@@ -23857,7 +24173,7 @@
       },
       "request": {
         "jsonrpc": "2.0",
-        "id": "rpc-096",
+        "id": "rpc-098",
         "method": "relation.inspectPair",
         "params": {
           "fieldId": "fld_00000001",
@@ -23866,7 +24182,7 @@
       },
       "success": {
         "jsonrpc": "2.0",
-        "id": "rpc-096",
+        "id": "rpc-098",
         "result": {
           "pairId": "pair_example",
           "endpoints": [
@@ -23897,7 +24213,7 @@
       },
       "error": {
         "jsonrpc": "2.0",
-        "id": "rpc-096",
+        "id": "rpc-098",
         "error": {
           "code": "request.invalid",
           "message": "relation.inspectPair request validation failed.",
@@ -24144,7 +24460,7 @@
       },
       "request": {
         "jsonrpc": "2.0",
-        "id": "rpc-097",
+        "id": "rpc-099",
         "method": "relation.previewDelta",
         "params": {
           "adds": "sample-value",
@@ -24157,7 +24473,7 @@
       },
       "success": {
         "jsonrpc": "2.0",
-        "id": "rpc-097",
+        "id": "rpc-099",
         "result": {
           "delta": {
             "relationId": "00000000-0000-4000-8000-000000000001",
@@ -24181,7 +24497,7 @@
       },
       "error": {
         "jsonrpc": "2.0",
-        "id": "rpc-097",
+        "id": "rpc-099",
         "error": {
           "code": "request.invalid",
           "message": "relation.previewDelta request validation failed.",
@@ -24292,7 +24608,7 @@
       },
       "request": {
         "jsonrpc": "2.0",
-        "id": "rpc-098",
+        "id": "rpc-100",
         "method": "relation.searchTargets",
         "params": {
           "relationId": "00000000-0000-4000-8000-000000000001"
@@ -24300,7 +24616,7 @@
       },
       "success": {
         "jsonrpc": "2.0",
-        "id": "rpc-098",
+        "id": "rpc-100",
         "result": {
           "items": [
             {
@@ -24317,7 +24633,7 @@
       },
       "error": {
         "jsonrpc": "2.0",
-        "id": "rpc-098",
+        "id": "rpc-100",
         "error": {
           "code": "request.invalid",
           "message": "relation.searchTargets request validation failed.",
@@ -24443,7 +24759,7 @@
       },
       "request": {
         "jsonrpc": "2.0",
-        "id": "rpc-099",
+        "id": "rpc-101",
         "method": "relation.updateSingle",
         "params": {
           "expectedSchemaRevision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
@@ -24455,7 +24771,7 @@
       },
       "success": {
         "jsonrpc": "2.0",
-        "id": "rpc-099",
+        "id": "rpc-101",
         "result": {
           "outcome": "committed",
           "current": null,
@@ -24465,7 +24781,7 @@
       },
       "error": {
         "jsonrpc": "2.0",
-        "id": "rpc-099",
+        "id": "rpc-101",
         "error": {
           "code": "request.invalid",
           "message": "relation.updateSingle request validation failed.",
@@ -24499,7 +24815,7 @@
       },
       "request": {
         "jsonrpc": "2.0",
-        "id": "rpc-100",
+        "id": "rpc-102",
         "method": "schema.delete",
         "params": {
           "expectedRevision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
@@ -24508,7 +24824,7 @@
       },
       "success": {
         "jsonrpc": "2.0",
-        "id": "rpc-100",
+        "id": "rpc-102",
         "result": {
           "deleted": true,
           "tableId": "orders"
@@ -24516,7 +24832,7 @@
       },
       "error": {
         "jsonrpc": "2.0",
-        "id": "rpc-100",
+        "id": "rpc-102",
         "error": {
           "code": "request.invalid",
           "message": "schema.delete request validation failed.",
@@ -25287,7 +25603,7 @@
       },
       "request": {
         "jsonrpc": "2.0",
-        "id": "rpc-101",
+        "id": "rpc-103",
         "method": "schema.describe",
         "params": {
           "accepts": [],
@@ -25297,7 +25613,7 @@
       },
       "success": {
         "jsonrpc": "2.0",
-        "id": "rpc-101",
+        "id": "rpc-103",
         "result": {
           "contract": "vibetable.schema-describe.v1",
           "collection": "orders",
@@ -25343,7 +25659,7 @@
       },
       "error": {
         "jsonrpc": "2.0",
-        "id": "rpc-101",
+        "id": "rpc-103",
         "error": {
           "code": "request.invalid",
           "message": "schema.describe request validation failed.",
@@ -26843,7 +27159,7 @@
       },
       "request": {
         "jsonrpc": "2.0",
-        "id": "rpc-102",
+        "id": "rpc-104",
         "method": "schema.getTable",
         "params": {
           "tableId": "00000000-0000-4000-8000-000000000001"
@@ -26851,7 +27167,7 @@
       },
       "success": {
         "jsonrpc": "2.0",
-        "id": "rpc-102",
+        "id": "rpc-104",
         "result": {
           "contract": "vibetable.schema.v2",
           "tableId": "00000000-0000-4000-8000-000000000001",
@@ -27091,7 +27407,7 @@
       },
       "error": {
         "jsonrpc": "2.0",
-        "id": "rpc-102",
+        "id": "rpc-104",
         "error": {
           "code": "request.invalid",
           "message": "schema.getTable request validation failed.",
@@ -27146,13 +27462,13 @@
       },
       "request": {
         "jsonrpc": "2.0",
-        "id": "rpc-103",
+        "id": "rpc-105",
         "method": "schema.list",
         "params": {}
       },
       "success": {
         "jsonrpc": "2.0",
-        "id": "rpc-103",
+        "id": "rpc-105",
         "result": {
           "tables": [
             {
@@ -27165,7 +27481,7 @@
       },
       "error": {
         "jsonrpc": "2.0",
-        "id": "rpc-103",
+        "id": "rpc-105",
         "error": {
           "code": "request.invalid",
           "message": "schema.list request validation failed.",
@@ -27215,7 +27531,7 @@
       },
       "request": {
         "jsonrpc": "2.0",
-        "id": "rpc-104",
+        "id": "rpc-106",
         "method": "schema.table.create",
         "params": {
           "actor": {},
@@ -27225,7 +27541,7 @@
       },
       "success": {
         "jsonrpc": "2.0",
-        "id": "rpc-104",
+        "id": "rpc-106",
         "result": {
           "contract": "vibetable.schema.v2",
           "operationId": "operation-create-table-12345678",
@@ -27236,7 +27552,7 @@
       },
       "error": {
         "jsonrpc": "2.0",
-        "id": "rpc-104",
+        "id": "rpc-106",
         "error": {
           "code": "request.invalid",
           "message": "schema.table.create request validation failed.",
@@ -27320,7 +27636,7 @@
       },
       "request": {
         "jsonrpc": "2.0",
-        "id": "rpc-105",
+        "id": "rpc-107",
         "method": "settings.commitWorkCalendar",
         "params": {
           "overrides": [],
@@ -27330,7 +27646,7 @@
       },
       "success": {
         "jsonrpc": "2.0",
-        "id": "rpc-105",
+        "id": "rpc-107",
         "result": {
           "overrides": [],
           "revision": "sha256:example",
@@ -27341,7 +27657,7 @@
       },
       "error": {
         "jsonrpc": "2.0",
-        "id": "rpc-105",
+        "id": "rpc-107",
         "error": {
           "code": "request.invalid",
           "message": "settings.commitWorkCalendar request validation failed.",
@@ -27418,13 +27734,13 @@
       },
       "request": {
         "jsonrpc": "2.0",
-        "id": "rpc-106",
+        "id": "rpc-108",
         "method": "settings.readDevice",
         "params": {}
       },
       "success": {
         "jsonrpc": "2.0",
-        "id": "rpc-106",
+        "id": "rpc-108",
         "result": {
           "schemaVersion": 1,
           "theme": {
@@ -27439,7 +27755,7 @@
       },
       "error": {
         "jsonrpc": "2.0",
-        "id": "rpc-106",
+        "id": "rpc-108",
         "error": {
           "code": "request.invalid",
           "message": "settings.readDevice request validation failed.",
@@ -27504,13 +27820,13 @@
       },
       "request": {
         "jsonrpc": "2.0",
-        "id": "rpc-107",
+        "id": "rpc-109",
         "method": "settings.readWorkCalendar",
         "params": {}
       },
       "success": {
         "jsonrpc": "2.0",
-        "id": "rpc-107",
+        "id": "rpc-109",
         "result": {
           "overrides": [],
           "revision": ""
@@ -27518,7 +27834,7 @@
       },
       "error": {
         "jsonrpc": "2.0",
-        "id": "rpc-107",
+        "id": "rpc-109",
         "error": {
           "code": "request.invalid",
           "message": "settings.readWorkCalendar request validation failed.",
@@ -27595,7 +27911,7 @@
       },
       "request": {
         "jsonrpc": "2.0",
-        "id": "rpc-108",
+        "id": "rpc-110",
         "method": "settings.saveDevice",
         "params": {
           "settings": {
@@ -27613,7 +27929,7 @@
       },
       "success": {
         "jsonrpc": "2.0",
-        "id": "rpc-108",
+        "id": "rpc-110",
         "result": {
           "schemaVersion": 1,
           "theme": {
@@ -27628,7 +27944,7 @@
       },
       "error": {
         "jsonrpc": "2.0",
-        "id": "rpc-108",
+        "id": "rpc-110",
         "error": {
           "code": "request.invalid",
           "message": "settings.saveDevice request validation failed.",
@@ -27658,7 +27974,7 @@
       },
       "request": {
         "jsonrpc": "2.0",
-        "id": "rpc-109",
+        "id": "rpc-111",
         "method": "shortcut.delete",
         "params": {
           "shortcutId": "00000000-0000-4000-8000-000000000001"
@@ -27666,14 +27982,14 @@
       },
       "success": {
         "jsonrpc": "2.0",
-        "id": "rpc-109",
+        "id": "rpc-111",
         "result": {
           "deleted": "11111111-1111-4111-8111-111111111111"
         }
       },
       "error": {
         "jsonrpc": "2.0",
-        "id": "rpc-109",
+        "id": "rpc-111",
         "error": {
           "code": "request.invalid",
           "message": "shortcut.delete request validation failed.",
@@ -27732,7 +28048,7 @@
       },
       "request": {
         "jsonrpc": "2.0",
-        "id": "rpc-110",
+        "id": "rpc-112",
         "method": "shortcut.launch",
         "params": {
           "shortcutId": "00000000-0000-4000-8000-000000000001",
@@ -27741,7 +28057,7 @@
       },
       "success": {
         "jsonrpc": "2.0",
-        "id": "rpc-110",
+        "id": "rpc-112",
         "result": {
           "shortcutId": "00000000-0000-4000-8000-000000000001",
           "launched": false,
@@ -27751,7 +28067,7 @@
       },
       "error": {
         "jsonrpc": "2.0",
-        "id": "rpc-110",
+        "id": "rpc-112",
         "error": {
           "code": "request.invalid",
           "message": "shortcut.launch request validation failed.",
@@ -27834,20 +28150,20 @@
       },
       "request": {
         "jsonrpc": "2.0",
-        "id": "rpc-111",
+        "id": "rpc-113",
         "method": "shortcut.list",
         "params": {}
       },
       "success": {
         "jsonrpc": "2.0",
-        "id": "rpc-111",
+        "id": "rpc-113",
         "result": {
           "shortcuts": []
         }
       },
       "error": {
         "jsonrpc": "2.0",
-        "id": "rpc-111",
+        "id": "rpc-113",
         "error": {
           "code": "request.invalid",
           "message": "shortcut.list request validation failed.",
@@ -27916,7 +28232,7 @@
       },
       "request": {
         "jsonrpc": "2.0",
-        "id": "rpc-112",
+        "id": "rpc-114",
         "method": "shortcut.save",
         "params": {
           "shortcut": {
@@ -27930,7 +28246,7 @@
       },
       "success": {
         "jsonrpc": "2.0",
-        "id": "rpc-112",
+        "id": "rpc-114",
         "result": {
           "shortcutId": "00000000-0000-4000-8000-000000000001",
           "target": "built-in-command",
@@ -27941,7 +28257,7 @@
       },
       "error": {
         "jsonrpc": "2.0",
-        "id": "rpc-112",
+        "id": "rpc-114",
         "error": {
           "code": "request.invalid",
           "message": "shortcut.save request validation failed.",
@@ -27982,7 +28298,7 @@
       },
       "request": {
         "jsonrpc": "2.0",
-        "id": "rpc-113",
+        "id": "rpc-115",
         "method": "system.handshake",
         "params": {
           "clientVersion": "sample-value",
@@ -27991,7 +28307,7 @@
       },
       "success": {
         "jsonrpc": "2.0",
-        "id": "rpc-113",
+        "id": "rpc-115",
         "result": {
           "backendVersion": "sample-value",
           "protocolVersion": "sample-value",
@@ -28002,7 +28318,7 @@
       },
       "error": {
         "jsonrpc": "2.0",
-        "id": "rpc-113",
+        "id": "rpc-115",
         "error": {
           "code": "request.invalid",
           "message": "system.handshake request validation failed.",
@@ -28176,7 +28492,7 @@
       },
       "request": {
         "jsonrpc": "2.0",
-        "id": "rpc-114",
+        "id": "rpc-116",
         "method": "table.applyPaste",
         "params": {
           "collection": "orders",
@@ -28186,7 +28502,7 @@
       },
       "success": {
         "jsonrpc": "2.0",
-        "id": "rpc-114",
+        "id": "rpc-116",
         "result": {
           "collection": "orders",
           "outcome": "committed",
@@ -28201,7 +28517,7 @@
       },
       "error": {
         "jsonrpc": "2.0",
-        "id": "rpc-114",
+        "id": "rpc-116",
         "error": {
           "code": "request.invalid",
           "message": "table.applyPaste request validation failed.",
@@ -28424,7 +28740,7 @@
       },
       "request": {
         "jsonrpc": "2.0",
-        "id": "rpc-115",
+        "id": "rpc-117",
         "method": "table.previewPaste",
         "params": {
           "collection": "orders",
@@ -28449,7 +28765,7 @@
       },
       "success": {
         "jsonrpc": "2.0",
-        "id": "rpc-115",
+        "id": "rpc-117",
         "result": {
           "collection": "orders",
           "schemaRevision": "schema_0001",
@@ -28482,7 +28798,7 @@
       },
       "error": {
         "jsonrpc": "2.0",
-        "id": "rpc-115",
+        "id": "rpc-117",
         "error": {
           "code": "request.invalid",
           "message": "table.previewPaste request validation failed.",
@@ -28585,7 +28901,7 @@
       },
       "request": {
         "jsonrpc": "2.0",
-        "id": "rpc-116",
+        "id": "rpc-118",
         "method": "task.cancel",
         "params": {
           "taskId": "00000000-0000-4000-8000-000000000001"
@@ -28593,7 +28909,7 @@
       },
       "success": {
         "jsonrpc": "2.0",
-        "id": "rpc-116",
+        "id": "rpc-118",
         "result": {
           "taskId": "00000000-0000-4000-8000-000000000001",
           "kind": "data.import",
@@ -28610,7 +28926,7 @@
       },
       "error": {
         "jsonrpc": "2.0",
-        "id": "rpc-116",
+        "id": "rpc-118",
         "error": {
           "code": "request.invalid",
           "message": "task.cancel request validation failed.",
@@ -28631,7 +28947,7 @@
       },
       "request": {
         "jsonrpc": "2.0",
-        "id": "rpc-117",
+        "id": "rpc-119",
         "method": "task.cancelExecution",
         "params": {
           "taskId": "00000000-0000-4000-8000-000000000001"
@@ -28639,12 +28955,12 @@
       },
       "success": {
         "jsonrpc": "2.0",
-        "id": "rpc-117",
+        "id": "rpc-119",
         "result": true
       },
       "error": {
         "jsonrpc": "2.0",
-        "id": "rpc-117",
+        "id": "rpc-119",
         "error": {
           "code": "request.invalid",
           "message": "task.cancelExecution request validation failed.",
@@ -28747,7 +29063,7 @@
       },
       "request": {
         "jsonrpc": "2.0",
-        "id": "rpc-118",
+        "id": "rpc-120",
         "method": "task.create",
         "params": {
           "kind": "data.import",
@@ -28756,7 +29072,7 @@
       },
       "success": {
         "jsonrpc": "2.0",
-        "id": "rpc-118",
+        "id": "rpc-120",
         "result": {
           "taskId": "00000000-0000-4000-8000-000000000001",
           "kind": "data.import",
@@ -28773,7 +29089,7 @@
       },
       "error": {
         "jsonrpc": "2.0",
-        "id": "rpc-118",
+        "id": "rpc-120",
         "error": {
           "code": "request.invalid",
           "message": "task.create request validation failed.",
@@ -28810,7 +29126,7 @@
       },
       "request": {
         "jsonrpc": "2.0",
-        "id": "rpc-119",
+        "id": "rpc-121",
         "method": "task.settleExport",
         "params": {
           "grantId": "00000000-0000-4000-8000-000000000001"
@@ -28818,7 +29134,7 @@
       },
       "success": {
         "jsonrpc": "2.0",
-        "id": "rpc-119",
+        "id": "rpc-121",
         "result": {
           "grantId": "00000000-0000-4000-8000-000000000001",
           "settled": true
@@ -28826,7 +29142,7 @@
       },
       "error": {
         "jsonrpc": "2.0",
-        "id": "rpc-119",
+        "id": "rpc-121",
         "error": {
           "code": "request.invalid",
           "message": "task.settleExport request validation failed.",
@@ -28856,7 +29172,7 @@
       },
       "request": {
         "jsonrpc": "2.0",
-        "id": "rpc-120",
+        "id": "rpc-122",
         "method": "task.startExecution",
         "params": {
           "taskId": "00000000-0000-4000-8000-000000000001",
@@ -28866,14 +29182,14 @@
       },
       "success": {
         "jsonrpc": "2.0",
-        "id": "rpc-120",
+        "id": "rpc-122",
         "result": {
           "accepted": true
         }
       },
       "error": {
         "jsonrpc": "2.0",
-        "id": "rpc-120",
+        "id": "rpc-122",
         "error": {
           "code": "request.invalid",
           "message": "task.startExecution request validation failed.",
@@ -28976,7 +29292,7 @@
       },
       "request": {
         "jsonrpc": "2.0",
-        "id": "rpc-121",
+        "id": "rpc-123",
         "method": "task.status",
         "params": {
           "taskId": "00000000-0000-4000-8000-000000000001"
@@ -28984,7 +29300,7 @@
       },
       "success": {
         "jsonrpc": "2.0",
-        "id": "rpc-121",
+        "id": "rpc-123",
         "result": {
           "taskId": "00000000-0000-4000-8000-000000000001",
           "kind": "data.import",
@@ -29001,7 +29317,7 @@
       },
       "error": {
         "jsonrpc": "2.0",
-        "id": "rpc-121",
+        "id": "rpc-123",
         "error": {
           "code": "request.invalid",
           "message": "task.status request validation failed.",
@@ -29067,7 +29383,7 @@
       },
       "request": {
         "jsonrpc": "2.0",
-        "id": "rpc-122",
+        "id": "rpc-124",
         "method": "version.compare",
         "params": {
           "collection": "orders",
@@ -29078,7 +29394,7 @@
       },
       "success": {
         "jsonrpc": "2.0",
-        "id": "rpc-122",
+        "id": "rpc-124",
         "result": {
           "collection": "orders",
           "itemId": "00000000-0000-4000-8000-000000000001",
@@ -29091,7 +29407,7 @@
       },
       "error": {
         "jsonrpc": "2.0",
-        "id": "rpc-122",
+        "id": "rpc-124",
         "error": {
           "code": "request.invalid",
           "message": "version.compare request validation failed.",
@@ -29165,7 +29481,7 @@
       },
       "request": {
         "jsonrpc": "2.0",
-        "id": "rpc-123",
+        "id": "rpc-125",
         "method": "version.create",
         "params": {
           "collection": "orders",
@@ -29177,7 +29493,7 @@
       },
       "success": {
         "jsonrpc": "2.0",
-        "id": "rpc-123",
+        "id": "rpc-125",
         "result": {
           "id": "sample-value",
           "key": "",
@@ -29191,7 +29507,7 @@
       },
       "error": {
         "jsonrpc": "2.0",
-        "id": "rpc-123",
+        "id": "rpc-125",
         "error": {
           "code": "request.invalid",
           "message": "version.create request validation failed.",
@@ -29236,7 +29552,7 @@
       },
       "request": {
         "jsonrpc": "2.0",
-        "id": "rpc-124",
+        "id": "rpc-126",
         "method": "version.delete",
         "params": {
           "collection": "orders",
@@ -29248,7 +29564,7 @@
       },
       "success": {
         "jsonrpc": "2.0",
-        "id": "rpc-124",
+        "id": "rpc-126",
         "result": {
           "deleted": "00000000-0000-4000-8000-000000000001",
           "status": "applied",
@@ -29260,7 +29576,7 @@
       },
       "error": {
         "jsonrpc": "2.0",
-        "id": "rpc-124",
+        "id": "rpc-126",
         "error": {
           "code": "request.invalid",
           "message": "version.delete request validation failed.",
@@ -29362,7 +29678,7 @@
       },
       "request": {
         "jsonrpc": "2.0",
-        "id": "rpc-125",
+        "id": "rpc-127",
         "method": "version.list",
         "params": {
           "collection": "orders",
@@ -29371,7 +29687,7 @@
       },
       "success": {
         "jsonrpc": "2.0",
-        "id": "rpc-125",
+        "id": "rpc-127",
         "result": {
           "collection": "orders",
           "itemId": "00000000-0000-4000-8000-000000000001",
@@ -29380,7 +29696,7 @@
       },
       "error": {
         "jsonrpc": "2.0",
-        "id": "rpc-125",
+        "id": "rpc-127",
         "error": {
           "code": "request.invalid",
           "message": "version.list request validation failed.",
@@ -29459,7 +29775,7 @@
       },
       "request": {
         "jsonrpc": "2.0",
-        "id": "rpc-126",
+        "id": "rpc-128",
         "method": "version.promote",
         "params": {
           "collection": "orders",
@@ -29472,7 +29788,7 @@
       },
       "success": {
         "jsonrpc": "2.0",
-        "id": "rpc-126",
+        "id": "rpc-128",
         "result": {
           "promoted": "version-1",
           "restoredToRevision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
@@ -29487,7 +29803,7 @@
       },
       "error": {
         "jsonrpc": "2.0",
-        "id": "rpc-126",
+        "id": "rpc-128",
         "error": {
           "code": "request.invalid",
           "message": "version.promote request validation failed.",
@@ -29540,7 +29856,7 @@
       },
       "request": {
         "jsonrpc": "2.0",
-        "id": "rpc-127",
+        "id": "rpc-129",
         "method": "version.save",
         "params": {
           "collection": "orders",
@@ -29553,7 +29869,7 @@
       },
       "success": {
         "jsonrpc": "2.0",
-        "id": "rpc-127",
+        "id": "rpc-129",
         "result": {
           "saved": "version-1",
           "changeSetId": "change-set-1",
@@ -29567,7 +29883,7 @@
       },
       "error": {
         "jsonrpc": "2.0",
-        "id": "rpc-127",
+        "id": "rpc-129",
         "error": {
           "code": "request.invalid",
           "message": "version.save request validation failed.",

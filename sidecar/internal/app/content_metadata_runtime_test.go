@@ -48,7 +48,7 @@ func newContentRuntimeFixtureWithPublisher(t *testing.T, publish func(*realtime.
 	if err != nil {
 		t.Fatal(err)
 	}
-	service := metadata.NewContentService(f.pb, source, f.runtime.ValidateDocumentLink)
+	service := metadata.NewContentService(f.pb, source, f.runtime.ValidateDocumentLink).WithDocumentMatches(f.runtime)
 	hub := realtime.New(f.pb)
 	fileCall := func(sequence int, method string, params any, source string) any {
 		t.Helper()

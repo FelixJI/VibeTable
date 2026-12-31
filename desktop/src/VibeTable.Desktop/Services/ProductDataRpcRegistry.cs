@@ -21,7 +21,8 @@ internal sealed record ProductDataRpcEndpoint(
     Func<JsonElement, bool>? ReadOnlyPayload = null,
     string? ReadOnlyTaskKind = null,
     ProtectionSnapshotPolicy? ProtectionPolicy = null,
-    ProductRpcCapabilityCatalog CapabilityCatalog = ProductRpcCapabilityCatalog.Product)
+    ProductRpcCapabilityCatalog CapabilityCatalog = ProductRpcCapabilityCatalog.Product,
+    string? ProtectionRejectionCode = null)
 {
     /// <summary>
     /// Whether this payload keeps the mutating admission, judging the payload
@@ -112,6 +113,13 @@ internal static class ProductDataRpcRegistry
             (g, p, t) => g.ListRecordDocumentLinksAsync(p, t)),
         new("recordDocumentLink.listByDocument", IsDocumentReferencePage,
             (g, p, t) => g.ListRecordDocumentLinksByDocumentAsync(p, t)),
+        new("recordDocumentLink.previewMatches", p => Safe(p) && IsDocumentMatchPreview(p),
+            (g, p, t) => g.PreviewDocumentMatchesAsync(p, t)),
+        new("recordDocumentLink.applyMatches", IsDocumentMatchBatch,
+            (g, p, t) => g.ApplyDocumentMatchesAsync(p, t),
+            MutatesWorkspace: true,
+            ProtectionPolicy: ProtectionSnapshotPolicy.AlwaysSideEffectOnly,
+            ProtectionRejectionCode: "MATCH_PROTECTION_FAILED"),
         new("recordDocumentLink.commit", p => Safe(p)
             && HasExactProperties(p, "link", "expectedRevision", "idempotencyKey")
             && HasObject(p, "link") && HasNullableString(p, "expectedRevision")
@@ -260,6 +268,43 @@ internal static class ProductDataRpcRegistry
     internal static bool Contains(string type) => type is not null && ByType.ContainsKey(type);
     internal static bool TryGet(string type, out ProductDataRpcEndpoint endpoint)
         => ByType.TryGetValue(type, out endpoint!);
+
+    private static bool IsDocumentMatchPreview(JsonElement payload)
+        => payload.ValueKind == JsonValueKind.Object
+            && HasExactProperties(payload, "recordScope", "fieldId", "recordVersion")
+            && HasStrings(payload, "fieldId", "recordVersion")
+            && payload.TryGetProperty("recordScope", out var scope)
+            && scope.ValueKind == JsonValueKind.Object
+            && HasExactProperties(scope, "tableId", "keyword", "filters")
+            && HasString(scope, "tableId") && HasArray(scope, "filters")
+            && scope.TryGetProperty("keyword", out var keyword) && keyword.ValueKind == JsonValueKind.String;
+
+    private static bool IsDocumentMatchBatch(JsonElement payload)
+    {
+        if (!Safe(payload)
+            || !HasExactProperties(payload, "preview", "fileVersion", "role", "versionMode", "items", "idempotencyKey")
+            || !payload.TryGetProperty("preview", out var preview) || !IsDocumentMatchPreview(preview)
+            || !HasStrings(payload, "fileVersion", "role", "versionMode", "idempotencyKey")
+            || payload.GetProperty("role").GetString() is not ("reference" or "source" or "supporting" or "output")
+            || payload.GetProperty("versionMode").GetString() is not ("follow" or "pinned")
+            || !payload.TryGetProperty("items", out var items) || items.ValueKind != JsonValueKind.Array
+            || items.GetArrayLength() is < 1 or > 100)
+        {
+            return false;
+        }
+        var records = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var item in items.EnumerateArray())
+        {
+            if (item.ValueKind != JsonValueKind.Object
+                || !HasExactProperties(item, "recordId", "documentId", "revisionId")
+                || !HasStrings(item, "recordId", "documentId", "revisionId")
+                || !records.Add(item.GetProperty("recordId").GetString()!))
+            {
+                return false;
+            }
+        }
+        return true;
+    }
 
     private static bool IsDocumentReferencePage(JsonElement payload)
     {

@@ -205,7 +205,7 @@ func (pair savedReferencePair) verifyArchive(t *testing.T, runtime *Runtime, ser
 func TestRecordDocumentScopeUsesExactTableFilters(t *testing.T) {
 	const tokens = `[9007199254740993,7,1.0000000000000001]`
 	const filters = `[{"groupLogic":"OR","filters":[{"field":"detail.number","operator":"in","value":` + tokens + `}]}]`
-	scope, err := decodeRecordScope(json.RawMessage(`{"tableId":"album","keyword":"","filters":` + filters + `}`))
+	scope, err := metadata.DecodeRecordScope(json.RawMessage(`{"tableId":"album","keyword":"","filters":` + filters + `}`))
 	if err != nil {
 		t.Fatal(err)
 	}

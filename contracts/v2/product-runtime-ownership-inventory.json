@@ -268,7 +268,8 @@
         "contentProfile.load",
         "materialGroup.listByDocument",
         "recordDocumentLink.list",
-        "recordDocumentLink.listByDocument"
+        "recordDocumentLink.listByDocument",
+        "recordDocumentLink.previewMatches"
       ],
       "currentPath": [
         "wpfHost",
@@ -284,7 +285,8 @@
           "contentProfile.load",
           "materialGroup.listByDocument",
           "recordDocumentLink.list",
-          "recordDocumentLink.listByDocument"
+          "recordDocumentLink.listByDocument",
+          "recordDocumentLink.previewMatches"
         ],
         "write": [],
         "notification": [],
@@ -317,6 +319,7 @@
         "contentProfile.delete",
         "materialGroup.commit",
         "materialGroup.delete",
+        "recordDocumentLink.applyMatches",
         "recordDocumentLink.commit",
         "recordDocumentLink.delete",
         "recordDocumentLink.repair"
@@ -337,6 +340,7 @@
           "contentProfile.delete",
           "materialGroup.commit",
           "materialGroup.delete",
+          "recordDocumentLink.applyMatches",
           "recordDocumentLink.commit",
           "recordDocumentLink.delete",
           "recordDocumentLink.repair"

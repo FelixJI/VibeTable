@@ -1519,6 +1519,18 @@
     {
       "reference": {
         "source": "product",
+        "method": "recordDocumentLink.applyMatches"
+      },
+      "family": "core",
+      "status": "active",
+      "routerWeb": true,
+      "routerHost": false,
+      "bridgeWeb": true,
+      "bridgeHost": true
+    },
+    {
+      "reference": {
+        "source": "product",
         "method": "recordDocumentLink.commit"
       },
       "family": "core",
@@ -1556,6 +1568,18 @@
       "reference": {
         "source": "product",
         "method": "recordDocumentLink.listByDocument"
+      },
+      "family": "core",
+      "status": "active",
+      "routerWeb": true,
+      "routerHost": false,
+      "bridgeWeb": true,
+      "bridgeHost": true
+    },
+    {
+      "reference": {
+        "source": "product",
+        "method": "recordDocumentLink.previewMatches"
       },
       "family": "core",
       "status": "active",

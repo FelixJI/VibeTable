@@ -44,6 +44,7 @@ type recordSelectionVersion struct {
 }
 
 type recordSelection struct {
+	descriptor      query.TableDescriptor
 	matched, linked int64
 	ids             []string
 	version         recordSelectionVersion
@@ -51,6 +52,7 @@ type recordSelection struct {
 }
 
 type recordSelectionPlan struct {
+	descriptor query.TableDescriptor
 	query.CompiledQuery
 	version     recordSelectionVersion
 	versionJSON string
@@ -106,7 +108,7 @@ func (service *ContentService) planRecordSelection(
 	if err != nil {
 		return recordSelectionPlan{}, err
 	}
-	return recordSelectionPlan{CompiledQuery: plan, version: version, versionJSON: string(observed)}, ctx.Err()
+	return recordSelectionPlan{descriptor: descriptor, CompiledQuery: plan, version: version, versionJSON: string(observed)}, ctx.Err()
 }
 
 // ReadRecordSelectionVersion never materializes matching keys, counts or labels.
@@ -156,7 +158,7 @@ func (service *ContentService) selectRecords(
 	if err := tx.DB().NewQuery(statement).WithContext(ctx).Bind(params).All(&rows); err != nil {
 		return recordSelection{}, err
 	}
-	result := recordSelection{version: plan.version, versionJSON: plan.versionJSON}
+	result := recordSelection{descriptor: plan.descriptor, version: plan.version, versionJSON: plan.versionJSON}
 	found := false
 	for _, row := range rows {
 		if row.Totals {

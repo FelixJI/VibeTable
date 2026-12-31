@@ -719,6 +719,8 @@ func schemaProductMux(t *testing.T, pb *pocketbase.PocketBase) http.Handler {
 			contentMetadataRegistration("contentProfile.delete", contentMetadata),
 			contentMetadataRegistration("recordDocumentLink.list", contentMetadata),
 			contentMetadataRegistration("recordDocumentLink.listByDocument", contentMetadata),
+			contentMetadataRegistration("recordDocumentLink.previewMatches", contentMetadata),
+			contentMetadataRegistration("recordDocumentLink.applyMatches", contentMetadata),
 			contentMetadataRegistration("recordDocumentLink.commit", contentMetadata),
 			contentMetadataRegistration("recordDocumentLink.repair", contentMetadata),
 			contentMetadataRegistration("recordDocumentLink.delete", contentMetadata),

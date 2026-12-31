@@ -706,6 +706,14 @@
       "effect": "read"
     },
     {
+      "method": "recordDocumentLink.applyMatches",
+      "scope": "workspace",
+      "audience": "rendererPublic",
+      "capabilityId": "content.model",
+      "owner": "goSidecar",
+      "effect": "write"
+    },
+    {
       "method": "recordDocumentLink.commit",
       "scope": "workspace",
       "audience": "rendererPublic",
@@ -731,6 +739,14 @@
     },
     {
       "method": "recordDocumentLink.listByDocument",
+      "scope": "workspace",
+      "audience": "rendererPublic",
+      "capabilityId": "content.model",
+      "owner": "goSidecar",
+      "effect": "read"
+    },
+    {
+      "method": "recordDocumentLink.previewMatches",
       "scope": "workspace",
       "audience": "rendererPublic",
       "capabilityId": "content.model",

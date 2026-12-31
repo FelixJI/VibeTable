@@ -43,8 +43,8 @@ func TestGeneratedCurrentOwnerCatalogKeepsMigratedOwners(t *testing.T) {
 
 func TestGeneratedRPCDescriptorsKeepCanonicalPolicyAndReturnCopies(t *testing.T) {
 	descriptors := RPCDescriptors()
-	if len(descriptors) != 127 {
-		t.Fatalf("RPCDescriptors length = %d, want 127", len(descriptors))
+	if len(descriptors) != 129 {
+		t.Fatalf("RPCDescriptors length = %d, want 129", len(descriptors))
 	}
 	if descriptors[0].Method != "command.list" ||
 		descriptors[len(descriptors)-1].Method != "version.save" {
@@ -85,10 +85,11 @@ func TestGeneratedRPCDescriptorsKeepCanonicalPolicyAndReturnCopies(t *testing.T)
 		"contentProfile.commit": WriteEffect, "contentProfile.delete": WriteEffect, "contentProfile.load": ReadEffect,
 		"materialGroup.commit": WriteEffect, "materialGroup.delete": WriteEffect, "materialGroup.listByDocument": ReadEffect,
 		"recordDocumentLink.commit": WriteEffect, "recordDocumentLink.delete": WriteEffect, "recordDocumentLink.list": ReadEffect,
+		"recordDocumentLink.applyMatches": WriteEffect, "recordDocumentLink.previewMatches": ReadEffect,
 		"recordDocumentLink.listByDocument": ReadEffect, "recordDocumentLink.repair": WriteEffect,
 	}
 	allGo := CurrentOwnerRPCDescriptors(GoSidecar)
-	if len(allGo) != 84 {
+	if len(allGo) != 86 {
 		t.Fatalf("goSidecar count = %d", len(allGo))
 	}
 	schemaMethods := map[string]Effect{

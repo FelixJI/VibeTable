@@ -42,15 +42,17 @@ function sameFilters(
 }
 
 export function recordLabelFields(columns: readonly ColumnSchema[], visibleFields: readonly string[]): string[] {
+  return visibleTextFieldIds(columns, visibleFields).slice(0, 2);
+}
+
+export function visibleTextFieldIds(columns: readonly ColumnSchema[], visibleFields: readonly string[]): string[] {
   const byName = new Map(columns.map(column => [column.name, column]));
-  const labelFields: string[] = [];
+  const ids = new Set<string>();
   for (const name of visibleFields) {
     const column = byName.get(name);
-    if (column?.kind === "scalar" && column.dataType === "text" && column.fieldId
-      && !labelFields.includes(column.fieldId)) labelFields.push(column.fieldId);
-    if (labelFields.length === 2) break;
+    if (column?.kind === "scalar" && column.dataType === "text" && column.fieldId) ids.add(column.fieldId);
   }
-  return labelFields;
+  return [...ids];
 }
 
 // Never substitute an older window or an in-flight search for the visible

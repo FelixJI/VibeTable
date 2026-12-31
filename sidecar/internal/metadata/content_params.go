@@ -29,6 +29,9 @@ func DecodeContentParams(method string, raw json.RawMessage) (any, error) {
 	if json.Unmarshal(raw, &values) != nil || values == nil {
 		return nil, errors.New("content parameters must be an object")
 	}
+	if method == "recordDocumentLink.previewMatches" || method == "recordDocumentLink.applyMatches" {
+		return decodeDocumentMatches(method, raw)
+	}
 	if method == "recordDocumentLink.listByDocument" {
 		return decodeLinksByDocument(values)
 	}
@@ -126,6 +129,10 @@ func validDocumentLinkPage(request workbench.RecordDocumentLinkByDocumentRequest
 	return (request.VersionScope == nil || *request.VersionScope == "all" || *request.VersionScope == "follow" || *request.VersionScope == "pinned") &&
 		request.DocumentId != "" && request.Offset >= 0 && request.Offset <= maxDocumentLinkOffset &&
 		request.Limit >= 1 && request.Limit <= 100
+}
+
+func validLinkRole(role string) bool {
+	return role == "source" || role == "reference" || role == "supporting" || role == "output"
 }
 
 func validateContentObject(values map[string]json.RawMessage, fields map[string]string) error {
@@ -229,7 +236,7 @@ func validateContentObject(values map[string]json.RawMessage, fields map[string]
 		if (kind == "document" || kind == "revision") && !contentDocumentID.MatchString(text) {
 			return errors.New("invalid document identity")
 		}
-		if kind == "role" && text != "source" && text != "reference" && text != "supporting" && text != "output" {
+		if kind == "role" && !validLinkRole(text) {
 			return errors.New("invalid document role")
 		}
 	}

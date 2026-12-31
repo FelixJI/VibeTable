@@ -93,18 +93,7 @@ func cursorProductHTTPMux(t *testing.T, pb *pocketbase.PocketBase, port interfac
 		WorkspaceID: "11111111-1111-4111-8111-111111111111", SessionEpoch: 7,
 		FenceEpoch: 3, ClaimID: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
 	},
-		append([]productrpc.Registration{
-			unrelatedContentRegistration(t, "contentProfile.commit"),
-			unrelatedContentRegistration(t, "contentProfile.delete"),
-			unrelatedContentRegistration(t, "contentProfile.load"),
-			unrelatedContentRegistration(t, "materialGroup.commit"),
-			unrelatedContentRegistration(t, "materialGroup.delete"),
-			unrelatedContentRegistration(t, "materialGroup.listByDocument"),
-			unrelatedContentRegistration(t, "recordDocumentLink.commit"),
-			unrelatedContentRegistration(t, "recordDocumentLink.delete"),
-			unrelatedContentRegistration(t, "recordDocumentLink.list"),
-			unrelatedContentRegistration(t, "recordDocumentLink.listByDocument"),
-			unrelatedContentRegistration(t, "recordDocumentLink.repair"), queryPageRegistration(unrelatedQueryPageMustNotRun{t: t}), productrpc.ReconcileRegistration(catalog), queryValidateSnapshotRegistration(unrelatedQueryValidateSnapshotMustNotRun{t: t}),
+		append(withUnrelatedContent(t, queryPageRegistration(unrelatedQueryPageMustNotRun{t: t}), productrpc.ReconcileRegistration(catalog), queryValidateSnapshotRegistration(unrelatedQueryValidateSnapshotMustNotRun{t: t}),
 			unrelatedPluginCatalogRegistration(t, "plugin.listCatalog"),
 			unrelatedPluginCatalogRegistration(t, "plugin.listAudit"),
 			unrelatedPluginCatalogRegistration(t, "plugin.listAuditPage"),
@@ -155,7 +144,7 @@ func cursorProductHTTPMux(t *testing.T, pb *pocketbase.PocketBase, port interfac
 			historyPreviewRestoreRegistration(unrelatedHistoryReadMustNotRun{t: t}),
 			historyApplyRestoreRegistration(unrelatedHistoryReadMustNotRun{t: t}),
 			workCalendarReadRegistration(nil), workCalendarCommitRegistration(nil),
-		}, append(unrelatedSchemaFieldChangeRegistrations(t),
+		), append(unrelatedSchemaFieldChangeRegistrations(t),
 			append(unrelatedFormulaProductRegistrations(t), unrelatedRelationWriteRegistrations(t)...)...)...)...)
 	if err != nil {
 		t.Fatal(err)

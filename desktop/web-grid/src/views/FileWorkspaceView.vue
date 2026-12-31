@@ -10,6 +10,7 @@ import RecordPinsDialog from "@/components/files/RecordPinsDialog.vue";
 import UnlinkedRecordDialog from "@/components/files/UnlinkedRecordDialog.vue";
 import FolderChildren from "@/components/files/FolderChildren.vue";
 import { folderLevel } from "@/components/files/folderLevel";
+import DocumentMatchDialog from "@/components/files/DocumentMatchDialog.vue";
 import DocumentList from "@/components/files/DocumentList.vue";
 import InlineDocumentPreview from "@/components/files/InlineDocumentPreview.vue";
 import PendingFileChangeCard from "@/components/files/PendingFileChangeCard.vue";
@@ -52,6 +53,7 @@ const props = withDefaults(defineProps<{
   returnPending?: boolean;
   returnError?: string | null;
   resolveRecordLabels?: (source: RecordFileSource) => readonly string[];
+  resolveMatchFields?: (source: RecordFileSource) => readonly string[] | null;
   confirmedDocumentId?: string | null;
   sourceRevisionId?: string | null;
   requestedRevisionId?: string | null;
@@ -434,6 +436,7 @@ function history(entry: DocumentEntry): void {
 }
 
 const session = useWorkspaceSessionStore();
+const fileReadOnly = computed(() => session.enabled && (session.isTransitioning || !(session.writable || session.provisional)));
 const pathsEnabled = computed(() => !!props.workspaceScope && session.fileHistoryEnabled
   && session.capabilities.includes("fileHistory.pathChanges.v2"));
 const pathLookup = shallowRef<{ target: DocumentEntry | null; query: string } | null>(null);
@@ -497,10 +500,21 @@ defineExpose({ browserSettings, visibleRecordSource });
 const canChooseRecord = computed(() => store.singleSelectedEntry === locatedEntry.value && store.phase === "ready"
   && !store.renewingGrants && locatedEntry.value?.status === "active");
 
+const matching = ref(false);
+const matchFieldIds = computed(() => {
+  const batch = visibleRecordSource.value;
+  return batch && props.resolveMatchFields ? props.resolveMatchFields(batch) : [];
+});
+function refreshAfterMatch(): void {
+  if (!store.listPending && visibleRecordSource.value && !session.isTransitioning) requestList();
+}
+
 const gaps = ref<"open" | "changed" | null>(null);
 const pins = ref<"open" | "changed" | null>(null);
+// A shallow ref as a direct watch source forces the callback even when
+// recomputing the visible columns yields the same two label IDs.
 watch([
-  activeSource, () => recordSource.value?.labelFields?.[0], () => recordSource.value?.labelFields?.[1],
+  () => activeSource.value, () => recordSource.value?.labelFields?.[0], () => recordSource.value?.labelFields?.[1],
   () => store.recordSummary, () => store.listPhase, () => store.renewingGrants, () => store.topologyRevision,
   () => session.sessionEpoch, () => session.activeWorkspaceId, () => session.isTransitioning,
 ], () => {
@@ -590,6 +604,7 @@ watch([browsingFolder, () => session.activeWorkspaceId, () => session.sessionEpo
   });
 watch([() => session.activeWorkspaceId, () => session.sessionEpoch], () => {
   cancelPendingQuery();
+  matching.value = false;
   materialTarget.value = null;
   filtersOpen.value = false;
   metadataFilters.value = [];
@@ -847,9 +862,18 @@ watch(
         <RecordPinsDialog v-if="pins && recordSource" :source="recordSource" :summary="pins === 'open' ? store.recordSummary : null"
           :topology-revision="store.topologyRevision" :entries="store.entries" @close="closePins" />
         <NButton v-if="recordTotals && store.recordSummary && store.recordSummary.matchedRecords > store.recordSummary.linkedRecords"
-          size="small" data-testid="file-record-gaps" :disabled="queryTimer !== null" @click="gaps = 'open'">
+          size="small" data-testid="file-record-gaps" :disabled="queryTimer !== null || matchFieldIds === null"
+          @click="gaps = 'open'">
           {{ t("files.results.showUnlinked") }}
         </NButton>
+        <NButton v-if="recordTotals && store.recordSummary && store.recordSummary.matchedRecords > store.recordSummary.linkedRecords"
+          size="small" type="primary" data-testid="file-record-match" :loading="matchFieldIds === null"
+          :disabled="queryTimer !== null || matchFieldIds === null" @click="matching = true">
+          {{ t("fileMatch.title") }}
+        </NButton>
+        <DocumentMatchDialog v-if="matching" :source="visibleRecordSource" :field-ids="matchFieldIds ?? []" :lookup="filterLookup"
+          :summary="recordTotals ? store.recordSummary : null" :read-only="fileReadOnly" @close="matching = false"
+          @refresh="matching = false; refreshAfterMatch()" @settled="refreshAfterMatch" />
         <UnlinkedRecordDialog v-if="gaps && recordSource" :source="recordSource" :summary="gaps === 'open' ? store.recordSummary : null"
           @close="gaps = null" @refresh="refreshGaps" @locate="openUnlinked" />
         <NButton size="small" type="primary" secondary data-testid="file-record-return"
@@ -1096,7 +1120,7 @@ watch(
         :reference-page="confirmedReturnPage"
         :reference-pending="!!queryTimer || store.renewingGrants || store.listPhase !== 'ready' || session.isTransitioning"
         :can-choose-record="canChooseRecord"
-        :read-only="session.enabled && (session.isTransitioning || !(session.writable || session.provisional))"
+        :read-only="fileReadOnly"
         :revision-tree="locatedEntry ? currentRevisionTree : null"
         :history-loading="historyTreeLoading"
         :history-read-failed="historyReadFailed"

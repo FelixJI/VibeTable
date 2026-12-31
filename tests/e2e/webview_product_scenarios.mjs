@@ -10378,6 +10378,64 @@ async function verifyRecoveredMaterials(page, recorder, runtime, expected) {
     removed.payload?.total === 0 && isDeepStrictEqual(await materialDocuments(page), expected.docs));
 }
 
+// Reuse the restored JSON and the three same-stem Office files. The JSON
+// already has a reference in another table, which must remain independent.
+async function verifyRecordMatching(page, recorder, documentId, existingLinkId) {
+  const { result: tree } = await rawWorkspaceV2Request(page, "fileHistory.readTree", { documentId });
+  const name = "E2E Document ledger";
+  await page.getByTestId("nav-tables").click();
+  const { tableId, field } = await createSimpleTable(page, name, "原件编号");
+  const keys = ["content-reference-b", "search-visible", "content-reference"];
+  await applyProductMutation(page, tableId, keys.map(key => ({
+    kind: "insert", recordId: null, values: { [field.physicalName]: key },
+  })), "document-match");
+  await selectTable(page, name);
+  await page.locator(`.tabulator-cell[tabulator-field="${field.physicalName}"]`)
+    .filter({ hasText: keys[0] }).waitFor();
+  await page.locator('[data-testid="view-query-controls"][aria-busy="false"]').waitFor();
+  await page.getByTestId("table-result-files").click();
+  await page.getByTestId("file-record-match").click();
+  const rows = page.getByTestId("match-row");
+  await rows.nth(2).waitFor();
+  const ready = rows.and(page.locator('[data-state="ready"]'));
+  const ambiguous = rows.and(page.locator('[data-state="multipleFiles"]'));
+  const missing = rows.and(page.locator('[data-state="missing"]'));
+  recorder.check("matching offers only the exact, unique document and requires explicit selection",
+    await rows.count() === keys.length && (await ready.innerText()).includes("content-reference-b.json")
+      && (await ambiguous.innerText()).includes(keys[1]) && (await missing.innerText()).includes(keys[2])
+      && await page.getByTestId("match-select").count() === 1 && await page.getByTestId("match-review").isDisabled());
+  await ready.getByTestId("match-select").check();
+  await selectVisibleNOption(page, "match-mode", "固定此修订");
+  await page.getByTestId("match-review").click();
+  await page.getByTestId("match-confirm").waitFor();
+  recorder.check("only the chosen fixed reference reaches confirmation",
+    await rows.count() === 1 && (await page.getByTestId("match-review-summary").innerText()).includes("固定"));
+  await page.getByTestId("match-confirm").click();
+  await page.getByTestId("match-done").waitFor();
+  await page.getByTestId("match-close").click();
+  await page.getByTestId("document-match").waitFor({ state: "hidden" });
+  const records = await rawBridgeRequest(page, "query.page", {
+    tableId, query: { filters: [], sorts: [], offset: 0, limit: 10 },
+  });
+  recorder.check("all matching inputs remain present and unchanged",
+    isDeepStrictEqual(records.payload.rows.map(row => row[field.physicalName]).sort(), [...keys].sort()));
+  for (const row of records.payload.rows) {
+    const { payload } = await rawBridgeRequest(page, "recordDocumentLink.list", { tableId, recordId: row.id });
+    const key = row[field.physicalName];
+    const link = payload.items[0]?.link;
+    recorder.check(`ledger link matches the confirmed decision for ${key}`, key === keys[0]
+      ? payload.items.length === 1 && link?.documentId === documentId
+        && link.role === "source" && link.revisionId === tree.effectiveRevisionId
+      : payload.items.length === 0);
+  }
+  const reverse = await rawBridgeRequest(page, "recordDocumentLink.listByDocument", {
+    documentId, offset: 0, limit: 10,
+  });
+  recorder.check("matching a second table keeps the previous reference alongside its new pin",
+    reverse.payload.total === 2 && reverse.payload.items.some(item => item.link.linkId === existingLinkId)
+      && reverse.payload.items.some(item => item.link.tableId === tableId));
+}
+
 async function scenario18(page, recorder, _network, runtime) {
   await waitForShell(page, recorder);
   await page.getByTestId("nav-tables").click();
@@ -11007,6 +11065,7 @@ async function scenario18(page, recorder, _network, runtime) {
     fullPage: true,
   });
   await verifyRecoveredMaterials(page, recorder, runtime, materials);
+  await verifyRecordMatching(page, recorder, jsonDocument.documentId, reference.link.linkId);
 }
 
 async function waitForGalleryProjection(page, expectedCount) {

@@ -29,6 +29,15 @@ from backend.contracts.data_io import (
     SheetData,
     TemplateResult,
 )
+from backend.contracts.document_matching import (
+    ApplyDocumentMatchesRequest,
+    DocumentMatchFile,
+    DocumentMatchItem,
+    DocumentMatchPreview,
+    DocumentMatchReceipt,
+    DocumentMatchRequest,
+    DocumentMatchScope,
+)
 from backend.contracts.grid_state import (
     HostGridStateResult,
     HostGridStateGetParams,
@@ -315,6 +324,15 @@ def _model_payload(
     model: type[BaseModel],
     model_stack: tuple[type[BaseModel], ...] = (),
 ) -> dict[str, object]:
+    if model is DocumentMatchScope:
+        return {"tableId": _text("table_id"), "keyword": "", "filters": []}
+    if model is DocumentMatchItem:
+        return {
+            "recordId": _text("record_id"),
+            "key": "sample-value",
+            "state": "ready",
+            "document": _model_payload(DocumentMatchFile),
+        }
     if model is RelationInspectionReport:
         # A completed empty scan is valid across both the DTO and product parser;
         # generic false booleans would omit the cursor of an unfinished scan.
@@ -519,6 +537,8 @@ def _registered_models() -> dict[str, type[BaseModel]]:
             "materialGroup.listByDocument": MaterialGroupByDocumentRequest,
             "materialGroup.commit": MaterialGroupCommitRequest,
             "materialGroup.delete": MaterialGroupDeleteRequest,
+            "recordDocumentLink.previewMatches": DocumentMatchRequest,
+            "recordDocumentLink.applyMatches": ApplyDocumentMatchesRequest,
             "recordDocumentLink.list": RecordDocumentLinkListRequest,
             "recordDocumentLink.listByDocument": RecordDocumentLinkByDocumentRequest,
             "recordDocumentLink.commit": RecordDocumentLinkCommitRequest,
@@ -973,6 +993,8 @@ def _result_specs(fixtures: Path) -> dict[str, ResultSpec]:
         "materialGroup.commit": _typed(MaterialGroupSnapshot),
         "materialGroup.delete": _typed(MaterialGroupDeleteResult),
         "materialGroup.listByDocument": _typed(MaterialGroupByDocumentResult),
+        "recordDocumentLink.applyMatches": _typed(DocumentMatchReceipt),
+        "recordDocumentLink.previewMatches": _typed(DocumentMatchPreview),
         "recordDocumentLink.commit": _typed(RecordDocumentLinkSnapshot),
         "recordDocumentLink.delete": _typed(RecordDocumentLinkDeleteResult),
         "recordDocumentLink.list": _typed(RecordDocumentLinkListResult),
