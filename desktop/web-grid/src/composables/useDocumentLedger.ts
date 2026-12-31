@@ -16,6 +16,9 @@ type Preview = {
 };
 
 const limit = 100;
+// DocumentTableSource.Valid measures the workspace-relative path in UTF-8.
+const pathByteLimit = 5000;
+const utf8 = new TextEncoder();
 function canRecord(entry: DocumentEntry): entry is PinnedEntry {
   return entry.availability === "available" && !!entry.effectiveRevisionId && !!entry.versionLabel
     && hasRevisionGrant(entry) && supportsLinkContent(entry, entry);
@@ -84,6 +87,12 @@ export function useDocumentLedger(
     }
     const snapshot: PinnedEntry[] = [];
     for (const entry of entries) {
+      if (utf8.encode(entry.relativePath).length > pathByteLimit) {
+        notice.value = t("documentLedger.pathTooLong", {
+          position: snapshot.length + 1, name: entry.displayName, limit: pathByteLimit,
+        });
+        return;
+      }
       if (!canRecord(entry)) {
         notice.value = t("documentLedger.unsupported", { path: entry.relativePath });
         return;
@@ -110,8 +119,8 @@ export function useDocumentLedger(
     const request = create();
     if (!draft || busy.value || error.value || !request || names.value.includes(name)) return;
     busy.value = true;
-    const submission = { state: "pending", name } as const;
-    admin.ledgerSubmission = submission;
+    admin.ledgerSubmission = { state: "pending", name };
+    const submission = admin.ledgerSubmission;
     function unconfirmed(): void {
       admin.ledgerSubmission = { state: "unknown", name };
       if (draft === preview.value) failure.value = t("documentLedger.unknown", { name });

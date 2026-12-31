@@ -112,6 +112,34 @@ describe("creating a ledger from selected documents", () => {
     } finally { wrapper.unmount(); }
   });
 
+  it("checks the selected path's UTF-8 byte limit before opening the ledger", async () => {
+    const { wrapper, store, request, open } = await setup();
+    try {
+      const folder = ("文".repeat(82) + "/").repeat(20);
+      const fits = folder + "a".repeat(56) + ".txt";
+      const over = folder + "b".repeat(57) + ".txt";
+      expect(new TextEncoder().encode(fits)).toHaveLength(5000);
+      expect(new TextEncoder().encode(over)).toHaveLength(5001);
+      store.setEntries([source(fits, 0), source(over, 1)]);
+      store.selectAllVisible();
+      await flushPromises();
+      await open();
+      expect(document.querySelector('[data-testid="document-ledger-dialog"]')).toBeNull();
+      expect(wrapper.text()).toContain("第 2 项");
+      expect(wrapper.text()).toContain("缩短路径");
+      expect(wrapper.text()).toContain("取消选择");
+      expect(store.selectedHandles).toHaveLength(2);
+      expect(request).not.toHaveBeenCalled();
+
+      store.selectAt(0);
+      await flushPromises();
+      await open();
+      expect(element("dialog").text()).toContain(fits);
+      expect(submit().disabled).toBe(false);
+      expect(request).not.toHaveBeenCalled();
+    } finally { wrapper.unmount(); }
+  });
+
   it("lets users correct a name conflict but blocks resubmission after an unconfirmed result", async () => {
     const { wrapper, request, open } = await setup();
     try {
@@ -196,7 +224,7 @@ describe("creating a ledger from selected documents", () => {
     } finally { next.unmount(); }
   });
 
-  it("guards a failed switch until the pending ledger is confirmed in the original session", async () => {
+  it.each([false, true])("guards an interrupted ledger after a failed switch (late reply: %s)", async lateReply => {
     const { wrapper, session, request, open, workspace } = await setup();
     try {
       let resolve!: (value: typeof catalog) => void;
@@ -209,9 +237,17 @@ describe("creating a ledger from selected documents", () => {
       await flushPromises();
       const create = () => wrapper.get<HTMLButtonElement>('[data-testid="file-create-ledger"]');
       expect(create().element.disabled).toBe(true);
-      expect(wrapper.text()).toContain("正在等待「合同台账」");
-      expect(wrapper.text()).not.toContain("重新打开工作区");
+      expect(wrapper.text()).toContain("尚未确认「合同台账」");
+      expect(wrapper.text()).toContain("重新打开工作区");
       expect(request).toHaveBeenCalledTimes(1);
+      if (!lateReply) {
+        session.sessionEpoch++;
+        await flushPromises();
+        expect(create().element.disabled).toBe(false);
+        expect(workspace.collections).toEqual([]);
+        expect(request).toHaveBeenCalledTimes(1);
+        return;
+      }
       resolve(catalog);
       await flushPromises();
       expect(workspace.displayNames).toEqual(catalog.displayNames);

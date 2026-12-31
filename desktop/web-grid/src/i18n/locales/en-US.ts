@@ -525,6 +525,7 @@ export const messages: Record<string, string> = {
   "documentLedger.nameTooLong": "Shorten the name to 128 characters or fewer. Some characters count as two.",
   "documentLedger.nameControl": "Table names cannot contain control characters.",
   "documentLedger.limit": "You selected {count} files. Select up to {limit} per ledger.",
+  "documentLedger.pathTooLong": "The relative path of selected file {position} (“{name}”) exceeds {limit} UTF-8 bytes. Shorten the path or deselect this file.",
   "documentLedger.unsupported": "Cannot pin a revision of “{path}”. Check the file and its format or deselect it.",
   "documentLedger.changed": "The selection, path, revision, or workspace changed. Close the preview, refresh Files, and select the files again.",
   "documentLedger.pinFailed": "Could not read a selected revision. Close the preview and check the files and their history.",

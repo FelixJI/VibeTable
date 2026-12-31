@@ -525,6 +525,7 @@ export const messages: Record<string, string> = {
   "documentLedger.nameTooLong": "表名过长，请缩短到 128 个字符以内。部分特殊字符占两位。",
   "documentLedger.nameControl": "表名不能包含控制字符。",
   "documentLedger.limit": "已选 {count} 份文件。每张台账最多登记 {limit} 份，请减少选择后再试。",
+  "documentLedger.pathTooLong": "所选文件中第 {position} 项「{name}」的相对路径超过 {limit} 个 UTF-8 字节。请缩短路径或取消选择该文件。",
   "documentLedger.unsupported": "无法为「{path}」固定版本。请检查原件是否可用、类型是否匹配，或取消选择该项。",
   "documentLedger.changed": "选区、路径、版本或工作区状态已变化。请关闭预览，刷新文件列表并重新选择。",
   "documentLedger.pinFailed": "无法读取所选版本。请关闭预览，检查原件及其版本后再选择。",
