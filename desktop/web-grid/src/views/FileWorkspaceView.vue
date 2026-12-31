@@ -5,9 +5,11 @@ import type { FilterLookup } from "@/content/recordFilterLabel";
 import RecordFilterLabel from "@/components/files/RecordFilterLabel.vue";
 import type { FileListSettings, FileReferenceOrigin, RecordResultsOrigin, ReferencePageAnchor } from "@/content/documentReferenceNavigation";
 import { NAlert, NButton, NIcon, NInput, NModal, NSelect } from "naive-ui";
-import { FileQuestion, FilePlus2, Files, History, ListFilter, Pin, RefreshCw, Search } from "@lucide/vue";
+import { ArrowUp, FileQuestion, FilePlus2, Files, History, ListFilter, Pin, RefreshCw, Search } from "@lucide/vue";
 import RecordPinsDialog from "@/components/files/RecordPinsDialog.vue";
 import UnlinkedRecordDialog from "@/components/files/UnlinkedRecordDialog.vue";
+import FolderChildren from "@/components/files/FolderChildren.vue";
+import { folderLevel } from "@/components/files/folderLevel";
 import DocumentList from "@/components/files/DocumentList.vue";
 import InlineDocumentPreview from "@/components/files/InlineDocumentPreview.vue";
 import PendingFileChangeCard from "@/components/files/PendingFileChangeCard.vue";
@@ -249,12 +251,13 @@ const settledPage = shallowRef<ReferencePageAnchor | null>(null);
 watch([settledPage, () => store.renewingGrants], ([page, renewing]) => {
   if (!renewing && page && page === returnPage.value) browserReturn = null;
 }, { flush: "post" });
-function exitLocation(): void {
+type PageRequestReason = "retry" | "folder";
+function exitLocation(reason?: PageRequestReason): void {
   retireReturn();
   emit("exitLocation");
   materialTarget.value = null;
   store.renewingGrants = true;
-  loadBrowserPage();
+  loadBrowserPage(reason);
 }
 function renewGrants(documentId?: string, revisionId?: string): void {
   menu.value = null;
@@ -346,23 +349,24 @@ function currentQuery(cursor: string | null = null): DocumentListQuery {
   });
 }
 
-function requestList(reason?: "retry"): void {
+function requestList(reason?: PageRequestReason): void {
   if (locatingMaterial.value) return;
   gaps.value = null;
   pins.value = null;
   retireReturn();
-  if (props.locatingFile) return exitLocation();
-  loadBrowserPage(reason === "retry");
+  if (props.locatingFile) return exitLocation(reason);
+  loadBrowserPage(reason);
 }
 
-function loadBrowserPage(keepImportFailure = false): void {
+function loadBrowserPage(reason?: PageRequestReason): void {
   cancelPendingQuery();
   store.clearSelection();
   store.nextCursor = null;
   // Opening record documents can revoke the previous page of file grants.
   store.beginLoad({
-    clearPage: !!recordSource.value || browserReturn === "list" || referenceScope.value !== "all",
-    continueLookup: keepImportFailure,
+    clearPage: reason === "folder" || !!recordSource.value || browserReturn === "list" || referenceScope.value !== "all",
+    keepTopology: reason === "folder",
+    continueLookup: reason === "retry",
   });
   service.list(props.scope, currentQuery());
 }
@@ -453,12 +457,22 @@ function locatePath(item: FilePathChange): void {
 
 const {
   browsingFolder, folder, folderReload, folderParent, folderFailure,
-  folderOptions, folderLoadFailed, createFolders,
+  folders, folderOptions, folderLoadFailed, createFolders,
   renameTarget, renameError, canRename, startRename, renameFile, batchSelection, startBatchRename,
   cutEntries, transferBusy, exportBlocked, transferMessage, transfer, openWith,
   movePlan, moveError, recheck, reviewMove, confirmMove, invalidateMove, clearCut,
 } = useFileTransfers(() => locatingMaterial.value || store.renewingGrants);
 if (listSettings) browsingFolder.value = listSettings.folder;
+const filePane = ref<HTMLElement | null>(null);
+const level = computed(() => folderLevel(folderLoadFailed.value ? [] : folders.value, browsingFolder.value));
+const showFolders = computed(() => session.fileHistoryEnabled && !props.locatingFile &&
+  !locatingMaterial.value && level.value.children.length > 0);
+
+function enterFolder(path: string | null): void {
+  if (path === null || transferBusy.value || store.renewingGrants) return;
+  selectionStatus.value?.focus({ preventScroll: true });
+  browsingFolder.value = path;
+}
 
 // Busy disables the toolbar's buttons and removes the folder picker's
 // tabindex. Keep focus inside the file view before WebView2 blurs either.
@@ -569,7 +583,10 @@ watch([() => props.workspaceScope, () => session.isTransitioning], () => {
 
 watch([browsingFolder, () => session.activeWorkspaceId, () => session.sessionEpoch],
   ([next, id, epoch], [previous, oldId, oldEpoch]) => {
-    if (next !== previous && id === oldId && epoch === oldEpoch) requestList();
+    if (next !== previous && id === oldId && epoch === oldEpoch) {
+      if (filePane.value) filePane.value.scrollTop = 0;
+      requestList("folder");
+    }
   });
 watch([() => session.activeWorkspaceId, () => session.sessionEpoch], () => {
   cancelPendingQuery();
@@ -846,7 +863,7 @@ watch(
     </section>
     <header v-if="locatingMaterial || locatingFile" class="file-toolbar"
       :data-testid="locatingMaterial ? 'material-location' : 'file-location'">
-      <NButton size="small" :data-testid="locatingMaterial ? 'material-return' : 'file-location-return'" @click="exitLocation">
+      <NButton size="small" :data-testid="locatingMaterial ? 'material-return' : 'file-location-return'" @click="exitLocation()">
         {{ t(locatingMaterial ? "materials.return" : "files.location.return") }}
       </NButton>
       <strong>{{ t(locatingMaterial ? "materials.location" : "files.location") }}</strong>
@@ -921,13 +938,20 @@ watch(
     <div v-if="!locatingMaterial" class="file-selection-actions" :inert="store.renewingGrants || undefined">
       <template v-if="session.fileHistoryEnabled">
         <label>{{ t("files.folder.destination") }}</label>
-        <NSelect v-model:value="browsingFolder" size="small" class="destination-folder" :disabled="transferBusy" :aria-label="t('files.folder.destination')" :options="folderOptions" />
+        <NSelect v-model:value="browsingFolder" size="small" class="destination-folder" filterable
+          :disabled="transferBusy" :aria-label="t('files.folder.destination')"
+          :input-props="{ 'aria-label': t('files.folder.find') }" :options="folderOptions" />
+        <NButton v-if="!locatingFile && level.parent !== null" size="tiny" :disabled="transferBusy"
+          data-testid="file-folder-up" :aria-label="t('files.folder.up')" :title="t('files.folder.up')"
+          @click="enterFolder(level.parent)">
+          <template #icon><NIcon :size="15"><ArrowUp /></NIcon></template>
+        </NButton>
         <NButton size="tiny" :disabled="!session.writable || transferBusy" data-testid="file-folder-create" @click="folderParent = folder">{{ t("files.folder.create") }}</NButton>
       </template>
       <div ref="selectionStatus" class="file-counts" role="status" tabindex="-1">
-        <span v-if="!locatingFile && !queryTimer && store.phase === 'ready' && !store.renewingGrants"
-          data-testid="file-result-summary">
-          {{ t(store.nextCursor ? "files.loadedWithMore" : "files.loaded", { count: store.entries.length }) }}
+        <span v-if="!locatingFile && !queryTimer && store.phase === 'ready' && !store.renewingGrants">
+          <span v-if="showFolders">{{ t("files.folder.fileLabel") }} · </span>
+          <span data-testid="file-result-summary">{{ t(store.nextCursor ? "files.loadedWithMore" : "files.loaded", { count: store.entries.length }) }}</span>
         </span>
         <span v-if="selectedCount" class="selection-count">{{ t("files.selected", { count: selectedCount }) }}</span>
       </div>
@@ -986,7 +1010,9 @@ watch(
         <strong>{{ t("files.drop.title") }}</strong>
         <p>{{ t("files.drop.hint") }}</p>
       </div>
-      <main class="file-list-pane">
+      <main ref="filePane" class="file-list-pane">
+        <FolderChildren v-if="showFolders" :key="browsingFolder" :items="level.children"
+          :top-level="!folder" :disabled="transferBusy || store.renewingGrants" @enter="enterFolder" />
         <div v-if="store.listPhase === 'loading' && store.entries.length === 0" class="file-skeleton" aria-busy="true">
           <i v-for="index in 8" :key="index"></i>
         </div>
@@ -1000,8 +1026,14 @@ watch(
         </div>
         <div v-else-if="store.entries.length === 0" class="file-empty">
           <span><NIcon :size="22"><Files /></NIcon></span>
-          <strong>{{ recordSource ? emptyResultTitle : hasQuery ? t("files.search.empty") : t("files.empty") }}</strong>
-          <p>{{ recordSource ? t("files.results.changeQuery") : hasQuery ? t("files.search.emptyHint") : t("files.emptyHint") }}</p>
+          <template v-if="showFolders && !recordSource && !hasQuery">
+            <strong>{{ t(browsingFolder === "/" ? "files.folder.noFilesAll" : "files.folder.noFiles") }}</strong>
+            <p>{{ t("files.folder.pickChild") }}</p>
+          </template>
+          <template v-else>
+            <strong>{{ recordSource ? emptyResultTitle : hasQuery ? t("files.search.empty") : t("files.empty") }}</strong>
+            <p>{{ recordSource ? t("files.results.changeQuery") : hasQuery ? t("files.search.emptyHint") : t("files.emptyHint") }}</p>
+          </template>
           <NButton v-if="hasQuery && !locatingMaterial" size="small" @click="resetQuery">{{ t("files.search.reset") }}</NButton>
           <NButton v-else-if="!locatingMaterial && !recordSource" size="small" type="primary" @click="service.importFiles(scope, undefined, folder)">{{ t("files.import") }}</NButton>
         </div>
@@ -1232,6 +1264,8 @@ watch(
 .import-target bdi { white-space: break-spaces; }
 .file-error { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 34px; padding: 5px 12px; color: var(--vt-color-danger-600); border-bottom: 1px solid color-mix(in srgb, var(--vt-color-danger-500) 28%, var(--vt-border)); background: color-mix(in srgb, var(--vt-color-danger-500) 7%, var(--vt-bg)); font-size: var(--vt-font-caption); }
 .file-list-pane { flex: 1; min-width: 0; overflow: auto; }
+.folder-children { padding: 10px 12px; border-bottom: 1px solid var(--vt-border); }
+.folder-children + .file-empty { height: auto; min-height: 0; padding: 20px; }
 .file-pagination { display: flex; justify-content: center; padding: 10px 12px 16px; }
 .file-empty { display: flex; height: 100%; min-height: 280px; flex-direction: column; align-items: center; justify-content: center; padding: 32px; color: var(--vt-fg-muted); text-align: center; }
 .file-empty > span { display: grid; place-items: center; width: 44px; height: 44px; margin-bottom: 12px; color: var(--vt-color-primary-500); border-radius: var(--vt-radius-lg); background: var(--vt-color-primary-50); }
