@@ -537,6 +537,10 @@ watch([
   if (pins.value) pins.value = activeSource.value ? "changed" : null;
 }, { flush: "sync" });
 
+watch(() => store.primaryHandle, () => {
+  if (pins.value) pins.value = "changed";
+}, { flush: "sync" });
+
 function closePins(refresh: boolean): void {
   pins.value = null;
   if (refresh && !store.listPending && !session.isTransitioning) requestList();

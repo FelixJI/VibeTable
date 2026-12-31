@@ -1611,6 +1611,8 @@ RPC_REGISTRY: tuple[Rpc, ...] = (
             "historicalContentHash": "sha256:" + "a" * 64,
             "effectiveContentHash": "sha256:" + "b" * 64,
             "historicalMimeType": "text/plain",
+            "historicalRevisionOrdinal": nonnegative_integer(2),
+            "historicalFormalVersion": nullable_positive_integer(1),
             "effectiveMimeType": "text/plain",
         },
     ),

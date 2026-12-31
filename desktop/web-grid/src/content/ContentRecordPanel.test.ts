@@ -1,5 +1,7 @@
 import { flushPromises, mount } from "@vue/test-utils";
 import { NDrawer, NInput, NSelect, NTag } from "naive-ui";
+import { createPinia, setActivePinia } from "pinia";
+import { useFileExportStore } from "@/composables/useFileTransfers";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { createHostBridge, type HostBridge, type WebViewLike } from "@/bridge/hostBridge";
@@ -159,6 +161,7 @@ function host(options: {
   failProfile?: string;
   failLink?: string;
   open?: () => Promise<void>;
+  transfer?: () => Promise<unknown>;
   failMutation?: string;
   waitForMutation?: Promise<void>;
   newRevision?: string;
@@ -199,6 +202,7 @@ function host(options: {
       };
       return documentPage(documents.filter(matches));
     }
+    if (type === "document.transferRequested" && options.transfer) return options.transfer();
     if (type === "document.openRequested") {
       await options.open?.();
       return { entryHandle: payload.entryHandle, action: "open" };
@@ -906,6 +910,69 @@ describe("ContentRecordPanel", () => {
     expect(wrapper.find('[data-testid="content-link-ref-2"]').exists()).toBe(false);
     expect(card("ref-1").attributes("data-role")).toBe("reference");
     wrapper.unmount();
+  });
+
+  it("exports fixed evidence with a fresh grant and waits for the host receipt", async () => {
+    setActivePinia(createPinia());
+    const initial = link("following", versioned.documentId, "cas-1");
+    const pinned = { ...initial, link: { ...initial.link, linkId: "fixed", revisionId: pinnedId } };
+    let document = versioned;
+    let finish!: (value: unknown) => void;
+    const response = new Promise<unknown>(resolve => { finish = resolve; });
+    const transfer = vi.fn(() => response);
+    const request = host({ links: [initial, pinned], documents: () => [document], transfer });
+    const panel = mountPanel({ revisionTrees: { [document.documentId]: tree } });
+    await flushPromises();
+    const { get, selector } = linkControls(panel);
+    expect(get("following").find(selector("export-fixed")).exists()).toBe(false);
+    document = { ...document, entryHandle: "fresh" };
+    const button = get("fixed").get(selector("export-fixed"));
+    await button.trigger("click");
+    await flushPromises();
+    expect(request).toHaveBeenLastCalledWith("document.transferRequested", {
+      action: "exportRevision", entryHandle: "fresh", documentId: document.documentId, revisionId: pinnedId,
+    });
+    expect(button.attributes("disabled")).toBeDefined();
+    await button.trigger("click");
+    expect(transfer).toHaveBeenCalledOnce();
+    expect(useFileExportStore().pendingCount).toBe(1);
+    expect(get("fixed").find(selector("export-outcome")).exists()).toBe(false);
+    finish({ action: "exportRevision", entryHandle: "fresh", revisionId: pinnedId, count: 1, fileName: "需求 (V1).pdf" });
+    await flushPromises();
+    expect(useFileExportStore().pendingCount).toBe(0);
+    expect(get("fixed").get(selector("export-outcome")).text()).toContain("需求 (V1).pdf");
+    expect(request.mock.calls.some(([method]) => method === "document.openRequested")).toBe(false);
+    panel.unmount();
+  });
+
+  it.each([
+    ["cancel", "已取消"],
+    ["conflict", "同名"],
+    ["different revision", "无法确认"],
+    ["changed link", "关联"],
+  ])("keeps a fixed export outcome distinct from success (%s)", async (scenario, expected) => {
+    setActivePinia(createPinia());
+    const initial = link("fixed", versioned.documentId, "cas-1");
+    const pinned = { ...initial, link: { ...initial.link, revisionId: pinnedId } };
+    const transfer = vi.fn(async () => {
+      if (scenario === "conflict") throw Object.assign(new Error("private-path"), { code: "DOCUMENT_EXPORT_OCCUPIED" });
+      const receipt = { action: "exportRevision", entryHandle: "entry-1", revisionId: pinnedId };
+      return scenario === "cancel" ? { ...receipt, count: 0, fileName: null }
+        : { ...receipt, revisionId: effectiveId, count: 1, fileName: "other.pdf" };
+    });
+    const request = host({ links: [pinned], documents: () => [versioned], transfer });
+    const panel = mountPanel({ revisionTrees: { [versioned.documentId]: tree } });
+    await flushPromises();
+    if (scenario === "changed link") request.mockResolvedValueOnce({ items: [initial] });
+    const { get, selector } = linkControls(panel);
+    await get("fixed").get(selector("export-fixed")).trigger("click");
+    await flushPromises();
+    expect(transfer).toHaveBeenCalledTimes(scenario === "changed link" ? 0 : 1);
+    const outcome = get("fixed").get(selector("export-outcome")).text();
+    expect(outcome).toContain(expected);
+    expect(outcome).not.toMatch(/已导出|private-path|other\.pdf/);
+    expect(useFileExportStore().pendingCount).toBe(0);
+    panel.unmount();
   });
 
   it("opens legacy and null targets as effective, but keeps an exact pin through updates, restore and deletion", async () => {

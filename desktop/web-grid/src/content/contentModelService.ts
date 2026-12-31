@@ -27,6 +27,8 @@ import { hasFollowMimeMismatch, hasRevisionGrant, supportsLinkContent } from "./
 
 const workspaceUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
+export type RecordPinAction = "open" | "export" | "compare";
+
 export class ContentModelClientError extends Error {
   constructor(readonly code: string, message: string, readonly path?: string) {
     super(message);
@@ -54,6 +56,10 @@ export function useContentModelService() {
     return checked(bridge.request("recordDocumentLink.listByDocument", request));
   }
 
+  function listLinks(tableId: string, recordId: string): Promise<RecordDocumentLinkListResult> {
+    return checked(bridge.request("recordDocumentLink.list", { tableId, recordId }));
+  }
+
   async function authorizeDocument(documentId: string, isCurrent: () => boolean): Promise<DocumentBridgeEntry | null> {
     // A new global query revokes earlier handles, including those in other batches.
     const page = await listDocuments({
@@ -73,6 +79,20 @@ export function useContentModelService() {
   function requireReadable(document: DocumentEntry | DocumentBridgeEntry): void {
     if (!hasRevisionGrant(document)) throw new Error(t("recordLinks.noRevisionGrant"));
     if (!supportsLinkContent(document)) throw new Error(t("recordLinks.unsupported"));
+  }
+
+  async function authorizeLink(link: RecordDocumentLink | MaterialMember, isCurrent: () => boolean) {
+    const { documentId } = link;
+    if (!workspaceUuid.test(documentId)) throw new Error(t("recordLinks.documentUnavailable"));
+    // Material pins never use the record link's optional follow-current mode.
+    if ("purpose" in link && !workspaceUuid.test(link.revisionId)) throw new Error(t("recordLinks.revisionUnavailable"));
+    const document = await authorizeDocument(documentId, isCurrent);
+    if (!document || !isCurrent()) return null;
+    requireReadable(document);
+    const revisionId = link.revisionId ?? document.effectiveRevisionId;
+    if (typeof revisionId !== "string" || !workspaceUuid.test(revisionId)) throw new Error(t("recordLinks.revisionUnavailable"));
+    if (hasFollowMimeMismatch(document, link.revisionId)) throw new FollowMimeMismatchError(document);
+    return { document, revisionId };
   }
 
   async function openVersion(entryHandle: string, documentId: string, revisionId: string, follow: boolean): Promise<void> {
@@ -131,11 +151,7 @@ export function useContentModelService() {
         expectedDigest: input.expectedDigest,
       }) as Promise<MutationReceipt>);
     },
-    listLinks(tableId: string, recordId: string): Promise<RecordDocumentLinkListResult> {
-      return checked(bridge.request("recordDocumentLink.list", {
-        tableId, recordId,
-      }) as Promise<RecordDocumentLinkListResult>);
-    },
+    listLinks,
     listLinksByDocument,
     listMaterialGroups(request: MaterialGroupByDocumentRequest): Promise<MaterialGroupByDocumentResult> {
       return checked(bridge.request("materialGroup.listByDocument", request));
@@ -221,39 +237,52 @@ export function useContentModelService() {
       onRecheck(page);
       await openVersion(entryHandle, documentId, revisionId, link.revisionId == null);
     },
-    async openRecordPin(
-      pin: RecordPin, visible: DocumentEntry | undefined, isCurrent: () => boolean,
+    async prepareRecordPin(
+      pin: RecordPin, action: RecordPinAction, visible: DocumentEntry | undefined, isCurrent: () => boolean,
       recheck: (entry: DocumentEntry | DocumentBridgeEntry) => Promise<boolean>,
-    ): Promise<void> {
+    ) {
       const { documentId, revisionId } = pin;
       if (!workspaceUuid.test(documentId) || !workspaceUuid.test(revisionId) ||
-          pin.versions.pinned?.revisionId !== revisionId || !pin.versions.effective) {
+          pin.versions.pinned?.revisionId !== revisionId || !pin.versions.effective ||
+          !workspaceUuid.test(pin.versions.effective.revisionId) || revisionId === pin.versions.effective.revisionId) {
         throw new Error(t("recordLinks.revisionUnavailable"));
       }
       const document = visible ?? await authorizeDocument(documentId, isCurrent);
-      if (!document || !isCurrent()) return;
+      if (!document || !isCurrent()) return null;
       if (document.documentId !== documentId || !document.entryHandle?.trim()) {
         throw new Error(t("recordLinks.documentUnavailable"));
       }
-      requireReadable(document);
+      if (action === "compare") {
+        if (!hasRevisionGrant(document)) throw new Error(t("recordLinks.noRevisionGrant"));
+      } else {
+        requireReadable(document);
+      }
       // Recheck the table position after a possible new grant. A pin must
       // never follow the effective revision, even if the reference changed.
-      if (!await recheck(document) || !isCurrent()) return;
-      await openVersion(document.entryHandle, documentId, revisionId, false);
+      if (!await recheck(document) || !isCurrent()) return null;
+      return {
+        entryHandle: document.entryHandle,
+        open: () => openVersion(document.entryHandle, documentId, revisionId, false),
+      };
     },
     async openLink(link: RecordDocumentLink | MaterialMember, isCurrent: () => boolean): Promise<DocumentBridgeEntry | null> {
-      const { documentId } = link;
-      if (!workspaceUuid.test(documentId)) throw new Error(t("recordLinks.documentUnavailable"));
-      // Material pins never use the record link's optional follow-current mode.
-      if ("purpose" in link && !workspaceUuid.test(link.revisionId)) throw new Error(t("recordLinks.revisionUnavailable"));
-      const document = await authorizeDocument(documentId, isCurrent);
-      if (!document || !isCurrent()) return null;
-      requireReadable(document);
-      const revisionId = link.revisionId ?? document.effectiveRevisionId;
-      if (typeof revisionId !== "string" || !workspaceUuid.test(revisionId)) throw new Error(t("recordLinks.revisionUnavailable"));
-      if (hasFollowMimeMismatch(document, link.revisionId)) throw new FollowMimeMismatchError(document);
-      await openVersion(document.entryHandle, documentId, revisionId, link.revisionId == null);
-      return document;
+      const current = await authorizeLink(link, isCurrent);
+      if (!current || !isCurrent()) return null;
+      await openVersion(current.document.entryHandle, link.documentId, current.revisionId, link.revisionId == null);
+      return current.document;
+    },
+    async preparePinnedExport(expected: RecordDocumentLinkSnapshot, isCurrent: () => boolean) {
+      const { link } = expected;
+      if (!link.revisionId || !workspaceUuid.test(link.revisionId)) throw new Error(t("recordLinks.exportUnavailable"));
+      const page = await listLinks(link.tableId, link.recordId);
+      if (!isCurrent()) return null;
+      const entry = page.items.find(item => item.link.linkId === link.linkId);
+      if (!entry || !entry.revision || entry.revision !== expected.revision || entry.link.role !== link.role ||
+          entry.link.tableId !== link.tableId || entry.link.recordId !== link.recordId ||
+          entry.link.documentId !== link.documentId || entry.link.revisionId !== link.revisionId) {
+        return null;
+      }
+      return authorizeLink(link, isCurrent);
     },
     previewMatches(request: DocumentMatchRequest) {
       return checked(bridge.request("recordDocumentLink.previewMatches", request));

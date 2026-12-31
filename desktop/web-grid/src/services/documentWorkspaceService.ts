@@ -1,7 +1,7 @@
 import { getCurrentScope, onScopeDispose, watch } from "vue";
-import { parseDocumentDiffSessionResult, parseDocumentDiffChangePageResult, parseDocumentDiffExportResult } from "@/contracts/documentDiffV2";
+import { createDocumentDiffSession } from "./documentDiffSession";
 import type { DocumentDiffReportFormat } from "@/contracts/documentDiffV2";
-import { BridgeOperationError, BridgeTimeoutError } from "@/bridge/hostBridge";
+import { BridgeOperationError } from "@/bridge/hostBridge";
 import { cloneGridQuery } from "@/contracts/gridStateJson";
 import { parseDocumentPage, type DocumentEntry } from "@/contracts/documentListPage";
 import { t } from "@/i18n";
@@ -152,8 +152,7 @@ export function useDocumentWorkspaceService(): {
   // not advance it, so a same-workspace preview failure still surfaces.
   let ownerEpoch = 0;
   let disposed = false;
-  let ownedDiffGeneration: number | undefined;
-  let ownedDiffSessionId: string | undefined;
+  const comparison = createDocumentDiffSession(bridge, store, () => ownerEpoch);
   function currentOriginId(): string {
     return `${instanceId}:${ownerEpoch}`;
   }
@@ -179,39 +178,6 @@ export function useDocumentWorkspaceService(): {
     lastListQuery = null;
     lastListTerm = "";
   });
-  const stopWatchingDiff = watch(() => store.diffResult?.session?.sessionId, (next, old) => {
-    if (old && old !== next && old === ownedDiffSessionId) {
-      ownedDiffSessionId = undefined;
-      void releaseDiffSession(old);
-    }
-  }, { flush: "sync" });
-
-  async function releaseDiffSession(sessionId: string): Promise<void> {
-    try {
-      await bridge.request("document.diffCloseRequested", { sessionId });
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      console.warn(`[document-workspace-service] retired diff session release failed:`
-        + ` ${message} (${sessionId})`);
-    }
-  }
-
-  async function readPage(sessionId: string, cursor: string | null, limit: number): Promise<void> {
-    if (store.diffPageBusy || store.diffResult?.session?.sessionId !== sessionId) return;
-    const epoch = ownerEpoch;
-    const generation = store.currentDiffGeneration();
-    store.diffPageBusy = true;
-    const request = { sessionId, cursor, limit };
-    try {
-      const raw = await bridge.request("document.diffPageRequested", request);
-      if (epoch !== ownerEpoch) return;
-      store.completeDiffPage(generation, parseDocumentDiffChangePageResult(raw, request));
-    } catch (error) {
-      if (epoch === ownerEpoch && store.failDiff(generation, error instanceof Error ? error.message : String(error))) {
-        store.diffPageBusy = false;
-      }
-    }
-  }
 
   // A fresh first page retires every old handle. Reacquire the previously
   // loaded pages with fresh cursors, then rebind the selection once, by UUID.
@@ -373,37 +339,9 @@ export function useDocumentWorkspaceService(): {
         case "document.revealRequested":
           await bridge.request(intent.type, { entryHandle: intent.entryHandle });
           return;
-        case "document.diffRequested": {
-          const generation = store.beginDiff(
-            intent.entryHandle,
-            intent.historicalRevisionId,
-            intent.expectedEffectiveRevisionId,
-            intent.operationId,
-          );
-          ownedDiffGeneration = generation;
-          try {
-            const raw = await bridge.request(intent.type, {
-              entryHandle: intent.entryHandle,
-              operationId: intent.operationId,
-              historicalRevisionId: intent.historicalRevisionId,
-              expectedEffectiveRevisionId: intent.expectedEffectiveRevisionId,
-            });
-            const result = parseDocumentDiffSessionResult(raw);
-            if (epoch !== ownerEpoch || !store.completeDiff(generation, result)) {
-              if (result.outcome === "ready") await releaseDiffSession(result.session.sessionId);
-            } else if (result.outcome === "ready") {
-              ownedDiffSessionId = result.session.sessionId;
-              await readPage(result.session.sessionId, null, 50);
-            }
-          } catch (error) {
-            if (epoch !== ownerEpoch) return;
-            store.failDiff(
-              generation,
-              error instanceof Error ? error.message : String(error),
-            );
-          }
+        case "document.diffRequested":
+          await comparison.compare(intent);
           return;
-        }
         case "document.diffCancelRequested": {
           const target = store.diffTarget;
           cancelGeneration = null;
@@ -418,36 +356,14 @@ export function useDocumentWorkspaceService(): {
           return;
         }
         case "document.diffPageRequested":
-          await readPage(intent.sessionId, intent.cursor, intent.limit);
+          await comparison.readPage(intent.sessionId, intent.cursor, intent.limit);
           return;
         case "document.diffCloseRequested":
           if (store.diffResult?.session?.sessionId === intent.sessionId) store.cancelDiff();
           return;
-        case "document.diffExportRequested": {
-          const generation = store.beginDiffExport(intent.sessionId);
-          if (generation === null) return;
-          const request = { sessionId: intent.sessionId, format: intent.format };
-          try {
-            const result = parseDocumentDiffExportResult(
-              await bridge.request(intent.type, request), request);
-            if (epoch === ownerEpoch) store.completeDiffExport(generation, result);
-          } catch (error) {
-            if (epoch !== ownerEpoch) return;
-            const code = error instanceof BridgeOperationError ? error.code ?? "DOCUMENT_DIFF_EXPORT_FAILED"
-              : error instanceof BridgeTimeoutError ? "timeout" : "DOCUMENT_DIFF_EXPORT_FAILED";
-            if (code === "DOCUMENT_DIFF_EXPORT_STALE" || code === "DOCUMENT_SESSION_STALE") {
-              // The host retired the comparison while exporting; mirror that
-              // instead of keeping a session that can no longer be paged.
-              if (ownedDiffSessionId === intent.sessionId) ownedDiffSessionId = undefined;
-              store.failDiff(generation, "exportStale");
-            } else {
-              // A conflict, an unavailable picker, or an I/O failure leaves the
-              // comparison itself intact and only the export unsuccessful.
-              store.failDiffExport(generation, code);
-            }
-          }
+        case "document.diffExportRequested":
+          await comparison.exportDiff(intent.sessionId, intent.format);
           return;
-        }
       }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
@@ -524,12 +440,8 @@ export function useDocumentWorkspaceService(): {
     onScopeDispose(() => {
       disposed = true;
       retire();
-      stopWatchingDiff();
+      comparison.dispose();
       stopWatchingTrees();
-      if (ownedDiffGeneration === store.currentDiffGeneration()) {
-        store.cancelDiff();
-        if (ownedDiffSessionId) void releaseDiffSession(ownedDiffSessionId);
-      }
       unregisterEpochReset();
       unsubscribeData();
       unsubscribeRecovery();

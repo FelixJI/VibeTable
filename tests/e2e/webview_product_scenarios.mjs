@@ -10211,6 +10211,23 @@ async function checkLinkedVersions(page, recorder, runtime, document, pinned, fo
   const control = (name) => path.join(runtime.controlsDir, name);
   const original = await fs.readFile(control("content-reference-b.json"));
   const replacement = Buffer.from(JSON.stringify({ title: "Second evidence", body: "V2" }));
+  const exportPin = async (area, button, outcome) => {
+    const destination = control(`pinned-export-${area}`);
+    await fs.mkdir(destination);
+    await fs.writeFile(control("document-source.txt"), destination, "utf8");
+    await beginBridgeMessageCapture(page, ["document.actionCompleted", "operation.failed"]);
+    await button.click();
+    const reply = await waitForCapturedBridgeMessage(page, 30_000);
+    const fileName = "content-reference-b (V1).json";
+    const files = await fs.readdir(destination);
+    recorder.check(`${area} exports only the pinned V1 bytes with an exact receipt`,
+      reply.type === "document.actionCompleted" && reply.payload?.action === "exportRevision"
+        && reply.payload.revisionId === first && reply.payload.count === 1 && reply.payload.fileName === fileName
+        && files.length === 1 && files[0] === fileName
+        && (await fs.readFile(path.join(destination, fileName))).equals(original),
+      { files, action: reply.payload?.action });
+    await outcome.filter({ hasText: fileName }).waitFor({ state: "visible", timeout: 30_000 });
+  };
   const observe = async (button, bytes, description) => {
     const operationId = crypto.randomUUID();
     await fs.writeFile(control("document-open-arm.txt"), operationId, "utf8");
@@ -10248,6 +10265,9 @@ async function checkLinkedVersions(page, recorder, runtime, document, pinned, fo
     search.payload?.entries?.[0]?.documentId === documentId, { documentId });
   await observe(pinned.getByTestId("content-link-open-content"), original, "pinned evidence opens the immutable original bytes");
   await observe(following.getByTestId("content-link-open-content"), replacement, "following evidence opens the effective bytes");
+  recorder.check("following references do not offer a fixed copy",
+    await following.getByTestId("content-link-export-fixed").count() === 0, {});
+  await exportPin("record", pinned.getByTestId("content-link-export-fixed"), pinned.getByTestId("content-link-export-outcome"));
 
   // Inspect the same record from the whole table. Its follow-current
   // reference must not appear alongside the one historical source.
@@ -10262,6 +10282,7 @@ async function checkLinkedVersions(page, recorder, runtime, document, pinned, fo
     await pin.count() === 1 && ["E2E content record edited", "content-reference-b.json", "来源", "固定 V1", "当前 V2"].every(part => label.includes(part))
       && !label.includes("Durable violet body"), { label });
   await observe(pin.getByTestId("record-pin-open"), original, "table pin opens the exact original read-only bytes");
+  await exportPin("table", pin.getByTestId("record-pin-export"), pin.getByTestId("record-pin-outcome"));
   await page.keyboard.press("Escape");
   await page.getByTestId("record-pins").waitFor({ state: "hidden", timeout: 30_000 });
   await page.getByTestId("file-record-return").click();

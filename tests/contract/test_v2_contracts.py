@@ -209,6 +209,8 @@ def test_diff_materialization_rpcs_are_closed_host_contracts() -> None:
         "historicalContentHash",
         "effectiveContentHash",
         "historicalMimeType",
+        "historicalRevisionOrdinal",
+        "historicalFormalVersion",
         "effectiveMimeType",
     }
     assertion = cases["fileHistory.assertEffectiveRevision"]

@@ -13,7 +13,18 @@ import { mayEndWorkspaceSession } from "@/workspace/workspaceSessionLifecycle";
 
 // DocumentBrowseRequestController.TransferAsync accepts at most 500 handles per request.
 export const MAX_TRANSFER_FILES = 500;
-export type Transfer = Exclude<WebPayloadMap["document.transferRequested"]["action"], "checkCut">;
+export type Transfer = Exclude<WebPayloadMap["document.transferRequested"]["action"], "checkCut" | "exportRevision">;
+export interface ExportOutcome {
+  readonly type: "success" | "info" | "error";
+  readonly message: string;
+  readonly grantExpired?: boolean;
+}
+
+export function documentGrantExpired(error: unknown): boolean {
+  return error instanceof Error && "code" in error &&
+    (error.code === "DOCUMENT_HANDLE_EXPIRED" || error.code === "DOCUMENT_HANDLE_INVALID");
+}
+
 type Operation = "transfer" | "export" | "createFolder" | "rename" | "move";
 
 export interface FolderCreation {
@@ -39,6 +50,9 @@ function transferError(error: unknown, context: Operation | "batchRename"): stri
   const code = error instanceof Error && "code" in error ? error.code : "";
   if (context === "export") {
     switch (code) {
+      case "DOCUMENT_EXPORT_BUSY": return t("recordLinks.exportBusy");
+      case "DOCUMENT_REVISION_TYPE_UNSUPPORTED":
+      case "DOCUMENT_REVISION_UNAVAILABLE": return t("recordLinks.exportUnavailable");
       case "DOCUMENT_EXPORT_DUPLICATE": return t("files.transfer.exportDuplicate");
       case "DOCUMENT_EXPORT_OCCUPIED": return t("files.transfer.exportOccupied");
       case "DOCUMENT_EXPORT_CONFLICT": return t("files.transfer.exportConflict");
@@ -95,28 +109,62 @@ export const useFileExportStore = defineStore("fileExport", () => {
     message.value = "";
   }, { flush: "sync" });
 
-  async function submit(action: "export" | "exportFolders", handles: string[], folder: string): Promise<void> {
-    if (workspaceChanging.value || pendingCount.value || !handles.length) return;
+  async function runExport(
+    count: number,
+    send: () => Promise<ExportOutcome | null>,
+  ): Promise<ExportOutcome | null> {
+    if (workspaceChanging.value) return { type: "info", message: t("files.transfer.waitForWorkspace") };
+    if (pendingCount.value) return { type: "info", message: t("files.transfer.exporting", { count: pendingCount.value }) };
     const request = ++generation;
-    pendingCount.value = handles.length;
+    pendingCount.value = count;
     message.value = "";
     try {
-      const result = await useHostBridge().request("document.transferRequested", action === "exportFolders"
-        ? { action, handles }
-        : { action, handles, folder });
-      if (request !== generation) return;
-      const count = transferCount(result);
-      if (count) message.value = count === handles.length
-        ? t(`files.transfer.${action}Done`, { count })
-        : t("files.transfer.exportUnknown");
-    } catch (error) {
-      if (request === generation) message.value = transferError(error, "export");
+      const outcome = await send().catch((error: unknown): ExportOutcome =>
+        ({ type: "error", message: transferError(error, "export"), grantExpired: documentGrantExpired(error) }));
+      if (request !== generation) return null;
+      message.value = outcome?.message ?? "";
+      return outcome;
     } finally {
       if (request === generation) pendingCount.value = 0;
     }
   }
 
-  return { pendingCount, workspaceChanging, message, submit };
+  async function submit(action: "export" | "exportFolders", handles: string[], folder: string): Promise<void> {
+    if (!handles.length) return;
+    await runExport(handles.length, async () => {
+      const result = await useHostBridge().request("document.transferRequested", action === "exportFolders"
+        ? { action, handles }
+        : { action, handles, folder });
+      const count = transferCount(result);
+      if (!count) return null;
+      return count === handles.length
+        ? { type: "success", message: t(`files.transfer.${action}Done`, { count }) }
+        : { type: "error", message: t("files.transfer.exportUnknown") };
+    });
+  }
+
+  function submitRevision(entryHandle: string, documentId: string, revisionId: string) {
+    return runExport(1, async () => {
+      const receipt = await useHostBridge().request("document.transferRequested", {
+        action: "exportRevision", entryHandle, documentId, revisionId,
+      });
+      if (receipt && typeof receipt === "object" && "action" in receipt && receipt.action === "exportRevision" &&
+          "entryHandle" in receipt && receipt.entryHandle === entryHandle &&
+          "revisionId" in receipt && receipt.revisionId === revisionId &&
+          "count" in receipt && "fileName" in receipt) {
+        if (receipt.count === 0 && receipt.fileName === null) {
+          return { type: "info", message: t("recordLinks.exportCancelled") };
+        }
+        const name = receipt.fileName;
+        if (receipt.count === 1 && typeof name === "string" && name.trim() && !/[\\/:\r\n]/.test(name)) {
+          return { type: "success", message: t("recordLinks.exportDone", { name }) };
+        }
+      }
+      return { type: "error", message: t("files.transfer.exportUnknown") };
+    });
+  }
+
+  return { pendingCount, workspaceChanging, message, submit, submitRevision };
 });
 
 export function useFileTransfers(blocked: () => boolean) {

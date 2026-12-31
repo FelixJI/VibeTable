@@ -1742,19 +1742,7 @@ public sealed partial class WorkspaceDocumentOsAdapterTests
                         destination,
                         WorkspaceDocumentDiffCoordinator.EffectiveFileName),
                     "after");
-                return RpcSuccess(
-                    root,
-                    $$"""
-                    {
-                      "documentId":"{{DocumentId:D}}",
-                      "historicalRevisionId":"44444444-4444-4444-8444-444444444444",
-                      "effectiveRevisionId":"{{RevisionId:D}}",
-                      "historicalMimeType":"text/plain",
-                      "effectiveMimeType":"text/plain",
-                      "historicalContentHash":"{{BeforeHash}}",
-                      "effectiveContentHash":"{{AfterHash}}"
-                    }
-                    """);
+                return RpcSuccess(root, DiffPair(materialized: true));
             }
             Assert.AreEqual(
                 WorkspaceDocumentOsAdapter.AssertEffectiveRevisionMethod,
@@ -1866,19 +1854,7 @@ public sealed partial class WorkspaceDocumentOsAdapterTests
             File.WriteAllText(
                 Path.Combine(destination, WorkspaceDocumentDiffCoordinator.EffectiveFileName),
                 "after");
-            return RpcSuccess(
-                root,
-                $$"""
-                {
-                  "documentId":"{{DocumentId:D}}",
-                  "historicalRevisionId":"44444444-4444-4444-8444-444444444444",
-                  "effectiveRevisionId":"{{RevisionId:D}}",
-                  "historicalMimeType":"text/plain",
-                  "effectiveMimeType":"text/plain",
-                  "historicalContentHash":"{{BeforeHash}}",
-                  "effectiveContentHash":"{{AfterHash}}"
-                }
-                """);
+            return RpcSuccess(root, DiffPair(materialized: true));
         });
         using WorkspaceV2HttpGateway gateway = Gateway(handler);
         using WorkspaceDocumentOsAdapter adapter = Adapter(
@@ -1945,19 +1921,7 @@ public sealed partial class WorkspaceDocumentOsAdapterTests
             File.WriteAllText(
                 Path.Combine(destination, WorkspaceDocumentDiffCoordinator.EffectiveFileName),
                 "after");
-            return RpcSuccess(
-                root,
-                $$"""
-                {
-                  "documentId":"{{DocumentId:D}}",
-                  "historicalRevisionId":"44444444-4444-4444-8444-444444444444",
-                  "effectiveRevisionId":"{{RevisionId:D}}",
-                  "historicalMimeType":"text/plain",
-                  "effectiveMimeType":"text/plain",
-                  "historicalContentHash":"{{BeforeHash}}",
-                  "effectiveContentHash":"{{AfterHash}}"
-                }
-                """);
+            return RpcSuccess(root, DiffPair(materialized: true));
         });
         using WorkspaceV2HttpGateway gateway = Gateway(handler);
         using WorkspaceDocumentOsAdapter adapter = Adapter(
@@ -2056,19 +2020,7 @@ public sealed partial class WorkspaceDocumentOsAdapterTests
                     destination,
                     WorkspaceDocumentDiffCoordinator.EffectiveFileName),
                 "after");
-            return RpcSuccess(
-                root,
-                $$"""
-                {
-                  "documentId":"{{DocumentId:D}}",
-                  "historicalRevisionId":"44444444-4444-4444-8444-444444444444",
-                  "effectiveRevisionId":"{{RevisionId:D}}",
-                  "historicalMimeType":"text/plain",
-                  "effectiveMimeType":"text/plain",
-                  "historicalContentHash":"{{BeforeHash}}",
-                  "effectiveContentHash":"{{AfterHash}}"
-                }
-                """);
+            return RpcSuccess(root, DiffPair(materialized: true));
         });
         using WorkspaceV2HttpGateway gateway = Gateway(handler);
         using WorkspaceDocumentOsAdapter adapter = Adapter(
@@ -2147,21 +2099,8 @@ public sealed partial class WorkspaceDocumentOsAdapterTests
                 File.WriteAllText(Path.Combine(destination, "historical.content"), "before");
                 File.WriteAllText(Path.Combine(destination, "effective.content"), "before");
             }
-            var result = new Dictionary<string, object>
-            {
-                ["documentId"] = DocumentId.ToString("D"),
-                ["historicalRevisionId"] = "44444444-4444-4444-8444-444444444444",
-                ["effectiveRevisionId"] = RevisionId.ToString("D"),
-                ["historicalContentHash"] = BeforeHash,
-                ["effectiveContentHash"] = BeforeHash,
-            };
-            if (materializing)
-            {
-                result["historicalMimeType"] = "application/octet-stream";
-                result["effectiveMimeType"] = "application/octet-stream";
-            }
-            else result["stable"] = true;
-            return RpcSuccess(root, JsonSerializer.Serialize(result));
+            return RpcSuccess(root, DiffPair(materializing, "application/octet-stream",
+                BeforeHash, BeforeHash));
         });
         using WorkspaceV2HttpGateway gateway = Gateway(handler);
         var binding = new WorkspaceDocumentBinding(WorkspaceId, 7, true, directory.Path, gateway,
@@ -2232,21 +2171,8 @@ public sealed partial class WorkspaceDocumentOsAdapterTests
                 File.WriteAllBytes(Path.Combine(input, "historical.content"), before);
                 File.WriteAllBytes(Path.Combine(input, "effective.content"), after);
             }
-            var result = new Dictionary<string, object>
-            {
-                ["documentId"] = DocumentId.ToString("D"),
-                ["historicalRevisionId"] = "44444444-4444-4444-8444-444444444444",
-                ["effectiveRevisionId"] = RevisionId.ToString("D"),
-                ["historicalContentHash"] = beforeHash,
-                ["effectiveContentHash"] = afterHash,
-            };
-            if (materializing)
-            {
-                result["historicalMimeType"] = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
-                result["effectiveMimeType"] = result["historicalMimeType"];
-            }
-            else result["stable"] = mode != "stale";
-            return RpcSuccess(root, JsonSerializer.Serialize(result));
+            return RpcSuccess(root, DiffPair(materializing, "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                beforeHash, afterHash, stable: mode != "stale"));
         });
         using WorkspaceV2HttpGateway gateway = Gateway(handler);
         var binding = new WorkspaceDocumentBinding(WorkspaceId, 7, true, directory.Path, gateway,
@@ -2321,21 +2247,8 @@ public sealed partial class WorkspaceDocumentOsAdapterTests
                 File.WriteAllBytes(Path.Combine(input, "historical.content"), before);
                 File.WriteAllBytes(Path.Combine(input, "effective.content"), after);
             }
-            var result = new Dictionary<string, object>
-            {
-                ["documentId"] = DocumentId.ToString("D"),
-                ["historicalRevisionId"] = "44444444-4444-4444-8444-444444444444",
-                ["effectiveRevisionId"] = RevisionId.ToString("D"),
-                ["historicalContentHash"] = beforeHash,
-                ["effectiveContentHash"] = afterHash,
-            };
-            if (materializing)
-            {
-                result["historicalMimeType"] = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
-                result["effectiveMimeType"] = result["historicalMimeType"];
-            }
-            else result["stable"] = !stale;
-            return RpcSuccess(root, JsonSerializer.Serialize(result));
+            return RpcSuccess(root, DiffPair(materializing, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                beforeHash, afterHash, stable: !stale));
         });
         using WorkspaceV2HttpGateway gateway = Gateway(handler);
         var binding = new WorkspaceDocumentBinding(WorkspaceId, 7, true, directory.Path, gateway,
@@ -2709,24 +2622,27 @@ public sealed partial class WorkspaceDocumentOsAdapterTests
         };
     }
 
-    private static string DiffPair(bool materialized)
+    private static string DiffPair(bool materialized, string mime = "text/plain",
+        string before = BeforeHash, string after = AfterHash, bool stable = true)
     {
         var fields = new Dictionary<string, object>
         {
             ["documentId"] = DocumentId,
             ["historicalRevisionId"] = "44444444-4444-4444-8444-444444444444",
             ["effectiveRevisionId"] = RevisionId,
-            ["historicalContentHash"] = BeforeHash,
-            ["effectiveContentHash"] = AfterHash,
+            ["historicalContentHash"] = before,
+            ["effectiveContentHash"] = after,
         };
         if (materialized)
         {
-            fields["historicalMimeType"] = "text/plain";
-            fields["effectiveMimeType"] = "text/plain";
+            fields["historicalMimeType"] = mime;
+            fields["historicalRevisionOrdinal"] = 3;
+            fields["historicalFormalVersion"] = 1;
+            fields["effectiveMimeType"] = mime;
         }
         else
         {
-            fields["stable"] = true;
+            fields["stable"] = stable;
         }
         return JsonSerializer.Serialize(fields);
     }
@@ -2758,7 +2674,8 @@ public sealed partial class WorkspaceDocumentOsAdapterTests
         IDocumentDiffEngine? engine = null,
         string? diffRoot = null,
         ILocalDocumentFilePicker? picker = null,
-        ILocalDocumentActions? actions = null)
+        ILocalDocumentActions? actions = null,
+        string? replicaRoot = null)
     {
         var binding = new WorkspaceDocumentBinding(
             WorkspaceId,
@@ -2766,7 +2683,7 @@ public sealed partial class WorkspaceDocumentOsAdapterTests
             true,
             workspaceRoot,
             gateway,
-            methods);
+            methods) { ReplicaRoot = replicaRoot };
         return new WorkspaceDocumentOsAdapter(
             () => binding,
             new DocumentCapabilityStore(),

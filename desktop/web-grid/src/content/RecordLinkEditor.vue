@@ -5,6 +5,7 @@ import type { DocumentBridgeEntry as Document, FileRevisionV2 } from "@/contract
 import type { FileRevisionTreeProjection } from "@/contracts/workspaceV2Bridge";
 import type { RecordDocumentLink, RecordDocumentLinkSnapshot } from "@/contracts/generated/workbench";
 import { t } from "@/i18n";
+import { useFileExportStore, type ExportOutcome } from "@/composables/useFileTransfers";
 import { defaultDocumentQuery } from "@/services/documentWorkspaceService";
 import type { DocumentEntry } from "@/stores/documentWorkspaceStore";
 import { ContentModelClientError, FollowMimeMismatchError, useContentModelService } from "./contentModelService";
@@ -51,6 +52,8 @@ const saving = ref(false);
 const sourceWritePending = ref(false);
 defineExpose({ sourceWritePending, operationError });
 const opening = ref<string | null>(null);
+const exporting = ref(false);
+const exportResult = ref<(ExportOutcome & { linkId: string }) | null>(null);
 const openError = ref<{ linkId: string; message: string } | null>(null);
 const versions = computed(() => linkVersions(
   links.value, id => documentsById.value.get(id), id => props.revisionTrees?.[id], localTrees.value,
@@ -162,6 +165,7 @@ async function refreshLinks(): Promise<void> {
   const isCurrent = () => !disposed && request === linkRequest;
   linksLoading.value = true;
   openError.value = null;
+  exportResult.value = null;
   linksError.value = null;
   documentsById.value = new Map();
   fileStatusError.value = null;
@@ -363,6 +367,44 @@ function rememberAuthorizedDocument(fresh: Document): void {
   }
 }
 
+async function exportContent(item: RecordDocumentLinkSnapshot): Promise<void> {
+  const { link } = item;
+  if (disposed || !link.revisionId || !canOpenContent(link)) return;
+  const request = linkRequest;
+  const isCurrent = () => !disposed && request === linkRequest && props.tableId === link.tableId &&
+    props.recordId === link.recordId && links.value.includes(item);
+  if (!isCurrent()) return;
+  exporting.value = true;
+  opening.value = link.linkId;
+  openError.value = null;
+  exportResult.value = null;
+  try {
+    const current = await service.preparePinnedExport(item, isCurrent);
+    if (!isCurrent()) return;
+    if (!current) {
+      exportResult.value = { linkId: link.linkId, type: "error", message: t("recordLinks.exportChanged") };
+      return;
+    }
+    rememberAuthorizedDocument(current.document);
+    sourceWritePending.value = true;
+    const outcome = await useFileExportStore().submitRevision(
+      current.document.entryHandle, link.documentId, current.revisionId,
+    );
+    if (outcome && isCurrent()) exportResult.value = { linkId: link.linkId, ...outcome };
+  } catch {
+    if (isCurrent()) exportResult.value = {
+      linkId: link.linkId, type: "error",
+      message: sourceWritePending.value ? t("files.transfer.exportUnknown") : t("recordLinks.exportUnavailable"),
+    };
+  } finally {
+    if (!disposed) {
+      sourceWritePending.value = false;
+      exporting.value = false;
+      opening.value = null;
+    }
+  }
+}
+
 async function openContent(link: RecordDocumentLink): Promise<void> {
   if (!canOpenContent(link)) return;
   const request = linkRequest;
@@ -373,6 +415,7 @@ async function openContent(link: RecordDocumentLink): Promise<void> {
   if (!isCurrent()) return;
   opening.value = link.linkId;
   openError.value = null;
+  exportResult.value = null;
   try {
     const fresh = await service.openLink(link, isCurrent);
     if (fresh && isCurrent()) rememberAuthorizedDocument(fresh);
@@ -444,7 +487,7 @@ void refreshLinks();
       <NSelect v-model:value="mode" data-testid="content-link-mode" :options="modeOptions"
         :node-props="option => ({ 'data-testid': 'content-link-mode-option', 'data-mode': option.value })"
         :disabled="saving || opening !== null" :aria-label="t('recordLinks.mode')" @update:show="updateMenu('mode-picker', $event)" />
-      <NButton data-testid="content-link-create" :loading="sourceWritePending" :disabled="blocked || !target" @click="createLink">
+      <NButton data-testid="content-link-create" :loading="sourceWritePending && !exporting" :disabled="blocked || !target" @click="createLink">
         {{ t("recordLinks.create") }}
       </NButton>
     </div>
@@ -516,9 +559,12 @@ void refreshLinks();
       <div class="link-actions">
         <NButton size="tiny" data-testid="content-link-open" :disabled="blocked || !!fileStatusError || !available(documentsById.get(item.link.documentId))"
           @click="locate(item.link)">{{ t("recordLinks.locateFile") }}</NButton>
-        <NButton size="tiny" data-testid="content-link-open-content" :loading="opening === item.link.linkId"
+        <NButton size="tiny" data-testid="content-link-open-content" :loading="!exporting && opening === item.link.linkId"
           :disabled="!canOpenContent(item.link)"
           @click="openContent(item.link)">{{ t("recordLinks.openContent") }}</NButton>
+        <NButton v-if="item.link.revisionId" size="tiny" data-testid="content-link-export-fixed"
+          :loading="exporting && opening === item.link.linkId" :disabled="!canOpenContent(item.link)"
+          @click="exportContent(item)">{{ t("recordLinks.exportFixed") }}</NButton>
         <NButton v-if="target && canChangeVersion(item.link)"
           size="tiny" data-testid="content-link-change-version" :disabled="blocked || !!fileStatusError"
           @click="changeVersion(item)">{{ t(target.revisionId == null ? "recordLinks.switchFollow" : "recordLinks.switchPin") }}</NButton>
@@ -530,6 +576,8 @@ void refreshLinks();
         <NButton size="tiny" quaternary data-testid="content-link-delete" :disabled="blocked"
           @click="mutate(() => service.deleteLink(item.link.linkId, item.revision))">{{ t("recordLinks.remove") }}</NButton>
       </div>
+      <NAlert v-if="exportResult?.linkId === item.link.linkId" class="open-error" :type="exportResult.type"
+        data-testid="content-link-export-outcome" role="status">{{ exportResult.message }}</NAlert>
       <NAlert v-if="openError?.linkId === item.link.linkId" class="open-error" type="error"
         data-testid="content-link-open-error">{{ openError.message }}</NAlert>
     </article>
@@ -545,7 +593,7 @@ void refreshLinks();
 .link-create { display: grid; grid-template-columns: minmax(0, 1fr) 120px 150px auto; gap: 6px; }
 .link-source { min-width: 0; overflow-wrap: anywhere; align-self: center; }
 .link-name small[data-has-update="true"] { color: var(--vt-color-primary-500); }
-.open-error { grid-column: 1 / -1; }
+.open-error { grid-column: 1 / -1; overflow-wrap: anywhere; }
 .link-card { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(100px, auto); align-items: center; gap: 7px; padding: 8px 9px; border: 1px solid var(--vt-border); border-radius: 8px; }
 .link-name { display: grid; min-width: 0; overflow-wrap: anywhere; }
 .link-actions { grid-column: 1 / -1; justify-content: flex-end; }
