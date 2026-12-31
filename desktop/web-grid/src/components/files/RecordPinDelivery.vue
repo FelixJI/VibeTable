@@ -11,6 +11,7 @@ const props = defineProps<{
   copies: readonly PinCopy[];
   links: number;
   busy: boolean;
+  stale: boolean;
   outcome: ExportOutcome | null;
 }>();
 defineEmits<{ back: []; confirm: [] }>();
@@ -54,7 +55,7 @@ watch(() => props.outcome, () => result.value?.focus(), { flush: "post" });
         </div>
       </li>
     </ol>
-    <div class="buttons">
+    <div v-if="!stale" class="buttons">
       <NButton :disabled="busy" size="small" data-testid="record-pins-back" @click="$emit('back')">
         {{ t("files.pinExport.back") }}
       </NButton>

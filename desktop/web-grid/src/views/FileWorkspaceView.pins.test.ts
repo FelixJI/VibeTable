@@ -233,6 +233,43 @@ describe("fixed versions across matching records", () => {
     },
   );
 
+  it("keeps the submitted partial receipt through a list refresh only in the submitting session", async () => {
+    const { request, store } = await review(batch);
+    await selectRows(0, 1);
+    let finish!: (reply: unknown) => void;
+    request.mockResolvedValueOnce(batch).mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    await body().get(confirm).trigger("click");
+    await flushPromises();
+    expect(useFileExportStore().pendingCount).toBe(2);
+
+    store.renewingGrants = true;
+    store.recordSummary = null;
+    await flushPromises();
+    finish({ ...receipt, failure: "DOCUMENT_PINS_CHANGED", items: [done, {
+      documentId, revisionId: newerRevisionId, fileName: "金额 (r3).json", status: "notDelivered",
+    }] });
+    await flushPromises();
+    expect(body().get(outcome).text()).toContain("1 / 2");
+    const copies = body().findAll(copy);
+    expect(copies[0]!.text()).toContain("金额 (V1).json");
+    expect(copies[0]!.text()).toContain("已导出");
+    expect(copies[1]!.text()).toContain("金额 (r3).json");
+    expect(copies[1]!.text()).toContain("未导出");
+
+    store.setPage([visible], null, 10, false, false, { ...summary, version: "set-b" });
+    await flushPromises();
+    expect(body().get(outcome).text()).toContain("1 / 2");
+    expect(body().find(confirm).exists()).toBe(false);
+    expect(body().find('[data-testid="record-pins-refresh"]').exists()).toBe(true);
+    expect(request).toHaveBeenCalledTimes(3);
+
+    useWorkspaceSessionStore().sessionEpoch++;
+    await flushPromises();
+    expect(body().find(outcome).exists()).toBe(false);
+    expect(body().find(copy).exists()).toBe(false);
+    expect(useFileExportStore().message).toBe("");
+  });
+
   it("does not carry a delivery receipt into a different workspace session", async () => {
     const { request } = await review(page);
     await selectRows(0);

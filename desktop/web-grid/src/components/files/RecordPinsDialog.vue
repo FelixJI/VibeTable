@@ -132,7 +132,9 @@ async function exportSelection(): Promise<void> {
       query: { recordScope: props.source.scope, labelFields, offset: reviewed.offset, limit },
       selections,
     });
-    if (!current() || !result) return;
+    // Keep the submitted receipt through list refreshes. The export
+    // store discards replies from retired workspace sessions.
+    if (closed || !result) return;
     if (result.grantExpired) grantExpired();
     else if (result.pinChanged) problem.value = "pinChanged";
     else outcome.value = result;
@@ -243,12 +245,15 @@ async function usePin(pin: RecordPin, index: number, action: RecordPinAction, ev
       <RecordPinComparison v-if="comparison && current()" :pin="comparison.pin"
         :entry-handle="comparison.entryHandle" @back="returnToPins" @refresh="close(true)"
         @grant-expired="grantExpired" />
-      <RecordPinDelivery v-else-if="reviewing && current()" :table="source.title" :copies="copies"
+      <RecordPinDelivery v-else-if="reviewing && (current() || exporting || outcome)"
+        :table="source.title" :copies="copies" :stale="!current()"
         :links="selectedPins.length" :busy="busy" :outcome="outcome" @back="leaveSelection" @confirm="exportSelection" />
       <div v-else class="hint">{{ t("files.results.pinHint", { table: source.title }) }}</div>
-      <template v-if="!summary || topologyRevision === null || problem">
+      <template v-if="!current()">
         <div role="alert">{{ t(`files.results.${problem ?? "pinChanged"}`) }}</div>
-        <NButton size="small" data-testid="record-pins-refresh" @click="close(true)">{{ t("files.results.refresh") }}</NButton>
+        <NButton size="small" data-testid="record-pins-refresh" :disabled="exporting" @click="close(true)">
+          {{ t("files.results.refresh") }}
+        </NButton>
       </template>
       <template v-else-if="page && page.total">
         <div v-if="!comparison && !reviewing" class="scope">{{ t("files.pinExport.scope") }}</div>

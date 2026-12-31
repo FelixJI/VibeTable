@@ -621,6 +621,7 @@ watch([browsingFolder, () => session.activeWorkspaceId, () => session.sessionEpo
   });
 watch([() => session.activeWorkspaceId, () => session.sessionEpoch], () => {
   cancelPendingQuery();
+  pins.value = null;
   matching.value = false;
   materialTarget.value = null;
   filtersOpen.value = false;
