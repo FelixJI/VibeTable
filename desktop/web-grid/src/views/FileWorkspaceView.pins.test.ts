@@ -4,7 +4,8 @@ import { createPinia, setActivePinia } from "pinia";
 import { NModal } from "naive-ui";
 import type { RecordPin, RecordPinPage } from "@/contracts";
 import RecordPinsDialog from "@/components/files/RecordPinsDialog.vue";
-import { useHostBridge } from "@/services/bridgeContext";
+import { createHostBridge } from "@/bridge/hostBridge";
+import { setHostBridgeForTesting, useHostBridge } from "@/services/bridgeContext";
 import { useDocumentWorkspaceStore, type DocumentEntry } from "@/stores/documentWorkspaceStore";
 import FileWorkspaceView from "./FileWorkspaceView.vue";
 
@@ -482,6 +483,51 @@ describe("fixed versions across matching records", () => {
     expect(body().find('[data-testid="record-pins-refresh"]').exists()).toBe(false);
     expect(document.activeElement).toBe(body().get(compare).element);
     expect(request).toHaveBeenCalledTimes(4);
+  });
+
+  it("releases a ready session queued beyond the renderer timeout after returning to the pins", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    let receive!: (event: { readonly data: unknown }) => void;
+    const postMessage = vi.fn();
+    const bridge = createHostBridge({
+      timeoutMs: 30_000,
+      webview: {
+        postMessage,
+        addEventListener: (_, listener) => { receive = listener; },
+        removeEventListener: vi.fn(),
+      },
+    });
+    bridge.start();
+    setHostBridgeForTesting(bridge);
+    try {
+      const { request } = await review(page);
+      request.mockResolvedValueOnce(page);
+      await body().get(compare).trigger("click");
+      await flushPromises();
+      const [start] = postMessage.mock.calls[0]!;
+      expect(start.type).toBe("document.diffRequested");
+      await vi.advanceTimersByTimeAsync(30_100);
+      await body().get(comparison).get('[data-testid="record-pin-return"]').trigger("click");
+      await flushPromises();
+      receive({ data: { type: "document.diffCompleted", requestId: start.requestId, payload: readyDiff(visible.entryHandle) } });
+      await flushPromises();
+      expect(postMessage.mock.calls.map(([message]) => message.type)).toEqual([
+        "document.diffRequested", "document.diffCancelRequested", "document.diffCloseRequested",
+      ]);
+      const [cancel] = postMessage.mock.calls[1]!;
+      const [close] = postMessage.mock.calls[2]!;
+      expect(cancel.payload.operationId).toBe(start.payload.operationId);
+      expect(close.payload).toEqual({ sessionId });
+      receive({ data: { type: "document.diffCancelCompleted", requestId: cancel.requestId,
+        payload: { entryHandle: visible.entryHandle, cancelled: false } } });
+      receive({ data: { type: "document.diffCloseCompleted", requestId: close.requestId, payload: { sessionId } } });
+      await flushPromises();
+      expect(body().find(comparison).exists()).toBe(false);
+    } finally {
+      bridge.stop();
+      setHostBridgeForTesting(null);
+      vi.useRealTimers();
+    }
   });
 
   it("cancels a pending comparison and releases a late session without paging it", async () => {

@@ -234,6 +234,11 @@ describe("HostBridge", () => {
         bridge.request("legacyLayout.reportRequested", {}),
         bridge.request("legacyLayout.exportRequested", {}),
         bridge.request("document.transferRequested", { action: "export", handles: ["a"] }),
+        bridge.request("document.diffRequested", {
+          entryHandle: "entry-1", operationId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+          historicalRevisionId: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+          expectedEffectiveRevisionId: "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+        }),
         bridge.request("settings.readWorkCalendar", {}),
         bridge.request("gridState.get", { table: "orders" }),
         bridge.request("lookup.query", lookupQueryPayload()),
@@ -263,7 +268,7 @@ describe("HostBridge", () => {
       await Promise.resolve();
       expect(vi.getTimerCount()).toBe(0);
       for (const result of await Promise.all(requests)) expect(result).toMatchObject({ name: "AbortError" });
-      expect(retired).toHaveBeenCalledTimes(13);
+      expect(retired).toHaveBeenCalledTimes(14);
       const lookupEnvelope = webview.postMessage.mock.calls
         .map(call => call[0] as BridgeMessage)
         .find(message => message.type === "lookup.query");

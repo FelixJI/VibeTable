@@ -355,6 +355,9 @@ const HOST_OWNED_TERMINAL_STATE_MESSAGES: ReadonlySet<WebMessageType> = new Set(
   "legacyLayout.exportRequested",
   "legacyLayout.reportRequested",
   "pluginPreservation.exportRequested",
+  // A ready comparison owns a session. Let the host's cancellation budget
+  // settle it so even a queued reply can be closed after the view leaves.
+  "document.diffRequested",
   // Blocks on a native folder picker and then streams every page of the
   // comparison; the host reports a retired session as operation.failed.
   "document.diffExportRequested",
@@ -933,7 +936,8 @@ export function createHostBridge(options: HostBridgeOptions = {}): HostBridge {
     // Its host result can arrive long after the clipboard request timeout.
     const fileExport = type === "document.transferRequested" && isPlainObject(payload)
       && "action" in payload && (payload.action === "export" || payload.action === "exportFolders" || payload.action === "exportRevision");
-    const retiresWithWorkspace = fileExport || type === "document.diffExportRequested"
+    const retiresWithWorkspace = fileExport
+      || type === "document.diffRequested" || type === "document.diffExportRequested"
       || type === "document.unlinkedRecordsRequested"
       || type === "document.recordPinsRequested"
       || type === "document.recordSelectionVersionRequested"
