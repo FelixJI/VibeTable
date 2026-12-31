@@ -2037,6 +2037,18 @@
       ]
     },
     {
+      "name": "tableAdmin.verifyCreateRequested",
+      "family": "core",
+      "status": "active",
+      "routerWeb": true,
+      "routerHost": false,
+      "bridgeWeb": true,
+      "bridgeHost": false,
+      "responses": [
+        "database.collectionsChanged"
+      ]
+    },
+    {
       "reference": {
         "source": "product",
         "method": "task.cancel"

@@ -9,6 +9,8 @@ const ui = useUiStore();
 
 defineEmits<{
   submit: [];
+  verify: [];
+  acknowledge: [];
   cancel: [];
 }>();
 </script>
@@ -18,11 +20,20 @@ defineEmits<{
     :show="ui.createModalOpen"
     preset="card"
     class="create-table-modal"
-    :title="t('createTable.title')"
+    :title="admin.creation ? t(`createTable.check.${admin.creation.kind}`) : t('createTable.title')"
     style="width: min(560px, calc(100vw - 32px))"
     @update:show="(value: boolean) => !value && $emit('cancel')"
   >
-    <NForm label-placement="top">
+    <NAlert
+      v-if="admin.creation"
+      :type="admin.creation.state === 'pending' ? 'info' : 'warning'"
+      class="receipt" role="status" data-testid="table-create-receipt"
+    >
+      <strong>{{ admin.creation.name }}</strong>
+      <p>{{ t(`createTable.check.${admin.creation.state}`) }}</p>
+      <span>{{ t("createTable.check.readonly") }}</span>
+    </NAlert>
+    <NForm v-else label-placement="top">
       <NFormItem :label="t('createTable.name')">
         <NInput
           v-model:value="admin.form.name"
@@ -43,9 +54,24 @@ defineEmits<{
     <template #action>
       <NSpace justify="end">
         <NButton size="small" data-testid="create-table-cancel" @click="$emit('cancel')">
-          {{ t("createTable.cancel") }}
+          {{ t(admin.creation ? "common.close" : "createTable.cancel") }}
         </NButton>
         <NButton
+          v-if="admin.creation?.state === 'unverified'" size="small"
+          :disabled="admin.creation.checking" data-testid="table-create-acknowledge"
+          @click="$emit('acknowledge')"
+        >
+          {{ t("createTable.check.acknowledge") }}
+        </NButton>
+        <NButton
+          v-if="admin.creation" size="small" type="primary"
+          :loading="admin.creation.checking" data-testid="table-create-verify"
+          @click="$emit('verify')"
+        >
+          {{ t("createTable.check.verify") }}
+        </NButton>
+        <NButton
+          v-else
           size="small"
           type="primary"
           :disabled="!admin.canSubmit"
@@ -61,6 +87,9 @@ defineEmits<{
 </template>
 
 <style scoped>
+.receipt { overflow-wrap: anywhere; line-height: 1.6; }
+.receipt p { margin: 6px 0; }
+.receipt span { font-size: var(--vt-font-caption); }
 .name-hint { margin: 0 0 12px; color: var(--vt-fg-muted); font-size: var(--vt-font-caption); line-height: 1.6; }
 .next-step {
   margin-top: var(--vt-space-2);

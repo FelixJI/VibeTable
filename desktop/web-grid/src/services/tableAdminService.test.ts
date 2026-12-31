@@ -35,7 +35,7 @@ function bridgeHarness(): {
   // A Map keyed by type would silently mask duplicate subscriptions.
   const handlers = new Map<string, Set<(payload: any) => void>>();
   const notify = vi.fn();
-  const request = vi.fn(async () => ({
+  const request = vi.fn(async (_type: string, _payload: unknown) => ({
     tables: ["tbl_opaque"],
     displayNames: { tbl_opaque: "订单" },
     createdTableId: "tbl_opaque",
@@ -45,6 +45,9 @@ function bridgeHarness(): {
     bridge: {
       notify,
       request,
+      requestWithHandle: (type: string, payload: unknown) => ({
+        requestId: "admin-create-test", sent: true, promise: request(type, payload),
+      }),
       on: vi.fn((type: string, handler: (payload: any) => void) => {
         let set = handlers.get(type);
         if (!set) {
@@ -521,7 +524,7 @@ describe("tableAdminService workspace/session retirement", () => {
   function sessionBridgeHarness(): {
     posted: Array<{ type: string; requestId: string; payload?: unknown }>;
     reply: (requestId: string, payload: unknown) => void;
-    fail: (requestId: string, message: string) => void;
+    fail: (requestId: string, message: string, code?: string) => void;
   } {
     const posted: Array<{ type: string; requestId: string; payload?: unknown }> = [];
     let listener: ((event: { data: unknown }) => void) | null = null;
@@ -541,8 +544,8 @@ describe("tableAdminService workspace/session retirement", () => {
       reply: (requestId, payload) => listener?.({
         data: { type: "database.collectionsChanged", requestId, payload },
       }),
-      fail: (requestId, message) => listener?.({
-        data: { type: "operation.failed", requestId, payload: { message, code: "X" } },
+      fail: (requestId, message, code = "X") => listener?.({
+        data: { type: "operation.failed", requestId, payload: { message, code } },
       }),
     };
   }
@@ -585,6 +588,203 @@ describe("tableAdminService workspace/session retirement", () => {
     setActivePinia(createPinia());
   });
   afterEach(() => setHostBridgeForTesting(null));
+
+  it.each(["create", "duplicate"] as const)(
+    "keeps an uncertain %s across dismiss, then verifies once without a second write or navigation",
+    async kind => {
+      const h = sessionBridgeHarness();
+      openSessionA();
+      const created = vi.fn();
+      const service = useTableAdminService();
+      service.init(created);
+      const admin = useTableAdminStore();
+      const workspace = useWorkspaceStore();
+      workspace.setCollections([{ collection: "src", metadata: {} }], { src: "原件" });
+      if (kind === "create") {
+        admin.openCreate();
+        admin.form.name = "订单";
+      }
+      const sent = kind === "create" ? service.createTable() : service.duplicateTable("src", "订单");
+      const write = h.posted[0]!;
+      h.fail(write.requestId, "目录刷新失败", "SCHEMA_APPLY_FAILED");
+      await Promise.allSettled([sent]);
+      admin.close();
+      admin.openCreate();
+      admin.form.name = "订单 2";
+      expect(admin.creation).toMatchObject({ kind, name: "订单", state: "unknown" });
+      expect(admin.canSubmit).toBe(false);
+      await service.createTable();
+      await service.duplicateTable("src", "订单 2");
+      expect(h.posted).toHaveLength(1);
+      const check = service.verifyCreation();
+      const again = service.verifyCreation();
+      expect(h.posted).toHaveLength(2);
+      expect(h.posted[1]).toMatchObject({
+        type: "tableAdmin.verifyCreateRequested", payload: { createRequestId: write.requestId },
+      });
+      h.reply(h.posted[1]!.requestId, {
+        tables: ["src", "added"], displayNames: { src: "原件", added: "订单" }, createdTableId: "added",
+      });
+      await Promise.all([check, again]);
+      expect(admin.creation).toBeNull();
+      expect(workspace.collections.map(t => t.collection)).toEqual(["src", "added"]);
+      expect(created).not.toHaveBeenCalled();
+      expect(h.posted).toHaveLength(2);
+    },
+  );
+
+  it("never infers creation from a name, a missing result or a pre-existing id", async () => {
+    const h = sessionBridgeHarness();
+    openSessionA();
+    const service = useTableAdminService();
+    const admin = useTableAdminStore();
+    const workspace = useWorkspaceStore();
+    workspace.setCollections([{ collection: "src", metadata: {} }], { src: "原表" });
+    admin.openCreate();
+    admin.form.name = "新表";
+    const write = service.createTable();
+    h.reply(h.posted[0]!.requestId, { tables: ["src"], displayNames: { src: "原表" } });
+    await write;
+    const lookup = service.verifyCreation();
+    h.reply(h.posted[1]!.requestId, { tables: ["other"], displayNames: { other: "新表" } });
+    await lookup;
+    expect(admin.creation?.state).toBe("unverified");
+    expect(workspace.displayNames.other).toBe("新表");
+    const next = service.verifyCreation();
+    h.reply(h.posted[2]!.requestId, {
+      tables: ["src"], displayNames: { src: "新表" }, createdTableId: "src",
+    });
+    await next;
+    expect(admin.creation?.state).toBe("unverified");
+    expect(admin.canSubmit).toBe(false);
+  });
+
+  it("retains the request while pending or unavailable and only allows dismissal after a fresh read", async () => {
+    const h = sessionBridgeHarness();
+    openSessionA();
+    const service = useTableAdminService();
+    const admin = useTableAdminStore();
+    const write = service.duplicateTable("src", "副本");
+    const pending = service.verifyCreation();
+    h.fail(h.posted[1]!.requestId, "仍在处理", "TABLE_CREATE_PENDING");
+    await pending;
+    expect(admin.creation?.state).toBe("pending");
+    h.fail(h.posted[0]!.requestId, "核实建表结果", "TABLE_CREATE_UNCONFIRMED");
+    await expect(write).rejects.toThrow("核实建表结果");
+    const failed = service.verifyCreation();
+    h.fail(h.posted[2]!.requestId, "暂不可用", "TABLE_CATALOG_UNAVAILABLE");
+    await failed;
+    admin.acknowledgeCreation();
+    expect(admin.creation).toMatchObject({ state: "unavailable", checking: false });
+    const retry = service.verifyCreation();
+    h.reply(h.posted[3]!.requestId, { tables: ["src"], displayNames: { src: "原表" } });
+    await retry;
+    expect(admin.creation?.state).toBe("unverified");
+    admin.acknowledgeCreation();
+    expect(admin.creation).toBeNull();
+    expect(h.posted.filter(r => r.type === "tableAdmin.duplicateRequested")).toHaveLength(1);
+  });
+
+  it("retires the original reply after a cancelled switch even if the same session resumes", async () => {
+    const h = sessionBridgeHarness();
+    openSessionA();
+    const service = useTableAdminService();
+    const admin = useTableAdminStore();
+    const write = service.duplicateTable("src", "副本");
+    expect(useWorkspaceSessionStore().beginSwitch(workspaceB)).toBe(true);
+    applySession(workspaceA, 1);
+    h.reply(h.posted[0]!.requestId, {
+      tables: ["old"], displayNames: { old: "副本" }, createdTableId: "old",
+    });
+    await expect(write).resolves.toBe(false);
+    expect(admin.creation?.state).toBe("unknown");
+    expect(useWorkspaceStore().collections).toEqual([]);
+  });
+
+  it("ignores a late result after a successful read and does not open the field drawer", async () => {
+    const h = sessionBridgeHarness();
+    openSessionA();
+    const service = useTableAdminService();
+    const admin = useTableAdminStore();
+    const created = vi.fn();
+    service.init(created);
+    admin.openCreate();
+    useUiStore().openCreate();
+    admin.form.name = "订单";
+    const write = service.createTable();
+    const check = service.verifyCreation();
+    h.reply(h.posted[1]!.requestId, {
+      tables: ["new"], displayNames: { new: "订单" }, createdTableId: "new",
+    });
+    await expect(check).resolves.toBe("new");
+    h.reply(h.posted[0]!.requestId, {
+      tables: ["late"], displayNames: { late: "订单" }, createdTableId: "late",
+    });
+    await write;
+    expect(created).not.toHaveBeenCalled();
+    expect(useWorkspaceStore().displayNames).toEqual({ new: "订单" });
+    expect(useUiStore().createModalOpen).toBe(false);
+    expect(admin.phase).toBe("idle");
+  });
+
+  it("lets a new owner check again without applying the disposed owner's result", async () => {
+    const h = sessionBridgeHarness();
+    openSessionA();
+    const service = useTableAdminService();
+    const admin = useTableAdminStore();
+    const write = service.duplicateTable("src", "副本");
+    h.fail(h.posted[0]!.requestId, "超时", "SCHEMA_LIFECYCLE_TIMEOUT");
+    await expect(write).rejects.toThrow("超时");
+    const check = service.verifyCreation();
+    service.dispose();
+    h.reply(h.posted[1]!.requestId, {
+      tables: ["late"], displayNames: { late: "副本" }, createdTableId: "late",
+    });
+    expect(await check).toBeNull();
+    expect(admin.creation?.checking).toBe(false);
+    expect(useWorkspaceStore().collections).toEqual([]);
+    const next = useTableAdminService().verifyCreation();
+    h.reply(h.posted[2]!.requestId, {
+      tables: ["new"], displayNames: { new: "副本" }, createdTableId: "new",
+    });
+    expect(await next).toBe("new");
+  });
+
+  it("never applies a stale verification to a different workspace", async () => {
+    const h = sessionBridgeHarness();
+    openSessionA();
+    const service = useTableAdminService();
+    const admin = useTableAdminStore();
+    admin.openCreate();
+    admin.form.name = "订单";
+    const write = service.createTable();
+    h.fail(h.posted[0]!.requestId, "状态未确认", "SCHEMA_LIFECYCLE_TIMEOUT");
+    await write;
+    const check = service.verifyCreation();
+    applySession(workspaceB, 2);
+    h.reply(h.posted[1]!.requestId, {
+      tables: ["old"], displayNames: { old: "订单" }, createdTableId: "old",
+    });
+    await check;
+    expect(admin.creation).toBeNull();
+    expect(useWorkspaceStore().collections).toEqual([]);
+  });
+
+  it("keeps a definite duplicate-name rejection editable without a verification", async () => {
+    const h = sessionBridgeHarness();
+    openSessionA();
+    const service = useTableAdminService();
+    const admin = useTableAdminStore();
+    admin.openCreate();
+    admin.form.name = "订单";
+    const write = service.createTable();
+    h.fail(h.posted[0]!.requestId, "表名重复", "TABLE_NAME_DUPLICATE");
+    await write;
+    expect(admin.creation).toBeNull();
+    expect(admin.error).toBe("表名重复");
+    admin.form.name = "新订单";
+    expect(admin.canSubmit).toBe(true);
+  });
 
   it("retires an already-resolved create continuation when the session rotates before it resumes", async () => {
     const harness = sessionBridgeHarness();

@@ -157,6 +157,7 @@ const legacyWorkspaceRequests = new Set<string>([
   "table.updateCellRequested", "table.insertRowRequested", "table.deleteRowsRequested",
   "table.previewPasteRequested", "table.applyPasteRequested",
   "history.queryRequested", "history.previewRestoreRequested", "history.applyRestoreRequested",
+  "tableAdmin.verifyCreateRequested",
 ]);
 
 /** Diagnostic emitted when an inbound message is dropped. */

@@ -2218,11 +2218,25 @@ function onOpenTableFromHome(name: string) {
 /** Sidebar: 复制表 —— 单一闭合意图经权威服务复制，前端不做伪复制。 */
 async function onDuplicateTable(collection: string, displayName: string, scope?: import("@/contracts").TableCopyScope): Promise<void> {
   try {
-    await tableAdminService.duplicateTable(collection, displayName, scope);
-    message.success("已复制数据表。");
+    if (await tableAdminService.duplicateTable(collection, displayName, scope)) {
+      message.success("已复制数据表。");
+    }
   } catch (error) {
-    message.error(error instanceof Error ? error.message : "复制数据表失败。");
+    if (admin.creation?.kind === "duplicate") message.warning(t("createTable.check.copyUnknown"));
+    else message.error(error instanceof Error ? error.message : "复制数据表失败。");
   }
+}
+
+async function onVerifyCreation(): Promise<void> {
+  const name = admin.creation?.name;
+  if (name && await tableAdminService.verifyCreation()) {
+    message.success(t("createTable.check.confirmed", { name }));
+  }
+}
+
+function onAcknowledgeCreation(): void {
+  admin.acknowledgeCreation();
+  if (!admin.creation) ui.closeCreate();
 }
 
 const pageTitle = computed(() => {
@@ -3155,6 +3169,8 @@ watch([() => ui.activeView, platformViewsHidden], ([view, hidden], [previous]) =
       @cancel="cancelExportLookupPanel"
     />
     <CreateTableModal
+      @verify="onVerifyCreation"
+      @acknowledge="onAcknowledgeCreation"
       @submit="tableInteractions.dispatch({ type: 'table.create' })"
       @cancel="tableInteractions.dispatch({ type: 'table.cancelCreate' })"
     />

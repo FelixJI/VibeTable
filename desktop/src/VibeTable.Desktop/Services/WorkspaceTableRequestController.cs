@@ -31,6 +31,21 @@ public sealed class WorkspaceTableRequestController
     private readonly TimeProvider _timeProvider;
     private readonly DatabaseOpenTerminalPublisher _terminals;
 
+    // The table UI has one outstanding create or copy. A newer request replaces
+    // this hint. Never use a renderer-supplied table id or a name as proof.
+    private volatile CreationCheck? _latestCreation;
+
+    private sealed class CreationCheck(string requestId, WorkspaceWireScope? scope, string name)
+    {
+        public volatile string? TableId;
+        public volatile bool Finished;
+        public string Name => name;
+
+        public bool Matches(string id, WorkspaceWireScope? current)
+            => id == requestId && current?.WorkspaceId == scope?.WorkspaceId
+                && current?.SessionEpoch == scope?.SessionEpoch;
+    }
+
     public WorkspaceTableRequestController(
         TableWorkspaceService workspace,
         IDatabasePicker picker,
@@ -133,6 +148,7 @@ public sealed class WorkspaceTableRequestController
             "tableAdmin.createRequested" or
             "tableAdmin.createFromDocumentsRequested" or
             "tableAdmin.duplicateRequested" or
+            "tableAdmin.verifyCreateRequested" or
             "tableAdmin.deleteRequested";
 
     internal bool HandlesRequest(string requestType)
@@ -176,6 +192,7 @@ public sealed class WorkspaceTableRequestController
             "history.applyRestoreRequested" => ApplyRestoreAsync(request),
             "tableAdmin.createRequested" or "tableAdmin.createFromDocumentsRequested"
                 or "tableAdmin.duplicateRequested" => CreateTableAsync(request),
+            "tableAdmin.verifyCreateRequested" => VerifyCreationAsync(request),
             "tableAdmin.deleteRequested" => DeleteTableAsync(request),
             _ => RejectUnknownAsync(request),
         };
@@ -741,6 +758,9 @@ public sealed class WorkspaceTableRequestController
             using (linked)
             {
                 Func<Func<bool>, bool>? emitGate = CaptureEpochEmitGate(lease);
+                var check = fromDocuments ? null : new CreationCheck(request.RequestId!, request.Scope, displayName);
+                if (check is not null) _latestCreation = check;
+                bool appliedReply = false;
                 try
                 {
                     using var budget = SchemaLifecycleBudget.Begin(
@@ -765,37 +785,30 @@ public sealed class WorkspaceTableRequestController
                         token => gateway.CreateTableAsync(
                             JsonSerializer.SerializeToElement(intent),
                             token)).ConfigureAwait(false);
+                    appliedReply = true;
                     string? tableId = GetString(applied, "tableId");
                     if (string.IsNullOrWhiteSpace(tableId)
-                        || (fromDocuments && (GetString(applied, "displayName") != displayName
-                            || GetString(applied, "operationId") != operationId)))
+                        || tableId == sourceTableId
+                        || GetString(applied, "displayName") != displayName
+                        || GetString(applied, "operationId") != operationId)
                     {
                         throw new InvalidOperationException("SchemaCore create returned an invalid receipt.");
                     }
+                    if (check is not null) check.TableId = tableId;
                     // #509: the catalog refresh read, the cache commit, and the
                     // response/broadcast enqueue share one exclusive catalog
                     // turn, serialized against every other catalog lifecycle.
                     using TableWorkspaceService.CatalogTurn turn = _workspace.BeginCatalogTurn();
-                    await budget.RunAsync(
-                        SchemaLifecycleStage.Refresh,
-                        token => turn.EnterAsync(token)).ConfigureAwait(false);
-                    TableSummary summary = await budget.RunAsync(
-                        SchemaLifecycleStage.Refresh,
-                        token => LoadCollectionListAsync(token)).ConfigureAwait(false);
-                    budget.Complete(SchemaLifecycleStage.Refresh);
-                    if (fromDocuments && (!summary.Tables.Contains(tableId, StringComparer.Ordinal)
-                        || !summary.DisplayNames.TryGetValue(tableId, out string? catalogName)
-                        || catalogName != displayName))
-                    {
-                        throw new InvalidOperationException("The refreshed catalog does not confirm the created document table.");
-                    }
+                    TableSummary summary = await ReadCreationCatalogAsync(budget, turn).ConfigureAwait(false);
+                    if (!ConfirmsCreation(summary, tableId, displayName))
+                        throw new InvalidOperationException("The refreshed catalog does not confirm the created table.");
                     PublishCollectionList(
                         request.RequestId,
                         summary,
                         createdTableId: tableId,
                         emitGate: emitGate);
                 }
-                catch (RpcRemoteException exception) when (IsProductError(exception, "schema.table.duplicate_unsupported"))
+                catch (RpcRemoteException exception) when (!appliedReply && IsProductError(exception, "schema.table.duplicate_unsupported"))
                 {
                     PostGuardedLifecycleFailure(
                         request,
@@ -803,7 +816,7 @@ public sealed class WorkspaceTableRequestController
                         "TABLE_DUPLICATE_UNSUPPORTED",
                         emitGate);
                 }
-                catch (RpcRemoteException exception) when (IsProductError(exception, "schema.table.document_source_changed"))
+                catch (RpcRemoteException exception) when (!appliedReply && IsProductError(exception, "schema.table.document_source_changed"))
                 {
                     PostGuardedLifecycleFailure(
                         request,
@@ -811,7 +824,7 @@ public sealed class WorkspaceTableRequestController
                         "TABLE_DOCUMENT_SOURCE_CHANGED",
                         emitGate);
                 }
-                catch (RpcRemoteException exception) when (IsProductError(exception, "schema.table.document_pin_unavailable"))
+                catch (RpcRemoteException exception) when (!appliedReply && IsProductError(exception, "schema.table.document_pin_unavailable"))
                 {
                     PostGuardedLifecycleFailure(
                         request,
@@ -819,7 +832,7 @@ public sealed class WorkspaceTableRequestController
                         "TABLE_DOCUMENT_PIN_UNAVAILABLE",
                         emitGate);
                 }
-                catch (RpcRemoteException exception) when (IsProductError(exception, "schema.table.display_name_duplicate"))
+                catch (RpcRemoteException exception) when (!appliedReply && IsProductError(exception, "schema.table.display_name_duplicate"))
                 {
                     TraceFailure("table.create", "TABLE_NAME_DUPLICATE");
                     PostGuardedLifecycleFailure(
@@ -848,12 +861,17 @@ public sealed class WorkspaceTableRequestController
                 }
                 catch (Exception)
                 {
-                    TraceFailure("table.create", "TABLE_CREATE_FAILED");
+                    string code = !fromDocuments && appliedReply ? "TABLE_CREATE_UNCONFIRMED" : "SCHEMA_APPLY_FAILED";
+                    TraceFailure("table.create", code);
                     PostGuardedLifecycleFailure(
                         request,
-                        duplicate ? "复制数据表失败。" : "创建数据表失败。",
-                        "SCHEMA_APPLY_FAILED",
+                        fromDocuments ? "创建数据表失败。" : "尚未确认建表结果，请先核实，避免重复创建。",
+                        code,
                         emitGate);
+                }
+                finally
+                {
+                    if (check is not null) check.Finished = true;
                 }
             }
         }
@@ -884,6 +902,62 @@ public sealed class WorkspaceTableRequestController
             }
         }
         return true;
+    }
+
+    private static bool ConfirmsCreation(TableSummary summary, string tableId, string displayName)
+        => summary.Tables.Contains(tableId, StringComparer.Ordinal)
+            && summary.DisplayNames.TryGetValue(tableId, out string? catalogName)
+            && catalogName == displayName;
+
+    private async Task<TableSummary> ReadCreationCatalogAsync(
+        SchemaLifecycleBudget budget, TableWorkspaceService.CatalogTurn turn)
+    {
+        await budget.RunAsync(SchemaLifecycleStage.Refresh,
+            token => turn.EnterAsync(token)).ConfigureAwait(false);
+        TableSummary summary = await budget.RunAsync(SchemaLifecycleStage.Refresh,
+            LoadCollectionListAsync).ConfigureAwait(false);
+        budget.Complete(SchemaLifecycleStage.Refresh);
+        return summary;
+    }
+
+    private async Task VerifyCreationAsync(RoutedWebRequest request)
+    {
+        if (!RequireTableAdminCorrelation(request, "table.verifyCreate")) return;
+        string? original = GetString(request.Payload, "createRequestId");
+        if (string.IsNullOrWhiteSpace(original) || !HasExactProperties(request.Payload, "createRequestId"))
+        {
+            Reject(request, "缺少待核实的建表请求。");
+            return;
+        }
+        using WorkspaceRequestEpochLease? lease = CaptureTableAdminEpoch(request);
+        if (_sessionEnvelopeFilter is not null && lease is null) return;
+        var emitGate = CaptureEpochEmitGate(lease);
+        var check = _latestCreation;
+        if (check is not null && !check.Matches(original, request.Scope)) check = null;
+        if (check is { Finished: false })
+        {
+            PostGuardedLifecycleFailure(request, "建表仍在处理中，请稍后核实。", "TABLE_CREATE_PENDING", emitGate);
+            return;
+        }
+        CancellationToken token = LinkLifecycleToken(lease, out IDisposable linked);
+        using (linked)
+        {
+            try
+            {
+                using var budget = SchemaLifecycleBudget.Begin(_schemaLifecycleTimeout, token, _timeProvider);
+                using var turn = _workspace.BeginCatalogTurn();
+                TableSummary summary = await ReadCreationCatalogAsync(budget, turn).ConfigureAwait(false);
+                string? confirmed = check?.TableId is { } id && ConfirmsCreation(summary, id, check.Name)
+                    ? id : null;
+                PublishCollectionList(request.RequestId, summary, createdTableId: confirmed, emitGate: emitGate);
+            }
+            catch (Exception)
+            {
+                TraceFailure("table.verifyCreate", "TABLE_CATALOG_UNAVAILABLE");
+                PostGuardedLifecycleFailure(request, "暂时无法读取数据表目录，请稍后核实。",
+                    "TABLE_CATALOG_UNAVAILABLE", emitGate);
+            }
+        }
     }
 
     private static bool HasExactProperties(JsonElement element, params string[] names)

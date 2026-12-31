@@ -11075,6 +11075,54 @@ describe("WorkspaceView", () => {
   });
 
   describe("table catalog convergence (#509)", () => {
+    it("restores the check after dismissal and refreshes the sidebar without resubmitting or navigating", async () => {
+      const { bridge, posted, emit } = makeRecordingBridge();
+      setHostBridgeForTesting(bridge);
+      const workspace = useWorkspaceStore();
+      workspace.setOpened([{ collection: "orders", metadata: {} }], { orders: "订单" });
+      useUiStore().navigate("tables");
+      mountView();
+      await flushPromises();
+      const button = (id: string) => document.body.querySelector<HTMLElement>(`[data-testid='${id}']`)!;
+      button("sidebar-new-table").click();
+      await flushPromises();
+      useTableAdminStore().form.name = "合同";
+      await flushPromises();
+      button("create-table-submit").click();
+      await flushPromises();
+      const write = posted.find(item => item.type === "tableAdmin.createRequested")!;
+      emit({
+        type: "operation.failed", requestId: write.requestId,
+        payload: { code: "TABLE_CREATE_UNCONFIRMED", message: "请先核实" },
+      });
+      await flushPromises();
+      expect(button("table-create-receipt").textContent).toContain("合同");
+      expect(button("create-table-submit")).toBeNull();
+      button("create-table-cancel").click();
+      await flushPromises();
+      expect(useUiStore().createModalOpen).toBe(false);
+      const current = workspace.currentTable;
+      button("sidebar-verify-table").click();
+      await flushPromises();
+      button("table-create-verify").click();
+      await flushPromises();
+      const read = posted.find(item => item.type === "tableAdmin.verifyCreateRequested")!;
+      expect(read.payload).toEqual({ createRequestId: write.requestId });
+      emit({
+        type: "database.collectionsChanged", requestId: read.requestId,
+        payload: {
+          tables: ["orders", "contracts"], displayNames: { orders: "订单", contracts: "合同" },
+          createdTableId: "contracts",
+        },
+      });
+      await flushPromises();
+      expect(button("sidebar-table-list").textContent).toContain("合同");
+      expect(button("sidebar-verify-table")).toBeNull();
+      expect(useUiStore().createModalOpen).toBe(false);
+      expect(workspace.currentTable).toBe(current);
+      expect(posted.filter(item => item.type === "tableAdmin.createRequested")).toHaveLength(1);
+    });
+
     it("creates, selects, and opens field settings from the correlated response before any broadcast", async () => {
       const { bridge, posted, emit } = makeRecordingBridge();
       setHostBridgeForTesting(bridge);
