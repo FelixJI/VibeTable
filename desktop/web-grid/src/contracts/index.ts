@@ -852,6 +852,17 @@ export interface TableAdminFieldInput {
 export interface TableAdminCreatePayload {
   readonly displayName: string;
 }
+export interface DocumentTablePayload extends TableAdminCreatePayload {
+  readonly documentSource: {
+    readonly language: "zh-CN" | "en-US";
+    readonly items: readonly {
+      readonly documentId: string;
+      readonly expectedRevisionId: string;
+      readonly expectedPath: string;
+      readonly versionLabel: string;
+    }[];
+  };
+}
 export interface TableAdminDeletePayload {
   readonly collection: string;
 }
@@ -1643,6 +1654,7 @@ export type WebMessageType =
   | "document.relinkRequested"
   // Table-admin requests.
   | "tableAdmin.createRequested"
+  | "tableAdmin.createFromDocumentsRequested"
   | "tableAdmin.duplicateRequested"
   | "tableAdmin.deleteRequested"
   | "plugin.catalog.list"
@@ -2378,6 +2390,7 @@ export interface WebPayloadMap {
   "document.relinkRequested": DocumentOpaqueHandlePayload;
   // Table-admin requests.
   "tableAdmin.createRequested": TableAdminCreatePayload;
+  "tableAdmin.createFromDocumentsRequested": DocumentTablePayload;
   "tableAdmin.duplicateRequested": TableAdminDuplicatePayload;
   "tableAdmin.deleteRequested": TableAdminDeletePayload;
   "plugin.catalog.list": { readonly projectKey: string };

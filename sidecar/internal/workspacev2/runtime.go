@@ -483,6 +483,22 @@ func (runtime *Runtime) DocumentMatchFiles(ctx context.Context) ([]filehistory.F
 	return runtime.history.SnapshotSummaries(ctx, filehistory.MaxRootDocuments)
 }
 
+// InspectLedgerDocument resolves identities in the current workspace while
+// the caller holds the same write gate as file history changes.
+func (runtime *Runtime) InspectLedgerDocument(ctx context.Context, id string) (filehistory.FileDocumentSummary, error) {
+	if err := ctx.Err(); err != nil {
+		return filehistory.FileDocumentSummary{}, err
+	}
+	doc, err := runtime.history.Inspect(id)
+	if err != nil {
+		return filehistory.FileDocumentSummary{}, err
+	}
+	if doc.WorkspaceID != runtime.manifest.WorkspaceID {
+		return filehistory.FileDocumentSummary{}, filehistory.ErrDocumentNotFound
+	}
+	return doc.Summary()
+}
+
 // ValidateDocumentLink binds link writes to this workspace inside the
 // serialized business-write gate, before the PocketBase transaction commits.
 func (runtime *Runtime) ValidateDocumentLink(ctx context.Context, documentID string, revisionID *string, unchangedPin bool) error {

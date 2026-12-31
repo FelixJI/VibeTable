@@ -172,7 +172,7 @@ export function useContentModelService() {
       }
       return resolved;
     },
-    async listRevisions(document: DocumentBridgeEntry): Promise<readonly FileRevisionV2[]> {
+    async listRevisions(document: DocumentBridgeEntry | DocumentEntry): Promise<readonly FileRevisionV2[]> {
       const { documentId, effectiveRevisionId } = document;
       // Use the session-bound port (capabilities, wire and parsed tree), not a raw bridge request.
       const tree = await requestWorkspaceV2UiAction({ method: "fileHistory.readTree", params: { documentId } });

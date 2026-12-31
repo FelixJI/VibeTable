@@ -24,6 +24,7 @@ import (
 	"github.com/vibetable/vibetable/sidecar/internal/queryschema"
 	"github.com/vibetable/vibetable/sidecar/internal/realtime"
 	v2 "github.com/vibetable/vibetable/sidecar/internal/schema/v2"
+	"github.com/vibetable/vibetable/sidecar/internal/schemaapi"
 	"github.com/vibetable/vibetable/sidecar/internal/workspacev2"
 )
 
@@ -108,8 +109,16 @@ func newContentRuntimeFixtureWithPublisher(t *testing.T, publish func(*realtime.
 	registrations := recordDocumentLinkRegistrations(
 		service, f.runtime.CoordinateBusinessWrite, func() error { return publish(hub) }, slog.Default(),
 	)
+	domain := newSchemaFieldDomain(f.pb, nil, slog.Default(), nil)
+	domain.gates = []businessWriteGate{f.runtime.CoordinateBusinessWrite, f.runtime.CoordinateIdempotentBusinessWrite}
+	domain.bindDocumentTables(service, f.runtime.InspectLedgerDocument, func() error { return publish(hub) })
+	for _, r := range schemaFieldChangeRegistrations(domain, schemaapi.New(f.pb)) {
+		if r.Method == "schema.table.create" {
+			registrations = append(registrations, r)
+		}
+	}
 	for _, descriptor := range productcapabilities.CurrentOwnerRPCDescriptors(productcapabilities.GoSidecar) {
-		if strings.HasPrefix(descriptor.Method, "recordDocumentLink.") {
+		if descriptor.Method == "schema.table.create" || strings.HasPrefix(descriptor.Method, "recordDocumentLink.") {
 			continue
 		}
 		// Supply both real gates so selecting the background shortcut reproduces production's bug.

@@ -215,6 +215,7 @@ async function moveTab(event: KeyboardEvent, currentTab: InspectorTab): Promise<
     <DocumentReferences v-if="referencesExpanded && workspaceScope && referenceDocumentId" ref="referenceList"
       :key="workspaceScope" :entry="entry" :revision-tree="revisionTree" :workspace-scope="workspaceScope"
       :document-id="referenceDocumentId" :reference-page="referencesPage" :pending="referencePending"
+      :preview="effectiveTab === 'preview'"
       @reference-settled="emit('referenceSettled', $event)"
       @locate-record="(tableId, recordId, anchor) => emit('locateRecord', tableId, recordId, anchor)" />
 

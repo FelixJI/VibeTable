@@ -2822,6 +2822,8 @@ watch([() => ui.activeView, platformViewsHidden], ([view, hidden], [previous]) =
           @locate-source-file="locateSourceFile"
           :workspace-scope="recordLinkScope"
           @locate-record="locateDocumentReference"
+          :create-from-documents="tableAdminService.createFromDocuments"
+          @open-ledger="onSelect"
           @locate-unlinked="locateUnlinked"
           @choose-record="chooseRecordForFile"
           @locate-material="locateMaterial"

@@ -1,5 +1,6 @@
-import { computed, reactive, ref } from "vue";
+import { computed, reactive, ref, watch } from "vue";
 import { defineStore } from "pinia";
+import { useWorkspaceSessionStore } from "./workspaceSessionStore";
 import { validateTableName } from "@/services/tableAdminValidation";
 
 export type TableAdminPhase =
@@ -19,6 +20,23 @@ export const useTableAdminStore = defineStore("tableAdmin", () => {
   const pendingDelete = ref<string | null>(null);
   const error = ref<string | null>(null);
   const form = reactive({ name: "" });
+
+  // A document table can commit before the catalog reply reaches Files.
+  // A switch may cancel the host lease even if the same session resumes.
+  const session = useWorkspaceSessionStore();
+  const ledgerSubmission = ref<
+    | { state: "pending" | "unknown"; name: string }
+    | { state: "created"; name: string; tableId: string }
+    | null
+  >(null);
+  watch([() => session.activeWorkspaceId, () => session.sessionEpoch], () => {
+    ledgerSubmission.value = null;
+  }, { flush: "sync" });
+  watch(() => session.isTransitioning, transitioning => {
+    const current = ledgerSubmission.value;
+    // Keep the same submission so a correlated late reply can still settle it.
+    if (transitioning && current?.state === "pending") current.state = "unknown";
+  }, { flush: "sync" });
 
   const canSubmit = computed(() =>
     (phase.value === "creating" || phase.value === "failed")
@@ -62,6 +80,7 @@ export const useTableAdminStore = defineStore("tableAdmin", () => {
   return {
     phase,
     pendingDelete,
+    ledgerSubmission,
     error,
     form,
     canSubmit,

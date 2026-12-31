@@ -337,6 +337,7 @@ const WORKSPACE_BOOTSTRAP_METHODS = new Set([
 ]);
 const HOST_OWNED_SCHEMA_LIFECYCLE_MESSAGES: ReadonlySet<WebMessageType> = new Set([
   "tableAdmin.createRequested",
+  "tableAdmin.createFromDocumentsRequested",
   "tableAdmin.duplicateRequested",
   "tableAdmin.deleteRequested",
 ]);

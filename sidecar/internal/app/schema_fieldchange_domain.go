@@ -7,6 +7,7 @@ import (
 
 	"github.com/pocketbase/pocketbase/core"
 	"github.com/vibetable/vibetable/sidecar/internal/fieldchange"
+	"github.com/vibetable/vibetable/sidecar/internal/metadata"
 	v2 "github.com/vibetable/vibetable/sidecar/internal/schema/v2"
 	"github.com/vibetable/vibetable/sidecar/internal/schemaapi"
 	"github.com/vibetable/vibetable/sidecar/internal/schemacore"
@@ -17,13 +18,31 @@ import (
 // A new transport must not create its own planner, plan store or executor.
 type schemaFieldChangeDomain struct {
 	fieldSettingsDescribeDomain
-	core            *schemacore.Core
-	tables          *schemacore.TableLifecycle
-	catalog         *fieldchange.Catalog
-	migration       *fieldchange.MigrationService
-	logger          *slog.Logger
-	executorOptions []fieldchange.ExecutorOption
-	gates           []businessWriteGate
+	core                *schemacore.Core
+	tables              *schemacore.TableLifecycle
+	catalog             *fieldchange.Catalog
+	migration           *fieldchange.MigrationService
+	logger              *slog.Logger
+	executorOptions     []fieldchange.ExecutorOption
+	gates               []businessWriteGate
+	createDocumentTable func(context.Context, v2.TableCreateIntent, metadata.DocumentTableSource) (v2.TableCreateReceipt, error)
+}
+
+func (d *schemaFieldChangeDomain) bindDocumentTables(service *metadata.ContentService, lookup metadata.DocumentLookup, publish func() error) {
+	d.createDocumentTable = func(ctx context.Context, intent v2.TableCreateIntent, source metadata.DocumentTableSource) (v2.TableCreateReceipt, error) {
+		var receipt v2.TableCreateReceipt
+		err := runBusinessWrite(ctx, d.gates, "schema.table.create", intent.OperationID, func(call context.Context) error {
+			var err error
+			receipt, err = service.CreateDocumentTable(call, intent, source, lookup)
+			return err
+		})
+		if err == nil {
+			if publishErr := publish(); publishErr != nil {
+				d.logger.Error("document table outbox delivery deferred", "errorCode", "realtime.storage_failed")
+			}
+		}
+		return receipt, err
+	}
 }
 
 func (d schemaFieldChangeDomain) CreateTable(ctx context.Context, intent v2.TableCreateIntent) (v2.TableCreateReceipt, error) {

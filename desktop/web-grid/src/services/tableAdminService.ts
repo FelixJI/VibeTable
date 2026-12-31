@@ -4,7 +4,15 @@ import { useWorkspaceStore } from "@/stores/workspaceStore";
 import { useUiStore } from "@/stores/uiStore";
 import { useWorkspaceSessionStore } from "@/stores/workspaceSessionStore";
 import { collectionsFromChanged } from "./collectionsProjection";
-import type { CollectionsChangedPayload, TableCopyScope } from "@/contracts";
+import type { CollectionsChangedPayload, DocumentTablePayload, TableCopyScope } from "@/contracts";
+
+function confirmedTableId(
+  changed: CollectionsChangedPayload, existing: ReadonlySet<string>, displayName: string,
+): string | null {
+  const id = changed.createdTableId;
+  return id && !existing.has(id) && changed.tables.includes(id) && changed.displayNames[id] === displayName
+    ? id : null;
+}
 
 /**
  * tableAdminService wires `tableAdminStore` to the host bridge:
@@ -18,14 +26,15 @@ import type { CollectionsChangedPayload, TableCopyScope } from "@/contracts";
  * `database.collectionsChanged`: the workspace service owns those broadcasts,
  * and the admin store keeps only the form/submission state it needs.
  *
- * Table creation carries only a display-name intent. The host assigns the
- * opaque table identity and creates an empty base table; the unified Schema
- * v2 field-settings drawer owns every subsequent field definition.
+ * The host assigns table identities. Ordinary creates start with an empty
+ * schema. Document selections and duplicates create a populated table in a
+ * single request, so file lists never send individual row mutations.
  */
 export function useTableAdminService(): {
   init: (onTableCreated?: (tableId: string) => void | Promise<void>) => void;
   dispose: () => void;
   createTable: () => Promise<void>;
+  createFromDocuments: (payload: DocumentTablePayload) => Promise<string | null>;
   deleteTable: (name: string) => Promise<void>;
   duplicateTable: (collection: string, displayName: string, scope?: TableCopyScope) => Promise<void>;
   openAdmin: () => void;
@@ -106,11 +115,8 @@ export function useTableAdminService(): {
       }) as CollectionsChangedPayload;
       if (sequence !== operationSequence || store.phase !== "submitting" || !sessionIsCurrent()) return;
       applyCatalog(changed);
-      const createdTableId = changed.createdTableId;
-      if (!createdTableId
-        || existingIds.has(createdTableId)
-        || !changed.tables.includes(createdTableId)
-        || changed.displayNames[createdTableId] !== displayName) {
+      const createdTableId = confirmedTableId(changed, existingIds, displayName);
+      if (!createdTableId) {
         throw new Error("主机未返回新建数据表的权威标识。");
       }
       store.succeed();
@@ -121,6 +127,20 @@ export function useTableAdminService(): {
       const mapped = error as Error & { readonly path?: string };
       store.fail(mapped.message || "创建数据表失败。");
     }
+  }
+
+  async function createFromDocuments(payload: DocumentTablePayload): Promise<string | null> {
+    if (disposed || !session.writable || !session.activeWorkspaceId || session.isTransitioning
+      || store.phase === "deleting" || store.phase === "submitting") return null;
+    const sequence = ++operationSequence;
+    const sessionIsCurrent = ownsSession();
+    const existing = new Set(workspace.collections.map(item => item.collection));
+    const changed = await bridge.request("tableAdmin.createFromDocumentsRequested", payload) as CollectionsChangedPayload;
+    if (sequence !== operationSequence || !sessionIsCurrent()) return null;
+    const id = confirmedTableId(changed, existing, payload.displayName);
+    if (!id) return null;
+    applyCatalog(changed);
+    return id;
   }
 
   async function deleteTable(name: string): Promise<void> {
@@ -172,11 +192,7 @@ export function useTableAdminService(): {
         copyViews: scope.copyViews,
       }) as CollectionsChangedPayload;
       if (sequence !== operationSequence || !sessionIsCurrent()) return;
-      const createdTableId = changed.createdTableId;
-      if (!createdTableId
-        || existingIds.has(createdTableId)
-        || !changed.tables.includes(createdTableId)
-        || changed.displayNames[createdTableId] !== displayName.trim()) {
+      if (!confirmedTableId(changed, existingIds, displayName.trim())) {
         throw new Error("主机未返回复制数据表的权威标识。");
       }
       applyCatalog(changed);
@@ -196,5 +212,5 @@ export function useTableAdminService(): {
     });
   }
 
-  return { init, dispose, createTable, deleteTable, duplicateTable, openAdmin };
+  return { init, dispose, createTable, createFromDocuments, deleteTable, duplicateTable, openAdmin };
 }

@@ -1989,6 +1989,18 @@
       "bridgeHost": true
     },
     {
+      "name": "tableAdmin.createFromDocumentsRequested",
+      "family": "core",
+      "status": "active",
+      "routerWeb": true,
+      "routerHost": false,
+      "bridgeWeb": true,
+      "bridgeHost": false,
+      "responses": [
+        "database.collectionsChanged"
+      ]
+    },
+    {
       "name": "tableAdmin.createRequested",
       "family": "core",
       "status": "active",
