@@ -2486,6 +2486,12 @@ watch([() => ui.activeView, platformViewsHidden], ([view, hidden], [previous]) =
             @duplicate="onDuplicateTable"
           />
           <main class="main">
+            <div v-if="admin.creation" class="table-creation-strip">
+              <span :title="admin.creation.name">{{ admin.creation.name }}</span>
+              <NButton size="small" data-testid="table-verify-narrow" @click="onNewTable">
+                {{ t(`createTable.check.${admin.creation.kind}`) }}
+              </NButton>
+            </div>
             <div v-if="fileLink" class="reference-actions file-link" data-testid="file-record-choice">
               <strong :title="fileLink.label">{{ fileLink.label }}</strong>
               <span>{{ t("recordLinks.chooseRow") }}</span>
@@ -3531,7 +3537,7 @@ watch([() => ui.activeView, platformViewsHidden], ([view, hidden], [previous]) =
 .table-view-tools > :deep(.view-controls) { flex: 1 1 auto; min-width: 0; flex-wrap: wrap; }
 .imports-page { display: flex; min-width: 0; flex-direction: column; }
 .imports-page > :deep(.import-management) { flex: 1 1 auto; min-height: 0; }
-.imports-context-strip {
+.imports-context-strip, .table-creation-strip {
   display: flex;
   flex: 0 0 auto;
   align-items: center;
@@ -3544,7 +3550,7 @@ watch([() => ui.activeView, platformViewsHidden], ([view, hidden], [previous]) =
   color: var(--vt-fg);
   font-size: var(--vt-font-caption);
 }
-.imports-context-strip > span {
+.imports-context-strip > span, .table-creation-strip > span {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -3580,7 +3586,9 @@ watch([() => ui.activeView, platformViewsHidden], ([view, hidden], [previous]) =
 }
 .density-compact :deep(.sidebar .table-row) { min-height: 30px; }
 .density-compact :deep(.toolbar) { min-height: 36px; }
+.table-creation-strip { display: none; }
 @media (max-width: 899px) {
   .tables-view :deep(.sidebar) { display: none; }
+  .table-creation-strip { display: flex; }
 }
 </style>
