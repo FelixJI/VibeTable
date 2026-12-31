@@ -474,6 +474,7 @@ public sealed class FakeTableRpcGateway : ITableRpcGateway
 
     /// <summary>When set, the next PreviewPaste call returns this plan.</summary>
     public PastePlan? NextPreviewPasteResult { get; set; }
+    public Exception? NextPreviewPasteException { get; set; }
 
     /// <summary>When set, the next ApplyPaste call returns this result.</summary>
     public ApplyPasteResult? NextApplyPasteResult { get; set; }
@@ -486,6 +487,11 @@ public sealed class FakeTableRpcGateway : ITableRpcGateway
         CancellationToken token)
     {
         PreviewPasteCalls.Add(collection);
+        if (NextPreviewPasteException is { } exception)
+        {
+            NextPreviewPasteException = null;
+            return Task.FromException<PastePlan>(exception);
+        }
         return Task.FromResult(NextPreviewPasteResult ?? new PastePlan(
             Collection: collection,
             SchemaRevision: schemaRevision,

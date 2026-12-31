@@ -700,6 +700,40 @@ public sealed class WorkspaceTableRequestControllerTests
     }
 
     [TestMethod]
+    [DataRow("mutation.body.limit", "MESSAGE_TOO_LARGE")]
+    [DataRow("mutation.schema_revision_conflict", "PASTE_PREVIEW_FAILED")]
+    public async Task PastePreview_DistinguishesOversizedMutations(string productCode, string expected)
+    {
+        var gateway = new FakeTableRpcGateway
+        {
+            NextPreviewPasteException = new RpcRemoteException(-32150, "Product data error",
+                JsonSerializer.SerializeToElement(new { kind = "product_data_error", code = productCode })),
+        };
+        var sink = new FakeWebReplySink();
+        var controller = new WorkspaceTableRequestController(
+            new TableWorkspaceService(gateway), new FakeDatabasePicker(null), sink,
+            () => null, NoDatabaseOpenRoute.Instance);
+        JsonElement payload = JsonElement.Parse("""
+            {
+              "collection":"orders","schemaRevision":"schema-1",
+              "selection":{"dataRevision":1,"rowKeys":["r1"]},
+              "startCell":{"rowKey":"r1","column":"name"},
+              "cells":[[{"rowIndex":0,"columnIndex":0,"column":"name","rawValue":"Alice"}]]
+            }
+            """);
+
+        await controller.DispatchAsync(new RoutedWebRequest(
+            "table.previewPasteRequested", "preview-limit", payload, ""));
+
+        Assert.HasCount(1, gateway.PreviewPasteCalls);
+        Assert.HasCount(0, gateway.ApplyPasteCalls);
+        var failure = sink.Replies.Single();
+        Assert.AreEqual("operation.failed", failure.Type);
+        Assert.AreEqual("preview-limit", failure.RequestId);
+        Assert.AreEqual(expected, JsonSerializer.SerializeToElement(failure.Payload).GetProperty("code").GetString());
+    }
+
+    [TestMethod]
     public async Task PastePreview_PreservesRequestIdentityAndLegacyNotificationCompatibility()
     {
         foreach (string? requestId in new string?[] { "preview-1", null })

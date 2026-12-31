@@ -495,6 +495,10 @@ public sealed class WorkspaceTableRequestController
                 CancellationToken.None).ConfigureAwait(false);
             _reply.PostResponse("table.pastePreviewReady", request.RequestId, plan);
         }
+        catch (RpcRemoteException exception) when (IsProductError(exception, "mutation.body.limit"))
+        {
+            _reply.PostOperationFailed(request.RequestId, exception.Message, "MESSAGE_TOO_LARGE");
+        }
         catch (Exception exception)
         {
             _reply.PostOperationFailed(
