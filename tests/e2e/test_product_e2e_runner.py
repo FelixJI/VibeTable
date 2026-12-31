@@ -4245,6 +4245,8 @@ def test_s11_only_allows_native_rejection_in_controlled_ci(monkeypatch: pytest.M
         ("unlink", "pickup-expired"),
         ("foreground", "foreground-expired"),
         ("uia", "uia-timeout"),
+        ("uia-no-marker", "uia-timeout"),
+        ("uia-entry", "uia-timeout"),
         ("uia-root", "uia-timeout"),
         ("uia-bounds", "uia-timeout"),
         ("uia-before-capture", "uia-timeout"),
@@ -4342,7 +4344,14 @@ def test_s11_rejection_uses_one_publication_deadline(
         timeouts.append(timeout)
         if case.startswith("uia"):
             trace = "UIA_STAGE plugin-tree begin elapsedMs=10\r\n"
-            if case in {"uia-root", "uia-bounds"}:
+            if case == "uia-no-marker":
+                trace = ""
+            elif case == "uia-entry":
+                trace = (
+                    "UIA_STAGE plugin-dispatch begin elapsedMs=4\r\n"
+                    "UIA_STAGE plugin-method entered elapsedMs=31\r\n"
+                )
+            elif case in {"uia-root", "uia-bounds"}:
                 trace = "UIA_STAGE plugin-root begin elapsedMs=5\r\n"
                 if case == "uia-bounds":
                     trace += "UIA_STAGE plugin-element end elapsedMs=802\r\n"
@@ -4419,6 +4428,14 @@ def test_s11_rejection_uses_one_publication_deadline(
     else:
         assert foreground_limits == [pytest.approx(idle + 15)]
         assert timeouts == ([] if case == "foreground" else [pytest.approx(14.96)])
+    if case == "uia-no-marker":
+        assert result["uiaBudgetMs"] == 14_960
+        assert "uiaStage" not in result
+        assert "uiaTimelineMs" not in result
+    if case == "uia-entry":
+        assert result["uiaBudgetMs"] == 14_960
+        assert result["uiaStage"] == "plugin-method entered"
+        assert result["uiaTimelineMs"] == {"plugin-dispatch begin": 4, "plugin-method entered": 31}
     if case == "uia":
         assert result["uiaStage"] == "plugin-tree begin"
     if case in {"uia-root", "uia-bounds"}:

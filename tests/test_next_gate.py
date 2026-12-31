@@ -14,6 +14,7 @@ import pytest
 
 from qa import next as next_gate
 from qa import release_eligibility
+from qa.plugin_rejection_timing import observer_timing
 
 
 def _candidate_args(tmp_path: Path) -> list[str]:
@@ -1963,6 +1964,52 @@ def test_failed_s11_archives_only_bounded_seed_rejection(
     assert {p for p in destination.rglob("*") if p.is_file()} == {
         destination / "product-e2e-report.json",
         retained,
+    }
+
+
+def test_s11_stops_at_reversed_observer_markers_in_the_same_millisecond() -> None:
+    trace = (
+        "UIA_STAGE plugin-dpi begin elapsedMs=38\n"
+        "UIA_STAGE plugin-hwnd parsed elapsedMs=38\n"
+        "UIA_STAGE plugin-dpi end elapsedMs=39\n"
+    )
+    assert observer_timing(trace, None) == {
+        "uiaStage": "plugin-dpi begin",
+        "uiaTimelineMs": {"plugin-dpi begin": 38},
+    }
+
+
+def test_s11_keeps_observer_timing_before_window_lookup(tmp_path: Path) -> None:
+    stamps = {
+        "plugin-dispatch begin": 4,
+        "plugin-method entered": 31,
+        "plugin-hwnd parsed": 38,
+        "plugin-dpi begin": 38,
+        "plugin-dpi end": 39,
+        "plugin-encoding begin": 39,
+        "plugin-encoding end": 39,
+    }
+    trace = "".join(f"UIA_STAGE {name} elapsedMs={ms}\r\n" for name, ms in stamps.items())
+    trace += (
+        "UIA_STAGE plugin-dpi parsed elapsedMs=40\r\n"
+        "PRIVATE\r\n"
+        "UIA_STAGE plugin-root begin elapsedMs=149"
+    )
+    source = tmp_path / "receipt.json"
+    saved = tmp_path / "archived" / "plugin-native-result.json"
+    failure = {
+        "requestId": "native-plugin-1234567890123-abc",
+        "status": "failed",
+        "error": "uia-timeout",
+    }
+    timing = observer_timing(trace.encode(), 14.946)
+    source.write_text(json.dumps({**failure, **timing, "stderr": trace}), encoding="utf-8")
+    next_gate._persist_s11_rejection(source, saved, tmp_path)
+    assert json.loads(saved.read_text(encoding="utf-8")) == {
+        **failure,
+        "uiaStage": "plugin-encoding end",
+        "uiaBudgetMs": 14_946,
+        "uiaTimelineMs": stamps,
     }
 
 
