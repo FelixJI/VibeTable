@@ -5756,6 +5756,22 @@ describe("WorkspaceView", () => {
     expect((sel?.payload as { table: string }).table).toBe("orders");
   });
 
+  it("keeps Ctrl+N out of the creation flow without an open workspace", async () => {
+    const { bridge, posted } = makeRecordingBridge();
+    setHostBridgeForTesting(bridge);
+    useWorkspaceSessionStore().configureCapabilities(["workspace.session.v2"]);
+    mountView();
+    await flushPromises();
+
+    fireKey("n", { ctrlKey: true });
+    await flushPromises();
+
+    expect(useUiStore().createModalOpen).toBe(false);
+    expect(document.body.textContent).toContain("请先打开工作区，再新建数据表。");
+    expect(useTableAdminStore().creation).toBeNull();
+    expect(posted.some(item => item.type === "tableAdmin.createRequested")).toBe(false);
+  });
+
   it("Ctrl+N shortcut opens the create-table modal (admin + ui)", async () => {
     const { bridge } = makeRecordingBridge();
     setHostBridgeForTesting(bridge);

@@ -156,7 +156,7 @@ export function useTableAdminService(): {
       if (!isCurrent()) return false;
       const code = (error as { code?: string } | null)?.code;
       if (!handle.sent || code === "TABLE_NAME_DUPLICATE" || code === "TABLE_DUPLICATE_UNSUPPORTED"
-        || code === "BAD_PAYLOAD" || code === "BACKEND_UNAVAILABLE") {
+        || code === "BAD_WORKSPACE_SCOPE" || code === "BAD_PAYLOAD" || code === "BACKEND_UNAVAILABLE") {
         store.creation = null;
       } else {
         submission.state = "unknown";

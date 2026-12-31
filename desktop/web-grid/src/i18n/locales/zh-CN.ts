@@ -1334,6 +1334,7 @@ export const messages: Record<string, string> = {
   "paste.diagnostic.rowCol": "行 {row} 列 {col}: {message}",
 
   "createTable.title": "新建表",
+  "createTable.workspaceRequired": "请先打开工作区，再新建数据表。",
   "createTable.check.create": "核实新建结果",
   "createTable.check.duplicate": "核实复制结果",
   "createTable.check.pending": "正在等待建表结果。关闭此窗口不会取消提交。",

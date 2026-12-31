@@ -2202,6 +2202,10 @@ function refreshTable(): void {
 
 /** Sidebar: open the create-table modal (reset form + flip UI flag). */
 function onNewTable() {
+  if (workspaceSession.enabled && !workspaceSession.hasOpenWorkspace) {
+    message.warning(t("createTable.workspaceRequired"));
+    return;
+  }
   admin.openCreate();
   ui.openCreate();
 }
@@ -2381,10 +2385,7 @@ useKeyboard({
   onSelectAll: () => void tableInteractions.dispatch({ type: "keyboard.selectAll" }),
   onEditCell: () => void tableInteractions.dispatch({ type: "keyboard.editCell" }),
   onRefresh: refreshTable,
-  onNewTable: () => {
-    admin.openCreate();
-    ui.openCreate();
-  },
+  onNewTable,
   onHelp: () => ui.openShortcuts(),
   // Ctrl+Z / Ctrl+Shift+Z route through mutationService.performUndo /
   // performRedo (NOT history.undo directly): the service sets a suppress

@@ -1334,6 +1334,7 @@ export const messages: Record<string, string> = {
   "paste.diagnostic.rowCol": "Row {row} Col {col}: {message}",
 
   "createTable.title": "New table",
+  "createTable.workspaceRequired": "Open a workspace before creating a table.",
   "createTable.check.create": "Check new table",
   "createTable.check.duplicate": "Check table copy",
   "createTable.check.pending": "Waiting for the result. Closing this window will not cancel the request.",

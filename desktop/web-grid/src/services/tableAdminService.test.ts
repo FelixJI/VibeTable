@@ -846,7 +846,10 @@ describe("tableAdminService workspace/session retirement", () => {
     expect(useWorkspaceStore().collections).toEqual([]);
   });
 
-  it("keeps a definite duplicate-name rejection editable without a verification", async () => {
+  it.each([
+    ["TABLE_NAME_DUPLICATE", "表名重复"],
+    ["BAD_WORKSPACE_SCOPE", "工作区已切换"],
+  ])("keeps a definite %s rejection editable without a verification", async (code, reason) => {
     const h = sessionBridgeHarness();
     openSessionA();
     const service = useTableAdminService();
@@ -854,10 +857,12 @@ describe("tableAdminService workspace/session retirement", () => {
     admin.openCreate();
     admin.form.name = "订单";
     const write = service.createTable();
-    h.fail(h.posted[0]!.requestId, "表名重复", "TABLE_NAME_DUPLICATE");
+    h.fail(h.posted[0]!.requestId, reason, code);
     await write;
     expect(admin.creation).toBeNull();
-    expect(admin.error).toBe("表名重复");
+    expect(admin.error).toBe(reason);
+    expect(await service.verifyCreation()).toBeNull();
+    expect(h.posted).toHaveLength(1);
     admin.form.name = "新订单";
     expect(admin.canSubmit).toBe(true);
   });
