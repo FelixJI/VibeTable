@@ -1939,7 +1939,7 @@ def test_failed_s11_archives_only_bounded_seed_rejection(
     expected = {"requestId": "native-plugin-1234567890123-abc", "status": "failed", "error": error}
     timing = {
         "uiaBudgetMs": 12_001,
-        "uiaTimelineMs": {"plugin-root end": 10, "plugin-tree begin": 11},
+        "uiaTimelineMs": {"plugin-element end": 9, "plugin-root end": 10, "plugin-tree begin": 11},
     }
     if stage:
         expected.update(uiaStage=stage, **timing)

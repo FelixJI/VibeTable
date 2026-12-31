@@ -61,6 +61,7 @@ internal static class Program
         var hwnd = new IntPtr(value);
         Stage("plugin-root begin");
         var root = AutomationElement.FromHandle(hwnd);
+        Stage("plugin-element end");
         var bounds = root.Current.BoundingRectangle;
         Stage("plugin-root end");
         var buttons = new List<object>();

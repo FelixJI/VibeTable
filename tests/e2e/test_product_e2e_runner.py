@@ -4245,6 +4245,8 @@ def test_s11_only_allows_native_rejection_in_controlled_ci(monkeypatch: pytest.M
         ("unlink", "pickup-expired"),
         ("foreground", "foreground-expired"),
         ("uia", "uia-timeout"),
+        ("uia-root", "uia-timeout"),
+        ("uia-bounds", "uia-timeout"),
         ("uia-before-capture", "uia-timeout"),
         ("uia-during-capture", "uia-timeout"),
         ("late", "observation-expired"),
@@ -4340,7 +4342,11 @@ def test_s11_rejection_uses_one_publication_deadline(
         timeouts.append(timeout)
         if case.startswith("uia"):
             trace = "UIA_STAGE plugin-tree begin elapsedMs=10\r\n"
-            if case != "uia":
+            if case in {"uia-root", "uia-bounds"}:
+                trace = "UIA_STAGE plugin-root begin elapsedMs=5\r\n"
+                if case == "uia-bounds":
+                    trace += "UIA_STAGE plugin-element end elapsedMs=802\r\n"
+            elif case != "uia":
                 start = 14_000 if case == "uia-before-capture" else 100
                 trace += (
                     f"UIA_STAGE plugin-tree end elapsedMs={start} count=2\r\n"
@@ -4415,6 +4421,13 @@ def test_s11_rejection_uses_one_publication_deadline(
         assert timeouts == ([] if case == "foreground" else [pytest.approx(14.96)])
     if case == "uia":
         assert result["uiaStage"] == "plugin-tree begin"
+    if case in {"uia-root", "uia-bounds"}:
+        stamps = {"plugin-root begin": 5}
+        if case == "uia-bounds":
+            stamps["plugin-element end"] = 802
+        assert result["uiaStage"] == next(reversed(stamps))
+        assert result["uiaTimelineMs"] == stamps
+        assert result["uiaBudgetMs"] == 14_960
     if case in {"uia-before-capture", "uia-during-capture"}:
         assert result["uiaStage"] == "plugin-capture begin"
         assert result["uiaBudgetMs"] == 14_960
@@ -7572,6 +7585,7 @@ _PLUGIN_CHROME_ENTRY_STAGES = [
     "plugin-encoding begin",
     "plugin-encoding end",
     "plugin-root begin",
+    "plugin-element end",
     "plugin-root end",
     "plugin-tree begin",
     "plugin-tree end",

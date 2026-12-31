@@ -9,6 +9,7 @@ from collections.abc import Mapping
 # A timeout can occur between any two of these markers.
 _STAGES = (
     "plugin-root begin",
+    "plugin-element end",
     "plugin-root end",
     "plugin-tree begin",
     "plugin-tree end",
