@@ -8,6 +8,13 @@ from collections.abc import Mapping
 # Stopwatch readings from the observer, not durations since the input request.
 # A timeout can occur between any two of these markers.
 _STAGES = (
+    "plugin-dispatch begin",
+    "plugin-method entered",
+    "plugin-hwnd parsed",
+    "plugin-dpi begin",
+    "plugin-dpi end",
+    "plugin-encoding begin",
+    "plugin-encoding end",
     "plugin-root begin",
     "plugin-element end",
     "plugin-root end",
@@ -22,7 +29,7 @@ _STAGES = (
     "plugin-serialize end",
 )
 _MARKER = re.compile(
-    r"UIA_STAGE (plugin-[a-z]+ (?:begin|end)) elapsedMs=([0-9]{1,5})(?: count=[0-9]{1,3})?"
+    r"UIA_STAGE (plugin-[a-z]+ [a-z]+) elapsedMs=([0-9]{1,5})(?: count=[0-9]{1,3})?"
 )
 
 
@@ -34,14 +41,18 @@ def observer_timing(stderr: str | bytes | None, timeout: float | None) -> dict[s
     if timeout is not None and 0 <= timeout <= 15:
         timing["uiaBudgetMs"] = round(timeout * 1000)
     stamps: dict[str, int] = {}
+    last_index = -1
     # TimeoutExpired may cut WriteLine in the middle of a number.
     for line in text.split("\n")[:-1]:
         marker = _MARKER.fullmatch(line.removesuffix("\r"))
         if marker and marker[1] in _STAGES:
             name, value = marker[1], int(marker[2])
-            if name in stamps or value > 15_000:
+            # Preserve the observed order even when consecutive readings tie.
+            index = _STAGES.index(name)
+            if index <= last_index or value > 15_000:
                 break
             stamps[name] = value
+            last_index = index
     if stamps:
         timing["uiaStage"] = next(reversed(stamps))
         timing["uiaTimelineMs"] = stamps
