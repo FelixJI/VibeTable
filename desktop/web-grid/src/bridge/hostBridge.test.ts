@@ -1123,6 +1123,33 @@ describe("HostBridge", () => {
     await expect(pending).resolves.toEqual(reply);
     bridge.stop();
   });
+  it("accepts verification after the ordinary timeout, bounds a missing reply and retires on close", async () => {
+    vi.useFakeTimers();
+    const session = useWorkspaceSessionStore();
+    openWorkspaceSessionFixture(session);
+    const bridge = createHostBridge({ webview, timeoutMs: 30_000 });
+    bridge.start();
+    const verify = () => bridge.requestWithHandle("tableAdmin.verifyCreateRequested", {
+      createRequestId: "write-1",
+    });
+    try {
+      const { requestId, promise } = verify();
+      const settled = vi.fn();
+      void promise.then(settled, settled);
+      await vi.advanceTimersByTimeAsync(59_000);
+      expect(settled).not.toHaveBeenCalled();
+      const payload = { tables: ["new"], displayNames: { new: "订单" }, createdTableId: "new" };
+      webview.emit({ type: "database.collectionsChanged", requestId, payload });
+      await expect(promise).resolves.toEqual(payload);
+      const missing = verify().promise.catch(error => error);
+      await vi.advanceTimersByTimeAsync(90_000);
+      expect(await missing).toMatchObject({ name: "BridgeTimeoutError" });
+      const retired = verify().promise.catch(error => error);
+      session.closeSession();
+      expect(await retired).toMatchObject({ name: "AbortError" });
+    } finally { bridge.stop(); }
+  });
+
 
   it.each([
     ["export", "complete"],

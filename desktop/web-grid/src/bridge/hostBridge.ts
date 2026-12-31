@@ -536,6 +536,9 @@ export function createHostBridge(options: HostBridgeOptions = {}): HostBridge {
     options.additionalObjectsTimeoutMs ?? Math.min(timeoutMs, 1_500);
   const updateCheckTimeoutMs = Math.max(timeoutMs, 30_000);
   const workspaceBootstrapTimeoutMs = Math.max(timeoutMs, 60_000);
+  // Verification waits for the directory lock and read under the same
+  // 60-second SchemaLifecycleBudget. Allow time for the terminal message.
+  const verifyCreateTimeoutMs = Math.max(timeoutMs, 75_000);
   // Native-bound work (command run, shortcut launch, remote plugin Release
   // inspection) has a 120-second host budget and always replies; the renderer
   // waits a little longer so a slow but healthy network keeps the plan id.
@@ -968,6 +971,8 @@ export function createHostBridge(options: HostBridgeOptions = {}): HostBridge {
           ? null
           : type === "workspace.v2.request" && containsHostPickerSentinel(payload)
             ? nativePickerTimeoutMs
+          : type === "tableAdmin.verifyCreateRequested"
+            ? verifyCreateTimeoutMs
           : HOST_OWNED_SCHEMA_LIFECYCLE_MESSAGES.has(type)
             ? null
           : fileExport || HOST_OWNED_TERMINAL_STATE_MESSAGES.has(type)

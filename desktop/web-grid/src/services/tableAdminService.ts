@@ -106,6 +106,12 @@ export function useTableAdminService(): {
     await submitCreation(store.form.name.trim());
   }
 
+  function closeVisibleReceipt(): void {
+    if (!ui.createModalOpen || store.phase === "deleting") return;
+    store.succeed();
+    ui.closeCreate();
+  }
+
   async function submitCreation(
     displayName: string, copy?: { collection: string; scope: TableCopyScope },
   ): Promise<boolean> {
@@ -141,6 +147,9 @@ export function useTableAdminService(): {
         store.succeed();
         ui.closeCreate();
         void createdCallback?.(id);
+      } else {
+        // Reopening a receipt is a check, not a request to navigate.
+        closeVisibleReceipt();
       }
       return true;
     } catch (error) {
@@ -152,8 +161,15 @@ export function useTableAdminService(): {
       } else {
         submission.state = "unknown";
       }
-      if (copy) throw error instanceof Error ? error : new Error("复制数据表失败。");
-      if (store.phase === "submitting") {
+      if (copy) {
+        // The copy caller reports a definite rejection. Do not turn the
+        // receipt into an unrelated empty create form behind that message.
+        if (!store.creation) closeVisibleReceipt();
+        throw error instanceof Error ? error : new Error("复制数据表失败。");
+      }
+      if (store.phase === "submitting"
+        || (!store.creation && ui.createModalOpen && store.phase === "creating")) {
+        store.form.name = displayName;
         store.fail(error instanceof Error ? error.message : "创建数据表失败。");
       }
       return false;
@@ -183,10 +199,7 @@ export function useTableAdminService(): {
         return null;
       }
       store.creation = null;
-      if (ui.createModalOpen && store.phase !== "deleting") {
-        store.succeed();
-        ui.closeCreate();
-      }
+      closeVisibleReceipt();
       return id;
     } catch (error) {
       if (isCurrent()) {

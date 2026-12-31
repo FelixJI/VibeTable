@@ -701,6 +701,82 @@ describe("tableAdminService workspace/session retirement", () => {
     expect(useWorkspaceStore().collections).toEqual([]);
   });
 
+  it.each(["create", "duplicate"] as const)(
+    "settles the reopened %s receipt on success without navigating or offering another create",
+    async kind => {
+      const h = sessionBridgeHarness();
+      openSessionA();
+      const service = useTableAdminService();
+      const admin = useTableAdminStore();
+      const ui = useUiStore();
+      const created = vi.fn();
+      service.init(created);
+      if (kind === "create") {
+        admin.openCreate();
+        ui.openCreate();
+        admin.form.name = "订单";
+      }
+      const write = kind === "create" ? service.createTable() : service.duplicateTable("src", "订单");
+      ui.closeCreate();
+      admin.close();
+      admin.openCreate();
+      ui.openCreate();
+      expect(admin.canSubmit).toBe(false);
+      h.reply(h.posted[0]!.requestId, {
+        tables: ["src", "new"], displayNames: { src: "来源", new: "订单" }, createdTableId: "new",
+      });
+      await write;
+      expect(ui.createModalOpen).toBe(false);
+      expect(admin.phase).toBe("idle");
+      expect(admin.creation).toBeNull();
+      expect(useWorkspaceStore().displayNames.new).toBe("订单");
+      expect(created).not.toHaveBeenCalled();
+      expect(h.posted).toHaveLength(1);
+    },
+  );
+
+  it("restores the rejected name and reason when the pending create receipt was reopened", async () => {
+    const h = sessionBridgeHarness();
+    openSessionA();
+    const service = useTableAdminService();
+    const admin = useTableAdminStore();
+    const ui = useUiStore();
+    admin.openCreate();
+    ui.openCreate();
+    admin.form.name = "订单";
+    const write = service.createTable();
+    ui.closeCreate();
+    admin.close();
+    admin.openCreate();
+    ui.openCreate();
+    h.fail(h.posted[0]!.requestId, "表名重复", "TABLE_NAME_DUPLICATE");
+    await write;
+    expect(ui.createModalOpen).toBe(true);
+    expect(admin.creation).toBeNull();
+    expect(admin.form.name).toBe("订单");
+    expect(admin.error).toBe("表名重复");
+    admin.form.name = "订单 2";
+    expect(admin.canSubmit).toBe(true);
+    expect(h.posted).toHaveLength(1);
+  });
+
+  it("closes a rejected pending duplicate receipt without turning it into a blank create", async () => {
+    const h = sessionBridgeHarness();
+    openSessionA();
+    const service = useTableAdminService();
+    const admin = useTableAdminStore();
+    const ui = useUiStore();
+    const write = service.duplicateTable("src", "订单");
+    admin.openCreate();
+    ui.openCreate();
+    h.fail(h.posted[0]!.requestId, "不支持复制", "TABLE_DUPLICATE_UNSUPPORTED");
+    await expect(write).rejects.toThrow("不支持复制");
+    expect(ui.createModalOpen).toBe(false);
+    expect(admin.creation).toBeNull();
+    expect(admin.phase).toBe("idle");
+    expect(h.posted).toHaveLength(1);
+  });
+
   it("ignores a late result after a successful read and does not open the field drawer", async () => {
     const h = sessionBridgeHarness();
     openSessionA();
